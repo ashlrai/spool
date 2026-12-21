@@ -74,6 +74,14 @@ pub struct Resource {
     pub capabilities: Vec<String>,
     #[serde(default)]
     pub disabled: bool,
+    /// The operator guarantees that appending --probe is a read-only check.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub probe: bool,
+}
+
+// Keep pre-probe pool revisions valid for policies and recovery.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]

@@ -26,5 +26,5 @@ jobs:
       - run: cargo test --locked
       - run: SPOOL_BIN=target/debug/spool python3 -m unittest discover -s adapters -v
       - run: python3 -m unittest discover -s training -v
-      - run: target/debug/spool up target/demo
+      - run: target/debug/spool up target/demo --live
       - run: target/debug/spool trace next --pool target/demo/pool.json

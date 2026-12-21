@@ -56,11 +56,15 @@ writer. Use one command in a fresh directory.
 
 ```sh
 # Ollama
-spool up my-trial --model MODEL_ID
+spool up my-trial --model MODEL_ID --live
 
 # Or an OpenAI-compatible server on 127.0.0.1
-spool up my-trial --model MODEL_ID --port 8000
+spool up my-trial --model MODEL_ID --port 8000 --live
 ```
+
+Use a model ID listed by the server. With `--live`, an unlisted alias or
+unavailable model stops the trial before the first dispatch. Omit the flag
+for servers without a model inventory.
 
 This sends up to seven public examples to the loopback server. Confirm
 that it serves the model locally. Spool scores proposed text against
@@ -76,18 +80,27 @@ Inspect `my-trial/trial/report.json` even if the follow-up fails.
 spool init spool-home
 cd spool-home
 spool pool
+spool doctor
 ```
 
 This writes an editable pool, a standalone Python adapter and a small
 repair mission. All workers start disabled. With Ollama already serving
 a local model, use `spool init spool-home --model MODEL_ID` in a fresh
-directory to enable just that worker. Then run these commands inside it.
+directory with `MODEL_ID` replaced by its installed name. This enables just
+that worker. Then run these commands inside the new directory.
 
 ```sh
-spool plan mission.json --action ollama
-spool run mission.json --id first --action ollama
+spool doctor --live
+spool plan mission.json --action ollama --live
+spool run mission.json --id first --action ollama --live
 spool status first
 ```
+
+`spool doctor` checks the configuration and capacity ledger offline.
+`--live` asks opted-in workers about prerequisites, such as whether the
+configured local model is listed. The bundled probes make no inference
+requests and cannot confirm sign-in or quota. For existing pools, upgrade
+the worker before [enabling probes](docs/protocol.md#check-worker-availability).
 
 * [Connect three computers](docs/three-macs.md) with two SSH readers and a
   local writer. Each machine keeps its own provider sign-in.

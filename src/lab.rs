@@ -108,11 +108,16 @@ fn load(base: &Path, paths: &[PathBuf], seen: &mut BTreeSet<String>) -> Result<V
         .collect()
 }
 
-fn engine<'a>(pool: &'a Pool, state: &'a Path, grants: &'a [String], task: &'a Task) -> Engine<'a> {
+fn engine<'a>(
+    pool: &'a Pool,
+    state: &'a Path,
+    permissions: &'a crate::Permissions,
+    task: &'a Task,
+) -> Engine<'a> {
     Engine {
         pool,
         state,
-        grants,
+        permissions,
         mission: &task.mission,
         files: task.files.clone(),
         verifier: task.verifier.clone(),
@@ -125,7 +130,7 @@ fn engine<'a>(pool: &'a Pool, state: &'a Path, grants: &'a [String], task: &'a T
 fn preflight(
     pool: &Pool,
     state: &Path,
-    grants: &[String],
+    permissions: &crate::Permissions,
     base: &Policy,
     train: &[Task],
     test: &[Task],
@@ -134,8 +139,14 @@ fn preflight(
         base.routes.values().all(|a| pool.actions.contains_key(a)),
         "unknown incumbent action"
     );
+    // Validate every panel member before contacting even one worker.
+    let offline = crate::Permissions {
+        live: false,
+        allow: permissions.allow.clone(),
+    };
     for task in train.iter().chain(test) {
-        let choice = engine(pool, state, grants, task).choose(Some(&pool.default), None, false)?;
+        let choice =
+            engine(pool, state, &offline, task).choose(Some(&pool.default), None, false)?;
         ensure!(
             choice.excluded.is_empty(),
             "incomplete panel for {}: {:?}",
@@ -181,13 +192,25 @@ fn preflight(
             *used += units;
         }
     }
+    let panel = pool
+        .actions
+        .values()
+        .flat_map(|a| a.readers.iter().chain([&a.writer]));
+    let observations = crate::health::inspect(pool, permissions, panel);
+    for a in pool.actions.values() {
+        crate::health::require(
+            &observations,
+            permissions,
+            a.readers.iter().chain([&a.writer]),
+        )?;
+    }
     Ok(peak)
 }
 
 pub fn experiment(
     pool: &Pool,
     state: &Path,
-    grants: &[String],
+    permissions: &crate::Permissions,
     path: &Path,
     out: &Path,
     incumbent: Option<Policy>,
@@ -226,7 +249,7 @@ pub fn experiment(
             );
         }
     }
-    let peak = preflight(pool, state, grants, &base, &train, &test)?;
+    let peak = preflight(pool, state, permissions, &base, &train, &test)?;
     fs::create_dir(out).context("use a fresh experiment output directory")?;
     let prefix = hash(&out.canonicalize()?)?[..12].to_string();
     save(&out.join("incumbent.json"), &base)?;
@@ -235,7 +258,7 @@ pub fn experiment(
     let mut training_units = 0u64;
     let mut training_runs = 0usize;
     for (i, t) in train.iter().enumerate() {
-        let e = engine(pool, state, grants, t);
+        let e = engine(pool, state, permissions, t);
         for (j, name) in pool.actions.keys().enumerate() {
             let choice = e.choose(Some(name), None, false)?;
             let r = e.execute(&format!("{prefix}-train-{i}-{j}"), Some(choice))?;
@@ -272,7 +295,7 @@ pub fn experiment(
     let mut by_family = Map::<Paired>::new();
     let mut pairs = Vec::new();
     for (i, t) in test.iter().enumerate() {
-        let e = engine(pool, state, grants, t);
+        let e = engine(pool, state, permissions, t);
         let run = |policy: &Policy, arm: &str| -> Result<Record> {
             let choice = e.choose(None, Some(policy), false)?;
             e.execute(&format!("{prefix}-test-{i}-{arm}"), Some(choice))
@@ -350,7 +373,7 @@ fn demo_pool(root: &Path, model: Option<&str>, port: Option<u16>) -> Result<Pool
     fs::write(root.join("worker.py"), include_str!("../bench/worker.py"))?;
     let rule = |name: &str| {
         json!({
-            "group":"cpu","units":1,"context_bytes":32768,
+            "group":"cpu","units":1,"context_bytes":32768,"probe":true,
             "command":["python3","-I","-S",root.join("worker.py"),name]
         })
     };
@@ -367,7 +390,7 @@ fn demo_pool(root: &Path, model: Option<&str>, port: Option<u16>) -> Result<Pool
         resources.insert(
             "model".into(),
             json!({
-                "group":"cpu","units":3,"context_bytes":32768,
+                "group":"cpu","units":3,"context_bytes":32768,"probe":true,
                 "command":["python3","-I",root.join("adapter.py"),provider,"--model",model,
                            "--port",port.unwrap_or(11434).to_string()]
             }),
@@ -389,7 +412,11 @@ fn demo_pool(root: &Path, model: Option<&str>, port: Option<u16>) -> Result<Pool
     }))?)
 }
 
-pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>) -> Result<Value> {
+pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Result<Value> {
+    let permissions = crate::Permissions {
+        allow: vec![],
+        live: probe,
+    };
     if let Some(id) = model {
         ensure!(
             !id.trim().is_empty() && !id.starts_with('-') && !id.chars().any(char::is_control),
@@ -426,7 +453,7 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>) -> Result<Value> {
             mission: &m,
             pool: &pool,
             state: &state,
-            grants: &[],
+            permissions: &permissions,
             files: m.snapshot(path.parent().unwrap())?,
             verifier: m.verifier(path.parent().unwrap())?,
         };
@@ -442,7 +469,7 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>) -> Result<Value> {
     let path = root.join("experiment.json");
     save(&path, &spec)?;
     let out = root.join("trial");
-    let report = experiment(&pool, &state, &[], &path, &out, None)?;
+    let report = experiment(&pool, &state, &permissions, &path, &out, None)?;
     let active: Policy = read(&out.join("active.json"))?;
     let next = write_task(
         &root,
@@ -458,7 +485,7 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>) -> Result<Value> {
         mission: &mission,
         pool: &pool,
         state: &state,
-        grants: &[],
+        permissions: &permissions,
         files: mission.snapshot(next.parent().unwrap())?,
         verifier: mission.verifier(next.parent().unwrap())?,
     };
@@ -495,7 +522,7 @@ pub struct Cycle {
 pub fn cycle(
     pool: &Pool,
     state: &Path,
-    grants: &[String],
+    permissions: &crate::Permissions,
     path: &Path,
     out: &Path,
     incumbent: Option<Policy>,
@@ -522,7 +549,7 @@ pub fn cycle(
     let mut history = vec![];
     for (index, path) in paths.iter().enumerate() {
         let round = out.join(format!("round-{}", index + 1));
-        let report = experiment(pool, state, grants, path, &round, active)?;
+        let report = experiment(pool, state, permissions, path, &round, active)?;
         let policy: Policy = read(&round.join("active.json"))?;
         ensure!(
             hash(&policy)? == report["active_sha256"],
@@ -539,7 +566,7 @@ pub fn cycle(
     let mut receipts = vec![];
     let mut status = "already_passing";
     for (index, task) in work.iter().enumerate() {
-        let engine = engine(pool, state, grants, task);
+        let engine = engine(pool, state, permissions, task);
         let decision = engine.choose(None, Some(&policy), false)?;
         let record = engine.execute(&format!("{prefix}-work-{index}"), Some(decision))?;
         receipts.push(record.summary(&run_dir(state, &record.id)?)?);

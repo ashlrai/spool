@@ -58,6 +58,45 @@ the matching `--allow` grant. SSH needs its own grant. Choose the group and
 command together. The runtime trusts the operator's billing and routing
 configuration and cannot inspect what an arbitrary command does.
 
+## Check one worker without sending a task
+
+Append `--probe` to the same worker arguments you plan to use, including
+`--allow-remote` for off-host routes. A probe reads no stdin, runs no CLI
+and makes no inference request. Run it in the worker's intended environment.
+
+```sh
+python3 -I adapters/worker.py local --port 8000 --model MODEL_ID --probe
+python3 -I adapters/worker.py codex --allow-remote --probe
+```
+
+Replace `MODEL_ID` first. A completed check exits zero and prints one
+observation, even when a prerequisite is missing. For example, an installed
+Codex CLI can return this result.
+
+```json
+{"version":1,"state":"available","evidence":"cli_present","billing_class":"subscription"}
+```
+
+| Worker | What `available` establishes |
+| --- | --- |
+| `local`, `ollama` | The configured model appeared in one unauthenticated GET to `127.0.0.1` on the configured port. The paths are `/v1/models` and `/api/tags`, respectively. Only Ollama treats an omitted tag as `:latest`. |
+| Coding CLI or GLM | The expected executable is on the worker's path and required environment variables are present. GLM uses Claude Code. Devin additionally requires an empty absolute workspace. |
+| Organization API | The corresponding API key variable is set. The probe sends no request to the provider. |
+
+A refused connection, timeout, missing model on a complete list, absent
+executable or setting, invalid workspace, or starter placeholder yields
+`unavailable`. An unsupported, redirected, malformed or inconclusive
+inventory yields `unknown`. This includes an unlisted MLX `default_model`
+alias. The inventory deadline is at most two seconds and the body limit is
+2 MiB. Only the state, evidence code, version and route class leave the
+worker. Keys, paths and model lists stay on that host.
+
+`billing_class` describes the configured adapter. It maps loopback routes
+to `local`, CLIs to `subscription` and provider APIs to `api`, including
+APIs you intend to fund with credits. A successful check leaves sign-in,
+model compatibility, provider permissions, workspace trust, actual charges
+and available credit unverified. Invalid command arguments exit nonzero.
+
 ## Select the right account
 
 * Sign in on each host with the vendor's own CLI. For subscription routes the

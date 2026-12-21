@@ -130,6 +130,8 @@ pub struct Record {
     pub pool_sha256: String,
     pub policy_sha256: String,
     pub action: String,
+    #[serde(default)]
+    pub live: bool,
     pub status: String,
     pub units: u64,
     pub events: Vec<Value>,
@@ -156,7 +158,7 @@ impl Record {
     }
 
     fn metadata(&self, dir: &Path) -> Value {
-        json!({"run":self.id, "status":self.status, "units":self.units, "action":self.action,
+        json!({"run":self.id, "status":self.status, "units":self.units, "action":self.action, "live":self.live,
             "input_sha256":self.input_sha256,"policy_sha256":self.policy_sha256,"pool_sha256":self.pool_sha256,
             "candidate_sha256":self.candidate_sha256,
             "candidate":self.candidate_sha256.as_ref().map(|_|dir.join("candidate"))})

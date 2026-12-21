@@ -71,6 +71,37 @@ fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// A probe shares the exact route with dispatch. No mission bytes are
+/// accessible through this variant and its output limit is independent.
+pub fn worker(r: &crate::spec::Resource, request: Option<(&[u8], u64)>) -> Result<Output> {
+    let mut argv = vec![];
+    let mut env = r.env.clone();
+    if let Some(alias) = &r.host {
+        argv = vec![
+            "ssh".into(),
+            "-T".into(),
+            "-oBatchMode=yes".into(),
+            "-oStrictHostKeyChecking=yes".into(),
+            "-oConnectTimeout=10".into(),
+            "-oForwardAgent=no".into(),
+            "--".into(),
+            alias.clone(),
+        ];
+        env = vec!["HOME".into(), "SSH_AUTH_SOCK".into()];
+    }
+    argv.extend(r.command.clone());
+    let (input, timeout_ms, limit) = match request {
+        Some((input, timeout)) => (input, timeout, crate::spec::MAX),
+        None => {
+            ensure!(r.probe, "worker has no probe protocol");
+            argv.push("--probe".into());
+            (&[][..], 5000, 4096)
+        }
+    };
+    let work = tempfile::tempdir()?;
+    invoke(&argv, work.path(), input, timeout_ms, limit, &env)
+}
+
 pub fn invoke(
     argv: &[String],
     cwd: &Path,

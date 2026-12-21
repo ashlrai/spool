@@ -1,0 +1,225 @@
+//! Short-lived observations are advisory until rechecked at reservation.
+//! Never carry readiness across runs or expose a worker's raw diagnostics.
+use crate::{
+    Permissions,
+    spec::*,
+    store::{Ledger, now},
+    transport,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+const FRESH: Duration = Duration::from_secs(30);
+
+pub fn authorize(pool: &Pool, permissions: &Permissions, id: &str) -> Result<()> {
+    let r = &pool.resources[id];
+    let billing = &pool.groups[&r.group].billing;
+    ensure!(!r.disabled, "resource disabled: {id}");
+    ensure!(
+        billing == "local" || permissions.allow.contains(billing),
+        "requires --allow {billing}"
+    );
+    ensure!(
+        r.host.is_none() || permissions.allow.iter().any(|x| x == "ssh"),
+        "requires --allow ssh"
+    );
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    version: u8,
+    state: String,
+    evidence: String,
+    billing_class: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Observation {
+    state: String,
+    evidence: String,
+    checked_at: u64,
+    #[serde(skip)]
+    started: Instant,
+}
+
+impl Observation {
+    fn unknown(reason: &str) -> Self {
+        Self {
+            state: "unknown".into(),
+            evidence: reason.to_owned(),
+            checked_at: now(),
+            started: Instant::now(),
+        }
+    }
+
+    fn observe(pool: &Pool, id: &str) -> Self {
+        let r = &pool.resources[id];
+        if !r.probe {
+            return Self::unknown("probe_unsupported");
+        }
+        let mut result = Self::unknown("probe_failed");
+        let Ok(out) = transport::worker(r, None) else {
+            return result;
+        };
+        if !out.success {
+            return result;
+        }
+        result.evidence = "invalid_probe".into();
+        let Ok(reply) = serde_json::from_slice::<Reply>(&out.stdout) else {
+            return result;
+        };
+        // Accept a closed vocabulary. Neither errors nor traces may include
+        // arbitrary stdout, even when it was valid JSON.
+        let valid = matches!(
+            (reply.state.as_str(), reply.evidence.as_str()),
+            (
+                "available",
+                "worker_ready" | "model_listed" | "cli_present" | "settings_present"
+            ) | (
+                "unavailable",
+                "worker_unavailable"
+                    | "model_missing"
+                    | "server_unreachable"
+                    | "cli_missing"
+                    | "settings_missing"
+                    | "workspace_invalid"
+                    | "placeholder"
+            ) | ("unknown", "inventory_unknown")
+        );
+        if reply.version != 1 || !valid {
+            return result;
+        }
+        if let Some(actual) = reply.billing_class {
+            let configured = &pool.groups[&r.group].billing;
+            if actual != *configured && !(actual == "api" && configured == "credit") {
+                result.evidence = "billing_mismatch".into();
+                return result;
+            }
+        }
+        result.state = reply.state;
+        result.evidence = reply.evidence;
+        result
+    }
+
+    fn require(&self, id: &str) -> Result<()> {
+        ensure!(self.started.elapsed() < FRESH, "stale probe: {id}");
+        ensure!(
+            self.state == "available",
+            "probe {}: {id} ({})",
+            self.state,
+            self.evidence
+        );
+        Ok(())
+    }
+}
+
+/// Only probe eligible resources, once per snapshot, with bounded parallelism.
+pub fn inspect<'a>(
+    pool: &Pool,
+    permissions: &Permissions,
+    ids: impl Iterator<Item = &'a String>,
+) -> Map<Observation> {
+    let mut reports = Map::new();
+    if !permissions.live {
+        return reports;
+    }
+    let ids: Vec<_> = ids
+        .filter(|key| authorize(pool, permissions, key).is_ok())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    for batch in ids.chunks(4) {
+        thread::scope(|scope| {
+            let jobs: Vec<_> = batch
+                .iter()
+                .map(|&id| (id, scope.spawn(move || Observation::observe(pool, id))))
+                .collect();
+            for (id, job) in jobs {
+                reports.insert(
+                    id.clone(),
+                    job.join()
+                        .unwrap_or_else(|_| Observation::unknown("probe_failed")),
+                );
+            }
+        });
+    }
+    reports
+}
+
+pub fn require<'a>(
+    reports: &Map<Observation>,
+    permissions: &Permissions,
+    ids: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    if permissions.live {
+        for id in ids {
+            reports.get(id).context("missing live probe")?.require(id)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Value> {
+    let reports = inspect(pool, permissions, pool.resources.keys());
+    let ledger = Ledger::load(state)?;
+    let mut resources = Map::new();
+    for (id, r) in &pool.resources {
+        let g = &pool.groups[&r.group];
+        let busy = ledger
+            .pending
+            .values()
+            .flat_map(|p| &p.groups)
+            .filter(|&k| k == &r.group)
+            .count();
+        let remaining = g
+            .limit
+            .saturating_sub(*ledger.spent.get(&r.group).unwrap_or(&0));
+        let blocked = authorize(pool, permissions, id)
+            .and_then(|_| {
+                ledger
+                    .clone()
+                    .stage(pool, std::slice::from_ref(id))
+                    .map(|_| ())
+            })
+            .and_then(|_| require(&reports, permissions, std::iter::once(id)))
+            .err()
+            .map(|e| e.to_string());
+        resources.insert(
+            id.clone(),
+            json!({
+                "group":r.group, "billing":g.billing, "host":r.host,
+                "disabled":r.disabled, "probe":r.probe, "blocked":blocked,
+                "observation":reports.get(id), "free_slots":(g.slots as usize).saturating_sub(busy),
+                "remaining_units":remaining,"expires_at":g.expires_at,
+                "authentication":"unknown","provider_quota":"unknown","credit_balance":"unknown",
+            }),
+        );
+    }
+    Ok(
+        json!({"version":1,"live":permissions.live,"pool_sha256":hash(pool)?,
+        "resources":resources,"dispatched":false}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_evidence_is_never_authority_to_run() {
+        let mut report = Observation::unknown("worker_ready");
+        report.state = "available".into();
+        report.require("writer").unwrap();
+        report.started -= FRESH;
+        assert!(report.require("writer").is_err());
+    }
+}

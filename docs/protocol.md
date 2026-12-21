@@ -108,6 +108,42 @@ coordinate independent state directories.
   that cannot run fail closed. Planning reserves nothing and cannot guarantee
   dispatch. An actual handoff can exceed the model's configured byte limit.
 
+## Check worker availability
+
+`spool doctor` inspects the pool configuration and capacity ledger offline.
+`spool doctor --live` also checks opted-in workers. Supply the same grants
+as for dispatch, such as `spool doctor --live --allow ssh,subscription`.
+New `spool init` resources include `"probe": true`. In existing pools, upgrade
+each worker first, then add that field to its resource in `pool.json`.
+
+Add `--live` to `up`, `plan`, `run`, `resume`, `experiment` or `cycle` to require
+fresh `available` evidence for each worker needed. A missing, malformed,
+stale or inconclusive result excludes the worker. Only automatic routing
+can fall back from the default to another eligible action. A pinned action,
+policy or planner choice cannot silently switch. A successful diagnostic
+grants no capacity or permissions. Inspect `observations` in a live plan
+and `probe` events in the run trace.
+
+Spool appends `--probe` to the trusted worker command and sends empty stdin.
+It runs up to four probes concurrently, with a five-second deadline per
+probe. Results stay fresh for 30 seconds measured with a monotonic clock.
+Exit zero and print one JSON object of at most 4,096 bytes on stdout.
+
+```json
+{"version":1,"state":"available","evidence":"model_listed","billing_class":"local"}
+```
+
+| `state` | Accepted `evidence` |
+| --- | --- |
+| `available` | `model_listed`, `worker_ready`, `cli_present`, `settings_present` |
+| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `settings_missing`, `workspace_invalid`, `placeholder` |
+| `unknown` | `inventory_unknown` |
+
+Optional `billing_class` must match the resource group's billing class.
+A `credit` group also accepts `api`. The [bundled probes](providers.md#check-one-worker-without-sending-a-task)
+check local prerequisites without calling an external model. Sign-in, quota
+and inference success remain unverified. Review custom probe commands before use.
+
 ## Write a worker
 
 The controller runs a fixed command in a temporary directory. Read one
@@ -145,6 +181,7 @@ contains IDs, hashes, resource decisions, usage and check outcomes.
 * `spool resume MISSION --id ID` checks the pool, mission, source and
   declared verifier inputs. It reuses committed replies and can retry a
   failed verifier invocation. Include any grants needed for remaining work.
+  A run started with `--live` also requires `--live` on resume.
 * An uncertain dispatch holds capacity. Check the workers and provider
   records independently. Only after confirming all work has stopped, use
   `spool settle ID --workers-stopped` to abandon that run. Units remain

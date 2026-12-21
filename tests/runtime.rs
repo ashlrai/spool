@@ -282,3 +282,176 @@ print(json.dumps(dict(brief="done",edits=dict(code="new"))))
     assert!(second.output().unwrap().status.success());
     assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 2);
 }
+
+// A probe reads an operator-owned response file. A real dispatch leaves
+// a separate marker so readiness tests can detect even an unbilled launch.
+fn probe_worker(p: &Project, name: &str, answer: &str) -> Value {
+    let script = r#"
+        set -eu
+        if [ "${3-}" = --probe ]; then
+            [ -z "$(cat)" ] || exit 3
+            echo probe >> "$1/$2.events"
+            cat "$1/$2.reply"
+        else
+            echo dispatch >> "$1/$2.events"
+            printf '%s' '{"brief":"fixed","edits":{"code":"new"}}'
+        fi"#;
+    fs::write(p.root().join(format!("{name}.reply")), answer).unwrap();
+    json!({"group":"shared","units":1,"context_bytes":8192,"probe":true,
+        "command":["sh","-c",script,"worker",p.root(),name]})
+}
+
+const READY: &str = r#"{"version":1,"state":"available","evidence":"worker_ready"}"#;
+const OFF: &str = r#"{"version":1,"state":"unavailable","evidence":"worker_unavailable"}"#;
+
+#[test]
+fn automatic_routes_can_fall_back_but_pinned_routes_never_do() {
+    let mut p = Project::new();
+    p.pool["resources"]["a"] = probe_worker(&p, "a", OFF);
+    p.pool["resources"]["b"] = probe_worker(&p, "b", READY);
+    p.pool["actions"]["two"] = json!({"writer":"b"});
+    p.pool["actions"]["three"] = json!({"writer":"b"});
+    p.pool["planner"] = json!(["printf", "%s", r#"{"action":"one"}"#]);
+    let offline = parse(&p.out(&["plan", "m.json"], 0).stdout);
+    assert_eq!(offline["action"], "one");
+    p.out(&["doctor"], 0);
+    assert!(!p.root().join("a.events").exists());
+    p.write(
+        "policy",
+        &json!({"version":1,"pool_sha256":offline["pool_sha256"],"routes":{"test":"one"}}),
+    );
+    for args in [
+        vec!["--action", "one"],
+        vec!["--policy", "policy"],
+        vec!["--planner"],
+    ] {
+        let mut cmd = vec!["plan", "m.json", "--live"];
+        cmd.extend(args);
+        let err = p.out(&cmd, 2);
+        assert!(String::from_utf8_lossy(&err.stderr).contains("worker_unavailable"));
+    }
+    assert!(!p.root().join("b.events").exists());
+    let live = parse(&p.out(&["plan", "m.json", "--live"], 0).stdout);
+    assert_eq!(live["action"], "three");
+    assert_eq!(live["observations"]["b"]["evidence"], "worker_ready");
+    assert_eq!(
+        fs::read_to_string(p.root().join("b.events")).unwrap(),
+        "probe\n"
+    );
+    assert!(!p.root().join(".spool").exists());
+    let result = parse(
+        &p.out(&["run", "m.json", "--id", "fallback", "--live"], 0)
+            .stdout,
+    );
+    assert_eq!(result["status"], "verified");
+    assert_eq!(result["action"], "three");
+    assert_eq!(result["units"], 1);
+    assert_eq!(
+        fs::read_to_string(p.root().join("b.events")).unwrap(),
+        "probe\nprobe\nprobe\ndispatch\n"
+    );
+}
+
+#[test]
+fn no_probe_without_protocol_permission_or_mission_scope() {
+    let mut p = Project::new();
+    p.pool["resources"]["a"] = probe_worker(&p, "a", READY);
+    let events = p.root().join("a.events");
+    p.pool["resources"]["a"]["probe"] = json!(false);
+    let legacy = parse(&p.out(&["pool"], 0).stdout);
+    p.pool["resources"]["a"]
+        .as_object_mut()
+        .unwrap()
+        .remove("probe");
+    assert_eq!(
+        parse(&p.out(&["pool"], 0).stdout)["pool_sha256"],
+        legacy["pool_sha256"]
+    );
+    p.out(&["plan", "m.json", "--live"], 2);
+    p.out(&["doctor", "--live"], 0);
+    p.pool["resources"]["a"]["probe"] = json!(true);
+    p.pool["groups"]["shared"]["billing"] = json!("subscription");
+    p.out(&["doctor", "--live"], 0);
+    p.out(&["plan", "m.json", "--live"], 2);
+    p.pool["resources"]["a"]["disabled"] = json!(true);
+    p.out(&["doctor", "--live", "--allow", "subscription"], 0);
+    p.pool["resources"]["a"]["disabled"] = json!(false);
+    p.mission["allow_resources"] = json!(["other"]);
+    p.out(&["plan", "m.json", "--live", "--allow", "subscription"], 2);
+    assert!(!events.exists());
+    let doctor = parse(
+        &p.out(&["doctor", "--live", "--allow", "subscription"], 0)
+            .stdout,
+    );
+    assert_eq!(doctor["resources"]["a"]["provider_quota"], "unknown");
+    assert_eq!(doctor["resources"]["a"]["authentication"], "unknown");
+    assert_eq!(fs::read_to_string(events).unwrap(), "probe\n");
+}
+
+#[test]
+fn inconclusive_wrong_class_and_untrusted_replies_are_never_admitted_or_logged() {
+    let mut p = Project::new();
+    for answer in [
+        r#"{"version":1,"state":"available","evidence":"PRIVATE"}"#,
+        r#"{"version":1,"state":"available","evidence":"worker_ready","debug":"PRIVATE"}"#,
+        r#"{"version":1,"state":"available","evidence":"server_unreachable"}"#,
+        r#"{"version":1,"state":"unknown","evidence":"inventory_unknown"}"#,
+        r#"{"version":1,"state":"available","evidence":"settings_present","billing_class":"api"}"#,
+        r#"{"version":2,"state":"available","evidence":"worker_ready"}"#,
+        &"PRIVATE".repeat(600),
+    ] {
+        p.pool["resources"]["a"] = probe_worker(&p, "a", answer);
+        let output = p.out(&["run", "m.json", "--id", "bad", "--live"], 2);
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("PRIVATE"));
+        let diagnostic = p.out(&["doctor", "--live"], 0);
+        assert!(!String::from_utf8_lossy(&diagnostic.stdout).contains("PRIVATE"));
+        assert_eq!(
+            parse(&diagnostic.stdout)["resources"]["a"]["observation"]["state"],
+            "unknown"
+        );
+    }
+    assert!(!p.root().join(".spool").exists());
+    assert!(
+        !fs::read_to_string(p.root().join("a.events"))
+            .unwrap()
+            .contains("dispatch")
+    );
+    p.pool["resources"]["a"] = probe_worker(
+        &p,
+        "a",
+        r#"{"version":1,"state":"available","evidence":"settings_present","billing_class":"api"}"#,
+    );
+    p.pool["groups"]["shared"]["billing"] = json!("credit");
+    p.out(&["plan", "m.json", "--live", "--allow", "credit"], 0);
+}
+
+#[test]
+fn changed_health_is_checked_after_baseline_and_preserved_on_resume() {
+    let mut p = Project::new();
+    p.pool["resources"]["a"] = probe_worker(&p, "a", READY);
+    p.mission["verify"] = json!([
+        "sh",
+        "-c",
+        r#"printf '%s' "$2" > "$1"; grep -qx new code"#,
+        "check",
+        p.root().join("a.reply"),
+        OFF
+    ]);
+    p.out(&["run", "m.json", "--id", "live", "--live"], 2);
+    let before = parse(&p.out(&["status", "live"], 0).stdout);
+    assert_eq!(before["pending"], false);
+    assert_eq!(before["units"], 0);
+    assert!(!p.root().join(".spool/capacity.json").exists());
+    fs::write(p.root().join("a.reply"), READY).unwrap();
+    p.out(&["resume", "m.json", "--id", "live"], 2);
+    let result = parse(
+        &p.out(&["resume", "m.json", "--id", "live", "--live"], 0)
+            .stdout,
+    );
+    assert_eq!(result["status"], "verified");
+    assert_eq!(result["units"], 1);
+    assert_eq!(
+        fs::read_to_string(p.root().join("a.events")).unwrap(),
+        "probe\nprobe\nprobe\ndispatch\n"
+    );
+}

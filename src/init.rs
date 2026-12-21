@@ -64,6 +64,7 @@ fn starter_pool(worker: &str, model: Option<&str>) -> Pool {
                 context_bytes: 32_768,
                 host: host.map(String::from),
                 capabilities: vec!["python".into()],
+                probe: true,
                 disabled: id != "ollama" || model.is_none(),
             },
         );
@@ -215,7 +216,7 @@ pub fn init(dir: &Path, model: Option<String>) -> Result<Value> {
     Ok(json!({
         "directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
         "enabled": pool.resources.iter().filter(|(_, r)| !r.disabled).map(|(id, _)| id).collect::<Vec<_>>(),
-        "next": if model.is_some() { "spool plan mission.json --action ollama" } else { "spool pool" }
+        "next": if model.is_some() { "spool plan mission.json --action ollama --live" } else { "spool pool" }
     }))
 }
 
@@ -236,6 +237,7 @@ mod tests {
         assert_eq!(pool.resources.len(), 13);
         for (id, resource) in &pool.resources {
             assert!(resource.disabled);
+            assert!(resource.probe);
             assert_eq!(pool.actions[id].writer, *id);
             if resource.host.is_some() {
                 assert!(resource.env.is_empty());

@@ -1,4 +1,5 @@
 mod engine;
+mod health;
 mod init;
 mod lab;
 mod spec;
@@ -40,11 +41,14 @@ struct Route {
     planner: bool,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 struct Permissions {
     /// Explicitly allow additional resource classes (comma-separated).
     #[arg(long,value_delimiter=',',value_parser=["subscription","api","credit","ssh"])]
     allow: Vec<String>,
+    /// Require fresh positive probes from opted-in workers.
+    #[arg(long)]
+    live: bool,
 }
 
 #[derive(Subcommand)]
@@ -72,9 +76,17 @@ enum Command {
         /// Local OpenAI-compatible server port. Without a port use Ollama.
         #[arg(long,requires="model",value_parser=clap::value_parser!(u16).range(1..))]
         port: Option<u16>,
+        /// Require fresh positive probes for all workers in the comparison.
+        #[arg(long)]
+        live: bool,
     },
     /// Show configured capacity and outstanding reservations without contacting workers.
     Pool,
+    /// Inspect resource configuration and limits. --live runs read-only worker probes.
+    Doctor {
+        #[command(flatten)]
+        permissions: Permissions,
+    },
     /// Resolve a route without dispatching. --planner runs the configured planner.
     Plan {
         mission: PathBuf,
@@ -152,8 +164,14 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Init { dir, model } = cmd {
         return init::init(&dir, model);
     }
-    if let Command::Up { dir, model, port } = cmd {
-        return lab::up(&dir, model.as_deref(), port);
+    if let Command::Up {
+        dir,
+        model,
+        port,
+        live,
+    } = cmd
+    {
+        return lab::up(&dir, model.as_deref(), port, live);
     }
     let path = cli.pool.canonicalize()?;
     let state = &path.parent().unwrap().join(".spool");
@@ -194,11 +212,14 @@ fn app(cli: Cli) -> Result<Value> {
     let pool: Pool = read(&path)?;
     pool.validate()?;
     let (path, route, permissions, id) = match cmd {
+        Command::Doctor { permissions } => {
+            return health::doctor(&pool, state, &permissions);
+        }
         Command::Pool => {
             let l = Ledger::load(state)?;
             let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
                 json!({"group":r.group,"units":r.units,"context_bytes":r.context_bytes,"host":r.host,
-                    "disabled":r.disabled,"capabilities":r.capabilities}))).collect();
+                    "disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities}))).collect();
             return Ok(
                 json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,
                 "resources":workers,"actions":pool.actions,"default":pool.default,"ledger":l}),
@@ -213,7 +234,7 @@ fn app(cli: Cli) -> Result<Value> {
             return lab::cycle(
                 &pool,
                 state,
-                &permissions.allow,
+                &permissions,
                 &spec,
                 &out,
                 incumbent.as_deref().map(read).transpose()?,
@@ -228,7 +249,7 @@ fn app(cli: Cli) -> Result<Value> {
             return lab::experiment(
                 &pool,
                 state,
-                &permissions.allow,
+                &permissions,
                 &spec,
                 &out,
                 incumbent.as_deref().map(read).transpose()?,
@@ -256,7 +277,7 @@ fn app(cli: Cli) -> Result<Value> {
     let e = Engine {
         pool: &pool,
         state,
-        grants: &permissions.allow,
+        permissions: &permissions,
         mission: &m,
         files: m.snapshot(path.parent().unwrap())?,
         verifier: m.verifier(path.parent().unwrap())?,
@@ -274,7 +295,7 @@ fn app(cli: Cli) -> Result<Value> {
         let c = choice.unwrap();
         Ok(
             json!({"action":c.action,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
-            "resources":pool.actions[&c.action],"excluded":c.excluded,"dispatched":false}),
+            "resources":pool.actions[&c.action],"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false}),
         )
     }
 }

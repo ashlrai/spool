@@ -16,7 +16,9 @@ from tempfile import TemporaryDirectory
 import asyncssh
 
 ROOT = Path(__file__).resolve().parents[1]
-SPOOL = Path(os.environ.get("SPOOL_BIN", ROOT / "target/debug/spool")).resolve(strict=True)
+SPOOL = Path(os.environ.get("SPOOL_BIN", ROOT / "target/debug/spool")).resolve(
+    strict=True
+)
 BENCH = ROOT / "bench"
 PYTHON = [sys.executable, "-I"]
 PEERS = ("boundary", "reduction")
@@ -29,6 +31,28 @@ async def test(work):
     identity.write_bytes(client.export_private_key("openssh"))
     identity.chmod(0o600)
     seen = []
+    probes = []
+    launched = []
+    unavailable = {"reduction"}
+    writer_events = work / "editor.events"
+    editor = work / "editor.py"
+    editor.write_text(
+        """import json, os, sys
+from pathlib import Path
+
+events = Path(__file__).with_name("editor.events")
+with events.open("a") as log:
+    if sys.argv[2:] == ["--probe"]:
+        if sys.stdin.buffer.read():
+            print("unexpected-input", file=log)
+            raise SystemExit(2)
+        print("probe", file=log)
+        print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+        raise SystemExit(0)
+    print("dispatch", file=log)
+os.execv(sys.executable, [sys.executable, "-I", sys.argv[1], "editor"])
+"""
+    )
 
     class Peer(asyncssh.SSHServer):
         def public_key_auth_supported(self):
@@ -40,10 +64,25 @@ async def test(work):
     def reader(mode):
         async def run(process):
             # Only an exact, fixed command is accepted. Never execute command text.
-            if process.command != f"spool-test-reader {mode}":
+            command = f"spool-test-reader {mode}"
+            if process.command not in (command, command + " --probe"):
+                launched.append("unexpected-command")
                 process.exit(2)
                 return
+            if process.command == command:
+                launched.append(mode)
             raw = await asyncio.wait_for(process.stdin.read(), timeout=5)
+            if process.command == command + " --probe":
+                probes.append((mode, len(raw)))
+                ready = mode not in unavailable
+                reply = {
+                    "version": 1,
+                    "state": "available" if ready else "unavailable",
+                    "evidence": "worker_ready" if ready else "worker_unavailable",
+                }
+                process.stdout.write(json.dumps(reply).encode())
+                process.exit(0)
+                return
             request = json.loads(raw)
             if request["role"] != "reader" or request["writable"]:
                 process.exit(2)
@@ -67,7 +106,9 @@ async def test(work):
     config = work / "ssh_config"
     hosts = work / "known_hosts"
     wrapper = work / "ssh"
-    wrapper.write_text(f'#!/bin/sh\nexec /usr/bin/ssh -F {shlex.quote(str(config))} "$@"\n')
+    wrapper.write_text(
+        f'#!/bin/sh\nexec /usr/bin/ssh -F {shlex.quote(str(config))} "$@"\n'
+    )
     wrapper.chmod(0o700)
     settings = []
     pins = []
@@ -110,7 +151,10 @@ async def test(work):
         )
 
         # Spool sees only this private ssh wrapper and a synthetic home.
-        async def spool(*args):
+        async def spool(*args, refuse=False):
+            probes.clear()
+            launched.clear()
+            writer_events.write_text("")
             process = await asyncio.create_subprocess_exec(
                 SPOOL,
                 *args,
@@ -120,18 +164,58 @@ async def test(work):
                 stderr=asyncio.subprocess.PIPE,
             )
             out, err = await process.communicate()
-            if process.returncode:
-                raise RuntimeError(err.decode())
+            if process.returncode != (2 if refuse else 0):
+                raise RuntimeError(
+                    f"Unexpected exit {process.returncode}: {err.decode()}"
+                )
+            if any(size for _, size in probes):
+                raise RuntimeError("Remote probe received mission data")
+            events = writer_events.read_text().splitlines()
+            if "unexpected-input" in events:
+                raise RuntimeError("Writer probe received mission data")
+            if refuse or args[0] == "plan":
+                if launched or "dispatch" in events:
+                    raise RuntimeError("Readiness check dispatched a worker")
+            elif sorted(launched) != list(PEERS) or events.count("dispatch") != 1:
+                raise RuntimeError("Expected one dispatch per worker")
+            if refuse:
+                if ("reduction", 0) not in probes:
+                    raise RuntimeError(
+                        f"Unavailable reader was never checked: {err.decode()}"
+                    )
+                return None
+            if {peer for peer, _ in probes} != set(PEERS) or "probe" not in events:
+                raise RuntimeError("Live route omitted a readiness check")
             return json.loads(out)
 
-        base = {"group": "lab", "units": 1, "context_bytes": 32768}
-        resources = {m: dict(base, host=m, command=["spool-test-reader", m]) for m in PEERS}
-        resources["editor"] = dict(base, command=[*PYTHON, str(BENCH / "worker.py"), "editor"])
+        def charged():
+            path = work / ".spool" / "capacity.json"
+            if not path.exists():
+                return 0
+            ledger = json.loads(path.read_text())
+            if ledger["pending"]:
+                raise RuntimeError("Unexpected outstanding reservation")
+            return ledger["spent"].get("lab", 0)
+
+        base = {"group": "lab", "units": 1, "context_bytes": 32768, "probe": True}
+        resources = {
+            m: dict(base, host=m, command=["spool-test-reader", m]) for m in PEERS
+        }
+        resources["editor"] = dict(
+            base, command=[*PYTHON, str(editor), str(BENCH / "worker.py")]
+        )
+        # Both endpoints reject this command if the disabled resource is contacted.
+        resources["disabled"] = dict(
+            base, host="boundary", command=["disabled"], disabled=True
+        )
         pool = {
             "version": 1,
             "default": "remote",
             "resources": resources,
-            "actions": {"remote": {"readers": PEERS, "writer": "editor"}},
+            "actions": {
+                "remote": {"readers": PEERS, "writer": "editor"},
+                "off": {"writer": "disabled"},
+            },
             "groups": {"lab": {"slots": 2, "limit": 6, "billing": "local"}},
         }
         (work / "pool.json").write_text(json.dumps(pool))
@@ -152,15 +236,36 @@ async def test(work):
                 "budget": 3,
                 "timeout_ms": 10000,
                 "verify": [*PYTHON, str(BENCH / "check.py"), str(cases)],
+                "verify_files": [str(BENCH / "check.py"), str(cases)],
             }
             (work / "mission.json").write_text(json.dumps(mission))
             seen.clear()
-            result = await spool("run", "mission.json", "--id", name, "--allow", "ssh")
+            flags = ("mission.json", "--live", "--allow", "ssh")
+            if unavailable:
+                await spool("plan", *flags, refuse=True)
+                if charged() != 0:
+                    raise RuntimeError("Rejected live plan consumed units")
+                await spool("run", *flags, "--id", "offline", refuse=True)
+                if charged() != 0:
+                    raise RuntimeError("Unavailable route consumed units")
+                print(
+                    json.dumps({"status": "unavailable", "dispatches": 0, "units": 0})
+                )
+                unavailable.clear()
+            before = charged()
+            plan = await spool("plan", *flags)
+            if plan["action"] != "remote" or plan["dispatched"] or charged() != before:
+                raise RuntimeError("Live plan did not preserve capacity")
+            result = await spool("run", *flags, "--id", name)
+            if charged() != before + 3:
+                raise RuntimeError("Expected only the worker dispatches to be charged")
             if sorted(seen) != [(peer, peer == winner) for peer in PEERS]:
                 raise RuntimeError(f"Unexpected reader evidence {seen}")
             if result["status"] != "verified" or result["units"] != 3:
                 raise RuntimeError(f"Unverified result for {name}")
-            if (Path(result["candidate"]) / "solution.py").read_text() != task["reference"]:
+            if (Path(result["candidate"]) / "solution.py").read_text() != task[
+                "reference"
+            ]:
                 raise RuntimeError(f"Wrong patch for {name}")
             if (work / "solution.py").read_text() != task["source"]:
                 raise RuntimeError(f"Input changed for {name}")

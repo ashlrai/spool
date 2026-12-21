@@ -89,8 +89,12 @@ def apply(source, briefs):
 
 def main():
     mode = sys.argv[1]
-    req = json.load(sys.stdin)
     roles = {"quick": "writer", "boundary": "reader", "reduction": "reader", "editor": "writer"}
+    if sys.argv[2:] == ["--probe"] and mode in roles:
+        print(json.dumps(dict(version=1, state="available", evidence="worker_ready",
+                              billing_class="local")))
+        return 0
+    req = json.load(sys.stdin)
     if req["version"] != 1 or req["role"] != roles[mode]:
         return 2
     path = "solution.py"

@@ -3,6 +3,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -183,15 +184,20 @@ class AdapterTests(unittest.TestCase):
         requests = []
 
         class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.respond(None)
+
             def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                self.respond(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+
+            def respond(self, body):
                 requests.append((self.path, self.headers, body))
                 self.send_response(status)
-                self.send_header("Location", "http://127.0.0.1:1")  # Never follow.
+                self.send_header("Location", "/redirect")  # Never follow.
                 self.end_headers()
-                self.wfile.write(
-                    json.dumps(payload(body) if callable(payload) else payload).encode()
-                )
+                output = payload(body) if callable(payload) else payload
+                if output is not None:
+                    self.wfile.write(json.dumps(output).encode())
 
             def log_message(self, *args):
                 pass
@@ -203,6 +209,150 @@ class AdapterTests(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
         return str(server.server_port), requests
+
+    def observe(self, billing, state, evidence, *args):
+        result = subprocess.run(
+            [sys.executable, "-I", worker.__file__, *args, "--probe"],
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(
+            json.loads(result.stdout),
+            dict(version=1, state=state, evidence=evidence, billing_class=billing),
+        )
+
+    def test_probe_cli_never_launches_or_reads_account(self):
+        self.observe("subscription", "unavailable", "cli_missing", "codex", "--allow-remote")
+        for name in ("codex", "claude", "grok", "devin"):
+            self.fake_cli(name, 'from pathlib import Path;(Path.home() / "called").touch()')
+        for name in ("codex", "claude", "grok"):
+            self.observe("subscription", "available", "cli_present", name, "--allow-remote")
+        self.observe("subscription", "unavailable", "settings_missing", "glm", "--allow-remote")
+        self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
+        self.observe("subscription", "available", "cli_present", "glm", "--allow-remote")
+        workspace = self.home / "empty"
+        args = ("devin", "--allow-remote", "--devin-workspace", str(workspace))
+        self.observe("subscription", "unavailable", "workspace_invalid", *args)
+        workspace.mkdir()
+        self.observe("subscription", "available", "cli_present", *args)
+        (workspace / "used").touch()
+        self.observe("subscription", "unavailable", "workspace_invalid", *args)
+        self.observe("subscription", "unavailable", "placeholder", *args[:-1], "/REPLACE/temp")
+        del self.env["HOME"]
+        self.observe("subscription", "unavailable", "settings_missing", "codex", "--allow-remote")
+        self.expect_failure(self.invoke("codex", "--probe"))
+        self.assertFalse((self.home / "called").exists())
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_api_probe_reports_presence_only(self):
+        with (
+            patch("http.client.HTTPSConnection") as https,
+            patch("http.client.HTTPConnection") as http,
+            patch("signal.signal"),
+        ):
+            for name in ("openai", "anthropic", "xai"):
+                for present, evidence in ((False, "settings_missing"), (True, "settings_present")):
+                    if present:
+                        os.environ[name.upper() + "_API_KEY"] = "KEY_STUB"
+                    with (
+                        patch.object(
+                            sys,
+                            "argv",
+                            [
+                                "worker",
+                                name,
+                                "--model",
+                                "private-model",
+                                "--allow-remote",
+                                "--probe",
+                            ],
+                        ),
+                        patch("builtins.print") as output,
+                    ):
+                        worker.main()
+                        output.assert_called_once()
+                        self.assertEqual(
+                            json.loads(output.call_args.args[0]),
+                            {
+                                "version": 1,
+                                "billing_class": "api",
+                                "state": "available" if present else "unavailable",
+                                "evidence": evidence,
+                            },
+                        )
+            https.assert_not_called()
+            http.assert_not_called()
+
+    def test_probe_loopback_exact_names_only(self):
+        self.env.update(HTTP_PROXY="http://127.0.0.1:1", OPENAI_API_KEY="KEY_STUB")
+        for provider, inventory, model, state, evidence in [
+            ("local", {"data": [{"id": "org/m"}]}, "org/m", "available", "model_listed"),
+            ("local", {"data": [{"id": "org/m"}]}, "m", "unavailable", "model_missing"),
+            ("local", {"data": [{"id": "org/m"}]}, "default_model", "unknown", "inventory_unknown"),
+            (
+                "local",
+                {"data": [{"id": "default_model"}]},
+                "default_model",
+                "available",
+                "model_listed",
+            ),
+            ("ollama", {"models": [{"name": "m:latest"}]}, "m", "available", "model_listed"),
+            ("ollama", {"models": [{"model": "m"}]}, "m:latest", "available", "model_listed"),
+            ("ollama", {"models": [{"name": "m:7b"}]}, "m", "unavailable", "model_missing"),
+            ("ollama", {"models": []}, "m:7b", "unavailable", "model_missing"),
+        ]:
+            with self.subTest(model=model, inventory=inventory):
+                port, requests = self.serve(inventory)
+                self.observe("local", state, evidence, provider, "--model", model, "--port", port)
+                ((path, headers, body),) = requests
+                self.assertIsNone(body)
+                self.assertEqual(path, "/v1/models" if provider == "local" else "/api/tags")
+                self.assertNotIn("Authorization", headers)
+                self.assertNotIn("KEY_STUB", str(headers))
+
+    def test_probe_incomplete_or_redirected_inventory_is_unknown(self):
+        for status, data in [
+            (200, {"data": [{}]}),
+            (200, {"data": [], "has_more": True}),
+            (200, {"data": "bad"}),
+            (200, {"error": "PRIVATE_STDERR", "data": []}),
+            (302, {"data": [{"id": "m"}]}),
+            (404, {}),
+            (200, {"padding": "X" * worker.LIMIT, "data": [{"id": "m"}]}),
+        ]:
+            port, requests = self.serve(data, status)
+            self.observe(
+                "local", "unknown", "inventory_unknown", "local", "--port", port, "--model", "m"
+            )
+            self.assertEqual(len(requests), 1)
+
+    def test_probe_missing_server_deadline_and_placeholder(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))  # Reserved but not listening.
+            self.observe(
+                "local",
+                "unavailable",
+                "server_unreachable",
+                "local",
+                "--port",
+                str(sock.getsockname()[1]),
+                "--model",
+                "m",
+            )
+
+        def delay(_):
+            threading.Event().wait(3)
+
+        port, requests = self.serve(delay)
+        args = ("ollama", "--port", port, "--model")
+        self.observe("local", "unavailable", "placeholder", *args, "OLLAMA_MODEL")
+        self.assertFalse(requests)
+        self.observe("local", "unavailable", "server_unreachable", *args, "m")
+        self.assertEqual(len(requests), 1)
 
     def test_real_loopback_services(self):
         self.env.update(OPENAI_API_KEY="KEY_STUB", HTTP_PROXY="http://127.0.0.1:1")

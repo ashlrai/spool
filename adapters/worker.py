@@ -6,7 +6,9 @@ import http.client
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -184,6 +186,10 @@ def api_result(provider, data):
     return message["content"], tokens
 
 
+def empty_workspace(path):
+    return path.is_absolute() and path.is_dir() and not any(path.iterdir())
+
+
 def cli_request(args, task, role, tmp):
     provider = args.provider
     # Dedicated local sign-ins only. Do not pass ambient API credentials or
@@ -270,7 +276,7 @@ def cli_request(args, task, role, tmp):
         else:
             cwd = args.devin_workspace
             require(
-                cwd.is_absolute() and cwd.is_dir() and not any(cwd.iterdir()),
+                empty_workspace(cwd),
                 "Devin requires an empty pre-trusted directory with an absolute path",
             )
             config = {
@@ -338,6 +344,9 @@ def options():
     parser.add_argument("provider", choices=(*LOCAL, *API, *CLI))
     parser.add_argument("--model", help="model ID (required for HTTP providers)")
     parser.add_argument("--port", type=int, help="loopback port only")
+    parser.add_argument(
+        "--probe", action="store_true", help="check prerequisites without inference"
+    )
     parser.add_argument("--devin-workspace", type=Path, help="empty, pre-trusted directory")
     parser.add_argument(
         "--allow-remote", action="store_true", help="allow off-host inference and possible charges"
@@ -374,6 +383,105 @@ def options():
     return args
 
 
+def local_inventory(args):
+    """Check only an exact ID, using one unauthenticated loopback GET."""
+    ollama = args.provider == "ollama"
+    conn = http.client.HTTPConnection(
+        "127.0.0.1", args.port or LOCAL[args.provider], timeout=min(args.timeout, 2)
+    )
+    try:
+        conn.request("GET", "/api/tags" if ollama else "/v1/models")
+        response = conn.getresponse()
+        require(response.status == 200)
+        expected = response.length
+        require(expected is None or 0 <= expected <= LIMIT)
+        raw = response.read(LIMIT + 1)
+        require(len(raw) <= LIMIT and (expected is None or expected == len(raw)))
+    finally:
+        conn.close()
+
+    data = decode(raw)
+    require(isinstance(data, dict) and "error" not in data)
+    rows = data["models" if ollama else "data"]
+    require(isinstance(rows, list))
+
+    def canonical(name):
+        require(isinstance(name, str) and name.strip() and name.isprintable())
+        # Ollama defaults to latest only when the final path segment has no tag.
+        if ollama and ":" not in name.rsplit("/", 1)[-1]:
+            return name + ":latest"
+        return name
+
+    names = set()
+    for row in rows:
+        require(isinstance(row, dict))
+        names.add(canonical(row.get("name", row.get("model")) if ollama else row["id"]))
+    if canonical(args.model) in names:
+        return "available", "model_listed"
+    # Unlisted server aliases and incomplete lists cannot establish absence.
+    if (not ollama and args.model == "default_model") or any(
+        data.get(k) for k in ("has_more", "next", "next_page", "next_page_token")
+    ):
+        return "unknown", "inventory_unknown"
+    return "unavailable", "model_missing"
+
+
+def prerequisites(args):
+    if args.model in {
+        "MODEL_ID",
+        "LOCAL_MODEL",
+        "OLLAMA_MODEL",
+        "GLM_MODEL",
+        "OPENAI_MODEL",
+        "ANTHROPIC_MODEL",
+        "XAI_MODEL",
+    } or (args.devin_workspace and str(args.devin_workspace).startswith("/REPLACE/")):
+        return "unavailable", "placeholder"
+    if args.provider in LOCAL:
+        try:
+            return local_inventory(args)
+        except (ConnectionRefusedError, TimeoutError, socket.timeout):
+            return "unavailable", "server_unreachable"
+        except (Refusal, KeyError, ValueError, RecursionError, OSError, http.client.HTTPException):
+            return "unknown", "inventory_unknown"
+
+    # No sign-in status checks, CLI startup, or off-host API requests.
+    try:
+        if args.provider in API:
+            key(args.provider.upper() + "_API_KEY")
+            return "available", "settings_present"
+        key("HOME")
+        key("PATH")
+        if args.provider == "glm":
+            key("ZAI_CODING_PLAN_KEY")
+    except Refusal:
+        return "unavailable", "settings_missing"
+    if args.provider == "devin":
+        try:
+            require(empty_workspace(args.devin_workspace))
+        except (Refusal, OSError):
+            return "unavailable", "workspace_invalid"
+    binary = shutil.which("claude" if args.provider == "glm" else args.provider)
+    if not binary or not Path(binary).is_file():
+        return "unavailable", "cli_missing"
+    return "available", "cli_present"
+
+
+def probe(args):
+    # A socket timeout alone would restart with each byte of a slow response.
+    signal.setitimer(signal.ITIMER_REAL, min(args.timeout, 2))
+    try:
+        state, evidence = prerequisites(args)
+    except OSError:
+        state, evidence = "unknown", "inventory_unknown"
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    billing = (
+        "local" if args.provider in LOCAL else "api" if args.provider in API else "subscription"
+    )
+    print(json.dumps(dict(version=1, state=state, evidence=evidence, billing_class=billing)))
+
+
 def deadline(*_):
     raise TimeoutError
 
@@ -381,6 +489,8 @@ def deadline(*_):
 def main():
     args = options()
     signal.signal(signal.SIGALRM, deadline)
+    if args.probe:
+        return probe(args)
     signal.alarm(args.timeout)
     raw = sys.stdin.buffer.read(LIMIT + 1)
     require(len(raw) <= LIMIT, "request too large")

@@ -1,6 +1,6 @@
 # Run a first repair across three Macs
 
-One Mac coordinates the work. A Mac mini and Mac Studio each read the same
+One Mac coordinates the work. Two others each read the same
 small Python file in parallel and return a short finding. A model on the
 coordinator reads both findings and proposes an edit. Only the coordinator
 checks the candidate. The peers need Python 3.9+, an SSH account and their
@@ -16,17 +16,20 @@ inference and can return structured JSON.
 ```sh
 spool init spool-home --model MODEL_ID
 cd spool-home
-spool pool
-spool plan mission.json --action ollama
+spool doctor
+spool doctor --live
+spool plan mission.json --action ollama --live
 ```
 
 Initialization creates a fresh private directory without contacting workers.
 Omitting `--model` leaves every resource disabled. Passing it enables only
-the coordinator's Ollama worker. A plan checks configured eligibility.
-To see whether the model can actually make the edit, run the mission.
+the coordinator's Ollama worker. `spool doctor` checks configuration and
+the ledger offline. With `--live`, look for `model_listed` on the Ollama
+route. This checks the local inventory without generating a response.
+To test a real edit, run the mission.
 
 ```sh
-spool run mission.json --id first --action ollama
+spool run mission.json --id first --action ollama --live
 spool status first
 spool trace first
 ```
@@ -40,6 +43,7 @@ the directory.
 
 ## Connect two readers
 
+The example aliases work equally well for two more MacBooks.
 Use two SSH aliases in the coordinator's `~/.ssh/config`. Substitute the
 actual names and accounts of machines you administer.
 
@@ -81,9 +85,14 @@ that Mac and set `disabled` to `false` for both. If you initialized without
 a model, configure and enable `resources.ollama` as well. No API keys or
 SSH credentials belong in this file.
 
+New pools opt in to checks with `"probe": true`. For an older setup, upgrade
+`worker.py` on all three Macs before adding that field to each resource.
+Check the readers over SSH before sending the source.
+
 ```sh
-spool plan mission.json --action three-macs --allow ssh
-spool run mission.json --id trio --action three-macs --allow ssh
+spool doctor --live --allow ssh
+spool plan mission.json --action three-macs --allow ssh --live
+spool run mission.json --id trio --action three-macs --allow ssh --live
 spool trace trio
 spool status trio
 ```
@@ -115,8 +124,11 @@ worker's own environment on its host.
 | `mini-codex`, `studio-claude` | Sign in on the appropriate peer and confirm the CLI is on its SSH path | `ssh,subscription` |
 
 The `peer-review` action uses those two CLI peers and the local Ollama
-writer. Inspect it with `spool plan mission.json --action peer-review --allow ssh,subscription`.
-A corresponding run sends source to the peers and may incur provider charges.
+writer. Check the CLI prerequisites with `spool doctor --live --allow ssh,subscription`.
+A [probe](providers.md#check-one-worker-without-sending-a-task) can find a
+CLI without confirming sign-in or remaining quota. Preview the route with
+`spool plan mission.json --action peer-review --allow ssh,subscription --live`.
+Running it sends source to the peers and may incur provider charges.
 
 Each local CLI and its matching peer share one subscription group. That
 limits both routes together to one simultaneous call on this coordinator.

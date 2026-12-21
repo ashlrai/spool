@@ -1,4 +1,9 @@
-use crate::{spec::*, store::*, transport::invoke};
+use crate::{
+    health,
+    spec::*,
+    store::*,
+    transport::{invoke, worker},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use std::{fs, path::Path, thread, time::Instant};
@@ -6,7 +11,7 @@ use std::{fs, path::Path, thread, time::Instant};
 pub struct Engine<'a> {
     pub pool: &'a Pool,
     pub state: &'a Path,
-    pub grants: &'a [String],
+    pub permissions: &'a crate::Permissions,
     pub mission: &'a Mission,
     pub files: Map<String>,
     pub verifier: Map<String>,
@@ -16,14 +21,14 @@ pub struct Choice {
     pub action: String,
     pub policy: String,
     pub excluded: Map<String>,
+    pub observations: Map<health::Observation>,
 }
 
 impl Engine<'_> {
     fn allowed(&self, id: &str) -> Result<()> {
         let r = &self.pool.resources[id];
-        let billing = &self.pool.groups[&r.group].billing;
+        health::authorize(self.pool, self.permissions, id)?;
         let m = self.mission;
-        ensure!(!r.disabled, "resource disabled: {id}");
         ensure!(
             m.allow_resources.is_empty() || m.allow_resources.iter().any(|x| x == id),
             "outside mission allowlist: {id}"
@@ -31,14 +36,6 @@ impl Engine<'_> {
         ensure!(
             m.requires.iter().all(|need| r.capabilities.contains(need)),
             "capability missing: {id}"
-        );
-        ensure!(
-            billing == "local" || self.grants.contains(billing),
-            "requires --allow {billing}"
-        );
-        ensure!(
-            r.host.is_none() || self.grants.iter().any(|x| x == "ssh"),
-            "requires --allow ssh"
         );
         Ok(())
     }
@@ -94,8 +91,8 @@ impl Engine<'_> {
                 excluded.insert(name.clone(), err.to_string());
             }
         }
-        let (name, revision) = if let Some(id) = forced {
-            (id.to_owned(), hash(&("fixed", id))?)
+        let pinned = if let Some(id) = forced {
+            Some((id.to_owned(), hash(&("fixed", id))?))
         } else if planner {
             ensure!(!pool.planner.is_empty(), "pool has no planner");
             let input = serde_json::to_vec(
@@ -110,19 +107,49 @@ impl Engine<'_> {
                 action: String,
             }
             let decision: Decision = serde_json::from_slice(&out.stdout)?;
-            (decision.action, hash(&pool.planner)?)
+            Some((decision.action, hash(&pool.planner)?))
         } else if let Some(p) = policy {
             ensure!(
                 p.version == 1 && p.pool_sha256 == hash(pool)?,
                 "policy belongs to another pool revision"
             );
-            (
+            Some((
                 p.routes
                     .get(&self.mission.family)
                     .unwrap_or(&pool.default)
                     .clone(),
                 hash(p)?,
-            )
+            ))
+        } else {
+            None
+        };
+        // Only automatic routing may consider an alternate action. A pinned
+        // policy, model planner or explicit action never expands its scope.
+        let candidates: Vec<_> = pool
+            .actions
+            .iter()
+            .filter(|(id, _)| {
+                !excluded.contains_key(*id) && pinned.as_ref().is_none_or(|(name, _)| name == *id)
+            })
+            .collect();
+        let observations = health::inspect(
+            pool,
+            self.permissions,
+            candidates
+                .iter()
+                .flat_map(|(_, a)| a.readers.iter().chain([&a.writer])),
+        );
+        for (id, a) in candidates {
+            if let Err(err) = health::require(
+                &observations,
+                self.permissions,
+                a.readers.iter().chain([&a.writer]),
+            ) {
+                excluded.insert(id.clone(), err.to_string());
+            }
+        }
+        let (name, revision) = if let Some(selection) = pinned {
+            selection
         } else {
             let free = pool.actions.keys().filter(|k| !excluded.contains_key(*k));
             let id = if excluded.contains_key(&pool.default) {
@@ -151,36 +178,13 @@ impl Engine<'_> {
             action: name,
             policy: revision,
             excluded,
+            observations,
         })
     }
 
     fn call(&self, id: &str, input: &[u8], role: &str) -> Result<Reply> {
         let r = &self.pool.resources[id];
-        let mut argv = vec![];
-        let mut env = r.env.clone();
-        if let Some(alias) = &r.host {
-            argv = vec![
-                "ssh".into(),
-                "-T".into(),
-                "-oBatchMode=yes".into(),
-                "-oStrictHostKeyChecking=yes".into(),
-                "-oConnectTimeout=10".into(),
-                "-oForwardAgent=no".into(),
-                "--".into(),
-                alias.clone(),
-            ];
-            env = vec!["HOME".into(), "SSH_AUTH_SOCK".into()];
-        }
-        argv.extend(r.command.clone());
-        let work = tempfile::tempdir()?;
-        let out = invoke(
-            &argv,
-            work.path(),
-            input,
-            self.mission.timeout_ms,
-            MAX,
-            &env,
-        )?;
+        let out = worker(r, Some((input, self.mission.timeout_ms)))?;
         ensure!(out.success, "worker {id} exited with {:?}", out.code);
         let mut reply: Reply = serde_json::from_slice(&out.stdout)
             .map_err(|_| anyhow::anyhow!("invalid worker reply from {id}"))?;
@@ -234,12 +238,31 @@ impl Engine<'_> {
             rec.units + units <= u64::from(self.mission.budget),
             "mission budget exhausted"
         );
+        // Recheck the writer before paying for readers and again at handoff.
+        // Never wait for a process while holding the shared capacity lock.
+        let writer = &self.pool.actions[&rec.action].writer;
+        self.allowed(writer)?;
+        let required = || keys.iter().chain((role == "reader").then_some(writer));
+        let observations = health::inspect(self.pool, self.permissions, required());
+        if self.permissions.live {
+            rec.event(
+                dir,
+                "probe",
+                json!({"role":role,"step":step,"observations":observations}),
+            )?;
+        }
         change(self.state, |l| {
+            health::require(&observations, self.permissions, required())?;
             ensure!(
                 !l.pending.contains_key(&rec.id),
                 "dispatch outcome unknown, do not replay"
             );
             let groups = l.stage(self.pool, keys)?;
+            if role == "reader" {
+                // A competing run may have consumed the writer's last slot
+                // during probes. Project the handoff without charging for it.
+                l.clone().stage(self.pool, std::slice::from_ref(writer))?;
+            }
             l.pending.insert(
                 rec.id.clone(),
                 Reservation {
@@ -348,13 +371,14 @@ impl Engine<'_> {
                 pool_sha256: pool_sha,
                 policy_sha256: c.policy,
                 action: c.action,
+                live: self.permissions.live,
                 status: "running".into(),
                 units: 0,
                 events: vec![],
                 candidate_sha256: None,
                 replies: Map::new(),
             };
-            record.event(&dir,"plan",json!({"action":record.action,"policy_sha256":record.policy_sha256,"pool_sha256":record.pool_sha256,"input_sha256":record.input_sha256,"excluded":c.excluded}))?;
+            record.event(&dir,"plan",json!({"action":record.action,"policy_sha256":record.policy_sha256,"pool_sha256":record.pool_sha256,"input_sha256":record.input_sha256,"excluded":c.excluded,"live":record.live,"observations":c.observations}))?;
             record
         } else {
             let previous: Record = read(&path)?;
@@ -377,7 +401,14 @@ impl Engine<'_> {
             if previous.status != "running" {
                 return Ok(previous);
             }
-            previous
+            ensure!(
+                !previous.live || self.permissions.live,
+                "resume requires --live"
+            );
+            Record {
+                live: self.permissions.live,
+                ..previous
+            }
         };
         if !rec.events.iter().any(|e| e["event"] == "baseline") {
             let passed = self.check(&self.files)?;
