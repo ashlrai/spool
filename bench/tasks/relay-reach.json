@@ -1,0 +1,142 @@
+{
+  "id": "relay-reach",
+  "split": "train",
+  "family": "topology",
+  "goal": "Count distinct nodes other than start reachable from start by following at most hops directed links. Each link is a [from, to] pair of case-sensitive node names. Repeated links, loops, cycles and an empty link list are valid. The start name may be absent from the links. The integer hops is nonnegative.",
+  "source": "def solve(links, start, hops):\n    seen = {start}\n    frontier = {start}\n    distance = 0\n    while frontier and distance <= hops:\n        frontier = {v for u, v in links if u in frontier} - seen\n        seen.update(frontier)\n        distance += 1\n    return len(seen) - 1\n",
+  "reference": "def solve(links, start, hops):\n    seen = {start}\n    frontier = {start}\n    distance = 0\n    while frontier and distance < hops:\n        frontier = {v for u, v in links if u in frontier} - seen\n        seen.update(frontier)\n        distance += 1\n    return len(seen) - 1\n",
+  "mutant": "def solve(links, start, hops):\n    seen = {start}\n    frontier = {start}\n    distance = 0\n    while frontier and distance < hops:\n        frontier = {u for u, v in links if v in frontier} - seen\n        seen.update(frontier)\n        distance += 1\n    return len(seen) - 1\n",
+  "cases": [
+    {
+      "args": [
+        [],
+        "a",
+        2
+      ],
+      "expected": 0
+    },
+    {
+      "args": [
+        [
+          [
+            "a",
+            "b"
+          ]
+        ],
+        "a",
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "args": [
+        [
+          [
+            "b",
+            "a"
+          ]
+        ],
+        "a",
+        2
+      ],
+      "expected": 0
+    },
+    {
+      "args": [
+        [
+          [
+            "a",
+            "b"
+          ],
+          [
+            "b",
+            "c"
+          ]
+        ],
+        "a",
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "args": [
+        [
+          [
+            "a",
+            "b"
+          ],
+          [
+            "a",
+            "b"
+          ],
+          [
+            "a",
+            "a"
+          ]
+        ],
+        "a",
+        3
+      ],
+      "expected": 1
+    },
+    {
+      "args": [
+        [
+          [
+            "x",
+            "y"
+          ],
+          [
+            "y",
+            "x"
+          ],
+          [
+            "y",
+            "z"
+          ]
+        ],
+        "x",
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "args": [
+        [
+          [
+            "x",
+            "y"
+          ],
+          [
+            "x",
+            "z"
+          ],
+          [
+            "z",
+            "w"
+          ],
+          [
+            "y",
+            "w"
+          ]
+        ],
+        "x",
+        2
+      ],
+      "expected": 3
+    },
+    {
+      "args": [
+        [
+          [
+            "u",
+            "v"
+          ]
+        ],
+        "s",
+        8
+      ],
+      "expected": 0
+    }
+  ]
+}

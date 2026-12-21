@@ -1,0 +1,103 @@
+{
+  "id": "fair-limit",
+  "split": "test",
+  "family": "capacity",
+  "goal": "Find the largest integer limit from zero through the largest request such that granting each worker the smaller of its request and the limit uses at most budget units in total. The requests are nonnegative integers and budget is a nonnegative integer. Return zero for an empty list.",
+  "source": "def solve(requests, budget):\n    low = 0\n    high = max(requests, default=0)\n    while low < high:\n        mid = (low + high + 1) // 2\n        if sum(min(mid, request) for request in requests) < budget:\n            low = mid\n        else:\n            high = mid - 1\n    return low\n",
+  "reference": "def solve(requests, budget):\n    low = 0\n    high = max(requests, default=0)\n    while low < high:\n        mid = (low + high + 1) // 2\n        if sum(min(mid, request) for request in requests) <= budget:\n            low = mid\n        else:\n            high = mid - 1\n    return low\n",
+  "mutant": "def solve(requests, budget):\n    if not requests:\n        return 0\n    return min(max(requests), budget // len(requests))\n",
+  "cases": [
+    {
+      "args": [
+        [],
+        20
+      ],
+      "expected": 0
+    },
+    {
+      "args": [
+        [
+          7
+        ],
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "args": [
+        [
+          0,
+          0
+        ],
+        6
+      ],
+      "expected": 0
+    },
+    {
+      "args": [
+        [
+          4,
+          4,
+          4
+        ],
+        6
+      ],
+      "expected": 2
+    },
+    {
+      "args": [
+        [
+          1,
+          8,
+          8
+        ],
+        10
+      ],
+      "expected": 4
+    },
+    {
+      "args": [
+        [
+          8,
+          1,
+          2
+        ],
+        9
+      ],
+      "expected": 6
+    },
+    {
+      "args": [
+        [
+          0,
+          3,
+          9
+        ],
+        30
+      ],
+      "expected": 9
+    },
+    {
+      "args": [
+        [
+          1,
+          0,
+          12,
+          12
+        ],
+        18
+      ],
+      "expected": 8
+    },
+    {
+      "args": [
+        [
+          10,
+          10
+        ],
+        3
+      ],
+      "expected": 1
+    }
+  ]
+}

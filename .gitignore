@@ -1,0 +1,10 @@
+# Local runs may contain proprietary source, handoffs and model output.
+.spool/
+.env
+.env.*
+.DS_Store
+__pycache__/
+.venv/
+target/
+/spool-demo/
+/spool-home/

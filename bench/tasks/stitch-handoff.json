@@ -1,0 +1,147 @@
+{
+  "id": "stitch-handoff",
+  "split": "test",
+  "family": "handoff",
+  "goal": "Merge two lists of case-sensitive message ID strings in order. Match the longest suffix of earlier that equals a prefix of later and include that overlap only once. If no nonempty match exists, concatenate the lists. Either list may be empty. Keep all other repetitions.",
+  "source": "def solve(earlier, later):\n    limit = min(len(earlier), len(later))\n    for n in range(limit, 1, -1):\n        if earlier[-n:] == later[:n]:\n            return earlier + later[n:]\n    return earlier + later\n",
+  "reference": "def solve(earlier, later):\n    limit = min(len(earlier), len(later))\n    for n in range(limit, 0, -1):\n        if earlier[-n:] == later[:n]:\n            return earlier + later[n:]\n    return earlier + later\n",
+  "mutant": "def solve(earlier, later):\n    limit = min(len(earlier), len(later))\n    for n in range(1, limit + 1):\n        if earlier[-n:] == later[:n]:\n            return earlier + later[n:]\n    return earlier + later\n",
+  "cases": [
+    {
+      "args": [
+        [],
+        []
+      ],
+      "expected": []
+    },
+    {
+      "args": [
+        [],
+        [
+          "a"
+        ]
+      ],
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "args": [
+        [
+          "k"
+        ],
+        []
+      ],
+      "expected": [
+        "k"
+      ]
+    },
+    {
+      "args": [
+        [
+          "x"
+        ],
+        [
+          "x"
+        ]
+      ],
+      "expected": [
+        "x"
+      ]
+    },
+    {
+      "args": [
+        [
+          "a",
+          "b"
+        ],
+        [
+          "b",
+          "c"
+        ]
+      ],
+      "expected": [
+        "a",
+        "b",
+        "c"
+      ]
+    },
+    {
+      "args": [
+        [
+          "a",
+          "x",
+          "x"
+        ],
+        [
+          "x",
+          "x",
+          "y"
+        ]
+      ],
+      "expected": [
+        "a",
+        "x",
+        "x",
+        "y"
+      ]
+    },
+    {
+      "args": [
+        [
+          "u",
+          "v",
+          "u"
+        ],
+        [
+          "u",
+          "v",
+          "u"
+        ]
+      ],
+      "expected": [
+        "u",
+        "v",
+        "u"
+      ]
+    },
+    {
+      "args": [
+        [
+          "A",
+          "b"
+        ],
+        [
+          "B",
+          "b"
+        ]
+      ],
+      "expected": [
+        "A",
+        "b",
+        "B",
+        "b"
+      ]
+    },
+    {
+      "args": [
+        [
+          "x",
+          "y",
+          "q"
+        ],
+        [
+          "y",
+          "q",
+          "x"
+        ]
+      ],
+      "expected": [
+        "x",
+        "y",
+        "q",
+        "x"
+      ]
+    }
+  ]
+}

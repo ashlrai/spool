@@ -1,0 +1,150 @@
+{
+  "id": "finish-time",
+  "split": "test",
+  "family": "topology",
+  "goal": "Compute the earliest time at which every task is finished with unlimited parallel workers. durations[i] is a nonnegative integer. parents[i] lists the task indices that must all finish before task i starts. Indices are zero-based and each parent index is smaller than i. Both lists have the same length. Work starts at time zero. Return zero if there are no tasks.",
+  "source": "def solve(durations, parents):\n    finished = []\n    for duration, deps in zip(durations, parents):\n        start = min((finished[i] for i in deps), default=0)\n        finished.append(start + duration)\n    return max(finished, default=0)\n",
+  "reference": "def solve(durations, parents):\n    finished = []\n    for duration, deps in zip(durations, parents):\n        start = max((finished[i] for i in deps), default=0)\n        finished.append(start + duration)\n    return max(finished, default=0)\n",
+  "mutant": "def solve(durations, parents):\n    finished = []\n    for duration, deps in zip(durations, parents):\n        start = max((finished[i] for i in deps), default=0)\n        finished.append(start + duration)\n    return finished[-1] if finished else 0\n",
+  "cases": [
+    {
+      "args": [
+        [],
+        []
+      ],
+      "expected": 0
+    },
+    {
+      "args": [
+        [
+          0
+        ],
+        [
+          []
+        ]
+      ],
+      "expected": 0
+    },
+    {
+      "args": [
+        [
+          7,
+          2
+        ],
+        [
+          [],
+          []
+        ]
+      ],
+      "expected": 7
+    },
+    {
+      "args": [
+        [
+          2,
+          3,
+          4
+        ],
+        [
+          [],
+          [
+            0
+          ],
+          [
+            1
+          ]
+        ]
+      ],
+      "expected": 9
+    },
+    {
+      "args": [
+        [
+          3,
+          8,
+          1
+        ],
+        [
+          [],
+          [],
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "expected": 9
+    },
+    {
+      "args": [
+        [
+          3,
+          5,
+          4,
+          7
+        ],
+        [
+          [],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            1,
+            2
+          ]
+        ]
+      ],
+      "expected": 15
+    },
+    {
+      "args": [
+        [
+          4,
+          0,
+          6,
+          2
+        ],
+        [
+          [],
+          [
+            0
+          ],
+          [
+            1
+          ],
+          []
+        ]
+      ],
+      "expected": 10
+    },
+    {
+      "args": [
+        [
+          3,
+          5,
+          2,
+          3,
+          1
+        ],
+        [
+          [],
+          [],
+          [
+            0
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            0
+          ]
+        ]
+      ],
+      "expected": 8
+    }
+  ]
+}

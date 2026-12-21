@@ -1,0 +1,106 @@
+# Spool
+
+**Give coding agents a pool of machines, a test to pass, and a budget. Learn which team to send next time.**
+
+Spool is a Rust CLI for macOS and Linux. A single writer can tackle a small
+fix. For harder work, readers on other machines can investigate in parallel
+and hand short findings to the writer. A separate command checks the proposed
+files in a fresh directory. Your checkout stays unchanged.
+
+[First run](#try-it-offline) · [Three Macs](docs/three-macs.md) · [Providers](docs/providers.md) · [Agent API](docs/protocol.md) · [Train a planner](training/README.md) · [Design](docs/design.md)
+
+## Try it offline
+
+Use Rust 1.89+ and Python 3.9+. The build downloads Rust dependencies.
+The demo needs no model, account, daemon or network connection.
+
+```sh
+git clone https://github.com/ashlrai/spool.git
+cd spool
+cargo install --locked --path .
+spool up spool-demo
+spool trace next --pool spool-demo/pool.json
+diff -u spool-demo/next/solution.py spool-demo/.spool/runs/next/candidate/solution.py
+```
+
+The final diff shows why a stage was starting early. It needs to wait for the
+last prerequisite. A diff exit code of 1 means the files differ.
+
+```diff
+ def solve(times):
+-    return min((t for t in times if t >= 0), default=0)
++    return max((t for t in times if t >= 0), default=0)
+```
+
+### What just ran?
+
+Spool checked that each of six exercises rejects the original bug and a
+plausible wrong repair. It ran two strategies on three training tasks, then
+compared the learned routing table with the single-writer control on three
+different tasks. Finally it loaded the selected policy for a seventh repair.
+
+| Strategy on the three comparison tasks | Verified repairs | Dispatch units |
+| --- | ---: | ---: |
+| Always use the quick writer | 1/3 | 3 |
+| Choose a writer or two readers and an editor by task family | 3/3 | 7 |
+
+These are repeatable examples with rule-based Python workers. The extra
+repairs cost four more calls. The sample is too small to predict live model
+performance. Inspect `spool-demo/trial/report.json` for every pair and
+`spool-demo/trial/active.json` for the selected routes.
+
+## Connect your own compute
+
+```sh
+spool init spool-home
+cd spool-home
+spool pool
+```
+
+This writes an editable pool, a standalone Python adapter and a small
+repair mission. All workers start disabled. With Ollama already serving
+a local model, use `spool init spool-home --model MODEL_ID` in a fresh
+directory to enable just that worker. Then run these commands inside it.
+
+```sh
+spool plan mission.json --action ollama
+spool run mission.json --id first --action ollama
+spool status first
+```
+
+* [Connect three computers](docs/three-macs.md) with two SSH readers and a
+  local writer. Each machine keeps its own provider sign-in.
+* [Configure providers](docs/providers.md) for Codex, Claude Code, Grok,
+  Devin CLI, GLM Coding Plan, OpenAI, Anthropic, xAI, Ollama or an
+  OpenAI-compatible loopback server. An arbitrary program can implement
+  the same [stdin/stdout protocol](docs/protocol.md).
+* [Run a series of experiments](docs/protocol.md#improve-over-multiple-rounds)
+  with `spool cycle`. A winning policy becomes the next round's control.
+  A rejected challenger stays on disk alongside its evidence.
+* [Fine-tune MiniLM on CPU](training/README.md) using paired, locally verified
+  outcomes. The optional model can propose an action. Spool checks whether
+  the requested workers are eligible before dispatch.
+
+## Operating boundary
+
+Use trusted configurations, commands and verifiers. **A temporary directory
+is not a sandbox.** A verifier that runs suggested code needs an external
+sandbox for untrusted work. Send only files you intend each selected provider
+to receive. Keep local run records and training outputs private.
+
+Spool limits concurrent work and counts declared units against a shared
+ledger. It cannot determine provider entitlements, balances or overage fees.
+Remote and subscription routes can cost money. Uncertain dispatches stay
+reserved until reconciled. See [recovery](docs/protocol.md#recover-a-run).
+
+The current loop improves routing and returns checked candidates. It does
+not merge changes, publish releases, administer accounts or run a public
+multi-tenant cluster.
+
+## Contribute
+
+Start with [the contributor guide](CONTRIBUTING.md). A useful first change is
+a small failing task with an independent check and a convincing wrong answer.
+See [the evaluation protocol](docs/evaluation.md) for how to compare it.
+
+[MIT](LICENSE) · Built by [AshlrAI](https://github.com/ashlrai)

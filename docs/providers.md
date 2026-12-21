@@ -1,0 +1,124 @@
+# Connect a model or coding CLI
+
+Each machine runs [one Python file](../adapters/worker.py) with Python 3.9+
+on macOS or Linux. The worker receives a Spool request on stdin and returns a
+brief and proposed edits on stdout. Spool checks the edits separately. The
+provider receives the goal, selected files, writable names, previous briefs and
+feedback. Choose files that the provider is allowed to see.
+
+## Try a local model
+
+With a trusted OpenAI-compatible server already listening on loopback, replace
+`MODEL_ID` with a model it serves. This sends a small reader task to that server.
+
+```sh
+python3 -I adapters/worker.py local --port 8000 --model MODEL_ID <<'JSON'
+{"version":1,"role":"reader","goal":"Find the bug in double","files":{"x.py":"def double(x): return x + 2\n"},"writable":[],"briefs":[],"feedback":""}
+JSON
+```
+
+A valid response looks like `{"brief":"Use x * 2 for double.","edits":{}}`.
+If the server supplies token usage, the worker adds `tokens`. For an
+[Ollama](https://docs.ollama.com/api/chat) server, substitute
+`ollama --model MODEL_ID` to use port 11434. Both commands connect directly
+to `127.0.0.1`. They send no authorization header and follow no redirects.
+Check the server's own routing before sending private files. A loopback server
+can forward work elsewhere. Use a local model with cloud features disabled.
+
+## Choose the command on each host
+
+In a pool, start each command array with `"python3", "-I", "/absolute/path/to/worker.py"`.
+Append the arguments below as individual strings. Replace the uppercase
+placeholders. Worker commands run outside your project, so use absolute
+paths on the machine that runs the worker.
+
+| Provider | Arguments after the script | Environment names on that host |
+| --- | --- | --- |
+| OpenAI-compatible loopback | `local --model MODEL_ID --port 8000` | None |
+| Ollama | `ollama --model MODEL_ID` | None |
+| [Codex CLI](https://developers.openai.com/codex/cli/reference) | `codex --allow-remote` | `HOME` |
+| [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude --allow-remote` | `HOME` |
+| [Grok Build](https://docs.grok.com/build/cli/reference) | `grok --allow-remote` | `HOME` |
+| [Devin CLI](https://docs.devin.ai/cli/reference/permissions) | `devin --allow-remote --devin-workspace /absolute/trusted-empty-dir` | `HOME` |
+| [GLM Coding Plan through Claude Code](https://docs.z.ai/devpack/tool/claude) | `glm --allow-remote --model MODEL_ID` | `HOME`, `ZAI_CODING_PLAN_KEY` |
+| [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | `openai --allow-remote --model MODEL_ID` | `OPENAI_API_KEY` |
+| [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | `anthropic --allow-remote --model MODEL_ID` | `ANTHROPIC_API_KEY` |
+| [xAI Chat Completions](https://docs.grok.com/developers/rest-api-reference/inference/chat-completions) | `xai --allow-remote --model MODEL_ID` | `XAI_API_KEY` |
+
+For a local worker, list just the necessary names in the resource's `env`.
+Spool provides `PATH`. For an SSH worker, leave `env` empty. Install the
+adapter and sign in or provision the environment on the target Mac. Check that
+its non-interactive `PATH` includes the selected CLI. Keep keys out of pool
+files, shell arguments and requests. Give workers using the same account a
+common pool group so their reservations count against the same limit.
+
+**Every command with `--allow-remote` may send source off-host and incur
+charges.** For a subscription, credit or API group the controller also needs
+the matching `--allow` grant. SSH needs its own grant. Choose the group and
+command together. The runtime trusts the operator's billing and routing
+configuration and cannot inspect what an arbitrary command does.
+
+## Select the right account
+
+* Sign in on each host with the vendor's own CLI. For subscription routes the
+  adapter passes a small environment and drops ambient API keys. Codex uses
+  [ChatGPT login and disabled shell tools](https://developers.openai.com/codex/config-reference).
+  Claude Code disables built-in tools and denies MCP. Grok requests an empty
+  tool list, adds [deny rules](https://docs.grok.com/build/features/permissions),
+  and disables web search and subagents. Devin uses its local CLI with a
+  [deny configuration](https://docs.devin.ai/cli/reference/configuration/config-file)
+  in an **empty directory you have already trusted**. It never starts Devin
+  Cloud. The model behind a local CLI can still be remote.
+* For GLM Lite, use a dedicated Coding Plan key in `ZAI_CODING_PLAN_KEY`
+  and a model your plan supports. [Z.ai limits the subscription to supported
+  tools and scenarios](https://docs.z.ai/devpack/faq). The adapter configures
+  Claude Code for Z.ai per invocation, without changing your usual settings.
+  Check your entitlement for unattended use. There is no fallback to a
+  standard Z.ai API key.
+* For organization credits, use a key scoped to the intended account. When
+  required, pass [OpenAI organization and project IDs](https://developers.openai.com/api/reference/overview/)
+  in `OPENAI_ORGANIZATION_ID` and `OPENAI_PROJECT_ID`, or the
+  [Anthropic workspace ID](https://platform.claude.com/docs/en/api/overview)
+  in `ANTHROPIC_WORKSPACE_ID`. API requests go to fixed HTTPS origins, including [api.grok.com for xAI](https://docs.grok.com/developers/quickstart).
+  Select a model that supports the indicated endpoint and its token limit.
+
+A CLI sign-in or credit group cannot guarantee zero spend. Providers may
+enable paid overage, retries, extra usage or billing after credits expire.
+Set provider-side limits first and verify the funding source. Spool units
+measure dispatch allowances. They do not track dollars or live balances.
+
+## Operating limits
+
+* Use a dedicated worker account or sandbox for CLI adapters. The adapter
+  requests text-only answers. CLI versions, managed hooks, stored settings,
+  MCP servers and provider policies can change actual behavior. Check these
+  before enrolling a machine. Temporary working directories and tool flags
+  provide no OS isolation. CLIs and providers may retain prompts.
+* The worker deadline defaults to 90 seconds. Set `--timeout` to 1–900 seconds
+  and give the controller enough time for startup and transport. The worker
+  makes one provider invocation. A failure or timeout can leave the remote
+  outcome unknown. Inspect provider activity before repeating a request.
+* HTTP providers accept `--max-tokens` from 1 to 65,536, default 4,096. Model
+  limits still apply. The worker caps its JSON input, provider response and
+  wire reply at 2 MiB each. Briefs are truncated to 4,096 UTF-8 bytes.
+  Generated token counts are rejected. CLI usage stays unknown. API usage
+  comes from the response and can omit cached tokens or other billing details.
+* The worker rejects malformed JSON, incomplete HTTP responses, reader edits
+  and writes outside the supplied list. It suppresses CLI diagnostics and
+  raw error bodies. Diagnose failures using a synthetic input on the worker
+  host before retrying real work.
+
+## Check the adapters offline
+
+With Rust dependencies already cached, run the full suite from the repo root.
+
+```sh
+cargo build --locked --offline
+SPOOL_BIN=target/debug/spool python3 -m unittest discover -s adapters -v
+```
+
+The end-to-end test runs two simultaneous readers against a loopback HTTP
+fixture and checks the handoff, verified candidate and trace. Without
+`SPOOL_BIN`, the suite runs the Python tests only. These use fake CLI
+executables, real loopback HTTP and mocked HTTPS. Sign-in, live model
+compatibility and provider billing require separate qualification on each host.

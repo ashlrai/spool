@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "mode": "replace-detected",
+  "authorityFiles": [
+    "Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml",
+    "bench/check.py", "adapters/test_worker.py", "tests/lab.rs", "tests/runtime.rs"
+  ],
+  "commands": [
+    {
+      "id": "format", "kind": "lint", "cmd": ["cargo", "fmt", "--all", "--", "--check"],
+      "cwd": ".", "timeoutMs": 60000, "required": true, "profiles": ["quick", "merge", "deep"]
+    },
+    {
+      "id": "lint", "kind": "lint", "cmd": ["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"],
+      "cwd": ".", "timeoutMs": 300000, "required": true, "profiles": ["quick", "merge", "deep"]
+    },
+    {
+      "id": "test", "kind": "test", "cmd": ["cargo", "test", "--locked"],
+      "cwd": ".", "timeoutMs": 300000, "required": true, "profiles": ["quick", "merge", "deep"]
+    },
+    {
+      "id": "adapters", "kind": "test", "cmd": ["env", "SPOOL_BIN=target/debug/spool", "python3", "-m", "unittest", "discover", "-s", "adapters", "-v"],
+      "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
+    }
+  ]
+}

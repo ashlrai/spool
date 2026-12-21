@@ -1,0 +1,405 @@
+"""Offline worker contract tests. Fake CLI PATH, mock HTTPS and real loopback HTTP."""
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+import worker
+
+REQUEST = {
+    "version": 1,
+    "role": "writer",
+    "goal": "repair the ± sign, ignoring $(date)",
+    "files": {"x.py": "x = -1\n"},
+    "writable": ["x.py"],
+    "briefs": ["sign"],
+    "feedback": "",
+    "controller_only": "DO_NOT_FORWARD",
+}
+ANSWER = {"brief": "positive ±", "edits": {"x.py": "x = 1\n"}}
+CHAT = {
+    "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(ANSWER)}}],
+    "usage": {"total_tokens": 11},
+}
+FAKE_CLI = """
+import json, os, pathlib, sys
+args = sys.argv[1:]
+file = lambda name: pathlib.Path(args[args.index(name)+1])
+prompt = file("--prompt-file").read_text() if "--prompt-file" in args else sys.stdin.read()
+assert "repair the" in prompt and "DO_NOT_FORWARD" not in prompt
+assert all("repair the" not in arg and "KEY_STUB" not in arg for arg in args)
+assert not any(name.endswith("_API_KEY") or name == "ZAI_CODING_PLAN_KEY" for name in os.environ)
+if "--config" in args:
+    policy = json.loads(file("--config").read_text())
+    assert "exec" in policy["permissions"]["deny"] and not policy["subagents_enabled"]
+if "ANTHROPIC_AUTH_TOKEN" in os.environ:
+    assert os.environ["ANTHROPIC_AUTH_TOKEN"] == "KEY_STUB"
+    assert os.environ["ANTHROPIC_BASE_URL"] == "https://api.z.ai/api/anthropic"
+    mode = "glm"
+else:
+    mode = pathlib.Path(sys.argv[0]).name
+pathlib.Path(os.environ["HOME"], "called").write_text(json.dumps([mode, args]))
+print("PRIVATE_STDERR", file=sys.stderr)
+print(%r)
+""" % json.dumps(ANSWER)
+
+
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.home = Path(root.name)
+        # Isolate every child from local CLI installs, accounts and API keys.
+        self.env = {"HOME": root.name, "PATH": root.name}
+
+    def invoke(self, *args, request=REQUEST):
+        return subprocess.run(
+            [sys.executable, worker.__file__, *args],
+            env=self.env,
+            input=json.dumps(request).encode(),
+            capture_output=True,
+            timeout=5,
+        )
+
+    def expect_ok(self, result, **usage):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(json.loads(result.stdout), dict(ANSWER, **usage))
+
+    def expect_failure(self, result):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        for secret in (b"KEY_STUB", b"PRIVATE_STDERR", b"DO_NOT_FORWARD", b"repair the"):
+            self.assertNotIn(secret, result.stderr)
+
+    def fake_cli(self, name, code):
+        path = self.home / name
+        path.write_text("#!" + sys.executable + "\n" + code)
+        path.chmod(0o700)
+
+    def test_cli_isolation_and_flags(self):
+        workspace = self.home / "trusted"
+        workspace.mkdir()
+        self.env.update(
+            ZAI_CODING_PLAN_KEY="KEY_STUB",
+            OPENAI_API_KEY="KEY_STUB",
+            ANTHROPIC_API_KEY="KEY_STUB",
+            XAI_API_KEY="KEY_STUB",
+        )
+        for name, flags in [
+            (
+                "codex",
+                [
+                    "--ignore-user-config",
+                    "read-only",
+                    "shell_tool",
+                    'forced_login_method="chatgpt"',
+                ],
+            ),
+            ("claude", ["--tools", "", "--restricted", "--strict-mcp-config"]),
+            ("glm", ["--tools", "", "--restricted", "--strict-mcp-config"]),
+            ("grok", ["--tools=", "--deny", "MCPTool", "--no-memory", "--no-subagents"]),
+            ("devin", ["--print", "--permission-mode", "auto"]),
+        ]:
+            with self.subTest(provider=name):
+                self.fake_cli("claude" if name == "glm" else name, FAKE_CLI)
+                more = ["--devin-workspace", str(workspace)] if name == "devin" else []
+                self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test", *more))
+                mode, argv = json.loads((self.home / "called").read_text())
+                self.assertEqual(name, mode)
+                self.assertTrue(set(flags) <= set(argv))
+                self.assertNotIn("--cloud", argv)
+                self.assertNotIn("--respect-workspace-trust", argv)
+
+    def test_remote_opt_in(self):
+        self.fake_cli("codex", FAKE_CLI)
+        for name in (*worker.CLI, *worker.API):
+            result = self.invoke(name, "--model", "test")
+            self.expect_failure(result)
+            self.assertIn(b"--allow-remote", result.stderr)
+        self.assertFalse((self.home / "called").exists())
+        self.expect_failure(self.invoke("codex", "--key", "KEY_STUB"))
+        self.expect_failure(self.invoke("ollama", "--model", "foo:cloud"))
+        self.expect_failure(self.invoke("local", "--model", "x", "--port", "0"))
+
+    def test_reject_invalid_inputs_before_dispatch(self):
+        self.fake_cli("claude", FAKE_CLI)
+        for change in (
+            {"role": "admin"},
+            {"version": True},
+            {"files": {"src": 42}},
+            {"writable": ["outside.py"]},
+            {"writable": "x.py"},
+            {"briefs": [{}]},
+            {"feedback": ["x"]},
+        ):
+            self.expect_failure(
+                self.invoke("claude", "--allow-remote", request=dict(REQUEST, **change))
+            )
+        self.assertFalse((self.home / "called").exists())
+
+    def test_refuse_tool_injection_and_generated_usage(self):
+        for proposal in (
+            {"edits": {}, "brief": "no edits"},
+            {"edits": {"out.py": "x"}, "brief": "bad path"},
+            dict(ANSWER, tokens=1),
+            dict(ANSWER, tool_calls=["execute"]),
+        ):
+            with self.assertRaises(worker.Refusal):
+                worker.proposal(REQUEST, json.dumps(proposal), None)
+        with self.assertRaises(worker.Refusal):
+            worker.proposal(dict(REQUEST, role="reader"), json.dumps(ANSWER), None)
+        with self.assertRaises(worker.Refusal):
+            worker.decode('{"x":1,"x":2}')
+        result = worker.proposal(
+            dict(REQUEST, role="reader"), json.dumps({"brief": "☃" * 2000, "edits": {}}), None
+        )
+        self.assertEqual(len(result["brief"].encode()), 4095)
+        self.assertNotIn("tokens", result)
+
+    def test_no_model_output_on_error(self):
+        for code in (
+            'print("PRIVATE_STDERR")',
+            'import sys;sys.exit("PRIVATE_STDERR")',
+            'print("PRIVATE_STDERR" * 190000)',
+        ):
+            self.fake_cli("claude", code)
+            self.expect_failure(self.invoke("claude", "--allow-remote"))
+
+    def test_worker_deadline(self):
+        self.fake_cli("claude", "import time;time.sleep(30)")
+        result = self.invoke("claude", "--allow-remote", "--timeout", "1")
+        self.expect_failure(result)
+        self.assertIn(b"deadline", result.stderr)
+
+    def serve(self, payload, status=200):
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.path, self.headers, body))
+                self.send_response(status)
+                self.send_header("Location", "http://127.0.0.1:1")  # Never follow.
+                self.end_headers()
+                self.wfile.write(
+                    json.dumps(payload(body) if callable(payload) else payload).encode()
+                )
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        return str(server.server_port), requests
+
+    def test_real_loopback_services(self):
+        self.env.update(OPENAI_API_KEY="KEY_STUB", HTTP_PROXY="http://127.0.0.1:1")
+        ollama = {
+            "done": True,
+            "message": {"content": json.dumps(ANSWER)},
+            "prompt_eval_count": 9,
+            "eval_count": 2,
+        }
+        for name, path, payload in [
+            ("local", "/v1/chat/completions", CHAT),
+            ("ollama", "/api/chat", ollama),
+        ]:
+            port, requests = self.serve(payload)
+            self.expect_ok(self.invoke(name, "--model", "fixture", "--port", port), tokens=11)
+            ((actual, headers, body),) = requests
+            self.assertEqual(actual, path)
+            self.assertNotIn("Authorization", headers)
+            self.assertNotIn("DO_NOT_FORWARD", json.dumps(body))
+            self.assertEqual(body["model"], "fixture")
+            self.assertFalse(body["stream"])
+
+    def test_role_specific_prompts_and_scope(self):
+        reply = {"brief": "off by one", "edits": {}}
+        port, requests = self.serve(
+            dict(
+                CHAT, choices=[{"finish_reason": "stop", "message": {"content": json.dumps(reply)}}]
+            )
+        )
+        result = self.invoke(
+            "local", "--model", "fixture", "--port", port, request=dict(REQUEST, role="reader")
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), dict(reply, tokens=11))
+        system, task = requests[0][2]["messages"]
+        self.assertIn('"edits":{}', system["content"])
+        self.assertNotIn("writer", system["content"])
+        self.assertEqual(json.loads(task["content"])["writable"], [])
+        self.assertNotIn('"edits":{}', worker.instructions("writer"))
+        self.assertNotIn("reader", worker.instructions("writer"))
+        with self.assertRaises(worker.Refusal):
+            worker.task_text(dict(REQUEST, writable=[]))
+
+    def test_redirect_or_truncated_reply_does_not_retry(self):
+        for status in (302, 429, 200):
+            port, requests = self.serve({"choices": [{"finish_reason": "length"}]}, status)
+            self.expect_failure(self.invoke("local", "--model", "test", "--port", port))
+            self.assertEqual(len(requests), 1)
+
+    @patch.dict(
+        os.environ,
+        {
+            "OPENAI_API_KEY": "k1",
+            "ANTHROPIC_API_KEY": "k2",
+            "XAI_API_KEY": "k3",
+            "OPENAI_ORGANIZATION_ID": "org",
+            "OPENAI_PROJECT_ID": "proj",
+            "ANTHROPIC_WORKSPACE_ID": "ws",
+        },
+        clear=True,
+    )
+    def test_mock_org_apis(self):
+        anthropic = {
+            "content": [{"type": "text", "text": json.dumps(ANSWER)}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 10, "output_tokens": 1},
+        }
+        for name, host, path, auth_headers, response in [
+            (
+                "anthropic",
+                "api.anthropic.com",
+                "/v1/messages",
+                {
+                    "x-api-key": "k2",
+                    "anthropic-workspace-id": "ws",
+                    "anthropic-version": "2023-06-01",
+                },
+                anthropic,
+            ),
+            (
+                "openai",
+                "api.openai.com",
+                "/v1/chat/completions",
+                {
+                    "Authorization": "Bearer k1",
+                    "OpenAI-Organization": "org",
+                    "OpenAI-Project": "proj",
+                },
+                CHAT,
+            ),
+            ("xai", "api.grok.com", "/v1/chat/completions", {"Authorization": "Bearer k3"}, CHAT),
+        ]:
+            with patch("http.client.HTTPSConnection") as factory:
+                http = factory.return_value
+                result = http.getresponse.return_value
+                result.status = 200
+                result.read.return_value = json.dumps(response).encode()
+                args = worker.argparse.Namespace(
+                    provider=name, model="test", timeout=3, max_tokens=123
+                )
+                content, usage = worker.api_request(args, "data", "writer")
+                self.assertEqual(json.loads(content), ANSWER)
+                self.assertEqual(usage, 11)
+                factory.assert_called_once_with(host, timeout=3)
+                method, url, raw, headers = http.request.call_args.args
+                self.assertEqual((method, url), ("POST", path))
+                self.assertEqual(headers, {"Content-Type": "application/json", **auth_headers})
+                token_key = "max_completion_tokens" if name in ("openai", "xai") else "max_tokens"
+                self.assertEqual(json.loads(raw)[token_key], 123)
+                self.assertNotIn("tools", json.loads(raw))
+                http.close.assert_called_once()
+
+    @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN to a built spool executable")
+    def test_rust_pipeline(self):
+        """Two HTTP readers must actually overlap before the writer can start."""
+        spool = Path(os.environ["SPOOL_BIN"]).resolve(strict=True)
+        readers = threading.Barrier(2, timeout=8)
+
+        def respond(body):
+            task = json.loads(body["messages"][1]["content"])
+            if task["role"] == "reader":
+                readers.wait()
+                answer = {"brief": "reader brief " + body["model"], "edits": {}}
+            elif task["briefs"] == ["reader brief left", "reader brief right"]:
+                answer = ANSWER
+            else:
+                return {"error": "missing handoff"}
+            return dict(
+                CHAT,
+                choices=[{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}],
+            )
+
+        port, requests = self.serve(respond)
+        command = [
+            sys.executable,
+            "-I",
+            str(Path(worker.__file__).resolve()),
+            "local",
+            "--port",
+            port,
+        ]
+        pool = {
+            "version": 1,
+            "groups": {"mac": {"slots": 2, "limit": 3, "billing": "local"}},
+            "resources": {
+                name: {
+                    "group": "mac",
+                    "command": [*command, "--model", name],
+                    "units": 1,
+                    "context_bytes": 8192,
+                }
+                for name in ("left", "right", "fix")
+            },
+            "actions": {"pair": {"readers": ["left", "right"], "writer": "fix"}},
+            "default": "pair",
+        }
+        original = REQUEST["files"]["x.py"]
+        expected = ANSWER["edits"]["x.py"]
+        mission = {
+            "version": 1,
+            "family": "sign",
+            "goal": REQUEST["goal"],
+            "root": ".",
+            "files": ["x.py"],
+            "writable": ["x.py"],
+            "budget": 3,
+            "timeout_ms": 10_000,
+            "verify": [
+                sys.executable,
+                "-I",
+                "-c",
+                f"raise SystemExit(open('x.py').read() != {expected!r})",
+            ],
+        }
+        (self.home / "x.py").write_text(original)
+        (self.home / "pool.json").write_text(json.dumps(pool))
+        (self.home / "mission.json").write_text(json.dumps(mission))
+
+        def run(*args):
+            return subprocess.check_output(
+                [spool, *args], cwd=self.home, env=self.env, timeout=30
+            ).decode()
+
+        summary = json.loads(run("run", "mission.json", "--id", "http"))
+        self.assertEqual(summary["status"], "verified")
+        self.assertEqual(summary["units"], 3)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual((self.home / "x.py").read_text(), original)
+        self.assertEqual((Path(summary["candidate"]) / "x.py").read_text(), expected)
+        trace = run("trace", "http")
+        self.assertNotIn("reader brief", trace)
+        self.assertNotIn("repair the", trace)
+        self.assertEqual(
+            [
+                event["detail"]["tokens"]
+                for event in map(json.loads, trace.splitlines())
+                if event["event"] == "reply"
+            ],
+            [11, 11, 11],
+        )

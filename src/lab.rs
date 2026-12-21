@@ -1,0 +1,486 @@
+//! Train on complete panels, freeze the challenger, then run matched controls.
+//! No inference from assignment counts or worker-reported success.
+use crate::{engine::*, spec::*, store::*};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Experiment {
+    train: Vec<PathBuf>,
+    test: Vec<PathBuf>,
+    minimum_per_family: usize,
+}
+
+struct Task {
+    mission: Mission,
+    files: Map<String>,
+    verifier: Map<String>,
+    id: String,
+}
+
+#[derive(Default, Serialize)]
+struct Score {
+    verified: u64,
+    units: u64,
+    tasks: u64,
+}
+
+#[derive(Default, Serialize)]
+struct Paired {
+    control: Score,
+    challenger: Score,
+    wins: u64,
+    losses: u64,
+    ties: u64,
+}
+
+impl Paired {
+    fn add(&mut self, control: &Record, challenger: &Record) -> Result<()> {
+        ensure!(
+            control.input_sha256 == challenger.input_sha256,
+            "trial inputs differ"
+        );
+        self.control.add(control)?;
+        self.challenger.add(challenger)?;
+        match (
+            control.status == "verified",
+            challenger.status == "verified",
+        ) {
+            (true, false) => self.losses += 1,
+            (false, true) => self.wins += 1,
+            _ => self.ties += 1,
+        }
+        Ok(())
+    }
+}
+
+impl Score {
+    fn add(&mut self, r: &Record) -> Result<()> {
+        ensure!(
+            matches!(r.status.as_str(), "verified" | "failed"),
+            "trial is inconclusive"
+        );
+        self.tasks += 1;
+        self.verified += u64::from(r.status == "verified");
+        self.units += r.units;
+        Ok(())
+    }
+
+    fn better(&self, other: &Self) -> bool {
+        self.verified > other.verified
+            || (self.verified == other.verified && self.verified > 0 && self.units < other.units)
+    }
+}
+
+fn load(base: &Path, paths: &[PathBuf], seen: &mut BTreeSet<String>) -> Result<Vec<Task>> {
+    paths
+        .iter()
+        .map(|p| {
+            let path = base.join(p);
+            let mission: Mission = read(&path)?;
+            let files = mission.snapshot(path.parent().unwrap())?;
+            let verifier = mission.verifier(path.parent().unwrap())?;
+            // Keep the path-sensitive ID for audit, but compare multisets of
+            // contents to catch renames and reorderings between splits.
+            let id = hash(&files)?;
+            let mut contents: Vec<_> = files.values().map(|v| digest(v.as_bytes())).collect();
+            contents.sort_unstable();
+            ensure!(
+                seen.insert(hash(&contents)?),
+                "repeated source snapshot across experiment"
+            );
+            Ok(Task {
+                mission,
+                files,
+                verifier,
+                id,
+            })
+        })
+        .collect()
+}
+
+fn engine<'a>(pool: &'a Pool, state: &'a Path, grants: &'a [String], task: &'a Task) -> Engine<'a> {
+    Engine {
+        pool,
+        state,
+        grants,
+        mission: &task.mission,
+        files: task.files.clone(),
+        verifier: task.verifier.clone(),
+    }
+}
+
+// A campaign must be able to start every arm. Check grants and context
+// without launching workers, then project the quota for one complete pass.
+// This snapshot cannot guarantee future capacity, retries, or brief sizes.
+fn preflight(
+    pool: &Pool,
+    state: &Path,
+    grants: &[String],
+    base: &Policy,
+    train: &[Task],
+    test: &[Task],
+) -> Result<usize> {
+    ensure!(
+        base.routes.values().all(|a| pool.actions.contains_key(a)),
+        "unknown incumbent action"
+    );
+    for task in train.iter().chain(test) {
+        let choice = engine(pool, state, grants, task).choose(Some(&pool.default), None, false)?;
+        ensure!(
+            choice.excluded.is_empty(),
+            "incomplete panel for {}: {:?}",
+            task.id,
+            choice.excluded
+        );
+    }
+    let mut peak = 1;
+    let mut ledger = Ledger::load(state)?;
+    let mut max_per_group = Map::<u64>::new();
+    for action in pool.actions.values() {
+        peak = peak.max(action.readers.len());
+        let mut costs = Map::<u64>::new();
+        for key in action.readers.iter().chain([&action.writer]) {
+            let worker = &pool.resources[key];
+            *costs.entry(worker.group.clone()).or_default() += u64::from(worker.units);
+        }
+        for (group, cost) in costs {
+            let maximum = max_per_group.entry(group).or_default();
+            *maximum = (*maximum).max(cost);
+        }
+        for _ in train {
+            ledger.stage(pool, &action.readers)?;
+            ledger.stage(pool, std::slice::from_ref(&action.writer))?;
+        }
+    }
+    for task in test {
+        let name = base
+            .routes
+            .get(&task.mission.family)
+            .unwrap_or(&pool.default);
+        let control = &pool.actions[name];
+        ledger.stage(pool, &control.readers)?;
+        ledger.stage(pool, std::slice::from_ref(&control.writer))?;
+        // The challenger is unknown until training. Every possible winner
+        // must fit alongside its control, even when both use the same group.
+        for (group, units) in &max_per_group {
+            let used = ledger.spent.entry(group.clone()).or_default();
+            ensure!(
+                pool.groups[group].limit.saturating_sub(*used) >= *units,
+                "insufficient panel quota in {group}"
+            );
+            *used += units;
+        }
+    }
+    Ok(peak)
+}
+
+pub fn experiment(
+    pool: &Pool,
+    state: &Path,
+    grants: &[String],
+    path: &Path,
+    out: &Path,
+    incumbent: Option<Policy>,
+) -> Result<Value> {
+    let start = Instant::now();
+    let pool_sha256 = hash(pool)?;
+    let base = incumbent.unwrap_or(Policy {
+        version: 1,
+        pool_sha256: pool_sha256.clone(),
+        routes: Map::new(),
+    });
+    ensure!(
+        base.version == 1 && base.pool_sha256 == pool_sha256,
+        "wrong incumbent revision"
+    );
+    let spec: Experiment = read(path)?;
+    let mut seen = BTreeSet::new();
+    let parent = path.parent().unwrap();
+    let train = load(parent, &spec.train, &mut seen)?;
+    let test = load(parent, &spec.test, &mut seen)?;
+    let floor = spec.minimum_per_family;
+    ensure!(
+        floor > 0 && !train.is_empty() && pool.actions.len() >= 2,
+        "supply a sample floor and at least two actions"
+    );
+    let families: BTreeSet<_> = train
+        .iter()
+        .chain(&test)
+        .map(|t| t.mission.family.clone())
+        .collect();
+    for family in families {
+        for split in [&train, &test] {
+            ensure!(
+                split.iter().filter(|t| t.mission.family == family).count() >= floor,
+                "insufficient samples for {family}"
+            );
+        }
+    }
+    let peak = preflight(pool, state, grants, &base, &train, &test)?;
+    fs::create_dir(out).context("use a fresh experiment output directory")?;
+    let prefix = hash(&out.canonicalize()?)?[..12].to_string();
+    save(&out.join("incumbent.json"), &base)?;
+    let mut data = fs::File::create_new(out.join("train.jsonl"))?;
+    let mut scores: Map<Map<Score>> = Map::new();
+    let mut training_units = 0u64;
+    let mut training_runs = 0usize;
+    for (i, t) in train.iter().enumerate() {
+        let e = engine(pool, state, grants, t);
+        for (j, name) in pool.actions.keys().enumerate() {
+            let choice = e.choose(Some(name), None, false)?;
+            let r = e.execute(&format!("{prefix}-train-{i}-{j}"), Some(choice))?;
+            scores
+                .entry(t.mission.family.clone())
+                .or_default()
+                .entry(name.clone())
+                .or_default()
+                .add(&r)?;
+            training_units += r.units;
+            training_runs += 1;
+            writeln!(
+                data,
+                "{}",
+                json!({"task":t.id,"family":t.mission.family,"goal":t.mission.goal,
+                "split":"train","action":name,"verified":r.status=="verified","units":r.units})
+            )?;
+        }
+    }
+    data.sync_all()?;
+    let mut candidate = base.clone();
+    for (family, arms) in &scores {
+        let mut best = base.routes.get(family).unwrap_or(&pool.default);
+        ensure!(arms.contains_key(best), "unknown incumbent action");
+        for (arm, score) in arms {
+            if score.better(&arms[best]) {
+                best = arm;
+            }
+        }
+        candidate.routes.insert(family.clone(), best.clone());
+    }
+    save(&out.join("challenger.json"), &candidate)?;
+    let mut total = Paired::default();
+    let mut by_family = Map::<Paired>::new();
+    let mut pairs = Vec::new();
+    for (i, t) in test.iter().enumerate() {
+        let e = engine(pool, state, grants, t);
+        let run = |policy: &Policy, arm: &str| -> Result<Record> {
+            let choice = e.choose(None, Some(policy), false)?;
+            e.execute(&format!("{prefix}-test-{i}-{arm}"), Some(choice))
+        };
+        let (a, b) = if i % 2 == 0 {
+            (run(&base, "a")?, run(&candidate, "b")?)
+        } else {
+            let b = run(&candidate, "b")?;
+            (run(&base, "a")?, b)
+        };
+        total.add(&a, &b)?;
+        by_family
+            .entry(t.mission.family.clone())
+            .or_default()
+            .add(&a, &b)?;
+        pairs.push(
+            json!({"family":t.mission.family,"task":t.id,"input_sha256":a.input_sha256,
+            "control":{"run":a.id,"action":a.action,"status":a.status,"units":a.units},
+            "challenger":{"run":b.id,"action":b.action,"status":b.status,"units":b.units}}),
+        );
+    }
+    let promoted = total.losses == 0 && total.challenger.better(&total.control);
+    let chosen = if promoted { &candidate } else { &base };
+    let report = json!({
+        "control":total.control, "challenger":total.challenger, "regressions":total.losses,
+        "wins":total.wins, "losses":total.losses, "ties":total.ties, "by_family":by_family,
+        "coverage":{
+            "train_tasks":train.len(), "training_runs":training_runs,
+            "expected_training_runs":train.len() * pool.actions.len(),
+            "test_tasks":test.len(), "completed_pairs":pairs.len()
+        },
+        "training_units":training_units, "peak_requested_parallelism":peak,
+        "elapsed_ms":start.elapsed().as_millis(), "promoted":promoted,
+        "active_sha256":hash(chosen)?, "training":scores, "pairs":pairs, "minimum_per_family":floor
+    });
+    save(&out.join("report.json"), &report)?;
+    save(&out.join("active.json"), chosen)?;
+    Ok(report)
+}
+
+fn write_task(root: &Path, task: &Value) -> Result<PathBuf> {
+    let name = task["id"].as_str().context("missing id")?;
+    let dir = root.join(name);
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("solution.py"), task["source"].as_str().unwrap())?;
+    save(&dir.join("cases.json"), &task["cases"])?;
+    let path = dir.join("mission.json");
+    save(
+        &path,
+        &json!({"version":1,"family":task["family"],"goal":task["goal"],"root":".","files":["solution.py"],
+        "writable":["solution.py"],"verify":["python3","-I","-S",root.join("check.py"),dir.join("cases.json")],
+        "verify_files":[root.join("check.py"),dir.join("cases.json")],
+        "budget":3,"timeout_ms":10000}),
+    )?;
+    Ok(path)
+}
+
+pub fn up(dir: &Path) -> Result<Value> {
+    fs::create_dir(dir).context("choose a new demo directory")?;
+    let root = dir.canonicalize()?;
+    let state = root.join(".spool");
+    fs::write(root.join("worker.py"), include_str!("../bench/worker.py"))?;
+    fs::write(root.join("check.py"), include_str!("../bench/check.py"))?;
+    let resources: Map<_> = ["quick", "boundary", "reduction", "editor"]
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_string(),
+                json!({"group":"cpu","units":1,"context_bytes":32768,
+            "command":["python3","-I","-S",root.join("worker.py"),name]}),
+            )
+        })
+        .collect();
+    let pool: Pool = serde_json::from_value(
+        json!({"version":1,"resources":resources,"groups":{"cpu":{"slots":2,"limit":1000,"billing":"local"}},
+        "actions":{"solo":{"writer":"quick"},"pair":{"readers":["boundary","reduction"],"writer":"editor"}},"default":"solo"}),
+    )?;
+    pool.validate()?;
+    save(&root.join("pool.json"), &pool)?;
+    let mut spec = json!({"train":[],"test":[],"minimum_per_family":1});
+    for text in [
+        include_str!("../bench/tasks/slot-packs.json"),
+        include_str!("../bench/tasks/context-tail.json"),
+        include_str!("../bench/tasks/relay-reach.json"),
+        include_str!("../bench/tasks/fair-limit.json"),
+        include_str!("../bench/tasks/stitch-handoff.json"),
+        include_str!("../bench/tasks/finish-time.json"),
+    ] {
+        let task: Value = serde_json::from_str(text)?;
+        let path = write_task(&root, &task)?;
+        let m: Mission = read(&path)?;
+        let e = Engine {
+            mission: &m,
+            pool: &pool,
+            state: &state,
+            grants: &[],
+            files: m.snapshot(path.parent().unwrap())?,
+            verifier: m.verifier(path.parent().unwrap())?,
+        };
+        for (field, expected) in [("reference", true), ("mutant", false), ("source", false)] {
+            let files = Map::from([("solution.py".into(), task[field].as_str().unwrap().into())]);
+            ensure!(e.check(&files)? == expected, "demo check failed on {field}");
+        }
+        spec[task["split"].as_str().unwrap()]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(path));
+    }
+    let path = root.join("experiment.json");
+    save(&path, &spec)?;
+    let out = root.join("trial");
+    let report = experiment(&pool, &state, &[], &path, &out, None)?;
+    let active: Policy = read(&out.join("active.json"))?;
+    let next = write_task(
+        &root,
+        &json!({"id":"next","family":"topology",
+        "goal":"Return the earliest tick when all upstream workers have finished before the next stage. Ignore offline workers with a negative time. Return 0 for an empty stage.",
+        "source":"def solve(times):\n    return min((t for t in times if t >= 0), default=0)\n",
+        "cases":[{"args":[[]],"expected":0},{"args":[[3,8,5]],"expected":8},{"args":[[-1,5,9]],"expected":9}]}),
+    )?;
+    let mission: Mission = read(&next)?;
+    let e = Engine {
+        mission: &mission,
+        pool: &pool,
+        state: &state,
+        grants: &[],
+        files: mission.snapshot(next.parent().unwrap())?,
+        verifier: mission.verifier(next.parent().unwrap())?,
+    };
+    let r = e.execute("next", Some(e.choose(None, Some(&active), false)?))?;
+    ensure!(
+        r.status == "verified"
+            && report["active_sha256"] == r.policy_sha256
+            && report["promoted"] == true,
+        "demo failed to close the learning loop"
+    );
+    Ok(
+        json!({"directory":root,"control":report["control"],"challenger":report["challenger"],
+        "promoted":report["promoted"],"report":out.join("report.json"),"next":r.summary(&run_dir(&state,"next")?)?}),
+    )
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cycle {
+    version: u8,
+    rounds: Vec<PathBuf>,
+    work: Vec<PathBuf>,
+}
+
+// A finite, operator-supplied curriculum bounds autonomy. A task used for
+// confirmation cannot become evidence again by moving it to another round.
+pub fn cycle(
+    pool: &Pool,
+    state: &Path,
+    grants: &[String],
+    path: &Path,
+    out: &Path,
+    incumbent: Option<Policy>,
+) -> Result<Value> {
+    let spec: Cycle = read(path)?;
+    ensure!(
+        spec.version == 1 && !spec.rounds.is_empty() && !spec.work.is_empty(),
+        "cycle v1 needs experiments and follow-up work"
+    );
+    let parent = path.parent().unwrap();
+    let mut paths = Vec::new();
+    let mut seen = BTreeSet::new();
+    for name in &spec.rounds {
+        let path = parent.join(name);
+        let experiment: Experiment = read(&path)?;
+        let dir = path.parent().unwrap();
+        load(dir, &experiment.train, &mut seen)?;
+        load(dir, &experiment.test, &mut seen)?;
+        paths.push(path);
+    }
+    let work = load(parent, &spec.work, &mut seen)?;
+    fs::create_dir(out).context("use a fresh cycle output directory")?;
+    let mut active = incumbent;
+    let mut history = vec![];
+    for (index, path) in paths.iter().enumerate() {
+        let round = out.join(format!("round-{}", index + 1));
+        let report = experiment(pool, state, grants, path, &round, active)?;
+        let policy: Policy = read(&round.join("active.json"))?;
+        ensure!(
+            hash(&policy)? == report["active_sha256"],
+            "active policy changed"
+        );
+        history.push(json!({"generation":index+1,"promoted":report["promoted"],
+            "active_sha256":report["active_sha256"],"report":round.join("report.json")}));
+        save(&out.join("history.json"), &history)?;
+        save(&out.join("active.json"), &policy)?;
+        active = Some(policy);
+    }
+    let policy = active.context("no policy")?;
+    let prefix = hash(&out.canonicalize()?)?[..12].to_string();
+    let mut receipts = vec![];
+    let mut status = "verified";
+    for (index, task) in work.iter().enumerate() {
+        let engine = engine(pool, state, grants, task);
+        let decision = engine.choose(None, Some(&policy), false)?;
+        let record = engine.execute(&format!("{prefix}-work-{index}"), Some(decision))?;
+        receipts.push(record.summary(&run_dir(state, &record.id)?)?);
+        save(&out.join("work.json"), &receipts)?;
+        if record.status == "failed" {
+            status = "failed";
+            break;
+        }
+    }
+    Ok(json!({"status":status,"history":history,"work":receipts}))
+}

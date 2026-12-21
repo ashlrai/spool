@@ -1,0 +1,302 @@
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+pub type Map<T> = BTreeMap<String, T>;
+pub const MAX: usize = 2 * 1024 * 1024;
+
+pub fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub fn hash<T: Serialize>(data: &T) -> Result<String> {
+    Ok(digest(&serde_json::to_vec(data)?))
+}
+
+pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    serde_json::from_slice(&fs::read(path).with_context(|| format!("read {}", path.display()))?)
+        .with_context(|| format!("parse {}", path.display()))
+}
+
+pub fn identifier(id: &str) -> Result<()> {
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 96
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
+        "expected an identifier of 1–96 letters, digits, underscores or hyphens"
+    );
+    Ok(())
+}
+
+#[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Pool {
+    #[schemars(range(min = 1, max = 1))]
+    pub version: u8,
+    pub groups: Map<Group>,
+    pub resources: Map<Resource>,
+    pub actions: Map<Action>,
+    pub default: String,
+    #[serde(default)]
+    pub planner: Vec<String>,
+}
+
+#[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub slots: u32,
+    pub limit: u64,
+    #[schemars(regex(pattern = "^(local|credit|api|subscription)$"))]
+    pub billing: String,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+}
+
+#[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Resource {
+    pub group: String,
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<String>,
+    pub units: u32,
+    pub context_bytes: usize,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+#[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Action {
+    #[serde(default)]
+    pub readers: Vec<String>,
+    pub writer: String,
+}
+
+#[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    #[schemars(range(min = 1, max = 1))]
+    pub version: u8,
+    pub pool_sha256: String,
+    pub routes: Map<String>,
+}
+
+#[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Mission {
+    #[schemars(range(min = 1, max = 1))]
+    pub version: u8,
+    pub family: String,
+    pub goal: String,
+    pub root: PathBuf,
+    pub files: Vec<String>,
+    pub writable: Vec<String>,
+    pub verify: Vec<String>,
+    #[serde(default)]
+    pub verify_files: Vec<PathBuf>,
+    pub budget: u32,
+    #[schemars(range(min = 1, max = 3600000))]
+    pub timeout_ms: u64,
+    #[serde(default = "once")]
+    #[schemars(range(min = 1, max = 8))]
+    pub attempts: u8,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(default)]
+    pub allow_resources: Vec<String>,
+}
+fn once() -> u8 {
+    1
+}
+
+fn command_ok(cmd: &[String]) -> bool {
+    cmd.first().is_some_and(|s| !s.trim().is_empty()) && cmd.iter().all(|s| !s.contains('\0'))
+}
+
+impl Pool {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.version == 1 && self.actions.contains_key(&self.default),
+            "expected pool v1 with a default action"
+        );
+        ensure!(
+            self.planner.is_empty() || command_ok(&self.planner),
+            "invalid planner command"
+        );
+        for (name, g) in &self.groups {
+            identifier(name)?;
+            ensure!(
+                g.slots > 0
+                    && matches!(
+                        g.billing.as_str(),
+                        "local" | "subscription" | "credit" | "api"
+                    ),
+                "invalid slots or billing for group {name}"
+            );
+        }
+        for (name, r) in &self.resources {
+            identifier(name)?;
+            ensure!(
+                self.groups.contains_key(&r.group)
+                    && r.units > 0
+                    && r.context_bytes > 0
+                    && command_ok(&r.command),
+                "invalid resource {name}"
+            );
+            for key in &r.env {
+                identifier(key)?;
+            }
+            if let Some(host) = &r.host {
+                // OpenSSH joins remote argv with spaces. Only fixed shell-safe words can cross.
+                ensure!(
+                    !host.starts_with('-')
+                        && !host.is_empty()
+                        && host
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
+                    "use an SSH config alias"
+                );
+                ensure!(
+                    r.env.is_empty()
+                        && r.command.iter().all(|s| !s.is_empty()
+                            && s.bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"._/-:=+".contains(&c))),
+                    "remote commands need simple words and host-local environment"
+                );
+            }
+        }
+        for (id, a) in &self.actions {
+            identifier(id)?;
+            ensure!(
+                a.readers.len() <= 16
+                    && a.readers.iter().collect::<BTreeSet<_>>().len() == a.readers.len(),
+                "invalid readers for {id}"
+            );
+            for key in a.readers.iter().chain([&a.writer]) {
+                ensure!(self.resources.contains_key(key), "unknown resource {key}");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Mission {
+    pub fn verifier(&self, base: &Path) -> Result<Map<String>> {
+        let mut inputs = Map::new();
+        for name in &self.verify_files {
+            let path = base.join(name).canonicalize()?;
+            let key = path
+                .to_str()
+                .context("verifier needs UTF-8 paths")?
+                .to_owned();
+            ensure!(
+                path.is_file() && fs::metadata(&path)?.len() <= MAX as u64,
+                "invalid verifier input"
+            );
+            inputs.insert(key, digest(&fs::read(&path)?));
+        }
+        Ok(inputs)
+    }
+
+    pub fn snapshot(&self, base: &Path) -> Result<Map<String>> {
+        ensure!(
+            self.version == 1
+                && !self.goal.trim().is_empty()
+                && self.goal.len() <= 65536
+                && command_ok(&self.verify),
+            "expected mission v1 with a goal and verifier command"
+        );
+        identifier(&self.family)?;
+        ensure!(
+            (1..=8).contains(&self.attempts)
+                && (1..=3_600_000).contains(&self.timeout_ms)
+                && self.budget > 0,
+            "invalid attempts, timeout or budget"
+        );
+        ensure!(
+            !self.writable.is_empty()
+                && self.writable.iter().all(|p| self.files.contains(p))
+                && self.files.len() <= 512,
+            "writable must select at least one input file"
+        );
+        let root = base.join(&self.root).canonicalize()?;
+        let mut files = Map::new();
+        let mut bytes = 0;
+        let mut names = BTreeSet::new();
+        for name in &self.files {
+            let rel = Path::new(name);
+            ensure!(
+                !name.is_empty()
+                    && rel.components().all(|c| matches!(c, Component::Normal(_)))
+                    && name
+                        .split('/')
+                        .all(|n| !n.is_empty() && n != "." && !n.eq_ignore_ascii_case(".git"))
+                    && names.insert(name.to_lowercase()),
+                "invalid or duplicate input path {name}"
+            );
+            let path = root.join(rel);
+            ensure!(
+                path.canonicalize()? == path && path.is_file(),
+                "input must be a regular file without symlinks"
+            );
+            bytes += fs::metadata(&path)?.len();
+            ensure!(bytes <= MAX as u64, "mission exceeds 2 MiB");
+            files.insert(name.clone(), fs::read_to_string(&path)?);
+        }
+        Ok(files)
+    }
+}
+
+#[derive(schemars::JsonSchema, Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Reply {
+    pub brief: String,
+    pub edits: Map<String>,
+    #[serde(default)]
+    pub tokens: Option<u64>,
+}
+
+pub fn compact(mut brief: String) -> String {
+    let mut end = brief.len().min(4096);
+    while !brief.is_char_boundary(end) {
+        end -= 1;
+    }
+    brief.truncate(end);
+    brief
+}
+
+pub fn materialize(dir: &Path, files: &Map<String>) -> Result<()> {
+    for (name, body) in files {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        // Never overwrite a local path, including a case-insensitive alias.
+        use std::io::Write;
+        fs::File::create_new(path)?.write_all(body.as_bytes())?;
+    }
+    Ok(())
+}
+
+#[derive(schemars::JsonSchema, Serialize)]
+pub struct Request<'a> {
+    #[schemars(range(min = 1, max = 1))]
+    pub version: u8,
+    #[schemars(regex(pattern = "^(reader|writer)$"))]
+    pub role: &'a str,
+    pub goal: &'a str,
+    pub files: &'a Map<String>,
+    pub writable: &'a [String],
+    pub briefs: &'a [String],
+    pub feedback: &'a str,
+}

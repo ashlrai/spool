@@ -1,0 +1,301 @@
+mod engine;
+mod init;
+mod lab;
+mod spec;
+mod store;
+mod transport;
+
+use anyhow::{Result, ensure};
+use clap::{Args, Parser, Subcommand};
+use engine::Engine;
+use serde_json::{Value, json};
+use spec::*;
+use std::path::PathBuf;
+use store::*;
+
+#[derive(Parser)]
+#[command(
+    name = "spool",
+    version,
+    about = "Coordinate engineering workers and learn from verified changes"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+    /// Operator-owned pool. State lives in .spool beside this file.
+    #[arg(long, global = true, default_value = "pool.json")]
+    pool: PathBuf,
+}
+
+#[derive(Args)]
+struct Route {
+    /// Use this action only.
+    #[arg(long,conflicts_with_all=["policy","planner"])]
+    action: Option<String>,
+    /// Apply a policy bound to this pool.
+    #[arg(long, conflicts_with = "planner")]
+    policy: Option<PathBuf>,
+    /// Ask the configured local planner for a decision.
+    #[arg(long)]
+    planner: bool,
+}
+
+#[derive(Args)]
+struct Permissions {
+    /// Explicitly allow additional resource classes (comma-separated).
+    #[arg(long,value_delimiter=',',value_parser=["subscription","api","credit","ssh"])]
+    allow: Vec<String>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Emit a JSON Schema for agents and editors.
+    Schema {
+        #[arg(value_parser=["pool","mission","request","reply","experiment","cycle","policy"])]
+        kind: String,
+    },
+    /// Generate a starter pool, provider adapter and first mission.
+    Init {
+        #[arg(default_value = "spool-home")]
+        dir: PathBuf,
+        /// Enable the local Ollama route for this already installed model.
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// Run the bundled offline learning experiment and a follow-up repair.
+    Up {
+        #[arg(default_value = "spool-demo")]
+        dir: PathBuf,
+    },
+    /// Show configured capacity and outstanding reservations without contacting workers.
+    Pool,
+    /// Resolve a route without dispatching. --planner runs the configured planner.
+    Plan {
+        mission: PathBuf,
+        #[command(flatten)]
+        route: Route,
+        #[command(flatten)]
+        permissions: Permissions,
+    },
+    /// Execute a trusted mission in fresh directories.
+    Run {
+        mission: PathBuf,
+        #[arg(long)]
+        id: String,
+        #[command(flatten)]
+        route: Route,
+        #[command(flatten)]
+        permissions: Permissions,
+    },
+    /// Continue an interrupted run only at a confirmed checkpoint.
+    Resume {
+        mission: PathBuf,
+        #[arg(long)]
+        id: String,
+        #[command(flatten)]
+        permissions: Permissions,
+    },
+    /// Read one run's outcome.
+    Status { id: String },
+    /// Print metadata-only JSONL for one run.
+    Trace { id: String },
+    /// Abandon an uncertain run after independently confirming all workers stopped.
+    Settle {
+        id: String,
+        #[arg(long, required = true)]
+        workers_stopped: bool,
+    },
+    /// Carry the winning policy through successive experiments and use it on new work.
+    Cycle {
+        spec: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        incumbent: Option<PathBuf>,
+        #[command(flatten)]
+        permissions: Permissions,
+    },
+    /// Fit and compare policies using paired tasks, writing a new result directory.
+    Experiment {
+        spec: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        incumbent: Option<PathBuf>,
+        #[command(flatten)]
+        permissions: Permissions,
+    },
+}
+
+fn app(cli: Cli) -> Result<Value> {
+    let cmd = cli.command;
+    if let Command::Schema { kind } = cmd {
+        use schemars::schema_for;
+        let schema = match kind.as_str() {
+            "pool" => schema_for!(Pool),
+            "mission" => schema_for!(Mission),
+            "request" => schema_for!(Request),
+            "reply" => schema_for!(Reply),
+            "experiment" => schema_for!(lab::Experiment),
+            "cycle" => schema_for!(lab::Cycle),
+            "policy" => schema_for!(Policy),
+            _ => unreachable!(),
+        };
+        return Ok(serde_json::to_value(schema)?);
+    }
+    if let Command::Init { dir, model } = cmd {
+        return init::init(&dir, model);
+    }
+    if let Command::Up { dir } = cmd {
+        return lab::up(&dir);
+    }
+    let path = cli.pool.canonicalize()?;
+    let state = &path.parent().unwrap().join(".spool");
+    match &cmd {
+        Command::Status { id } | Command::Trace { id } => {
+            let dir = run_dir(state, id)?;
+            let rec: Record = read(&dir.join("record.json"))?;
+            if matches!(cmd, Command::Trace { .. }) {
+                for event in rec.events {
+                    println!("{event}");
+                }
+                return Ok(Value::Null);
+            }
+            let mut summary = rec.summary(&dir)?;
+            let ledger = Ledger::load(state)?;
+            let pending = ledger.pending.get(id);
+            summary["pending"] = json!(pending.is_some());
+            if let Some(hold) = pending {
+                summary["units"] = json!(hold.total_units);
+                summary["status"] = json!(if hold.confirmed(&rec) {
+                    "checkpointed"
+                } else {
+                    "uncertain"
+                });
+            }
+            return Ok(summary);
+        }
+        Command::Settle {
+            id,
+            workers_stopped,
+        } => {
+            ensure!(*workers_stopped, "must confirm workers stopped");
+            settle(state, id)?;
+            return Ok(json!({"settled":true,"outcome":"abandoned","run":id}));
+        }
+        _ => {}
+    }
+    let pool: Pool = read(&path)?;
+    pool.validate()?;
+    let (path, route, permissions, id) = match cmd {
+        Command::Pool => {
+            let l = Ledger::load(state)?;
+            let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
+                json!({"group":r.group,"units":r.units,"context_bytes":r.context_bytes,"host":r.host,
+                    "disabled":r.disabled,"capabilities":r.capabilities}))).collect();
+            return Ok(
+                json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,
+                "resources":workers,"actions":pool.actions,"default":pool.default,"ledger":l}),
+            );
+        }
+        Command::Cycle {
+            spec,
+            out,
+            incumbent,
+            permissions,
+        } => {
+            return lab::cycle(
+                &pool,
+                state,
+                &permissions.allow,
+                &spec,
+                &out,
+                incumbent.as_deref().map(read).transpose()?,
+            );
+        }
+        Command::Experiment {
+            spec,
+            out,
+            incumbent,
+            permissions,
+        } => {
+            return lab::experiment(
+                &pool,
+                state,
+                &permissions.allow,
+                &spec,
+                &out,
+                incumbent.as_deref().map(read).transpose()?,
+            );
+        }
+        Command::Run {
+            mission,
+            id,
+            route,
+            permissions,
+        } => (mission, Some(route), permissions, Some(id)),
+        Command::Plan {
+            mission,
+            route,
+            permissions,
+        } => (mission, Some(route), permissions, None),
+        Command::Resume {
+            mission,
+            id,
+            permissions,
+        } => (mission, None, permissions, Some(id)),
+        _ => unreachable!(),
+    };
+    let m: Mission = read(&path)?;
+    let e = Engine {
+        pool: &pool,
+        state,
+        grants: &permissions.allow,
+        mission: &m,
+        files: m.snapshot(path.parent().unwrap())?,
+        verifier: m.verifier(path.parent().unwrap())?,
+    };
+    let choice = route
+        .map(|r| {
+            let policy: Option<Policy> = r.policy.as_deref().map(read).transpose()?;
+            e.choose(r.action.as_deref(), policy.as_ref(), r.planner)
+        })
+        .transpose()?;
+    if let Some(id) = id {
+        let record = e.execute(&id, choice)?;
+        record.summary(&run_dir(state, &id)?)
+    } else {
+        let c = choice.unwrap();
+        Ok(
+            json!({"action":c.action,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
+            "resources":pool.actions[&c.action],"excluded":c.excluded,"dispatched":false}),
+        )
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    // State includes private inputs and handoffs. New files belong to this user.
+    // SAFETY: called once at startup before any worker threads.
+    unsafe {
+        libc::umask(0o077);
+    }
+    match app(Cli::parse()) {
+        Ok(result) => {
+            if !result.is_null() {
+                println!("{result}");
+            }
+            if matches!(
+                result["status"].as_str(),
+                Some("failed" | "abandoned" | "uncertain")
+            ) {
+                1.into()
+            } else {
+                0.into()
+            }
+        }
+        Err(err) => {
+            eprintln!("{}", json!({"error":format!("{err:#}")}));
+            2.into()
+        }
+    }
+}
