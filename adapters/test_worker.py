@@ -403,3 +403,44 @@ class AdapterTests(unittest.TestCase):
             ],
             [11, 11, 11],
         )
+
+    @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN to a built spool executable")
+    def test_local_trial_checks_text_without_running_model_code(self):
+        spool = Path(os.environ["SPOOL_BIN"]).resolve(strict=True)
+        tasks = Path(__file__).resolve().parents[1] / "bench" / "tasks"
+        reference = {}
+        for path in tasks.glob("*.json"):
+            task = json.loads(path.read_text())
+            reference[task["source"]] = task["reference"]
+
+        def respond(body):
+            task = json.loads(body["messages"][1]["content"])
+            source = task["files"]["solution.py"]
+            fixed = reference.get(source, source.replace("min(", "max("))
+            answer = {"brief": "fixture", "edits": {"solution.py": fixed}}
+            message = {"content": json.dumps(answer)}
+            return {"choices": [{"finish_reason": "stop", "message": message}]}
+
+        port, requests = self.serve(respond)
+        dest = self.home / "lab"
+        output = subprocess.check_output(
+            [spool, "up", dest, "--model", "fixture", "--port", port], timeout=120
+        )
+        report = json.loads(output)
+        self.assertEqual(report["check"], "reference_text")
+        self.assertEqual(report["next"]["action"], "model")
+        self.assertEqual(report["challenger"]["verified"], 3)
+        self.assertEqual(report["control"]["verified"], 1)
+        self.assertEqual(len(requests), 6)  # train 3, compare 2, follow up 1
+        for _, _, body in requests:
+            task = json.loads(body["messages"][1]["content"])
+            self.assertEqual(list(task["files"]), ["solution.py"])
+            self.assertNotIn("expected", task)
+        # A valid Python program that exits successfully must still fail.
+        (self.home / "solution.py").write_text("raise SystemExit(0)")
+        check = subprocess.run(
+            [sys.executable, "-I", dest / "check.py", dest / "next/expected"],
+            cwd=self.home,
+            timeout=5,
+        )
+        self.assertEqual(check.returncode, 1)

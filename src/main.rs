@@ -62,10 +62,16 @@ enum Command {
         #[arg(long)]
         model: Option<String>,
     },
-    /// Run the bundled offline learning experiment and a follow-up repair.
+    /// Compare routes and run a follow-up repair. Offline unless --model is set.
     Up {
         #[arg(default_value = "spool-demo")]
         dir: PathBuf,
+        /// Compare the quick writer with a local model, using exact text checks.
+        #[arg(long)]
+        model: Option<String>,
+        /// Local OpenAI-compatible server port. Without a port use Ollama.
+        #[arg(long,requires="model",value_parser=clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
     },
     /// Show configured capacity and outstanding reservations without contacting workers.
     Pool,
@@ -146,8 +152,8 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Init { dir, model } = cmd {
         return init::init(&dir, model);
     }
-    if let Command::Up { dir } = cmd {
-        return lab::up(&dir);
+    if let Command::Up { dir, model, port } = cmd {
+        return lab::up(&dir, model.as_deref(), port);
     }
     let path = cli.pool.canonicalize()?;
     let state = &path.parent().unwrap().join(".spool");

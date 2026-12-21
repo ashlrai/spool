@@ -49,6 +49,27 @@ repairs cost four more calls. The sample is too small to predict live model
 performance. Inspect `spool-demo/trial/report.json` for every pair and
 `spool-demo/trial/active.json` for the selected routes.
 
+## Try it with a local model
+
+With a model already running, repeat the comparison against the quick
+writer. Use one command in a fresh directory.
+
+```sh
+# Ollama
+spool up my-trial --model MODEL_ID
+
+# Or an OpenAI-compatible server on 127.0.0.1
+spool up my-trial --model MODEL_ID --port 8000
+```
+
+This sends up to seven public examples to the loopback server. Confirm
+that it serves the model locally. Spool scores proposed text against
+the reference correction without executing the proposal. This deliberately
+rejects alternative correct implementations. The example assigns one unit
+to a quick call and three to a model call. The policy uses the model only
+where it earned a place in training and passed the paired comparison.
+Inspect `my-trial/trial/report.json` even if the follow-up fails.
+
 ## Connect your own compute
 
 ```sh

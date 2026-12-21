@@ -313,43 +313,101 @@ pub fn experiment(
     Ok(report)
 }
 
-fn write_task(root: &Path, task: &Value) -> Result<PathBuf> {
+fn write_task(root: &Path, task: &Value, live: bool) -> Result<PathBuf> {
     let name = task["id"].as_str().context("missing id")?;
     let dir = root.join(name);
     fs::create_dir(&dir)?;
     fs::write(dir.join("solution.py"), task["source"].as_str().unwrap())?;
-    save(&dir.join("cases.json"), &task["cases"])?;
+    let mut goal = task["goal"].as_str().context("missing goal")?.to_string();
+    let fixture = if live {
+        goal.push_str(" Make the smallest single operator or single value correction to the code. Preserve all remaining text including indentation, names and comments. Do not rewrite the function.");
+        let reference = dir.join("expected");
+        fs::write(
+            &reference,
+            task["reference"].as_str().context("missing reference")?,
+        )?;
+        reference
+    } else {
+        let cases = dir.join("cases.json");
+        save(&cases, &task["cases"])?;
+        cases
+    };
     let path = dir.join("mission.json");
     save(
         &path,
-        &json!({"version":1,"family":task["family"],"goal":task["goal"],"root":".","files":["solution.py"],
-        "writable":["solution.py"],"verify":["python3","-I","-S",root.join("check.py"),dir.join("cases.json")],
-        "verify_files":[root.join("check.py"),dir.join("cases.json")],
-        "budget":3,"timeout_ms":10000}),
+        &json!({
+            "version":1, "family":task["family"], "goal":goal, "root":".",
+            "files":["solution.py"], "writable":["solution.py"],
+            "verify":["python3","-I","-S",root.join("check.py"),fixture],
+            "verify_files":[root.join("check.py"),fixture],
+            "budget":3, "timeout_ms":if live {120000} else {10000}
+        }),
     )?;
     Ok(path)
 }
 
-pub fn up(dir: &Path) -> Result<Value> {
+fn demo_pool(root: &Path, model: Option<&str>, port: Option<u16>) -> Result<Pool> {
+    fs::write(root.join("worker.py"), include_str!("../bench/worker.py"))?;
+    let rule = |name: &str| {
+        json!({
+            "group":"cpu","units":1,"context_bytes":32768,
+            "command":["python3","-I","-S",root.join("worker.py"),name]
+        })
+    };
+    let mut resources = Map::from([("quick".into(), rule("quick"))]);
+    let mut actions = Map::from([("solo".into(), json!({"writer":"quick"}))]);
+    if let Some(model) = model {
+        // Never run a model's proposal through the Python execution harness.
+        fs::write(root.join("check.py"), include_str!("../bench/exact.py"))?;
+        fs::write(
+            root.join("adapter.py"),
+            include_str!("../adapters/worker.py"),
+        )?;
+        let provider = if port.is_some() { "local" } else { "ollama" };
+        resources.insert(
+            "model".into(),
+            json!({
+                "group":"cpu","units":3,"context_bytes":32768,
+                "command":["python3","-I",root.join("adapter.py"),provider,"--model",model,
+                           "--port",port.unwrap_or(11434).to_string()]
+            }),
+        );
+        actions.insert("model".into(), json!({"writer":"model"}));
+    } else {
+        fs::write(root.join("check.py"), include_str!("../bench/check.py"))?;
+        for key in ["boundary", "reduction", "editor"] {
+            resources.insert(key.into(), rule(key));
+        }
+        actions.insert(
+            "pair".into(),
+            json!({"readers":["boundary","reduction"],"writer":"editor"}),
+        );
+    }
+    Ok(serde_json::from_value(json!({
+        "version":1, "resources":resources, "actions":actions, "default":"solo",
+        "groups":{"cpu":{"slots":2,"limit":1000,"billing":"local"}}
+    }))?)
+}
+
+pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>) -> Result<Value> {
+    if let Some(id) = model {
+        ensure!(
+            !id.trim().is_empty() && !id.starts_with('-') && !id.chars().any(char::is_control),
+            "invalid local model ID"
+        );
+        ensure!(
+            port.is_some()
+                || !["-cloud", ":cloud"]
+                    .iter()
+                    .any(|s| id.to_ascii_lowercase().ends_with(s)),
+            "choose a local Ollama model"
+        );
+    }
     fs::create_dir(dir).context("choose a new demo directory")?;
     let root = dir.canonicalize()?;
     let state = root.join(".spool");
-    fs::write(root.join("worker.py"), include_str!("../bench/worker.py"))?;
-    fs::write(root.join("check.py"), include_str!("../bench/check.py"))?;
-    let resources: Map<_> = ["quick", "boundary", "reduction", "editor"]
-        .into_iter()
-        .map(|name| {
-            (
-                name.to_string(),
-                json!({"group":"cpu","units":1,"context_bytes":32768,
-            "command":["python3","-I","-S",root.join("worker.py"),name]}),
-            )
-        })
-        .collect();
-    let pool: Pool = serde_json::from_value(
-        json!({"version":1,"resources":resources,"groups":{"cpu":{"slots":2,"limit":1000,"billing":"local"}},
-        "actions":{"solo":{"writer":"quick"},"pair":{"readers":["boundary","reduction"],"writer":"editor"}},"default":"solo"}),
-    )?;
+    let live = model.is_some();
+    let pool = demo_pool(&root, model, port)?;
     pool.validate()?;
     save(&root.join("pool.json"), &pool)?;
     let mut spec = json!({"train":[],"test":[],"minimum_per_family":1});
@@ -362,7 +420,7 @@ pub fn up(dir: &Path) -> Result<Value> {
         include_str!("../bench/tasks/finish-time.json"),
     ] {
         let task: Value = serde_json::from_str(text)?;
-        let path = write_task(&root, &task)?;
+        let path = write_task(&root, &task, live)?;
         let m: Mission = read(&path)?;
         let e = Engine {
             mission: &m,
@@ -391,7 +449,9 @@ pub fn up(dir: &Path) -> Result<Value> {
         &json!({"id":"next","family":"topology",
         "goal":"Return the earliest tick when all upstream workers have finished before the next stage. Ignore offline workers with a negative time. Return 0 for an empty stage.",
         "source":"def solve(times):\n    return min((t for t in times if t >= 0), default=0)\n",
+        "reference":"def solve(times):\n    return max((t for t in times if t >= 0), default=0)\n",
         "cases":[{"args":[[]],"expected":0},{"args":[[3,8,5]],"expected":8},{"args":[[-1,5,9]],"expected":9}]}),
+        live,
     )?;
     let mission: Mission = read(&next)?;
     let e = Engine {
@@ -404,15 +464,22 @@ pub fn up(dir: &Path) -> Result<Value> {
     };
     let r = e.execute("next", Some(e.choose(None, Some(&active), false)?))?;
     ensure!(
-        r.status == "verified"
-            && report["active_sha256"] == r.policy_sha256
-            && report["promoted"] == true,
-        "demo failed to close the learning loop"
+        report["active_sha256"] == r.policy_sha256,
+        "follow-up policy changed"
     );
-    Ok(
-        json!({"directory":root,"control":report["control"],"challenger":report["challenger"],
-        "promoted":report["promoted"],"report":out.join("report.json"),"next":r.summary(&run_dir(&state,"next")?)?}),
-    )
+    if !live {
+        ensure!(
+            r.status == "verified" && report["promoted"] == true,
+            "offline demo failed"
+        );
+    }
+    Ok(json!({
+        "directory":root,"status":r.status,
+        "check":if live {"reference_text"} else {"python_cases"},
+        "control":report["control"],"challenger":report["challenger"],
+        "promoted":report["promoted"],"report":out.join("report.json"),
+        "next":r.summary(&run_dir(&state,"next")?)?
+    }))
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
