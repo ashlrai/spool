@@ -14,6 +14,11 @@ credits nor changes provider settings. It cannot verify an account's billing
 agreement, force a provider to stop billing, or determine how much one
 request will consume in advance.
 
+For a hard-stop subscription that regains capacity between resets, use
+[`--rolling-return ID`](usage.md#repeated-returns-within-one-reset-period)
+to confirm each return independently. Two fresh collector readings must
+cover the period's local charges before any more jobs can use the window.
+
 ## Set up a coordinator
 
 One machine owns the pool and its ledger. Start with the CLI accounts

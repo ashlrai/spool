@@ -132,8 +132,38 @@ spool usage --refresh --recover-window google-week --pace
   A provider can still refuse a call, and readings can lag. Opt in only
   where the provider enforces the spending boundary you intend.
 
-Keep all processes sharing a ledger on the current version. Older binaries
-may reject the new per-window charge totals and recovery receipts.
+### Repeated returns within one reset period
+
+For hard-stop subscriptions that restore usage more than once, use
+`--rolling-return ID` in place of `--recover-window ID` for that window.
+The flags can be mixed for different windows. Give each ID only once.
+
+```sh
+spool queue work --all-in --live --learn --for-seconds 28800 \
+  --rolling-return google-week --recover-window google-short
+spool usage --refresh --rolling-return google-week --recover-window google-short --table
+```
+
+Only an exhausted window can reopen. Each return needs a new pair of
+fresh readings after the last confirmation and last local charge. Spool
+sets the available balance to the smallest reading minus all local charges
+in the period. For example, two readings of 12 units with 3 charged allow
+9 more. Spending those 9 means an unchanged reading of 12 allows zero.
+If two later readings show 16 and 15, only 3 units can return.
+
+The latest confirmed receipt remains in `recovery` while
+`rolling_return.pending` records the next pair. A failed or ordinary
+refresh can interrupt a pending pair. Switching back to the single-return
+policy cannot count a past confirmation again. `confirmed_repeats` counts
+additional returns in this period. The count starts over at reset.
+
+On older ledgers without a per-window charge total, the first eligible
+rolling poll records all prior pool spend as `rolling_return.legacy_bound`.
+Only future debits against this window increase that upper bound. If the
+provider reading cannot cover it, the table shows the reserve and the
+dispatchable balance stays zero. This can leave some usage unavailable
+until reset. Keep all processes sharing a ledger on the current version.
+Older binaries may reject the new charge totals and recovery receipts.
 
 ## Read a visible dashboard
 

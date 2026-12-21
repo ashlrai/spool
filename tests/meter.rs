@@ -180,6 +180,11 @@ fn recovery_requires_a_collector_and_only_subscription_consumers() {
     for kind in ["credit", "api", "local"] {
         f.pool["groups"]["machine"]["billing"] = json!(kind);
         f.cli(&check("account"), "", 2);
+        f.cli(
+            &["usage", "--refresh", "--rolling-return", "account"],
+            "",
+            2,
+        );
     }
     f.pool["groups"]["machine"]["windows"] = json!([]);
     f.pool["resources"]["local"]["windows"] = json!(["account"]);
@@ -195,13 +200,75 @@ fn recovery_requires_a_collector_and_only_subscription_consumers() {
 }
 
 #[test]
+fn rolling_return_requires_explicit_polling_and_all_in_work() {
+    let f = Fixture::new();
+    for (args, required) in [
+        (&["usage"][..], "--refresh"),
+        (&["queue", "work", "--refresh"][..], "--all-in"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.dir.path())
+            .args(args)
+            .args(["--rolling-return", "account"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(required));
+    }
+}
+
+#[test]
+fn rolling_windows_must_be_eligible_and_disjoint_before_polling() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["provider"]["windows"] = json!(["account", "day", "other"]);
+    for command in [
+        &["usage", "--refresh"][..],
+        &["queue", "work", "--all-in"][..],
+    ] {
+        for flags in [
+            &["--rolling-return", "missing"][..],
+            &["--rolling-return", "other"],
+            &["--rolling-return", "month"],
+            &["--rolling-return", "account", "--rolling-return", "account"],
+            &["--recover-window", "account", "--recover-window", "account"],
+            &["--recover-window", "account", "--rolling-return", "account"],
+        ] {
+            f.cli(&[command, flags].concat(), "", 2);
+        }
+    }
+    assert!(!f.dir.path().join("polls").exists());
+    assert!(!f.dir.path().join(".spool/queue").exists());
+}
+
+#[test]
+fn different_windows_can_use_the_same_or_different_recovery_modes() {
+    let f = Fixture::new();
+    for command in [
+        &["usage", "--refresh"][..],
+        &["queue", "work", "--all-in"][..],
+    ] {
+        for mode in ["--rolling-return", "--recover-window"] {
+            let flags = ["--rolling-return", "account", mode, "day"];
+            f.cli(&[command, &flags].concat(), "", 0);
+        }
+    }
+}
+
+#[test]
 fn first_return_needs_confirmation_and_an_ordinary_sample_cannot_grant_it() {
+    for mode in ["--recover-window", "--rolling-return"] {
+        check_first_return(mode);
+    }
+}
+
+fn check_first_return(mode: &str) {
     let f = Fixture::new();
     let root = f.dir.path();
     let mut zero = f.sample.clone();
     zero["windows"]["account"]["remaining_bps"] = json!(0);
     fs::write(root.join("sample"), zero.to_string()).unwrap();
-    let args = ["usage", "--refresh", "--recover-window", "account"];
+    let args = ["usage", "--refresh", mode, "account"];
     f.cli(&args, "", 0);
     fs::write(root.join("sample"), f.sample.to_string()).unwrap();
     let first = f.cli(&args, "", 0);
@@ -217,11 +284,7 @@ fn first_return_needs_confirmation_and_an_ordinary_sample_cannot_grant_it() {
     mission["allow_resources"] = json!(["remote"]);
     fs::write(root.join("mission.json"), mission.to_string()).unwrap();
     f.cli(&["queue", "add", "mission.json", "--id", "depleted"], "", 0);
-    let result = f.cli(
-        &["queue", "work", "--all-in", "--recover-window", "account"],
-        "",
-        0,
-    );
+    let result = f.cli(&["queue", "work", "--all-in", mode, "account"], "", 0);
     assert_eq!(result["counts"], json!({"blocked":1}));
     assert_eq!(
         f.usage()["windows"]["account"]["recovery"]["state"],

@@ -197,6 +197,10 @@ struct Observation {
     local_units: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery: Option<recovery::Receipt>,
+    // A second pending confirmation must never displace the completed
+    // one. Plain refreshes clear only the unconfirmed part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rolling: Option<recovery::Rolling>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -296,6 +300,7 @@ impl Usage {
             last_charge_at: None,
             local_units: None,
             recovery: None,
+            rolling: None,
         };
         if let Some(counter) = self.prior(id, window, at)? {
             let old = counter.observation.context("missing observation")?;
@@ -335,6 +340,7 @@ impl Usage {
                 // Any intervening sample breaks an unconfirmed pair. A
                 // completed return stays spent through this entire period.
                 observation.recovery = old.recovery.filter(recovery::Receipt::confirmed);
+                observation.rolling = old.rolling.map(recovery::Rolling::interrupted);
             }
         }
         self.0.insert(
@@ -466,7 +472,10 @@ impl Usage {
             counter.used = balance.used + units;
             if let Some(o) = &mut counter.observation {
                 if o.last_charge_at.is_none() || o.local_units.is_some() {
-                    o.local_units = Some(o.local_units.unwrap_or_default() + units);
+                    o.local_units = Some(o.local_units.unwrap_or_default().saturating_add(units));
+                }
+                if let Some(rolling) = &mut o.rolling {
+                    rolling.charge(units);
                 }
                 o.last_charge_at = Some(at);
             }
@@ -533,6 +542,9 @@ impl Usage {
                 row["observed_at"] = json!(observation.map(|o| o.observed_at));
                 if let Some(receipt) = observation.and_then(|o| o.recovery) {
                     row["recovery"] = receipt.report();
+                }
+                if let Some(rolling) = observation.and_then(|o| o.rolling) {
+                    row["rolling_return"] = rolling.report();
                 }
                 row["observed_remaining_bps"] = json!(observation.and_then(|o| o.remaining_bps));
                 row["valid_until"] = json!(observation.map(|o| {

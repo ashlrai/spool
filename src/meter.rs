@@ -397,9 +397,9 @@ pub(crate) struct QueueMeters {
 }
 
 impl QueueMeters {
-    pub fn new(pool: &Pool, windows: &[String]) -> Result<Self> {
+    pub fn new(pool: &Pool, windows: &[String], rolling: &[String]) -> Result<Self> {
         Ok(Self {
-            policy: Policy::new(pool, windows)?,
+            policy: Policy::configured(pool, windows, rolling)?,
             ..Self::default()
         })
     }
@@ -525,9 +525,15 @@ fn collect(
     Ok(outcomes)
 }
 
-pub fn usage(pool: &Pool, state: &Path, collect: bool, recovery: &[String]) -> Result<Value> {
+pub fn usage(
+    pool: &Pool,
+    state: &Path,
+    collect: bool,
+    recovery: &[String],
+    rolling: &[String],
+) -> Result<Value> {
     let collectors = if collect {
-        refresh_with(pool, state, &Policy::new(pool, recovery)?)?
+        refresh_with(pool, state, &Policy::configured(pool, recovery, rolling)?)?
     } else {
         Map::new()
     };

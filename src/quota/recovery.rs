@@ -44,19 +44,71 @@ impl Receipt {
     }
 }
 
+/// Only an explicit rolling policy may confirm a second return. The normal
+/// receipt remains the last completed return across failed or passive polls.
+#[derive(Default, Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Rolling {
+    repeats: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<Receipt>,
+    // For legacy observations without local_units, freeze the conservative
+    // lifetime ceiling and add only future charges to this actual window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_bound: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    insufficient: Option<u64>,
+}
+
+impl Rolling {
+    pub(super) fn interrupted(mut self) -> Self {
+        self.pending = None;
+        self.insufficient = None;
+        self
+    }
+
+    pub(super) fn charge(&mut self, units: u64) {
+        if let Some(bound) = &mut self.legacy_bound {
+            *bound = bound.saturating_add(units);
+        }
+        *self = self.interrupted();
+    }
+
+    pub(super) fn report(self) -> Value {
+        let mut result = json!({"confirmed_repeats":self.repeats});
+        if let Some(receipt) = self.pending {
+            result["pending"] = receipt.report();
+        }
+        if let Some(bound) = self.legacy_bound {
+            result["legacy_bound"] = json!(bound);
+        }
+        if let Some(withheld) = self.insufficient {
+            result["withheld"] = json!(withheld);
+        }
+        result
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Policy {
     pool: [u8; 32],
     groups: Map<BTreeSet<String>>,
+    rolling: BTreeSet<String>,
 }
 
 impl Policy {
-    pub fn new(pool: &Pool, windows: &[String]) -> Result<Self> {
-        if windows.is_empty() {
+    #[cfg(test)]
+    fn new(pool: &Pool, windows: &[String]) -> Result<Self> {
+        Self::configured(pool, windows, &[])
+    }
+
+    pub fn configured(pool: &Pool, windows: &[String], rolling: &[String]) -> Result<Self> {
+        if windows.is_empty() && rolling.is_empty() {
             return Ok(Self::default());
         }
         let mut groups = Map::new();
-        for id in windows {
+        for id in windows.iter().chain(rolling) {
+            ensure!(!groups.contains_key(id), "duplicate recovery window");
             ensure!(
                 meter::collected(pool, id)
                     && matches!(pool.windows.get(id), Some(Window::Observed { max_age_seconds, .. })
@@ -87,7 +139,17 @@ impl Policy {
         Ok(Self {
             pool: Sha256::digest(serde_json::to_vec(pool)?).into(),
             groups,
+            rolling: rolling.iter().cloned().collect(),
         })
+    }
+
+    fn pending(&self, observation: Observation, id: &str) -> Option<Receipt> {
+        match observation.recovery {
+            Some(Receipt::Confirmed { .. }) if self.rolling.contains(id) => {
+                observation.rolling?.pending
+            }
+            receipt => receipt,
+        }
     }
 
     // Do not wait for the usual minute-long polling interval. The first
@@ -95,7 +157,7 @@ impl Policy {
     pub fn due(&self, ledger: &Ledger, id: &str, at: u64) -> bool {
         self.groups.contains_key(id)
             && !ledger.unavailable.contains(id)
-            && matches!(ledger.usage.0.get(id).and_then(|c| c.observation?.recovery),
+            && matches!(ledger.usage.0.get(id).and_then(|c| self.pending(c.observation?, id)),
                 Some(Receipt::Pending { pool, committed_at, .. })
                     if pool == self.pool && at >= committed_at.saturating_add(CONFIRM_SECONDS))
     }
@@ -147,32 +209,63 @@ impl Policy {
         let Some(o) = &mut counter.observation else {
             return;
         };
-        if counter.used != limit || o.recovery.is_some() {
+        let rolling = self.rolling.contains(id);
+        if rolling && o.local_units.is_none() && o.last_charge_at.is_some() {
+            let record = o.rolling.get_or_insert_default();
+            record
+                .legacy_bound
+                .get_or_insert_with(|| ledger.spent.values().copied().fold(0, u64::saturating_add));
+        }
+        if counter.used != limit {
             return;
         }
+        let repeat = match o.recovery {
+            Some(Receipt::Confirmed { confirmed_at, .. })
+                if rolling && o.observed_at > confirmed_at =>
+            {
+                true
+            }
+            Some(_) => return,
+            None => false,
+        };
         let bps = o.remaining_bps.unwrap_or_default();
         let units = (u128::from(limit) * u128::from(bps) / 10_000) as u64;
         // Count every local debit, even if the provider already included
         // it. For pre-upgrade periods with unknown local charges the entire
         // lifetime ledger is an upper bound, even if aliases have changed.
-        let withheld = o.local_units.unwrap_or_else(|| {
-            if o.last_charge_at.is_none() {
-                0
-            } else {
-                ledger.spent.values().copied().fold(0, u64::saturating_add)
+        let withheld = o
+            .local_units
+            .or_else(|| o.rolling.filter(|_| rolling).and_then(|r| r.legacy_bound))
+            .unwrap_or_else(|| {
+                if o.last_charge_at.is_none() {
+                    0
+                } else {
+                    ledger.spent.values().copied().fold(0, u64::saturating_add)
+                }
+            });
+        if units <= withheld {
+            if rolling && units > 0 {
+                o.rolling.get_or_insert_default().insufficient = Some(withheld);
             }
-        });
-        if units <= withheld || o.last_charge_at.is_some_and(|t| t >= o.observed_at) {
+            return;
+        }
+        if o.last_charge_at.is_some_and(|t| t >= o.observed_at) {
             return;
         }
         let prior = before.usage.0.get(id).and_then(|c| c.observation);
+        let mut next = Receipt::Pending {
+            pool: self.pool,
+            first_at: o.observed_at,
+            committed_at: at,
+            units,
+        };
         if let Some(old) = prior
             && let Some(Receipt::Pending {
                 pool,
                 first_at,
                 committed_at,
                 units: first,
-            }) = old.recovery
+            }) = self.pending(old, id)
             && pool == self.pool
             && old.reset_at == o.reset_at
             && old.revision.checked_add(1) == Some(o.revision)
@@ -193,23 +286,26 @@ impl Policy {
                     restored,
                     withheld,
                 });
+                if repeat {
+                    let history = o.rolling.get_or_insert_default();
+                    history.repeats = history.repeats.saturating_add(1);
+                }
+                return;
             } else {
                 // A fast poll must neither grant capacity nor starve a
                 // slower poll. Keep the lowest reading across the interval.
-                o.recovery = Some(Receipt::Pending {
+                next = Receipt::Pending {
                     pool,
                     first_at,
                     committed_at,
                     units: lower,
-                });
+                };
             }
+        }
+        if repeat {
+            o.rolling.get_or_insert_default().pending = Some(next);
         } else {
-            o.recovery = Some(Receipt::Pending {
-                pool: self.pool,
-                first_at: o.observed_at,
-                committed_at: at,
-                units,
-            });
+            o.recovery = Some(next);
         }
     }
 }
@@ -345,6 +441,168 @@ mod tests {
         assert_eq!(confirmed["remaining"], 12);
         assert_eq!(confirmed["recovery"]["withheld"], 15);
         assert_eq!(l.spent["plan"], 3);
+        Ok(())
+    }
+
+    fn rolling(p: &Pool, l: &mut Ledger, at: u64, bps: u16) -> Result<Value> {
+        let policy = Policy::configured(p, &[], &["week".into()])?;
+        let before = l.clone();
+        l.usage.observe(p, "week", bps, 500, at, at)?;
+        l.clear_window("week");
+        policy.consider("week", &before, l, at);
+        Ok(l.balances(p, at)["week"].clone())
+    }
+
+    #[test]
+    fn repeated_returns_replace_capacity_and_never_erase_a_charge() -> Result<()> {
+        let p = pool();
+        let mut l = Ledger::default();
+        let once = Policy::new(&p, &["week".into()])?;
+        let every = Policy::configured(&p, &[], &["week".into()])?;
+        poll(&p, &mut l, 1, 0)?;
+        poll(&p, &mut l, 2, 900)?;
+        let first = poll(&p, &mut l, 32, 900)?;
+        assert_eq!(first["remaining"], 9);
+        l.stage_at(&p, &["worker".into()], 33)?;
+        // A larger reading cannot top up a nonempty counter.
+        assert_eq!(rolling(&p, &mut l, 34, 10000)?["remaining"], 6);
+        assert_eq!(rolling(&p, &mut l, 35, 0)?["remaining"], 0);
+        let pending = rolling(&p, &mut l, 36, 2100)?;
+        assert_eq!(pending["recovery"], first["recovery"]);
+        assert_eq!(pending["rolling_return"]["pending"]["confirm_after"], 66);
+        l = serde_json::from_value(serde_json::to_value(l)?)?;
+        assert!(!every.due(&l, "week", 65));
+        assert!(!once.due(&l, "week", 66));
+        assert!(every.due(&l, "week", 66));
+        assert_eq!(rolling(&p, &mut l, 52, 1200)?["remaining"], 0);
+        let second = rolling(&p, &mut l, 66, 2000)?;
+        assert_eq!(second["remaining"], 9);
+        assert_eq!(second["recovery"]["withheld"], 3);
+        assert_eq!(second["rolling_return"]["confirmed_repeats"], 1);
+        assert!(second["rolling_return"].get("pending").is_none());
+        for at in 67..70 {
+            l.stage_at(&p, &["worker".into()], at)?;
+        }
+        for t in [70, 100, 130] {
+            let sample = rolling(&p, &mut l, t, 1200)?;
+            assert_eq!(sample["remaining"], 0);
+            assert_eq!(sample["rolling_return"]["withheld"], 12);
+            assert!(!every.due(&l, "week", t));
+        }
+        assert_eq!(rolling(&p, &mut l, 131, 1600)?["remaining"], 0);
+        let third = rolling(&p, &mut l, 161, 1500)?;
+        assert_eq!(third["remaining"], 3);
+        assert_eq!(third["rolling_return"]["confirmed_repeats"], 2);
+        assert_eq!(third["recovery"]["withheld"], 12);
+        l.stage_at(&p, &["worker".into()], 162)?;
+        assert_eq!(l.spent["plan"], 15);
+        l.usage.observe(&p, "week", 8100, 1000, 501, 501)?;
+        let next = &l.balances(&p, 501)["week"];
+        assert_eq!(next["remaining"], 81);
+        assert!(next.get("recovery").is_none() && next.get("rolling_return").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn interruptions_never_turn_a_repeat_into_an_unspent_first_return() -> Result<()> {
+        for mode in [
+            "passive", "plain", "stale", "cooldown", "account", "failed", "zero", "pending",
+        ] {
+            let mut p = pool();
+            let mut l = Ledger::default();
+            rolling(&p, &mut l, 1, 0)?;
+            rolling(&p, &mut l, 2, 6000)?;
+            let first = rolling(&p, &mut l, 32, 5000)?;
+            rolling(&p, &mut l, 33, 0)?;
+            rolling(&p, &mut l, 34, 7000)?;
+            match mode {
+                "passive" => l.usage.observe(&p, "week", 7000, 500, 35, 35)?,
+                "plain" => {
+                    poll(&p, &mut l, 35, 7000)?;
+                }
+                "stale" => {}
+                "cooldown" => {
+                    l.cooldowns.insert("plan".into(), 40);
+                }
+                "account" => p.groups.get_mut("plan").unwrap().limit += 1,
+                "failed" => l.block_window(
+                    "week",
+                    MeterFailure {
+                        at: 35,
+                        passive: false,
+                        disabled: false,
+                    },
+                ),
+                "zero" => {
+                    rolling(&p, &mut l, 35, 0)?;
+                }
+                "pending" => {
+                    l.pending.insert(
+                        "busy".into(),
+                        Reservation {
+                            groups: vec!["plan".into()],
+                            step: 1,
+                            role: "writer".into(),
+                            total_units: 3,
+                        },
+                    );
+                }
+                _ => unreachable!(),
+            }
+            let at = if mode == "stale" { 125 } else { 65 };
+            let held = rolling(&p, &mut l, at, 8000)?;
+            assert_eq!(held["remaining"], 0, "{mode}");
+            assert_eq!(held["recovery"], first["recovery"], "{mode}");
+            l.pending.clear();
+            for time in [at + 30, at + 60] {
+                let sample = poll(&p, &mut l, time, 9000)?;
+                assert_eq!(sample["remaining"], 0, "{mode}");
+                assert_eq!(sample["recovery"], first["recovery"]);
+                assert!(sample["rolling_return"].get("pending").is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_ceiling_survives_unrelated_debits_and_grows_with_window_charges() -> Result<()> {
+        let p = pool();
+        let mut l = Ledger::default();
+        poll(&p, &mut l, 1, 6000)?;
+        l.stage_at(&p, &["worker".into()], 2)?;
+        l.spent.insert("old".into(), 12);
+        let o = l
+            .usage
+            .0
+            .get_mut("week")
+            .unwrap()
+            .observation
+            .as_mut()
+            .unwrap();
+        o.local_units = None;
+        rolling(&p, &mut l, 3, 0)?;
+        let held = rolling(&p, &mut l, 4, 1500)?;
+        assert_eq!(held["remaining"], 0);
+        assert_eq!(held["rolling_return"]["legacy_bound"], 15);
+        l.spent.insert("local".into(), 80);
+        let mut once = l.clone();
+        for t in [5, 35] {
+            // An operator switching back retains the original lifetime ceiling.
+            assert_eq!(poll(&p, &mut once, t, 2500)?["remaining"], 0);
+        }
+        rolling(&p, &mut l, 5, 1800)?;
+        let first = rolling(&p, &mut l, 35, 2000)?;
+        assert_eq!(first["remaining"], 3);
+        l.stage_at(&p, &["worker".into()], 36)?;
+        l = serde_json::from_value(serde_json::to_value(l)?)?;
+        let no_replay = rolling(&p, &mut l, 37, 1800)?;
+        assert_eq!(no_replay["remaining"], 0);
+        assert_eq!(no_replay["rolling_return"]["legacy_bound"], 18);
+        rolling(&p, &mut l, 38, 2100)?;
+        let confirmed = rolling(&p, &mut l, 68, 2500)?;
+        assert_eq!(confirmed["remaining"], 3);
+        assert_eq!(confirmed["recovery"]["withheld"], 18);
+        assert_eq!(l.spent.values().sum::<u64>(), 98);
         Ok(())
     }
 

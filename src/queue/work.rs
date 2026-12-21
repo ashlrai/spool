@@ -29,9 +29,12 @@ pub struct Options {
     /// Learn from completed jobs to break routing ties and, in all-in mode, rank solo retries.
     #[arg(long)]
     learn: bool,
-    /// Confirm returned subscription units across two fresh polls. Repeat for each window.
+    /// Confirm one return per subscription period across two fresh polls. Repeat per window.
     #[arg(long, requires = "all_in", value_name = "ID")]
     recover_window: Vec<String>,
+    /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
+    #[arg(long, requires = "all_in", value_name = "ID")]
+    rolling_return: Vec<String>,
     /// Run this trusted discovery profile alongside the whole queue.
     #[arg(long, requires = "campaign", value_name = "PROFILE")]
     discover: Option<PathBuf>,
@@ -550,7 +553,7 @@ impl Drop for Cancel<'_> {
 
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
     let profiles = opts.profiles()?;
-    let meters = meter::QueueMeters::new(pool, &opts.recover_window)?;
+    let meters = meter::QueueMeters::new(pool, &opts.recover_window, &opts.rolling_return)?;
     fs::create_dir_all(&queue.dir)?;
     let consumer = {
         // Clear a past stop only after we hold exclusive ownership. A stop
