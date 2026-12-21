@@ -264,6 +264,7 @@ impl Queue<'_> {
 
 struct Slot<'a> {
     entry: Entry,
+    releases_at_start: usize,
     handle: thread::ScopedJoinHandle<'a, Entry>,
 }
 
@@ -545,6 +546,11 @@ fn consume(
     let mut meter_keys = Map::new();
     let mut checked = Map::<Wait>::new();
     let mut paused = BTreeSet::new();
+    // During a single drain, resume a contended handoff only after a
+    // *different* job has actually spent units and released its claim.
+    // Two capacity checks that both pause cannot wake one another.
+    let mut releases = 0usize;
+    let mut waiting_for_peer = BTreeSet::new();
     let mut skipped = Map::<String>::new();
     let mut next_scan = Instant::now();
     let mut finished = 0usize;
@@ -562,18 +568,36 @@ fn consume(
                         queue.replace(&slot.entry, &receipt, false, None)?,
                         "job changed during execution"
                     );
+                    let peer_finished = releases > slot.releases_at_start;
+                    if !timed
+                        && receipt.status != Status::Uncertain
+                        && receipt.units > slot.entry.units
+                    {
+                        releases += 1;
+                        for id in std::mem::take(&mut waiting_for_peer) {
+                            paused.remove(&id);
+                        }
+                    }
                     if receipt.status != Status::Paused {
                         finished += 1;
                     } else {
                         // Retain the pre-dispatch ledger fingerprint. A fresh
                         // reading may have arrived after admission was denied.
-                        paused.insert(receipt.id.clone());
+                        if timed || !peer_finished {
+                            paused.insert(receipt.id.clone());
+                            if !timed && !active.is_empty() {
+                                waiting_for_peer.insert(receipt.id);
+                            }
+                        }
                     }
                     // A released slot can unblock an unstarted job. A paused
                     // peer needs a capacity change or its own clock deadline.
                     checked.retain(|id, _| paused.contains(id));
                     next_scan = Instant::now();
                 }
+            }
+            if active.is_empty() {
+                waiting_for_peer.clear();
             }
             stopping = stopping || cancelled.load(Ordering::Acquire) || queue.stopping()?;
             if stopping && active.is_empty() {
@@ -674,6 +698,7 @@ fn consume(
                         reserve_projection(&mut ledger, pool, &task.entry);
                         active.push(Slot {
                             entry: task.entry.clone(),
+                            releases_at_start: releases,
                             handle: scope.spawn(move || task.execute(queue.state, pool, opts)),
                         });
                         started = true;

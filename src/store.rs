@@ -152,6 +152,37 @@ impl Ledger {
         }
     }
 
+    /// Check only permanent limits on an unfinished route. Renewable meters,
+    /// health, slots and cooldowns may recover and still gate actual admission.
+    /// Multiple readers and the writer may draw from a single grant or group.
+    pub fn can_recover(&self, pool: &Pool, keys: &[&str], at: u64) -> Result<bool> {
+        let mut groups = Map::<u64>::new();
+        let mut grants = Map::<u64>::new();
+        for &key in keys {
+            let resource = &pool.resources[key];
+            let group = &pool.groups[&resource.group];
+            let units = u64::from(resource.units);
+            let needed = groups.entry(resource.group.clone()).or_default();
+            *needed += units;
+            let spent = self.spent.get(&resource.group).copied().unwrap_or(0);
+            if group.expires_at.is_some_and(|end| end <= at)
+                || *needed > group.limit.saturating_sub(spent)
+            {
+                return Ok(false);
+            }
+            for id in self.usage.windows(pool, key)? {
+                if matches!(pool.windows[id], crate::quota::Window::Expires { .. }) {
+                    let grant = grants.entry(id.clone()).or_default();
+                    *grant += units;
+                    if *grant > self.usage.remaining(pool, id, at)? {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
     pub fn stage(&mut self, pool: &Pool, keys: &[String]) -> Result<Vec<String>> {
         self.stage_at(pool, keys, now())
     }
@@ -378,6 +409,36 @@ mod tests {
         })).unwrap();
         pool.validate().unwrap();
         pool
+    }
+
+    #[test]
+    fn recovery_checks_shared_grants_without_debiting_or_assuming_a_meter_reset() -> Result<()> {
+        let mut p = pool();
+        p.windows.insert(
+            "grant".into(),
+            Window::Expires {
+                limit: 2,
+                expires_at: 300,
+            },
+        );
+        for key in ["account", "other"] {
+            p.groups.get_mut(key).unwrap().windows.push("grant".into());
+        }
+        p.groups.get_mut("account").unwrap().expires_at = Some(200);
+        p.validate()?;
+        let mut l = Ledger::default();
+        // A missing observed reading can recover, and the two groups can
+        // exactly cover the whole route. No change to live admission.
+        assert!(l.can_recover(&p, &["primary", "backup"], 100)?);
+        assert!(l.clone().stage_at(&p, &["primary".into()], 100).is_err());
+        l.stage_at(&p, &["backup".into()], 101)?;
+        assert!(!l.can_recover(&p, &["primary", "backup"], 102)?);
+        assert!(l.can_recover(&p, &["primary"], 199)?);
+        assert!(!l.can_recover(&p, &["primary"], 200)?);
+        assert!(l.can_recover(&p, &["backup"], 299)?);
+        assert!(!l.can_recover(&p, &["backup"], 300)?);
+        assert_eq!(l.usage.remaining(&p, "grant", 299)?, 1);
+        Ok(())
     }
 
     #[test]

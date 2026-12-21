@@ -126,7 +126,12 @@ credentials or provider session state.
    A verifier rejection can start the next budgeted attempt. Temporary
    capacity shortages can return `paused`. If no affordable authorized
    action can fit the required context on a running attempt, the trace
-   records `context_exhausted` and the job fails.
+   records `context_exhausted` and the job fails. A job also fails with
+   `capacity_exhausted` if every otherwise viable route exceeds a
+   cumulative account cap, runs past account expiry or lacks enough
+   one-time grant units. Spool counts only unfinished work and combines
+   charges across workers sharing a grant. A depleted renewable window,
+   busy slot or offline backup can still recover.
 4. A lost connection or any response without reliable completion evidence leaves an
    `uncertain` reservation. Spool won't repeat the call. Confirm that all
    workers have stopped before using the [settlement procedure](protocol.md).
@@ -135,7 +140,9 @@ credentials or provider session state.
 With [literal replacements](providers.md#send-small-edits), a confirmed
 but unusable edit can also pass to a different eligible writer. The
 dispatch stays charged. The rejected writer is skipped for that attempt,
-including on resume. Other jobs can continue using its account.
+including on resume. Spool skips outstanding reviews for the rejected
+writer's team on that attempt, preserving the budget for a successor.
+Other writers on the same account can still work.
 
 ## Implement a quota-aware worker
 

@@ -542,31 +542,65 @@ fn timed_consumer_retries_at_the_rolling_reset_without_a_new_submission() {
 }
 
 #[test]
-fn two_paused_jobs_cannot_keep_a_single_drain_alive_by_waking_each_other() {
+fn drain_rechecks_a_paused_handoff_after_a_concurrent_writer_frees_its_slot() {
     let q = Queue::new();
-    q.add("quota-first", &["s"], 1);
-    q.add("quota-second", &["t"], 0);
-    let mut child = q
-        .command(&["work", "--all-in", "--jobs", "1"])
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    loop {
-        if let Some(exit) = child.try_wait().unwrap() {
-            assert!(exit.success());
-            break;
+    q.add("hold", &["t"], 1);
+    let result = thread::scope(|scope| {
+        let drain = scope.spawn(|| q.json(&["work", "--all-in", "--jobs", "2"]));
+        q.wait("hold.started");
+        q.add("quota-switch", &["s", "t"], 0);
+        q.wait("quota-switch.paused");
+        // The worker marker alone does not show that the controller has
+        // already tried to find a successor while the slot was occupied.
+        let start = Instant::now();
+        while q.json(&["status", "quota-switch"])["status"] != "paused" {
+            assert!(start.elapsed() < Duration::from_secs(8));
+            thread::sleep(Duration::from_millis(25));
         }
-        if start.elapsed() > Duration::from_secs(10) {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("single drain remained active with only paused jobs");
+        fs::write(q.root().join("release"), "").unwrap();
+        drain.join().unwrap()
+    });
+    q.status("hold", "verified", 1);
+    q.status("quota-switch", "verified", 2);
+    assert_eq!(result["finished"], 2);
+    assert_eq!(result["units"], 3);
+    assert_eq!(q.calls(), "hold t\nquota-switch s\nquota-switch t\n");
+    assert_eq!(q.json(&["status", "quota-switch"])["handoffs"], 1);
+    assert_eq!(q.json(&["work", "--all-in"])["finished"], 0);
+    assert_eq!(q.calls(), "hold t\nquota-switch s\nquota-switch t\n");
+}
+
+#[test]
+fn two_paused_jobs_cannot_keep_a_single_drain_alive_by_waking_each_other() {
+    for slots in ["1", "2"] {
+        let q = Queue::new();
+        q.add("quota-first", &["s"], 1);
+        q.add("quota-second", &["t"], 0);
+        let mut child = q
+            .command(&["work", "--all-in", "--jobs", slots])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        loop {
+            if let Some(exit) = child.try_wait().unwrap() {
+                assert!(exit.success());
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("single drain remained active with only paused jobs");
+            }
+            thread::sleep(Duration::from_millis(25));
         }
-        thread::sleep(Duration::from_millis(25));
+        q.status("quota-first", "paused", 1);
+        q.status("quota-second", "paused", 1);
+        let calls = q.calls();
+        let mut lines: Vec<_> = calls.lines().collect();
+        lines.sort();
+        assert_eq!(lines, ["quota-first s", "quota-second t"]);
     }
-    q.status("quota-first", "paused", 1);
-    q.status("quota-second", "paused", 1);
-    assert_eq!(q.calls(), "quota-first s\nquota-second t\n");
 }
 
 #[test]

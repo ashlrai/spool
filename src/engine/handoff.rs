@@ -88,8 +88,22 @@ impl Engine<'_> {
             self.writer_request(&initial.writer, &minimum, &feedback)
                 .is_ok()
         };
-        let mut cheapest_fit = None;
-        if rec.units + team_cost(rec) <= budget && !missing.is_empty() {
+        // A rejection belongs to a writer for this attempt, across all its
+        // actions. Check before paying for reviews on behalf of that writer.
+        let rejected = |rec: &Record, key: &str| {
+            rec.events.iter().any(|e| {
+                matches!(
+                    e["event"].as_str(),
+                    Some("edit_rejected" | "proposal_rejected")
+                ) && e["detail"]["step"] == step
+                    && e["detail"]["worker"] == key
+            })
+        };
+        let mut pending_team = false;
+        if !missing.is_empty()
+            && !rejected(rec, &initial.writer)
+            && rec.units + team_cost(rec) <= budget
+        {
             let input = self.request("reader", &[], &feedback.reader)?;
             if !flexible {
                 self.writer_request(&initial.writer, &[], &feedback)?;
@@ -108,7 +122,7 @@ impl Engine<'_> {
                     .any(|id| !rec.replies.contains_key(&reader_id(id)))
                     && team_fits(rec)
                 {
-                    cheapest_fit = Some(team_cost(rec));
+                    pending_team = true;
                 }
             }
         }
@@ -158,18 +172,7 @@ impl Engine<'_> {
             )
         });
 
-        // An adapter may explicitly reject a complete but unusable edit.
-        // A later recovery must skip that writer on this attempt even if
-        // the coordinator was interrupted before selecting a successor.
-        let rejected = |rec: &Record, key: &str| {
-            rec.events.iter().any(|e| {
-                matches!(
-                    e["event"].as_str(),
-                    Some("edit_rejected" | "proposal_rejected")
-                ) && e["detail"]["step"] == step
-                    && e["detail"]["worker"] == key
-            })
-        };
+        let mut pending: Vec<Vec<&str>> = Vec::new();
         let mut had_rejection = false;
         let mut seen = BTreeSet::new();
         let mut cheapest = team_cost(rec);
@@ -187,7 +190,7 @@ impl Engine<'_> {
                     // Direct resume may be missing a previously granted API
                     // permission. Its absence is not evidence of context failure.
                     if name == &rec.action && team_fits(rec) {
-                        cheapest_fit = Some(cost(key));
+                        pending.push(vec![key]);
                     }
                     continue;
                 }
@@ -211,14 +214,13 @@ impl Engine<'_> {
             // A later explicit solo action using the same writer can fit even
             // when its team action could not. Dispatch each writer at most once.
             seen.insert(key);
-            let fit = Some(cheapest_fit.map_or(cost(key), |c| c.min(cost(key))));
             let keys = std::slice::from_ref(key);
             if flexible
                 && Ledger::load(self.state)?
                     .stage_at(pool, keys, now())
                     .is_err()
             {
-                cheapest_fit = fit;
+                pending.push(vec![key]);
                 continue;
             }
             if name != &rec.action {
@@ -242,9 +244,35 @@ impl Engine<'_> {
                 had_rejection = true;
             } else {
                 // A preflight decline or quota pause might clear later.
-                cheapest_fit = fit;
+                pending.push(vec![key]);
             }
         }
+        // The team's writer may have just rejected a proposal as a solo
+        // successor. Recovering readers cannot revive it on this attempt.
+        if pending_team && !rejected(rec, &initial.writer) {
+            let mut team = vec![initial.writer.as_str()];
+            team.extend(
+                missing
+                    .iter()
+                    .filter(|key| !rec.replies.contains_key(&reader_id(key)))
+                    .map(String::as_str),
+            );
+            pending.push(team);
+        }
+        // Re-read after this attempt's charges. A failed dispatch still
+        // consumes its account's cumulative limit and any one-time grant.
+        let can_resume = |routes: &[Vec<&str>]| -> Result<bool> {
+            let ledger = Ledger::load(self.state)?;
+            let at = now();
+            for keys in routes {
+                if ledger.can_recover(pool, keys, at)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let rejected_all = had_rejection && pending.is_empty();
+        pending.retain(|keys| rec.units + keys.iter().map(|key| cost(key)).sum::<u64>() <= budget);
         if rec.units + cheapest > budget {
             rec.status = "failed".into();
             rec.event(
@@ -252,14 +280,17 @@ impl Engine<'_> {
                 "budget_exhausted",
                 json!({"step":step,"required":cheapest}),
             )?;
-        } else if had_rejection && cheapest_fit.is_none() {
+        } else if rejected_all {
             rec.status = "failed".into();
             rec.event(dir, "no_valid_edit", json!({"step":step}))?;
-        } else if cheapest_fit.is_none_or(|cost| rec.units + cost > budget) {
+        } else if pending.is_empty() {
             // The mission, context ceilings, checked hints and completed
             // reviews are immutable on resume. No reset can make them fit.
             rec.status = "failed".into();
             rec.event(dir, "context_exhausted", json!({"step":step}))?;
+        } else if !can_resume(&pending)? {
+            rec.status = "failed".into();
+            rec.event(dir, "capacity_exhausted", json!({"step":step}))?;
         } else {
             rec.status = "paused".into();
             if !rec.events.last().is_some_and(|e| e["event"] == "paused") {

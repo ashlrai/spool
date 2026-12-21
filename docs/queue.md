@@ -104,7 +104,10 @@ approved verifier hints. If capacity is temporarily unavailable, the job
 pauses. If no authorized, affordable route can fit the required context,
 a running all-in attempt fails with a `context_exhausted` event. See
 [handoff rules](all-in.md#what-a-handoff-preserves). A timed consumer can
-wake it when capacity returns. Restart with the same pool, `--all-in`,
+wake it when capacity returns. A single drain also rechecks a paused
+handoff when a concurrent job spends units and releases its claim. Two
+paused jobs cannot keep waking each other without new work. A drain
+does not wait for a future reset. Restart with the same pool, `--all-in`,
 `--live`, `--learn` and `--allow` choices to continue claimed jobs.
 
 The scheduler accounts for the team's future writer while its readers are

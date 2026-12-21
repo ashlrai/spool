@@ -13,12 +13,15 @@ if key == 'check':
     print(json.dumps({"version":1, "failed":["repair"]}))
     sys.exit(1)
 if '--probe' in sys.argv:
+    if (root/(key + '.offline')).exists():
+        print(json.dumps(dict(version=1, state="unavailable", evidence="worker_unavailable")))
+        sys.exit(0)
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
     sys.exit(0)
 data = json.load(sys.stdin)
 with (root/'calls').open('a') as out:
     out.write(key + '\n')
-if key in ('review', 'long'):
+if key in ('review', 'long') and not (root/key).exists():
     brief = "PRIVATE_REVIEW" if key == 'review' else 'PRIVATE_LONG' + '"☃' * 300
     print(json.dumps(dict(brief=brief, edits={})))
     sys.exit(0)
@@ -140,6 +143,80 @@ impl Fixture {
         self.pool["actions"]["team"]["readers"] = json!(["long", "review"]);
         self.pool["resources"]["primary"]["context_bytes"] = json!(256);
         self.mission["allow_resources"] = json!(["long", "review", "primary", "backup"]);
+    }
+
+    fn interrupted_team(primary_mode: &str) -> Self {
+        let mut f = Self::new();
+        f.pool["actions"]["solo"] = json!({"writer":"primary"});
+        f.pool["windows"] = json!({"short":{"kind":"periodic","limit":1,"seconds":1}});
+        f.pool["groups"]["cpu"]["windows"] = json!(["short"]);
+        f.pool["resources"]["backup"]["units"] = json!(2);
+        f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+        f.mission["budget"] = json!(4);
+        fs::write(f.dir.path().join("review"), "stop").unwrap();
+        fs::write(f.dir.path().join("primary"), primary_mode).unwrap();
+        fs::write(f.dir.path().join("backup"), "solo").unwrap();
+        f
+    }
+}
+
+#[test]
+fn rejected_solo_writer_cannot_keep_its_incomplete_team_paused() {
+    for mode in ["edit", REJECT] {
+        let mut f = Fixture::interrupted_team(mode);
+        f.mission["allow_resources"] = json!(["review", "primary"]);
+        let out = f.run(1);
+        assert_eq!(out["status"], "failed");
+        assert_eq!(out["units"], 2);
+        assert!(f.invoke(&["trace", "live"], 0).contains("no_valid_edit"));
+        assert_eq!(f.resume(1), out);
+        assert_eq!(f.calls(), "review\nprimary\n");
+    }
+}
+
+#[test]
+fn a_different_writer_rejecting_in_the_same_group_preserves_the_team() {
+    let mut f = Fixture::interrupted_team("fixed");
+    f.pool["actions"].as_object_mut().unwrap().remove("solo");
+    f.mission["allow_resources"] = json!(["review", "primary", "alias"]);
+    fs::write(f.dir.path().join("alias"), REJECT).unwrap();
+    assert_eq!(f.run(1)["status"], "paused");
+    assert_eq!(f.calls(), "review\nalias\n");
+
+    fs::remove_file(f.dir.path().join("review")).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let done = f.resume(0);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["units"], 4);
+    assert_eq!(f.calls(), "review\nalias\nreview\nprimary\n");
+}
+
+#[test]
+fn resuming_after_a_solo_rejection_leaves_the_budget_for_a_viable_backup() {
+    for mode in ["edit", REJECT] {
+        let f = Fixture::interrupted_team(mode);
+        let offline = f.dir.path().join("backup.offline");
+        fs::write(&offline, "").unwrap();
+        f.cli(&["queue", "add", "mission.json", "--id", "repair"], 0);
+        let shift = ["queue", "work", "--live", "--all-in"];
+        let paused = &f.cli(&shift, 0)["jobs"][0];
+        assert_eq!(paused["status"], "paused");
+        assert_eq!(paused["units"], 2);
+        assert_eq!(f.calls(), "review\nprimary\n");
+
+        // Both the reader and backup recover. Another review would leave
+        // only one unit for the two-unit backup, the sole viable writer.
+        fs::remove_file(offline).unwrap();
+        fs::remove_file(f.dir.path().join("review")).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let done = &f.cli(&shift, 0)["jobs"][0];
+        assert_eq!(done["status"], "verified");
+        assert_eq!(done["writer"], "backup");
+        assert_eq!(done["units"], 4);
+        assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+        let usage = f.cli(&["usage"], 0);
+        assert_eq!(usage["spent"], json!({"cpu":1,"first":1,"second":2}));
+        assert_eq!(usage["pending"], json!({}));
     }
 }
 
@@ -545,4 +622,59 @@ fn rejected_writers_are_not_replayed_on_a_later_resume() {
         assert_eq!(g.calls(), "review\nprimary\n");
         assert!(g.invoke(&["trace", "live"], 0).contains("no_valid_edit"));
     }
+}
+
+#[test]
+fn an_exhausted_account_or_one_time_grant_cannot_be_restored_by_a_reset() {
+    for grant in [false, true] {
+        let mut f = Fixture::new();
+        f.mission["allow_resources"] = json!(["review", "primary"]);
+        f.pool["windows"] = json!({"fast":{"kind":"periodic","seconds":1,"limit":1}});
+        f.pool["groups"]["first"]["windows"] = json!(["fast"]);
+        if grant {
+            f.pool["windows"]["grant"] =
+                json!({"kind":"expires","expires_at":4102444800u64,"limit":1});
+            f.pool["resources"]["primary"]["windows"] = json!(["grant"]);
+        } else {
+            f.pool["groups"]["first"]["limit"] = json!(1);
+        }
+        let out = f.run(1);
+        assert_eq!(out["status"], "failed");
+        assert_eq!(out["units"], 2);
+        assert!(
+            f.invoke(&["trace", "live"], 0)
+                .contains("capacity_exhausted")
+        );
+        assert_eq!(f.resume(1), out);
+        assert_eq!(f.calls(), "review\nprimary\n");
+    }
+}
+
+#[test]
+fn an_exhausted_account_still_waits_for_a_recoverable_backup() {
+    let mut f = Fixture::new();
+    f.pool["groups"]["first"]["limit"] = json!(1);
+    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+    let offline = f.dir.path().join("backup.offline");
+    fs::write(&offline, "").unwrap();
+    assert_eq!(f.run(1)["status"], "paused");
+    fs::remove_file(offline).unwrap();
+    assert_eq!(f.resume(0)["writer"], "backup");
+    assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+}
+
+#[test]
+fn an_incomplete_team_must_still_afford_all_unfinished_work_on_a_shared_account() {
+    let mut f = Fixture::new();
+    f.pool["resources"]["review"]["group"] = json!("first");
+    f.pool["groups"]["first"]["limit"] = json!(2);
+    f.mission["allow_resources"] = json!(["review", "primary"]);
+    fs::write(f.dir.path().join("review"), "stop").unwrap();
+    let out = f.run(1);
+    assert_eq!(out["status"], "failed");
+    assert!(
+        f.invoke(&["trace", "live"], 0)
+            .contains("capacity_exhausted")
+    );
+    assert_eq!(f.calls(), "review\n");
 }
