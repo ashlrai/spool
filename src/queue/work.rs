@@ -268,17 +268,22 @@ impl Queue<'_> {
         &self,
         old: &Entry,
         new: &Entry,
-        admission: bool,
+        admission: Option<&Pool>,
         staged: Option<&tempfile::TempDir>,
     ) -> Result<bool> {
         let _lock = self.edit()?;
-        if admission && (self.paused()? || self.stopping()?) {
+        if admission.is_some() && (self.paused()? || self.stopping()?) {
             return Ok(false);
         }
         let current = self.get(&old.id)?;
         if current.status != old.status
             || current.binding != old.binding
             || current.identity != old.identity
+        {
+            return Ok(false);
+        }
+        if let Some(pool) = admission
+            && !advance::inbox::claimable(self, &current, pool)?
         {
             return Ok(false);
         }
@@ -293,7 +298,7 @@ impl Queue<'_> {
         }
         if current.status != new.status
             || current.reason != new.reason
-            || admission
+            || admission.is_some()
             || current.units != new.units
         {
             save(&self.receipt(&old.id), new)?;
@@ -304,7 +309,7 @@ impl Queue<'_> {
     fn defer(&self, old: &Entry, status: Status, why: &str) -> Result<()> {
         let mut next = old.clone();
         next.set(status, Some(why));
-        self.replace(old, &next, false, None)?;
+        self.replace(old, &next, None, None)?;
         Ok(())
     }
 }
@@ -608,9 +613,20 @@ fn consume(
     let mut next_scan = Instant::now();
     let mut final_rescan = false;
     let mut finished = 0usize;
+    let mut inbox = advance::inbox::Inbox::default();
     thread::scope(|scope| -> Result<()> {
         let mut active: Vec<Slot> = Vec::new();
+        let mut producers: Vec<(String, thread::ScopedJoinHandle<'_, Result<()>>)> = vec![];
         loop {
+            for i in (0..producers.len()).rev() {
+                if producers[i].1.is_finished() {
+                    let (_, handle) = producers.swap_remove(i);
+                    handle
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("plan producer panicked"))??;
+                    next_scan = Instant::now();
+                }
+            }
             for i in (0..active.len()).rev() {
                 if active[i].handle.is_finished() {
                     let slot = active.swap_remove(i);
@@ -619,7 +635,7 @@ fn consume(
                         .join()
                         .map_err(|_| anyhow::anyhow!("job panicked"))?;
                     ensure!(
-                        queue.replace(&slot.entry, &receipt, false, None)?,
+                        queue.replace(&slot.entry, &receipt, None, None)?,
                         "job changed during execution"
                     );
                     let peer_finished = releases > slot.releases_at_start;
@@ -665,6 +681,32 @@ fn consume(
                 && !queue.paused()?
             {
                 next_scan = Instant::now() + Duration::from_millis(500);
+                // Keep local verifier latency off the dispatch thread. At most
+                // one generation per plan can be in production at a time.
+                if producers.len() < 4 {
+                    for id in inbox.ready(queue, &digest, &mut skipped)? {
+                        if producers.iter().any(|(name, _)| name == &id) {
+                            continue;
+                        }
+                        let child = id.clone();
+                        producers.push((
+                            id,
+                            scope.spawn(move || {
+                                advance::inbox::step(
+                                    queue,
+                                    pool,
+                                    pool_path,
+                                    &child,
+                                    timed.then_some(end),
+                                    cancelled,
+                                )
+                            }),
+                        ));
+                        if producers.len() == 4 {
+                            break;
+                        }
+                    }
+                }
                 // Skip incompatible work before any provider account is polled.
                 let mut jobs = Vec::new();
                 for e in queue.entries(&terminal)?.0 {
@@ -679,6 +721,10 @@ fn consume(
                     }
                     if (!timed && paused.contains(&e.id))
                         || active.iter().any(|a| a.entry.id == e.id)
+                        // A child receipt can appear before the plan has
+                        // acknowledged it. Avoid caching a blocked result
+                        // during that gap, including after a crash.
+                        || e.plan.as_ref().is_some_and(|name| producers.iter().any(|(id,_)|name==id))
                     {
                         continue;
                     }
@@ -794,7 +840,8 @@ fn consume(
                             hash(&read::<Pool>(pool_path)?)? == digest,
                             "pool changed, restart the queue"
                         );
-                        if !queue.replace(&e, &task.entry, true, task.staged.as_ref())? {
+                        if !queue.replace(&e, &task.entry, Some(pool), task.staged.as_ref())? {
+                            checked.remove(&e.id);
                             continue;
                         }
                         meter_keys.remove(&e.id);
@@ -826,7 +873,7 @@ fn consume(
                     }
                 }
             }
-            if active.is_empty() && (!timed || Instant::now() >= end) {
+            if active.is_empty() && producers.is_empty() && (!timed || Instant::now() >= end) {
                 break;
             }
             if !started {

@@ -464,7 +464,7 @@ impl Scanner<'_> {
         let mut refusal = "deferred";
         let published = self
             .q
-            .publish_if(job.clone(), t.profile.priority, s, |dir| {
+            .publish_if(job.clone(), t.profile.priority, s, None, |dir| {
                 // Other producers and the consumer may have changed the queue
                 // while we were checking. Never hold the lock across a command.
                 *cap = Capacity::load(self.q, t, &self.opts.id)?;

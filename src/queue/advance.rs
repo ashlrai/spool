@@ -1,10 +1,12 @@
 //! The producer alone knows the plan. Reconstruct each generation from
 //! verified replies. Never edit the checkout or trust a worker directory.
+pub(super) mod inbox;
 use super::*;
 use crate::{Permissions, engine::Engine};
 use std::{
     collections::BTreeSet,
     io::Write,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -22,6 +24,9 @@ pub struct Options {
     /// Recheck a completed series and emit only its combined Git patch.
     #[arg(long)]
     patch: bool,
+    /// Register the entire plan for a queue consumer, without running its checks here.
+    #[arg(long, conflicts_with_all = ["patch", "wait_seconds"])]
+    enqueue: bool,
 }
 
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
@@ -99,9 +104,18 @@ impl Suite {
         })
     }
 
-    fn classify(&self, queue: &Queue, pool: &Pool, files: &Map<String>) -> Result<Passing> {
+    fn classify(
+        &self,
+        queue: &Queue,
+        pool: &Pool,
+        files: &Map<String>,
+        proceed: impl Fn() -> Result<bool>,
+    ) -> Result<Option<Passing>> {
         let mut passing = Passing::new();
         for (index, mission) in self.missions.iter().enumerate() {
+            if !proceed()? {
+                return Ok(None);
+            }
             let engine = Engine {
                 pool,
                 state: queue.state,
@@ -117,7 +131,7 @@ impl Suite {
                 passing.insert(index);
             }
         }
-        Ok(passing)
+        Ok(Some(passing))
     }
 
     fn next(&self, passing: &Passing) -> Option<usize> {
@@ -247,9 +261,24 @@ struct Producer<'a> {
     opts: &'a Options,
     suite: Suite,
     checkpoint: PathBuf,
+    generation: u64,
+    cancelled: &'a AtomicBool,
 }
 
 impl Producer<'_> {
+    fn interrupted(&self) -> Result<bool> {
+        Ok(self.cancelled.load(Ordering::Acquire)
+            || self.generation != self.queue.stop_generation()?
+            || (self.queue.stopping()? && self.queue.consumer_active()?))
+    }
+
+    fn admission(&self, deadline: Option<Instant>) -> Result<bool> {
+        Ok(!self.interrupted()?
+            && !self.queue.paused()?
+            && deadline.is_none_or(|t| Instant::now() < t)
+            && inbox::authorized(self)?)
+    }
+
     fn unchanged(&self) -> Result<()> {
         let current = Suite::load(&self.opts.plan, &read::<Pool>(self.pool_path)?)?;
         ensure!(
@@ -261,17 +290,31 @@ impl Producer<'_> {
 
     fn advance(&self, deadline: Option<Instant>) -> Result<Value> {
         let _lock = lock(&self.checkpoint.with_extension("lock"))?;
+        ensure!(
+            inbox::authorized(self)?,
+            "registered plan is controlled by the queue"
+        );
         let suite = &self.suite;
         let queue = self.queue;
         let opts = self.opts;
         let priority = suite.plan.priority;
         let budget = u64::from(suite.plan.budget);
+        let proceed = || {
+            if opts.enqueue {
+                self.admission(deadline)
+            } else {
+                Ok(true)
+            }
+        };
+        let deferred = || json!({"status":"ready"});
         let mut checked = false;
         let mut history: History = if self.checkpoint.try_exists()? {
             read(&self.checkpoint)?
         } else {
             ensure!(!opts.patch, "no completed plan");
-            let baseline = suite.classify(queue, self.pool, &suite.files)?;
+            let Some(baseline) = suite.classify(queue, self.pool, &suite.files, proceed)? else {
+                return Ok(deferred());
+            };
             checked = true;
             let history = History {
                 fingerprint: suite.fingerprint.clone(),
@@ -300,12 +343,16 @@ impl Producer<'_> {
             let job = suite.job(target, history.passing(), budget - spent, &files)?;
             let e = queue.get(id)?;
             ensure!(
-                job.identity == e.identity && priority == e.priority,
+                job.identity == e.identity
+                    && priority == e.priority
+                    && (!opts.enqueue || e.plan.as_ref() == Some(&opts.id)),
                 "pending job changed"
             );
             if e.status == Status::Verified {
                 let after = candidate(queue, &e, &job)?;
-                let passing = suite.classify(queue, self.pool, &after)?;
+                let Some(passing) = suite.classify(queue, self.pool, &after, proceed)? else {
+                    return Ok(deferred());
+                };
                 monotone(history.passing(), &passing, target, suite.missions.len())?;
                 let sha = hash(&after)?;
                 ensure!(
@@ -328,10 +375,10 @@ impl Producer<'_> {
             }
         }
         if !checked && history.pending.is_none() {
-            ensure!(
-                suite.classify(queue, self.pool, &files)? == *history.passing(),
-                "check results changed"
-            );
+            let Some(passing) = suite.classify(queue, self.pool, &files, proceed)? else {
+                return Ok(deferred());
+            };
+            ensure!(passing == *history.passing(), "check results changed");
         }
         self.unchanged()?;
         let target = suite.next(history.passing());
@@ -392,11 +439,26 @@ impl Producer<'_> {
                 result["required"] = json!(units);
                 return Ok(result);
             }
-            if deadline.is_some_and(|t| Instant::now() >= t) {
+            // A stop, cancellation or pause can arrive while a verifier
+            // runs. Order the final admission with control changes and
+            // check the deadline after staging the frozen inputs.
+            let published = queue.publish_if(
+                id.clone(),
+                priority,
+                job,
+                opts.enqueue.then(|| opts.id.clone()),
+                |_| {
+                    if !self.admission(deadline)? {
+                        return Ok(false);
+                    }
+                    self.unchanged()?;
+                    self.admission(deadline)
+                },
+            )?;
+            if published.is_none() {
                 result["status"] = json!("ready");
                 return Ok(result);
             }
-            queue.publish(id.clone(), priority, job)?;
             history.pending = Some(id.clone());
             save(&self.checkpoint, &history)?;
         }
@@ -411,6 +473,9 @@ impl Producer<'_> {
         });
         result["job"] = json!(id);
         result["job_status"] = view["status"].clone();
+        if opts.enqueue {
+            result["promoted_units"] = json!(spent);
+        }
         result["units"] = json!(
             spent
                 .checked_add(view["units"].as_u64().context("invalid units")?)
@@ -426,14 +491,24 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
     ensure!(opts.id.len() <= 80, "plan ID exceeds 80 characters");
     let dir = queue.dir.join("plans");
     fs::create_dir_all(&dir)?;
+    let cancelled = AtomicBool::new(false);
     let producer = Producer {
         queue,
         pool,
         pool_path,
         opts: &opts,
+        generation: queue.stop_generation()?,
+        cancelled: &cancelled,
         suite: Suite::load(&opts.plan, pool)?,
         checkpoint: dir.join(format!("{}.json", opts.id)),
     };
+    if opts.enqueue {
+        return inbox::register(&producer);
+    }
+    ensure!(
+        inbox::authorized(&producer)?,
+        "registered plan is controlled by the queue"
+    );
     let end = Instant::now() + Duration::from_secs(opts.wait_seconds);
     loop {
         let result = producer.advance((opts.wait_seconds != 0).then_some(end))?;
@@ -445,6 +520,9 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
         }
         let id = result["job"].as_str().context("missing waiting job")?;
         while Instant::now() < end {
+            if producer.interrupted()? || queue.paused()? {
+                return Ok(result);
+            }
             let e = queue.get(id)?;
             if !e.resumable() || (e.status == Status::Running && !queue.consumer_active()?) {
                 break;

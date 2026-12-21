@@ -152,11 +152,13 @@ It sends the first failing goal to the queue. Every passing check becomes a
 regression test for the next edit. A second worker can pick up the first
 worker's verified files, even on another machine.
 
-With a consumer running in the same pool, submit a plan and export its
-combined diff after all checks pass.
+Register a plan once. A running consumer picks it up, or you can start
+one with `queue work`. You can close the submitting terminal immediately.
+Export the combined diff once `plans.parser.status` is `verified`.
 
 ```sh
-spool queue advance plan.json --id parser --wait-seconds 3600
+spool queue advance plan.json --id parser --enqueue
+spool queue status
 spool queue advance plan.json --id parser --patch > parser.patch
 ```
 

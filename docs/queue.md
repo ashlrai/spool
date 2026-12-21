@@ -5,7 +5,8 @@ placement on the coordinator. Producers can submit from other processes,
 including a [file watcher](watch.md). Use a [batch](protocol.md#batch-independent-repairs)
 when you want a fixed manifest, a plan preview or a learned planner file.
 Use [queue discover](discovery.md) to create jobs from repeated check failures.
-Use [queue advance](advance.md) for successive fixes to the same code.
+Use [queue advance --enqueue](advance.md) for successive fixes to the same code.
+One consumer can run several independent plans alongside ordinary jobs.
 
 ## See a repair locally
 

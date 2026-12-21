@@ -41,11 +41,16 @@ pub struct Pool {
     #[schemars(range(min = 1, max = 1))]
     pub version: u8,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
+    #[serde(deserialize_with = "unique_map")]
     pub windows: Map<crate::quota::Window>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
+    #[serde(deserialize_with = "unique_map")]
     pub collectors: Map<crate::meter::Collector>,
+    #[serde(deserialize_with = "unique_map")]
     pub groups: Map<Group>,
+    #[serde(deserialize_with = "unique_map")]
     pub resources: Map<Resource>,
+    #[serde(deserialize_with = "unique_map")]
     pub actions: Map<Action>,
     pub default: String,
     #[serde(default)]
@@ -123,6 +128,7 @@ pub struct Policy {
     #[schemars(range(min = 1, max = 1))]
     pub version: u8,
     pub pool_sha256: String,
+    #[serde(deserialize_with = "unique_map")]
     pub routes: Map<String>,
 }
 
@@ -157,6 +163,7 @@ pub struct Mission {
     pub guards: Vec<Guard>,
     /// Only these operator-approved explanations may leave the verifier.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
+    #[serde(deserialize_with = "unique_map")]
     pub verify_hints: Map<String>,
     #[schemars(range(min = 1))]
     pub budget: u32,
@@ -359,6 +366,7 @@ impl Mission {
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     pub brief: String,
+    #[serde(deserialize_with = "unique_map")]
     pub edits: Map<String>,
     #[serde(default)]
     pub tokens: Option<u64>,

@@ -44,6 +44,8 @@ pub enum Command {
     Resume,
     /// Cancel a job before its first claim.
     Cancel { id: String },
+    /// Cancel a registered plan and retract its unclaimed job. Claimed work continues.
+    CancelPlan { id: String },
     /// Reconsider a held job after resolving the infrastructure problem.
     Retry { id: String },
     /// Export a verified diff against the frozen source snapshot.
@@ -96,6 +98,8 @@ struct Entry {
     #[serde(flatten)]
     identity: Identity,
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan: Option<String>,
     run: String,
     priority: u8,
     submitted_ns: u64,
@@ -359,6 +363,7 @@ impl Queue<'_> {
         }
         let mut report = json!({"version":1,"paused":self.paused()?,"consumer_active":active,"stopping":active && self.stopping()?,"counts":counts,
             "units":units,"jobs":jobs,"unreadable":unreadable});
+        advance::inbox::summarize(self, &mut report)?;
         // The lock, not a leftover report from a previous process, establishes liveness.
         if active
             && let Ok(progress) =
@@ -407,7 +412,7 @@ impl Queue<'_> {
     }
 
     fn publish(&self, id: String, priority: u8, snapshot: Snapshot) -> Result<Value> {
-        self.publish_if(id, priority, snapshot, |_| Ok(true))?
+        self.publish_if(id, priority, snapshot, None, |_| Ok(true))?
             .context("publication declined")
     }
 
@@ -418,6 +423,7 @@ impl Queue<'_> {
         id: String,
         priority: u8,
         snapshot: Snapshot,
+        plan: Option<String>,
         admit: impl FnOnce(&Path) -> Result<bool>,
     ) -> Result<Option<Value>> {
         validate_id(&id)?;
@@ -457,6 +463,7 @@ impl Queue<'_> {
         let e = Entry {
             id: id.clone(),
             identity,
+            plan,
             priority,
             run,
             submitted_ns: SystemTime::now()
@@ -573,6 +580,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             Ok(view)
         }
         Command::Cancel { id } => queue.control(&id, false),
+        Command::CancelPlan { id } => advance::inbox::cancel(&queue, &id),
         Command::Retry { id } => queue.control(&id, true),
         Command::Patch { id } => {
             let e = queue.get(&id)?;

@@ -1,0 +1,369 @@
+//! Only the current child of a pinned plan can run. Promotion history is
+//! authoritative after a crash between publication and a progress update.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Queued,
+    Waiting,
+    Verified,
+    AlreadyPassing,
+    BudgetExhausted,
+    NoMatchingAction,
+    Stopped,
+    Cancelled,
+    Invalid,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Progress {
+    status: State,
+    passed: Option<usize>,
+    promotions: Vec<String>,
+    units: u64,
+    promoted_units: Option<u64>,
+    job: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ticket {
+    id: String,
+    plan: PathBuf,
+    plan_sha256: String,
+    pool_sha256: String,
+    budget: u32,
+    checks: usize,
+    progress: Progress,
+}
+
+fn path(q: &Queue, id: &str) -> Result<PathBuf> {
+    validate_id(id)?;
+    ensure!(id.len() <= 80, "plan ID exceeds 80 characters");
+    Ok(q.dir.join("registered").join(format!("{id}.json")))
+}
+fn ticket(q: &Queue, id: &str) -> Result<Ticket> {
+    let file = path(q, id)?;
+    ensure!(
+        file.symlink_metadata()?.is_file(),
+        "invalid plan registration"
+    );
+    let item: Ticket = read(&file)?;
+    ensure!(item.id == id, "plan registration changed");
+    Ok(item)
+}
+
+impl Ticket {
+    fn report(&self) -> Value {
+        let p = &self.progress;
+        json!({
+            "version":1,"id":self.id,"plan_sha256":self.plan_sha256,
+            "checks":self.checks,"budget":self.budget,"status":p.status,
+            "passed":p.passed,"promotions":p.promotions,"units":p.units,"job":p.job,
+        })
+    }
+    fn ready(&self, q: &Queue) -> bool {
+        let p = &self.progress;
+        match p.status {
+            State::Queued => true,
+            State::Waiting | State::Stopped => {
+                // Infrastructure holds can be explicitly retried. Never spin on a
+                // blocked or uncertain child, or repeat a failed generation.
+                let Some(job) = p.job.as_ref() else {
+                    return true;
+                };
+                match q.get(job) {
+                    Ok(e) => {
+                        e.status == Status::Verified
+                            || (p.status == State::Waiting && !e.resumable())
+                    }
+                    Err(_) => true,
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
+pub(super) fn authorized(p: &Producer) -> Result<bool> {
+    if !p.opts.enqueue && !path(p.queue, &p.opts.id)?.try_exists()? {
+        return Ok(true);
+    }
+    let t = ticket(p.queue, &p.opts.id)?;
+    Ok(t.plan_sha256 == p.suite.fingerprint
+        && (if p.opts.enqueue {
+            t.progress.status != State::Cancelled
+        } else {
+            p.opts.patch && t.progress.status == State::Verified
+        }))
+}
+
+pub(super) fn register(p: &Producer) -> Result<Value> {
+    let q = p.queue;
+    let id = &p.opts.id;
+    let dest = path(q, id)?;
+    let reply = |t: &Ticket, duplicate| -> Result<Value> {
+        ensure!(
+            t.plan_sha256 == p.suite.fingerprint,
+            "plan ID belongs to different inputs"
+        );
+        let mut result = t.report();
+        result["duplicate"] = json!(duplicate);
+        Ok(result)
+    };
+    if dest.try_exists()? {
+        return reply(&ticket(q, id)?, true);
+    }
+    // Serialize the transition from manual production to automatic work.
+    let _plan = lock(&p.checkpoint.with_extension("lock"))?;
+    let mut promoted = 0;
+    if p.checkpoint.try_exists()? {
+        let history: History = read(&p.checkpoint)?;
+        promoted = history.promotions.len();
+        ensure!(
+            history.pending.is_none(),
+            "finish pending manual work first"
+        );
+        ensure!(
+            history.fingerprint == p.suite.fingerprint,
+            "plan ID already used"
+        );
+    }
+    let item = Ticket {
+        id: id.clone(),
+        plan: p.opts.plan.canonicalize()?,
+        plan_sha256: p.suite.fingerprint.clone(),
+        pool_sha256: p.suite.pool_sha256.clone(),
+        budget: p.suite.plan.budget,
+        checks: p.suite.missions.len(),
+        progress: Progress {
+            status: State::Queued,
+            passed: None,
+            promotions: vec![],
+            units: 0,
+            promoted_units: None,
+            job: None,
+        },
+    };
+    p.unchanged()?;
+    let _edit = q.edit()?;
+    if dest.try_exists()? {
+        return reply(&ticket(q, id)?, true);
+    }
+    // A manual producer may have crashed after publishing its next job
+    // but before recording it. Never adopt a job without a plan binding.
+    for index in promoted..item.checks {
+        ensure!(
+            !q.path(&key(id, index)).try_exists()?,
+            "plan job ID already used"
+        );
+    }
+    fs::create_dir_all(q.dir.join("registered"))?;
+    save(&dest, &item)?;
+    reply(&item, false)
+}
+
+pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
+    let _edit = q.edit()?;
+    let mut t = ticket(q, id)?;
+    ensure!(
+        matches!(
+            t.progress.status,
+            State::Queued | State::Waiting | State::Stopped | State::Cancelled
+        ),
+        "plan is already terminal"
+    );
+    t.progress.status = State::Cancelled;
+    save(&path(q, id)?, &t)?;
+    // Publication can precede a progress update. Bound the search by the plan length.
+    for n in 0..t.checks.min(32) {
+        if let Ok(e) = q.get(&key(id, n))
+            && e.plan.as_deref() == Some(id)
+        {
+            cancel_child(q, &e)?;
+        }
+    }
+    Ok(t.report())
+}
+
+fn ids(q: &Queue) -> Result<BTreeSet<String>> {
+    let dir = q.dir.join("registered");
+    let mut names = BTreeSet::new();
+    if dir.try_exists()? {
+        for item in fs::read_dir(dir)? {
+            let name = item?.file_name();
+            if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json"))
+                && validate_id(id).is_ok()
+                && id.len() <= 80
+            {
+                names.insert(id.to_owned());
+            }
+        }
+    }
+    Ok(names)
+}
+
+pub(in crate::queue) fn summarize(q: &Queue, summary: &mut Value) -> Result<()> {
+    let mut plans = Map::new();
+    let jobs: Map<_> = summary["jobs"]
+        .as_array()
+        .context("missing jobs")?
+        .iter()
+        .filter_map(|j| Some((j["id"].as_str()?.to_owned(), j)))
+        .collect();
+    for id in ids(q)? {
+        let Ok(t) = ticket(q, &id) else {
+            plans.insert(id, json!({"status":"invalid"}));
+            continue;
+        };
+        let mut row = t.report();
+        if let Some(job) = t.progress.job.as_ref().and_then(|name| jobs.get(name)) {
+            row["job_status"] = job["status"].clone();
+            if let (Some(spent), Some(units)) = (t.progress.promoted_units, job["units"].as_u64()) {
+                row["units"] = json!(spent.saturating_add(units));
+            }
+        }
+        plans.insert(id, row);
+    }
+    if !plans.is_empty() {
+        summary["plans"] = json!(plans);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(in crate::queue) struct Inbox {
+    // Completed registrations cannot be reopened. Keep their receipts off
+    // the hot path for the remainder of a long-running shift.
+    done: BTreeSet<String>,
+}
+
+impl Inbox {
+    pub(in crate::queue) fn ready(
+        &mut self,
+        q: &Queue,
+        pool_hash: &str,
+        skipped: &mut Map<String>,
+    ) -> Result<Vec<String>> {
+        let mut ready = vec![];
+        for id in ids(q)? {
+            if self.done.contains(&id) {
+                continue;
+            }
+            let Ok(t) = ticket(q, &id) else { continue };
+            if !matches!(
+                t.progress.status,
+                State::Queued | State::Waiting | State::Stopped
+            ) {
+                self.done.insert(id);
+            } else if t.pool_sha256 != pool_hash {
+                skipped.insert(format!("plan:{id}"), "pool_changed".into());
+                self.done.insert(id);
+            } else if t.ready(q) {
+                ready.push(id);
+            }
+        }
+        Ok(ready)
+    }
+}
+
+pub(in crate::queue) fn step(
+    q: &Queue,
+    pool: &Pool,
+    pool_path: &Path,
+    id: &str,
+    deadline: Option<Instant>,
+    cancelled: &AtomicBool,
+) -> Result<()> {
+    let mut t = ticket(q, id)?;
+    if !t.ready(q) {
+        return Ok(());
+    }
+    let opts = Options {
+        plan: t.plan.clone(),
+        id: id.to_owned(),
+        wait_seconds: 0,
+        patch: false,
+        enqueue: true,
+    };
+    let generation = q.stop_generation()?;
+    let advance = || -> Result<Option<Progress>> {
+        let suite = Suite::load(&t.plan, pool)?;
+        ensure!(suite.fingerprint == t.plan_sha256, "plan changed");
+        let p = Producer {
+            queue: q,
+            pool,
+            pool_path,
+            opts: &opts,
+            generation,
+            cancelled,
+            suite,
+            checkpoint: q.dir.join("plans").join(format!("{id}.json")),
+        };
+        if !p.admission(deadline)? {
+            return Ok(None);
+        }
+        let result = p.advance(deadline)?;
+        if result["status"] == "ready" {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_value(result)?))
+    };
+    // One bad plan must neither prevent other work nor repeatedly run a
+    // failed check. Keep private verifier output out of the queue summary.
+    match advance() {
+        Ok(Some(progress)) => t.progress = progress,
+        Ok(None) => return Ok(()),
+        Err(_) => t.progress.status = State::Invalid,
+    }
+    let _edit = q.edit()?;
+    let prior = ticket(q, id)?;
+    ensure!(
+        prior.plan_sha256 == t.plan_sha256,
+        "plan registration changed"
+    );
+    if prior.progress.status != State::Cancelled {
+        save(&path(q, id)?, &t)?;
+    }
+    Ok(())
+}
+
+// Called with the admission lock immediately before the first claim.
+// An existing reservation must still be reconciled, even after cancellation.
+pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<bool> {
+    let Some(id) = &e.plan else { return Ok(true) };
+    if e.binding.is_some() {
+        return Ok(true);
+    }
+    let Ok(mut t) = ticket(q, id) else {
+        return Ok(false);
+    };
+    if matches!(t.progress.status, State::Cancelled | State::Invalid) {
+        cancel_child(q, e)?;
+        return Ok(false);
+    }
+    // Publication precedes progress persistence. A crash in that interval
+    // is recovered by step() before this child is eligible.
+    if !matches!(t.progress.status, State::Waiting | State::Stopped)
+        || t.progress.job.as_ref() != Some(&e.id)
+    {
+        return Ok(false);
+    }
+    if !Suite::load(&t.plan, pool).is_ok_and(|s| s.fingerprint == t.plan_sha256) {
+        t.progress.status = State::Invalid;
+        save(&path(q, id)?, &t)?;
+        cancel_child(q, e)?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn cancel_child(q: &Queue, e: &Entry) -> Result<()> {
+    if e.binding.is_none() && matches!(e.status, Status::Queued | Status::Blocked) {
+        let mut child = e.clone();
+        child.set(Status::Cancelled, Some("plan_closed"));
+        save(&q.receipt(&child.id), &child)?;
+    }
+    Ok(())
+}

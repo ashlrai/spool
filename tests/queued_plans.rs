@@ -1,0 +1,483 @@
+//! Durable producers on a shared offline queue. The example compares exact
+//! approved file variants and never executes a worker's proposed edits.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Shift(tempfile::TempDir);
+
+impl Shift {
+    fn new(plans: &[&str]) -> Self {
+        let d = Self(tempfile::tempdir().unwrap());
+        for id in plans {
+            assert!(
+                Command::new("python3")
+                    .args(["-I", "-S", "examples/advance/prepare.py"])
+                    .arg(d.root().join(id))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        // All source roots are distinct. Every dispatch goes through one
+        // instrumented worker, so replay is observable outside Spool's ledger.
+        let first = d.root().join(plans[0]);
+        fs::copy(first.join("pool.json"), d.root().join("pool.json")).unwrap();
+        let worker = first.join("worker.py");
+        let source = fs::read_to_string(&worker).unwrap();
+        let log = r#"import sys
+from pathlib import Path
+if '--probe' not in sys.argv:
+    with (Path(__file__).parent.parent / 'calls').open('a') as f:
+        print('call', file=f)
+"#;
+        fs::write(worker, format!("{log}{source}")).unwrap();
+        d
+    }
+
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn edit(&self, file: &str, update: impl FnOnce(&mut Value)) {
+        let path = self.root().join(file);
+        let mut data = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        update(&mut data);
+        fs::write(path, data.to_string()).unwrap();
+    }
+
+    fn invoke(&self, args: &[&str], code: i32) -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.root())
+            .arg("queue")
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?} {text} {error}");
+        if !args.contains(&"--patch") {
+            for marker in ["PRIVATE_", "sum(costs)"] {
+                assert!(!text.contains(marker) && !error.contains(marker));
+            }
+        }
+        text
+    }
+
+    fn run(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.invoke(args, 0)).unwrap()
+    }
+
+    fn enqueue(&self, id: &str, duplicate: bool) {
+        let report = self.run(&[
+            "advance",
+            &format!("{id}/plan.json"),
+            "--id",
+            id,
+            "--enqueue",
+        ]);
+        assert_eq!(report["id"], id);
+        assert_eq!(report["duplicate"], duplicate);
+        if !duplicate {
+            assert_eq!(report["status"], "queued");
+        }
+    }
+
+    fn calls(&self) -> usize {
+        fs::read_to_string(self.root().join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    fn require_grant(&self, mission: &str) {
+        // The second local test double needs explicit subscription permission.
+        self.edit("pool.json", |p| {
+            p["groups"]["locked"] = json!({"billing":"subscription","slots":1,"limit":3});
+            p["resources"]["locked"] = p["resources"]["quick"].clone();
+            p["resources"]["locked"]["group"] = json!("locked");
+            p["actions"]["locked"] = json!({"writer":"locked"});
+        });
+        self.edit(mission, |m| m["allow_resources"] = json!(["locked"]));
+    }
+
+    fn blocked() -> Self {
+        let d = Self::new(&["fix"]);
+        d.require_grant("fix/boundary.json");
+        d.enqueue("fix", false);
+        let report = d.run(&["work"]);
+        assert_eq!(report["counts"], json!({"blocked":1}));
+        assert_eq!(report["jobs"][0]["id"], "seq-fix-1");
+        assert_eq!(report["units"], 0);
+        assert_eq!(d.calls(), 0);
+        d
+    }
+
+    fn remains_cancelled(&self, plan_status: &str) {
+        for _ in 0..2 {
+            let report = self.run(&["work", "--allow", "subscription"]);
+            assert_eq!(report["counts"], json!({"cancelled":1}));
+            assert_eq!(report["plans"]["fix"]["status"], plan_status);
+            assert_eq!(report["units"], 0);
+            assert_eq!(report["jobs"][0]["pending"], false);
+            assert_eq!(self.calls(), 0);
+        }
+    }
+
+    fn gate(&self) {
+        self.edit("fix/boundary.json", |mission| {
+            let original = mission["verify"][4].as_str().unwrap();
+            let setup = r#"import sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+(root / 'checking').touch()
+while not (root / 'release').exists():
+    time.sleep(.02)
+"#;
+            mission["verify"] = json!([
+                "python3",
+                "-I",
+                "-S",
+                "-c",
+                format!("{setup}{original}"),
+                self.root()
+            ]);
+            mission["timeout_ms"] = json!(15000);
+        });
+    }
+}
+
+fn wait_until(ready: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !ready() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "queue did not advance"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn verified(report: &Value, id: &str) {
+    let plan = &report["plans"][id];
+    assert_eq!(plan["status"], "verified", "{report}");
+    assert_eq!(plan["units"], 2);
+    assert_eq!(
+        plan["promotions"],
+        json!([format!("seq-{id}-1"), format!("seq-{id}-2")])
+    );
+}
+
+#[test]
+fn one_drain_advances_two_durable_plans_and_repeated_registration_spends_nothing() {
+    let d = Shift::new(&["fix", "other"]);
+    d.gate();
+    d.enqueue("fix", false);
+    d.enqueue("fix", true);
+    d.enqueue("other", false);
+    let before = d.run(&["status"]);
+    assert_eq!(before["plans"]["fix"]["status"], "queued");
+    assert_eq!(before["jobs"], json!([]));
+    assert!(!d.root().join("checking").exists());
+    assert_eq!(d.calls(), 0);
+    fs::write(d.root().join("release"), "").unwrap();
+
+    let original = fs::read(d.root().join("fix/solution.py")).unwrap();
+    let work = ["work", "--jobs", "2", "--all-in", "--live", "--learn"];
+    let report = d.run(&work);
+    assert_eq!(report["finished"], 4);
+    assert_eq!(report["counts"], json!({"verified":4}));
+    let status = d.run(&["status"]);
+    for id in ["fix", "other"] {
+        verified(&report, id);
+        verified(&status, id);
+        let patch = d.invoke(
+            &["advance", &format!("{id}/plan.json"), "--id", id, "--patch"],
+            0,
+        );
+        assert!(patch.contains("+    return sum(costs) <= limit"));
+        assert!(patch.contains("+    return max(0, limit - used)"));
+        assert_eq!(
+            fs::read(d.root().join(id).join("solution.py")).unwrap(),
+            original
+        );
+        d.enqueue(id, true);
+    }
+    assert_eq!(d.run(&work)["finished"], 0);
+    assert_eq!(d.calls(), 4);
+}
+
+#[test]
+fn timed_consumer_picks_up_a_plan_registered_after_startup() {
+    let d = Shift::new(&["late"]);
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| d.run(&["work", "--for-seconds", "40"]));
+        wait_until(|| d.run(&["status"])["consumer_active"] == true);
+        d.enqueue("late", false);
+        wait_until(|| d.run(&["status"])["plans"]["late"]["status"] == "verified");
+        assert_eq!(d.run(&["stop"])["stop_requested"], true);
+        let report = worker.join().unwrap();
+        assert_eq!(report["status"], "stopped");
+        verified(&report, "late");
+    });
+    assert_eq!(d.calls(), 2);
+}
+
+#[test]
+fn pause_and_stop_during_a_check_prevent_publication_until_restart() {
+    for control in ["pause", "stop"] {
+        let d = Shift::new(&["fix"]);
+        d.gate();
+        d.enqueue("fix", false);
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| d.run(&["work"]));
+            wait_until(|| d.root().join("checking").exists());
+            let ack = d.run(&[control]);
+            assert_eq!(
+                ack[if control == "pause" {
+                    "paused"
+                } else {
+                    "stop_requested"
+                }],
+                true
+            );
+            fs::write(d.root().join("release"), "").unwrap();
+            let report = worker.join().unwrap();
+            assert_eq!(report["jobs"], json!([]));
+            assert_eq!(report["units"], 0);
+        });
+        assert_eq!(d.calls(), 0);
+        if control == "pause" {
+            assert_eq!(d.run(&["work"])["jobs"], json!([]));
+            d.run(&["resume"]);
+        }
+        verified(&d.run(&["work"]), "fix");
+        assert_eq!(d.calls(), 2);
+    }
+}
+
+#[test]
+fn cancellation_and_input_drift_cannot_create_work() {
+    let d = Shift::new(&["cancel", "drift"]);
+    d.enqueue("cancel", false);
+    d.enqueue("drift", false);
+    d.run(&["cancel-plan", "cancel"]);
+    fs::write(d.root().join("drift/solution.py"), "PRIVATE_CHANGED\n").unwrap();
+    d.invoke(
+        &["advance", "drift/plan.json", "--id", "drift", "--enqueue"],
+        2,
+    );
+    for _ in 0..2 {
+        assert_eq!(d.run(&["work"])["jobs"], json!([]));
+        let plans = &d.run(&["status"])["plans"];
+        assert_eq!(plans["cancel"]["status"], "cancelled");
+        assert_eq!(plans["drift"]["status"], "invalid");
+    }
+    assert_eq!(d.calls(), 0);
+}
+
+#[test]
+fn cancelling_a_plan_retracts_its_published_unclaimed_child() {
+    let d = Shift::blocked();
+    d.run(&["cancel-plan", "fix"]);
+    assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
+    d.remains_cancelled("cancelled");
+}
+
+#[test]
+fn granting_permission_after_source_drift_cannot_start_the_frozen_child() {
+    let d = Shift::blocked();
+    let path = d.root().join("fix/solution.py");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{original}# PRIVATE_CHANGED\n")).unwrap();
+    d.remains_cancelled("invalid");
+}
+
+#[test]
+fn blocked_and_failed_plans_do_not_starve_an_independent_plan() {
+    let d = Shift::new(&["blocked", "failed", "healthy"]);
+    d.require_grant("blocked/boundary.json");
+    d.edit("failed/boundary.json", |m| {
+        m["verify"] = json!(["sh", "-c", "echo PRIVATE_REJECTION; exit 1"])
+    });
+    for id in ["blocked", "failed", "healthy"] {
+        d.enqueue(id, false);
+    }
+    let report = d.run(&["work", "--jobs", "2"]);
+    assert_eq!(
+        report["counts"],
+        json!({"blocked":1,"failed":1,"verified":2})
+    );
+    assert_eq!(report["plans"]["failed"]["status"], "stopped");
+    assert_eq!(report["plans"]["failed"]["units"], 1);
+    assert_eq!(report["plans"]["blocked"]["units"], 0);
+    verified(&report, "healthy");
+    assert_eq!(d.run(&["work"])["finished"], 0);
+    assert_eq!(d.calls(), 3);
+    let resumed = d.run(&["work", "--allow", "subscription"]);
+    verified(&resumed, "blocked");
+    assert_eq!(resumed["plans"]["failed"]["status"], "stopped");
+    assert_eq!(d.calls(), 5);
+}
+
+#[test]
+fn restart_on_either_side_of_publication_keeps_the_confirmed_generation() {
+    for published in [false, true] {
+        let d = Shift::new(&["fix"]);
+        d.require_grant("fix/balance.json");
+        d.enqueue("fix", false);
+        let first = d.run(&["work"]);
+        assert_eq!(first["counts"], json!({"verified":1,"blocked":1}));
+        assert_eq!(d.calls(), 1);
+
+        // Reproduce a crash after the first promotion, before the producer
+        // acknowledged child two. The receipt may already have been renamed.
+        // No confirmed worker receipt, verified candidate or charge is changed.
+        d.edit(".spool/queue/plans/fix.json", |h| {
+            assert_eq!(h["pending"], "seq-fix-2");
+            h["pending"] = Value::Null;
+        });
+        d.edit(".spool/queue/registered/fix.json", |t| {
+            t["progress"] = json!({"status":"waiting","passed":1,"promotions":[],
+                "job":"seq-fix-1","promoted_units":0,"units":0});
+        });
+        if !published {
+            fs::rename(
+                d.root().join(".spool/queue/jobs/seq-fix-2"),
+                d.root().join("unpublished"),
+            )
+            .unwrap();
+        }
+        let work = ["work", "--allow", "subscription"];
+        let done = d.run(&work);
+        verified(&done, "fix");
+        assert_eq!(done["finished"], 1);
+        assert_eq!(done["counts"], json!({"verified":2}));
+        assert_eq!(d.run(&work)["finished"], 0);
+        assert_eq!(d.calls(), 2);
+    }
+}
+
+#[test]
+fn a_plan_cannot_replenish_its_spent_budget_by_reregistering() {
+    let d = Shift::new(&["fix"]);
+    d.edit("fix/plan.json", |p| p["budget"] = json!(1));
+    d.enqueue("fix", false);
+    for _ in 0..2 {
+        let report = d.run(&["work"]);
+        let plan = &report["plans"]["fix"];
+        assert_eq!(plan["status"], "budget_exhausted");
+        assert_eq!(plan["promotions"], json!(["seq-fix-1"]));
+        assert_eq!(plan["units"], 1);
+        assert_eq!(report["counts"], json!({"verified":1}));
+        d.enqueue("fix", true);
+    }
+    assert!(
+        d.invoke(&["advance", "fix/plan.json", "--id", "fix", "--patch"], 2)
+            .is_empty()
+    );
+    assert_eq!(d.calls(), 1);
+}
+
+#[test]
+fn an_uncertain_child_remains_charged_and_stops_its_plan_across_drains() {
+    let d = Shift::new(&["fix"]);
+    let worker = d.root().join("fix/worker.py");
+    let source = fs::read_to_string(&worker).unwrap();
+    fs::write(
+        worker,
+        source.replace("req = json.load(sys.stdin)", "sys.exit(3)"),
+    )
+    .unwrap();
+    d.enqueue("fix", false);
+    for _ in 0..2 {
+        let report = d.run(&["work", "--all-in"]);
+        let plan = &report["plans"]["fix"];
+        assert_eq!(plan["status"], "stopped");
+        assert_eq!(plan["promotions"], json!([]));
+        assert_eq!(plan["job_status"], "uncertain");
+        assert_eq!(plan["units"], 1);
+        assert_eq!(report["counts"], json!({"uncertain":1}));
+        assert_eq!(report["jobs"][0]["pending"], true);
+        assert_eq!(d.calls(), 1);
+    }
+}
+
+#[test]
+fn cancellation_during_classification_cannot_be_overwritten_by_the_producer() {
+    let d = Shift::new(&["fix"]);
+    d.gate();
+    d.enqueue("fix", false);
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| d.run(&["work"]));
+        wait_until(|| d.root().join("checking").exists());
+        assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "cancelled");
+        fs::write(d.root().join("release"), "").unwrap();
+        assert_eq!(worker.join().unwrap()["jobs"], json!([]));
+    });
+    let again = d.run(&["work"]);
+    assert_eq!(again["jobs"], json!([]));
+    assert_eq!(again["plans"]["fix"]["status"], "cancelled");
+    assert_eq!(d.calls(), 0);
+}
+
+#[test]
+fn quota_checkpoint_resumes_on_another_account_then_promotes_the_next_generation() {
+    let d = Shift::new(&["fix"]);
+    let primary = d.root().join("primary.py");
+    fs::write(
+        &primary,
+        r#"from pathlib import Path
+import json, sys, time
+root = Path(__file__).parent
+json.load(sys.stdin)
+with (root / 'calls').open('a') as f:
+    print('primary', file=f)
+(root / 'reserved').touch()
+while not (root / 'release').exists():
+    time.sleep(.02)
+print('{"version":1,"status":"quota_paused"}')
+sys.exit(75)
+"#,
+    )
+    .unwrap();
+    d.edit("pool.json", |p| {
+        p["default"] = json!("primary");
+        p["groups"]["first"] = json!({"billing":"subscription","slots":1,"limit":3});
+        p["groups"]["cpu"]["billing"] = json!("credit");
+        p["resources"]["primary"] = json!({"group":"first","command":["python3","-I","-S",primary],"units":1,"context_bytes":32768});
+        p["actions"]["primary"] = json!({"writer":"primary"});
+    });
+    d.edit("fix/plan.json", |p| p["budget"] = json!(3));
+    d.enqueue("fix", false);
+    let work = ["work", "--all-in", "--learn"];
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| d.run(&work));
+        wait_until(|| d.root().join("reserved").exists());
+        assert_eq!(d.run(&["stop", "--checkpoint"])["checkpoint"], true);
+        fs::write(d.root().join("release"), "").unwrap();
+        let paused = worker.join().unwrap();
+        assert_eq!(paused["counts"], json!({"paused":1}));
+        assert_eq!(paused["plans"]["fix"]["units"], 1);
+        assert_eq!(paused["plans"]["fix"]["job_status"], "paused");
+        assert_eq!(d.calls(), 1);
+    });
+    let next = d.run(&work);
+    assert_eq!(next["plans"]["fix"]["status"], "verified", "{next}");
+    assert_eq!(next["plans"]["fix"]["passed"], 3);
+    assert_eq!(next["plans"]["fix"]["units"], 3);
+    assert_eq!(next["counts"], json!({"verified":2}));
+    let first = d.run(&["status", "seq-fix-1"]);
+    assert_eq!(first["handoffs"], 1);
+    assert_eq!(first["writer"], "quick");
+    assert_eq!(d.run(&work)["finished"], 0);
+    assert_eq!(
+        fs::read_to_string(d.root().join("calls")).unwrap(),
+        "primary\ncall\ncall\n"
+    );
+}
