@@ -32,6 +32,28 @@ See [all-in routing](all-in.md) for expiring allowances and automatic
 handoff of paused work. Its worker protocol also defines a confirmed
 quota stop, distinct from an uncertain dispatch.
 
+## Submit jobs incrementally
+
+Use the [queue](queue.md) for independent producers and one coordinator.
+Pass `--pool PATH` on each invocation. The default is `pool.json`.
+
+1. `queue inspect MISSION` returns `version`, `input_sha256`, `pool_sha256`
+   and `definition_sha256` without executing the mission or writing state.
+2. `queue add MISSION --id ID --priority 10 --expect-input HASH --expect-pool HASH --expect-definition HASH`
+   checks the corresponding pins before publication. All three pins are
+   optional. Use lowercase IDs up to 94 characters and priority 0–255
+   (default 0). An unchanged repeat returns `accepted=true` and
+   `duplicate=true`. Conflicting submissions fail. The run ID is `q-ID`.
+3. `queue work` drains or listens. Its JSON report includes `finished` for
+   this invocation, `skipped` reasons and the queue summary. Successful
+   queue commands exit zero even if some jobs failed. Check each job.
+4. `queue status [ID]` returns all receipts or one job. Look for
+   `queued`, `blocked`, `running`, `paused`, `interrupted`, `held`,
+   `uncertain`, `abandoned`, `failed`, `cancelled`, `already_passing`
+   or `verified`. Inspect `reason`, `pending` and `units`. Use
+   `queue patch ID` only after `verified`. Reserve IDs prefixed with
+   `q-` for the queue. Resume bound jobs through `queue work`.
+
 ## Batch independent repairs
 
 From the offline demo directory, reuse the learned policy for three jobs.

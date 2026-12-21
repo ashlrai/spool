@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Submit stable snapshots of explicitly selected missions to the local Spool queue."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+
+MAX = 2 * 1024 * 1024
+FIELDS = ("input_sha256", "pool_sha256", "definition_sha256")
+
+
+def require(ok):
+    if not ok:
+        raise ValueError()
+
+
+def event(name, **fields):
+    print(json.dumps(dict(version=1, event=name, **fields), separators=(",", ":")), flush=True)
+
+
+def decode(raw):
+    def unique(pairs):
+        data = dict(pairs)
+        require(len(data) == len(pairs))
+        return data
+
+    data = json.loads(raw.decode(), object_pairs_hook=unique)
+    require(type(data["version"]) is int and data["version"] == 1)
+    return data
+
+
+def stamp(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode))
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def fingerprint(path):
+    digest = hashlib.sha256()
+    before = stamp(path)
+    # A rename between lstat and open must not redirect us to a link or block on a FIFO.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
+        for block in iter(lambda: stream.read(131072), b""):
+            digest.update(block)
+            require(stream.tell() <= before[2])
+    require(before == stamp(path))
+    return before, digest.digest()
+
+
+class Pins:
+    """Retain both the operator's original path and its canonical destination."""
+
+    def __init__(self):
+        self.files = {}
+        self.roots = {}
+        self.pool_hash = None
+
+    def pin(self, path):
+        if path in self.files:
+            return self.files[path][0]
+        target = path.resolve(strict=True)
+        self.files[path] = (target, *fingerprint(target))
+        return target
+
+    def check(self):
+        for path, root in self.roots.items():
+            require(path.resolve(strict=True) == root and root.is_dir())
+        for path, (target, before, digest) in self.files.items():
+            require(path.resolve(strict=True) == target)
+            if stamp(target) != before:
+                now, current = fingerprint(target)
+                require(digest == current)
+                self.files[path] = (target, now, digest)
+
+
+class Mission:
+    def __init__(self, path, pins):
+        self.path = pins.pin(path)
+        require(self.path.stat().st_size <= MAX)
+        spec = decode(self.path.read_bytes())
+        root = self.path.parent / spec["root"]
+        self.root = pins.roots[root] = root.resolve(strict=True)
+        checks = spec.get("verify_files", [])
+        require(isinstance(checks, list))
+        for check in checks:
+            pins.pin(self.path.parent / check)
+        files = spec["files"]
+        require(isinstance(files, list) and 1 <= len(files) <= 512)
+        self.sources = []
+        for name in files:
+            require(all(p.lower() not in ("", ".", "..", ".git") for p in name.split("/")))
+            self.sources.append(self.root / name)
+        self.definition = self.sent = self.last_error = None
+        self.cache = {}
+        self.previous = self.sample()
+
+    def sample(self):
+        """Only source files can be transiently absent during an editor save."""
+        try:
+            marks = []
+            remaining = MAX
+            for path in self.sources:
+                require(path.resolve(strict=True) == path)
+                mark = stamp(path)
+                remaining -= mark[2]
+                require(remaining >= 0)
+                if path not in self.cache or self.cache[path][0] != mark:
+                    self.cache[path] = fingerprint(path)
+                marks.append(self.cache[path])
+            return marks
+        except (OSError, ValueError, RuntimeError):
+            return None
+
+    def poll(self, app, pins, index):
+        current = self.sample()
+        previous, self.previous = self.previous, current
+        if current is None or (app.once and current != previous):
+            return "unstable", 1
+        contents = [digest for _, digest in current]
+        if current != previous or self.sent == contents:
+            return None, 0
+
+        def queue(action, *args):
+            pins.check()
+            try:
+                result = subprocess.run(
+                    [app.spool, "queue", action, self.path, "--pool", app.pool, *args],
+                    env={"PATH": os.defpath},
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                )
+            except subprocess.TimeoutExpired:
+                return None, 124
+            finally:
+                pins.check()
+            if result.returncode:
+                return None, result.returncode if result.returncode > 0 else 128 - result.returncode
+            require(len(result.stdout) <= 65536)
+            data = decode(result.stdout)
+            require(all(re.fullmatch("[0-9a-f]{64}", data[k]) for k in FIELDS))
+            return data, 0
+
+        data, code = queue("inspect")
+        if code:
+            return "inspect_failed", code
+        source, pool, definition = [data[k] for k in FIELDS]
+        require(pins.pool_hash in (None, pool) and self.definition in (None, definition))
+        pins.pool_hash, self.definition = pool, definition
+        if self.sample() != current:
+            self.previous = None
+            return "unstable", 1
+        # Rust owns the content hashes and checks all three again at publication.
+        identity = json.dumps([str(self.path), source, pool, definition]).encode()
+        job = "watch-" + hashlib.sha256(identity).hexdigest()
+        receipt, code = queue(
+            "add",
+            "--id",
+            job,
+            "--expect-input",
+            source,
+            "--expect-pool",
+            pool,
+            "--expect-definition",
+            definition,
+        )
+        if code:
+            return "add_failed", code
+        require(receipt["id"] == job and all(receipt[k] == data[k] for k in FIELDS))
+        require(receipt["accepted"] is True and type(receipt["duplicate"]) is bool)
+        self.sent = contents
+        event("duplicate" if receipt["duplicate"] else "queued", mission=index, id=job)
+        return None, 0
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError()
+
+
+def main():
+    cli = Parser(description=__doc__, allow_abbrev=False)
+    cli.add_argument(
+        "--spool", required=True, type=Path, help="path to the trusted Spool executable"
+    )
+    cli.add_argument("--pool", required=True, type=Path)
+    cli.add_argument("--mission", required=True, action="append", type=Path)
+    cli.add_argument(
+        "--interval", type=float, default=1, help="seconds between samples (default 1)"
+    )
+    cli.add_argument(
+        "--once", action="store_true", help="sample twice, submit stable inputs and exit"
+    )
+    app = cli.parse_args()
+    require(0.01 <= app.interval <= 3600)
+    pins = Pins()
+    app.spool, app.pool = pins.pin(app.spool), pins.pin(app.pool)
+    missions = [Mission(path, pins) for path in app.mission]
+    require(len({m.path for m in missions}) == len(missions))
+    while True:
+        time.sleep(app.interval)
+        pins.check()
+        failure = 0
+        for index, mission in enumerate(missions, 1):
+            name, code = mission.poll(app, pins, index)
+            if code and mission.last_error != (name, code):
+                event(name, mission=index, code=code)
+            mission.last_error = (name, code)
+            failure = failure or code
+        if app.once:
+            return failure
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError):
+        # Configuration, child diagnostics and parser errors can include private source or paths.
+        event("refused")
+        sys.exit(2)

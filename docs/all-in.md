@@ -49,7 +49,21 @@ spool plan mission.json --all-in --live
   which files your mission shares and its resource allowlist. Include
   enough budget to pay for a stopped worker and a successor.
 
-## Run a queue
+## Accept work throughout a shift
+
+Start a [queue consumer](queue.md) from the pool directory. Other agents
+can add trusted missions during the next eight hours. Completed jobs
+remain available for patch export.
+
+```sh
+spool queue work --all-in --live --learn --jobs 3 --for-seconds 28800
+```
+
+In a second terminal use `spool queue status` to inspect work and
+`spool queue stop` to finish active jobs and exit. If jobs remain paused,
+start another shift with the same flags when capacity returns.
+
+## Run a fixed batch
 
 A batch lists independent missions. This example uses the tiny generated
 repair. Replace it with your own [trusted missions](protocol.md) before
@@ -103,7 +117,7 @@ credentials or provider session state.
    attempt. Completed reader replies survive the transfer. Other teams'
    mandatory readers cannot be skipped. A verifier rejection can start
    the next budgeted attempt. A pause with no eligible successor returns
-   `paused` and can wait in a batch.
+   `paused` and can wait in a batch or queue.
 4. A lost connection, invalid reply or ambiguous exit leaves an
    `uncertain` reservation. Spool won't repeat the call. Confirm that all
    workers have stopped before using the [settlement procedure](protocol.md).

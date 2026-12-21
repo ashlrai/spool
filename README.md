@@ -7,7 +7,7 @@ fix. For harder work, readers on other machines can investigate in parallel
 and hand short findings to the writer. A separate command checks the proposed
 files in a fresh directory. Your checkout stays unchanged.
 
-[First run](#try-it-offline) · [Three Macs](docs/three-macs.md) · [Usage](docs/usage.md) · [All-in](docs/all-in.md) · [Providers](docs/providers.md) · [Agent API](docs/protocol.md) · [Train a planner](training/README.md) · [Design](docs/design.md)
+[First run](#try-it-offline) · [Queue](docs/queue.md) · [Three Macs](docs/three-macs.md) · [Usage](docs/usage.md) · [All-in](docs/all-in.md) · [Providers](docs/providers.md) · [Agent API](docs/protocol.md) · [Train a planner](training/README.md) · [Design](docs/design.md)
 
 ## Try it offline
 
@@ -85,6 +85,24 @@ spool batch jobs.json --id overnight --all-in --live --wait-seconds 28800
 
 These commands require a configured pool and a trusted job list. The second
 command can use enabled subscriptions, credits and SSH peers.
+
+## Accept work while other jobs run
+
+Start a [persistent queue](docs/queue.md) beside your trusted pool. Add
+missions from another terminal or [watch selected files](docs/watch.md).
+For a self-contained offline example, try the [two-attempt repair](docs/queue.md#see-a-repair-locally).
+
+```sh
+spool queue add mission.json --id parser-42
+spool queue work --live --learn --jobs 3 --for-seconds 3600
+spool queue status parser-42
+spool queue patch parser-42
+```
+
+Spool freezes each submission, skips duplicate IDs with identical inputs
+and leaves uncertain calls reserved. With `--learn`, verified outcomes
+can break routing ties. Add `--all-in` to authorize enabled subscriptions,
+grants and SSH peers for the backlog and new arrivals.
 
 ## Learn from a failed check
 

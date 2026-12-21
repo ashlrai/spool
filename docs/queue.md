@@ -1,0 +1,139 @@
+# Keep a repair queue running
+
+A queue accepts new missions while other jobs are running. One process owns
+placement on the coordinator. Producers can submit from other processes,
+including a [file watcher](watch.md). Use a [batch](protocol.md#batch-independent-repairs)
+when you want a fixed manifest, a plan preview or a learned planner file.
+
+## See a repair locally
+
+Run these commands from the repository root with Spool installed. Use a fresh
+example directory. The example has one deterministic local writer, two units
+and an independent verifier. The writer revises its first edit after feedback.
+
+```sh
+mkdir -p target
+python3 examples/cycle-repair/prepare.py target/queue-demo
+cd target/queue-demo
+spool queue inspect mission.json
+spool queue add mission.json --id cycle --priority 20
+spool queue work --live --learn
+spool queue status cycle
+spool trace q-cycle
+spool queue patch cycle > repair.patch
+cmp .spool/runs/q-cycle/candidate/src/lab.rs fixed.txt
+```
+
+Expect one verified job and two units. Repeat the add and work commands to
+see a duplicate receipt and zero new completions. The patch compares the
+accepted candidate with the submitted snapshot. Review it against your
+current checkout before applying it.
+
+## Run an overnight shift
+
+Prepare a [trusted pool](all-in.md) first. In the directory containing its
+`pool.json`, run the following command in one terminal.
+
+```sh
+spool queue work --all-in --live --learn --jobs 3 --for-seconds 28800
+```
+
+**Every producer with write access to this queue can supply executable
+verifiers and select files for sharing.** Keep the pool and its private
+`.spool` directory under one trusted operator. Restrict allowed resources
+per mission. All-in authorizes enabled subscription, grant and SSH routes
+for all eligible jobs, including future arrivals. The coordinator cannot
+enforce the provider's billing settings. Use accounts with hard stops.
+See [all-in limits](all-in.md) before connecting any account.
+
+In another terminal in the same directory, replace the example paths with
+your own reviewed missions. Add a job directly or keep watching a fixed
+list of missions. Each distinct watched snapshot can spend allowance.
+
+```sh
+spool queue add /work/decoder/mission.json --id decoder-42 --priority 10
+python3 -I watch.py --spool "$(command -v spool)" --pool pool.json \
+  --mission /work/parser/mission.json --mission /work/codec/mission.json
+```
+
+`spool init` installs `watch.py` alongside the new pool. Use a separate
+terminal for controls or stop the watcher with Ctrl+C. The queue stays on
+disk. Never run a public, unauthenticated bridge into the queue.
+
+* Higher priority runs first, with older submissions first at equal
+  priority. A blocked job yields to eligible siblings. The local ledger
+  enforces shared account slots and allowance across aliases.
+* The default is one drain with three concurrent jobs. `--jobs` accepts
+  1–16. `--for-seconds` accepts 0–604800 and bounds the admission period.
+  Already claimed missions can finish after the deadline. No daemon or
+  login item is installed.
+* A listening consumer checks for arrivals about twice a second when
+  slots are free. It reconsiders blocked work on ledger changes, known
+  deadlines and a periodic retry. `--all-in` or `--refresh` runs the pool's
+  collectors before scheduling pending work and at most once a minute
+  thereafter. An empty queue makes no model or usage calls.
+* Each job pins the pool and selected source. Declare verifier dependencies
+  in `verify_files`. They remain in place and are checked for drift.
+  Keep tools and any undeclared dependencies trusted and stable. If a
+  pool changes, restore the matching version or review the changes and
+  submit new work separately. A changed pool cannot adopt an old job.
+
+## Control a shift
+
+| Command | Effect |
+| --- | --- |
+| `spool queue status` | Show the consumer lock, pause and stop flags, counts, total charged units, jobs and unreadable IDs. |
+| `spool queue status decoder-42` | Inspect one receipt, including current reservations, writer and handoff count. |
+| `spool queue pause` | Close admissions persistently. Already claimed jobs may keep working. |
+| `spool queue resume` | Open admissions. Start a consumer separately if none is active. |
+| `spool queue stop` | Request that the current consumer finish claimed jobs and exit. The next consumer starts normally. |
+| `spool queue cancel decoder-42` | Cancel an unclaimed queued or blocked job. The ID stays taken. |
+| `spool queue retry decoder-42` | Return a held job to the queue after fixing its infrastructure. Pending dispatches prevent retry. |
+| `spool trace q-decoder-42` | Read dispatch, quota, handoff and verification events. |
+| `spool queue patch decoder-42` | Emit a verified Git diff. This output can contain private source. |
+
+A worker's explicit quota refusal keeps the charge. Another allowed writer
+can finish the same attempt using saved reviews, prior proposals and
+approved verifier hints. If none fits, the job pauses. See
+[handoff rules](all-in.md#what-a-handoff-preserves). A timed consumer can
+wake it when capacity returns. Restart with the same pool, `--all-in`,
+`--live`, `--learn` and `--allow` choices to continue claimed jobs.
+
+After a crash, inspect `status` and the run trace. An interrupted job may
+have a confirmed reply that can still be checked. Reopen the queue with
+the original flags. An **uncertain** dispatch retains its reservation.
+Spool never resends it automatically. Confirm the workers have stopped
+before [settling the run](protocol.md#recover-a-run). Settlement abandons
+the run and retains the charge. Check the external result before creating
+a replacement mission. Never delete a checkpoint to clear a reservation.
+
+## Learn from accepted and rejected edits
+
+`--learn` lets local evidence choose among eligible initial actions with
+equal expiry and billing priority. Every tied action needs at least two
+distinct tasks from this mission family, pool and live mode. A unique
+highest verification rate wins. Ties and missing evidence use the usual
+deterministic order. No extra model calls are made for exploration.
+
+A qualifying outcome needs a failing baseline, confirmed replies from a
+single action and a changed candidate that passed verification or exhausted
+its attempts. Successful candidates are checked against the stored tree.
+Handoffs, ambiguous exits, unchanged final edits and passing baselines
+supply no vote. The local `.spool/outcomes.json` file retains up to 512
+rows of digests, outcomes and counts. Repeated task/action pairs retain
+their first vote while present. Treat digests as private. Full source and
+replies stay in the queue and run directories.
+
+Inspect `learned` on a job and `detail.learning` on its plan event to see
+the evidence and original choice. `evidence_recorded` includes eligible
+duplicates. This heuristic can reflect differences in task difficulty.
+Use [paired experiments](protocol.md#compare-retry-limits) to evaluate
+a change before relying on it widely.
+
+```sh
+cargo test --locked --test queue local_outcomes_break_ties
+```
+
+The test runs four checked training jobs, then verifies that the next job
+uses the better writer. It also checks the resource allowlist and the
+separation of live and offline history.

@@ -83,9 +83,11 @@ impl Engine<'_> {
         routes.sort_by_key(|(id, a)| {
             let key = &a.writer;
             let group = &pool.groups[&pool.resources[key].group];
+            let deadline = ledger.usage.priority(pool, key, at);
             (
                 *id != &rec.action,
-                ledger.usage.priority(pool, key, at).unwrap_or(u64::MAX),
+                deadline.is_none(),
+                deadline.unwrap_or(u64::MAX),
                 !matches!(group.billing.as_str(), "subscription" | "credit"),
                 cost(key),
             )

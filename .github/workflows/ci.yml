@@ -34,3 +34,15 @@ jobs:
       - run: target/debug/spool up target/demo --live
       - run: target/debug/spool trace next --pool target/demo/pool.json
       - run: target/debug/spool patch target/demo/next/mission.json --id next --pool target/demo/pool.json
+      - name: Submit a repair, learn from both attempts and export its patch
+        run: |
+          example=target/queue
+          SPOOL_BIN=target/debug/spool
+          set -eu
+          python3 examples/cycle-repair/prepare.py "$example"
+          python3 -I adapters/watch.py --once --interval 0.05 --spool "$SPOOL_BIN" --pool "$example/pool.json" --mission "$example/mission.json" >"$example/submitted.json"
+          id=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])' <"$example/submitted.json")
+          "$SPOOL_BIN" queue work --pool "$example/pool.json" --live --learn >"$example/report.json"
+          "$SPOOL_BIN" queue patch "$id" --pool "$example/pool.json" >"$example/repair.patch"
+          cmp "$example/.spool/runs/q-$id/candidate/src/lab.rs" "$example/fixed.txt"
+          python3 -c 'import json, sys; q=json.load(sys.stdin); assert q["counts"]=={"verified":1} and q["jobs"][0]["evidence_recorded"] and q["units"]==2' <"$example/report.json"

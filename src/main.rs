@@ -6,7 +6,9 @@ mod health;
 mod init;
 mod lab;
 mod meter;
+mod outcomes;
 mod patch;
+mod queue;
 mod quota;
 mod report;
 mod spec;
@@ -127,6 +129,11 @@ enum Command {
     },
     /// Schedule independent repairs against one shared ledger.
     Batch(batch::Options),
+    /// Submit immutable engineering jobs and run a persistent local work queue.
+    Queue {
+        #[command(subcommand)]
+        command: queue::Command,
+    },
     /// Show usage windows and the next reset without starting work.
     Usage {
         /// Show provider percentages, local reservations and time to reset.
@@ -293,6 +300,9 @@ fn app(cli: Cli) -> Result<Value> {
         }
         _ => {}
     }
+    if let Command::Queue { command } = cmd {
+        return queue::run(command, state, &path);
+    }
     let pool: Pool = read(&path)?;
     pool.validate()?;
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });
@@ -456,6 +466,7 @@ fn main() -> std::process::ExitCode {
         libc::umask(0o077);
     }
     let cli = Cli::parse();
+    let queue = matches!(cli.command, Command::Queue { .. });
     let table = matches!(cli.command, Command::Usage { table: true, .. });
     match app(cli) {
         Ok(result) => {
@@ -464,10 +475,12 @@ fn main() -> std::process::ExitCode {
             } else if !result.is_null() {
                 println!("{result}");
             }
-            if matches!(
-                result["status"].as_str(),
-                Some("blocked" | "paused" | "failed" | "abandoned" | "uncertain")
-            ) {
+            if !queue
+                && matches!(
+                    result["status"].as_str(),
+                    Some("blocked" | "paused" | "failed" | "abandoned" | "uncertain")
+                )
+            {
                 1.into()
             } else {
                 0.into()

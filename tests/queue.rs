@@ -1,0 +1,536 @@
+//! Offline CLI checks against private pools. Only the synthetic workers below run.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const WORKER: &str = r#"
+import json, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+name = sys.argv[1]
+if "--probe" in sys.argv:
+    assert not sys.stdin.read()
+    (root / (name + ".probed")).touch()
+    print(json.dumps(dict(version=1,state="available",evidence="worker_ready")))
+    sys.exit(0)
+req = json.load(sys.stdin)
+job = req["goal"].split(":")[1]
+with (root / "calls").open("a") as log:
+    print(job, name, file=log)
+assert req["files"]["code"] == "PRIVATE_SOURCE_" + job + "\n"
+(root / (job + ".started")).touch()
+if job in ("hold", "interrupted"):
+    deadline = time.monotonic() + 15
+    while not (root / "release").exists():
+        if time.monotonic() > deadline:
+            sys.exit(3)
+        time.sleep(0.02)
+if name in ("s", "t") and job.startswith("quota") and not (root / (job + ".paused")).exists():
+    (root / (job + ".paused")).touch()
+    print('{"version":1,"status":"quota_paused"}')
+    sys.exit(75)
+if job == "lost":
+    sys.exit(4)
+(root / (job + ".finished")).touch()
+print(json.dumps(dict(brief="PRIVATE_REPLY",edits={"code":"wrong\n" if job == "bad" or (job.startswith("study") and name == "a") else "fixed\n"})))
+"#;
+
+struct Queue(tempfile::TempDir);
+
+impl Queue {
+    fn new() -> Self {
+        let q = Self(tempfile::tempdir().unwrap());
+        let worker = q.root().join("worker.py");
+        fs::write(&worker, WORKER).unwrap();
+        let resource = |id| {
+            json!({"group":id,"units":1,"context_bytes":8192,"probe":true,
+            "command":["python3","-I","-S",worker,id]})
+        };
+        let group = |class| json!({"billing":class,"slots":1,"limit":30});
+        let pool = json!({"version":1,"default":"a",
+            "resources":{"a":resource("a"),"b":resource("b"),"s":resource("s"),"t":resource("t")},
+            "groups":{"a":group("local"),"b":group("local"),"s":group("subscription"),"t":group("subscription")},
+            "actions":{"a":{"writer":"a"},"b":{"writer":"b"},"s":{"writer":"s"},"t":{"writer":"t"}}});
+        fs::write(q.root().join("fleet.json"), pool.to_string()).unwrap();
+        q
+    }
+
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(self.root())
+            .env("TMPDIR", self.root())
+            .args(["--pool", "fleet.json", "queue"])
+            .args(args);
+        cmd
+    }
+
+    fn invoke(&self, args: &[&str], code: i32) -> String {
+        let out = self.command(args).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {text} {err}");
+        assert!(!err.contains("PRIVATE_"));
+        if args[0] != "patch" {
+            assert!(!text.contains("PRIVATE_"));
+        }
+        text
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.invoke(args, 0)).unwrap()
+    }
+
+    fn define(&self, id: &str, workers: &[&str]) {
+        let dir = self.root().join(id);
+        fs::create_dir(&dir).unwrap();
+        let code = if id == "clean" {
+            "fixed\n".to_string()
+        } else {
+            format!("PRIVATE_SOURCE_{id}\n")
+        };
+        fs::write(dir.join("code"), code).unwrap();
+        let mission = json!({"version":1,"family":"repair","goal":format!("PRIVATE_GOAL:{id}"),
+            "root":".","files":["code"],"writable":["code"],"allow_resources":workers,
+            "budget":2,"timeout_ms":20000,
+            "verify":["sh","-c",r#"grep -qx fixed code || exit 1; if test -e "$1"; then exit 2; fi"#,
+                "check",self.root().join("offline")]});
+        fs::write(dir.join("m.json"), mission.to_string()).unwrap();
+    }
+
+    fn add(&self, id: &str, workers: &[&str], priority: u8) {
+        self.define(id, workers);
+        self.invoke(
+            &[
+                "add",
+                &format!("{id}/m.json"),
+                "--id",
+                id,
+                "--priority",
+                &priority.to_string(),
+            ],
+            0,
+        );
+    }
+
+    fn status(&self, id: &str, status: &str, units: u64) {
+        let item = self.json(&["status", id]);
+        assert_eq!(item["id"], id);
+        assert_eq!(item["run"], format!("q-{id}"));
+        assert_eq!(item["status"], status, "{item}");
+        assert_eq!(item["units"], units, "{item}");
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.root().join("calls")).unwrap_or_default()
+    }
+
+    fn wait(&self, signal: &str) {
+        let start = Instant::now();
+        while !self.root().join(signal).exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "missing {signal}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[test]
+fn idempotent_add_and_patch_use_the_frozen_inputs() {
+    let q = Queue::new();
+    q.define("repair", &["a"]);
+    let same = ["add", "repair/m.json", "--id", "repair", "--priority", "3"];
+    thread::scope(|scope| {
+        let first = scope.spawn(|| q.json(&same));
+        let other = q.json(&same);
+        let first = first.join().unwrap();
+        assert_ne!(first["duplicate"], other["duplicate"]);
+        assert_eq!(first["input_sha256"], other["input_sha256"]);
+    });
+    q.invoke(
+        &["add", "repair/m.json", "--id", "repair", "--priority", "4"],
+        2,
+    );
+    assert_eq!(q.json(&["status"])["jobs"].as_array().unwrap().len(), 1);
+    q.status("repair", "queued", 0);
+    let path = q.root().join("repair/code");
+    fs::write(&path, "subsequent edit\n").unwrap();
+    q.invoke(&same, 2);
+    q.json(&["work", "--live"]);
+    q.status("repair", "verified", 1);
+    assert!(q.root().join("a.probed").exists());
+    let patch = q.invoke(&["patch", "repair"], 0);
+    assert!(patch.contains("-PRIVATE_SOURCE_repair\n+fixed\n"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "subsequent edit\n");
+    fs::write(&path, "PRIVATE_SOURCE_repair\n").unwrap();
+    q.invoke(&same, 0);
+    q.json(&["work", "--live"]);
+    assert_eq!(q.calls(), "repair a\n");
+    fs::write(
+        q.root().join(".spool/runs/q-repair/candidate/code"),
+        "tampered",
+    )
+    .unwrap();
+    assert!(q.invoke(&["patch", "repair"], 2).is_empty());
+}
+
+#[test]
+fn inspection_pins_detect_drift_before_publication() {
+    let q = Queue::new();
+    q.define("scan", &["a"]);
+    let path = "scan/m.json";
+    let pins = q.json(&["inspect", path]);
+    let input = pins["input_sha256"].as_str().unwrap();
+    let definition = pins["definition_sha256"].as_str().unwrap();
+    let pool = pins["pool_sha256"].as_str().unwrap();
+    let args = [
+        "add",
+        path,
+        "--id",
+        "scan",
+        "--expect-input",
+        input,
+        "--expect-definition",
+        definition,
+        "--expect-pool",
+        pool,
+    ];
+    fs::write(q.root().join("scan/code"), "different").unwrap();
+    q.invoke(&args, 2);
+    fs::write(q.root().join("scan/code"), "PRIVATE_SOURCE_scan\n").unwrap();
+    for (flag, bad) in [
+        ("--expect-definition", input),
+        ("--expect-pool", definition),
+        ("--priority", "256"),
+    ] {
+        q.invoke(&["add", path, "--id", "scan", flag, bad], 2);
+    }
+    q.invoke(&["add", path, "--id", "Uppercase"], 2);
+    assert!(q.json(&["status"])["jobs"].as_array().unwrap().is_empty());
+    q.invoke(&args, 0);
+    q.status("scan", "queued", 0);
+    assert!(q.calls().is_empty());
+}
+
+#[test]
+fn priority_skips_blocked_work_and_pause_and_cancellation_survive_restart() {
+    let q = Queue::new();
+    q.add("low", &["a"], 0);
+    q.add("paid", &["s"], 255);
+    q.add("high", &["a"], 200);
+    q.add("removed", &["a"], 100);
+    q.invoke(&["cancel", "removed"], 0);
+    q.invoke(&["pause"], 0);
+    assert_eq!(q.json(&["status"])["paused"], true);
+    q.json(&["work"]);
+    assert!(q.calls().is_empty());
+    q.invoke(&["resume"], 0);
+    assert_eq!(q.json(&["status"])["paused"], false);
+    q.json(&["work", "--jobs", "1"]);
+    assert_eq!(q.calls(), "high a\nlow a\n");
+    q.status("paid", "blocked", 0);
+    q.status("removed", "cancelled", 0);
+    q.invoke(&["retry", "paid"], 2);
+    q.invoke(&["cancel", "high"], 2);
+    q.json(&["work", "--allow", "subscription"]);
+    q.status("paid", "verified", 1);
+    assert_eq!(q.calls(), "high a\nlow a\npaid s\n");
+}
+
+#[test]
+fn a_live_consumer_accepts_late_work_while_an_independent_worker_is_busy() {
+    let q = Queue::new();
+    q.add("hold", &["a"], 0);
+    thread::scope(|scope| {
+        let running = scope.spawn(|| q.json(&["work", "--jobs", "2", "--for-seconds", "8"]));
+        q.wait("hold.started");
+        let live = q.json(&["status", "hold"]);
+        assert_eq!(live["pending"], true);
+        assert_eq!(live["units"], 1);
+        q.invoke(&["work"], 2);
+        q.invoke(&["cancel", "hold"], 2);
+        q.add("late", &["b"], 1);
+        q.wait("late.finished");
+        assert!(!q.root().join("hold.finished").exists());
+        q.invoke(&["pause"], 0);
+        q.add("later", &["a"], 2);
+        fs::write(q.root().join("release"), "").unwrap();
+        running.join().unwrap();
+    });
+    q.status("hold", "verified", 1);
+    q.status("late", "verified", 1);
+    q.status("later", "queued", 0);
+    assert_eq!(q.calls(), "hold a\nlate b\n");
+    q.invoke(&["resume"], 0);
+    q.json(&["work"]);
+    q.status("later", "verified", 1);
+    assert_eq!(q.calls(), "hold a\nlate b\nlater a\n");
+}
+
+#[test]
+fn held_verifier_failure_requires_explicit_retry_and_reuses_the_confirmed_reply() {
+    let q = Queue::new();
+    q.add("repair", &["a"], 0);
+    let offline = q.root().join("offline");
+    fs::write(&offline, "").unwrap();
+    q.json(&["work"]);
+    q.status("repair", "held", 1);
+    fs::remove_file(offline).unwrap();
+    q.json(&["work"]);
+    q.status("repair", "held", 1);
+    q.invoke(&["retry", "repair"], 0);
+    q.json(&["work"]);
+    q.status("repair", "verified", 1);
+    q.invoke(&["retry", "repair"], 2);
+    assert_eq!(q.calls(), "repair a\n");
+}
+
+#[test]
+fn known_quota_stops_can_handoff_or_pause_without_duplicate_spend() {
+    let q = Queue::new();
+    q.add("quota-route", &["s", "b"], 0);
+    q.json(&["work", "--all-in"]);
+    q.status("quota-route", "verified", 2);
+    assert_eq!(q.calls(), "quota-route s\nquota-route b\n");
+    let q = Queue::new();
+    q.add("quota", &["s"], 1);
+    q.add("independent", &["a"], 0);
+    for _ in 0..2 {
+        q.json(&["work", "--all-in", "--jobs", "1"]);
+        q.status("quota", "paused", 1);
+        q.status("independent", "verified", 1);
+    }
+    assert_eq!(
+        q.json(&["work"])["skipped"]["quota"],
+        "requires_original_mode"
+    );
+    assert_eq!(q.calls(), "quota s\nindependent a\n");
+}
+
+#[test]
+fn timed_consumer_retries_at_the_rolling_reset_without_a_new_submission() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["windows"] = json!({"short":{"kind":"rolling","seconds":2,"limit":1}});
+    pool["groups"]["s"]["windows"] = json!(["short"]);
+    fs::write(path, pool.to_string()).unwrap();
+    q.add("quota-reset", &["s"], 1);
+    q.json(&["work", "--all-in", "--for-seconds", "6"]);
+    q.status("quota-reset", "verified", 2);
+    assert_eq!(q.calls(), "quota-reset s\nquota-reset s\n");
+}
+
+#[test]
+fn two_paused_jobs_cannot_keep_a_single_drain_alive_by_waking_each_other() {
+    let q = Queue::new();
+    q.add("quota-first", &["s"], 1);
+    q.add("quota-second", &["t"], 0);
+    let mut child = q
+        .command(&["work", "--all-in", "--jobs", "1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(exit) = child.try_wait().unwrap() {
+            assert!(exit.success());
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("single drain remained active with only paused jobs");
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    q.status("quota-first", "paused", 1);
+    q.status("quota-second", "paused", 1);
+    assert_eq!(q.calls(), "quota-first s\nquota-second t\n");
+}
+
+#[test]
+fn terminal_and_uncertain_outcomes_are_never_dispatched_again() {
+    let q = Queue::new();
+    q.add("lost", &["b"], 3);
+    q.add("bad", &["a"], 2);
+    q.add("clean", &["a"], 1);
+    for _ in 0..2 {
+        q.json(&["work", "--jobs", "1"]);
+        q.status("lost", "uncertain", 1);
+        q.status("bad", "failed", 1);
+        q.status("clean", "already_passing", 0);
+    }
+    q.invoke(&["retry", "lost"], 2);
+    q.invoke(&["cancel", "lost"], 2);
+    // This fixture's lost worker exited before its first work pass returned.
+    let settled = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(q.root())
+        .args([
+            "--pool",
+            "fleet.json",
+            "settle",
+            "q-lost",
+            "--workers-stopped",
+        ])
+        .output()
+        .unwrap();
+    assert!(settled.status.success());
+    q.status("lost", "abandoned", 1);
+    q.json(&["work"]);
+    assert_eq!(q.calls(), "lost b\nbad a\n");
+}
+
+#[test]
+fn consumer_crash_after_dispatch_keeps_the_reservation_and_never_replays() {
+    let q = Queue::new();
+    q.add("interrupted", &["a"], 1);
+    let mut process = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    q.wait("interrupted.started");
+    let during = q.json(&["status"]);
+    process.kill().unwrap();
+    process.wait().unwrap();
+    fs::write(q.root().join("release"), "").unwrap();
+    q.wait("interrupted.finished");
+    assert_eq!(during["consumer_active"], true);
+    assert_eq!(q.json(&["status"])["consumer_active"], false);
+    q.add("recovery", &["b"], 0);
+    q.json(&["work"]);
+    q.status("interrupted", "uncertain", 1);
+    q.status("recovery", "verified", 1);
+    assert_eq!(q.calls(), "interrupted a\nrecovery b\n");
+    let ledger: Value =
+        serde_json::from_slice(&fs::read(q.root().join(".spool/capacity.json")).unwrap()).unwrap();
+    assert_eq!(ledger["pending"]["q-interrupted"]["total_units"], 1);
+}
+
+#[test]
+fn local_outcomes_break_ties_only_when_supported_by_real_terminal_checks() {
+    let q = Queue::new();
+    for (name, action) in [
+        ("study-a1", "a"),
+        ("study-a2", "a"),
+        ("study-b1", "b"),
+        ("study-b2", "b"),
+    ] {
+        q.add(name, &[action], 1);
+    }
+    q.add("study-transfer", &["a", "b"], 0);
+    let report = q.json(&["work", "--learn", "--jobs", "1", "--live"]);
+    assert_eq!(report["counts"], json!({"failed":2,"verified":3}));
+    assert_eq!(report["units"], 5);
+    assert!(
+        report["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|j| j["evidence_recorded"] == true)
+    );
+    let win = q.json(&["status", "study-transfer"]);
+    assert_eq!(win["learned"], true);
+    assert_eq!(win["writer"], "b");
+    let run = fs::read(q.root().join(".spool/runs/q-study-transfer/record.json")).unwrap();
+    let rec: Value = serde_json::from_slice(&run).unwrap();
+    let learning = &rec["events"][0]["detail"]["learning"];
+    assert_eq!(learning["default_action"], "a");
+    assert_eq!(learning["preferred"], "b");
+    assert_eq!(learning["evidence"]["actions"]["a"]["verified"], 0);
+    assert_eq!(learning["evidence"]["actions"]["b"]["verified"], 2);
+    let history = fs::read_to_string(q.root().join(".spool/outcomes.json")).unwrap();
+    assert!(!history.contains("PRIVATE_") && !history.contains("study"));
+    q.add("study-only-a", &["a"], 1);
+    q.json(&["work", "--learn", "--live"]);
+    q.status("study-only-a", "failed", 1);
+    q.add("study-fresh", &["a", "b"], 1);
+    q.json(&["work", "--learn"]);
+    q.status("study-fresh", "failed", 1);
+    let off = q.json(&["status", "study-fresh"]);
+    assert_eq!(off["learned"], false);
+}
+
+#[test]
+fn malformed_receipts_are_isolated_and_never_replaced_by_fresh_work() {
+    let q = Queue::new();
+    q.add("broken", &["a"], 1);
+    q.add("ready", &["a"], 0);
+    fs::write(
+        q.root().join(".spool/queue/jobs/broken/receipt.json"),
+        b"PRIVATE_NOT_JSON",
+    )
+    .unwrap();
+    let out = q.json(&["work"]);
+    assert_eq!(out["unreadable"], json!(["broken"]));
+    q.status("ready", "verified", 1);
+    assert_eq!(q.calls(), "ready a\n");
+}
+
+#[test]
+fn latest_possible_expiry_is_reported_and_still_outranks_unmetered_local_work() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["s"]["expires_at"] = json!(u64::MAX);
+    fs::write(path, pool.to_string()).unwrap();
+    q.add("far", &["a", "s"], 0);
+    q.json(&["work", "--allow", "subscription"]);
+    let record: Value =
+        serde_json::from_slice(&fs::read(q.root().join(".spool/runs/q-far/record.json")).unwrap())
+            .unwrap();
+    assert_eq!(record["events"][0]["detail"]["next_reset"], json!(u64::MAX));
+    assert_eq!(q.calls(), "far s\n");
+}
+
+#[test]
+fn stop_drains_claims_and_leaves_late_jobs_for_the_next_consumer() {
+    let q = Queue::new();
+    assert_eq!(q.json(&["stop"])["stop_requested"], false);
+    q.add("hold", &["a"], 0);
+    thread::scope(|scope| {
+        let running = scope.spawn(|| q.json(&["work", "--jobs", "2", "--for-seconds", "30"]));
+        q.wait("hold.started");
+        assert_eq!(q.json(&["stop"])["stop_requested"], true);
+        assert_eq!(q.json(&["status"])["stopping"], true);
+        q.add("late", &["b"], 1);
+        assert_eq!(q.json(&["status", "hold"])["stopping"], true);
+        fs::write(q.root().join("release"), b"").unwrap();
+        let result = running.join().unwrap();
+        assert_eq!(result["status"], "stopped");
+        assert_eq!(result["consumer_active"], false);
+    });
+    q.status("hold", "verified", 1);
+    q.status("late", "queued", 0);
+    q.json(&["work"]);
+    assert_eq!(q.calls(), "hold a\nlate b\n");
+}
+
+#[test]
+fn history_damage_holds_only_decisions_that_need_the_tie_breaker() {
+    let q = Queue::new();
+    q.add("tied", &["a", "b"], 1);
+    q.add("single", &["a"], 0);
+    let history = q.root().join(".spool/outcomes.json");
+    fs::write(&history, b"PRIVATE_BAD_HISTORY").unwrap();
+    q.json(&["work", "--learn"]);
+    q.status("tied", "held", 0);
+    assert_eq!(q.json(&["status", "tied"])["reason"], "history_unavailable");
+    q.status("single", "verified", 1);
+    assert_eq!(
+        q.json(&["status", "single"])["reason"],
+        "history_write_failed"
+    );
+    fs::remove_file(history).unwrap();
+    q.json(&["retry", "tied"]);
+    q.json(&["work", "--learn"]);
+    q.status("tied", "verified", 1);
+    assert_eq!(q.calls(), "single a\ntied a\n");
+}

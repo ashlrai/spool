@@ -35,6 +35,7 @@ pub struct Engine<'a> {
 }
 
 pub struct Choice {
+    pub learning: Option<serde_json::Value>,
     pub next_reset: Option<u64>,
     pub action: String,
     pub policy: String,
@@ -128,6 +129,67 @@ impl Engine<'_> {
             action.units(self.pool) <= u64::from(self.mission.budget),
             "mission budget too low"
         );
+        Ok(())
+    }
+
+    // Shared by deterministic scheduling and the optional local history
+    // tie-breaker. Never let an estimate outrank earlier expiring work.
+    fn deadline(&self, action: &Action, ledger: &Ledger, at: u64) -> Option<u64> {
+        let uses = || action.readers.iter().chain([&action.writer]);
+        uses()
+            .filter_map(|key| ledger.usage.priority(self.pool, key, at))
+            .min()
+    }
+
+    fn priority(&self, action: &Action, ledger: &Ledger, at: u64) -> (bool, u64, bool) {
+        let uses = || action.readers.iter().chain([&action.writer]);
+        let deadline = self.deadline(action, ledger, at);
+        let included = uses().any(|key| {
+            matches!(
+                self.pool.groups[&self.pool.resources[key].group]
+                    .billing
+                    .as_str(),
+                "subscription" | "credit"
+            )
+        });
+        (
+            deadline.is_none(),
+            deadline.unwrap_or(u64::MAX),
+            self.permissions.all_in && !included,
+        )
+    }
+    pub fn rank_queue_choice(&self, choice: &mut Choice, ledger: &Ledger, at: u64) -> Result<()> {
+        let priority = self.priority(&self.pool.actions[&choice.action], ledger, at);
+        let tied: Vec<_> = self
+            .pool
+            .actions
+            .iter()
+            .filter(|(id, a)| {
+                !choice.excluded.contains_key(*id) && self.priority(a, ledger, at) == priority
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if tied.len() < 2 {
+            return Ok(());
+        }
+        let history = crate::outcomes::History::load(self.state, self.pool, self.permissions.live)?;
+        if let Some(rank) = history.ranking(&self.mission.family, &tied)? {
+            ensure!(
+                tied.contains(&rank.preferred),
+                "history returned an ineligible route"
+            );
+            choice.policy = hash(&(
+                "queue-history-v1",
+                &choice.policy,
+                &rank.digest,
+                &rank.preferred,
+            ))?;
+            choice.learning = Some(
+                json!({"history_sha256":rank.digest,"evidence":rank.evidence,
+                "default_action":choice.action,"preferred":rank.preferred}),
+            );
+            choice.action = rank.preferred;
+        }
         Ok(())
     }
 
@@ -231,13 +293,6 @@ impl Engine<'_> {
                 excluded.insert(id.clone(), err.to_string());
             }
         }
-        let deadline = |a: &Action| {
-            a.readers
-                .iter()
-                .chain([&a.writer])
-                .filter_map(|key| ledger.usage.priority(pool, key, at))
-                .min()
-        };
         let (name, revision) = if let Some(selection) = pinned {
             selection
         } else {
@@ -248,14 +303,7 @@ impl Engine<'_> {
                 .min_by_key(|id| {
                     let a = &pool.actions[*id];
                     (
-                        deadline(a).unwrap_or(u64::MAX),
-                        self.permissions.all_in
-                            && !a.readers.iter().chain([&a.writer]).any(|key| {
-                                matches!(
-                                    pool.groups[&pool.resources[key].group].billing.as_str(),
-                                    "subscription" | "credit"
-                                )
-                            }),
+                        self.priority(a, ledger, at),
                         *id != &pool.default,
                         a.units(pool),
                     )
@@ -278,7 +326,8 @@ impl Engine<'_> {
             );
         }
         Ok(Choice {
-            next_reset: deadline(&pool.actions[&name]),
+            learning: None,
+            next_reset: self.deadline(&pool.actions[&name], ledger, at),
             action: name,
             policy: revision,
             excluded,
@@ -547,7 +596,7 @@ impl Engine<'_> {
                 replies: Map::new(),
                 hint_ids: Default::default(),
             };
-            record.event(&dir,"plan",json!({"action":record.action,"all_in": self.permissions.all_in,"next_reset":c.next_reset,"policy_sha256":record.policy_sha256,"pool_sha256":record.pool_sha256,"input_sha256":record.input_sha256,"excluded":c.excluded,"live":record.live,"observations":c.observations}))?;
+            record.event(&dir,"plan",json!({"action":record.action,"learning":c.learning,"all_in": self.permissions.all_in,"next_reset":c.next_reset,"policy_sha256":record.policy_sha256,"pool_sha256":record.pool_sha256,"input_sha256":record.input_sha256,"excluded":c.excluded,"live":record.live,"observations":c.observations}))?;
             record
         } else {
             let previous: Record = read(&path)?;

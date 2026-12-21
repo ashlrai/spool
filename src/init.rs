@@ -376,6 +376,7 @@ pub fn init(
     for (name, content) in [
         ("glm_usage.py", include_str!("../adapters/glm_usage.py")),
         ("desktop.py", include_str!("../adapters/desktop.py")),
+        ("watch.py", include_str!("../adapters/watch.py")),
         ("desktop.swift", include_str!("../adapters/desktop.swift")),
     ] {
         fs::write(root.join(name), content)?;
@@ -512,7 +513,7 @@ mod tests {
             json!(pool.collectors["glm"])["env"],
             json!(["ZAI_CODING_PLAN_KEY"])
         );
-        for file in ["desktop.py", "desktop.swift", "glm_usage.py"] {
+        for file in ["desktop.py", "desktop.swift", "glm_usage.py", "watch.py"] {
             assert!(dir.join(file).is_file());
         }
         assert!(pool.resources.values().all(|r| r.disabled));

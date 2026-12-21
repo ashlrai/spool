@@ -4,7 +4,9 @@
   "authorityFiles": [
     "Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml",
     "bench/check.py", "adapters/test_worker.py", "tests/lab.rs", "tests/runtime.rs", "tests/patch.rs",
-    "tests/feedback.rs", "examples/cycle-repair/check.py", "examples/cycle-repair/test_cycle_repair.py"
+    "tests/feedback.rs", "examples/cycle-repair/check.py", "examples/cycle-repair/test_cycle_repair.py",
+    "tests/queue.rs", "tests/handoff.rs", "tests/browser.rs", "tests/batch.rs", "tests/meter.rs",
+    "adapters/test_watch.py", "adapters/browser/read.test.js", "adapters/browser/worker.test.js"
   ],
   "commands": [
     {
@@ -22,6 +24,10 @@
     {
       "id": "feedback", "kind": "test", "cmd": ["python3", "-m", "unittest", "discover", "-s", "examples/cycle-repair", "-v"],
       "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
+    },
+    {
+      "id": "dashboard", "kind": "test", "cmd": ["node", "--test", "adapters/browser/read.test.js", "adapters/browser/worker.test.js"],
+      "cwd": ".", "timeoutMs": 60000, "required": true, "profiles": ["merge", "deep"]
     },
     {
       "id": "adapters", "kind": "test", "cmd": ["env", "SPOOL_BIN=target/debug/spool", "python3", "-m", "unittest", "discover", "-s", "adapters", "-v"],

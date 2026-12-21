@@ -1,0 +1,246 @@
+"""Offline feeder tests. No worker, verifier, provider or real project access."""
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import watch
+
+
+FAKE = r"""
+import hashlib, json, os, sys
+from pathlib import Path
+
+root = Path(__file__).parent
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+_, queue, action, mission, *args = sys.argv
+assert queue == "queue" and action in ("inspect", "add")
+assert "WATCH_SECRET" not in os.environ and sys.stdin.read() == ""
+options = dict(zip(args[::2], args[1::2]))
+pool = Path(options.pop("--pool"))
+mission = Path(mission)
+source = mission.parent / "src" / "a b"
+with (root / "calls").open("a") as log:
+    print(action, mission.name, file=log)
+print("PRIVATE STDERR", file=sys.stderr)
+# BEFORE
+reply = dict(version=1, input_sha256=digest(source), pool_sha256=digest(pool),
+             definition_sha256=digest(mission), other="PRIVATE")
+if action == "add":
+    key = options.pop("--id")
+    for field in ("input", "pool", "definition"):
+        if options.pop("--expect-" + field) != reply[field + "_sha256"]:
+            sys.exit(17)
+    path = root / key
+    reply.update(id=key, accepted=True, duplicate=path.exists())
+    path.touch()
+assert not options
+# AFTER
+print(json.dumps(reply))
+"""
+
+
+class WatchTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="PRIVATE space ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.controller = self.root / "spool"
+        self.mock_spool()
+        self.guard = self.root / "guard.py"
+        self.guard.write_text(
+            "from pathlib import Path\nPath(__file__).with_suffix('.ran').touch()\n"
+        )
+        command = [sys.executable, "-I", str(self.guard)]
+        self.pool = self.root / "pool.json"
+        self.pool.write_text(
+            json.dumps(
+                dict(
+                    version=1,
+                    default="solo",
+                    actions={"solo": {"writer": "local"}},
+                    resources={
+                        "local": dict(group="g", units=1, command=command, context_bytes=5000)
+                    },
+                    groups={"g": dict(billing="local", slots=1, limit=2)},
+                )
+            )
+        )
+        self.mission = self.root / "PRIVATE mission.json"
+        self.mission.write_text(
+            json.dumps(
+                dict(
+                    version=1,
+                    family="test",
+                    goal="PRIVATE",
+                    root="src",
+                    files=["a b"],
+                    writable=["a b"],
+                    verify=command,
+                    verify_files=["guard.py"],
+                    budget=1,
+                    timeout_ms=1000,
+                )
+            )
+        )
+        self.source = self.root / "src" / "a b"
+        self.source.parent.mkdir()
+        self.source.write_text("PRIVATE text")
+        self.calls = self.root / "calls"
+
+    def mock_spool(self, before="", after=""):
+        code = FAKE.replace("# BEFORE", before).replace("# AFTER", after)
+        self.controller.write_text(f"#!{sys.executable}\n" + code)
+        self.controller.chmod(0o700)
+
+    def command(self, *more):
+        return list(
+            map(
+                str,
+                [
+                    watch.__file__,
+                    "--spool",
+                    self.controller,
+                    "--pool",
+                    self.pool,
+                    "--mission",
+                    self.mission,
+                    "--interval",
+                    "0.01",
+                    *more,
+                ],
+            )
+        )
+
+    def once(self, *more, code=0):
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-S", *self.command("--once", *more)],
+            capture_output=True,
+            timeout=8,
+            env={"WATCH_SECRET": "PRIVATE"},
+        )
+        self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
+        self.assertEqual(result.stderr, b"")
+        self.assertNotIn(b"PRIVATE", result.stdout)
+        self.assertFalse(self.guard.with_suffix(".ran").exists())
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def test_stable_id_across_restarts_and_reverts(self):
+        (first,) = self.once()
+        self.assertEqual(first["event"], "queued")
+        self.assertRegex(first["id"], r"^watch-[a-f0-9]{64}$")
+        self.assertEqual(self.once(), [dict(first, event="duplicate")])
+        self.source.write_text("PRIVATE edit")
+        self.assertNotEqual(self.once()[0]["id"], first["id"])
+        self.source.write_text("PRIVATE text")
+        self.assertEqual(self.once(), [dict(first, event="duplicate")])
+
+    def test_idle_content_and_unlisted_files_are_ignored(self):
+        def tick(count):
+            if count == 2:
+                self.source.touch()
+                (self.source.parent / "unlisted").write_text("PRIVATE")
+            if count == 4:
+                self.source.write_text("changed")
+            if count == 6:
+                self.guard.write_text("changed trusted code")
+
+        ticks = iter(range(1, 7))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch.time, "sleep", lambda _: tick(next(ticks))):
+                with self.assertRaises(ValueError):
+                    watch.main()
+        self.assertEqual(self.calls.read_text().count("inspect"), 2)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 2
+        )
+
+    def test_source_race_does_not_block_other_missions(self):
+        self.mock_spool(
+            after="if action == 'inspect' and mission.name.startswith('PRIVATE'): source.write_text('edit')"
+        )
+        # A second mission with an independent source root.
+        other = self.root / "other"
+        other.mkdir()
+        second = other / "other.json"
+        second.write_bytes(self.mission.read_bytes())
+        (other / "src").mkdir()
+        (other / "src" / "a b").write_text("ok")
+        (other / "guard.py").write_bytes(self.guard.read_bytes())
+        events = self.once("--mission", second, code=1)
+        self.assertEqual(
+            [(e["mission"], e["event"]) for e in events], [(1, "unstable"), (2, "queued")]
+        )
+        self.assertNotIn("add PRIVATE", self.calls.read_text())
+
+    def test_drift_stops_submission(self):
+        for path in (self.guard, self.pool, self.mission, self.controller):
+            with self.subTest(path=path.name):
+                self.mock_spool(
+                    after=f"if action == 'inspect': (root / {path.name!r}).write_text('changed')"
+                )
+                original = path.read_bytes()
+                self.assertEqual(self.once(code=2)[0]["event"], "refused")
+                path.write_bytes(original)
+        self.assertNotIn("add ", self.calls.read_text())
+
+    def test_expect_input_race_and_private_errors(self):
+        self.mock_spool(before="if action == 'add': source.write_text('after inspection')")
+        self.assertEqual(self.once(code=17)[0]["event"], "add_failed")
+        self.mock_spool(after="reply['input_sha256'] = 'PRIVATE'")
+        self.assertEqual(self.once(code=2)[0]["event"], "refused")
+        self.mock_spool(after="if action == 'add': reply['duplicate'] = 1")
+        self.assertEqual(self.once(code=2)[0]["event"], "refused")
+
+    def test_definition_drift_is_fatal_even_with_a_stable_manifest(self):
+        self.mock_spool(
+            after="if source.read_text() == 'changed': reply['definition_sha256'] = '0' * 64"
+        )
+        ticks = iter(range(1, 4))
+
+        def edit(_):
+            if next(ticks) == 2:
+                self.source.write_text("changed")
+
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(watch.time, "sleep", edit), self.assertRaises(ValueError):
+                watch.main()
+        self.assertEqual(self.calls.read_text().count("inspect"), 2)
+        self.assertEqual(self.calls.read_text().count("add"), 1)
+
+    def test_no_symlink_escape_or_undeclared_reads(self):
+        self.source.unlink()
+        self.source.symlink_to(self.guard)
+        self.assertEqual(self.once(code=1)[0]["event"], "unstable")
+        for name in ("../guard.py", ".git/index", str(self.guard)):
+            self.mission.write_text(
+                json.dumps(dict(json.loads(self.mission.read_text()), files=[name]))
+            )
+            self.assertEqual(self.once(code=2)[0]["event"], "refused")
+        self.assertFalse(self.calls.exists())
+
+    @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for queue integration")
+    def test_real_queue_freezes_without_dispatch(self):
+        self.controller = Path(os.environ["SPOOL_BIN"]).resolve(strict=True)
+        (first,) = self.once()
+        self.assertEqual(first["event"], "queued")
+        self.assertEqual(self.once(), [dict(first, event="duplicate")])
+        self.source.write_text("new snapshot")
+        self.assertNotEqual(self.once()[0]["id"], first["id"])
+        job = self.root / ".spool" / "queue" / "jobs" / first["id"]
+        self.assertEqual((job / "source" / "a b").read_text(), "PRIVATE text")
+        self.assertEqual(json.loads((job / "receipt.json").read_text())["status"], "queued")
+
+
+if __name__ == "__main__":
+    unittest.main()

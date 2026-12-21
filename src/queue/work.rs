@@ -1,0 +1,465 @@
+//! A local scheduler. Active workers own their frozen inputs. Operations on
+//! the queue lock are short, and the capacity ledger remains the final gate.
+use super::*;
+use crate::{
+    Permissions,
+    engine::{Choice, Engine},
+    health, meter, outcomes,
+};
+use std::{
+    collections::BTreeSet,
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Number of concurrent repairs. The pool can impose a lower limit.
+    #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u8).range(1..=16))]
+    jobs: u8,
+    /// Accept arrivals and reconsider blocked work for this long, then drain in-flight jobs.
+    #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800))]
+    for_seconds: u64,
+    /// Collect account readings before placement and every minute while there is work.
+    #[arg(long)]
+    refresh: bool,
+    /// Learn from terminal queue outcomes and break ties when all routes have enough evidence.
+    #[arg(long)]
+    learn: bool,
+    #[command(flatten)]
+    permissions: Permissions,
+}
+
+impl Options {
+    fn binding(&self, e: &Entry) -> Result<String> {
+        let p = &self.permissions;
+        let grants: BTreeSet<_> = p.allow.iter().collect();
+        hash(&(
+            "queue-v1",
+            &e.identity,
+            &e.id,
+            e.priority,
+            p.all_in,
+            p.live,
+            grants,
+            self.learn,
+        ))
+    }
+}
+
+struct Task {
+    mission: Mission,
+    files: Map<String>,
+    verifier: Map<String>,
+    entry: Entry,
+    choice: Option<Choice>,
+}
+
+impl Task {
+    fn load(queue: &Queue, entry: Entry) -> Result<Self> {
+        let root = queue.path(&entry.id);
+        let mission: Mission = read(&root.join("mission.json"))?;
+        ensure!(mission.root == Path::new("source"), "changed frozen root");
+        let files = mission.snapshot(&root)?;
+        let verifier = mission.verifier(&root)?;
+        ensure!(
+            hash(&(&mission, &files, &verifier))? == entry.identity.input_sha256,
+            "changed frozen input"
+        );
+        Ok(Self {
+            mission,
+            files,
+            verifier,
+            entry,
+            choice: None,
+        })
+    }
+
+    fn execute(self, state: &Path, pool: &Pool, options: &Options) -> Entry {
+        let Self {
+            mission,
+            files,
+            verifier,
+            mut entry,
+            choice,
+        } = self;
+        let engine = Engine {
+            state,
+            pool,
+            permissions: &options.permissions,
+            mission: &mission,
+            files,
+            verifier,
+        };
+        // Reconstruct the disposition from durable evidence even after a
+        // verifier/transport error. Never turn a lost receipt into a retry.
+        let completed = engine.execute_bound(&entry.run, choice, entry.binding.as_deref());
+        if reconcile(&mut entry, &engine, options, completed.is_ok()).is_err() {
+            entry.set(Status::Held, Some("checkpoint_mismatch"));
+        }
+        entry
+    }
+}
+
+fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Result<()> {
+    let dir = run_dir(engine.state, &e.run)?;
+    let ledger = Ledger::load(engine.state)?;
+    let pending = ledger.pending.get(&e.run);
+    let record = read::<Record>(&dir.join("record.json"));
+    if let Some(r) = pending {
+        e.units = r.total_units;
+        if !record.as_ref().is_ok_and(|rec| r.confirmed(rec)) {
+            e.set(Status::Uncertain, Some("unconfirmed_dispatch"));
+            return Ok(());
+        }
+    }
+    let rec = record?;
+    ensure!(
+        rec.id == e.run
+            && rec.batch_sha256 == e.binding
+            && e.binding.is_some()
+            && rec.pool_sha256 == e.identity.pool_sha256
+            && rec.input_sha256 == e.identity.input_sha256
+            && Some(&rec.action) == e.action.as_ref()
+            && rec.all_in() == options.permissions.all_in
+            && rec.live == options.permissions.live,
+        "checkpoint mismatch"
+    );
+    e.units = rec.units;
+    let summary = rec.summary(&dir)?;
+    e.writer = summary["writer"].as_str().map(str::to_owned);
+    e.handoffs = summary["handoffs"].as_u64().unwrap_or_default();
+    e.candidate_sha256 = rec.candidate_sha256.clone();
+    let status = match rec.status.as_str() {
+        "verified" => Status::Verified,
+        "failed" => Status::Failed,
+        "already_passing" => Status::AlreadyPassing,
+        "uncertain" => Status::Uncertain,
+        "abandoned" => Status::Abandoned,
+        "paused" if ok => Status::Paused,
+        _ => Status::Held,
+    };
+    let reason = match status {
+        Status::Held => Some("execution_error"),
+        Status::Paused => Some("waiting_for_capacity"),
+        Status::Uncertain => Some("unconfirmed_dispatch"),
+        _ => None,
+    };
+    e.set(status, reason);
+    // A telemetry storage error cannot void a verified repair or cause replay.
+    if options.learn && matches!(status, Status::Verified | Status::Failed) {
+        match outcomes::record(engine.state, engine.pool, engine, &rec) {
+            Ok(accepted) => e.evidence_recorded = accepted,
+            Err(_) => e.reason = Some("history_write_failed".into()),
+        }
+    }
+    Ok(())
+}
+
+impl Queue<'_> {
+    fn replace(&self, old: &Entry, new: &Entry, admission: bool) -> Result<bool> {
+        let _lock = self.edit()?;
+        if admission && (self.paused()? || self.stopping()?) {
+            return Ok(false);
+        }
+        let current = self.get(&old.id)?;
+        if current.status != old.status
+            || current.binding != old.binding
+            || current.identity != old.identity
+        {
+            return Ok(false);
+        }
+        if current.status != new.status
+            || current.reason != new.reason
+            || admission
+            || current.units != new.units
+        {
+            save(&self.receipt(&old.id), new)?;
+        }
+        Ok(true)
+    }
+
+    fn defer(&self, old: &Entry, status: Status, why: &str) -> Result<()> {
+        let mut next = old.clone();
+        next.set(status, Some(why));
+        self.replace(old, &next, false)?;
+        Ok(())
+    }
+}
+
+struct Slot<'a> {
+    entry: Entry,
+    handle: thread::ScopedJoinHandle<'a, Entry>,
+}
+
+fn reserve_projection(ledger: &mut Ledger, pool: &Pool, e: &Entry) {
+    let Some(name) = &e.action else { return };
+    if ledger.pending.contains_key(&e.run) {
+        return;
+    }
+    // Cover the gap between a scheduler claim and the real reservation.
+    // This in-memory slot projection is never written to the ledger.
+    let Some(action) = pool.actions.get(name) else {
+        return;
+    };
+    let mut groups: Vec<_> = action
+        .readers
+        .iter()
+        .map(|k| pool.resources[k].group.clone())
+        .collect();
+    let writer = &pool.resources[&action.writer].group;
+    if !groups.contains(writer) {
+        groups.push(writer.clone());
+    }
+    ledger.pending.insert(
+        e.run.clone(),
+        Reservation {
+            groups,
+            step: 0,
+            role: "projection".into(),
+            total_units: 0,
+        },
+    );
+}
+
+fn prepare(
+    queue: &Queue,
+    pool: &Pool,
+    opts: &Options,
+    e: &Entry,
+    ledger: &Ledger,
+    cache: &mut Map<health::Observation>,
+) -> Result<Option<Task>> {
+    let binding = opts.binding(e)?;
+    if e.binding.as_ref().is_some_and(|v| v != &binding) {
+        return Ok(None);
+    }
+    let mut task = match Task::load(queue, e.clone()) {
+        Ok(t) => t,
+        Err(_) => {
+            queue.defer(e, Status::Held, "input_changed")?;
+            return Ok(None);
+        }
+    };
+    if e.binding.is_none() {
+        if ledger.pending.contains_key(&e.run) || run_dir(queue.state, &e.run)?.try_exists()? {
+            queue.defer(e, Status::Held, "run_conflict")?;
+            return Ok(None);
+        }
+        let engine = Engine {
+            state: queue.state,
+            pool,
+            permissions: &opts.permissions,
+            mission: &task.mission,
+            files: std::mem::take(&mut task.files),
+            verifier: std::mem::take(&mut task.verifier),
+        };
+        let at = now();
+        let Ok(mut choice) = engine.choose_on(None, None, false, ledger, cache, at) else {
+            queue.defer(e, Status::Blocked, "no_eligible_route")?;
+            return Ok(None);
+        };
+        if opts.learn && engine.rank_queue_choice(&mut choice, ledger, at).is_err() {
+            // Do not let damaged optional history starve unrelated jobs.
+            queue.defer(e, Status::Held, "history_unavailable")?;
+            return Ok(None);
+        }
+        task.files = engine.files;
+        task.verifier = engine.verifier;
+        task.entry.action = Some(choice.action.clone());
+        task.entry.learned = choice.learning.is_some();
+        task.entry.binding = Some(binding);
+        task.choice = Some(choice);
+    }
+    task.entry.set(Status::Running, None);
+    Ok(Some(task))
+}
+
+// Only clock transitions and durable capacity changes need a new probe.
+// Each distinct blocked job otherwise gets a periodic opportunity to recover.
+struct Wait {
+    ledger: String,
+    until: u64,
+}
+
+impl Wait {
+    fn from_ledger(pool: &Pool, ledger: &Ledger, fingerprint: &str) -> Self {
+        let at = now();
+        let until = pool
+            .windows
+            .keys()
+            .filter_map(|id| ledger.usage.window_deadline(pool, id, at, 0))
+            .chain(ledger.cooldowns.values().copied())
+            .filter(|&t| t > at)
+            .min()
+            .unwrap_or(u64::MAX)
+            .min(at.saturating_add(30));
+        Self {
+            ledger: fingerprint.into(),
+            until,
+        }
+    }
+}
+
+pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
+    fs::create_dir_all(&queue.dir)?;
+    let _consumer = {
+        // Clear a past stop only after we hold exclusive ownership. A stop
+        // concurrent with startup is ordered by the same admission lock.
+        let _edit = queue.edit()?;
+        let guard = lock(&queue.dir.join("worker.lock"))?;
+        if queue.stopping()? {
+            fs::remove_file(queue.dir.join("stop"))?;
+        }
+        guard
+    };
+    let mut stopping = false;
+    // Terminal IDs are immutable. Avoid reopening and decoding their
+    // receipts twice a second throughout a long-running shift.
+    let mut terminal = BTreeSet::new();
+    let digest = hash(pool)?;
+    let timed = opts.for_seconds != 0;
+    let end = Instant::now() + Duration::from_secs(opts.for_seconds);
+    let mut refreshed: Option<Instant> = None;
+    let mut checked = Map::<Wait>::new();
+    let mut paused = BTreeSet::new();
+    let mut skipped = Map::<String>::new();
+    let mut next_scan = Instant::now();
+    let mut finished = 0usize;
+    thread::scope(|scope| -> Result<()> {
+        let mut active: Vec<Slot> = Vec::new();
+        loop {
+            for i in (0..active.len()).rev() {
+                if active[i].handle.is_finished() {
+                    let slot = active.swap_remove(i);
+                    let receipt = slot
+                        .handle
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("job panicked"))?;
+                    ensure!(
+                        queue.replace(&slot.entry, &receipt, false)?,
+                        "job changed during execution"
+                    );
+                    if receipt.status != Status::Paused {
+                        finished += 1;
+                    } else {
+                        // Retain the pre-dispatch ledger fingerprint. A fresh
+                        // reading may have arrived after admission was denied.
+                        paused.insert(receipt.id.clone());
+                    }
+                    // A released slot can unblock an unstarted job. A paused
+                    // peer needs a capacity change or its own clock deadline.
+                    checked.retain(|id, _| paused.contains(id));
+                    next_scan = Instant::now();
+                }
+            }
+            stopping = stopping || queue.stopping()?;
+            if stopping && active.is_empty() {
+                break;
+            }
+            let mut started = false;
+            if !stopping
+                && Instant::now() >= next_scan
+                && active.len() < usize::from(opts.jobs)
+                && (!timed || Instant::now() < end)
+                && !queue.paused()?
+            {
+                next_scan = Instant::now() + Duration::from_millis(500);
+                let jobs: Vec<_> = queue
+                    .entries(&terminal)?
+                    .0
+                    .into_iter()
+                    .filter(|e| {
+                        if !e.resumable() && e.status != Status::Held {
+                            terminal.insert(e.id.clone());
+                            checked.remove(&e.id);
+                            paused.remove(&e.id);
+                        }
+                        e.resumable()
+                            && (timed || !paused.contains(&e.id))
+                            && !active.iter().any(|a| a.entry.id == e.id)
+                    })
+                    .collect();
+                if !jobs.is_empty() {
+                    ensure!(
+                        hash(&read::<Pool>(pool_path)?)? == digest,
+                        "pool changed, restart the queue"
+                    );
+                    if (opts.refresh || opts.permissions.all_in)
+                        && refreshed.is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
+                    {
+                        meter::refresh(pool, queue.state)?;
+                        refreshed = Some(Instant::now());
+                    }
+                    let mut ledger = Ledger::load(queue.state)?;
+                    let actual = hash(&ledger)?;
+                    for slot in &active {
+                        reserve_projection(&mut ledger, pool, &slot.entry);
+                    }
+                    let mut cache = Map::new();
+                    for e in jobs {
+                        if active.len() >= usize::from(opts.jobs)
+                            || (timed && Instant::now() >= end)
+                            || queue.paused()?
+                            || queue.stopping()?
+                        {
+                            break;
+                        }
+                        if e.identity.pool_sha256 != digest {
+                            skipped.insert(e.id, "pool_changed".into());
+                            continue;
+                        }
+                        if let Some(binding) = &e.binding
+                            && *binding != opts.binding(&e)?
+                        {
+                            skipped.insert(e.id, "requires_original_mode".into());
+                            continue;
+                        }
+                        if matches!(e.status, Status::Blocked | Status::Paused)
+                            && checked
+                                .get(&e.id)
+                                .is_some_and(|wait| wait.ledger == actual && now() < wait.until)
+                        {
+                            continue;
+                        }
+                        let wait = Wait::from_ledger(pool, &ledger, &actual);
+                        checked.insert(e.id.clone(), wait);
+                        let Some(task) = prepare(queue, pool, opts, &e, &ledger, &mut cache)?
+                        else {
+                            continue;
+                        };
+                        if timed && Instant::now() >= end {
+                            break;
+                        }
+                        ensure!(
+                            hash(&read::<Pool>(pool_path)?)? == digest,
+                            "pool changed, restart the queue"
+                        );
+                        if !queue.replace(&e, &task.entry, true)? {
+                            continue;
+                        }
+                        reserve_projection(&mut ledger, pool, &task.entry);
+                        active.push(Slot {
+                            entry: task.entry.clone(),
+                            handle: scope.spawn(move || task.execute(queue.state, pool, opts)),
+                        });
+                        started = true;
+                    }
+                }
+            }
+            if active.is_empty() && (!timed || Instant::now() >= end) {
+                break;
+            }
+            if !started {
+                thread::sleep(Duration::from_millis(75));
+            }
+        }
+        Ok(())
+    })?;
+    drop(_consumer);
+    let mut report = queue.summary()?;
+    report["skipped"] = json!(skipped);
+    report["status"] = json!(if stopping { "stopped" } else { "idle" });
+    report["finished"] = json!(finished);
+    Ok(report)
+}

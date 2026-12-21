@@ -1,0 +1,480 @@
+//! One private, persistent inbox per pool. Publication is an atomic directory
+//! rename. Neither editing a live checkout nor appending work changes a claim.
+mod work;
+
+use crate::{patch, spec::*, store::*};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(clap::Subcommand)]
+pub enum Command {
+    /// Fingerprint a trusted mission without running its verifier or workers.
+    Inspect { mission: PathBuf },
+    /// Freeze an input snapshot. Repeating the same submission is idempotent.
+    Add(Submission),
+    /// Drain ready work or listen for arrivals for a bounded time.
+    Work(work::Options),
+    /// Inspect the queue or one submission. Prints no file contents.
+    Status { id: Option<String> },
+    /// Stop new admissions. In-flight calls may finish.
+    Pause,
+    /// Let the active consumer finish its claimed jobs and exit.
+    Stop,
+    /// Reopen admissions without starting a worker.
+    Resume,
+    /// Cancel a job before its first claim.
+    Cancel { id: String },
+    /// Reconsider a held job after resolving the infrastructure problem.
+    Retry { id: String },
+    /// Export a verified diff against the frozen source snapshot.
+    Patch { id: String },
+}
+
+#[derive(clap::Args)]
+pub struct Submission {
+    mission: PathBuf,
+    /// Stable lowercase identifier, up to 94 characters.
+    #[arg(long)]
+    id: String,
+    /// Higher values go first, then earlier submissions.
+    #[arg(long, default_value_t = 0)]
+    priority: u8,
+    #[arg(long)]
+    expect_input: Option<String>,
+    #[arg(long)]
+    expect_pool: Option<String>,
+    #[arg(long)]
+    expect_definition: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Queued,
+    Blocked,
+    Running,
+    Paused,
+    Held,
+    Uncertain,
+    Cancelled,
+    Verified,
+    AlreadyPassing,
+    Failed,
+    Abandoned,
+}
+
+#[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
+struct Identity {
+    version: u8,
+    input_sha256: String,
+    pool_sha256: String,
+    definition_sha256: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Entry {
+    #[serde(flatten)]
+    identity: Identity,
+    id: String,
+    run: String,
+    priority: u8,
+    submitted_ns: u64,
+    updated_at: u64,
+    status: Status,
+    units: u64,
+    action: Option<String>,
+    writer: Option<String>,
+    handoffs: u64,
+    binding: Option<String>,
+    reason: Option<String>,
+    candidate_sha256: Option<String>,
+    #[serde(default)]
+    learned: bool,
+    #[serde(default)]
+    evidence_recorded: bool,
+}
+
+impl Entry {
+    fn resumable(&self) -> bool {
+        matches!(
+            self.status,
+            Status::Queued | Status::Blocked | Status::Running | Status::Paused
+        )
+    }
+
+    fn set(&mut self, status: Status, reason: Option<&str>) {
+        self.status = status;
+        self.reason = reason.map(str::to_string);
+        self.updated_at = now();
+    }
+}
+
+struct Queue<'a> {
+    state: &'a Path,
+    dir: PathBuf,
+}
+
+fn validate_id(id: &str) -> Result<()> {
+    identifier(id)?;
+    ensure!(
+        id.len() <= 94 && !id.bytes().any(|c| c.is_ascii_uppercase()),
+        "expected lowercase queue ID of at most 94 characters"
+    );
+    Ok(())
+}
+
+struct Snapshot {
+    mission: Mission,
+    files: Map<String>,
+    identity: Identity,
+}
+
+impl Snapshot {
+    fn capture(path: &Path, pool: &Pool) -> Result<Self> {
+        let path = path.canonicalize()?;
+        let parent = path.parent().context("missing parent")?;
+        let mut mission: Mission = read(&path)?;
+        let root = parent.join(&mission.root).canonicalize()?;
+        mission.root = root;
+        let files = mission.snapshot(parent)?;
+        let verifier = mission.verifier(parent)?;
+        let definition_sha256 = hash(&(&mission, &verifier))?;
+        // Preserve the verifier command as exact argv. Bind the declared
+        // verifier dependencies in place so drift stops the job.
+        mission.verify_files = verifier.keys().map(PathBuf::from).collect();
+        mission.root = "source".into();
+        let identity = Identity {
+            version: 1,
+            input_sha256: hash(&(&mission, &files, &verifier))?,
+            definition_sha256,
+            pool_sha256: hash(pool)?,
+        };
+        Ok(Self {
+            mission,
+            files,
+            identity,
+        })
+    }
+}
+
+impl Queue<'_> {
+    fn path(&self, id: &str) -> PathBuf {
+        self.dir.join("jobs").join(id)
+    }
+    fn receipt(&self, id: &str) -> PathBuf {
+        self.path(id).join("receipt.json")
+    }
+    fn edit(&self) -> Result<File> {
+        fs::create_dir_all(&self.dir)?;
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.dir.join("edit.lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+    fn paused(&self) -> Result<bool> {
+        self.dir.join("paused").try_exists().map_err(Into::into)
+    }
+    fn stopping(&self) -> Result<bool> {
+        self.dir.join("stop").try_exists().map_err(Into::into)
+    }
+    // Probe the held lock itself. A PID or an old file is not a liveness signal.
+    fn consumer_active(&self) -> Result<bool> {
+        let file = match File::open(self.dir.join("worker.lock")) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err.into()),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
+        }
+    }
+    fn get(&self, id: &str) -> Result<Entry> {
+        validate_id(id)?;
+        ensure!(
+            self.path(id).symlink_metadata()?.is_dir()
+                && self.receipt(id).symlink_metadata()?.is_file(),
+            "invalid queue receipt"
+        );
+        let mut e: Entry = read(&self.receipt(id))?;
+        ensure!(
+            e.id == id && e.run == format!("q-{id}") && e.identity.version == 1,
+            "invalid submission"
+        );
+        if e.status == Status::Uncertain
+            && let Ok(rec) = read::<Record>(&run_dir(self.state, &e.run)?.join("record.json"))
+            && rec.status == "abandoned"
+            && rec.id == e.run
+            && rec.batch_sha256 == e.binding
+            && !Ledger::load(self.state)?.pending.contains_key(&e.run)
+        {
+            e.status = Status::Abandoned;
+            e.reason = None;
+        }
+        Ok(e)
+    }
+    fn entries(
+        &self,
+        skip: &std::collections::BTreeSet<String>,
+    ) -> Result<(Vec<Entry>, Vec<String>)> {
+        let dir = self.dir.join("jobs");
+        let mut entries = vec![];
+        let mut unreadable = Vec::new();
+        if dir.try_exists()? {
+            for item in fs::read_dir(dir)? {
+                let item = item?;
+                let Ok(id) = item.file_name().into_string() else {
+                    continue;
+                };
+                if skip.contains(&id) || validate_id(&id).is_err() {
+                    continue;
+                }
+                // Never run a damaged submission or let it starve siblings.
+                // Do not echo raw parser diagnostics in the queue feed.
+                match self.get(&id) {
+                    Ok(entry) => entries.push(entry),
+                    Err(_) => unreadable.push(id),
+                }
+            }
+        }
+        entries.sort_by(|a, b| {
+            b.priority
+                .cmp(&a.priority)
+                .then(a.submitted_ns.cmp(&b.submitted_ns))
+                .then(a.id.cmp(&b.id))
+        });
+        unreadable.sort();
+        Ok((entries, unreadable))
+    }
+
+    fn view(&self, e: &Entry, ledger: &Ledger, active: bool) -> Result<Value> {
+        let mut view = serde_json::to_value(e)?;
+        let pending = ledger.pending.get(&e.run);
+        view["pending"] = json!(pending.is_some());
+        if e.status == Status::Running || pending.is_some() {
+            let dir = run_dir(self.state, &e.run)?;
+            let record = read::<Record>(&dir.join("record.json"))
+                .ok()
+                .filter(|r| r.id == e.run && r.batch_sha256 == e.binding && e.binding.is_some());
+            if let Some(hold) = pending {
+                view["units"] = json!(hold.total_units);
+                if !active && !record.as_ref().is_some_and(|r| hold.confirmed(r)) {
+                    view["status"] = json!("uncertain");
+                    view["reason"] = json!("unconfirmed_dispatch");
+                }
+            } else if let Some(rec) = record {
+                view["units"] = json!(rec.units);
+            }
+            if !active && view["status"] == "running" {
+                view["status"] = json!("interrupted");
+            }
+        }
+        Ok(view)
+    }
+    fn summary(&self) -> Result<Value> {
+        let (entries, unreadable) = self.entries(&Default::default())?;
+        let ledger = Ledger::load(self.state)?;
+        let active = self.consumer_active()?;
+        let mut counts = Map::<usize>::new();
+        let mut jobs = Vec::new();
+        let mut units = 0u64;
+        for e in &entries {
+            let view = self.view(e, &ledger, active)?;
+            let key = view["status"].as_str().context("invalid receipt status")?;
+            *counts.entry(key.into()).or_default() += 1;
+            units = units
+                .checked_add(view["units"].as_u64().context("invalid units")?)
+                .context("unit overflow")?;
+            jobs.push(view);
+        }
+        Ok(
+            json!({"version":1,"paused":self.paused()?,"consumer_active":active,"stopping":active && self.stopping()?,"counts":counts,
+            "units":units,"jobs":jobs,"unreadable":unreadable}),
+        )
+    }
+    fn add(&self, submission: Submission, pool: &Pool) -> Result<Value> {
+        let Submission {
+            mission,
+            id,
+            priority,
+            expect_input,
+            expect_pool,
+            expect_definition,
+        } = submission;
+        validate_id(&id)?;
+        let snapshot = Snapshot::capture(&mission, pool)?;
+        let identity = snapshot.identity;
+        for (expected, actual) in [
+            (expect_input, &identity.input_sha256),
+            (expect_pool, &identity.pool_sha256),
+            (expect_definition, &identity.definition_sha256),
+        ] {
+            ensure!(
+                expected.as_ref().is_none_or(|e| e == actual),
+                "submission changed after inspection"
+            );
+        }
+        fs::create_dir_all(self.dir.join("jobs"))?;
+        let stage = tempfile::tempdir_in(&self.dir)?;
+        materialize(&stage.path().join("source"), &snapshot.files)?;
+        let root = stage.path().join("source");
+        // Flush the frozen inputs before publishing the receipt.
+        for file in snapshot.files.keys() {
+            let path = root.join(file);
+            File::open(&path)?.sync_all()?;
+            let mut parent = path.parent();
+            while let Some(dir) = parent.filter(|p| p.starts_with(&root)) {
+                File::open(dir)?.sync_all()?;
+                parent = dir.parent();
+            }
+        }
+        save(&stage.path().join("mission.json"), &snapshot.mission)?;
+        let _lock = self.edit()?;
+        let mut result = if self.path(&id).try_exists()? {
+            let existing = self.get(&id)?;
+            ensure!(
+                existing.identity == identity && existing.priority == priority,
+                "ID belongs to a different submission"
+            );
+            let mut v = serde_json::to_value(existing)?;
+            v["duplicate"] = json!(true);
+            v
+        } else {
+            let run = format!("q-{id}");
+            ensure!(
+                !run_dir(self.state, &run)?.try_exists()?
+                    && !Ledger::load(self.state)?.pending.contains_key(&run),
+                "run ID already in use"
+            );
+            let e = Entry {
+                id: id.clone(),
+                identity,
+                priority,
+                run,
+                submitted_ns: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)?
+                    .as_nanos()
+                    .try_into()?,
+                updated_at: now(),
+                status: Status::Queued,
+                units: 0,
+                action: None,
+                writer: None,
+                handoffs: 0,
+                binding: None,
+                reason: None,
+                candidate_sha256: None,
+                learned: false,
+                evidence_recorded: false,
+            };
+            save(&stage.path().join("receipt.json"), &e)?;
+            fs::rename(stage.path(), self.path(&id))?;
+            File::open(self.dir.join("jobs"))?.sync_all()?;
+            let mut v = serde_json::to_value(e)?;
+            v["duplicate"] = json!(false);
+            v
+        };
+        result["accepted"] = json!(true);
+        Ok(result)
+    }
+    fn control(&self, id: &str, retry: bool) -> Result<Value> {
+        let _lock = self.edit()?;
+        let mut e = self.get(id)?;
+        if retry {
+            ensure!(
+                e.status == Status::Held,
+                "only held infrastructure failures are retryable"
+            );
+            ensure!(
+                !Ledger::load(self.state)?.pending.contains_key(&e.run),
+                "dispatch still reserved"
+            );
+            e.set(Status::Queued, None);
+        } else {
+            ensure!(
+                matches!(e.status, Status::Queued | Status::Blocked) && e.binding.is_none(),
+                "only unclaimed work can be cancelled"
+            );
+            e.set(Status::Cancelled, None);
+        }
+        save(&self.receipt(id), &e)?;
+        Ok(serde_json::to_value(e)?)
+    }
+}
+
+pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
+    let queue = Queue {
+        state,
+        dir: state.join("queue"),
+    };
+    match command {
+        Command::Stop => {
+            let _edit = queue.edit()?;
+            let active = queue.consumer_active()?;
+            if active {
+                save(&queue.dir.join("stop"), &true)?;
+            }
+            Ok(json!({"version":1,"stop_requested":active}))
+        }
+        Command::Pause | Command::Resume => {
+            let pause = matches!(command, Command::Pause);
+            let _lock = queue.edit()?;
+            let flag = queue.dir.join("paused");
+            if pause {
+                save(&flag, &true)?;
+            } else if flag.try_exists()? {
+                fs::remove_file(flag)?;
+                File::open(&queue.dir)?.sync_all()?;
+            }
+            Ok(json!({"version":1,"paused":pause}))
+        }
+        Command::Status { id: None } => queue.summary(),
+        Command::Status { id: Some(id) } => {
+            let active = queue.consumer_active()?;
+            let mut view = queue.view(&queue.get(&id)?, &Ledger::load(state)?, active)?;
+            view["consumer_active"] = json!(active);
+            view["stopping"] = json!(active && queue.stopping()?);
+            Ok(view)
+        }
+        Command::Cancel { id } => queue.control(&id, false),
+        Command::Retry { id } => queue.control(&id, true),
+        Command::Patch { id } => {
+            let e = queue.get(&id)?;
+            ensure!(e.status == Status::Verified, "expected verified job");
+            let rec: Record = read(&run_dir(state, &e.run)?.join("record.json"))?;
+            ensure!(
+                e.binding.is_some()
+                    && rec.batch_sha256 == e.binding
+                    && rec.input_sha256 == e.identity.input_sha256
+                    && rec.pool_sha256 == e.identity.pool_sha256
+                    && e.candidate_sha256 == rec.candidate_sha256,
+                "job receipt changed"
+            );
+            patch::emit(state, &queue.path(&id).join("mission.json"), &e.run)?;
+            Ok(Value::Null)
+        }
+        cmd => {
+            let pool: Pool = read(pool_path)?;
+            pool.validate()?;
+            match cmd {
+                Command::Add(s) => queue.add(s, &pool),
+                Command::Inspect { mission } => Ok(serde_json::to_value(
+                    Snapshot::capture(&mission, &pool)?.identity,
+                )?),
+                Command::Work(opts) => work::run(&queue, &pool, pool_path, &opts),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
