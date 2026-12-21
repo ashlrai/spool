@@ -397,6 +397,7 @@ mod tests {
         Permissions,
         spec::Mission,
         store::{Reservation, change},
+        transport::PYTHON,
     };
     use std::fs;
 
@@ -408,7 +409,9 @@ mod tests {
         let worker = |edits: Value| {
             let reply = json!({"brief":"PRIVATE_REPLY", "edits":edits});
             json!({"group":"g","units":1,"context_bytes":8192,
-                   "command":["printf","%s",reply.to_string()]})
+                   "command":[PYTHON,"-I","-S","-c",
+                       "import sys; sys.stdin.buffer.read(); sys.stdout.write(sys.argv[1])",
+                       reply.to_string()]})
         };
         let pool: Pool = serde_json::from_value(json!({
             "version":1,"default":BAD,
@@ -421,7 +424,9 @@ mod tests {
         pool.validate()?;
         let mission: Mission = serde_json::from_value(json!({
             "version":1,"root":".","family":FAMILY,"goal":"PRIVATE_GOAL",
-            "files":["code"],"writable":["code"],"verify":["grep","-qx","fixed","code"],
+            "files":["code"],"writable":["code"],
+            "verify":[PYTHON,"-I","-S","-c",
+                "import pathlib,sys; sys.exit(pathlib.Path('code').read_bytes() != b'fixed\\n')"],
             "budget":4,"timeout_ms":3000,"attempts":2
         }))?;
         Ok((pool, mission))

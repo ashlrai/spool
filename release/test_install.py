@@ -132,7 +132,12 @@ class UpdateTests(unittest.TestCase):
                             package.write(file, file.relative_to(args[-2].parent))
                 return 0, b""
             with zipfile.ZipFile(args[-2]) as app:
-                app.extractall(args[-1])
+                # The real ditto preserves the executable bits included in
+                # a local app's fingerprint. Python's ZipFile drops them.
+                for member in app.infolist():
+                    target = Path(app.extract(member, args[-1]))
+                    if member.create_system == 3 and not member.is_dir():
+                        target.chmod((member.external_attr >> 16) & 0o777)
             return 0, b""
         if args[0] in ("/usr/bin/codesign", "/usr/sbin/spctl"):
             if self.signature == "Invalid" or (args[0].endswith("spctl") and self.signature == "Blocked"):
