@@ -170,6 +170,67 @@ impl Fixture {
 }
 
 #[test]
+fn recovery_requires_a_collector_and_only_subscription_consumers() {
+    let mut f = Fixture::new();
+    let check = |id| ["usage", "--refresh", "--recover-window", id];
+    for id in ["missing", "other", "month"] {
+        f.cli(&check(id), "", 2);
+    }
+    f.pool["groups"]["machine"]["windows"] = json!(["account"]);
+    for kind in ["credit", "api", "local"] {
+        f.pool["groups"]["machine"]["billing"] = json!(kind);
+        f.cli(&check("account"), "", 2);
+    }
+    f.pool["groups"]["machine"]["windows"] = json!([]);
+    f.pool["resources"]["local"]["windows"] = json!(["account"]);
+    f.cli(&check("account"), "", 2);
+    f.cli(
+        &["queue", "work", "--all-in", "--recover-window", "account"],
+        "",
+        2,
+    );
+    f.pool["windows"]["day"]["max_age_seconds"] = json!(30);
+    f.cli(&check("day"), "", 2);
+    assert!(!f.dir.path().join("polls").exists());
+}
+
+#[test]
+fn first_return_needs_confirmation_and_an_ordinary_sample_cannot_grant_it() {
+    let f = Fixture::new();
+    let root = f.dir.path();
+    let mut zero = f.sample.clone();
+    zero["windows"]["account"]["remaining_bps"] = json!(0);
+    fs::write(root.join("sample"), zero.to_string()).unwrap();
+    let args = ["usage", "--refresh", "--recover-window", "account"];
+    f.cli(&args, "", 0);
+    fs::write(root.join("sample"), f.sample.to_string()).unwrap();
+    let first = f.cli(&args, "", 0);
+    let row = &first["windows"]["account"];
+    assert_eq!(row["recovery"]["state"], "pending");
+    assert_eq!(row["remaining"], 0);
+    assert_eq!(f.usage()["windows"]["account"]["recovery"], row["recovery"]);
+    let plain = f.cli(&["usage", "--refresh"], "", 0);
+    assert_eq!(plain["windows"]["account"]["remaining"], 0);
+    assert!(plain["windows"]["account"].get("recovery").is_none());
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(root.join("mission.json")).unwrap()).unwrap();
+    mission["allow_resources"] = json!(["remote"]);
+    fs::write(root.join("mission.json"), mission.to_string()).unwrap();
+    f.cli(&["queue", "add", "mission.json", "--id", "depleted"], "", 0);
+    let result = f.cli(
+        &["queue", "work", "--all-in", "--recover-window", "account"],
+        "",
+        0,
+    );
+    assert_eq!(result["counts"], json!({"blocked":1}));
+    assert_eq!(
+        f.usage()["windows"]["account"]["recovery"]["state"],
+        "pending"
+    );
+    assert!(!root.join("calls").exists());
+}
+
+#[test]
 fn observation_import_preserves_charges_and_still_requires_a_grant() {
     let f = Fixture::new();
     let plan = ["plan", "mission.json", "--allow", "subscription"];

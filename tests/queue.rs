@@ -13,8 +13,17 @@ import json, sys, time
 from pathlib import Path
 root = Path(__file__).parent
 name = sys.argv[1]
+def wait_for_release():
+    deadline = time.monotonic() + 15
+    while not (root / "release").exists():
+        if time.monotonic() > deadline:
+            sys.exit(3)
+        time.sleep(0.02)
 if "--probe" in sys.argv:
     assert not sys.stdin.read()
+    if (root / "gate-probe").exists() and (root / (name + ".probed")).exists():
+        (root / "preflight.blocked").touch()
+        wait_for_release()
     (root / (name + ".probed")).touch()
     if (root / (name + ".offline")).exists():
         print(json.dumps(dict(version=1, state="unavailable", evidence="worker_unavailable")))
@@ -34,12 +43,8 @@ assert req["files"]["code"] == "PRIVATE_SOURCE_" + job + "\n"
 lost_backup = job == "study-loss" and name == "b"
 if lost_backup:
     (root / "backup.started").touch()
-if job in ("hold", "interrupted") or lost_backup:
-    deadline = time.monotonic() + 15
-    while not (root / "release").exists():
-        if time.monotonic() > deadline:
-            sys.exit(3)
-        time.sleep(0.02)
+if job in ("hold", "interrupted") or lost_backup or (root / "gate-worker").exists():
+    wait_for_release()
 if lost_backup:
     print('{"version":1,"status":"uncertain","stage":"terminal"}')
     sys.exit(70)
@@ -52,6 +57,14 @@ if job == "lost":
 if req["role"] == "reader":
     print(json.dumps(dict(brief="PRIVATE_REPLY",edits={})))
     sys.exit(0)
+if job == "checkpoint-team":
+    assert req["briefs"] == ["PRIVATE_REPLY"]
+if job == "checkpoint-retry":
+    if not req["feedback"]:
+        print(json.dumps(dict(brief="edit",edits={"code":"wrong\n"})))
+        sys.exit(0)
+    assert json.loads(req["feedback"]) == dict(
+        version=1,stage="retry",hints=["PRIVATE_HINT"],previous_edits={"code":"wrong\n"})
 (root / (job + ".finished")).touch()
 print(json.dumps(dict(brief="PRIVATE_REPLY",edits={"code":"wrong\n" if job == "bad" or (job.startswith("study") and name == "a") else "fixed\n"})))
 "#;
@@ -158,6 +171,34 @@ impl Queue {
             );
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    fn stop_at(&self, work: &[&str], signal: &str, checkpoint: bool) -> Value {
+        let gate = if signal == "preflight.blocked" {
+            "gate-probe"
+        } else {
+            "gate-worker"
+        };
+        fs::write(self.root().join(gate), "").unwrap();
+        thread::scope(|scope| {
+            let running = scope.spawn(|| self.json(work));
+            self.wait(signal);
+            if checkpoint {
+                let ack = self.json(&["stop", "--checkpoint"]);
+                assert_eq!(ack["stop_requested"], true);
+                assert_eq!(ack["checkpoint"], true);
+                // Another operator's ordinary drain must not undo the checkpoint.
+                assert_eq!(self.json(&["stop"])["checkpoint"], true);
+            } else {
+                assert_eq!(self.json(&["stop"])["stop_requested"], true);
+            }
+            fs::write(self.root().join("release"), "").unwrap();
+            let report = running.join().unwrap();
+            assert_eq!(report["status"], "stopped");
+            assert_eq!(report["consumer_active"], false);
+            assert_eq!(report["paused"], false);
+            report["jobs"][0].clone()
+        })
     }
 }
 
@@ -908,6 +949,129 @@ fn stop_drains_claims_and_leaves_late_jobs_for_the_next_consumer() {
     q.status("late", "queued", 0);
     q.json(&["work"]);
     assert_eq!(q.calls(), "hold a\nlate b\n");
+}
+
+#[test]
+fn checkpoint_stop_defers_a_quota_handoff_until_the_same_mode_resumes() {
+    let q = Queue::new();
+    assert_eq!(q.json(&["stop", "--checkpoint"])["checkpoint"], false);
+    q.add("quota-switch", &["s", "b"], 0);
+    let work = ["work", "--all-in", "--live", "--learn"];
+    let paused = q.stop_at(&work, "quota-switch.started", true);
+    assert_eq!(paused["status"], "paused");
+    assert_eq!(paused["reason"], "checkpoint_requested");
+    assert_eq!(paused["units"], 1);
+    assert_eq!(paused["pending"], false);
+    assert_eq!(paused["handoffs"], 0);
+    assert_eq!(q.calls(), "quota-switch s\n");
+    let wrong = q.json(&["work", "--all-in", "--live"]);
+    assert_eq!(wrong["skipped"]["quota-switch"], "requires_original_mode");
+    let job = &q.json(&work)["jobs"][0];
+    assert_eq!(job["status"], "verified");
+    assert_eq!(job["action"], "s");
+    assert_eq!(job["writer"], "b");
+    assert_eq!(job["handoffs"], 1);
+    assert_eq!(job["units"], 2);
+    assert_eq!(q.json(&work)["finished"], 0);
+    assert_eq!(q.calls(), "quota-switch s\nquota-switch b\n");
+}
+
+#[test]
+fn checkpoint_stop_persists_verifier_feedback_while_plain_stop_finishes_the_retry() {
+    for checkpoint in [true, false] {
+        let q = Queue::new();
+        q.define("checkpoint-retry", &["a"]);
+        let path = q.root().join("checkpoint-retry/m.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        m["attempts"] = json!(2);
+        m["verify_hints"] = json!({"wrong":"PRIVATE_HINT"});
+        m["verify"] = json!([
+            "sh",
+            "-c",
+            r#"grep -qx fixed code && exit 0
+               grep -qx wrong code && echo '{"version":1,"failed":["wrong"]}'
+               exit 1"#
+        ]);
+        fs::write(path, m.to_string()).unwrap();
+        q.invoke(
+            &["add", "checkpoint-retry/m.json", "--id", "checkpoint-retry"],
+            0,
+        );
+        let work = ["work", "--all-in", "--live", "--learn"];
+        let job = q.stop_at(&work, "checkpoint-retry.started", checkpoint);
+        if checkpoint {
+            assert_eq!(job["status"], "paused");
+            assert_eq!(job["units"], 1);
+            assert_eq!(q.calls(), "checkpoint-retry a\n");
+            let path = q.root().join(".spool/runs/q-checkpoint-retry/record.json");
+            let record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let events = record["events"].as_array().unwrap();
+            assert!(!record["events"].to_string().contains("PRIVATE_"));
+            let pause = events.last().unwrap();
+            assert_eq!(pause["event"], "paused");
+            assert_eq!(
+                pause["detail"],
+                json!({"step":2,"role":"writer","reason":"checkpoint_requested"})
+            );
+            let check = &events[events.len() - 2];
+            assert_eq!(check["event"], "check");
+            assert_eq!(check["detail"]["hint_count"], 1);
+            assert_eq!(q.json(&work)["finished"], 1);
+        } else {
+            assert_eq!(job["status"], "verified");
+        }
+        q.status("checkpoint-retry", "verified", 2);
+        assert_eq!(q.json(&work)["finished"], 0);
+        assert_eq!(q.calls(), "checkpoint-retry a\ncheckpoint-retry a\n");
+    }
+}
+
+#[test]
+fn checkpoint_after_review_keeps_the_joined_brief_for_the_writer() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["actions"] = json!({"team":{"readers":["a"],"writer":"b"}});
+    pool["default"] = json!("team");
+    fs::write(path, pool.to_string()).unwrap();
+    q.add("checkpoint-team", &["a", "b"], 0);
+    let paused = q.stop_at(&["work"], "checkpoint-team.started", true);
+    assert_eq!(paused["status"], "paused");
+    assert_eq!(paused["writer"], Value::Null);
+    assert_eq!(q.calls(), "checkpoint-team a\n");
+    q.json(&["work"]);
+    q.status("checkpoint-team", "verified", 2);
+    assert_eq!(q.calls(), "checkpoint-team a\ncheckpoint-team b\n");
+}
+
+#[test]
+fn checkpoint_during_preflight_prevents_the_first_reservation() {
+    let q = Queue::new();
+    q.add("preflight", &["a"], 0);
+    let work = ["work", "--live"];
+    let job = q.stop_at(&work, "preflight.blocked", true);
+    assert_eq!(job["status"], "paused");
+    assert_eq!(job["units"], 0);
+    assert_eq!(job["pending"], false);
+    assert!(q.calls().is_empty());
+    q.json(&work);
+    q.status("preflight", "verified", 1);
+    assert_eq!(q.calls(), "preflight a\n");
+}
+
+#[test]
+fn checkpoint_stop_keeps_verified_and_uncertain_calls_in_their_final_states() {
+    for (id, status) in [("hold", "verified"), ("lost", "uncertain")] {
+        let q = Queue::new();
+        q.add(id, &["a"], 0);
+        let work = ["work", "--all-in"];
+        let job = q.stop_at(&work, &format!("{id}.started"), true);
+        assert_eq!(job["status"], status);
+        assert_eq!(job["pending"], status == "uncertain");
+        assert_eq!(q.json(&work)["finished"], 0);
+        q.status(id, status, 1);
+        assert_eq!(q.calls(), format!("{id} a\n"));
+    }
 }
 
 #[test]

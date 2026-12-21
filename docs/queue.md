@@ -160,10 +160,26 @@ Use automatic routing for this comparison.
 | `spool queue pause` | Close admissions persistently. Already claimed jobs may keep working. |
 | `spool queue resume` | Open admissions. Start a consumer separately if none is active. |
 | `spool queue stop` | Stop current discovery producers and drain the current consumer. The next consumer starts normally. |
+| `spool queue stop --checkpoint` | Stop discovery and new claims. Finish reserved calls and pause before the next reservation. |
 | `spool queue cancel decoder-42` | Cancel an unclaimed queued or blocked job. The ID stays taken. |
 | `spool queue retry decoder-42` | Return a held job to the queue after fixing its infrastructure. Pending dispatches prevent retry. |
 | `spool trace q-decoder-42` | Read dispatch, quota, handoff and verification events. |
 | `spool queue patch decoder-42` | Emit a verified Git diff. This output can contain private source. |
+
+Use `stop --checkpoint` when changing shifts mid-repair. Run it in another
+terminal with the same pool. Check `stop_requested` and `checkpoint` in
+the response, then wait for `queue status` to show `consumer_active` false.
+The request does not interrupt a running worker or verifier. A reserved
+reader group finishes together. A submitted edit still gets checked.
+Verified and terminal results stand, and uncertain calls remain reserved.
+
+Jobs that reach another dispatch pause with `reason` set to
+`checkpoint_requested`. The trace names the next role and attempt.
+Restart `queue work` with the same routing flags to reuse completed reviews,
+checks and approved feedback. The stop applies only to the current consumer.
+It does not toggle `queue pause` or affect independent runs or batches.
+A later plain `stop` cannot undo a checkpoint request. A plain `stop`
+alone allows claimed jobs to finish their retries and handoffs.
 
 A worker's explicit quota refusal keeps the charge. Another allowed writer
 can finish the same attempt using saved reviews, prior proposals and

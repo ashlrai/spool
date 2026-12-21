@@ -63,6 +63,11 @@ remain available for patch export.
 spool queue work --all-in --live --learn --jobs 3 --for-seconds 28800
 ```
 
+Add [`--recover-window ID`](usage.md#confirm-returned-subscription-capacity)
+for each hard-stop subscription meter that can regain capacity before reset.
+Use [`spool queue stop --checkpoint`](queue.md#control-a-shift) to finish
+reserved calls and save unfinished work for the next shift.
+
 Run [discovery](discovery.md) alongside the consumer to feed it reproducible
 failures within a fixed lifetime budget. In a second terminal use `spool queue status` to inspect work and
 `spool queue stop` to finish active jobs and exit. If jobs remain paused,

@@ -35,7 +35,11 @@ pub enum Command {
     /// Stop new admissions. In-flight calls may finish.
     Pause,
     /// Stop discovery and let the active consumer finish its claimed jobs.
-    Stop,
+    Stop {
+        /// Finish reserved calls and pause claimed work before its next reservation.
+        #[arg(long)]
+        checkpoint: bool,
+    },
     /// Reopen admissions without starting a worker.
     Resume,
     /// Cancel a job before its first claim.
@@ -142,7 +146,7 @@ impl Entry {
     }
 }
 
-struct Queue<'a> {
+pub(crate) struct Queue<'a> {
     state: &'a Path,
     dir: PathBuf,
 }
@@ -197,7 +201,7 @@ impl Queue<'_> {
     fn receipt(&self, id: &str) -> PathBuf {
         self.path(id).join("receipt.json")
     }
-    fn edit(&self) -> Result<File> {
+    pub(crate) fn edit(&self) -> Result<File> {
         fs::create_dir_all(&self.dir)?;
         let file = File::options()
             .create(true)
@@ -213,6 +217,11 @@ impl Queue<'_> {
     }
     fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
+    }
+    // Only the consumer that holds worker.lock can clear this flag at startup.
+    // Legacy stops stored a bare true, which means drain to completion.
+    pub(crate) fn checkpoint_requested(&self) -> Result<bool> {
+        Ok(self.stopping()? && read::<Value>(&self.dir.join("stop"))?["checkpoint"] == true)
     }
     // A new consumer clears the worker stop flag. Keep an independent
     // generation so a slow discovery check cannot miss a stop/restart.
@@ -523,7 +532,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
         dir: state.join("queue"),
     };
     match command {
-        Command::Stop => {
+        Command::Stop { checkpoint } => {
             let _edit = queue.edit()?;
             let active = queue.consumer_active()?;
             let generation = queue
@@ -531,10 +540,17 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 .checked_add(1)
                 .context("stop count overflow")?;
             save(&queue.dir.join("stop-generation.json"), &generation)?;
+            // A second stop can upgrade a drain but cannot revoke a checkpoint.
+            let requested = active && (checkpoint || queue.checkpoint_requested()?);
             if active {
-                save(&queue.dir.join("stop"), &true)?;
+                save(&queue.dir.join("stop"), &json!({"checkpoint":requested}))?;
             }
-            Ok(json!({"version":1,"stop_requested":active,"discovery_generation":generation}))
+            let mut result =
+                json!({"version":1,"stop_requested":active,"discovery_generation":generation});
+            if checkpoint || requested {
+                result["checkpoint"] = json!(requested);
+            }
+            Ok(result)
         }
         Command::Pause | Command::Resume => {
             let pause = matches!(command, Command::Pause);

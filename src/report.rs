@@ -143,6 +143,13 @@ pub fn table(report: &Value) -> String {
             e.strip_suffix(&format!(" for {id}"))
                 .unwrap_or(e)
                 .to_owned()
+        } else if row["recovery"]["state"] == "pending" {
+            "awaiting confirmation".to_owned()
+        } else if row["recovery"]["state"] == "confirmed" && row["remaining"] != 0 {
+            format!(
+                "{}s ago, recovered",
+                now.saturating_sub(row["observed_at"].as_u64().unwrap_or(now))
+            )
         } else if row["remaining"] == 0
             && row["observed_remaining_bps"]
                 .as_u64()

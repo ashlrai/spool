@@ -1,6 +1,11 @@
 //! Read-only commands translate a provider's public usage signal to a small
 //! allowlisted envelope. They never receive the mission, ledger, or other meters.
-use crate::{quota::Window, spec::*, store::*, transport};
+use crate::{
+    quota::{Window, recovery::Policy},
+    spec::*,
+    store::*,
+    transport,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -317,7 +322,7 @@ fn fetch(c: &Collector) -> Result<Collected> {
 
 // Snapshot just before launching this command. Commit as soon as it finishes
 // so a slow peer cannot keep a failed window spendable or age out a reading.
-fn poll(pool: &Pool, state: &Path, collector: &Collector) -> Result<Option<u64>> {
+fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Result<Option<u64>> {
     let before = Ledger::load(state)?;
     let sample = std::panic::catch_unwind(|| fetch(collector))
         .ok()
@@ -325,7 +330,21 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector) -> Result<Option<u64>>
     let mut committed_at = None;
     change(state, |ledger| {
         let at = now();
+        // The sample may still lower the balance after a concurrent poll.
+        // Never let it confirm a return across a race or disabled sibling.
+        let complete = sample
+            .as_ref()
+            .is_some_and(|s| s.disabled_windows.is_empty())
+            && collector.windows.iter().all(|id| {
+                before.usage.revision(id) == ledger.usage.revision(id)
+                    && before.failures.get(id) == ledger.failures.get(id)
+            });
         if sample.is_some_and(|s| s.apply(pool, ledger, at, &before).is_ok()) {
+            if complete {
+                for id in &collector.windows {
+                    policy.consider(id, &before, ledger, at);
+                }
+            }
             committed_at = Some(at);
         } else {
             for key in &collector.windows {
@@ -354,16 +373,23 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector) -> Result<Option<u64>>
 /// Poll up to four sources concurrently. Each source commits all its windows
 /// together, and the capacity lock never spans a command or a thread join.
 pub fn refresh(pool: &Pool, state: &Path) -> Result<Map<bool>> {
-    Ok(collect(pool, state, pool.collectors.iter().collect())?
-        .into_iter()
-        .map(|(id, committed_at)| (id, committed_at.is_some()))
-        .collect())
+    refresh_with(pool, state, &Policy::default())
+}
+
+fn refresh_with(pool: &Pool, state: &Path, policy: &Policy) -> Result<Map<bool>> {
+    Ok(
+        collect(pool, state, pool.collectors.iter().collect(), policy)?
+            .into_iter()
+            .map(|(id, committed_at)| (id, committed_at.is_some()))
+            .collect(),
+    )
 }
 
 /// Queue-only polling state. Deadlines wake a collector; only fresh, committed
 /// observations can authorize work. A failed poll consumes its wakeup too.
 #[derive(Default)]
 pub(crate) struct QueueMeters {
+    policy: Policy,
     polled: Map<Instant>,
     resets: Map<u64>,
     spent: Map<u64>,
@@ -371,6 +397,13 @@ pub(crate) struct QueueMeters {
 }
 
 impl QueueMeters {
+    pub fn new(pool: &Pool, windows: &[String]) -> Result<Self> {
+        Ok(Self {
+            policy: Policy::new(pool, windows)?,
+            ..Self::default()
+        })
+    }
+
     pub fn refresh(
         &mut self,
         pool: &Pool,
@@ -433,6 +466,7 @@ impl QueueMeters {
                 c.windows.iter().any(|id| {
                     needed.contains(id)
                         && (due
+                            || self.policy.due(ledger, id, at)
                             || self.dirty.contains(id)
                             || self.resets.get(id).is_some_and(|reset| *reset <= at))
                 })
@@ -441,7 +475,7 @@ impl QueueMeters {
         if sources.is_empty() {
             return Ok(());
         }
-        let results = collect(pool, state, sources)?;
+        let results = collect(pool, state, sources, &self.policy)?;
         *ledger = Ledger::load(state)?;
         for (name, committed_at) in results {
             for id in &pool.collectors[&name].windows {
@@ -466,6 +500,7 @@ fn collect(
     pool: &Pool,
     state: &Path,
     sources: Vec<(&String, &Collector)>,
+    policy: &Policy,
 ) -> Result<Map<Option<u64>>> {
     let mut outcomes = Map::new();
     if sources.is_empty() {
@@ -476,7 +511,7 @@ fn collect(
         thread::scope(|scope| -> Result<()> {
             let threads: Vec<_> = chunk
                 .iter()
-                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, c))))
+                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, c, policy))))
                 .collect();
             for (id, h) in threads {
                 let applied = h
@@ -490,9 +525,9 @@ fn collect(
     Ok(outcomes)
 }
 
-pub fn usage(pool: &Pool, state: &Path, collect: bool) -> Result<Value> {
+pub fn usage(pool: &Pool, state: &Path, collect: bool, recovery: &[String]) -> Result<Value> {
     let collectors = if collect {
-        refresh(pool, state)?
+        refresh_with(pool, state, &Policy::new(pool, recovery)?)?
     } else {
         Map::new()
     };

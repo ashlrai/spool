@@ -181,6 +181,20 @@ These commands collect usage and preview placement without a model task.
 Both the weekly and five-hour windows must have fresh capacity. Omit
 `--connect agy` to collect readings with the worker disabled.
 
+### Inspect all Google model groups
+
+From the checkout, run `python3 -I adapters/usage.py agy --inventory --fetch`
+for one [quota query](https://antigravity.google/docs/cli/commands/usage/).
+Omit `--fetch` to pipe in fresh `agy usage --json` output. The report lists
+each group by name with `5h` and `weekly` readings. A `reported` reading has
+`remaining_bps` rounded down (100 basis points equal 1%) and a `reset_at`
+in Unix seconds. Only an explicit zero is `exhausted`. A missing reset
+can produce `reset_unknown`. Disabled limits show `disabled`, and missing
+or unusable readings show `unknown`. This display cannot feed `spool observe`
+or enable additional models.
+
+### Google worker safeguards
+
 The worker uses [one JSON stream](https://antigravity.google/docs/cli/headless/)
 and [per-session settings](https://antigravity.google/schemas/v1/settings.json).
 It requests strict permissions, disables credit fallback for the session

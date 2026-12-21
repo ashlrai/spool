@@ -88,7 +88,52 @@ with a valid reset. The two lists must account for all expected windows
 exactly once. A disabled window contributes no capacity. Its old observation,
 if any, is historical. Spool does not infer a deadline from the other window.
 A later positive reading for an exhausted period can change the displayed
-percentage. Local units stay at zero until a new period is confirmed.
+percentage. By default units stay at zero until a new period is confirmed.
+
+## Confirm returned subscription capacity
+
+Some plans regain capacity before the scheduled reset. For a hard-stop
+subscription with a trusted collector, opt in for each applicable window.
+This example lets a timed queue recheck the Gemini weekly allowance
+while eligible work is waiting.
+
+```sh
+spool queue work --live --learn --all-in --recover-window google-week --for-seconds 28800
+```
+
+To check without starting a consumer, run the following command twice
+at least 30 seconds apart. An existing consumer can use confirmed capacity.
+
+```sh
+spool usage --refresh --recover-window google-week --pace
+```
+
+* Recovery applies only to an exhausted observed window attached exclusively
+  to subscription groups. The meter must stay fresh for more than 30 seconds.
+  Allow time for both polls. The default lifetime is five minutes.
+* Spool needs two complete, fresh collector readings under the same pool
+  and reset. The second must be captured at least 30 seconds after the first
+  committed. A waiting queue polls again when confirmation is due. A single
+  drain does not wait. The first reading grants zero units.
+* The smallest positive balance across the samples, rounded down to units,
+  must cover all local charges for this window this period. Spool restores
+  only the difference, once per period. For example, readings of 47 and 42
+  units with four local charges of one unit restore 38. Older ledgers with a
+  charge timestamp but no per-window sum withhold all recorded pool spend
+  as a conservative upper bound. Group totals, mission budgets, reservations,
+  cooldowns and other windows still apply.
+* Failed, zero, disabled, passive and ordinary refreshes can interrupt the
+  pair. Use a plain `spool usage` to inspect progress, or pass the same
+  recovery flags to other refreshers. Pending calls and active cooldowns on
+  affected accounts prevent confirmation.
+* Inspect `windows.ID.recovery` in JSON. A pending receipt shows
+  `first_at` and `confirm_after`. A confirmed receipt records `confirmed_at`,
+  `restored` and `withheld`. Use `remaining` for current capacity.
+  A provider can still refuse a call, and readings can lag. Opt in only
+  where the provider enforces the spending boundary you intend.
+
+Keep all processes sharing a ledger on the current version. Older binaries
+may reject the new per-window charge totals and recovery receipts.
 
 ## Read a visible dashboard
 

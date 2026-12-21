@@ -67,6 +67,9 @@ and a suggested mix for the next hour that counts shared allowances once.
 Omit `--table` for JSON. No model work is started.
 To enable Gemini for engineering tasks, [connect Antigravity](docs/providers.md#google-antigravity-cli).
 Both short and weekly balances constrain dispatch.
+Inspect [all Google model groups](docs/providers.md#inspect-all-google-model-groups)
+or [confirm returned subscription capacity](docs/usage.md#confirm-returned-subscription-capacity)
+when an exhausted plan regains units before reset.
 [Claude Code](docs/providers.md#claude-code-with-a-weekly-plan) can also
 report usage directly, including a separate weekly Fable allowance.
 

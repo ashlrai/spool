@@ -99,7 +99,8 @@ impl Engine<'_> {
         Ok((self.writer_request(key, &kept, feedback)?, kept.len()))
     }
 
-    pub(super) fn attempt(&self, dir: &Path, rec: &mut Record, step: u8) -> Result<Option<Reply>> {
+    pub(super) fn attempt(&self, attempt: Attempt, rec: &mut Record) -> Result<Option<Reply>> {
+        let Attempt { dir, step, .. } = attempt;
         if let Some((_, reply)) = saved_writer(rec, step)? {
             // A crash after a join but before verification costs no new call.
             return Ok(Some(reply.clone()));
@@ -160,7 +161,12 @@ impl Engine<'_> {
                         .iter()
                         .all(|id| input.len() <= pool.resources[id].input_limit()))
             {
-                self.dispatch(dir, rec, step, Dispatch::Readers, &missing, input)?;
+                if self
+                    .dispatch(attempt, rec, Dispatch::Readers, &missing, input)?
+                    .is_none()
+                {
+                    return Ok(None);
+                }
                 // A quota stop can leave part of the original team unfinished.
                 // Wait for it only if the reviews we already have can still fit.
                 if missing
@@ -314,10 +320,12 @@ impl Engine<'_> {
                     "input_sha256":rec.input_sha256,
                 })
             });
-            if let Some(reply) = self
-                .dispatch(dir, rec, step, Dispatch::Writer { handoff }, keys, request)?
-                .pop()
-            {
+            let Some(mut replies) =
+                self.dispatch(attempt, rec, Dispatch::Writer { handoff }, keys, request)?
+            else {
+                return Ok(None);
+            };
+            if let Some(reply) = replies.pop() {
                 return Ok(Some(reply));
             }
             if rejected(rec, key) {
@@ -373,7 +381,11 @@ impl Engine<'_> {
             rec.event(dir, "capacity_exhausted", json!({"step":step}))?;
         } else {
             rec.status = "paused".into();
-            if !rec.events.last().is_some_and(|e| e["event"] == "paused") {
+            if !rec
+                .events
+                .last()
+                .is_some_and(|e| e["event"] == "paused" && e["detail"]["reason"].is_null())
+            {
                 rec.event(
                     dir,
                     "paused",

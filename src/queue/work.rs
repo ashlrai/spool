@@ -29,6 +29,9 @@ pub struct Options {
     /// Learn from completed jobs to break routing ties and, in all-in mode, rank solo retries.
     #[arg(long)]
     learn: bool,
+    /// Confirm returned subscription units across two fresh polls. Repeat for each window.
+    #[arg(long, requires = "all_in", value_name = "ID")]
+    recover_window: Vec<String>,
     /// Run this trusted discovery profile alongside the whole queue.
     #[arg(long, requires = "campaign", value_name = "PROFILE")]
     discover: Option<PathBuf>,
@@ -168,7 +171,7 @@ impl Task {
         Ok(group.cloned())
     }
 
-    fn execute(self, state: &Path, pool: &Pool, options: &Options) -> Entry {
+    fn execute(self, queue: &Queue, pool: &Pool, options: &Options) -> Entry {
         let Self {
             mission,
             files,
@@ -177,7 +180,7 @@ impl Task {
             staged: _,
         } = self;
         let engine = Engine {
-            state,
+            state: queue.state,
             pool,
             permissions: &options.permissions,
             mission: &mission,
@@ -186,7 +189,7 @@ impl Task {
         };
         // Reconstruct the disposition from durable evidence even after a
         // verifier/transport error. Never turn a lost receipt into a retry.
-        let completed = engine.execute_bound(&entry.run, None, entry.binding.as_deref());
+        let completed = engine.resume_queued(queue, &entry.run, entry.binding.as_deref());
         if reconcile(&mut entry, &engine, options, completed.is_ok()).is_err() {
             entry.set(Status::Held, Some("checkpoint_mismatch"));
         }
@@ -231,6 +234,13 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     };
     let reason = match status {
         Status::Held => Some("execution_error"),
+        Status::Paused
+            if rec.events.last().is_some_and(|event| {
+                event["event"] == "paused" && event["detail"]["reason"] == "checkpoint_requested"
+            }) =>
+        {
+            Some("checkpoint_requested")
+        }
         Status::Paused => Some("waiting_for_capacity"),
         Status::Uncertain => Some("unconfirmed_dispatch"),
         _ => None,
@@ -489,6 +499,7 @@ impl Drop for Cancel<'_> {
 }
 
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
+    let meters = meter::QueueMeters::new(pool, &opts.recover_window)?;
     fs::create_dir_all(&queue.dir)?;
     let consumer = {
         // Clear a past stop only after we hold exclusive ownership. A stop
@@ -542,7 +553,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
             None => None,
         };
         let cancel = Cancel(&cancelled);
-        let report = consume(queue, pool, pool_path, opts, end, &cancelled);
+        let report = consume(queue, pool, pool_path, opts, end, &cancelled, meters);
         drop(cancel);
         if let Some(handle) = background {
             scanned = Some(
@@ -577,6 +588,7 @@ fn consume(
     opts: &Options,
     end: Instant,
     cancelled: &AtomicBool,
+    mut meters: meter::QueueMeters,
 ) -> Result<Drain> {
     let mut stopping = false;
     // Terminal IDs are immutable. Avoid reopening and decoding their
@@ -584,7 +596,6 @@ fn consume(
     let mut terminal = BTreeSet::new();
     let digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
-    let mut meters = meter::QueueMeters::default();
     let mut meter_keys = Map::new();
     let mut checked = Map::<Wait>::new();
     let mut paused = BTreeSet::new();
@@ -792,7 +803,7 @@ fn consume(
                             entry: task.entry.clone(),
                             releases_at_start: releases,
                             resume_group,
-                            handle: scope.spawn(move || task.execute(queue.state, pool, opts)),
+                            handle: scope.spawn(move || task.execute(queue, pool, opts)),
                         });
                         started = true;
                     }

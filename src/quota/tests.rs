@@ -1,0 +1,260 @@
+use super::*;
+
+fn pool(window: Value) -> Pool {
+    let p: Pool = serde_json::from_value(json!({
+        "version":1, "default":"run",
+        "windows":{"cap":window},
+        "groups":{"cpu":{"slots":3,"billing":"local","limit":999,"windows":["cap"]}},
+        "resources":{
+            "a":{"group":"cpu","units":2,"command":["a"],"context_bytes":1,"windows":["cap"]},
+            "b":{"group":"cpu","units":1,"command":["b"],"context_bytes":1}
+        },
+        "actions":{"run":{"writer":"a"}}
+    }))
+    .unwrap();
+    p.validate().unwrap();
+    p
+}
+
+#[test]
+fn shared_overlap_is_atomic_and_charges_each_window_once() -> Result<()> {
+    let mut p = pool(json!({"kind":"periodic","limit":8,"seconds":100}));
+    p.windows.insert(
+        "promo".into(),
+        Window::Expires {
+            limit: 3,
+            expires_at: 50,
+        },
+    );
+    p.resources
+        .get_mut("a")
+        .unwrap()
+        .windows
+        .push("promo".into());
+    let mut usage = Usage::default();
+    assert_eq!(usage.priority(&p, "a", 0), Some(50));
+    usage.charge(&p, "a", 0)?;
+    usage.charge(&p, "b", 1)?;
+    let report = usage.report(&p, 1);
+    assert_eq!(report["cap"]["used"], 3);
+    assert_eq!(report["promo"]["remaining"], 1);
+    assert_eq!(usage.priority(&p, "a", 1), None);
+    assert!(usage.charge(&p, "a", 1).is_err());
+    assert_eq!(usage.report(&p, 1), report);
+    assert_eq!(usage.report(&p, 50)["promo"]["remaining"], 0);
+    assert_eq!(usage.report(&p, 50)["promo"]["expired"], true);
+    assert_eq!(usage.report(&p, 100)["cap"]["remaining"], 8);
+    assert!(usage.charge(&p, "a", 100).is_err());
+    Ok(())
+}
+
+#[test]
+fn periodic_anchors_extend_in_both_directions() -> Result<()> {
+    let mut p = pool(json!({"kind":"periodic","limit":2,"seconds":10,"anchor":103}));
+    let window = p.windows["cap"];
+    assert_eq!(window.period(0)?, (0, 3));
+    assert_eq!(window.period(3)?, (3, 13));
+    assert_eq!(window.period(102)?, (93, 103));
+    assert_eq!(window.period(103)?, (103, 113));
+    assert!(window.period(u64::MAX).is_err());
+    let mut usage = Usage::default();
+    usage.charge(&p, "a", 2)?;
+    assert!(usage.charge(&p, "b", 2).is_err());
+    usage.charge(&p, "a", 3)?;
+    p.windows.insert(
+        "cap".into(),
+        Window::Periodic {
+            limit: 3,
+            seconds: 10,
+            anchor: 3,
+        },
+    );
+    assert_eq!(usage.report(&p, 4)["cap"]["remaining"], 1);
+    usage.charge(&p, "b", 4)?;
+    assert!(usage.charge(&p, "b", 3).is_err());
+    p.windows.insert(
+        "cap".into(),
+        Window::Periodic {
+            limit: 30,
+            seconds: 20,
+            anchor: 3,
+        },
+    );
+    assert!(usage.charge(&p, "a", 50).is_err());
+    assert!(usage.report(&p, 50)["cap"]["error"].is_string());
+    Ok(())
+}
+
+#[test]
+fn utc_calendar_includes_leap_years_and_century_exceptions() -> Result<()> {
+    let p = pool(json!({"kind":"monthly","limit":2}));
+    for (start, end) in [
+        (0, 2_678_400),                   // Jan 1970
+        (1_706_745_600, 1_709_251_200),   // Feb 2024
+        (1_733_011_200, 1_735_689_600),   // Dec 2024
+        (4_105_123_200, 4_107_542_400),   // Feb 2100
+        (13_572_144_000, 13_574_649_600), // Feb 2400
+    ] {
+        assert_eq!(month(start)?, (start, end));
+        assert_eq!(month(end - 1)?, (start, end));
+        let mut usage = Usage::default();
+        usage.charge(&p, "a", start)?;
+        assert!(usage.charge(&p, "b", end - 1).is_err());
+        usage.charge(&p, "b", end)?;
+        assert_eq!(usage.report(&p, end)["cap"]["remaining"], 1);
+    }
+    assert!(month(u64::MAX).is_err());
+    Ok(())
+}
+
+#[test]
+fn rolling_releases_per_second_and_survives_restart() -> Result<()> {
+    let p = pool(json!({"kind":"rolling","limit":5,"seconds":18000}));
+    let mut usage = Usage::default();
+    assert_eq!(usage.priority(&p, "a", 0), Some(18_000));
+    usage.charge(&p, "a", 0)?;
+    usage.charge(&p, "b", 0)?;
+    usage.charge(&p, "a", 10)?;
+    assert_eq!(usage.0["cap"].events.len(), 2);
+    assert!(usage.charge(&p, "b", 17_999).is_err());
+    let mut reloaded: Usage = serde_json::from_slice(&serde_json::to_vec(&usage)?)?;
+    assert_eq!(reloaded.report(&p, 18_000)["cap"]["remaining"], 3);
+    assert_eq!(reloaded.priority(&p, "a", 18_000), Some(18_010));
+    reloaded.charge(&p, "b", 18_000)?;
+    assert_eq!(reloaded.0["cap"].events.front(), Some(&(10, 2)));
+    assert!(reloaded.charge(&p, "b", 17_999).is_err());
+    assert_eq!(reloaded.report(&p, 36_000)["cap"]["remaining"], 5);
+    assert_eq!(reloaded.priority(&p, "b", 36_000), Some(54_000));
+    reloaded.charge(&p, "b", 36_000)?;
+    assert_eq!(reloaded.0["cap"].events.len(), 1);
+    reloaded.0.get_mut("cap").unwrap().events.clear();
+    assert!(reloaded.charge(&p, "b", 36_001).is_err());
+    Ok(())
+}
+
+#[test]
+fn observations_never_refund_a_reservation_or_revive_an_expired_period() -> Result<()> {
+    let mut p = pool(json!({"kind":"observed","limit":11,"max_age_seconds":30}));
+    let mut u = Usage::default();
+    assert!(u.charge(&p, "a", 100).is_err());
+    assert_eq!(u.report(&p, 100)["cap"]["remaining"], 0);
+    u.observe(&p, "cap", 5000, 200, 100, 100)?;
+    assert_eq!(u.report(&p, 100)["cap"]["remaining"], 5);
+    assert_eq!(u.priority(&p, "a", 100), Some(200));
+    u.charge(&p, "a", 105)?;
+    u.observe(&p, "cap", 5000, 200, 100, 106)?; // replay
+    u.observe(&p, "cap", 10000, 200, 110, 111)?; // higher sample
+    assert_eq!(u.report(&p, 111)["cap"]["remaining"], 3);
+    u.observe(&p, "cap", 2000, 200, 120, 120)?;
+    let mut u: Usage = serde_json::from_slice(&serde_json::to_vec(&u)?)?;
+    assert_eq!(u.report(&p, 149)["cap"]["remaining"], 2);
+    assert!(u.charge(&p, "b", 150).is_err());
+    let stale = u.report(&p, 150);
+    assert_eq!(stale["cap"]["observed_at"], 120);
+    assert_eq!(stale["cap"]["reset_at"], 200);
+    assert_eq!(stale["cap"]["remaining"], 0);
+    u.observe(&p, "cap", 10000, 200, 198, 198)?;
+    assert_eq!(u.report(&p, 199)["cap"]["remaining"], 2);
+    assert!(u.charge(&p, "b", 200).is_err());
+    assert!(u.observe(&p, "cap", 10000, 300, 199, 200).is_err());
+    u.observe(&p, "cap", 10000, 300, 200, 200)?;
+    assert_eq!(u.report(&p, 200)["cap"]["remaining"], 11);
+    p.windows.insert(
+        "cap".into(),
+        Window::Observed {
+            limit: 22,
+            max_age_seconds: 30,
+        },
+    );
+    assert!(u.charge(&p, "b", 201).is_err());
+    assert!(u.observe(&p, "cap", 10000, 300, 201, 201).is_err());
+    Ok(())
+}
+
+#[test]
+fn idle_deadlines_can_slide_only_until_provider_usage_begins() -> Result<()> {
+    let p = pool(json!({"kind":"observed","limit":100,"max_age_seconds":60}));
+    let mut u = Usage::default();
+    u.observe(&p, "cap", 10_000, 200, 100, 100)?;
+    u.observe(&p, "cap", 10_000, 205, 105, 105)?;
+    assert_eq!(u.priority(&p, "a", 105), Some(205));
+    assert_eq!(u.report(&p, 105)["cap"]["remaining"], 100);
+    assert!(u.observe(&p, "cap", 10_000, 204, 106, 106).is_err());
+    assert!(u.observe(&p, "cap", 10_000, 300, 204, 205).is_err());
+    u.observe(&p, "cap", 8_000, 210, 110, 110)?;
+    assert_eq!(u.report(&p, 110)["cap"]["remaining"], 80);
+    assert!(u.observe(&p, "cap", 7_000, 211, 111, 111).is_err());
+    // A transient high report cannot make the same window idle again.
+    u.observe(&p, "cap", 10_000, 210, 112, 112)?;
+    assert!(u.observe(&p, "cap", 10_000, 213, 113, 113).is_err());
+    assert!(u.observe(&p, "cap", 9_000, 213, 113, 113).is_err());
+    assert_eq!(u.report(&p, 113)["cap"]["remaining"], 80);
+    Ok(())
+}
+
+#[test]
+fn first_provider_debit_preserves_local_spend_across_restart() -> Result<()> {
+    let p = pool(json!({"kind":"observed","limit":100,"max_age_seconds":60}));
+    let mut u = Usage::default();
+    u.observe(&p, "cap", 10_000, 200, 100, 100)?;
+    u.charge(&p, "a", 105)?;
+    let mut u: Usage = serde_json::from_slice(&serde_json::to_vec(&u)?)?;
+    assert_eq!(u.report(&p, 105)["cap"]["observed_remaining_bps"], 10_000);
+    assert!(u.observe(&p, "cap", 10_000, 206, 106, 106).is_err());
+    assert!(u.observe(&p, "cap", 9_900, 206, 100, 106).is_err());
+    u.observe(&p, "cap", 9_900, 207, 107, 107)?;
+    let row = &u.report(&p, 107)["cap"];
+    assert_eq!(row["remaining"], 98);
+    assert_eq!(row["observed_remaining_bps"], 9_900);
+    assert_eq!(row["reset_at"], 207);
+    assert!(u.observe(&p, "cap", 9_800, 208, 108, 108).is_err());
+    u.observe(&p, "cap", 10_000, 307, 207, 207)?;
+    assert_eq!(u.report(&p, 207)["cap"]["remaining"], 100);
+    Ok(())
+}
+
+#[test]
+fn invalid_samples_leave_balances_intact() -> Result<()> {
+    let p = pool(json!({"kind":"observed","limit":u64::MAX,"max_age_seconds":10}));
+    let mut u = Usage::default();
+    u.observe(&p, "cap", 10000, 100, 50, 50)?;
+    assert_eq!(u.report(&p, 50)["cap"]["remaining"], u64::MAX);
+    u.charge(&p, "b", 53)?;
+    let first = json!(u);
+    for (bps, reset, sample, now) in [
+        (10001, 100, 54, 54),
+        (0, 100, 60, 54),
+        (0, 100, 50, 60),
+        (0, 100, 49, 55),
+        (0, 100, 51, 54),
+        (0, 100, 50, 51),
+        (10_000, 101, 54, 54),
+        (0, 90, 54, 54),
+        (0, 100, 100, 100),
+    ] {
+        assert!(u.observe(&p, "cap", bps, reset, sample, now).is_err());
+    }
+    assert!(u.observe(&p, "other", 500, 100, 54, 54).is_err());
+    assert_eq!(json!(u), first);
+    Ok(())
+}
+
+#[test]
+fn invalid_configuration_cannot_be_charged() {
+    let mut p = pool(json!({"kind":"rolling","limit":2,"seconds":1}));
+    let mut u = Usage::default();
+    assert!(u.observe(&p, "cap", 500, 100, 54, 54).is_err());
+    assert!(u.charge(&p, "a", u64::MAX).is_err());
+    p.windows.insert(
+        "cap".into(),
+        Window::Rolling {
+            limit: 2,
+            seconds: 0,
+        },
+    );
+    assert!(validate(&p).is_err());
+    p.windows.clear();
+    assert!(validate(&p).is_err());
+    assert!(u.charge(&p, "a", 0).is_err());
+    assert!(u.is_empty());
+}

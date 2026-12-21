@@ -131,6 +131,9 @@ enum Command {
         /// Poll configured read-only usage collectors before reporting.
         #[arg(long)]
         refresh: bool,
+        /// Confirm returned subscription units across two fresh polls. Repeat for each window.
+        #[arg(long, requires = "refresh", value_name = "ID")]
+        recover_window: Vec<String>,
     },
     /// Accept a fresh normalized usage snapshot on stdin.
     Observe {
@@ -294,12 +297,13 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Batch(options) => return batch::run(&pool, state, &options),
         Command::Usage {
             refresh,
+            recover_window,
             watch,
             table,
             pace,
         } => {
             let snapshot = || -> Result<Value> {
-                let mut value = meter::usage(&pool, state, refresh)?;
+                let mut value = meter::usage(&pool, state, refresh, &recover_window)?;
                 if pace {
                     pace::add_report(&pool, &mut value);
                 }

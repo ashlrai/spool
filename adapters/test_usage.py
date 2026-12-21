@@ -18,6 +18,7 @@ CLAUDE = ("claude", "--map", "five_hour=short")
 CODEX = ("codex", "--map", "primary=short")
 GOOGLE = ("antigravity", "--map", "bucket=short")
 AGY = ("agy", "--group", "Gemini Models", "--map", "5h=short")
+INVENTORY = ("agy", "--inventory")
 
 
 def agy():
@@ -345,6 +346,124 @@ time.sleep(10)
         self.reject(dict(data, num_turns=False), *AGY)
         data["command"]["name"] = "chat"
         self.reject(data, *AGY)
+
+    def inventory(self, data, *args):
+        before = int(time.time())
+        result = self.invoke(data, *INVENTORY, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        self.assertNotIn(PRIVATE.encode(), result.stdout)
+        report = json.loads(result.stdout)
+        stamp = report.pop("observed_at")
+        self.assertIs(type(stamp), int)
+        self.assertLessEqual(before, stamp)
+        self.assertLessEqual(stamp, int(time.time()))
+        rows = report.pop("groups")
+        self.assertEqual(report, {"version": 1, "source": "agy"})
+        return rows
+
+    def test_agy_inventory_stdin_and_one_read_only_fetch(self):
+        data = agy()
+        groups = data["command"]["data"]["groups"]
+        groups[0]["buckets"].append({"window": "daily", "name": PRIVATE})
+        groups[1]["account"] = PRIVATE
+        reported = {"state": "reported", "reset_at": RESET}
+        expected = [
+            {
+                "name": "Other",
+                "5h": dict(reported, remaining_bps=10000),
+                "weekly": {"state": "unknown"},
+            },
+            {
+                "name": "Gemini Models",
+                "5h": dict(reported, remaining_bps=9876),
+                "weekly": dict(reported, remaining_bps=100),
+            },
+        ]
+        self.assertEqual(self.inventory(data), expected)
+        home = self.fake_cli(
+            "agy",
+            """
+assert sys.argv[1:] == ["usage", "--json"] and sys.stdin.read() == ""
+(home / "once").touch(exist_ok=False)
+print(json.dumps(%r))
+"""
+            % data,
+        )
+        self.assertEqual(self.inventory(PRIVATE, "--fetch", "--timeout", "3"), expected)
+        self.assertTrue((home / "once").is_file())
+        self.assertFalse(Path((home / "called").read_text()).exists())
+
+    def test_agy_inventory_independent_partial_and_exhausted_windows(self):
+        data = agy()
+        groups = data["command"]["data"]["groups"]
+        first = groups[0]["buckets"][0]
+        first.pop("reset_time")
+        week, short = groups[1]["buckets"]
+        short["disabled"] = True
+        week["remaining_fraction"] = 0
+        seen = self.inventory(data)
+        self.assertEqual(seen[0]["5h"], {"state": "reset_unknown", "remaining_bps": 10000})
+        self.assertEqual(seen[1]["5h"], {"state": "disabled"})
+        self.assertEqual(
+            seen[1]["weekly"],
+            {
+                "state": "exhausted",
+                "remaining_bps": 0,
+                "reset_at": RESET,
+            },
+        )
+        week["remaining_fraction"] = 0.00001
+        groups[0]["disabled"] = True
+        seen = self.inventory(data)
+        self.assertEqual(seen[0]["5h"], {"state": "disabled"})
+        self.assertEqual(
+            seen[1]["weekly"],
+            {
+                "state": "reported",
+                "remaining_bps": 0,
+                "reset_at": RESET,
+            },
+        )
+        week.pop("remaining_fraction")
+        week["remaining_amount"] = 11
+        self.assertEqual(self.inventory(data)[1]["weekly"], {"state": "unknown"})
+        for change in (
+            {"remaining_fraction": True},
+            {"remaining_fraction": 2},
+            {"disabled": 0},
+            {"reset_time": "1970-01-01T00:00:00Z"},
+            {"reset_time": PRIVATE},
+        ):
+            groups[1]["buckets"][0] = dict(
+                {"window": "weekly", "remaining_fraction": 1, "reset_time": STAMP}, **change
+            )
+            self.assertEqual(self.inventory(data)[1]["weekly"], {"state": "unknown"})
+
+    def test_agy_inventory_rejects_ambiguity_and_invalid_flags_before_fetch(self):
+        data = agy()
+        self.reject(dict(data, num_turns=1), *INVENTORY)
+        self.reject(dict(data, status="ERROR"), *INVENTORY)
+        groups = data["command"]["data"]["groups"]
+        for malformed in (
+            [],
+            [dict(groups[0], name="A" * 97)],
+            [dict(groups[0], name="a\n" + PRIVATE)],
+            [dict(groups[0], name="a@example.org")],
+            [dict(groups[0], name="other"), groups[0]],
+            [dict(groups[0], disabled=0)],
+            [dict(groups[0], buckets=groups[0]["buckets"] * 2)],
+            [dict(groups[0], buckets=[{}] * 33)],
+            [dict(groups[0], name=f"Group {i}") for i in range(33)],
+        ):
+            data["command"]["data"]["groups"] = malformed
+            self.reject(data, *INVENTORY)
+        home = self.fake_cli("agy", "raise SystemExit(2)")
+        for extra in (("--map", "5h=a"), ("--limit-id", "a"), ("--group", PRIVATE)):
+            self.reject({}, *INVENTORY, "--fetch", *extra)
+        self.reject({}, "codex", "--inventory", "--fetch")
+        self.reject({}, "antigravity", "--inventory")
+        self.assertFalse((home / "called").exists())
 
     def test_agy_disabled_short_is_never_extrapolated_from_a_positive_fraction(self):
         data = agy()

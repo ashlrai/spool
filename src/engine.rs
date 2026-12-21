@@ -3,6 +3,7 @@ mod refresh;
 
 use crate::{
     feedback, health, pace,
+    queue::Queue,
     spec::*,
     store::*,
     transport::{invoke, worker},
@@ -29,6 +30,34 @@ struct Diagnostic {
 enum Dispatch {
     Readers,
     Writer { handoff: Option<serde_json::Value> },
+}
+
+#[derive(Clone, Copy)]
+struct Attempt<'a> {
+    dir: &'a Path,
+    step: u8,
+    // Only an active queue consumer can pause a dispatch. Direct runs and
+    // batches in the same pool are independent, even with similar run IDs.
+    queue: Option<&'a Queue<'a>>,
+}
+
+impl Attempt<'_> {
+    fn checkpoint_requested(&self) -> Result<bool> {
+        self.queue.map_or(Ok(false), Queue::checkpoint_requested)
+    }
+
+    fn pause_if_requested(&self, rec: &mut Record, role: &str) -> Result<bool> {
+        if !self.checkpoint_requested()? {
+            return Ok(false);
+        }
+        rec.status = "paused".into();
+        rec.event(
+            self.dir,
+            "paused",
+            json!({"step":self.step,"role":role,"reason":"checkpoint_requested"}),
+        )?;
+        Ok(true)
+    }
 }
 
 enum Outcome {
@@ -500,26 +529,31 @@ impl Engine<'_> {
         Ok(Outcome::Reply(reply))
     }
 
+    // None means the whole job paused. An empty reply list still lets the
+    // caller try a handoff after a confirmed refusal or a preflight decline.
     fn dispatch(
         &self,
-        dir: &Path,
+        attempt: Attempt,
         rec: &mut Record,
-        step: u8,
         dispatch: Dispatch,
         keys: &[String],
         input: Vec<u8>,
-    ) -> Result<Vec<Reply>> {
+    ) -> Result<Option<Vec<Reply>>> {
+        let Attempt { dir, step, queue } = attempt;
         let (role, transfer) = match dispatch {
             Dispatch::Readers => ("reader", None),
             Dispatch::Writer { handoff } => ("writer", handoff),
         };
         if keys.is_empty() {
-            return Ok(vec![]);
+            return Ok(Some(vec![]));
         }
         let tag = format!("{step}-{role}");
         let ids: Vec<_> = keys.iter().map(|key| format!("{tag}-{key}")).collect();
         if ids.iter().all(|id| rec.replies.contains_key(id)) {
-            return Ok(ids.iter().map(|id| rec.replies[id].clone()).collect());
+            return Ok(Some(ids.iter().map(|id| rec.replies[id].clone()).collect()));
+        }
+        if attempt.pause_if_requested(rec, role)? {
+            return Ok(None);
         }
         let mut units = 0;
         for key in keys {
@@ -549,6 +583,12 @@ impl Engine<'_> {
                 "probe",
                 json!({"role":role,"step":step,"observations":observations}),
             )?;
+        }
+        // A stop might have arrived during a probe. Order the final check
+        // and reservation with stop publication. No subprocess holds this lock.
+        let admission = queue.map(Queue::edit).transpose()?;
+        if attempt.pause_if_requested(rec, role)? {
+            return Ok(None);
         }
         let mut blocked = false;
         change(self.state, |l| {
@@ -582,13 +622,14 @@ impl Engine<'_> {
             );
             Ok(())
         })?;
+        drop(admission);
         if blocked {
             rec.event(
                 dir,
                 "unavailable",
                 json!({"step":step,"role":role,"workers":keys}),
             )?;
-            return Ok(vec![]);
+            return Ok(Some(vec![]));
         }
         rec.units += units;
         // Only a reservation transfers work. A failed probe or a slot lost
@@ -672,13 +713,16 @@ impl Engine<'_> {
             l.pending.remove(&rec.id);
             Ok(())
         })?;
-        if role == "reader" || ids.iter().all(|id| !rec.replies.contains_key(id)) {
+        if (role == "reader" || ids.iter().all(|id| !rec.replies.contains_key(id)))
+            && !attempt.checkpoint_requested()?
+        {
             self.refresh_shared(rec, step, keys)?;
         }
-        Ok(ids
-            .iter()
-            .filter_map(|id| rec.replies.get(id).cloned())
-            .collect())
+        Ok(Some(
+            ids.iter()
+                .filter_map(|id| rec.replies.get(id).cloned())
+                .collect(),
+        ))
     }
 
     fn verify_inputs(&self) -> Result<()> {
@@ -797,6 +841,25 @@ impl Engine<'_> {
         choice: Option<Choice>,
         batch: Option<&str>,
     ) -> Result<Record> {
+        self.execute_inner(id, choice, batch, None)
+    }
+
+    pub(crate) fn resume_queued(
+        &self,
+        queue: &Queue,
+        id: &str,
+        binding: Option<&str>,
+    ) -> Result<Record> {
+        self.execute_inner(id, None, binding, Some(queue))
+    }
+
+    fn execute_inner(
+        &self,
+        id: &str,
+        choice: Option<Choice>,
+        batch: Option<&str>,
+        queue: Option<&Queue>,
+    ) -> Result<Record> {
         let dir = run_dir(self.state, id)?;
         let path = dir.join("record.json");
         if choice.is_some() {
@@ -873,7 +936,12 @@ impl Engine<'_> {
             }
             self.verify_inputs()?;
             let units_before = rec.units;
-            let Some(reply) = self.attempt(&dir, &mut rec, step)? else {
+            let attempt = Attempt {
+                dir: &dir,
+                step,
+                queue,
+            };
+            let Some(reply) = self.attempt(attempt, &mut rec)? else {
                 break;
             };
             let mut files = self.files.clone();
@@ -920,7 +988,7 @@ impl Engine<'_> {
             if passed {
                 break;
             }
-            if step < attempts && rec.units > units_before {
+            if step < attempts && rec.units > units_before && !attempt.checkpoint_requested()? {
                 self.refresh_after_check(&rec, step)?;
             }
         }

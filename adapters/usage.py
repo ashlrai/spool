@@ -129,18 +129,72 @@ def codex_window(window, now):
     return remaining_bps(window["usedPercent"]), reset
 
 
-def agy_limits(data, group):
+def agy_groups(data):
     require(data["status"] == "SUCCESS")
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
     require(command["name"] == "usage")
     groups = command["data"]["groups"]
     require(isinstance(groups, list))
+    return groups
+
+
+def agy_limits(data, group):
+    groups = agy_groups(data)
     (selected,) = [item for item in groups if item["name"] == group]
     require(selected.get("disabled", False) is False)
     buckets = selected["buckets"]
     require(isinstance(buckets, list))
     return unique([(item["window"], item) for item in buckets])
+
+
+def agy_reading(bucket, disabled, now):
+    # Keep display-only partial readings separate from the collector's
+    # all-or-nothing mappings. A disabled row can retain a stale fraction.
+    if disabled or bucket.get("disabled") is True:
+        return {"state": "disabled"}
+    try:
+        require(bucket.get("disabled", False) is False)
+        fraction = bucket.get("remaining_fraction")
+        bps = remaining_bps(fraction, fraction=True)
+        result = {"remaining_bps": bps}
+        if bucket.get("reset_time") is not None:
+            reset = reset_seconds(bucket["reset_time"])
+            require(now < reset <= 253402300799)
+            result["reset_at"] = reset
+    except (ValueError, TypeError, OverflowError, OSError):
+        return {"state": "unknown"}
+    # A positive fraction below one basis point still isn't an explicit zero.
+    if fraction == 0:
+        result["state"] = "exhausted"
+    else:
+        result["state"] = "reported" if "reset_at" in result else "reset_unknown"
+    return result
+
+
+def agy_inventory(data, now):
+    groups = agy_groups(data)
+    require(1 <= len(groups) <= 32 and "error" not in data)
+    names = set()
+    rows = []
+    for group in groups:
+        name = group["name"]
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&/-]{0,95}", name))
+        require(name == name.strip() and name.casefold() not in names)
+        names.add(name.casefold())
+        disabled = group.get("disabled", False)
+        require(type(disabled) is bool)
+        buckets = group["buckets"]
+        require(isinstance(buckets, list) and len(buckets) <= 32)
+        selected = unique(
+            [(b["window"], b) for b in buckets if b.get("window") in ("5h", "weekly")]
+        )
+        row = {"name": name}
+        for period in ("5h", "weekly"):
+            row[period] = agy_reading(selected.get(period, {}), disabled, now)
+        rows.append(row)
+    # Deliberately no top-level windows. This report cannot fund dispatch.
+    return {"version": 1, "source": "agy", "observed_at": now, "groups": rows}
 
 
 def mappings_for(provider, mappings):
@@ -293,25 +347,32 @@ class Parser(argparse.ArgumentParser):
 def main():
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("provider", choices=("claude", "codex", "antigravity", "agy"))
-    parser.add_argument("--map", metavar="SOURCE=WINDOW", action="append", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--map", metavar="SOURCE=WINDOW", action="append")
+    mode.add_argument("--inventory", action="store_true", help="list agy model group quotas only")
     parser.add_argument("--limit-id", action="append", help="select a Codex rate limit bucket")
     parser.add_argument("--group", action="append", help="exact model group for agy usage")
     parser.add_argument("--fetch", action="store_true", help="contact Codex or agy for usage")
     parser.add_argument("--timeout", type=int, help="fetch deadline in seconds (1-15, default 10)")
     args = parser.parse_args()
     require(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
-    require((args.group is not None) == (args.provider == "agy"))
+    require(not args.inventory or args.provider == "agy")
+    require((args.group is not None) == (args.provider == "agy" and not args.inventory))
     require(not args.group or len(args.group) == 1)
     require(args.timeout is None or (args.fetch and 1 <= args.timeout <= 15))
     selected = args.limit_id[0] if args.limit_id else None
     group = args.group[0] if args.group else None
     require(all(name and name.isprintable() for name in (selected, group) if name is not None))
-    mappings = mappings_for(args.provider, args.map)
+    mappings = None if args.inventory else mappings_for(args.provider, args.map)
     if args.fetch:
         data = fetch(args.provider, args.timeout or 10)
     else:
         data = decode(sys.stdin.buffer.read(MAX_BYTES + 1))
-    result = normalize(data, args.provider, mappings, selected, group, int(time.time()))
+    now = int(time.time())
+    if args.inventory:
+        result = agy_inventory(data, now)
+    else:
+        result = normalize(data, args.provider, mappings, selected, group, now)
     wire = json.dumps(result, separators=(",", ":"))
     require(len(wire) + 1 <= 65536)
     print(wire)
