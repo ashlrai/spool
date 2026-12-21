@@ -13,14 +13,28 @@ from unittest.mock import patch
 import storage
 
 POSIX = os.name == "posix"
+if os.name == "nt":
+    import runpy
+    create_owned = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+                                      "tests/support/storage_fixture.py"))["create"]
+
 AGO = int(time.time()) - 14 * 86400
 STAMP = "a" * 64
 SCOPE = f"{STAMP}-{'b' * 64}"
 PROVIDERS = dict(version=1, observed_at=AGO, devin=None, grok=None, cloud=None)
 
 
+def mkdir(path):
+    if POSIX:
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    elif not path.exists():
+        create_owned(path, directory=True)
+
+
 def write(path, data, observed=AGO):
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    mkdir(path.parent)
+    if not POSIX and not path.exists():
+        create_owned(path)
     path.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
     if POSIX:
         path.chmod(0o600)
@@ -36,8 +50,12 @@ class StorageTests(unittest.TestCase):
         self.inventory = self.root / ".spool/inventory"
         self.cache = self.root / "build-cache/v1"
         for folder in (self.inventory, self.cache):
-            folder.parent.mkdir(mode=0o700)
-            folder.mkdir(mode=0o700)
+            mkdir(folder.parent)
+            mkdir(folder)
+            # Surface the exact failing handle/owner guard before report()
+            # intentionally collapses unsafe roots to the public blocked state.
+            with storage.directory(folder):
+                pass
         self.build = self.cache / ("build-" + "a" * 32)
         self.deps = self.build / "desktop/release/deps"
         loader = patch.object(storage, "roots", return_value=(self.inventory, self.cache))
@@ -56,7 +74,7 @@ class StorageTests(unittest.TestCase):
         return write(file, PROVIDERS if body is None else body)
 
     def marker(self, **overrides):
-        self.build.mkdir(mode=0o700, exist_ok=True)
+        mkdir(self.build)
         info = self.build.stat()
         data = dict(version=1, kind="source-build-targets", id=self.build.name, created_at=AGO,
                     tag="v1.2.3", sha="a"*40, platform=storage.PLATFORM, dev=info.st_dev, ino=info.st_ino)
@@ -85,6 +103,23 @@ class StorageTests(unittest.TestCase):
             self.assertRegex(PureWindowsPath(path).drive, storage.LOCAL_DRIVE)
         for path in (r"\\server\share\dir", r"\\?\UNC\server\share\dir", r"\\.\PIPE\name", r"\relative"):
             self.assertIsNone(storage.LOCAL_DRIVE.fullmatch(PureWindowsPath(path).drive))
+
+    @unittest.skipUnless(os.name == "nt", "Windows file ownership")
+    def test_windows_fixture_ownership_is_checked_without_replacing_existing_files(self):
+        path = self.cache_row()
+        before = path.read_bytes()
+        with self.assertRaises(FileExistsError):
+            create_owned(path)
+        self.assertEqual(path.read_bytes(), before)
+        with storage.directory(self.inventory) as folder, folder.file(path.name) as (fd, _):
+            self.assertEqual(os.read(fd, len(before)), before)
+        plan = self.preview()
+        self.assertEqual(plan["eligible_files"], 1)
+        with patch.object(storage.security, "EqualSid", return_value=0):
+            result = self.apply(plan)
+            self.assertEqual(result["state"], "blocked")
+            self.assertEqual(result["reclaimed_files"], 0)
+        self.assertEqual(path.read_bytes(), before)
 
     def test_only_stale_locked_schema_matched_snapshots(self):
         eligible = [self.cache_row()]

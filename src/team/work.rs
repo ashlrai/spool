@@ -57,11 +57,7 @@ impl Request<'_> {
             return Ok(Prior::Held("unsettled"));
         }
         let turn = run_dir(state, &self.run)?;
-        if respond::exists(&turn)? {
-            ensure!(
-                turn.symlink_metadata()?.is_dir(),
-                "invalid response directory"
-            );
+        if respond::turn_exists(&turn)? {
             if respond::exists(&turn.join("lead-completion.json"))?
                 && respond::exists(&turn.join("candidate"))?
             {

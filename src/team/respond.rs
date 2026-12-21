@@ -75,6 +75,19 @@ pub(super) fn exists(path: &Path) -> Result<bool> {
     }
 }
 
+// A child lookup beneath a regular file can report NotFound on Windows.
+// Check the checkpoint itself first so a damaged turn is held on every OS.
+pub(super) fn turn_exists(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(md) => {
+            ensure!(md.is_dir(), "invalid response directory");
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 // The engine's record and the local reply are two different commits. A
 // separate, durable marker also covers a process lost before the record or a
 // run directory that later disappears. The original text stays in the mailbox.
@@ -197,7 +210,7 @@ pub(super) fn dispatch(
             .context("reply budget overflow")?;
     }
     ensure!(
-        opts.resume == exists(&checkpoint)?,
+        opts.resume == turn_exists(&checkpoint)?,
         "review the existing response and use --resume only for its original turn"
     );
     let _lease = crate::upkeep::using_tools(state)?;
@@ -344,7 +357,7 @@ pub(super) fn recover(pool: &Pool, state: &Path) -> Result<Value> {
             // reply from reaching the local inbox.
             let attempt = || -> Result<bool> {
                 let turn = run_dir(state, &run)?;
-                if !exists(&turn)? || !exists(&turn.join("lead-completion.json"))? {
+                if !turn_exists(&turn)? || !exists(&turn.join("lead-completion.json"))? {
                     return Ok(false);
                 }
                 let lockfile = dir.join(format!("{run}.lock"));

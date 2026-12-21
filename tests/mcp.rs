@@ -1,5 +1,7 @@
 //! Exercise an installed copy with no source checkout, Python packages,
 //! provider credentials, worker tools, network connection or open listener.
+mod support;
+
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -48,7 +50,7 @@ impl Fixture {
         let dir = self.root.path().join("standalone CLI");
         fs::create_dir(&dir).unwrap();
         self.exe = dir.join(format!("spool fixture{}", env::consts::EXE_SUFFIX));
-        fs::copy(BIN, &self.exe).unwrap();
+        support::install_cli(&self.exe);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     }
     fn cli(&self, args: &[&str]) -> Command {

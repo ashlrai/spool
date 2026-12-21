@@ -1,5 +1,7 @@
 //! No real Slack credentials or network. The only Slack interpreter available
 //! to the CLI in these fixtures is an in-process, synthetic service backend.
+mod support;
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -31,9 +33,7 @@ impl Fixture {
             pool: String::new(),
             digest: String::new(),
         };
-        // A concurrent cargo build may relink the original while the adapter
-        // is making a second local CLI call. Exercise a stable installation.
-        fs::copy(env!("CARGO_BIN_EXE_spool"), f.executable()).unwrap();
+        support::install_cli(&f.executable());
         let python = if cfg!(windows) { "python" } else { "python3" };
         let pool = json!({"version":1,"default":"demo",
             "groups":{"lab":{"billing":"local","slots":1,"limit":10}},

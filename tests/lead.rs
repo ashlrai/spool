@@ -1,4 +1,6 @@
 //! Python stand-ins for every worker and collector. No provider access.
+mod support;
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -442,10 +444,7 @@ fn resume_metadata_requires_an_idle_turn_with_matching_inputs_and_no_extra_grant
         .dir
         .path()
         .join(format!("alternate{}", std::env::consts::EXE_SUFFIX));
-    let spool = env!("CARGO_BIN_EXE_spool");
-    if fs::hard_link(spool, &other).is_err() {
-        fs::copy(spool, &other).unwrap();
-    }
+    support::install_cli(&other);
     let output = Command::new(other)
         .args(["lead", "--history"])
         .current_dir(f.dir.path())

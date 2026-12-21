@@ -340,7 +340,7 @@ fn a_slow_worker_does_not_block_a_free_independent_slot() {
     let overlap = f.events("calls");
     f.write("release", "");
     let out = Fixture::result(pass.wait_with_output().unwrap(), true);
-    assert_eq!(overlap, ["a", "b", "b"]);
+    assert_eq!(overlap, ["a", "b", "b"], "{out}");
     assert_eq!(out["verified"], 3);
     assert_eq!(out["units"], 3);
 }
@@ -655,7 +655,7 @@ fn a_reviewed_revision_and_exact_message_subset_exclude_other_pending_operator_m
         "--live",
     ]);
     assert_eq!(rest["eligible"], 2);
-    assert_eq!(rest["verified"], 2);
+    assert_eq!(rest["verified"], 2, "{rest}");
     assert_eq!(f.events("calls"), ["a", "a", "b"]);
 }
 

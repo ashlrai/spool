@@ -202,6 +202,22 @@ impl Pool {
 
     fn stale_inventory(&self) -> PathBuf {
         let path = self.cache("providers", "local");
+        #[cfg(windows)]
+        {
+            // Elevated Windows runners can default new objects to a group
+            // owner. The storage adapter correctly requires the user's SID.
+            let setup = Command::new("python.exe")
+                .current_dir(self.root())
+                .args(["-I", "-S", "-B"])
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/support/storage_fixture.py"
+                ))
+                .arg(path.file_name().unwrap())
+                .output()
+                .unwrap();
+            assert!(setup.status.success(), "storage fixture setup: {setup:?}");
+        }
         let old = self.now - 10 * DAY;
         write(&path, providers(old).to_string());
         write(&path.with_extension("lock"), []);

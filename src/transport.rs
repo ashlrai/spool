@@ -243,6 +243,49 @@ mod tests {
     }
 
     #[test]
+    fn parallel_readers_get_eof_without_waiting_for_a_sibling_to_exit() {
+        // Like the HTTP readers, each command must receive its complete
+        // request before *any* command may finish. No wall-time assertion.
+        const READERS: usize = 4;
+        let script = r#"
+            IFS= read -r body || exit 1
+            [ "$body" = "$1" ] || exit 2
+            if IFS= read -r extra; then exit 3; fi
+            : > "$1.ready"
+            while :; do
+                set -- *.ready
+                [ "$#" = "$count" ] && break
+                sleep 0.01
+            done
+            printf done
+        "#;
+        for _ in 0..6 {
+            let dir = tempfile::tempdir().unwrap();
+            let start = std::sync::Barrier::new(READERS);
+            std::thread::scope(|scope| {
+                for id in 0..READERS {
+                    let dir = dir.path();
+                    let start = &start;
+                    scope.spawn(move || {
+                        let cmd = [
+                            "/bin/sh".into(),
+                            "-c".into(),
+                            format!("count={READERS}\n{script}"),
+                            "reader".into(),
+                            id.to_string(),
+                        ];
+                        start.wait();
+                        let out =
+                            invoke(&cmd, dir, format!("{id}\n").as_bytes(), 5000, 16, &[]).unwrap();
+                        assert!(out.success);
+                        assert_eq!(out.stdout, b"done");
+                    });
+                }
+            });
+        }
+    }
+
+    #[test]
     fn interleaves_large_reads_and_writes() {
         let input = vec![b'x'; 1024 * 1024];
         let result = run(
