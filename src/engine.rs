@@ -1,5 +1,5 @@
 use crate::{
-    health,
+    feedback, health,
     spec::*,
     store::*,
     transport::{invoke, worker},
@@ -54,9 +54,28 @@ impl Engine<'_> {
         })?)
     }
 
+    fn writer_request(
+        &self,
+        writer: &str,
+        briefs: &[String],
+        feedback: &feedback::Feedback,
+    ) -> Result<Vec<u8>> {
+        let limit = self.pool.resources[writer].context_bytes;
+        let mut request = self.request("writer", briefs, &feedback.writer)?;
+        // A structured retry can drop previous edits while retaining every
+        // approved hint. Never cut a JSON string to meet a byte ceiling.
+        if request.len() > limit
+            && !self.mission.verify_hints.is_empty()
+            && feedback.writer != feedback.reader
+        {
+            request = self.request("writer", briefs, &feedback.reader)?;
+        }
+        ensure!(request.len() <= limit, "handoff exceeds {writer} context");
+        Ok(request)
+    }
+
     fn eligible(&self, name: &str, mut ledger: Ledger) -> Result<()> {
         let action = self.pool.actions.get(name).context("unknown action")?;
-        let mut cost = 0u64;
         for (role, keys) in [
             ("reader", action.readers.as_slice()),
             ("writer", std::slice::from_ref(&action.writer)),
@@ -66,12 +85,11 @@ impl Engine<'_> {
                 let r = &self.pool.resources[key];
                 self.allowed(key)?;
                 ensure!(r.context_bytes >= bytes, "input too large for {key}");
-                cost += u64::from(r.units);
             }
             ledger.stage(self.pool, keys)?;
         }
         ensure!(
-            cost <= u64::from(self.mission.budget),
+            action.units(self.pool) <= u64::from(self.mission.budget),
             "mission budget too low"
         );
         Ok(())
@@ -153,15 +171,8 @@ impl Engine<'_> {
         } else {
             let free = pool.actions.keys().filter(|k| !excluded.contains_key(*k));
             let id = if excluded.contains_key(&pool.default) {
-                free.min_by_key(|id| {
-                    let a = &pool.actions[*id];
-                    a.readers
-                        .iter()
-                        .chain([&a.writer])
-                        .map(|key| u64::from(pool.resources[key].units))
-                        .sum::<u64>()
-                })
-                .unwrap_or(&pool.default)
+                free.min_by_key(|id| pool.actions[*id].units(pool))
+                    .unwrap_or(&pool.default)
             } else {
                 &pool.default
             };
@@ -328,6 +339,10 @@ impl Engine<'_> {
     }
 
     pub fn check(&self, files: &Map<String>) -> Result<bool> {
+        Ok(self.assess(files)?.0)
+    }
+
+    fn assess(&self, files: &Map<String>) -> Result<(bool, Vec<String>)> {
         self.verify_inputs()?;
         let dir = tempfile::tempdir()?;
         materialize(dir.path(), files)?;
@@ -351,7 +366,12 @@ impl Engine<'_> {
                 "verifier modified its inputs"
             );
         }
-        Ok(out.success)
+        let ids = if out.success {
+            vec![]
+        } else {
+            feedback::select(&self.mission.verify_hints, &out.stdout)
+        };
+        Ok((out.success, ids))
     }
 
     pub fn execute(&self, id: &str, choice: Option<Choice>) -> Result<Record> {
@@ -377,6 +397,7 @@ impl Engine<'_> {
                 events: vec![],
                 candidate_sha256: None,
                 replies: Map::new(),
+                hint_ids: Default::default(),
             };
             record.event(&dir,"plan",json!({"action":record.action,"policy_sha256":record.policy_sha256,"pool_sha256":record.pool_sha256,"input_sha256":record.input_sha256,"excluded":c.excluded,"live":record.live,"observations":c.observations}))?;
             record
@@ -411,41 +432,28 @@ impl Engine<'_> {
             }
         };
         if !rec.events.iter().any(|e| e["event"] == "baseline") {
-            let passed = self.check(&self.files)?;
+            let (passed, ids) = self.assess(&self.files)?;
+            let hint_count = ids.len();
+            if hint_count > 0 {
+                rec.hint_ids.insert(0, ids);
+            }
             if passed {
                 rec.status = "already_passing".into();
             }
             rec.event(
                 &dir,
                 "baseline",
-                json!({"passed":passed,"snapshot_sha256":hash(&self.files)?}),
+                json!({"passed":passed,"snapshot_sha256":hash(&self.files)?,"hint_count":hint_count}),
             )?;
             if passed {
                 return Ok(rec);
             }
         }
         let action = &self.pool.actions[&rec.action];
-        let mut feedback = String::new();
-        let attempt_cost = action
-            .readers
-            .iter()
-            .chain([&action.writer])
-            .map(|id| u64::from(self.pool.resources[id].units))
-            .sum::<u64>();
-        for step in 1..=self.mission.attempts {
-            // Never rerun a committed rejection, even if the verifier is flaky.
-            if step > 1 {
-                let previous = format!("{}-writer-{}", step - 1, action.writer);
-                feedback = compact(format!(
-                    "Previous proposal failed. Try a different edit. Previous edits: {}",
-                    serde_json::to_string(
-                        &rec.replies
-                            .get(&previous)
-                            .context("missing writer checkpoint")?
-                            .edits
-                    )?
-                ));
-            }
+        let attempts = action.attempts(self.mission);
+        let attempt_cost = action.units(self.pool);
+        for step in 1..=attempts {
+            // A committed rejection and its selected hints are one checkpoint.
             if rec
                 .events
                 .iter()
@@ -470,11 +478,18 @@ impl Engine<'_> {
                 self.eligible(&rec.action, Ledger::load(self.state)?)?;
             }
             self.verify_inputs()?;
-            let request = self.request("reader", &[], &feedback)?;
-            let replies =
-                self.dispatch(&dir, &mut rec, step, "reader", &action.readers, request)?;
-            let briefs: Vec<_> = replies.into_iter().map(|r| r.brief).collect();
-            let request = self.request("writer", &briefs, &feedback)?;
+            let feedback =
+                feedback::Feedback::for_attempt(self.mission, &rec, &action.writer, step)?;
+            // Reject known context overruns before spending reader units.
+            // The full writer request must fit again once briefs arrive.
+            let mut request = self.writer_request(&action.writer, &[], &feedback)?;
+            if !action.readers.is_empty() {
+                let input = self.request("reader", &[], &feedback.reader)?;
+                let replies =
+                    self.dispatch(&dir, &mut rec, step, "reader", &action.readers, input)?;
+                let briefs: Vec<_> = replies.into_iter().map(|r| r.brief).collect();
+                request = self.writer_request(&action.writer, &briefs, &feedback)?;
+            }
             let reply = self
                 .dispatch(
                     &dir,
@@ -489,7 +504,16 @@ impl Engine<'_> {
             files.extend(reply.edits);
             let sha = hash(&files)?;
             let changed = files != self.files;
-            let passed = changed && self.check(&files)?;
+            let (passed, ids) = if changed {
+                self.assess(&files)?
+            } else {
+                // Exact original bytes already failed the frozen baseline.
+                (false, rec.hint_ids.get(&0).cloned().unwrap_or_default())
+            };
+            let hint_count = ids.len();
+            if hint_count > 0 {
+                rec.hint_ids.insert(step, ids);
+            }
             if passed {
                 let staged = tempfile::tempdir_in(&dir)?;
                 materialize(staged.path(), &files)?;
@@ -501,13 +525,13 @@ impl Engine<'_> {
                 }
                 rec.candidate_sha256 = Some(sha.clone());
                 rec.status = "verified".into();
-            } else if step == self.mission.attempts {
+            } else if step == attempts {
                 rec.status = "failed".into();
             }
             rec.event(
                 &dir,
                 "check",
-                json!({"step":step,"changed":changed,"passed":passed,"snapshot_sha256":sha}),
+                json!({"step":step,"changed":changed,"passed":passed,"snapshot_sha256":sha,"hint_count":hint_count}),
             )?;
             if passed {
                 break;

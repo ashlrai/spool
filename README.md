@@ -51,6 +51,26 @@ repairs cost four more calls. The sample is too small to predict live model
 performance. Inspect `spool-demo/trial/report.json` for every pair and
 `spool-demo/trial/active.json` for the selected routes.
 
+## Learn from a failed check
+
+[Replay a bug from Spool itself](examples/cycle-repair/README.md). An early
+version claimed a repair when every task already passed. In the offline
+example a scripted worker makes a wrong edit, gets two counterexamples from
+the verifier, then corrects its own proposal. The goal stays fixed.
+
+```sh
+python3 examples/cycle-repair/prepare.py cycle-demo
+cd cycle-demo
+spool run mission.json --id repair --live
+spool trace repair
+spool patch mission.json --id repair
+```
+
+You decide which explanations a worker can see. The verifier selects from
+a [mission's approved hints](docs/protocol.md#give-workers-feedback) and the
+controller keeps raw check output private. Each retry consumes units.
+An experiment can compare one attempt with a retry on the same worker.
+
 ## Try it with a local model
 
 With a model already running, repeat the comparison against the quick

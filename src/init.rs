@@ -71,6 +71,7 @@ fn starter_pool(worker: &str, model: Option<&str>) -> Pool {
         actions.insert(
             id.into(),
             Action {
+                max_attempts: None,
                 readers: vec![],
                 writer: id.into(),
             },
@@ -157,6 +158,7 @@ fn starter_pool(worker: &str, model: Option<&str>) -> Pool {
         actions.insert(
             name.into(),
             Action {
+                max_attempts: None,
                 readers: vec![a.into(), b.into()],
                 writer: "ollama".into(),
             },

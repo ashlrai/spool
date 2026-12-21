@@ -1,5 +1,6 @@
 """Offline worker contract tests. Fake CLI PATH, mock HTTPS and real loopback HTTP."""
 
+import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -330,6 +331,22 @@ class AdapterTests(unittest.TestCase):
             )
             self.assertEqual(len(requests), 1)
 
+    def test_deadline_supplies_socket_errno(self):
+        with self.assertRaises(TimeoutError) as caught:
+            worker.deadline()
+        self.assertEqual(caught.exception.errno, errno.ETIMEDOUT)
+
+    def test_deadline_during_probe_cleanup_is_still_a_probe_result(self):
+        # A late wall-clock alarm must not look like an uncertain inference.
+        timer = patch.object(worker.signal, "setitimer", side_effect=[None, TimeoutError])
+        ready = patch.object(worker, "prerequisites", return_value=("available", "model_listed"))
+        with timer, ready, patch("builtins.print") as report:
+            args = type("Args", (), {"provider": "local", "timeout": 2})
+            worker.probe(args)
+            result = json.loads(report.call_args.args[0])
+            self.assertEqual(result["state"], "unavailable")
+            self.assertEqual(result["evidence"], "server_unreachable")
+
     def test_probe_missing_server_deadline_and_placeholder(self):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))  # Reserved but not listening.
@@ -374,6 +391,27 @@ class AdapterTests(unittest.TestCase):
             self.assertNotIn("DO_NOT_FORWARD", json.dumps(body))
             self.assertEqual(body["model"], "fixture")
             self.assertFalse(body["stream"])
+
+    def test_structured_feedback_separates_rejected_edits_from_source(self):
+        feedback = dict(
+            version=1,
+            stage="retry",
+            hints=["Handle zero."],
+            previous_edits={"x.py": "rejected"},
+            extra="DO_NOT_FORWARD",
+        )
+        for role in ("reader", "writer"):
+            req = dict(REQUEST, role=role, feedback=json.dumps(feedback))
+            task = json.loads(worker.task_text(req))
+            self.assertEqual(task["files"], REQUEST["files"])
+            self.assertNotIn("DO_NOT_FORWARD", json.dumps(task))
+            self.assertEqual(task["feedback"]["verifier_hints"], ["Handle zero."])
+            self.assertEqual("rejected_edits" in task["feedback"], role == "writer")
+        feedback["previous_edits"] = {"other": "bad"}
+        with self.assertRaises(worker.Refusal):
+            worker.task_text(dict(REQUEST, feedback=json.dumps(feedback)))
+        old = dict(REQUEST, feedback="Previous proposal failed.")
+        self.assertEqual(json.loads(worker.task_text(old))["feedback"], old["feedback"])
 
     def test_role_specific_prompts_and_scope(self):
         reply = {"brief": "off by one", "edits": {}}

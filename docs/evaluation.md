@@ -25,6 +25,12 @@ the candidate is fixed. Keep variants of a problem together, including
 renamings, generated examples of the same bug and retries. Reusing a public
 fixture is a regression test. It cannot establish generalization.
 
+For a retry study, give both actions the same writer, unit cost, mission,
+hint map and verifier. Set different [attempt ceilings](protocol.md#compare-retry-limits).
+Include the first failed call in the cost of a successful retry. If training
+selects the incumbent again, both confirmation arms may take the same route.
+Inspect the action in each pair before attributing any change to retries.
+
 ## Scorecard
 
 * Report verified repairs divided by **all** assigned tasks. Show refusals,

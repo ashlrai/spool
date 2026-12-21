@@ -1,0 +1,20 @@
+    let policy = active.context("no policy")?;
+    let prefix = hash(&out.canonicalize()?)?[..12].to_string();
+    let mut receipts = vec![];
+    let mut status = "already_passing";
+    for (index, task) in work.iter().enumerate() {
+        let engine = engine(pool, state, grants, task);
+        let decision = engine.choose(None, Some(&policy), false)?;
+        let record = engine.execute(&format!("{prefix}-work-{index}"), Some(decision))?;
+        receipts.push(record.summary(&run_dir(state, &record.id)?)?);
+        save(&out.join("work.json"), &receipts)?;
+        if record.status == "verified" {
+            status = "verified";
+        }
+        if record.status == "failed" {
+            status = "failed";
+            break;
+        }
+    }
+    Ok(json!({"status":status,"history":history,"work":receipts}))
+}

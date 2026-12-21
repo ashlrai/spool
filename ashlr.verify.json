@@ -3,7 +3,8 @@
   "mode": "replace-detected",
   "authorityFiles": [
     "Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml",
-    "bench/check.py", "adapters/test_worker.py", "tests/lab.rs", "tests/runtime.rs", "tests/patch.rs"
+    "bench/check.py", "adapters/test_worker.py", "tests/lab.rs", "tests/runtime.rs", "tests/patch.rs",
+    "tests/feedback.rs", "examples/cycle-repair/check.py", "examples/cycle-repair/test_cycle_repair.py"
   ],
   "commands": [
     {
@@ -17,6 +18,10 @@
     {
       "id": "test", "kind": "test", "cmd": ["cargo", "test", "--locked"],
       "cwd": ".", "timeoutMs": 300000, "required": true, "profiles": ["quick", "merge", "deep"]
+    },
+    {
+      "id": "feedback", "kind": "test", "cmd": ["python3", "-m", "unittest", "discover", "-s", "examples/cycle-repair", "-v"],
+      "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
     },
     {
       "id": "adapters", "kind": "test", "cmd": ["env", "SPOOL_BIN=target/debug/spool", "python3", "-m", "unittest", "discover", "-s", "adapters", "-v"],

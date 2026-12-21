@@ -484,3 +484,55 @@ fn writer_capacity_lost_during_probes_cannot_charge_readers() {
         "probe\nprobe\n"
     );
 }
+
+#[test]
+fn actions_can_limit_but_never_raise_mission_attempts_or_spending() {
+    let mut p = Project::new();
+    p.mission["attempts"] = json!(3);
+    p.mission["budget"] = json!(2);
+    p.pool["resources"]["a"]["command"] = json!([
+        "printf",
+        "%s",
+        r#"{"brief":"try","edits":{"code":"wrong"}}"#
+    ]);
+    for invalid in [0, 9] {
+        p.pool["actions"]["one"]["max_attempts"] = json!(invalid);
+        p.out(&["plan", "m.json"], 2);
+    }
+    for (ceiling, budget, expected) in [(1, 2, 1), (8, 2, 2), (8, 10, 3)] {
+        p.pool["actions"]["one"]["max_attempts"] = json!(ceiling);
+        p.mission["budget"] = json!(budget);
+        let plan = parse(&p.out(&["plan", "m.json"], 0).stdout);
+        assert_eq!(plan["max_attempts"], expected);
+        assert_eq!(plan["max_units"], expected);
+        let run = parse(
+            &p.out(&["run", "m.json", "--id", &format!("at-{expected}")], 1)
+                .stdout,
+        );
+        assert_eq!(run["units"], expected);
+        assert_eq!(run["status"], "failed");
+    }
+}
+
+#[test]
+fn empty_hint_map_preserves_input_identity_and_invalid_hints_are_refused() {
+    let mut p = Project::new();
+    let original = p.run(0);
+    p.mission["verify_hints"] = json!({});
+    let resumed = parse(&p.out(&["resume", "m.json", "--id", "test"], 0).stdout);
+    assert_eq!(original["input_sha256"], resumed["input_sha256"]);
+    for hints in [
+        json!({"invalid key":"private"}),
+        json!({"blank":"  "}),
+        json!({"too_long":"x".repeat(449)}),
+        json!({"control":"untrusted\nsuffix"}),
+        json!(
+            (0..33)
+                .map(|n| (n.to_string(), "x"))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        ),
+    ] {
+        p.mission["verify_hints"] = hints;
+        p.out(&["plan", "m.json"], 2);
+    }
+}

@@ -137,6 +137,10 @@ pub struct Record {
     pub events: Vec<Value>,
     pub candidate_sha256: Option<String>,
     pub replies: Map<Reply>,
+    // Stage zero is the baseline. Keep selected IDs in the private
+    // checkpoint, separate from metadata-only trace events.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub hint_ids: std::collections::BTreeMap<u8, Vec<String>>,
 }
 
 impl Record {

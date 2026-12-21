@@ -90,6 +90,10 @@ pub struct Action {
     #[serde(default)]
     pub readers: Vec<String>,
     pub writer: String,
+    /// Optional ceiling, always further limited by the mission and its budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 8))]
+    pub max_attempts: Option<u8>,
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -114,6 +118,9 @@ pub struct Mission {
     pub verify: Vec<String>,
     #[serde(default)]
     pub verify_files: Vec<PathBuf>,
+    /// Only these operator-approved explanations may leave the verifier.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub verify_hints: Map<String>,
     pub budget: u32,
     #[schemars(range(min = 1, max = 3600000))]
     pub timeout_ms: u64,
@@ -131,6 +138,27 @@ fn once() -> u8 {
 
 fn command_ok(cmd: &[String]) -> bool {
     cmd.first().is_some_and(|s| !s.trim().is_empty()) && cmd.iter().all(|s| !s.contains('\0'))
+}
+
+impl Action {
+    pub fn attempts(&self, mission: &Mission) -> u8 {
+        self.max_attempts
+            .unwrap_or(mission.attempts)
+            .min(mission.attempts)
+    }
+
+    pub fn units(&self, pool: &Pool) -> u64 {
+        self.readers
+            .iter()
+            .chain([&self.writer])
+            .map(|k| u64::from(pool.resources[k].units))
+            .sum()
+    }
+
+    /// Upper bound before shared capacity, health, or an early success.
+    pub fn funded_attempts(&self, pool: &Pool, mission: &Mission) -> u64 {
+        u64::from(self.attempts(mission)).min(u64::from(mission.budget) / self.units(pool))
+    }
 }
 
 impl Pool {
@@ -186,6 +214,10 @@ impl Pool {
             }
         }
         for (id, a) in &self.actions {
+            ensure!(
+                a.max_attempts.is_none_or(|n| (1..=8).contains(&n)),
+                "invalid attempt ceiling for {id}"
+            );
             identifier(id)?;
             ensure!(
                 a.readers.len() <= 16
@@ -227,6 +259,14 @@ impl Mission {
             "expected mission v1 with a goal and verifier command"
         );
         identifier(&self.family)?;
+        ensure!(self.verify_hints.len() <= 32, "too many verifier hints");
+        for (id, hint) in &self.verify_hints {
+            identifier(id)?;
+            ensure!(
+                !hint.trim().is_empty() && hint.len() <= 448 && !hint.chars().any(char::is_control),
+                "invalid verifier hint"
+            );
+        }
         ensure!(
             (1..=8).contains(&self.attempts)
                 && (1..=3_600_000).contains(&self.timeout_ms)

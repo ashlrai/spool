@@ -130,6 +130,72 @@ coordinate independent state directories.
   that cannot run fail closed. Planning reserves nothing and cannot guarantee
   dispatch. An actual handoff can exceed the model's configured byte limit.
 
+## Give workers feedback
+
+A trusted verifier can tell the next attempt which checks failed without
+forwarding its output. Declare short explanations in the mission. Anyone
+allowed to receive the task, including remote readers, can see the selected
+text. Keep hidden data and credentials out of these explanations.
+
+```json
+{
+  "attempts": 2,
+  "verify_hints": {
+    "empty": "An empty queue must return zero.",
+    "full": "An exact fit is valid."
+  }
+}
+```
+
+On exit 1 the verifier may print one JSON object to stdout.
+
+```json
+{"version":1,"failed":["full"]}
+```
+
+* Choose up to four distinct IDs from at most 32 mission entries. Use
+  identifiers of 1–96 ASCII letters, digits, underscores or hyphens. Each
+  explanation is a nonblank string of at most 448 UTF-8 bytes without
+  control characters.
+* The message limit is 4,096 bytes. Unknown IDs, duplicates, extra fields,
+  unsupported versions or malformed data discard the entire hint selection.
+  The result stays rejected. Verifier stdout exceeding the process limit
+  of 2 MiB is an infrastructure failure. Exit 0 ignores diagnostics. Other
+  exit codes stop the run for investigation.
+* The baseline can select hints before the first dispatch. Each rejection
+  replaces the selection for the next attempt. A proposal identical to the
+  original reuses the baseline result. The private checkpoint saves selected
+  IDs alongside the check. The trace exposes only the count. Resume binds the
+  mission, including the hint text, to the original run.
+* With hints configured, the request's `feedback` is an empty string for
+  a baseline with no selection. Otherwise it contains JSON text like
+  `{"version":1,"stage":"retry","hints":["An exact fit is valid."]}`.
+  The other stage is `baseline`. On retry, the writer can also receive
+  `previous_edits`, a map of filenames to rejected text. Spool drops this
+  optional field if it would exceed 4,096 bytes of feedback or the worker's
+  context limit. Readers receive no previous edits. Without `verify_hints`,
+  writers retain the original plain-text feedback protocol.
+
+### Compare retry limits
+
+Two actions can share one writer and differ only in `max_attempts`.
+
+```json
+{
+  "single": {"writer":"local","max_attempts":1},
+  "retry": {"writer":"local","max_attempts":2}
+}
+```
+
+Put these entries under `actions` in the pool. Set the mission's `attempts`
+to 2 and budget for two full attempts. Each retry repeats the reader and
+writer stages. The action can lower the mission ceiling, never raise it.
+`spool plan` reports the maximum funded attempts and units for the selected
+route before shared capacity, health or early success. No units are reserved
+by a plan. An experiment checks the worst permitted costs of training and
+paired comparisons against the ledger before starting. A concurrent run
+can still consume available capacity later.
+
 ## Check worker availability
 
 `spool doctor` inspects the pool configuration and capacity ledger offline.

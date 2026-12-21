@@ -125,8 +125,8 @@ fn engine<'a>(
 }
 
 // A campaign must be able to start every arm. Check grants and context
-// without launching workers, then project the quota for one complete pass.
-// This snapshot cannot guarantee future capacity, retries, or brief sizes.
+// without launching workers. Project every permitted attempt on the panel.
+// A snapshot cannot guarantee future capacity, health or brief sizes.
 fn preflight(
     pool: &Pool,
     state: &Path,
@@ -154,23 +154,23 @@ fn preflight(
             choice.excluded
         );
     }
-    let mut peak = 1;
+    let peak = pool
+        .actions
+        .values()
+        .map(|a| a.readers.len().max(1))
+        .max()
+        .unwrap_or(1);
     let mut ledger = Ledger::load(state)?;
-    let mut max_per_group = Map::<u64>::new();
-    for action in pool.actions.values() {
-        peak = peak.max(action.readers.len());
-        let mut costs = Map::<u64>::new();
-        for key in action.readers.iter().chain([&action.writer]) {
-            let worker = &pool.resources[key];
-            *costs.entry(worker.group.clone()).or_default() += u64::from(worker.units);
-        }
-        for (group, cost) in costs {
-            let maximum = max_per_group.entry(group).or_default();
-            *maximum = (*maximum).max(cost);
-        }
-        for _ in train {
+    let mut project = |action: &Action, task: &Task| -> Result<()> {
+        for _ in 0..action.funded_attempts(pool, &task.mission) {
             ledger.stage(pool, &action.readers)?;
             ledger.stage(pool, std::slice::from_ref(&action.writer))?;
+        }
+        Ok(())
+    };
+    for task in train {
+        for action in pool.actions.values() {
+            project(action, task)?;
         }
     }
     for task in test {
@@ -178,15 +178,28 @@ fn preflight(
             .routes
             .get(&task.mission.family)
             .unwrap_or(&pool.default);
-        let control = &pool.actions[name];
-        ledger.stage(pool, &control.readers)?;
-        ledger.stage(pool, std::slice::from_ref(&control.writer))?;
-        // The challenger is unknown until training. Every possible winner
-        // must fit alongside its control, even when both use the same group.
-        for (group, units) in &max_per_group {
+        project(&pool.actions[name], task)?;
+    }
+    // An unknown challenger might use any group. Its maximum cost depends
+    // on each test mission's budget and the action's own attempt ceiling.
+    for task in test {
+        let mut max_per_group = Map::<u64>::new();
+        for action in pool.actions.values() {
+            let n = action.funded_attempts(pool, &task.mission);
+            let mut costs = Map::<u64>::new();
+            for key in action.readers.iter().chain([&action.writer]) {
+                let worker = &pool.resources[key];
+                *costs.entry(worker.group.clone()).or_default() += n * u64::from(worker.units);
+            }
+            for (group, cost) in costs {
+                let maximum = max_per_group.entry(group).or_default();
+                *maximum = (*maximum).max(cost);
+            }
+        }
+        for (group, units) in max_per_group {
             let used = ledger.spent.entry(group.clone()).or_default();
             ensure!(
-                pool.groups[group].limit.saturating_sub(*used) >= *units,
+                pool.groups[&group].limit.saturating_sub(*used) >= units,
                 "insufficient panel quota in {group}"
             );
             *used += units;

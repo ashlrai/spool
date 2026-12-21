@@ -1,0 +1,345 @@
+//! Drive the actual CLI and capture requests at a separate worker process.
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+// The verifier owns the failure IDs. It never tells the worker which text
+// to return. Logs count calls independently of Spool's dispatch journal.
+const VERIFY: &str = r#"
+from pathlib import Path
+import sys
+root = Path(__file__).parent
+body = Path("code").read_text()
+with (root / "checks").open("a") as out:
+    print(body, file=out)
+print("PRIVATE_STDERR", file=sys.stderr)
+if body == "fixed":
+    print('{"version":1,"failed":["zero-input"]}')
+    sys.exit(0)
+if body == "intermediate":
+    if (root / "fault").exists():
+        print('{"version":1,"failed":["zero-input"]}')
+        sys.exit(2)
+    if (root / "pause-after").exists():
+        (root / "offline").touch()
+    print('{"version":1,"failed":["empty-range"]}')
+else:
+    sys.stdout.buffer.write((root / "baseline").read_bytes())
+sys.exit(1)
+"#;
+
+const WORKER: &str = r#"
+from pathlib import Path
+import json, sys
+root = Path(__file__).parent
+if sys.argv[1:] == ["--probe"]:
+    off = (root / "offline").exists()
+    state = "unavailable" if off else "available"
+    evidence = "worker_unavailable" if off else "worker_ready"
+    print(json.dumps(dict(version=1, state=state, evidence=evidence)))
+    sys.exit(0)
+req = json.load(sys.stdin)
+with (root / "requests").open("a") as out:
+    print(json.dumps(req), file=out)
+feedback = json.loads(req["feedback"]) if req["feedback"] else {}
+edits = {}
+if req["role"] == "writer":
+    hints = feedback.get("hints", [])
+    if not feedback:
+        edits["code"] = "unassisted"
+    elif len(hints) == 4:
+        edits["code"] = "fixed"
+    elif hints == ["Handle zero."]:
+        edits["code"] = "intermediate"
+    elif hints == ["Guard empty ranges."]:
+        edits["code"] = "fixed"
+    else:
+        edits["code"] = "unexpected hints"
+print(json.dumps(dict(brief="reviewed", edits=edits)))
+"#;
+
+struct Project {
+    dir: tempfile::TempDir,
+    pool: Value,
+    mission: Value,
+}
+
+impl Project {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("code"), "original").unwrap();
+        fs::write(root.join("verify.py"), VERIFY).unwrap();
+        fs::write(root.join("worker.py"), WORKER).unwrap();
+        fs::write(
+            root.join("baseline"),
+            r#"{"version":1,"failed":["zero-input"]}"#,
+        )
+        .unwrap();
+        let resource = json!({"group":"machine","units":1,"context_bytes":8192,
+            "probe":true,"command":["python3","-I","-S",root.join("worker.py")]});
+        let pool = json!({"version":1,"default":"review",
+            "groups":{"machine":{"billing":"local","slots":1,"limit":4}},
+            "resources":{"reader":resource,"writer":resource},
+            "actions":{"review":{"readers":["reader"],"writer":"writer"}}});
+        let mission = json!({"version":1,"root":".","files":["code"],"writable":["code"],
+            "goal":"Repair","family":"test","attempts":2,"budget":4,"timeout_ms":5000,
+            "verify":["python3","-I","-S",root.join("verify.py")],
+            "verify_files":["verify.py","baseline"],
+            "verify_hints":{"zero-input":"Handle zero.","empty-range":"Guard empty ranges.",
+                "third":"Third.","fourth":"Fourth.","fifth":"Fifth."}});
+        Self { dir, pool, mission }
+    }
+
+    fn write(&self, name: &str, body: &str) {
+        fs::write(self.dir.path().join(name), body).unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.dir.path().join(name)).unwrap()
+    }
+
+    fn output(&self, args: &[&str], expected: i32) -> String {
+        self.write("pool.json", &self.pool.to_string());
+        self.write("m.json", &self.mission.to_string());
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(expected),
+            "{args:?}: {stdout} {stderr}"
+        );
+        for forbidden in [
+            "PRIVATE",
+            "zero-input",
+            "empty-range",
+            "Handle zero.",
+            "Guard empty ranges.",
+            "intermediate",
+        ] {
+            assert!(
+                !stdout.contains(forbidden) && !stderr.contains(forbidden),
+                "CLI leaked {forbidden:?}: {args:?}"
+            );
+        }
+        stdout
+    }
+
+    fn call(&self, args: &[&str], expected: i32) -> Value {
+        parse(&self.output(args, expected))
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        let text = self.read("requests");
+        for forbidden in ["PRIVATE", "zero-input", "empty-range", "verify_hints"] {
+            assert!(!text.contains(forbidden), "worker saw {forbidden:?}");
+        }
+        text.lines().map(parse).collect()
+    }
+
+    fn hints(&self) -> Vec<Value> {
+        self.output(&["trace", "repair"], 0)
+            .lines()
+            .map(parse)
+            .filter(|e| matches!(e["event"].as_str(), Some("baseline" | "check")))
+            .map(|e| e["detail"]["hint_count"].clone())
+            .collect()
+    }
+
+    fn charges(&self, expected: u64) {
+        let ledger = parse(&self.read(".spool/capacity.json"));
+        assert_eq!(ledger["spent"]["machine"], expected);
+        assert_eq!(ledger["pending"], json!({}));
+        assert_eq!(self.requests().len() as u64, expected);
+    }
+}
+
+fn parse(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+const RUN: &[&str] = &["run", "m.json", "--id", "repair"];
+const RESUME: &[&str] = &["resume", "m.json", "--id", "repair"];
+
+#[test]
+fn independent_failures_steer_reader_and_writer_without_sharing_previous_edits() {
+    let p = Project::new();
+    let result = p.call(RUN, 0);
+    assert_eq!(result["status"], "verified");
+    assert_eq!(result["units"], 4);
+    assert_eq!(p.read("code"), "original");
+    let candidate = Path::new(result["candidate"].as_str().unwrap()).join("code");
+    assert_eq!(fs::read_to_string(candidate).unwrap(), "fixed");
+    assert_eq!(p.read("checks"), "original\nintermediate\nfixed\n");
+    p.charges(4);
+    assert_eq!(p.hints(), [1, 1, 0]);
+    for (i, request) in p.requests().iter().enumerate() {
+        assert_eq!(request["files"], json!({"code":"original"}));
+        let feedback = parse(request["feedback"].as_str().unwrap());
+        assert_eq!(feedback["version"], 1);
+        let (stage, hint) = if i < 2 {
+            ("baseline", "Handle zero.")
+        } else {
+            ("retry", "Guard empty ranges.")
+        };
+        assert_eq!(feedback["stage"], stage);
+        assert_eq!(feedback["hints"], json!([hint]));
+        if i % 2 == 0 {
+            assert_eq!(request["role"], "reader");
+            assert_eq!(request["writable"], json!([]));
+            assert!(!request.to_string().contains("intermediate"));
+        } else {
+            assert_eq!(request["role"], "writer");
+            assert_eq!(request["briefs"], json!(["reviewed"]));
+        }
+        if i == 3 {
+            assert_eq!(feedback["previous_edits"], json!({"code": "intermediate"}));
+        } else {
+            assert!(feedback.get("previous_edits").is_none());
+        }
+    }
+}
+
+#[test]
+fn invalid_diagnostics_are_ignored_as_a_whole() {
+    let valid = r#"{"version":1,"failed":["zero-input"]}"#;
+    for diagnostic in [
+        "",
+        "PRIVATE_LOG",
+        r#"{"version":2,"failed":["zero-input"]}"#,
+        r#"{"version":1,"failed":["zero-input"],"debug":"PRIVATE_LOG"}"#,
+        r#"{"version":1,"failed":["zero-input","PRIVATE_UNKNOWN"]}"#,
+        r#"{"version":1,"failed":["zero-input","zero-input"]}"#,
+        r#"{"version":1,"failed":["zero-input","empty-range","third","fourth","fifth"]}"#,
+        &format!("{valid} PRIVATE_LOG"),
+        &format!("{valid:4097}"),
+    ] {
+        let mut p = Project::new();
+        p.mission["attempts"] = json!(1);
+        p.write("baseline", diagnostic);
+        assert_eq!(p.call(RUN, 1)["status"], "failed");
+        assert_eq!(p.hints(), [0, 0]);
+        p.charges(2);
+        for request in p.requests() {
+            assert_eq!(request["feedback"], "", "diagnostic {diagnostic:?}");
+        }
+        assert!(!p.read(".spool/runs/repair/record.json").contains("PRIVATE"));
+    }
+}
+
+#[test]
+fn a_valid_diagnostic_requires_operator_opt_in() {
+    let mut p = Project::new();
+    p.mission.as_object_mut().unwrap().remove("verify_hints");
+    p.mission["attempts"] = json!(1);
+    assert_eq!(p.call(RUN, 1)["status"], "failed");
+    for req in p.requests() {
+        assert_eq!(req["feedback"], "");
+    }
+    p.charges(2);
+}
+
+#[test]
+fn accepts_four_approved_ids_at_the_byte_limit() {
+    let p = Project::new();
+    let diagnostic = r#"{"version":1,"failed":["zero-input","empty-range","third","fourth"]}"#;
+    p.write("baseline", &format!("{diagnostic:4096}"));
+    p.call(RUN, 0);
+    assert_eq!(p.hints(), [4, 0]);
+    for req in p.requests() {
+        let feedback = parse(req["feedback"].as_str().unwrap());
+        let hints = feedback["hints"].as_array().unwrap();
+        for expected in ["Handle zero.", "Guard empty ranges.", "Third.", "Fourth."] {
+            assert!(hints.contains(&json!(expected)));
+        }
+        assert_eq!(hints.len(), 4);
+    }
+}
+
+#[test]
+fn live_resume_uses_committed_rejection_without_replaying_paid_work() {
+    let mut p = Project::new();
+    p.pool["groups"]["machine"]["billing"] = json!("credit");
+    p.write("pause-after", "");
+    p.output(
+        &[
+            "run", "m.json", "--id", "repair", "--live", "--allow", "credit",
+        ],
+        2,
+    );
+    assert_eq!(p.hints(), [1, 1]);
+    let checkpoint = p.read(".spool/runs/repair/record.json");
+    assert!(checkpoint.contains("empty-range"));
+    assert!(!checkpoint.contains("PRIVATE"));
+    p.charges(2);
+    fs::remove_file(p.dir.path().join("offline")).unwrap();
+    p.output(
+        &["resume", "m.json", "--id", "repair", "--allow", "credit"],
+        2,
+    );
+    p.output(&["resume", "m.json", "--id", "repair", "--live"], 2);
+    let resume = [
+        "resume", "m.json", "--id", "repair", "--live", "--allow", "credit",
+    ];
+    p.mission["verify_hints"]["empty-range"] = json!("Different advice.");
+    p.output(&resume, 2);
+    p.mission["verify_hints"]["empty-range"] = json!("Guard empty ranges.");
+    p.charges(2);
+    assert_eq!(p.read("checks"), "original\nintermediate\n");
+    let result = p.call(&resume, 0);
+    assert_eq!(result["status"], "verified");
+    assert_eq!(p.call(&resume, 0), result);
+    assert_eq!(p.read("checks"), "original\nintermediate\nfixed\n");
+    assert_eq!(p.hints(), [1, 1, 0]);
+    p.charges(4);
+}
+
+#[test]
+fn infrastructure_failure_rechecks_only_the_saved_candidate() {
+    let p = Project::new();
+    p.write("fault", "");
+    p.output(RUN, 2);
+    p.charges(2);
+    assert_eq!(p.hints(), [1]);
+    fs::remove_file(p.dir.path().join("fault")).unwrap();
+    assert_eq!(p.call(RESUME, 0)["status"], "verified");
+    assert_eq!(
+        p.read("checks"),
+        "original\nintermediate\nintermediate\nfixed\n"
+    );
+    p.charges(4);
+}
+
+#[test]
+fn actual_hint_envelope_must_fit_before_dispatch() {
+    for resource in ["reader", "writer"] {
+        let mut p = Project::new();
+        p.pool["resources"][resource]["context_bytes"] = json!(140);
+        p.call(&["plan", "m.json"], 0);
+        p.output(RUN, 2);
+        assert_eq!(p.hints(), [1]);
+        assert!(!p.dir.path().join("requests").exists());
+        assert!(!p.dir.path().join(".spool/capacity.json").exists());
+    }
+}
+
+#[test]
+fn tight_writer_context_drops_optional_edits_but_keeps_complete_hints() {
+    // The retry with edits is 237 bytes before the brief and 247 after.
+    // Exercise both the initial estimate and the final handoff check.
+    for limit in [220, 242] {
+        let mut p = Project::new();
+        p.pool["resources"]["writer"]["context_bytes"] = json!(limit);
+        assert_eq!(p.call(RUN, 0)["status"], "verified");
+        p.charges(4);
+        let writer = &p.requests()[3];
+        let feedback = parse(writer["feedback"].as_str().unwrap());
+        assert_eq!(feedback["hints"], json!(["Guard empty ranges."]));
+        assert!(feedback.get("previous_edits").is_none());
+        assert_eq!(writer["briefs"], json!(["reviewed"]));
+    }
+}

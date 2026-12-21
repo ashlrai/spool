@@ -1,4 +1,5 @@
 mod engine;
+mod feedback;
 mod health;
 mod init;
 mod lab;
@@ -304,9 +305,11 @@ fn app(cli: Cli) -> Result<Value> {
         record.summary(&run_dir(state, &id)?)
     } else {
         let c = choice.unwrap();
+        let action = &pool.actions[&c.action];
+        let attempts = action.funded_attempts(&pool, &m);
         Ok(
             json!({"action":c.action,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
-            "resources":pool.actions[&c.action],"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false}),
+            "resources":action,"max_attempts":attempts,"max_units":attempts * action.units(&pool),"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false}),
         )
     }
 }

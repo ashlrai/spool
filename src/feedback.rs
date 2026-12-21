@@ -1,0 +1,107 @@
+//! A verifier can select from explanations fixed before the run. It never
+//! gets an arbitrary text channel to a worker, even across a resume.
+use crate::{
+    spec::{Map, Mission, compact},
+    store::Record,
+};
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::BTreeSet;
+
+const LIMIT: usize = 4096;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Diagnostic {
+    version: u8,
+    failed: Vec<String>,
+}
+
+/// Called only for exit 1. Reject the whole selection on protocol drift.
+/// Malformed diagnostics cannot change a failed result into a pass.
+pub fn select(approved: &Map<String>, stdout: &[u8]) -> Vec<String> {
+    if approved.is_empty() || stdout.len() > LIMIT {
+        return vec![];
+    }
+    let Ok(d) = serde_json::from_slice::<Diagnostic>(stdout) else {
+        return vec![];
+    };
+    if d.version != 1
+        || d.failed.len() > 4
+        || d.failed.iter().any(|id| !approved.contains_key(id))
+        || d.failed.iter().collect::<BTreeSet<_>>().len() != d.failed.len()
+    {
+        return vec![];
+    }
+    d.failed
+}
+
+#[derive(Default)]
+pub struct Feedback {
+    pub reader: String,
+    pub writer: String,
+}
+
+impl Feedback {
+    pub fn for_attempt(m: &Mission, rec: &Record, writer: &str, step: u8) -> Result<Self> {
+        let prior = step - 1;
+        let ids = rec.hint_ids.get(&prior).map_or(&[][..], Vec::as_slice);
+        let previous = if prior == 0 {
+            None
+        } else {
+            Some(
+                &rec.replies
+                    .get(&format!("{prior}-writer-{writer}"))
+                    .context("missing writer checkpoint")?
+                    .edits,
+            )
+        };
+        if m.verify_hints.is_empty() {
+            // Keep v1 writer feedback and old input digests compatible.
+            // A reader has no need for another worker's full proposed files.
+            return Ok(if let Some(edits) = previous {
+                Self {
+                    reader: "Previous proposal failed. Try a different approach.".into(),
+                    writer: compact(format!(
+                        "Previous proposal failed. Try a different edit. Previous edits: {}",
+                        serde_json::to_string(edits)?
+                    )),
+                }
+            } else {
+                Self::default()
+            });
+        }
+        if prior == 0 && ids.is_empty() {
+            return Ok(Self::default());
+        }
+        // Validate persisted IDs against the hash-bound mission on resume.
+        ensure!(ids.len() <= 4, "invalid verifier checkpoint");
+        let hints = ids
+            .iter()
+            .map(|id| {
+                m.verify_hints
+                    .get(id)
+                    .context("invalid verifier checkpoint")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut message = json!({
+            "version":1, "stage":if prior == 0 {"baseline"} else {"retry"},
+            "hints": hints,
+        });
+        let reader = serde_json::to_string(&message)?;
+        ensure!(reader.len() <= LIMIT, "verifier feedback exceeds limit");
+        let mut writer = reader.clone();
+        if let Some(edits) = previous {
+            // Never truncate an encoded object. Omit optional edits first.
+            if edits.values().map(String::len).sum::<usize>() <= LIMIT {
+                message["previous_edits"] = json!(edits);
+                let with_edits = serde_json::to_string(&message)?;
+                if with_edits.len() <= LIMIT {
+                    writer = with_edits;
+                }
+            }
+        }
+        Ok(Self { reader, writer })
+    }
+}
