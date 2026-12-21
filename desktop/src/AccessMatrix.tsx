@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, ChevronLeft, ChevronRight, Laptop, RefreshCw, Server } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Laptop, RefreshCw, Server, Terminal } from 'lucide-react'
 import { Brand } from './brands'
 import { absolute, elapsed, workerName, workerState } from './model'
 import type { Snapshot } from './types'
@@ -12,22 +12,24 @@ type SignIn={state:'signed_in'|'signed_out'|'unknown'|'missing';evidence:'status
 type HostReport={scan_failed:boolean;fresh:boolean;observed_at?:number;platform?:string;providers:Record<string,SignIn>}
 export type AccessReport={version:1;pool_sha256:string;as_of:number;machines:Record<string,HostReport>}
 
-const services=[
-  {id:'codex',label:'Codex',mark:'codex'},
-  {id:'claude',label:'Claude Code',mark:'claude-code'},
-  {id:'devin',label:'Devin',mark:'devin'},
-  {id:'grok',label:'Grok Build',mark:'grok'},
-  {id:'agy',label:'Antigravity',mark:'antigravity'},
-  {id:'gemini',label:'Gemini CLI',mark:'gemini-cli'},
+// Commands are reviewed literals. Never put a host, account, worker name
+// or any other report field on the clipboard or into a shell command.
+type Service={id:string; label:string; mark:string; source?:string; login:string; remote?:string}
+const services:Service[]=[
+  {id:'codex',label:'Codex',mark:'codex',source:'codex login status',login:'codex login',remote:'codex login --device-auth'},
+  {id:'claude',label:'Claude Code',mark:'claude-code',source:'claude auth status',login:'claude auth login'},
+  {id:'devin',label:'Devin',mark:'devin',source:'devin auth status',login:'devin auth login'},
+  {id:'grok',label:'Grok Build',mark:'grok',login:'grok login',remote:'grok login --device-auth'},
+  {id:'agy',label:'Antigravity',mark:'antigravity',source:'agy login --status',login:'agy login',remote:'agy login --no-browser'},
+  {id:'gemini',label:'Gemini CLI',mark:'gemini-cli',login:'gemini'},
 ]
 const systems=new Map([['linux','Linux'],['macos','macOS'],['windows','Windows']])
-const commands=new Map([['codex','codex login status'],['claude','claude auth status'],['devin','devin auth status']])
 const machine=(host:string)=>host==='local'?'This computer':host
 const status={
   yes:{name:'Signed in',tone:'good',detail:'The CLI confirmed a sign-in on this machine.'},
-  no:{name:'Signed out',tone:'warn',detail:'The CLI reported no active sign-in. You can sign in on this machine or inspect another machine’s worker.'},
-  missing:{name:'Not found',tone:'dim',detail:'The CLI was not found on this machine.'},
-  unsupported:{name:'Unsupported',tone:'dim',detail:'The installed CLI has no supported sign-in check.'},
+  no:{name:'Signed out',tone:'warn',detail:'The CLI reported no active sign-in.'},
+  missing:{name:'Not found',tone:'dim',detail:'The CLI was not found. Check its installation and search path on this computer.'},
+  unsupported:{name:'Unknown',tone:'dim',detail:'CLI detected. Spool has no supported sign-in check for this version. Verify with the provider.'},
   unknown:{name:'Unknown',tone:'dim',detail:'The check did not return a reliable sign-in state.'},
   failed:{name:'Check failed',tone:'warn',detail:'This machine could not be checked. Refresh to try again.'},
   stale:{name:'Stale',tone:'warn',detail:'The last check is too old to confirm sign-in. Refresh for a current reading.'},
@@ -35,23 +37,24 @@ const status={
 }
 
 // Match src/access.rs between 30-second metadata reads, including wake from sleep.
-function result(host:HostReport,entry:SignIn|undefined,now:number){
+function result(host:HostReport,service:Service,now:number){
+  const entry=host.providers[service.id]
   if(host.scan_failed)return status.failed
   if(!host.observed_at)return status.unchecked
   if(!host.fresh||host.observed_at>now||now-host.observed_at>=900)return status.stale
   if(!entry)return status.unknown
-  if(entry.evidence==='status'){
+  if(service.source&&entry.evidence==='status'){
     if(entry.state==='signed_in')return status.yes
     if(entry.state==='signed_out')return status.no
   }
   if(entry.evidence==='missing'&&entry.state==='missing')return status.missing
-  return entry.evidence==='unsupported'?status.unsupported:status.unknown
+  return entry.evidence==='unsupported'||!service.source&&entry.evidence==='status'?status.unsupported:status.unknown
 }
 
-function linkedWorkers(hosts:[string,HostReport][],service:string,s:Snapshot,now:number){
+function linkedWorkers(hosts:[string,HostReport][],service:Service,s:Snapshot,now:number){
   return hosts.flatMap(([host,m])=>{
-    const entry=m.providers[service]
-    if(result(m,entry,now)!==status.yes)return []
+    const entry=m.providers[service.id]
+    if(result(m,service,now)!==status.yes)return []
     return [...new Set(entry.workers)].flatMap(id=>{
       if(!Object.hasOwn(s.workers,id))return []
       const w=s.workers[id]
@@ -61,6 +64,46 @@ function linkedWorkers(hosts:[string,HostReport][],service:string,s:Snapshot,now
       return [{host,id,label:typeof label==='string'?label:id,state}]
     })
   })
+}
+
+function SignInSteps({service,host,show,canCheck}:{
+  service:Service; host:string; show:boolean; canCheck:boolean
+}){
+  const [open,setOpen]=useState(show)
+  const [copy,setCopy]=useState<'idle'|'copying'|'copied'|'failed'>('idle')
+  const code=useRef<HTMLElement>(null)
+  const remote=host!=='local'&&service.remote
+  const command=remote||service.login
+  async function copyCommand(){
+    if(copy==='copying')return
+    setCopy('copying')
+    try{
+      await navigator.clipboard.writeText(command)
+      setCopy('copied')
+    }catch{
+      setCopy('failed')
+      if(code.current)window.getSelection()?.selectAllChildren(code.current)
+    }
+  }
+  return <div className="amSteps">
+    <button className="link" aria-expanded={open} onClick={()=>setOpen(!open)}>
+      <Terminal size={14}/>Sign-in steps<ChevronDown size={13}/>
+    </button>
+    {open&&<div className="amInstructions">
+      <span>Run in a terminal on <b>{host==='local'?'this computer':host}</b>.</span>
+      <div className="amCommand">
+        <code ref={code}>{command}</code>
+        <button className="link" disabled={copy==='copying'} onClick={()=>void copyCommand()}>
+          {copy==='copied'?<><Check size={14}/>Copied</>:<><Copy size={13}/>Copy command</>}
+        </button>
+      </div>
+      {copy==='failed'&&<span role="alert">Clipboard unavailable. Select the command and copy it manually.</span>}
+      {service.id==='gemini'&&<span>Then enter <code>/auth</code> inside Gemini CLI.</span>}
+      {remote&&<span>{service.id==='agy'?'Follow the link from that terminal and return only to Antigravity to finish.':
+        'Follow the provider’s device sign-in prompt.'}</span>}
+      <span>{canCheck?'Finish with the provider, then refresh sign-ins.':'Confirm sign-in with the provider.'} Keep codes and sessions out of Spool.</span>
+    </div>}
+  </div>
 }
 
 export function AccessMatrix({app}:{app:App}){
@@ -87,11 +130,12 @@ function SignIns({app}:{app:App}){
   const start=Math.floor(index/columns)*columns
   const current=machines[index]
   const visible=machines.slice(start,start+columns)
-  const entry=current?.[1].providers[service.id]
-  const outcome=current&&result(current[1],entry,app.now)
-  const routes=error?[]:linkedWorkers(machines,service.id,app.snapshot!,app.now)
+  const outcome=current&&result(current[1],service,app.now)
+  const routes=error?[]:linkedWorkers(machines,service,app.snapshot!,app.now)
+  const alternatives=routes.filter(route=>route.host!==current?.[0])
+  const other=alternatives.find(r=>r.state==='Ready')??alternatives.find(r=>r.state==='Eligible')??alternatives[0]
   const checked=current?.[1].observed_at
-  const command=(outcome===status.yes||outcome===status.no)&&commands.get(service.id)
+  const command=(outcome===status.yes||outcome===status.no)&&service.source
 
   return <section className="am" ref={frame} aria-label="Machine sign-ins" aria-busy={busy}>
     <div className="amHead">
@@ -99,7 +143,9 @@ function SignIns({app}:{app:App}){
         <h2>CLI sign-ins</h2>
         <p className="caption">{fleet?'Compare the latest status on connected machines.':'Checking this computer only. Peer checks require all-in access.'}</p>
       </div>
-      <button className="btn" disabled={busy} onClick={()=>void load({op:'accessReport',refresh:true})}>
+      <button className="btn" disabled={busy}
+        title="Antigravity may contact Google to verify sign-in. No model calls or credential forwarding."
+        onClick={()=>void load({op:'accessReport',refresh:true})}>
         <RefreshCw className={busy?'spin':''} size={14}/>Refresh sign-ins</button>
     </div>
     {error&&<p role="alert" className="errorBox">Unable to refresh sign-ins.{data?' Showing the previous snapshot.':''}</p>}
@@ -130,7 +176,7 @@ function SignIns({app}:{app:App}){
             <tbody>{services.map(s=><tr key={s.id}>
               <th scope="row"><div className="amName"><Brand id={s.mark} size={18}/><b>{s.label}</b></div></th>
               {visible.map(([id,m])=>{
-                const value=result(m,m.providers[s.id],app.now)
+                const value=result(m,s,app.now)
                 return <td key={id}>
                   <button className={'amCell '+value.tone} aria-pressed={s===service&&current[0]===id}
                     aria-label={s.label+' · '+machine(id)+' · '+value.name} title={value.detail}
@@ -150,9 +196,16 @@ function SignIns({app}:{app:App}){
             <p>{outcome.detail}</p>
             {command&&<small>Source · <code>{command}</code></small>}
             {checked!=null&&<small>Last reading · {absolute(checked)}</small>}
+            {outcome!==status.yes&&outcome!==status.missing&&<SignInSteps
+              key={JSON.stringify([service.id,current[0],outcome.name])} service={service} host={current[0]}
+              show={outcome===status.no&&!other} canCheck={!!service.source&&outcome!==status.unsupported}/>}
           </div>
           <div>
             <h3>Workers on signed-in machines</h3>
+            {other&&outcome!==status.yes&&<p className="amAlternative">
+              <Brand id={service.mark} size={15}/>
+              <span>Already signed in on <b>{other.host==='local'?'this computer':other.host}</b>. Inspect its worker before starting another sign-in.</span>
+            </p>}
             {routes.length?routes.map(route=>
               <button key={route.id} className="amRoute" aria-label={'Inspect '+route.id+' on '+machine(route.host)}
                 onClick={()=>app.open({type:'agent',id:route.id})}>

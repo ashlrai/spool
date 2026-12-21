@@ -83,6 +83,10 @@ spool --pool spool-demo/pool.json team status
 spool --pool spool-demo/pool.json team project .
 ```
 
+`team project .` is optional. Run it in a checkout with a [supported
+instruction file](docs/team.md#review-instructions-from-a-checkout) such as
+`CONTRIBUTING.md`.
+
 For your own project, [review and share the context](docs/team.md), then
 connect each assistant with [its own MCP configuration](docs/team-mcp.md).
 The desktop **Agents** view shows the relationships, mailbox and delivery

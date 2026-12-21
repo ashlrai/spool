@@ -122,6 +122,13 @@ fn obsolete(team: &Team, packet: &Packet) -> Vec<String> {
 }
 
 fn merge(team: &mut Team, packet: &Packet, removed: &[String], at: u64) -> Result<bool> {
+    // A project with no files left may still need review of previously imported notes.
+    if packet.project.is_some() && packet.memories.is_empty() && removed.is_empty() {
+        let names = PROJECT_FILES.map(|(name, _)| name).join(", ");
+        anyhow::bail!(
+            "No project instructions found. Run 'spool team project PATH' on a folder containing at least one nonempty file from this list ({names})."
+        );
+    }
     ensure!(
         packet.version == 1
             && (!packet.agents.is_empty() || !packet.memories.is_empty() || !removed.is_empty())

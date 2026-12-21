@@ -5,7 +5,7 @@ use std::{fs, path::Path, process::Command};
 const CASES: &str = "examples/community/cases.json";
 const SEEDS: &str = include_str!("../examples/community/cases.json");
 
-fn invoke(root: &Path, args: &[&str], expected: i32) -> Vec<u8> {
+fn run(root: &Path, args: &[&str], expected: i32) -> std::process::Output {
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(root)
         .args(args)
@@ -15,7 +15,18 @@ fn invoke(root: &Path, args: &[&str], expected: i32) -> Vec<u8> {
     if expected == 2 {
         assert!(out.stdout.is_empty(), "partial export {args:?}");
     }
-    out.stdout
+    out
+}
+
+fn invoke(root: &Path, args: &[&str], expected: i32) -> Vec<u8> {
+    run(root, args, expected).stdout
+}
+
+fn refusal(root: &Path, args: &[&str]) -> String {
+    let stderr = String::from_utf8(run(root, args, 2).stderr).unwrap();
+    assert!(!stderr.contains("PRIVATE") && !stderr.contains(root.to_string_lossy().as_ref()));
+    let reply: Value = serde_json::from_str(&stderr).unwrap();
+    reply["error"].as_str().unwrap().to_owned()
 }
 
 fn cli(root: &Path, args: &[&str]) -> Value {
@@ -29,6 +40,79 @@ fn first_open() -> Option<String> {
         .iter()
         .find(|(_, v)| v.is_null())
         .map(|(k, _)| k.clone())
+}
+
+#[test]
+fn first_run_demo_retries_preserve_the_reviewed_case_and_hide_private_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("PRIVATE workspace")).unwrap();
+    let path = "PRIVATE workspace/case.json";
+    let demo = ["community", "demo", "--out", path];
+    let record = cli(root, &demo);
+    let original = fs::read(root.join(path)).unwrap();
+    let retry = refusal(root, &demo);
+    assert!(
+        retry.contains("already exists")
+            && retry.contains("new filename")
+            && retry.contains("--out")
+    );
+    assert_eq!(
+        refusal(root, &["community", "check", path, "--out", path]),
+        retry
+    );
+    assert_eq!(fs::read(root.join(path)).unwrap(), original);
+    assert_eq!(cli(root, &["community", "check", path]), record);
+    let missing = refusal(
+        root,
+        &["community", "demo", "--out", "PRIVATE missing/case.json"],
+    );
+    assert!(missing.contains("--out") && missing.contains("directory"));
+    assert!(!root.join("PRIVATE missing").exists());
+    #[cfg(unix)]
+    {
+        let link = "PRIVATE workspace/link";
+        std::os::unix::fs::symlink("missing", root.join(link)).unwrap();
+        assert_eq!(refusal(root, &["community", "demo", "--out", link]), retry);
+        assert!(root.join(link).is_symlink());
+        assert!(!root.join("PRIVATE workspace/missing").exists());
+    }
+}
+
+#[test]
+fn first_run_empty_project_lists_supported_files_without_changing_the_team() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let prep = cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let pool = prep["pool"].as_str().unwrap();
+    cli(root, &["--pool", pool, "team", "init"]);
+    let revision = || cli(root, &["--pool", pool, "team", "status"])["revision"].clone();
+    let initial = revision();
+    let notes = "PRIVATE project";
+    fs::create_dir(root.join(notes)).unwrap();
+    fs::write(root.join(notes).join("README.md"), "PRIVATE_IGNORE").unwrap();
+    fs::write(root.join(notes).join("SPOOL.md"), "  \n").unwrap();
+    let msg = refusal(root, &["--pool", pool, "team", "project", notes]);
+    assert!(msg.contains("nonempty") && msg.contains("team project"));
+    for name in [
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        "GROK.md",
+        "SPOOL.md",
+        "CONTRIBUTING.md",
+    ] {
+        assert!(msg.contains(name));
+    }
+    fs::write(root.join("empty.json"), r#"{"version":1}"#).unwrap();
+    assert_eq!(
+        refusal(root, &["--pool", pool, "team", "import", "empty.json"]),
+        "empty or oversized import"
+    );
+    assert_eq!(revision(), initial);
 }
 
 #[test]

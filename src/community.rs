@@ -23,6 +23,10 @@ use std::{
 const CASES: &str = "examples/community/cases.json";
 const INCLUDED: &str = include_str!("../examples/community/cases.json");
 const LIMIT: u64 = 4096;
+const OUTPUT_EXISTS: &str =
+    "Output already exists. Choose a new filename for --out or omit --out to print the result.";
+const OUTPUT_FAILED: &str =
+    "Could not save output. Choose a new filename in an existing writable directory for --out.";
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -219,14 +223,24 @@ impl Packet {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            // Errors from tempfile can include private workspace paths.
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)
+                .ok()
+                .context(OUTPUT_FAILED)?;
             if patch {
-                tmp.write_all(&self.diff()?)?;
+                tmp.as_file_mut().write_all(&self.diff()?)?;
             } else {
-                writeln!(tmp, "{record}")?;
+                writeln!(tmp.as_file_mut(), "{record}")?;
             }
             tmp.as_file().sync_all()?;
-            tmp.persist_noclobber(path)?;
+            tmp.persist_noclobber(&path).map_err(|e| {
+                if e.error.kind() == io::ErrorKind::AlreadyExists || path.symlink_metadata().is_ok()
+                {
+                    anyhow::anyhow!(OUTPUT_EXISTS)
+                } else {
+                    anyhow::anyhow!(OUTPUT_FAILED)
+                }
+            })?;
         } else if patch {
             io::stdout().lock().write_all(&self.diff()?)?;
             return Ok(Value::Null);
@@ -444,7 +458,17 @@ pub fn run(command: Command, pool: &Path) -> Result<Value> {
             writeln!(io::stdout().lock(), "{}", challenge(&id)?.prompt())?;
             Ok(Value::Null)
         }
-        Command::Demo { challenge, out } => demo(challenge)?.emit(Output { patch: false, out }),
+        Command::Demo { challenge, out } => {
+            // Skip the offline worker on a retry. The final persist still guards against races.
+            if let Some(path) = &out {
+                match path.symlink_metadata() {
+                    Ok(_) => anyhow::bail!(OUTPUT_EXISTS),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => anyhow::bail!(OUTPUT_FAILED),
+                }
+            }
+            demo(challenge)?.emit(Output { patch: false, out })
+        }
         Command::Prepare {
             challenge: id,
             dir,

@@ -18,6 +18,7 @@ VERSIONS = {
     "codex": "codex-cli 0.179.0",
     "claude": "2.1.354 (Claude Code)",
     "devin": "devin 3000.17.27 (42de450d5a72)",
+    "agy": "1.6.1",
 }
 IN = {"state": "signed_in", "evidence": "status"}
 OUT = {"state": "signed_out", "evidence": "status"}
@@ -47,6 +48,8 @@ class Readiness(unittest.TestCase):
             ("codex", 0, "Logged in using ChatGPT", IN),
             ("codex", 0, "WARNING: proceeding, could not create PATH PRIVATE\nLogged in using an API key - PRIVATE", IN),
             ("codex", 1, "Not logged in", OUT),
+            ("agy", 0, "Signed in as PRIVATE (PRIVATE ACCOUNT)", IN),
+            ("agy", 1, "Error: not signed in; run 'agy login' to sign in", OUT),
             ("claude", 0, '{"loggedIn":true,"email":"PRIVATE_MAIL","orgName":"PRIVATE"}', IN),
             ("claude", 1, '{"loggedIn":false,"authMethod":"none","configDirectory":"PRIVATE"}', OUT),
             ("devin", 0, "Logged in as PRIVATE_ACCOUNT\n  Organization: PRIVATE", IN),
@@ -62,6 +65,11 @@ class Readiness(unittest.TestCase):
     def test_ambiguous_malformed_or_unsuccessful_status_never_claims_a_sign_in(self):
         for tool, code, text in [
             ("codex", 0, "Not logged in"), ("codex", 1, "Logged in using ChatGPT"),
+            ("agy", 0, "Error: not signed in; run 'agy login' to sign in"),
+            ("agy", 1, "Signed in as PRIVATE"),
+            ("agy", 1, "Error: could not verify credentials: network unavailable"),
+            ("agy", 0, "Signed in as PRIVATE\nError: not signed in"),
+            ("agy", 0, "Signed in as "),
             ("codex", 1, "Not logged in\nLogged in using ChatGPT"),
             ("codex", 1, "WARNING: keychain locked\nNot logged in"),
             ("codex", 0, "Logged in using ChatGPT\nNot logged in"),
@@ -88,8 +96,11 @@ class Readiness(unittest.TestCase):
             heading = "Setup" if tool == "devin" else "Commands"
             help_text = f"Usage: {tool} [OPTIONS]\n{heading}:\n  {group}  Sign in"
             sub_help = f"Usage: {tool} {group} [OPTIONS]\nCommands:\n  status [options]  Show status"
+            if tool == "agy":
+                help_text = "Usage of agy:\nAvailable subcommands:\n  login           Sign in to your account"
+                sub_help = "Usage: agy login [flags]\nFlags:\n  --status      Check current authentication status"
             status = {"codex": "Logged in using ChatGPT", "claude": '{"loggedIn":true}',
-                      "devin": "Logged in as PRIVATE"}[tool]
+                      "devin": "Logged in as PRIVATE", "agy": "Signed in as PRIVATE"}[tool]
             results = [(0, value) for value in (VERSIONS[tool], help_text, sub_help, status)]
             for stop in range(4):
                 responses = results.copy()
@@ -101,14 +112,15 @@ class Readiness(unittest.TestCase):
                             access.inspect(tool, 100)
                     else:
                         self.assertEqual(access.inspect(tool, 100), IN if stop == 3 else UNSUPPORTED)
+                    last = (group, "--status" if tool == "agy" else "status")
                     self.assertEqual([call.args[2] for call in run.call_args_list],
-                                     [("--version",), ("--help",), (group, "--help"), (group, "status")][:stop+1])
+                                     [("--version",), ("--help",), (group, "--help"), last][:stop+1])
                     self.assertTrue(all(call.args[0] == exe for call in run.call_args_list))
 
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
             self.assertEqual(access.observe()["providers"], {tool: MISSING for tool in access.PROVIDERS})
-            for name in ("agy", "gemini", "grok"):
+            for name in ("gemini", "grok"):
                 self.stub(name)
             report = access.observe()
             self.assertEqual(set(report), {"version", "platform", "observed_at", "providers"})
@@ -117,6 +129,22 @@ class Readiness(unittest.TestCase):
             for name, row in report["providers"].items():
                 self.assertEqual(row, MISSING if name in VERSIONS else UNSUPPORTED)
             run.assert_not_called()
+
+    def test_antigravity_only_uses_an_advertised_status_flag(self):
+        exe = self.stub("agy")
+        root = "Usage of agy:\nAvailable subcommands:\n  login   Sign in"
+        for wrong in ("Examples:\n  --status   Check", "Flags:\n  --status-remote   Check",
+                      "Commands:\n  status    Login", "Flags:\n  --no-browser   Sign in"):
+            steps = [(0, VERSIONS["agy"]), (0, root), (0, "Usage: agy login [flags]\n" + wrong)]
+            with patch.object(access, "run", side_effect=steps) as run:
+                self.assertEqual(access.inspect("agy", 100), UNSUPPORTED)
+                self.assertEqual(run.call_count, 3)
+        with patch.object(access.subprocess, "Popen") as start:
+            for args in (("login",), ("login", "status"), ("login", "--no-browser"),
+                         ("login", "--status", "--no-browser")):
+                with self.assertRaises(access.Unavailable):
+                    access.run(exe, "agy", args, self.root, time.monotonic()+2)
+            start.assert_not_called()
 
     def test_evidence_is_isolated_per_provider_and_exceptions_are_not_forwarded(self):
         def fake(tool, deadline):
@@ -172,6 +200,15 @@ class Readiness(unittest.TestCase):
     def test_stdin_reader_runs_synthetic_commands_and_never_forwards_identity_or_rows(self):
         for tool, version in VERSIONS.items():
             group = access.COMMANDS[tool][0]
+            if tool == "agy":
+                self.stub(tool).write_text(f"""#!/bin/sh
+if [ "$1" = --version ]; then echo '{version}'
+elif [ "$1" = --help ]; then printf 'Usage of agy:\\nAvailable subcommands:\\n  login  Sign in\\n' >&2
+elif [ "$1" = login ] && [ "$2" = --help ]; then printf 'Usage: agy login [flags]\\nFlags:\\n  --status  Check\\n' >&2
+elif [ "$1" = login ] && [ "$2" = --status ] && [ "$#" = 2 ]; then echo 'Signed in as PRIVATE'
+else exit 5; fi
+""")
+                continue
             script = f"""#!/bin/sh
 if [ "$1" = --version ]; then echo '{version}'
 elif [ "$1" = --help ]; then printf 'Usage: {tool}\\nCommands:\\n  {group}  command\\n'
@@ -192,5 +229,5 @@ elif [ "$1" = {group} ] && [ "$2" = status ] && [ "$#" = 2 ]; then
         self.assertNotIn(b"PRIVATE", proc.stdout)
         self.assertLess(len(proc.stdout), 1024)
         self.assertEqual(json.loads(proc.stdout)["providers"], {
-            "codex": IN, "claude": IN, "devin": OUT, "grok": MISSING, "agy": MISSING, "gemini": MISSING
+            "codex": IN, "claude": IN, "devin": OUT, "grok": MISSING, "agy": IN, "gemini": MISSING
         })

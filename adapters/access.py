@@ -24,6 +24,7 @@ COMMANDS = {
     "codex": ("login", rf"codex-cli {VERSION}"),
     "claude": ("auth", rf"{VERSION} \(Claude Code\)"),
     "devin": ("auth", rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?"),
+    "agy": ("login", VERSION),
 }
 SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
                if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
@@ -90,26 +91,34 @@ def environment(folder, status):
     return env
 
 
+def status_args(tool):
+    return COMMANDS[tool][0], "--status" if tool == "agy" else "status"
+
+
 def run(exe, tool, args, folder, deadline):
     group = COMMANDS[tool][0]
-    status = args == (group, "status")
+    status = args == status_args(tool)
     require(status or args in (("--version",), ("--help",), (group, "--help")))
     until = min(deadline, time.monotonic() + (5 if status else 3))
     require(until > time.monotonic())
     env = environment(folder, status)
     argv = [str(exe), *args]
     if MAC:
-        rule = "(version 1) (allow default) (deny network*)"
+        rule = "(version 1) (allow default)"
+        # Only the exact, advertised Antigravity status operation verifies
+        # its current sign-in with Google. Help probes stay offline.
+        if not (tool == "agy" and status):
+            rule += " (deny network*)"
         options = []
         if status:
             rule += ' (deny file-write* (subpath (param "PROFILE")))'
             options = ["-D", "PROFILE=" + env["HOME"]]
         argv = ["/usr/bin/sandbox-exec", *options, "-p", rule, *argv]
-    # Codex emits its status on stderr. A keychain or network failure on
-    # either stream must also prevent an apparent sign-out from being trusted.
+    # Antigravity prints both help pages on stderr. Codex emits its status
+    # there too. Errors on either stream invalidate a reported sign-out.
     child = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT if status else subprocess.DEVNULL,
+                             stderr=subprocess.STDOUT if status or tool == "agy" else subprocess.DEVNULL,
                              start_new_session=not WINDOWS,
                              creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
     limit = 16 * 1024 if status else 96 * 1024
@@ -148,7 +157,11 @@ def unique(pairs):
 
 def classify(tool, code, text):
     require(code in (0, 1) and text)
-    if tool == "claude":
+    if tool == "agy":
+        signed_in = bool(re.fullmatch(r"Signed in as [^\r\n]{1,512}", text))
+        signed_out = text == "Error: not signed in; run 'agy login' to sign in"
+        require((code == 0 and signed_in) or (code == 1 and signed_out))
+    elif tool == "claude":
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
         require(isinstance(data, dict) and type(data.get("loggedIn")) is bool)
         signed_in = data["loggedIn"]
@@ -184,12 +197,17 @@ def classify(tool, code, text):
 
 
 def advertised(text, usage, name):
-    if not re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
+    agy_root = usage == "agy" and text.startswith("Usage of agy:\n")
+    if not agy_root and not re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
         return False
     section = False
     headings = {"commands:", "subcommands:"}
     if usage == "devin":
         headings.add("setup:")
+    if agy_root:
+        headings.add("available subcommands:")
+    if usage == "agy login":
+        headings = {"flags:"}
     for line in text.splitlines():
         if line and not line[0].isspace():
             section = line.lower() in headings
@@ -217,9 +235,10 @@ def inspect(tool, deadline):
         # Some CLIs treat an unknown subcommand as a model prompt.
         if not advertised(command("--help")[1], tool, group):
             return result(evidence="unsupported")
-        if not advertised(command(group, "--help")[1], f"{tool} {group}", "status"):
+        args = status_args(tool)
+        if not advertised(command(group, "--help")[1], f"{tool} {group}", args[1]):
             return result(evidence="unsupported")
-        return classify(tool, *command(group, "status"))
+        return classify(tool, *command(*args))
 
 
 def observe():
