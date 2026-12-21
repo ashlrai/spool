@@ -28,7 +28,10 @@ spool plan mission.json --all-in --live
 
 * `init` works offline. `--track` installs measurement. `--connect` enables
   selected tracked workers on this machine. It accepts `codex`, [`agy`](providers.md#google-antigravity-cli),
-  `claude` and `grok` in a comma-separated list. Use `codex-dual` for a two-window
+  `claude`, `fable` and `grok` in a comma-separated list. For automated
+  [Claude Code usage](providers.md#claude-code-with-a-weekly-plan), select
+  `claude-cli` or `claude-cli-dual`. Connecting Fable also requires tracking
+  `fable`. Use `codex-dual` for a two-window
   account. Select `claude` for status-line events or `claude-web` for
   an account with a visible weekly meter. A signed-in browser does not
   establish CLI sign-in.

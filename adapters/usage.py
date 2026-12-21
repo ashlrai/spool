@@ -149,6 +149,7 @@ def normalize(data, provider, mappings, limit_id, group, now):
 
     windows = {}
     disabled = []
+    exhausted = False
     for source, target in mappings.items():
         window = limits[source]
         require(isinstance(window, dict))
@@ -168,6 +169,7 @@ def normalize(data, provider, mappings, limit_id, group, now):
             # remaining_amount alone gives no denominator for a percentage.
             require(window.get("disabled", False) is False)
             remaining = remaining_bps(window["remaining_fraction"], fraction=True)
+            exhausted = exhausted or window["remaining_fraction"] == 0
             reset = reset_seconds(window["reset_time"])
         require(type(reset) is int and now < reset <= 253402300799)  # through year 9999
         windows[target] = {"remaining_bps": remaining, "reset_at": reset}
@@ -175,7 +177,7 @@ def normalize(data, provider, mappings, limit_id, group, now):
     if disabled:
         # Only a simultaneous explicit zero in the same group justifies
         # this form. Never synthesize a reset for the disabled sibling.
-        require(any(w["remaining_bps"] == 0 for w in windows.values()))
+        require(exhausted)
         result["disabled_windows"] = disabled
     return result
 

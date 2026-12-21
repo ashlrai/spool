@@ -306,6 +306,9 @@ time.sleep(10)
         del short["reset_time"]
         args = (*AGY, "--map", "weekly=week")
         self.reject(data, *args)
+        # A fraction below one basis point still is not an explicit zero.
+        week["remaining_fraction"] = 0.00009
+        self.reject(data, *args)
         week["remaining_fraction"] = 0
         result = self.invoke(data, *args)
         self.assertEqual(result.returncode, 0)

@@ -89,7 +89,7 @@ enum Command {
         #[arg(long = "peer", requires = "model", value_name = "ALIAS[@PORT]=MODEL")]
         peers: Vec<String>,
         /// Configure collectors or dashboard windows without contacting providers.
-        #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","duet","fable","grok","glm","openai","anthropic"])]
+        #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","glm","openai","anthropic"])]
         track: Vec<String>,
         /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
         #[arg(long, requires = "track")]

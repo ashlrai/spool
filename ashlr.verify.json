@@ -6,7 +6,7 @@
     "bench/check.py", "adapters/test_worker.py", "tests/lab.rs", "tests/runtime.rs", "tests/patch.rs",
     "tests/feedback.rs", "examples/cycle-repair/check.py", "examples/cycle-repair/test_cycle_repair.py",
     "tests/agy.rs", "tests/queue.rs", "tests/handoff.rs", "tests/browser.rs", "tests/batch.rs", "tests/meter.rs",
-    "adapters/test_watch.py", "adapters/browser/read.test.js", "adapters/browser/worker.test.js"
+    "adapters/test_watch.py", "adapters/claude-usage/read.test.mjs", "adapters/claude-usage/package.json", "adapters/claude-usage/package-lock.json", "adapters/browser/read.test.js", "adapters/browser/worker.test.js"
   ],
   "commands": [
     {
@@ -26,7 +26,7 @@
       "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
     },
     {
-      "id": "dashboard", "kind": "test", "cmd": ["node", "--test", "adapters/browser/read.test.js", "adapters/browser/worker.test.js"],
+      "id": "dashboard", "kind": "test", "cmd": ["node", "--test", "adapters/browser/read.test.js", "adapters/browser/worker.test.js", "adapters/claude-usage/read.test.mjs"],
       "cwd": ".", "timeoutMs": 60000, "required": true, "profiles": ["merge", "deep"]
     },
     {

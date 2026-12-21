@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 LIMIT = 2 * 1024 * 1024
 LOCAL = {"local": 8000, "ollama": 11434}
@@ -241,6 +242,25 @@ def require_zero_usage(usage):
             require(type(value) is int and value == 0)
 
 
+def require_claude_builtins(plugins):
+    # Claude Code can report these even in safe mode. Treat paths as
+    # opaque metadata. Never open them or accept a custom plugin source.
+    allowed = {
+        "cc-plugin-agents-md",
+        "cc-plugin-telemetry",
+        "cc-plugin-privacy",
+        "cc-plugin-plugin-authoring",
+        "cc-plugin-verbs",
+    }
+    require(isinstance(plugins, list) and len(plugins) <= len(allowed))
+    for plugin in plugins:
+        require(isinstance(plugin, dict) and plugin.keys() == {"name", "source", "path"})
+        name, path = plugin["name"], plugin["path"]
+        require(isinstance(name, str) and name in allowed and plugin["source"] == name + "@builtin")
+        require(isinstance(path, str) and path.strip() and path.isprintable())
+        allowed.remove(name)
+
+
 def claude_result(text, code):
     """Validate one complete Claude Code stream. Never search generated text for errors."""
     # Split on LF only. Unicode line separators may occur inside JSON strings.
@@ -255,7 +275,8 @@ def claude_result(text, code):
         isinstance(session, str) and session and all(e["session_id"] == session for e in events)
     )
     require(init["type"] == "system" and init["subtype"] == "init")
-    require(init["tools"] == [] and init["mcp_servers"] == [] and init.get("plugins", []) == [])
+    require(init["tools"] == [] and init["mcp_servers"] == [])
+    require_claude_builtins(init.get("plugins", []))
     require(result["type"] == "result" and result["subtype"] == "success")
     require(type(result["num_turns"]) is int and result["num_turns"] in (0, 1))
     require(result["permission_denials"] == [] and result.get("deferred_tool_use") is None)
@@ -466,7 +487,19 @@ def cli_request(args, task, role, tmp):
         ]
         if args.quota_events:
             argv.extend(["--output-format", "stream-json", "--verbose"])
-        if provider == "glm":
+        if provider == "claude" and sys.platform == "darwin":
+            # Claude Code needs USER for its macOS sign-in. Resolve the
+            # executing account locally, even when the worker runs over SSH.
+            import pwd
+
+            error = "macOS account name unavailable"
+            try:
+                user = pwd.getpwuid(os.geteuid()).pw_name
+            except (KeyError, OSError):
+                raise Refusal(error) from None
+            require(user and user.strip() and user.isprintable(), error)
+            env["USER"] = user
+        elif provider == "glm":
             # GLM Coding Plan is for supported coding tools, not a general API.
             env.update(
                 ANTHROPIC_AUTH_TOKEN=key("ZAI_CODING_PLAN_KEY"),
@@ -542,6 +575,11 @@ def cli_request(args, task, role, tmp):
 
     # Stay in Spool's process group so the supervisor can terminate descendants.
     with tempfile.TemporaryFile(dir=tmp) as output:
+        # Transfer the remaining deadline to communicate(). A SIGALRM
+        # during its timeout cleanup can interrupt the kill/wait sequence
+        # and leave the caller waiting for the original child to exit.
+        started = time.monotonic()
+        remaining, _ = signal.setitimer(signal.ITIMER_REAL, 0)
         completed = subprocess.run(
             argv,
             input=prompt,
@@ -549,9 +587,14 @@ def cli_request(args, task, role, tmp):
             stderr=subprocess.DEVNULL,
             cwd=cwd,
             env=env,
-            timeout=args.timeout,
+            timeout=remaining or args.timeout,
             check=not args.quota_events,
         )
+        if remaining:
+            left = remaining - (time.monotonic() - started)
+            if left <= 0:
+                deadline()
+            signal.setitimer(signal.ITIMER_REAL, left)
         # A stream repeats the assistant reply in the final result.
         limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)

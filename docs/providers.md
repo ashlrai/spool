@@ -99,6 +99,45 @@ APIs you intend to fund with credits. A successful check leaves sign-in,
 model compatibility, provider permissions, workspace trust, actual charges
 and available credit unverified. Invalid command arguments exit nonzero.
 
+## Claude Code with a weekly plan
+
+Use a signed-in Claude Code installation and Node.js 22 or newer. This
+optional collector uses Anthropic's [Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport)
+to run the built-in [`/usage` command](https://code.claude.com/docs/en/commands).
+Start with a new pool. The SDK is installed only in its reader directory.
+These commands collect usage and preview a job.
+
+```sh
+spool init claude-pool --all-in --track claude-cli,fable --connect claude,fable
+cd claude-pool
+npm ci --prefix ./claude-usage --omit=optional --ignore-scripts --no-audit --no-fund
+spool usage --table --refresh
+spool plan mission.json --live --all-in
+```
+
+Omit `fable` in both lists if your plan has no separate Fable row.
+Use `claude-cli-dual` instead of `claude-cli` when the report also
+includes an unscoped session limit. The weekly worker pins the
+[Sonnet alias](https://code.claude.com/docs/en/model-config). The Fable
+worker uses the Fable alias and shares the same account slot. Each Fable
+call consumes both the general and the Fable allowances. A Sonnet call
+uses the general allowance. If both are enabled, set `allow_resources`
+on each mission to control which models can see it.
+
+The reader asks the SDK for the command list before sending input. It
+requires exactly one built-in `usage` command. It accepts a single
+session with no tools or MCP servers, structured limits, a local
+`usage` result, zero model turns and zero API cost. CLI text is discarded.
+Missing required rows, unexpected limit types, enabled extra usage and
+unsupported CLI versions block the reader. Use a trusted installation.
+The report format is experimental. Model and surface labels can change.
+
+On macOS, the subscription worker derives `USER` from the executing OS
+account for CLI sign-in. It passes no ambient API keys or auth tokens.
+A worker probe checks prerequisites only. Use `claude auth status` in
+the same OS account to check sign-in. A working meter does not prove
+that any particular model can return a valid edit.
+
 ## Google Antigravity CLI
 
 Use a dedicated, trusted CLI profile signed into your subscription. Check

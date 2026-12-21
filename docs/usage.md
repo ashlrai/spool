@@ -36,6 +36,7 @@ units and reports any account pause. A dash means no usable reading.
 | Source | Setup | Evidence and limits |
 | --- | --- | --- |
 | [Codex app server](https://learn.chatgpt.com/docs/app-server) | `--track codex` | Fetches the `codex` bucket's primary window through `account/rateLimits/read`. Use `codex-dual` instead for accounts with a secondary window. An absent required window blocks the route. |
+| [Claude Code built-in usage](providers.md#claude-code-with-a-weekly-plan) | `--track claude-cli` or `--track claude-cli-dual` | Reads the weekly limit and optionally a session limit. Add `fable` for its scoped weekly balance. Requires the optional SDK install. |
 | [Google Antigravity CLI](https://antigravity.google/docs/cli/commands/usage/) | `--track agy` | Reads the Gemini Models five-hour and weekly buckets from `agy usage --json`. Both constrain the [optional Google worker](providers.md#google-antigravity-cli). |
 | [Claude Code status line](https://code.claude.com/docs/en/statusline) | `--track claude` | Configures two passive windows. Pipe fresh status-line events into the command below. The available fields depend on the plan and session. |
 | [Antigravity status line](https://antigravity.google/docs/cli/statusline/) | `usage.py antigravity` | Maps a named quota bucket with a remaining fraction and absolute reset. Counts without a denominator are refused. |

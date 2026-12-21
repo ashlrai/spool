@@ -442,7 +442,7 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
     for source in names {
         let provider = match source.as_str() {
             "codex-dual" => "codex",
-            "claude-web" => "claude",
+            "claude-web" | "claude-cli" | "claude-cli-dual" => "claude",
             other => other,
         };
         ensure!(
@@ -491,8 +491,7 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                 command.extend(["--group".into(), "Gemini Models".into()]);
             }
             "claude" => {
-                // Claude sends limits passively on its status line.
-                if source != "claude-web" {
+                if matches!(source.as_str(), "claude" | "claude-cli-dual") {
                     map("five_hour", "claude-short");
                 }
                 map("seven_day", "claude-week");
@@ -516,7 +515,24 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
         if let Some(group) = pool.groups.get_mut(provider) {
             group.windows = windows.clone();
         }
-        if matches!(provider, "codex" | "agy" | "glm") {
+        let claude_cli = matches!(source.as_str(), "claude-cli" | "claude-cli-dual");
+        if claude_cli {
+            let reader = script.with_file_name("claude-usage").join("read.mjs");
+            command = vec![
+                "node".into(),
+                reader.to_str().context("expected UTF-8 path")?.into(),
+            ];
+            if source == "claude-cli-dual" {
+                command.push("--dual".into());
+            }
+            // Collect all tracked Claude balances in one call. Fable is a
+            // separate model allowance, never a gate on the entire group.
+            if names.iter().any(|id| id == "fable") {
+                command.push("--fable".into());
+                windows.push("fable".into());
+            }
+        }
+        if claude_cli || matches!(provider, "codex" | "agy" | "glm") {
             pool.collectors.insert(
                 provider.into(),
                 Collector {

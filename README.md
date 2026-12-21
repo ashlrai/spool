@@ -65,6 +65,8 @@ The table shows provider percentages, time to reset and remaining local
 units. Omit `--table` for JSON. No model work is started.
 To enable Gemini for engineering tasks, [connect Antigravity](docs/providers.md#google-antigravity-cli).
 Both short and weekly balances constrain dispatch.
+[Claude Code](docs/providers.md#claude-code-with-a-weekly-plan) can also
+report usage directly, including a separate weekly Fable allowance.
 
 [Read usage in background tabs](docs/browser.md) for Grok, Claude, Duet
 and organization grants. [Usage tracking](docs/usage.md) also supports GLM

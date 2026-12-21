@@ -9,3 +9,4 @@ target/
 /spool-demo/
 /spool-home/
 /cycle-demo/
+node_modules/

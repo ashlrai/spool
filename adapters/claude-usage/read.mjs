@@ -1,0 +1,218 @@
+// Opt-in collector for the local Claude Code /usage command. The SDK
+// negotiates command availability before the input stream is opened.
+import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+function check(value) {
+  if (!value) throw new Error("No reliable Claude usage observation");
+}
+
+const empty = (v) => v && typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length;
+const none = (v) => Array.isArray(v) && !v.length;
+
+function reading(row, now) {
+  const percent = row.percent;
+  check(Number.isFinite(percent) && percent >= 0 && percent <= 100);
+  check(
+    typeof row.resets_at === "string" &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+        row.resets_at,
+      ),
+  );
+  const day = row.resets_at.slice(0, 10);
+  check(new Date(day).toISOString().slice(0, 10) === day);
+  const reset = Math.floor(Date.parse(row.resets_at) / 1000);
+  check(Number.isSafeInteger(reset) && reset > now);
+  return { remaining_bps: Math.floor(10000 - percent * 100), reset_at: reset };
+}
+
+export function observation(report, options, now) {
+  const { session, rate_limits: rates } = report;
+  check(
+    session.total_cost_usd === 0 &&
+      session.total_api_duration_ms === 0 &&
+      session.total_lines_added === 0 &&
+      session.total_lines_removed === 0 &&
+      empty(session.model_usage),
+  );
+  check(Array.isArray(rates.limits) && rates.limits.length <= 32);
+  check(rates.extra_usage == null || rates.extra_usage.is_enabled === false);
+  const windows = {};
+  for (const row of rates.limits) {
+    const scope = row.scope;
+    let id;
+    if (row.kind === "weekly_all" && scope == null) {
+      id = "claude-week";
+    } else if (row.kind === "session" && scope == null && options.dual) {
+      id = "claude-short";
+    } else if (
+      row.kind === "weekly_scoped" &&
+      scope?.model?.display_name === "Fable" &&
+      scope.surface == null
+    ) {
+      // The default CLI template is pinned to Sonnet. A separate Fable
+      // action shares the account window and must also fit its own cap.
+      if (!options.fable) continue;
+      id = "fable";
+    } else {
+      // Refuse unknown limits, including a newly introduced session cap.
+      throw new Error("Unmapped usage window");
+    }
+    check(!Object.hasOwn(windows, id));
+    windows[id] = reading(row, now);
+  }
+  check(
+    windows["claude-week"] &&
+      (!options.dual || windows["claude-short"]) &&
+      (!options.fable || windows.fable),
+  );
+  return { version: 1, observed_at: now, windows };
+}
+
+export async function collect(query, options, config) {
+  let approve;
+  const gate = new Promise((done) => {
+    approve = done;
+  });
+  async function* input() {
+    if (await gate) {
+      yield {
+        type: "user",
+        session_id: "",
+        message: { role: "user", content: "/usage" },
+        parent_tool_use_id: null,
+      };
+    }
+  }
+  const stream = query({
+    prompt: input(),
+    options: {
+      ...config,
+      persistSession: false,
+      settingSources: [],
+      tools: [],
+      strictMcpConfig: true,
+      permissionMode: "dontAsk",
+      extraArgs: { "safe-mode": null, restricted: null, "no-chrome": null },
+    },
+  });
+  let timer;
+  const run = async () => {
+    const commands = await stream.supportedCommands();
+    const matches = commands.filter(
+      (item) => item.name === "usage" || item.aliases?.includes("usage"),
+    );
+    check(matches.length === 1 && matches[0].name === "usage" && matches[0].builtin === true);
+    approve(true);
+    const allowed = new Set([
+      "cc-plugin-agents-md",
+      "cc-plugin-telemetry",
+      "cc-plugin-privacy",
+      "cc-plugin-plugin-authoring",
+      "cc-plugin-verbs",
+    ]);
+    let session;
+    let report;
+    for await (const event of stream) {
+      check(typeof event.session_id === "string" && event.session_id.length);
+      if (!session) {
+        check(
+          event.type === "system" &&
+            event.subtype === "init" &&
+            none(event.tools) &&
+            none(event.mcp_servers),
+        );
+        check(
+          (event.plugins ?? []).every(
+            (p) =>
+              typeof p.name === "string" &&
+              allowed.delete(p.name) &&
+              p.source === p.name + "@builtin",
+          ),
+        );
+        session = event.session_id;
+        continue;
+      }
+      check(event.session_id === session);
+      if (event.type === "assistant") {
+        check(!report && event.usage_report && !event.error && !event.parent_tool_use_id);
+        report = event.usage_report;
+        continue;
+      }
+      check(
+        report &&
+          event.type === "result" &&
+          event.subtype === "success" &&
+          event.local_command === "usage" &&
+          event.is_error === false &&
+          event.num_turns === 0 &&
+          event.total_cost_usd === 0 &&
+          event.duration_api_ms === 0 &&
+          event.usage?.input_tokens === 0 &&
+          event.usage?.output_tokens === 0 &&
+          empty(event.modelUsage) &&
+          none(event.permission_denials),
+      );
+      return observation(report, options, Math.floor(Date.now() / 1000));
+    }
+    throw new Error("Missing result");
+  };
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Timed out")), 15000);
+    });
+    return await Promise.race([run(), timeout]);
+  } finally {
+    clearTimeout(timer);
+    approve(false);
+    stream.close();
+  }
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  check(
+    args.every((a) => a === "--dual" || a === "--fable") && new Set(args).size === args.length,
+  );
+  const { HOME, PATH } = process.env;
+  check(HOME && PATH && isAbsolute(HOME));
+  const binary = PATH.split(delimiter)
+    .filter(isAbsolute)
+    .map((dir) => join(dir, "claude"))
+    .find((path) => {
+      try {
+        accessSync(path, constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  check(binary);
+  const { query } = await import("@anthropic-ai/claude-agent-sdk");
+  const cwd = mkdtempSync(join(tmpdir(), "spool-claude-"));
+  try {
+    const sample = await collect(
+      query,
+      { dual: args.includes("--dual"), fable: args.includes("--fable") },
+      {
+        cwd,
+        env: { HOME, PATH, USER: userInfo().username },
+        pathToClaudeCodeExecutable: binary,
+      },
+    );
+    process.stdout.write(JSON.stringify(sample) + "\n");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  main().catch(() => {
+    process.stderr.write(
+      "No reliable Claude usage report. Check the CLI, SDK, account and window profile.\n",
+    );
+    process.exitCode = 1;
+  });
+}

@@ -5,7 +5,23 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, os::unix::fs::DirBuilderExt, path::Path};
 
-pub const CONNECTABLE: [&str; 4] = ["codex", "claude", "grok", "agy"];
+pub const CONNECTABLE: [&str; 5] = ["codex", "claude", "fable", "grok", "agy"];
+const CLAUDE_INSTALL: &str =
+    "npm ci --prefix ./claude-usage --omit=optional --ignore-scripts --no-audit --no-fund";
+const CLAUDE_USAGE: [(&str, &str); 3] = [
+    (
+        "read.mjs",
+        include_str!("../adapters/claude-usage/read.mjs"),
+    ),
+    (
+        "package.json",
+        include_str!("../adapters/claude-usage/package.json"),
+    ),
+    (
+        "package-lock.json",
+        include_str!("../adapters/claude-usage/package-lock.json"),
+    ),
+];
 const WORKER: &str = include_str!("../adapters/worker.py");
 const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
 // Compare bytes instead of importing a model's proposed Python program.
@@ -327,16 +343,39 @@ pub fn init(
         &peers,
     );
     crate::meter::configure(&mut pool, &root.join("usage.py"), track)?;
-    if all_in {
-        // A group limit is cumulative across resets. Keep the small default
-        // for untracked accounts. For monitored accounts let each fresh
-        // window, including the final 0.01%, control placement.
-        for key in ["claude", "glm"] {
+    let claude_cli = pool.collectors.contains_key("claude");
+    if claude_cli {
+        // One subscription shares slots and general usage. Pin the model so
+        // a CLI default cannot spend Fable's allowance through another alias.
+        if pool.windows.contains_key("fable") {
+            let mut worker = pool.resources["claude"].clone();
+            worker.windows.push("fable".into());
+            worker.command.extend(["--model".into(), "fable".into()]);
+            pool.resources.insert("fable".into(), worker);
+            pool.actions.insert(
+                "fable".into(),
+                Action {
+                    writer: "fable".into(),
+                    ..pool.actions["claude"].clone()
+                },
+            );
+        }
+        for key in ["claude", "studio-claude"] {
             pool.resources
                 .get_mut(key)
                 .unwrap()
                 .command
-                .push("--quota-events".into());
+                .extend(["--model".into(), "sonnet".into()]);
+        }
+    }
+    if all_in {
+        // A group limit is cumulative across resets. Keep the small default
+        // for untracked accounts. For monitored accounts let each fresh
+        // window, including the final 0.01%, control placement.
+        for key in ["claude", "glm", "fable"] {
+            if let Some(worker) = pool.resources.get_mut(key) {
+                worker.command.push("--quota-events".into());
+            }
         }
         for group in pool.groups.values_mut().filter(|g| !g.windows.is_empty()) {
             group.limit = u64::from(u32::MAX);
@@ -348,11 +387,16 @@ pub fn init(
         }
     }
     for id in connect {
+        let r = pool
+            .resources
+            .get_mut(id)
+            .context("--connect requires a tracked CLI account")?;
         ensure!(
-            all_in && CONNECTABLE.contains(&id.as_str()) && !pool.groups[id].windows.is_empty(),
+            all_in
+                && CONNECTABLE.contains(&id.as_str())
+                && !pool.groups[&r.group].windows.is_empty(),
             "--connect requires a tracked CLI account"
         );
-        let r = pool.resources.get_mut(id).context("missing CLI template")?;
         ensure!(r.disabled, "duplicate connected account");
         r.disabled = false;
     }
@@ -371,6 +415,13 @@ pub fn init(
         .create(&root)
         .context("choose a new directory under an existing parent")?;
     fs::write(&script, WORKER)?;
+    if claude_cli {
+        let dir = root.join("claude-usage");
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        for (name, content) in CLAUDE_USAGE {
+            fs::write(dir.join(name), content)?;
+        }
+    }
     fs::write(root.join("usage.py"), include_str!("../adapters/usage.py"))?;
     fs::write(
         root.join("visible.py"),
@@ -392,7 +443,7 @@ pub fn init(
     fs::write(root.join("check.py"), CHECK)?;
     fs::write(
         root.join(".gitignore"),
-        ".spool/\npool.json\nbrowser.json\n",
+        ".spool/\npool.json\nbrowser.json\nclaude-usage/node_modules/\n",
     )?;
     mission.snapshot(&root)?;
     mission.verifier(&root)?;
@@ -413,7 +464,7 @@ pub fn init(
         "track":track,"all_in":all_in,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
         "enabled": pool.resources.iter().filter(|(_, r)| !r.disabled).map(|(id, _)| id).collect::<Vec<_>>(),
         "peers":peer_info, "worker": script, "worker_sha256":digest(WORKER.as_bytes()), "contacted":false,
-        "next": if !connect.is_empty() { "spool usage --table --refresh".to_string() } else if model.is_some() { format!("spool plan mission.json --action {} --live", pool.default) } else { "spool pool".into() },
+        "next": if claude_cli { CLAUDE_INSTALL.into() } else if !connect.is_empty() { "spool usage --table --refresh".to_string() } else if model.is_some() { format!("spool plan mission.json --action {} --live", pool.default) } else { "spool pool".into() },
         "team_plan": team.map(|_| "spool plan mission.json --action team --live --allow ssh")
     }))
 }
@@ -582,6 +633,13 @@ mod tests {
         assert_eq!(pool.collectors.len(), 1);
         assert_eq!(pool.windows.len(), 9);
         assert_eq!(pool.groups["claude"].windows, ["claude-week"]);
+        assert!(!pool.collectors.contains_key("claude"));
+        assert!(!pool.resources.contains_key("fable"));
+        assert!(!dir.join("claude-usage").exists());
+        assert_eq!(
+            &pool.resources["claude"].command[3..],
+            ["claude", "--allow-remote"]
+        );
         assert_eq!(pool.groups["openai"].windows, ["openai-grant"]);
         assert_eq!(pool.groups["anthropic"].windows, ["anthropic-grant"]);
         assert_eq!(pool.groups["grok"].windows, ["grok-week"]);
@@ -594,6 +652,189 @@ mod tests {
             assert!(dir.join(file).is_file());
         }
         assert!(pool.resources.values().all(|r| r.disabled));
+        Ok(())
+    }
+
+    fn cli_init(dir: &Path, args: &[&str]) -> Result<Value> {
+        use clap::Parser;
+        let argv = ["spool", "init", dir.to_str().unwrap()];
+        crate::app(crate::Cli::try_parse_from(
+            argv.into_iter().chain(args.iter().copied()),
+        )?)
+    }
+
+    #[test]
+    fn claude_cli_stages_only_the_selected_meter_offline() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir()?;
+        for (profile, dual, fable) in [
+            ("claude-cli", false, false),
+            ("claude-cli-dual", true, false),
+            ("claude-cli,fable", false, true),
+            ("fable,claude-cli-dual", true, true),
+        ] {
+            let dir = temp.path().join(format!("kit {profile}"));
+            let kit = cli_init(&dir, &["--track", profile])?;
+            assert_eq!(kit["contacted"], false);
+            assert_eq!(kit["enabled"], json!([]));
+            assert_eq!(kit["next"], CLAUDE_INSTALL);
+            let pool: Pool = read(&dir.join("pool.json"))?;
+            pool.validate()?;
+            let reader = dir.canonicalize()?.join("claude-usage");
+            assert_eq!(reader.metadata()?.permissions().mode() & 0o777, 0o700);
+            for (name, content) in CLAUDE_USAGE {
+                assert_eq!(fs::read_to_string(reader.join(name))?, content);
+            }
+            assert!(!reader.join("node_modules").exists());
+            assert!(
+                fs::read_to_string(dir.join(".gitignore"))?.contains("claude-usage/node_modules/")
+            );
+            let path = reader.join("read.mjs");
+            let mut command = vec!["node", path.to_str().unwrap()];
+            let mut windows = vec![];
+            if dual {
+                command.push("--dual");
+                windows.push("claude-short");
+            }
+            windows.push("claude-week");
+            assert_eq!(pool.groups["claude"].windows, windows);
+            assert_eq!(pool.groups["claude"].limit, 5);
+            if fable {
+                command.push("--fable");
+                windows.push("fable");
+            }
+            assert_eq!(pool.resources.contains_key("fable"), fable);
+            assert_eq!(pool.actions.contains_key("fable"), fable);
+            assert_eq!(pool.windows.len(), windows.len());
+            assert_eq!(
+                json!(pool.collectors),
+                json!({"claude":{
+                    "command":command,"env":["HOME"],"windows":windows
+                }})
+            );
+            for id in ["claude", "studio-claude"] {
+                assert_eq!(
+                    &pool.resources[id].command[3..],
+                    ["claude", "--allow-remote", "--model", "sonnet"]
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fable_requires_an_explicit_connection_and_one_claude_profile() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("kit");
+        for track in [
+            "claude,claude-cli",
+            "claude-web,claude-cli-dual",
+            "claude-cli,claude-cli-dual",
+            "claude-cli,claude-cli",
+            "claude-cli,fable,fable",
+        ] {
+            assert!(cli_init(&dir, &["--track", track]).is_err(), "{track}");
+        }
+        for track in [
+            "fable",
+            "claude,fable",
+            "claude-web,fable",
+            "claude-cli",
+            "claude-cli-dual",
+        ] {
+            assert!(
+                cli_init(&dir, &["--track", track, "--all-in", "--connect", "fable"]).is_err(),
+                "{track}"
+            );
+        }
+        let profile = "claude-cli,fable";
+        assert!(cli_init(&dir, &["--track", profile, "--connect", "fable"]).is_err());
+        assert!(
+            cli_init(
+                &dir,
+                &["--track", profile, "--all-in", "--connect", "fable,fable"]
+            )
+            .is_err()
+        );
+        assert!(!dir.exists());
+        for worker in ["fable", "claude"] {
+            let dir = temp.path().join(worker);
+            let kit = cli_init(&dir, &["--track", profile, "--all-in", "--connect", worker])?;
+            assert_eq!(kit["enabled"], json!([worker]));
+            let pool: Pool = read(&dir.join("pool.json"))?;
+            let permissions = crate::Permissions {
+                all_in: true,
+                ..Default::default()
+            };
+            for id in ["fable", "claude", "studio-claude"] {
+                assert_eq!(
+                    crate::health::authorize(&pool, &permissions, id).is_ok(),
+                    worker == id
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fable_spends_both_general_windows_and_its_own_balance() -> Result<()> {
+        use crate::store::Ledger;
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("kit");
+        let kit = cli_init(
+            &dir,
+            &[
+                "--track",
+                "claude-cli-dual,fable",
+                "--all-in",
+                "--connect",
+                "fable,claude",
+            ],
+        )?;
+        assert_eq!(kit["enabled"], json!(["claude", "fable"]));
+        let pool: Pool = read(&dir.join("pool.json"))?;
+        for (id, model) in [("claude", "sonnet"), ("fable", "fable")] {
+            let r = &pool.resources[id];
+            assert_eq!(r.group, "claude");
+            assert_eq!(pool.actions[id].writer, id);
+            assert_eq!(
+                &r.command[3..],
+                [
+                    "claude",
+                    "--allow-remote",
+                    "--model",
+                    model,
+                    "--quota-events"
+                ]
+            );
+            assert_eq!(r.env, ["HOME"]);
+        }
+        assert!(pool.resources["claude"].windows.is_empty());
+        assert_eq!(pool.resources["fable"].windows, ["fable"]);
+        assert_eq!(pool.groups["claude"].limit, u64::from(u32::MAX));
+        let mut ledger = Ledger::default();
+        let keys = ["fable".into()];
+        for id in ["fable", "claude-short", "claude-week"] {
+            assert!(ledger.clone().stage_at(&pool, &keys, 100).is_err());
+            assert_eq!(pool.windows[id].limit(), 10_000);
+            ledger
+                .usage
+                .observe(&pool, id, if id == "fable" { 1 } else { 2 }, 200, 100, 100)?;
+        }
+        assert!(
+            ledger
+                .clone()
+                .stage_at(&pool, &["claude".into(), "fable".into()], 100)
+                .is_err()
+        );
+        ledger.stage_at(&pool, &keys, 100)?;
+        assert!(ledger.stage_at(&pool, &keys, 100).is_err());
+        ledger.stage_at(&pool, &["claude".into()], 100)?;
+        assert_eq!(ledger.spent["claude"], 2);
+        for id in pool.windows.keys() {
+            assert_eq!(ledger.usage.remaining(&pool, id, 100)?, 0);
+        }
         Ok(())
     }
 

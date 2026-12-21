@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -76,6 +77,14 @@ pathlib.Path(os.environ["HOME"], "called").write_text(json.dumps([mode, args]))
 print("PRIVATE_STDERR", file=sys.stderr)
 print(%r)
 """ % json.dumps(ANSWER)
+
+
+def claude_builtins():
+    names = ("agents-md", "telemetry", "privacy", "plugin-authoring", "verbs")
+    return [
+        dict(name="cc-plugin-" + n, source=f"cc-plugin-{n}@builtin", path=f"/fixture/builtin/{n}")
+        for n in names
+    ]
 
 
 def claude_refusal():
@@ -183,6 +192,64 @@ class AdapterTests(unittest.TestCase):
                 self.assertTrue(set(flags) <= set(argv))
                 self.assertNotIn("--cloud", argv)
                 self.assertNotIn("--respect-workspace-trust", argv)
+
+    def test_only_macos_claude_uses_the_effective_os_username(self):
+        self.env.update(
+            USER="untrusted",
+            LOGNAME="untrusted",
+            ANTHROPIC_API_KEY="KEY_STUB",
+            ANTHROPIC_AUTH_TOKEN="KEY_STUB",
+            CLAUDE_CODE_OAUTH_TOKEN="KEY_STUB",
+            ANTHROPIC_BASE_URL="https://example.invalid",
+            ZAI_CODING_PLAN_KEY="glm-stub",
+        )
+        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=False)
+        with (
+            patch.dict(os.environ, self.env, clear=True),
+            patch.object(sys, "platform", "darwin"),
+            patch.object(os, "geteuid", return_value=1234),
+            patch("pwd.getpwuid") as lookup,
+            patch("subprocess.run") as run,
+        ):
+            lookup.return_value.pw_name = "fixture-user"
+            worker.cli_request(args, "task", "writer", self.home)
+            lookup.assert_called_once_with(1234)
+            self.assertEqual(
+                run.call_args.kwargs["env"],
+                {
+                    "HOME": str(self.home),
+                    "PATH": str(self.home),
+                    "LC_ALL": "en_US.UTF-8",
+                    "USER": "fixture-user",
+                },
+            )
+            lookup.reset_mock()
+            with patch.object(sys, "platform", "linux"):
+                worker.cli_request(args, "task", "writer", self.home)
+                self.assertNotIn("USER", run.call_args.kwargs["env"])
+            args.provider = "glm"
+            worker.cli_request(args, "task", "writer", self.home)
+            self.assertNotIn("USER", run.call_args.kwargs["env"])
+            lookup.assert_not_called()
+
+    def test_invalid_macos_username_is_private_and_stops_before_dispatch(self):
+        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=True)
+        with (
+            patch.dict(os.environ, self.env, clear=True),
+            patch.object(sys, "platform", "darwin"),
+            patch("pwd.getpwuid") as lookup,
+            patch("subprocess.run") as run,
+        ):
+            lookup.side_effect = [
+                KeyError("PRIVATE_STDERR"),
+                OSError("PRIVATE_STDERR"),
+                SimpleNamespace(pw_name=""),
+                SimpleNamespace(pw_name="PRIVATE_STDERR\n"),
+            ]
+            for _ in range(4):
+                with self.assertRaisesRegex(worker.Refusal, "^macOS account name unavailable$"):
+                    worker.cli_request(args, "task", "writer", self.home)
+            run.assert_not_called()
 
     def test_agy_requires_a_gemini_pin_and_strict_handshake(self):
         self.fake_cli("agy", """
@@ -315,7 +382,9 @@ if sys.stdin.readline():
         self.fake_cli(
             "claude",
             f"""
-import sys
+import os, sys
+assert ("USER" in os.environ) == (sys.platform == "darwin" and {provider!r} == "claude")
+assert os.environ.get("USER") != "DO_NOT_FORWARD"
 assert "--print" in sys.argv and "--verbose" in sys.argv
 assert sys.argv[sys.argv.index("--output-format")+1] == "stream-json"
 assert sys.argv[sys.argv.index("--tools")+1] == ""
@@ -330,6 +399,8 @@ sys.exit({code})
 
     def test_claude_terminal_quota_and_recovered_retry(self):
         init, limit, assistant, result = claude_refusal()
+        init["plugins"] = claude_builtins()
+        self.env["USER"] = "DO_NOT_FORWARD"
         retry = dict(type="system", subtype="api_retry", error="rate_limit", error_status=429)
         self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
         for name, stream in (
@@ -372,6 +443,34 @@ sys.exit({code})
         self.expect_failure(
             self.invoke_claude_stream([init, limit, forged, dict(ok, result=spoof)], code=0)
         )
+
+    def test_claude_stream_allows_only_known_builtin_metadata_without_tools(self):
+        init, limit, assistant, result = claude_refusal()
+        builtin = claude_builtins()[0]
+        for plugins in ([], [builtin]):
+            process = self.invoke_claude_stream([dict(init, plugins=plugins), limit, assistant, result])
+            self.assertEqual(process.returncode, 75, process.stderr)
+            self.assertEqual(process.stdout, QUOTA_RECEIPT)
+        for plugins in (
+            None,
+            builtin,
+            [builtin, builtin],
+            [dict(builtin, name="custom", source="custom@builtin")],
+            [dict(builtin, source=builtin["name"] + "@local")],
+            [dict(builtin, source="cc-plugin-privacy@builtin")],
+            [dict(builtin, path=None)],
+            [dict(builtin, path="PRIVATE_STDERR\n")],
+            [dict(builtin, hooks=[])],
+            [dict(name=builtin["name"], source=builtin["source"])],
+        ):
+            with self.subTest(plugins=plugins):
+                self.expect_failure(
+                    self.invoke_claude_stream([dict(init, plugins=plugins), limit, assistant, result])
+                )
+        for key in ("tools", "mcp_servers"):
+            changed = dict(init, plugins=claude_builtins())
+            changed[key] = ["custom"]
+            self.expect_failure(self.invoke_claude_stream([changed, limit, assistant, result]))
 
     def test_claude_ambiguous_or_malformed_streams_stay_failures(self):
         init, limit, assistant, result = claude_refusal()
@@ -442,6 +541,20 @@ sys.exit({code})
         self.assertNotIn("--verbose", argv)
         self.assertNotIn("--output-format", argv)
         self.expect_failure(self.invoke("claude", "--allow-remote", "--quota-events"))
+
+    def test_cli_transfers_the_remaining_deadline_without_resetting_the_clock(self):
+        args = SimpleNamespace(provider="codex", model=None, timeout=90, quota_events=False)
+        with (
+            patch.dict(os.environ, self.env, clear=True),
+            patch.object(worker.signal, "setitimer", return_value=(8.5, 0)) as alarm,
+            patch.object(worker.time, "monotonic", side_effect=[10, 12, 20, 29]),
+            patch("subprocess.run") as run,
+        ):
+            worker.cli_request(args, "task", "writer", self.home)
+            self.assertEqual(run.call_args.kwargs["timeout"], 8.5)
+            self.assertEqual([c.args[1] for c in alarm.call_args_list], [0, 6.5])
+            with self.assertRaises(TimeoutError):
+                worker.cli_request(args, "task", "writer", self.home)
 
     def test_worker_deadline(self):
         self.fake_cli("claude", "import time;time.sleep(30)")
