@@ -165,6 +165,45 @@ dispatchable balance stays zero. This can leave some usage unavailable
 until reset. Keep all processes sharing a ledger on the current version.
 Older binaries may reject the new charge totals and recovery receipts.
 
+### Reconcile an older reserve
+
+If the table shows a legacy reserve, inspect it offline. This step
+reads the private queue, its frozen inputs and the current ledger.
+It runs no workers, collectors or verifiers.
+
+```sh
+spool queue reconcile google-week
+```
+
+The preview reports how much lifetime spend can be attributed to
+unrelated groups. For example, a 12-unit reserve and 13 lifetime units
+with 8 proven unrelated units leave an upper bound of 5. Subtract from
+lifetime spend because some jobs may have run after the original reserve
+was recorded. The bound can only decrease during reconciliation.
+
+Spool checks the dispatches, replies, charges and verification results
+of completed single-action jobs from this pool scheduled with
+`--all-in --learn` and no additional grants. Verified and failed checks
+can both establish spend. Every group with an alias using this window
+stays fully counted. Direct runs, older pool configurations, unsettled
+outcomes and jobs with handoffs supply no deduction.
+
+**Only apply a preview if the queue and capacity ledger have always
+shared one history.** Older records cannot prove this on their own.
+Skip this operation if either was imported or restored separately.
+Review the counts and use the returned `preview_sha256` for that window.
+
+```sh
+spool queue reconcile google-week --apply-shared-history "$preview_sha256"
+```
+
+Pending reservations, inconsistent job evidence, missing readings or a
+changed preview prevent application. Reconciliation preserves actual
+charges, balances and completed returns. It clears an unfinished
+confirmation pair. Only two new qualifying `--rolling-return` polls
+after exhaustion can release capacity. Normal confirmation rules still
+apply. A second application of the old preview fails.
+
 ## Read a visible dashboard
 
 `spool init` includes `dashboard.py` and `visible.py`. On macOS they support
@@ -312,7 +351,11 @@ are outside this estimate.
 `pace.mix.groups` and `pace.mix.windows` show the hourly `budget` and
 `planned` debit in units for every applicable limit. Each dated limit gets
 one proportional target, rounded up to at least the cheapest whole call
-that fits. An undated limit keeps its remaining cap. A call must fit them
+that fits. When every enabled consumer of that balance loses access
+before its reset, the target uses the last such expiry. For example,
+a weekly balance usable by a single grant expiring in 30 minutes can
+fund the full remaining amount this hour. An alias with continuing access
+keeps the weekly horizon. An undated limit keeps its remaining cap. A call must fit them
 all. Uneven costs can leave unused units. A slot can run multiple jobs
 sequentially. Timing, actual provider costs and task eligibility still
 matter. The queue can exceed these hourly targets on useful work, subject

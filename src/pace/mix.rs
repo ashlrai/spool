@@ -1,6 +1,6 @@
 //! An hourly mix of standalone subscription and credit writers. Each worker
 //! estimate is an upper bound. Shared balances fund the mix only once.
-use super::{Pace, Source, demand, hourly};
+use super::{Pace, Source, Window, demand, hourly};
 use crate::spec::{Map, Pool};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -40,6 +40,46 @@ struct Writer<'a> {
     deadline: u64,
     target: u64,
     expiring: usize,
+}
+
+#[derive(Default)]
+struct LastUse<'a> {
+    groups: BTreeMap<&'a str, u64>,
+    windows: BTreeMap<&'a str, u64>,
+}
+
+// A balance with a distant reset can be spent sooner if every consumer
+// loses access before that reset. Include teams and temporarily unavailable
+// workers here: a busy slot or an empty renewable window can recover.
+fn last_use<'a>(pool: &'a Pool, workers: &Map<Pace>) -> LastUse<'a> {
+    let consumers: BTreeSet<_> = pool
+        .actions
+        .values()
+        .map(|a| a.readers.iter().chain([&a.writer]))
+        .filter(|keys| keys.clone().all(|id| workers.contains_key(id)))
+        .flatten()
+        .collect();
+    let mut last = LastUse::default();
+    for id in consumers {
+        let worker = &pool.resources[id];
+        let group = &pool.groups[&worker.group];
+        let windows = || group.windows.iter().chain(&worker.windows);
+        let until = windows()
+            .filter_map(|key| match pool.windows[key] {
+                Window::Expires { expires_at, .. } => Some(expires_at),
+                _ => None,
+            })
+            .chain(group.expires_at)
+            .min()
+            .unwrap_or(u64::MAX);
+        let end = last.groups.entry(&worker.group).or_default();
+        *end = (*end).max(until);
+        for key in windows() {
+            let end = last.windows.entry(key).or_default();
+            *end = (*end).max(until);
+        }
+    }
+    last
 }
 
 fn include<'a>(costs: &mut BTreeMap<&'a str, u64>, id: &'a str, units: u64) {
@@ -101,17 +141,21 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
             include(&mut window_costs, key, units);
         }
     }
+    let last = last_use(pool, workers);
     let mut groups: BTreeMap<_, _> = group_costs
         .into_iter()
         .map(|(id, cost)| {
             let (left, _, _) = source.group(pool, id, at);
-            (id, Budget::new(left, pool.groups[id].expires_at, at, cost))
+            // Undated account limits remain full cumulative caps.
+            let end = pool.groups[id].expires_at.map(|t| t.min(last.groups[id]));
+            (id, Budget::new(left, end, at, cost))
         })
         .collect();
     let mut windows: BTreeMap<_, _> = window_costs
         .into_iter()
         .map(|(id, cost)| {
             let (left, end) = source.window(pool, id, at);
+            let end = end.map(|t| t.min(last.windows[id]));
             (id, Budget::new(left, end, at, cost))
         })
         .collect();

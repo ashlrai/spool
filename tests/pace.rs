@@ -314,3 +314,107 @@ fn peer_substitution_replaces_raw_reset_and_pace_in_the_durable_plan() {
     assert_eq!(event["pace"]["spend_by"], plan["pace"]["spend_by"]);
     assert_eq!(event["pace"], before["pace"]["actions"]["a"]);
 }
+
+#[test]
+fn mix_uses_every_call_before_the_only_consumers_hard_expiry() {
+    for scoped in [false, true] {
+        let mut f = Fleet::new();
+        // 1% of 10,000 leaves 100 units, resetting a week from now.
+        f.pool["windows"]["week"]["limit"] = json!(10000);
+        f.pool["groups"]["a"]["windows"] = json!(["week"]);
+        f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
+        f.pool["resources"]["b"]["disabled"] = json!(true);
+        if scoped {
+            // An earlier model grant can also shorten an account budget.
+            // The disabled alias and its absent grant cannot spend it later.
+            f.pool["groups"]["a"]["expires_at"] = json!(f.at + 604800);
+            f.pool["windows"]["grant"] =
+                json!({"kind":"expires","limit":100,"expires_at":f.at+1800});
+            f.pool["resources"]["a"]["windows"] = json!(["grant", "week"]);
+            f.pool["resources"]["b"]["group"] = json!("a");
+        }
+        f.cli(&["observe"]);
+        let usage = f.cli(&["usage", "--pace"]);
+        assert_eq!(usage["windows"]["week"]["reset_at"], f.at + 604800);
+        let pace = &usage["pace"];
+        assert_eq!(pace["workers"]["a"]["spend_by"], f.at + 1800);
+        assert_eq!(pace["workers"]["a"]["next_hour"], 100);
+        let mix = &pace["mix"];
+        assert_eq!(mix["calls"], json!({"a":100}));
+        let all = json!({"budget":100,"planned":100});
+        assert_eq!(mix["groups"]["a"], all);
+        assert_eq!(mix["windows"]["week"], all);
+        if scoped {
+            assert_eq!(mix["windows"]["grant"], all);
+        }
+        assert_eq!(usage["spent"], json!({}));
+        assert!(!f.root.path().join("calls").exists());
+    }
+}
+
+#[test]
+fn mix_shares_one_target_through_the_last_consumers_expiry() {
+    for (first, last) in [("a", "b"), ("b", "a")] {
+        let mut f = Fleet::new();
+        f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":604800,"limit":100}});
+        for id in [first, last] {
+            f.pool["groups"][id]["windows"] = json!(["week"]);
+        }
+        f.pool["groups"][first]["expires_at"] = json!(f.at + 1800);
+        f.pool["groups"][last]["expires_at"] = json!(f.at + 8100);
+        f.pool["resources"][first]["units"] = json!(4);
+        let report = f.cli(&["usage", "--pace"]);
+        let mix = &report["pace"]["mix"];
+        // ceil(100 * 3600 / 8100) = 45. Spend 44 on the first writer
+        // and the remaining unit on the later one, in either ID order.
+        assert_eq!(mix["windows"]["week"], json!({"budget":45,"planned":45}));
+        assert_eq!(mix["calls"][first], 11);
+        assert_eq!(mix["calls"][last], 1);
+        assert_eq!(mix["groups"][first]["planned"], 44);
+        assert_eq!(mix["groups"][last]["planned"], 1);
+
+        // An undated consumer keeps the original weekly horizon.
+        f.pool["groups"][last]["expires_at"] = Value::Null;
+        let report = f.cli(&["usage", "--pace"]);
+        let mix = &report["pace"]["mix"];
+        assert_eq!(mix["windows"]["week"], json!({"budget":1,"planned":1}));
+        assert_eq!(mix["calls"][first], 0);
+        assert_eq!(mix["calls"][last], 1);
+    }
+}
+
+#[test]
+fn mix_does_not_treat_a_reset_or_an_alias_grant_as_a_shared_expiry() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({
+        "week":{"kind":"rolling","seconds":604800,"limit":100},
+        "grant":{"kind":"expires","expires_at":f.at+1800,"limit":30},
+        "short":{"kind":"rolling","seconds":1800,"limit":30}
+    });
+    f.pool["groups"]["a"]["windows"] = json!(["week"]);
+    f.pool["groups"]["b"]["windows"] = json!([]);
+    f.pool["resources"]["a"]["windows"] = json!(["grant"]);
+    f.pool["resources"]["b"]["group"] = json!("a");
+    f.pool["resources"]["b"]["windows"] = json!(["short"]);
+    for team_only in [false, true] {
+        if team_only {
+            // A consumer omitted from the solo mix can still use the
+            // balance after the other writer loses its grant.
+            f.pool["resources"]["c"] = f.pool["resources"]["a"].clone();
+            f.pool["resources"]["c"]["group"] = json!("b");
+            f.pool["resources"]["c"]["windows"] = json!([]);
+            f.pool["actions"]["b"] = json!({"writer":"c","readers":["b"]});
+        }
+        let report = f.cli(&["usage", "--pace"]);
+        let pace = &report["pace"];
+        assert_eq!(pace["workers"]["a"]["next_hour"], 30);
+        assert_eq!(pace["workers"]["b"]["next_hour"], 30);
+        assert_eq!(
+            pace["mix"]["windows"]["week"],
+            json!({"budget":1,"planned":1})
+        );
+        assert_eq!(pace["mix"]["groups"]["a"]["budget"], 100);
+        assert_eq!(pace["mix"]["calls"].get("b").is_none(), team_only);
+        assert!(!f.root.path().join("calls").exists());
+    }
+}

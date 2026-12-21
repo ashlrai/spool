@@ -114,7 +114,7 @@ impl Snapshot {
 // Require a clean sequence of completed attempts. In particular, the initial
 // action is not evidence for a substitute writer, and a quota stop is not a
 // verifier rejection. Reconstruct each checked snapshot from the saved reply.
-fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8> {
+pub(crate) fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8> {
     u8::try_from(trace_proof(pool, engine, rec, false)?.len()).ok()
 }
 

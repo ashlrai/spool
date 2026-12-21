@@ -4,12 +4,13 @@ A worker proposes one short array of integers for a missing case. A local
 checker must reproduce the expected result and a nearby control. The
 worker never supplies a command, a program or a test verdict.
 
-Three contracts ship with Spool.
+Spool includes four numerical contracts.
 
 | Contract | What the tests exercise |
 | --- | --- |
 | [Edges](../examples/discover/edges.py) | Nine reset and rounding boundaries derived from reviewed comparisons and constants in three adapters. Each case checks the boundary and adjacent values. |
 | [Usage](../examples/discover/usage_cases.py) | Six Google and Codex cases, including disabled windows, conflicting durations and reset timestamps. The checker calls the real reader on synthetic snapshots. |
+| [Returns](../examples/discover/returns.py) | Four cases for [legacy subscription reserves](usage.md#reconcile-an-older-reserve). The Rust test replays each case against the ledger, checks the lower of two readings and spends any returned units before repeating the readings. |
 | [Teams](../examples/discover/team_cases.py) | Five scheduling boundaries, including concurrent readers, slot reuse, weighted grants and repeated windows. An independent enumeration checks proposals. A Rust test replays the accepted arrays and controls through real CLI jobs and checks the ledger. |
 
 ## Verify the included examples offline
@@ -23,6 +24,7 @@ for suite in usage team; do
     --seed "$d/${suite}_cases.json"
 done
 python3 -I -S "$d/corpus.py" audit "$d/edges.py" --seed "$d/edges.json"
+python3 -I -S "$d/corpus.py" audit "$d/returns.py" --seed "$d/returns.json"
 cargo test --locked --test team_cases --test corpus --test feeds
 ```
 

@@ -106,14 +106,24 @@ impl Ledger {
             return;
         };
         let group = &pool.resources[key].group;
+        // A short meter can expire in flight. Give each unknown deadline
+        // the usual fallback so a longer sibling cannot mask it. Admission
+        // still requires all the readings to be fresh after this pause.
+        let fallback = at.saturating_add(300);
         let until = windows
             .into_iter()
-            .filter(|id| !self.unavailable.contains(*id))
-            .filter_map(|id| self.usage.window_deadline(pool, id, at, 0))
-            .chain(pool.groups[group].expires_at)
-            .filter(|end| *end > at)
+            .map(|id| {
+                if self.unavailable.contains(id) {
+                    return fallback;
+                }
+                self.usage
+                    .window_deadline(pool, id, at, 0)
+                    .filter(|end| *end > at)
+                    .unwrap_or(fallback)
+            })
+            .chain(pool.groups[group].expires_at.filter(|end| *end > at))
             .min()
-            .unwrap_or_else(|| at.saturating_add(300));
+            .unwrap_or(fallback);
         let pause = self.cooldowns.entry(group.clone()).or_default();
         *pause = (*pause).max(until);
     }
@@ -510,6 +520,75 @@ mod tests {
         l.clear_window("meter");
         l.pause_group(&p, "primary", 130);
         assert_eq!(l.paused_until("account", 130), Some(430));
+        Ok(())
+    }
+
+    fn two_window_pool() -> Pool {
+        let mut p = pool();
+        p.windows.insert(
+            "week".into(),
+            Window::Observed {
+                limit: 5,
+                max_age_seconds: 600,
+            },
+        );
+        p.groups.get_mut("account").unwrap().windows = vec!["week".into()];
+        p.validate().unwrap();
+        p
+    }
+
+    #[test]
+    fn short_reset_during_dispatch_does_not_pause_aliases_for_a_week() -> Result<()> {
+        let p = two_window_pool();
+        let mut l = Ledger::default();
+        l.usage.observe(&p, "week", 10_000, 604_900, 100, 100)?;
+        l.usage.observe(&p, "meter", 10_000, 110, 100, 100)?;
+        l.stage_at(&p, &["primary".into()], 108)?;
+        // The short window was current at reservation but expired before
+        // the provider's terminal quota response reached the coordinator.
+        l.pause_group(&p, "primary", 110);
+        let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
+        assert_eq!(l.paused_until("account", 110), Some(410));
+        l.stage_at(&p, &["backup".into()], 111)?;
+        assert!(l.stage_at(&p, &["alias".into()], 409).is_err());
+        assert_eq!(l.paused_until("account", 410), None);
+        assert!(l.stage_at(&p, &["primary".into()], 410).is_err());
+        assert_eq!(l.spent["account"], 1);
+        l.usage.observe(&p, "meter", 10_000, 500, 410, 410)?;
+        l.stage_at(&p, &["primary".into()], 410)?;
+        assert_eq!(l.spent["account"], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_sibling_deadlines_do_not_displace_earlier_resets_or_prior_pauses() -> Result<()> {
+        let p = two_window_pool();
+        let mut l = Ledger::default();
+        l.usage.observe(&p, "week", 10_000, 604_900, 100, 100)?;
+        l.pause_group(&p, "primary", 100); // missing
+        assert_eq!(l.paused_until("account", 100), Some(400));
+        l.usage.observe(&p, "meter", 10_000, 900, 100, 100)?;
+        l.block_window(
+            "meter",
+            MeterFailure {
+                at: 110,
+                passive: false,
+                disabled: true,
+            },
+        );
+        l.pause_group(&p, "primary", 110);
+        assert_eq!(l.paused_until("account", 110), Some(410));
+        l.clear_window("meter");
+        l.pause_group(&p, "primary", 130); // short stale, weekly still fresh
+        assert_eq!(l.paused_until("account", 130), Some(430));
+        l.pause_group(&p, "alias", 131);
+        l.pause_group(&p, "primary", 132);
+        assert_eq!(l.paused_until("account", 132), Some(604_900));
+
+        let mut early = Ledger::default();
+        early.usage.observe(&p, "week", 10_000, 200, 100, 100)?;
+        early.pause_group(&p, "primary", 100);
+        assert_eq!(early.paused_until("account", 100), Some(200));
         Ok(())
     }
 

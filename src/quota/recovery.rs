@@ -152,6 +152,76 @@ impl Policy {
         }
     }
 
+    /// Tighten a pre-upgrade ceiling without restoring capacity. The caller
+    /// supplies settled, same-pool charges from the very same ledger history.
+    /// Ignore every charge in a group with even one alias using this window.
+    pub(crate) fn reconcile(
+        &self,
+        id: &str,
+        ledger: &mut Ledger,
+        credited: &Map<u64>,
+        at: u64,
+    ) -> Result<Value> {
+        let groups = self.groups.get(id).context("untracked subscription")?;
+        ensure!(self.rolling.contains(id), "rolling recovery required");
+        ensure!(ledger.pending.is_empty(), "outstanding reservations");
+        ensure!(!ledger.unavailable.contains(id), "window unavailable");
+        let mut lifetime = 0_u64;
+        let mut unrelated = 0_u64;
+        for (group, &spent) in &ledger.spent {
+            lifetime = lifetime
+                .checked_add(spent)
+                .context("lifetime spend overflow")?;
+            if !groups.contains(group) {
+                unrelated = unrelated
+                    .checked_add(credited.get(group).copied().unwrap_or(0))
+                    .context("unrelated spend overflow")?;
+            }
+        }
+        ensure!(
+            credited
+                .iter()
+                .all(|(k, v)| ledger.spent.get(k).is_some_and(|n| v <= n)),
+            "queue charges exceed ledger"
+        );
+        let counter = ledger
+            .usage
+            .0
+            .get_mut(id)
+            .context("missing subscription counter")?;
+        let o = counter.observation.as_mut().context("missing reading")?;
+        ensure!(
+            o.local_units.is_none()
+                && o.last_charge_at.is_some()
+                && at < o.reset_at
+                && counter.last_at <= at,
+            "no legacy charges for this period"
+        );
+        let rolling = o.rolling.as_mut().context("no rolling history")?;
+        let old = rolling.legacy_bound.context("no legacy reserve")?;
+        ensure!(
+            old > 0 && old <= lifetime && unrelated < lifetime,
+            "contradictory history"
+        );
+        // The old ceiling may predate some of the jobs we just proved.
+        // Subtract from lifetime spend, never from the frozen ceiling.
+        let new = old.min(lifetime - unrelated);
+        if new < old {
+            // Neither half of an earlier pair can fund this reduction.
+            // Keep the last completed return and the actual charge counters.
+            // Invalidate the before snapshot of any collector still running.
+            o.revision = o.revision.checked_add(1).context("revision overflow")?;
+            o.recovery = o.recovery.filter(Receipt::confirmed);
+            *rolling = rolling.interrupted();
+            rolling.legacy_bound = Some(new);
+        }
+        Ok(
+            json!({"lifetime_units":lifetime,"proven_unrelated_units":unrelated,
+            "previous_bound":old,"proposed_bound":new,"reset_at":o.reset_at,
+            "restored_units":0}),
+        )
+    }
+
     // Do not wait for the usual minute-long polling interval. The first
     // reading may expire before then, especially on a short-lived meter.
     pub fn due(&self, ledger: &Ledger, id: &str, at: u64) -> bool {
@@ -451,6 +521,59 @@ mod tests {
         l.clear_window("week");
         policy.consider("week", &before, l, at);
         Ok(l.balances(p, at)["week"].clone())
+    }
+
+    #[test]
+    fn reconciled_returns_follow_the_smaller_reading_without_replaying_debits() -> Result<()> {
+        let mut p = pool();
+        p.resources.get_mut("worker").unwrap().units = 1;
+        let policy = Policy::configured(&p, &[], &["week".into()])?;
+        let examples: [[u64; 6]; 4] =
+            serde_json::from_str(include_str!("../../examples/discover/returns.json"))?;
+        for ([bound, attached, other, proven, first, second], expected) in
+            examples.into_iter().zip([1, 3, 0, 0])
+        {
+            let mut ledger = Ledger::default();
+            poll(&p, &mut ledger, 1, 10000)?;
+            ledger.stage_at(&p, &["worker".into()], 2)?;
+            ledger.spent.insert("plan".into(), attached);
+            ledger.spent.insert("other".into(), other);
+            rolling(&p, &mut ledger, 3, 0)?;
+            let mut old = serde_json::to_value(&ledger)?;
+            let observation = &mut old["usage"]["week"]["observation"];
+            observation["local_units"] = Value::Null;
+            observation["rolling"] = json!({"repeats":0,"legacy_bound":bound});
+            ledger = serde_json::from_value(old)?;
+            // Include valid receipts from the attached group too. None of
+            // them may reduce the reserve even with a worker-specific window.
+            let credited = Map::from([("plan".into(), attached), ("other".into(), proven)]);
+            let pending = rolling(&p, &mut ledger, 10, 9900)?;
+            assert_eq!(pending["recovery"]["state"], "pending");
+            let audit = policy.reconcile("week", &mut ledger, &credited, 11)?;
+            let held = bound.min(attached + (other - proven));
+            assert_eq!(audit["proven_unrelated_units"], proven);
+            assert_eq!(audit["proposed_bound"], held);
+            assert_eq!(ledger.balances(&p, 11)["week"]["remaining"], 0);
+            if held == bound {
+                // No change must not interfere with a pending pair.
+                assert!(policy.due(&ledger, "week", 40));
+                rolling(&p, &mut ledger, 15, 0)?;
+            } else {
+                assert!(!policy.due(&ledger, "week", 40));
+                assert_eq!(ledger.usage.revision("week"), Some(4));
+            }
+            let (x, y) = ((first * 100) as u16, (second * 100) as u16);
+            assert_eq!(rolling(&p, &mut ledger, 41, x)?["remaining"], 0);
+            ledger = serde_json::from_value(serde_json::to_value(&ledger)?)?;
+            assert_eq!(rolling(&p, &mut ledger, 71, y)?["remaining"], expected);
+            for at in 72..72 + expected {
+                ledger.stage_at(&p, &["worker".into()], at)?;
+            }
+            assert_eq!(rolling(&p, &mut ledger, 90, x)?["remaining"], 0);
+            assert_eq!(rolling(&p, &mut ledger, 120, y)?["remaining"], 0);
+            assert_eq!(ledger.spent["plan"], attached + expected);
+        }
+        Ok(())
     }
 
     #[test]

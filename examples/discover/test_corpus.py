@@ -114,7 +114,7 @@ def evaluate(case):
         self.assertEqual((profile["budget"], profile["max_jobs"]), (1, 1))
 
     def test_checked_in_examples_cover_the_contracts(self):
-        for suite in ("usage_cases", "team_cases", "edges"):
+        for suite in ("usage_cases", "team_cases", "edges", "returns"):
             contract = corpus.Contract(Path(__file__).with_name(suite + ".py"))
             examples = json.loads(contract.path.with_suffix(".json").read_bytes())
             self.assertEqual(contract.coverage(examples), set(contract.targets))

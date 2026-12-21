@@ -152,8 +152,10 @@ credentials or provider session state.
 1. The controller reserves the worker under a file lock. It rechecks the
    group, all windows, slots, health, mission budget and resource allowlist.
 2. When a worker confirms a quota stop, the call stays charged. Every alias
-   of its group pauses until the next known applicable deadline, or five
-   minutes when the deadline is unknown. A fresh observed window is still
+   of its group pauses until the earliest applicable deadline. A missing,
+   stale or disabled deadline contributes a five-minute fallback so a
+   short window expiring during a call cannot strand a worker for a week.
+   Longer pauses already recorded on the group remain in force. A fresh observed window is still
    required after a reset. Inspect `groups.ID.paused_until` in `spool usage`.
 3. Another authorized writer can take over the same verification attempt.
    A backup team must require the same reader IDs in the same order. Each
