@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -157,7 +158,10 @@ class WatchTests(unittest.TestCase):
         ticks = iter(range(1, 7))
         output = io.StringIO()
         with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
-            with patch.object(watch.time, "sleep", lambda _: tick(next(ticks))):
+            # Replace only the watcher's clock. subprocess.wait can sleep
+            # while polling a child and must not consume a file edit.
+            clock = SimpleNamespace(sleep=lambda _: tick(next(ticks)))
+            with patch.object(watch, "time", clock):
                 with self.assertRaises(ValueError):
                     watch.main()
         self.assertEqual(self.calls.read_text().count("inspect"), 2)
@@ -213,7 +217,7 @@ class WatchTests(unittest.TestCase):
                 self.source.write_text("changed")
 
         with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(io.StringIO()):
-            with patch.object(watch.time, "sleep", edit), self.assertRaises(ValueError):
+            with patch.object(watch, "time", SimpleNamespace(sleep=edit)), self.assertRaises(ValueError):
                 watch.main()
         self.assertEqual(self.calls.read_text().count("inspect"), 2)
         self.assertEqual(self.calls.read_text().count("add"), 1)
