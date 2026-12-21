@@ -9,14 +9,13 @@ use std::{fs, io::Write, path::Path};
 
 fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
     // invoke clears the caller's environment. Also suppress machine-wide Git
-    // configuration and repository discovery above the disposable directory.
-    let ceiling = cwd.parent().context("missing Git isolation boundary")?;
+    // configuration and discovery, even for inputs resembling a bare repo.
     let mut argv = vec![
         "/usr/bin/env".into(),
         "GIT_CONFIG_NOSYSTEM=1".into(),
         "GIT_CONFIG_GLOBAL=/dev/null".into(),
         "GIT_ATTR_NOSYSTEM=1".into(),
-        format!("GIT_CEILING_DIRECTORIES={}", ceiling.display()),
+        "GIT_DIR=/dev/null".into(),
         "git".into(),
         "--no-pager".into(),
     ];
@@ -72,6 +71,26 @@ fn regular(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn inputs(mission_path: &Path, expected: &str) -> Result<(Mission, Map<String>)> {
+    let base = mission_path.parent().context("missing mission directory")?;
+    regular(mission_path)?;
+    let mission: Mission = read(mission_path)?;
+    ensure!(
+        base.join(&mission.root).symlink_metadata()?.is_dir(),
+        "invalid mission root"
+    );
+    for file in &mission.verify_files {
+        regular(&base.join(file))?;
+    }
+    let before = mission.snapshot(base)?;
+    let verifier = mission.verifier(base)?;
+    ensure!(
+        hash(&(&mission, &before, &verifier))? == expected,
+        "mission, inputs or verifier changed"
+    );
+    Ok((mission, before))
+}
+
 pub fn emit(state: &Path, mission_path: &Path, id: &str) -> Result<()> {
     let dir = run_dir(state, id)?;
     ensure!(
@@ -95,22 +114,7 @@ pub fn emit(state: &Path, mission_path: &Path, id: &str) -> Result<()> {
         "run has an unresolved dispatch"
     );
 
-    let base = mission_path.parent().context("missing mission directory")?;
-    regular(mission_path)?;
-    let mission: Mission = read(mission_path)?;
-    ensure!(
-        base.join(&mission.root).symlink_metadata()?.is_dir(),
-        "invalid mission root"
-    );
-    for file in &mission.verify_files {
-        regular(&base.join(file))?;
-    }
-    let before = mission.snapshot(base)?;
-    let verifier = mission.verifier(base)?;
-    ensure!(
-        hash(&(&mission, &before, &verifier))? == rec.input_sha256,
-        "mission, inputs or verifier changed"
-    );
+    let (mission, before) = inputs(mission_path, &rec.input_sha256)?;
     let baseline = hash(&before)?;
     ensure!(
         rec.events.iter().any(|e| e["run"] == id
@@ -156,6 +160,8 @@ pub fn emit(state: &Path, mission_path: &Path, id: &str) -> Result<()> {
         tree_hash(&dir.join("candidate"))? == expected,
         "verified candidate changed"
     );
+    // The checkout is not locked while Git works on the copies.
+    inputs(mission_path, &rec.input_sha256)?;
     std::io::stdout().lock().write_all(&patch)?;
     Ok(())
 }
