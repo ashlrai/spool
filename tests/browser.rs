@@ -401,7 +401,7 @@ fn native_rows_update_only_bound_windows_and_withdraw_unreliable_readings() {
         report(
             "openai",
             at,
-            json!([["PRIVATE_ROW", "Active", "$12.34 / $100.00", "Jan 3, 2099"]]),
+            json!([["Jan 1, 2020", "Active", "$12.34 / $100.00", "Jan 3, 2099"]]),
         ),
         true,
     );
@@ -414,7 +414,7 @@ fn native_rows_update_only_bound_windows_and_withdraw_unreliable_readings() {
                 "$125.00 of $200.00",
                 "API",
                 "Jan 3, 2099",
-                "PRIVATE_ROW"
+                "Jan 1, 2020"
             ]]),
         ),
         true,

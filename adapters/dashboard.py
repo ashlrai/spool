@@ -72,7 +72,14 @@ def next_reset(line, zone, now):
         date = today + timedelta(days=offset)
         if day and day not in (date.strftime("%A"), date.strftime("%a")):
             continue
-        reset = timestamp(datetime.combine(date, clock), zone)
+        local = datetime.combine(date, clock)
+        if offset == 0:
+            # An earlier skipped or repeated clock time should not block
+            # tomorrow's reset. Both possible instants must be safely past.
+            latest = max(local.replace(tzinfo=zone, fold=f).timestamp() for f in (0, 1))
+            if latest // 60 < now // 60:
+                continue
+        reset = timestamp(local, zone)
         # A minute-only label cannot distinguish a pending reset from a stale one.
         require(reset // 60 != now // 60)
         if reset > now:
@@ -95,20 +102,20 @@ def grants(source, rows, zone, now, grant):
     active = []
     for row in rows:
         if source == "anthropic":
-            name, balance, scope, expires, _ = row
+            name, balance, scope, expires, received = row
             if name != grant:
                 continue
             require("API" in [part.strip() for part in scope.split(",")])
             left, total = cents_pair(balance, " of ")
         else:
-            _, state, balance, expires = row
+            received, state, balance, expires = row
             if state in ("Inactive", "Expired"):
                 continue
             require(state == "Active")
             left, total = cents_pair(balance, " / ")
         if left:
             end = date_time(expires, zone)
-            require(end > now)
+            require(date_time(received, zone) <= now < end)
             active.append((left * 10000 // total, end))
     # Without a unique, unexpired grant there is no defensible reset time.
     require(len(active) == 1)
@@ -127,6 +134,8 @@ def normalize(source, rows, zone, now, mappings, grant=None):
         if source == "claude":
             ((_, value, reset),) = [row for row in rows if row[0] == key]
             bps, end = claude_meter(value), next_reset(reset, zone, now)
+            if key == "24-hour limit":
+                require(end <= now + 86400)
         elif source == "grok":
             require(key == "weekly" and len(rows) == 1)
             label, value, reset = rows[0]

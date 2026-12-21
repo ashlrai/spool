@@ -167,3 +167,48 @@ Choose resource names from your pool. Start with a verified checkout.
 The preview should show eight clean files. The profile grants at most
 eight jobs and sixteen units. After integrating changes, review the
 checkout before preparing a fresh baseline under a new directory and ID.
+
+## Generate meter regression cases
+
+Give workers small, testable input problems. In this example a worker can
+change one JSON array of integers. A trusted checker independently computes
+the expected balance or clock boundary and exercises a pinned copy of a
+real adapter. It reads synthetic values only. No proposed code runs.
+
+From a trusted checkout, start with the seven reviewed examples. Replace
+`codex` with an allowed writer in your pool. Use repeated `--resource`
+flags to allow handoffs. The preview below makes no model calls.
+
+```sh
+python3 examples/discover/vectors.py target/meter-checks \
+  --seed examples/discover/vectors.json --resource codex
+spool --pool /work/pool.json queue discover target/meter-checks/profile.json \
+  --id meter-checks --plan
+```
+
+All seven checks should be clean. To cover a new case, add its task and
+independent validation in `vectors.py` and prepare a fresh directory.
+A missing seed starts as `[]`. A valid example stays clean. A failing input
+can receive an approved hint. A disagreement between the trusted parser
+and an otherwise valid example needs investigation before spending.
+Omit `--seed` only to practice generating all seven examples from scratch.
+
+| Case | What distinguishes a useful example |
+| --- | --- |
+| Codex | Two views each have one less restrictive field. |
+| Grants | A future grant later becomes usable, with fractional basis points rounded down. |
+| Daily | The earliest minute outside a daily limit can still be a weekly reset. |
+| Spring and fall | A skipped or repeated time blocks ambiguous reads and allows tomorrow's reset after noon. |
+| GLM | One millisecond separates the final accepted reset second from an out-of-window reset. |
+| Grok | Local and UTC dates disagree, with less than one basis point left. |
+
+For a reviewed finding, submit the same profile without `--plan` to your
+running queue. Each job grants three units and up to three attempts.
+The initial seven-case profile caps all grants at 21 units. Only the
+small example, task text and approved feedback go to workers. The trusted
+Python verifier and adapter stay on the coordinator. Review the exported
+patch, copy the accepted array into the seed file, then run the local tests.
+
+```sh
+python3 -m unittest discover -s examples/discover -v
+```

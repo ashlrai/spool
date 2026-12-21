@@ -64,6 +64,11 @@ reports. To select another Codex bucket, use `usage.py codex --fetch
 only where it applies. A route without a known limit still needs a group
 cap, an operator grant and a mission budget.
 
+When Codex includes a default view and a named view of the **same**
+explicit bucket, both views must permit use. For each window reported in
+both, Spool takes the smaller available percentage and the earlier reset.
+A different bucket ID keeps its own limits.
+
 The [background extension](browser.md) runs on a schedule. Use the focused
 reader below for a one-time check. Keep site labels and the display time
 zone consistent. An account can have more restrictions than its selected
@@ -112,8 +117,12 @@ python3 -I dashboard.py openai --browser safari --timezone America/New_York \
   [OpenAI credit grants](https://platform.openai.com/settings/organization/billing/credit-grants)
   must show one positive active grant and its expiry. Inactive rows never
   supply capacity. The total at the top of the page is ignored.
-* These parsers target English labels and US currency. Date-only grants
-  stop at the start of the displayed date. Ambiguous local times, duplicate
+* Grant rows need a readable issue date at or before the observation,
+  and a future expiry. The parsers target English labels and US currency.
+  Date-only grants stop at the start of the displayed expiry date.
+  A Claude 24-hour meter must reset within 24 hours. A skipped or repeated
+  clock time earlier today can refer to tomorrow only after both possible
+  instants are safely past. Ambiguous local times, duplicate
   matches, missing rows and unexpected layouts yield no observation. The
   adapters cannot guarantee page freshness or infer unseen grants. Do not
   repeatedly poll a stale page. Account button text is a cross-check.

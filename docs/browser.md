@@ -102,8 +102,8 @@ dialog does not establish account identity.
   covers just that window. Attach additional applicable limits before use.
 * [OpenAI](https://platform.openai.com/settings/organization/billing/credit-grants)
   requires one positive active grant. [Anthropic](https://platform.claude.com/spending/billing)
-  requires one positive matching grant with API scope. Both require a usable
-  expiry. Grant percentages cannot establish a provider-enforced spend cap.
+  requires one positive matching grant with API scope. Both require a
+  readable issue date that has arrived and a future expiry. Grant percentages cannot establish a provider-enforced spend cap.
 
 ## What happens on a failed reading
 

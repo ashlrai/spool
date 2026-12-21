@@ -21,6 +21,35 @@ class Dashboard(unittest.TestCase):
             NOW + 7 * 86400,
         )
 
+    def test_finished_dst_transition_does_not_block_next_valid_reset(self):
+        for month, day, hour, minute, clock in (
+            (3, 10, 2, 30, "2:30 AM"), (11, 3, 1, 15, "1:15 AM")
+        ):
+            today = datetime.datetime(2030, month, day, tzinfo=ZONE)
+            before = int(today.timestamp())
+            noon = int(today.replace(hour=12).timestamp())
+            for prefix, days in (("at", 1), ("Sunday", 7)):
+                label = f"Resets {prefix} {clock}"
+                with self.assertRaises(ValueError):
+                    D["next_reset"](label, ZONE, before)
+                upcoming = today.replace(hour=hour, minute=minute) + datetime.timedelta(days=days)
+                self.assertEqual(D["next_reset"](label, ZONE, noon), int(upcoming.timestamp()))
+        # At 1:45 EDT the clock will still repeat 1:15 EST. Do not roll ahead.
+        fold = datetime.datetime(2030, 11, 3, 1, 45, tzinfo=ZONE, fold=0)
+        with self.assertRaises(ValueError):
+            D["next_reset"]("Resets at 1:15 AM", ZONE, int(fold.timestamp()))
+
+    def test_claude_daily_reset_never_borrows_a_weekly_deadline(self):
+        def read(key, label):
+            rows = [[key, "0% used", label]]
+            return D["normalize"]("claude", rows, ZONE, NOW, [f"{key}=window"])["windows"]["window"]
+
+        self.assertEqual(read("24-hour limit", "Resets Wed 12:00 PM")["reset_at"], NOW + 86400)
+        for label in ("Resets Wed 12:01 PM", "Resets Monday 9:00 AM"):
+            with self.assertRaises(ValueError):
+                read("24-hour limit", label)
+            self.assertEqual(read("This week", label)["remaining_bps"], 10000)
+
     def test_grok_included_plan_reset_is_distinct_from_api_credit(self):
         def read(value, reset="Resets Jan 7, 2030 (UTC)"):
             return D["normalize"](
@@ -73,7 +102,7 @@ class Dashboard(unittest.TestCase):
             "$43.22 of $150.00",
             "API, Batch API",
             "Feb 4, 2030, 2:23 PM EST",
-            "Jan 4, 2030",
+            "Dec 4, 2029",
         ]
         prior = ["Promo", "$0.00 of $150.00", "API", "Dec 8, 2029", "Nov 1, 2029"]
 
@@ -107,6 +136,24 @@ class Dashboard(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 observe(bad)
+
+    def test_positive_grants_require_receipt_before_expiration_and_observation(self):
+        for source in ("openai", "anthropic"):
+            def read(received, expires="Jan 5, 2030"):
+                row = (
+                    ["Promo", "$40 of $40", "API", expires, received]
+                    if source == "anthropic"
+                    else [received, "Active", "$40 / $40", expires]
+                )
+                return D["grants"](source, [row], ZONE, NOW, "Promo")
+
+            for start in ("Dec 31, 2029", "Jan 1, 2030", "Jan 1, 2030, 12:00 PM EST"):
+                self.assertEqual(read(start), (10000, NOW + 3 * 86400 + 43200))
+            for start in ("Jan 1, 2030, 12:01 PM EST", "Jan 2, 2030", "Jan 6, 2030", "unknown"):
+                with self.subTest(source=source, start=start), self.assertRaises(ValueError):
+                    read(start)
+            with self.assertRaises(ValueError):
+                read("Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST")
 
     def test_clock_and_currency_ambiguity_fail_closed(self):
         for value in [

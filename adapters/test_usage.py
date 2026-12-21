@@ -275,6 +275,53 @@ time.sleep(10)
         self.reject(data, *CODEX, "--limit-id", "first")
         self.check(data, *CODEX, "--limit-id", "second", short=9900)
 
+    def test_codex_same_bucket_respects_both_balances_and_earliest_reset(self):
+        default = {
+            "limitId": "codex",
+            "primary": {"usedPercent": 100, "resetsAt": RESET + 1},
+            "secondary": {"usedPercent": 10, "resetsAt": RESET},
+        }
+        # A map key identifies the bucket even if its redundant limitId is absent.
+        named = {
+            "primary": {"usedPercent": 0, "resetsAt": RESET},
+            "secondary": {"usedPercent": 99.99, "resetsAt": RESET + 1},
+        }
+        both = {"rateLimits": default, "rateLimitsByLimitId": {"codex": named}}
+        for selector in ((), ("--limit-id", "codex")):
+            args = (*CODEX, *selector, "--map", "secondary=week")
+            self.check({"result": both}, *args, short=0, week=1)
+            earlier = dict(default, primary=dict(default["primary"], usedPercent=0.00001))
+            self.check(dict(both, rateLimits=earlier), *args, short=9999, week=1)
+
+    def test_codex_same_id_denial_or_staleness_never_grants_capacity(self):
+        primary = {"usedPercent": 0, "resetsAt": RESET}
+        healthy = {"limitId": "codex", "primary": primary}
+        for change in (
+            {"ordinaryUsageAllowed": False},
+            {"primary": dict(primary, spendControlReached=True)},
+            {"primary": dict(primary, resetsAt=0)},
+            {"primary": dict(primary, resetsAt=RESET * 1000)},
+            {"primary": dict(primary, usedPercent=True)},
+        ):
+            bad = dict(healthy, **change)
+            for default, named, selection in (
+                (bad, healthy, ("--limit-id", "codex")), (healthy, bad, ())
+            ):
+                with self.subTest(change=change, selection=selection):
+                    self.reject(
+                        {"rateLimits": default, "rateLimitsByLimitId": {"codex": named}},
+                        *CODEX, *selection,
+                    )
+        # Independent buckets and explicitly unmapped windows cannot veto this selection.
+        blocked = dict(healthy, limitId="other", disabled=True)
+        selected = dict(healthy, secondary=dict(primary, disabled=True))
+        self.check({"rateLimits": blocked, "rateLimitsByLimitId": {"codex": selected}},
+                   *CODEX, "--limit-id", "codex", short=10000)
+        self.check({"rateLimits": selected, "rateLimitsByLimitId": {"other": blocked}},
+                   *CODEX, short=10000)
+        self.check({"rateLimits": selected, "rateLimitsByLimitId": {"codex": healthy}},
+                   *CODEX, "--limit-id", "codex", short=10000)
+
     def test_google_status_line_and_utc_offsets(self):
         bucket = {"remaining_fraction": 0.023499, "reset_time": STAMP, "disabled": False}
         data = {"quota": {"bucket": bucket}, "transcript_path": PRIVATE}

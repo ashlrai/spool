@@ -82,6 +82,7 @@ def reset_seconds(text):
 
 def require_codex_access(record):
     # A non-empty time window does not override a provider-side block.
+    require(isinstance(record, dict))
     require(record.get("rateLimitReachedType") is None)
     for flag in ("spendControlReached", "disabled", "permissionDenied"):
         require(record.get(flag) is None or record[flag] is False)
@@ -94,17 +95,38 @@ def codex_limits(data, limit_id):
     result = data.get("result", data)
     require(isinstance(result, dict) and "error" not in result)
     require_codex_access(result)
-    if limit_id is None:
-        return result["rateLimits"]
+    default = result.get("rateLimits")
     buckets = result.get("rateLimitsByLimitId")
+    require(buckets is None or isinstance(buckets, dict))
+    if limit_id is None:
+        require_codex_access(default)
+        key = default.get("limitId")
+        if not key or buckets is None or key not in buckets:
+            return default, None
+        # Cross-check only a known alias. Never substitute a different bucket.
+        alias = buckets[key]
+        require_codex_access(alias)
+        require(alias.get("limitId", key) == key)
+        return default, alias
     if buckets is None:
         # Legacy responses can be selected by ID only if the ID is explicit.
-        bucket = result["rateLimits"]
-        require(bucket.get("limitId") == limit_id)
-    else:
-        bucket = buckets[limit_id]
-        require(bucket.get("limitId", limit_id) == limit_id)
-    return bucket
+        require_codex_access(default)
+        require(default.get("limitId") == limit_id)
+        return default, None
+    bucket = buckets[limit_id]
+    require_codex_access(bucket)
+    require(bucket.get("limitId", limit_id) == limit_id)
+    if isinstance(default, dict) and default.get("limitId") == limit_id:
+        require_codex_access(default)
+        return bucket, default
+    return bucket, None
+
+
+def codex_window(window, now):
+    require_codex_access(window)
+    reset = window["resetsAt"]
+    require(type(reset) is int and now < reset <= 253402300799)
+    return remaining_bps(window["usedPercent"]), reset
 
 
 def agy_limits(data, group):
@@ -139,8 +161,7 @@ def mappings_for(provider, mappings):
 def normalize(data, provider, mappings, limit_id, group, now):
     require(isinstance(data, dict))
     if provider == "codex":
-        limits = codex_limits(data, limit_id)
-        require_codex_access(limits)
+        limits, alias = codex_limits(data, limit_id)
     elif provider == "agy":
         limits = agy_limits(data, group)
     else:
@@ -162,9 +183,12 @@ def normalize(data, provider, mappings, limit_id, group, now):
             remaining = remaining_bps(window["used_percentage"])
             reset = window["resets_at"]
         elif provider == "codex":
-            require_codex_access(window)
-            remaining = remaining_bps(window["usedPercent"])
-            reset = window["resetsAt"]
+            remaining, reset = codex_window(window, now)
+            if alias is not None and source in alias:
+                # A one-second difference should not block a healthy account.
+                # Neither view can grant more time or capacity than the other.
+                other, deadline = codex_window(alias[source], now)
+                remaining, reset = min(remaining, other), min(reset, deadline)
         else:
             # remaining_amount alone gives no denominator for a percentage.
             require(window.get("disabled", False) is False)
