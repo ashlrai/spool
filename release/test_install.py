@@ -194,6 +194,22 @@ class UpdateTests(unittest.TestCase):
         self.assertIn(direct["status"], {"ready", "unsupported"})
         self.assertFalse((self.home / ".local").exists())
 
+    def test_windows_flush_uses_write_access_without_replacing_the_file(self):
+        asset = self.home / "staged"
+        asset.write_bytes(b"previously validated")
+        opened = []
+        original = Path.open
+        def observe(path, mode):
+            opened.append(mode)
+            return original(path, mode)
+        with patch.object(Path, "open", observe), patch.object(updater.os, "name", "nt"):
+            updater.sync_file(asset)
+        self.assertEqual(opened, ["r+b"])
+        self.assertEqual(asset.read_bytes(), b"previously validated")
+        with patch.object(updater.os, "fsync", side_effect=OSError("flush failed")):
+            with self.assertRaisesRegex(OSError, "flush failed"):
+                updater.sync_file(asset)
+
     def test_adopt_standalone_then_upgrade_and_restore_local_identity(self):
         running = self.home / "local-engine"
         running.write_bytes(b"spool 0.9.0\n")

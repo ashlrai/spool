@@ -201,6 +201,14 @@ def directory(path, create=False):
     require(stat.S_ISDIR(info.st_mode) and not reparse(info), "unsafe_directory")
 
 
+def sync_file(path):
+    # Windows implements fsync via _commit. FlushFileBuffers needs write
+    # access even when the producer has already closed the staged file.
+    # Keep read-only access for signed Unix bundle contents.
+    with path.open("r+b" if os.name == "nt" else "rb") as stream:
+        os.fsync(stream.fileno())
+
+
 def sync_dir(path):
     if os.name != "nt":
         descriptor = os.open(path, os.O_RDONLY)
@@ -395,8 +403,7 @@ def sync_app(folder):
             sync_app(path)
         else:
             regular(path)
-            with path.open("rb") as file:
-                os.fsync(file.fileno())
+            sync_file(path)
     sync_dir(folder)
 
 
@@ -566,8 +573,7 @@ class Installer:
             if row.get("source"):
                 row["local"] = SourceBuild.build(self.home, asset, row, package)
                 require(digest(package) == row["local"], "digest_mismatch")
-                with package.open("rb") as stream:
-                    os.fsync(stream.fileno())
+                sync_file(package)
                 self.check_local_package(package, row["tag"])
             if self.kind == "cli":
                 asset.chmod(0o700)
@@ -637,8 +643,7 @@ class Installer:
             require(0 < size <= 192 * MIB, "download_limit")
             row.update(asset_size=size, asset=digest(asset))
             row["local"] = row["asset"]
-            with asset.open("rb") as stream:
-                os.fsync(stream.fileno())
+            sync_file(asset)
             sync_dir(asset.parent)
             if not existing:
                 return self.activate(row, False)
