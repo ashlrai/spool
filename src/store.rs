@@ -47,6 +47,10 @@ pub fn run_dir(state: &Path, id: &str) -> Result<PathBuf> {
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Ledger {
+    #[serde(default, skip_serializing_if = "crate::quota::Usage::is_empty")]
+    pub usage: crate::quota::Usage,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub unavailable: std::collections::BTreeSet<String>,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
 }
@@ -71,6 +75,16 @@ impl Reservation {
 }
 
 impl Ledger {
+    pub fn balances(&self, pool: &Pool, at: u64) -> Value {
+        let mut rows = self.usage.report(pool, at);
+        for key in &self.unavailable {
+            if pool.windows.contains_key(key) {
+                rows[key]["remaining"] = json!(0);
+                rows[key]["error"] = json!("collector unavailable");
+            }
+        }
+        rows
+    }
     pub fn load(state: &Path) -> Result<Self> {
         let path = state.join("capacity.json");
         if path.try_exists()? {
@@ -81,6 +95,10 @@ impl Ledger {
     }
 
     pub fn stage(&mut self, pool: &Pool, keys: &[String]) -> Result<Vec<String>> {
+        self.stage_at(pool, keys, now())
+    }
+
+    pub fn stage_at(&mut self, pool: &Pool, keys: &[String], at: u64) -> Result<Vec<String>> {
         let mut active = Map::<u32>::new();
         for key in self.pending.values().flat_map(|p| &p.groups) {
             *active.entry(key.clone()).or_default() += 1;
@@ -90,7 +108,7 @@ impl Ledger {
             let r = &pool.resources[key];
             let g = &pool.groups[&r.group];
             ensure!(
-                g.expires_at.is_none_or(|expiry| expiry > now()),
+                g.expires_at.is_none_or(|expiry| expiry > at),
                 "expired group {}",
                 r.group
             );
@@ -103,6 +121,13 @@ impl Ledger {
                 "quota exhausted in {}",
                 r.group
             );
+            for id in g.windows.iter().chain(&r.windows) {
+                ensure!(
+                    !self.unavailable.contains(id),
+                    "collector unavailable for {id}"
+                );
+            }
+            self.usage.charge(pool, key, at)?;
             *used += u64::from(r.units);
             groups.push(r.group.clone());
         }
@@ -125,6 +150,8 @@ pub fn change(state: &Path, f: impl FnOnce(&mut Ledger) -> Result<()>) -> Result
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_sha256: Option<String>,
     pub id: String,
     pub input_sha256: String,
     pub pool_sha256: String,

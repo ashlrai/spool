@@ -40,6 +40,10 @@ pub fn identifier(id: &str) -> Result<()> {
 pub struct Pool {
     #[schemars(range(min = 1, max = 1))]
     pub version: u8,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub windows: Map<crate::quota::Window>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub collectors: Map<crate::meter::Collector>,
     pub groups: Map<Group>,
     pub resources: Map<Resource>,
     pub actions: Map<Action>,
@@ -51,6 +55,8 @@ pub struct Pool {
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Group {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<String>,
     pub slots: u32,
     pub limit: u64,
     #[schemars(regex(pattern = "^(local|credit|api|subscription)$"))]
@@ -62,6 +68,8 @@ pub struct Group {
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Resource {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<String>,
     pub group: String,
     pub command: Vec<String>,
     #[serde(default)]
@@ -213,6 +221,8 @@ impl Pool {
                 );
             }
         }
+        crate::quota::validate(self)?;
+        crate::meter::validate(self)?;
         for (id, a) in &self.actions {
             ensure!(
                 a.max_attempts.is_none_or(|n| (1..=8).contains(&n)),

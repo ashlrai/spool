@@ -2,7 +2,7 @@
 
 Every run uses a trusted pool and a mission. Call `spool schema KIND` for
 the machine-readable shapes of `pool`, `mission`, `request`, `reply`, `policy`,
-`experiment` and `cycle`. Runtime checks also enforce cross-field constraints,
+`batch`, `observation`, `experiment` and `cycle`. Runtime checks also enforce cross-field constraints,
 file boundaries, eligibility and capacity.
 
 ## First request
@@ -22,10 +22,60 @@ The default pool is `pool.json`. Pass `--pool PATH` to select another.
 Normal output is one JSON object. Trace emits one JSON object per event.
 Patch prints a Git diff and may contain private source.
 Exit 0 indicates command success. Check a run's `status` before using it.
-Exit 1 indicates a failed, uncertain or abandoned run. Exit 2 indicates
+Exit 1 indicates a failed, blocked, uncertain or abandoned result. Exit 2 indicates
 a usage, admission, transport or infrastructure error. Inspect status after
 an error. A worker may have started. Execution errors use JSON on stderr,
 while CLI usage errors and help use human-readable text.
+
+## Batch independent repairs
+
+From the offline demo directory, reuse the learned policy for three jobs.
+
+```sh
+cat > jobs.json <<'JSON'
+{"version":1,"jobs":[
+  {"id":"slots","mission":"slot-packs/mission.json"},
+  {"id":"limit","mission":"fair-limit/mission.json"},
+  {"id":"finish","mission":"finish-time/mission.json"}
+]}
+JSON
+spool batch jobs.json --id review --policy trial/active.json --plan
+spool batch jobs.json --id review --policy trial/active.json --jobs 3
+spool status review-finish
+spool patch finish-time/mission.json --id review-finish
+```
+
+Each job gets its own snapshot and candidate. Mission paths resolve from
+the batch file. The 1–128 jobs must have distinct IDs, including on a
+case-insensitive filesystem. Joined IDs are at most 96 characters. The
+combined source limit is 64 MiB. There are no implicit dependencies or merges.
+
+Omit `--policy` to use automatic routing. An individual job may pin
+`"action":"peer-1"` when there is no policy. For a configured fleet, use
+`--live --allow ssh` to check workers and authorize transport. Only grant
+additional billing classes for work you are willing to send and fund.
+
+* `--plan` reports projected waves without reserving capacity or creating
+  files. It accounts for affordable retries. Baseline passes, early success,
+  other coordinators and moving limits can change the actual schedule.
+* `--jobs` bounds concurrent missions from 1 to 16, default 3. Each wave
+  packs eligible jobs in manifest order. Busy jobs do not hold up later
+  work. Readers finish before their writer. A wave reserves only the peak
+  projected slots for those two stages. Actual dispatches recheck capacity.
+* `--refresh` runs [usage collectors](usage.md) before placement and again
+  between waves after 60 seconds. `--wait-seconds N` permits up to N seconds
+  of waiting for unstarted work, up to seven days. Spool checks again at
+  one-minute intervals and once at the end of the wait. Neither option
+  can be combined with `--plan`.
+* Results stay in manifest order. Inspect `.spool/batches/ID/report.json`
+  and the individual run records. A batch can contain verified patches
+  even when another job failed. Each child uses `ID-JOB` for `status`,
+  `trace`, `settle` and `patch`.
+* Repeat the batch command with `--resume` and fresh grants to continue.
+  Pool, policy, live mode, manifest, mission snapshots and verifier
+  dependencies must match. Completed jobs are checked without another call.
+  Unresolved dispatches stay held. Missing child receipts after recorded
+  intent require investigation. Never delete the ledger to clear a block.
 
 ## Export a verified patch
 
@@ -122,8 +172,10 @@ coordinate independent state directories.
   remote subscription. A local API server can itself forward requests.
   Group limits count units until the operator deliberately changes the
   allowance. They do not reset when provider windows roll over.
-* Without a route override, use the default if eligible, then the cheapest
-  eligible action. Pin `--action ID` to prohibit fallback. A `--policy FILE`
+* [Named windows](usage.md) add group and resource caps. Use `spool usage`
+  to inspect them. `run --refresh` polls configured collectors first.
+* Automatic placement uses the earliest expiring eligible allowance, then
+  the eligible default, then the cheapest eligible action. Pin `--action ID` to prohibit fallback. A `--policy FILE`
   maps families to actions for its exact pool revision. A `--planner`
   invokes the pool's trusted local planner argv with JSON fields `family`
   and `goal` on stdin. It must emit only `{"action":"ID"}`. Explicit choices

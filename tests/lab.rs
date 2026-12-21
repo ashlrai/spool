@@ -247,3 +247,114 @@ exit 1
     let rows = fs::read_to_string(root.join("rounds/round-1/train.jsonl")).unwrap();
     assert!(!rows.contains("Handle the empty case."));
 }
+
+#[test]
+fn panel_reserves_shared_and_observed_windows_for_every_funded_challenger_attempt() {
+    // Worst case for the shared window is 4 training + 2 controls + 6 and 3
+    // challenger units. The writer alone needs 2 + 4 + 2 provider units.
+    // Repeating a window on a worker and its group must cost just one debit.
+    for (shared, bps, short) in [
+        (11, 5000, "cpu"),      // even a first-try winner would run out mid-panel
+        (14, 5000, "cpu"),      // first tries fit, one funded retry does not
+        (15, 4500, "provider"), // seven usable units after rounding down
+        (15, 5000, ""),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let save = |name: &str, v: Value| fs::write(root.join(name), v.to_string()).unwrap();
+        let worker = r#"
+import json, sys
+from pathlib import Path
+Path(sys.argv[1]).touch()
+if sys.argv[-1] == "--probe":
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+else:
+    role = json.load(sys.stdin)["role"]
+    edits = {} if role == "reader" else {"answer": sys.argv[2]}
+    print(json.dumps(dict(brief="reviewed", edits=edits)))
+"#;
+        let resource = |group: &str, units: u32, answer: &str| {
+            json!({
+                "group":group,"units":units,"context_bytes":8192,"probe":true,"windows":["cpu"],
+                "command":["python3","-I","-S","-c",worker,root.join("contacted"),answer]
+            })
+        };
+        save(
+            "pool.json",
+            json!({
+                "version":1,"default":"solo",
+                "windows":{"cpu":{"kind":"rolling","limit":shared,"seconds":18000},
+                           "provider":{"kind":"observed","limit":16,"max_age_seconds":300}},
+                "groups":{"cpu":{"billing":"local","limit":7,"slots":1,"windows":["cpu"]},
+                          "gpu":{"billing":"local","limit":8,"slots":1,"windows":["provider"]}},
+                "resources":{"quick":resource("cpu",1,"wrong"),"review":resource("cpu",1,""),
+                             "edit":resource("gpu",2,"pass")},
+                "actions":{"solo":{"writer":"quick","max_attempts":1},
+                           "team":{"readers":["review"],"writer":"edit"}}
+            }),
+        );
+        for (name, budget) in [("train", 3), ("first", 6), ("second", 3)] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("answer"), name).unwrap();
+            save(
+                &format!("{name}.json"),
+                json!({
+                    "version":1,"goal":"Repair","family":"words","root":name,
+                    "files":["answer"],"writable":["answer"],"verify":["grep","-qx","pass","answer"],
+                    "budget":budget,"attempts":2,"timeout_ms":5000
+                }),
+            );
+        }
+        save(
+            "spec.json",
+            json!({"minimum_per_family":1,"train":["train.json"],
+                                "test":["first.json","second.json"]}),
+        );
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        save(
+            "sample.json",
+            json!({"version":1,"observed_at":at,
+             "windows":{"provider":{"remaining_bps":bps,"reset_at":at+3600}}}),
+        );
+        let cli = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+            command.current_dir(root);
+            command
+        };
+        let observed = cli()
+            .arg("observe")
+            .stdin(fs::File::open(root.join("sample.json")).unwrap())
+            .output()
+            .unwrap();
+        assert!(observed.status.success());
+        let ledger = root.join(".spool/capacity.json");
+        let before = fs::read(&ledger).unwrap();
+        let result = cli()
+            .args(["experiment", "spec.json", "--out", "result", "--live"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        if !short.is_empty() {
+            assert_eq!(result.status.code(), Some(2), "{error}");
+            assert!(
+                error.contains(&format!("insufficient panel quota in window {short}")),
+                "{error}"
+            );
+            assert!(!root.join("contacted").exists());
+            assert!(!root.join("result").exists());
+            assert_eq!(fs::read(&ledger).unwrap(), before);
+        } else {
+            assert!(result.status.success(), "{error}");
+            let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(report["wins"], 2);
+            let usage = cli().arg("usage").output().unwrap();
+            let balances: Value = serde_json::from_slice(&usage.stdout).unwrap();
+            assert_eq!(balances["spent"], json!({"cpu":6,"gpu":6}));
+            assert_eq!(balances["windows"]["cpu"]["remaining"], 3);
+            assert_eq!(balances["windows"]["provider"]["remaining"], 2);
+        }
+    }
+}

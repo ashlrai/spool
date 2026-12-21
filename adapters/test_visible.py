@@ -1,0 +1,172 @@
+"""Offline synthetic readings only. Never invoke osascript or a browser."""
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import visible
+
+URL = "https://platform.openai.com/settings/organization/billing/overview"
+LABEL = "Promotional credits remaining"
+NOW = 1_798_700_000
+RESET = NOW + 1000
+AMOUNT = ["--limit-cents", "50000"]
+PRIVATE = "PRIVATE_BROWSER_DATA"
+
+
+class VisibleTests(unittest.TestCase):
+    def setUp(self):
+        self.args = ["--browser", "chrome", "--url", URL, "--label", LABEL,
+                     "--window", "promo", "--reset-at", str(RESET)]
+        self.spawn = self.mock("visible.subprocess.Popen")
+        self.child = self.spawn.return_value.__enter__.return_value
+        self.child.wait.return_value = 0
+        self.read = self.mock("visible.os.read", return_value=b"$12.34\n")
+        self.clock = self.mock("visible.time.time", return_value=NOW)
+        self.mock("visible.sys.platform", "darwin")
+
+    def mock(self, *args, **kwargs):
+        context = patch(*args, **kwargs)
+        self.addCleanup(context.stop)
+        return context.start()
+
+    def observe(self, mode=AMOUNT, expected=None):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = visible.main(self.args + mode)
+        if expected is None:
+            self.assertEqual(code, 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(),
+                             "No observation. Check the focused usage page, label and options.\n")
+            return
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue()), {
+            "version": 1, "observed_at": NOW,
+            "windows": {"promo": {"remaining_bps": expected, "reset_at": RESET}},
+        })
+
+    def test_only_fixed_script_and_explicit_arguments(self):
+        self.observe(expected=246)
+        self.args[1] = "safari"
+        self.args[3] = "https://claude.ai/settings/usage"
+        self.args[5] = "PROMOTIONAL CREDITS REMAINING"
+        self.observe(expected=246)
+        first, second = self.spawn.call_args_list
+        self.assertEqual(first.args[0][:-3], second.args[0][:-3])
+        self.assertEqual(first.args[0][-3:], ["chrome", URL, LABEL])
+        self.assertEqual(second.args[0][-3:], ["safari", self.args[3], self.args[5]])
+        self.assertNotIn(LABEL, first.args[0][4])
+        self.assertEqual(first.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(first.kwargs["stderr"], subprocess.DEVNULL)
+        self.assertEqual(set(first.kwargs["env"]), {"PATH"})
+        self.assertEqual(self.child.wait.call_args.kwargs, {"timeout": 5})
+
+    def test_exact_page_only(self):
+        for url in (URL.upper(), URL + "/", URL + "?secret=" + PRIVATE, URL + "#billing",
+                    URL.replace("https:", "http:"), URL.replace(".com/", ".com.example/"),
+                    URL.replace("platform.", "user@platform."), "https://example.com/usage"):
+            self.args[3] = url
+            self.observe()
+        self.spawn.assert_not_called()
+
+    def test_reject_bad_options_before_automation(self):
+        for mode in ([], AMOUNT + ["--percent-used"], ["--limit-cents", "0"],
+                     AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
+                     ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
+            self.observe(mode)
+        for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)"),
+                             (7, "../private"), (9, str(NOW))):
+            previous = self.args[index]
+            self.args[index] = value
+            self.observe()
+            self.args[index] = previous
+        self.spawn.assert_not_called()
+
+    def test_grant_and_percentage_rounding(self):
+        for text, mode, expected in (
+            ("$0.00", AMOUNT, 0), ("$500", AMOUNT, 10000),
+            ("$1,234.56", ["--limit-cents", "200000"], 6172),
+            ("21.005% used", ["--percent-used"], 7899),
+            ("21.005% remaining", ["--percent-remaining"], 2100),
+            ("100%", ["--percent-used"], 0), ("0%", ["--percent-used"], 10000),
+        ):
+            self.read.return_value = (text + "\n").encode()
+            self.observe(mode, expected)
+
+    def test_ambiguous_missing_private_or_invalid_output(self):
+        # The automation returns empty for missing focus, changed URL,
+        # mismatched labels and multiple visible matches.
+        for result in (b"", b"\n", b"$1\n$2\n", b"$10.99 $20.00\n", b"$1.25",
+                       b"$500.01\n", b"$1,2.0\n", b"-$12\n", b"$1.999\n",
+                       b"9%\n", b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
+            self.read.return_value = result
+            self.observe()
+        for result in (b"101%\n", b"$45\n", b"30% remaining\n", b"-0.5%\n"):
+            self.read.return_value = result
+            self.observe(["--percent-used"])
+
+    def test_timeout_failure_and_expired_sample(self):
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
+        self.observe()
+        self.child.kill.assert_called_once()
+        self.child.wait.side_effect = None
+        self.child.wait.return_value = 1
+        self.observe()
+        self.read.assert_not_called()
+        self.child.wait.return_value = 0
+        self.clock.side_effect = [NOW, RESET]
+        self.observe()
+
+    def test_dashboard_shapes_and_scoped_programs(self):
+        examples = {
+            "anthropic": [["Sample", "$0.08", "Test", "Jan 1, 2032", "Jan 1, 2031"]],
+            "openai": [["Jan 1, 2031", "Active", "$0.07 / $0.15", "Jan 1, 2032"]],
+            "claude": [["This week", "13% used", "Resets Saturday 4:15 AM"]],
+        }
+        for source, rows in examples.items():
+            self.read.return_value = (json.dumps(rows) + "\n").encode()
+            self.assertEqual(visible.capture_dashboard("safari", source), rows)
+            args = self.spawn.call_args.args[0]
+            self.assertEqual(args[-2:], ["safari", visible._PROFILES[source][0]])
+            program = args[4]
+            self.assertNotIn("document.body", program)
+            self.assertNotIn("querySelectorAll('button", program)
+            self.assertEqual("aria-valuetext" in program, source == "claude")
+            self.assertEqual("tBodies" in program, source != "claude")
+        self.assertNotIn(visible._PROFILES["claude"][0], visible.PAGES)
+
+    def test_organization_is_data_and_never_part_of_the_program(self):
+        rows = [["Jan 1, 2031", "Active", "$0.19", "Jan 1, 2032"]]
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        for account in ("Sample   Org", "Another Org"):
+            self.assertEqual(visible.capture_dashboard("chrome", "openai", account), rows)
+        first, second = self.spawn.call_args_list
+        self.assertEqual(first.args[0][:-1], second.args[0][:-1])
+        self.assertEqual(first.args[0][-1], "Sample Org")
+        self.assertNotIn("Sample Org", first.args[0][4])
+        self.assertIn("querySelectorAll('button", first.args[0][4])
+
+    def test_dashboard_rejects_unknown_scopes_before_reading(self):
+        for source, account in (("unknown", None), (URL, None), ("claude", "Sample"),
+                                ("openai", "  "), ("anthropic", "x" * 129)):
+            with self.assertRaises(ValueError):
+                visible.capture_dashboard("chrome", source, account)
+        self.spawn.assert_not_called()
+
+    def test_dashboard_missing_or_malformed_data_is_private(self):
+        for raw in (b"\n", b"[]\n", b"[[1,2,3]]\n", b'[["This week","0%"]]\n',
+                    b'[["Other","0%","Resets later"]]\n', b'[["Fable","0%","?"]]\n',
+                    b'[["Fable","0%","Resets soon"]]\n\n',
+                    PRIVATE.encode() * 500 + b"\n", b'[["PRIVATE_BROWSER_DATA"]]\n'):
+            self.read.return_value = raw
+            with self.assertRaisesRegex(ValueError, "^No matching visible usage dashboard.$"):
+                visible.capture_dashboard("safari", "claude")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,91 @@
+import datetime
+from pathlib import Path
+import runpy
+import unittest
+from zoneinfo import ZoneInfo
+
+D = runpy.run_path(str(Path(__file__).with_name("dashboard.py")))
+ZONE = ZoneInfo("America/New_York")
+NOW = int(datetime.datetime(2030, 1, 1, 12, tzinfo=ZONE).timestamp())
+
+
+class Dashboard(unittest.TestCase):
+    def test_claude_three_independent_meters(self):
+        rows = [
+            ["This week", "36.123% used", "Resets Thursday 6:00 PM"],
+            ["Claude Duet credit", "$3.48 / $15 USD used", "Resets Thu 6:00 PM"],
+            ["24-hour limit", "$3.21 / $20 USD used", "Resets at 9:08 AM"],
+        ]
+        result = D["normalize"](
+            "claude",
+            rows,
+            ZONE,
+            NOW,
+            ["This week=main", "Claude Duet credit=duet", "24-hour limit=day"],
+        )
+        win = result["windows"]
+        self.assertEqual(win["main"]["remaining_bps"], 6387)
+        self.assertEqual(win["duet"]["remaining_bps"], 7680)
+        self.assertEqual(win["day"]["remaining_bps"], 8395)
+        self.assertEqual(win["main"]["reset_at"], win["duet"]["reset_at"])
+        self.assertEqual(win["day"]["reset_at"] - NOW, (21 * 60 + 8) * 60)
+        for bad in [
+            rows + rows,
+            rows[1:],
+            [["This week", "101% used", "Resets Thu 5:00 PM"]],
+        ]:
+            with self.assertRaises(ValueError):
+                D["normalize"]("claude", bad, ZONE, NOW, ["This week=main"])
+
+    def test_grant_expiry_and_scope(self):
+        grant = [
+            "Promo",
+            "$43.22 of $150.00",
+            "API, Batch API",
+            "Feb 4, 2030, 2:23 PM EST",
+            "Jan 4, 2030",
+        ]
+        prior = ["Promo", "$0.00 of $150.00", "API", "Dec 8, 2029", "Nov 1, 2029"]
+
+        def observe(rows):
+            return D["normalize"](
+                "anthropic", rows, ZONE, NOW, ["credit=promo"], "Promo"
+            )
+
+        self.assertEqual(
+            observe([grant, prior])["windows"]["promo"]["remaining_bps"], 2881
+        )
+        for bad in [[grant, grant], [prior], [grant[:2] + ["Batch API"] + grant[3:]]]:
+            with self.assertRaises(ValueError):
+                observe(bad)
+
+    def test_inactive_grants_have_no_authority(self):
+        inactive = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
+        active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]
+
+        def observe(rows):
+            return D["normalize"]("openai", rows, ZONE, NOW, ["credit=grant"])
+
+        self.assertEqual(
+            observe([inactive, active])["windows"]["grant"]["remaining_bps"], 4500
+        )
+        for bad in [
+            [inactive],
+            [active, active],
+            [active[:3] + ["-"]],
+            [active[:3] + ["Dec 1, 2029"]],
+        ]:
+            with self.assertRaises(ValueError):
+                observe(bad)
+
+    def test_clock_and_currency_ambiguity_fail_closed(self):
+        for value in [
+            "Mar 10, 2030, 2:35 AM EST",
+            "Nov 3, 2030, 1:15 AM EDT",
+            "Feb 4, 2030, 1:01 PM UTC",
+        ]:
+            with self.assertRaises(ValueError):
+                D["date_time"](value, ZONE)
+        for value in ["1,20", "-$1.23", "$4.3", "$20,19.50", "USD 50", "1/3", "$1E2"]:
+            with self.assertRaises(ValueError):
+                D["dollars"](value)

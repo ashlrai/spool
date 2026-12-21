@@ -1,9 +1,12 @@
+mod batch;
 mod engine;
 mod feedback;
 mod health;
 mod init;
 mod lab;
+mod meter;
 mod patch;
+mod quota;
 mod spec;
 mod store;
 mod transport;
@@ -57,16 +60,25 @@ struct Permissions {
 enum Command {
     /// Emit a JSON Schema for agents and editors.
     Schema {
-        #[arg(value_parser=["pool","mission","request","reply","experiment","cycle","policy"])]
+        #[arg(value_parser=["pool","mission","request","reply","experiment","cycle","policy","batch","observation"])]
         kind: String,
     },
     /// Generate a starter pool, provider adapter and first mission.
     Init {
         #[arg(default_value = "spool-home")]
         dir: PathBuf,
-        /// Enable the local Ollama route for this already installed model.
+        /// Enable a local model already installed on this machine.
         #[arg(long)]
         model: Option<String>,
+        /// Use an OpenAI-compatible loopback port instead of Ollama.
+        #[arg(long, requires="model", value_parser=clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+        /// Add a named SSH peer. ALIAS=MODEL uses Ollama, ALIAS@PORT=MODEL uses a local HTTP server.
+        #[arg(long = "peer", requires = "model", value_name = "ALIAS[@PORT]=MODEL")]
+        peers: Vec<String>,
+        /// Install usage collectors. No provider is contacted during setup.
+        #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude"])]
+        track: Vec<String>,
     },
     /// Compare routes and run a follow-up repair. Offline unless --model is set.
     Up {
@@ -97,8 +109,24 @@ enum Command {
         #[command(flatten)]
         permissions: Permissions,
     },
+    /// Schedule independent repairs against one shared ledger.
+    Batch(batch::Options),
+    /// Show usage windows and the next reset without starting work.
+    Usage {
+        /// Emit one JSON line per interval until stopped. Pair with --refresh for automatic reads.
+        #[arg(long,value_name="SECONDS",value_parser=clap::value_parser!(u64).range(60..=86400))]
+        watch: Option<u64>,
+        /// Poll configured read-only usage collectors before reporting.
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Accept a fresh normalized usage snapshot on stdin.
+    Observe,
     /// Execute a trusted mission in fresh directories.
     Run {
+        /// Poll the pool’s read-only usage collectors before selecting a route.
+        #[arg(long)]
+        refresh: bool,
         mission: PathBuf,
         #[arg(long)]
         id: String,
@@ -160,6 +188,8 @@ fn app(cli: Cli) -> Result<Value> {
         let schema = match kind.as_str() {
             "pool" => schema_for!(Pool),
             "mission" => schema_for!(Mission),
+            "batch" => schema_for!(batch::Batch),
+            "observation" => schema_for!(meter::Sample),
             "request" => schema_for!(Request),
             "reply" => schema_for!(Reply),
             "experiment" => schema_for!(lab::Experiment),
@@ -169,8 +199,15 @@ fn app(cli: Cli) -> Result<Value> {
         };
         return Ok(serde_json::to_value(schema)?);
     }
-    if let Command::Init { dir, model } = cmd {
-        return init::init(&dir, model);
+    if let Command::Init {
+        dir,
+        model,
+        port,
+        peers,
+        track,
+    } = cmd
+    {
+        return init::init(&dir, model, port, peers, &track);
     }
     if let Command::Up {
         dir,
@@ -223,17 +260,31 @@ fn app(cli: Cli) -> Result<Value> {
     }
     let pool: Pool = read(&path)?;
     pool.validate()?;
+    let refresh = matches!(cmd, Command::Run { refresh: true, .. });
     let (path, route, permissions, id) = match cmd {
         Command::Doctor { permissions } => {
             return health::doctor(&pool, state, &permissions);
         }
+        Command::Batch(options) => return batch::run(&pool, state, &options),
+        Command::Usage { refresh, watch } => {
+            if let Some(interval) = watch {
+                use std::io::Write;
+                loop {
+                    let value = meter::usage(&pool, state, refresh)?;
+                    writeln!(std::io::stdout().lock(), "{value}")?;
+                    std::thread::sleep(std::time::Duration::from_secs(interval));
+                }
+            }
+            return meter::usage(&pool, state, refresh);
+        }
+        Command::Observe => return meter::observe(&pool, state),
         Command::Pool => {
             let l = Ledger::load(state)?;
             let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
                 json!({"group":r.group,"units":r.units,"context_bytes":r.context_bytes,"host":r.host,
-                    "disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities}))).collect();
+                    "windows":r.windows,"disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities}))).collect();
             return Ok(
-                json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,
+                json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,"windows":pool.windows,
                 "resources":workers,"actions":pool.actions,"default":pool.default,"ledger":l}),
             );
         }
@@ -268,6 +319,7 @@ fn app(cli: Cli) -> Result<Value> {
             );
         }
         Command::Run {
+            refresh: _,
             mission,
             id,
             route,
@@ -294,6 +346,9 @@ fn app(cli: Cli) -> Result<Value> {
         files: m.snapshot(path.parent().unwrap())?,
         verifier: m.verifier(path.parent().unwrap())?,
     };
+    if refresh {
+        meter::refresh(&pool, state)?;
+    }
     let choice = route
         .map(|r| {
             let policy: Option<Policy> = r.policy.as_deref().map(read).transpose()?;
@@ -308,7 +363,7 @@ fn app(cli: Cli) -> Result<Value> {
         let action = &pool.actions[&c.action];
         let attempts = action.funded_attempts(&pool, &m);
         Ok(
-            json!({"action":c.action,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
+            json!({"action":c.action,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
             "resources":action,"max_attempts":attempts,"max_units":attempts * action.units(&pool),"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false}),
         )
     }
@@ -327,7 +382,7 @@ fn main() -> std::process::ExitCode {
             }
             if matches!(
                 result["status"].as_str(),
-                Some("failed" | "abandoned" | "uncertain")
+                Some("blocked" | "failed" | "abandoned" | "uncertain")
             ) {
                 1.into()
             } else {

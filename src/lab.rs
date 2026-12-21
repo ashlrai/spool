@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -124,6 +124,58 @@ fn engine<'a>(
     }
 }
 
+// The challenger isn't selected until after training. For each test, sum the
+// readers and writer sharing a cap before taking the maximum across actions.
+// Two groups can debit the same window, and group and window IDs can coincide.
+fn check_challenger(pool: &Pool, ledger: &Ledger, test: &[Task], at: u64) -> Result<()> {
+    #[derive(Ord, PartialOrd, Eq, PartialEq)]
+    enum Cap<'a> {
+        Group(&'a str),
+        Window(&'a str),
+    }
+    let mut required = BTreeMap::<Cap, u64>::new();
+    for task in test {
+        let mut maxima = BTreeMap::<Cap, u64>::new();
+        for action in pool.actions.values() {
+            let attempts = action.funded_attempts(pool, &task.mission);
+            let mut costs = BTreeMap::<Cap, u64>::new();
+            for key in action.readers.iter().chain([&action.writer]) {
+                let worker = &pool.resources[key];
+                // An action's total funded cost is bounded by the u32 budget.
+                let units = attempts * u64::from(worker.units);
+                *costs.entry(Cap::Group(&worker.group)).or_default() += units;
+                for id in ledger.usage.windows(pool, key)? {
+                    *costs.entry(Cap::Window(id)).or_default() += units;
+                }
+            }
+            for (cap, cost) in costs {
+                let maximum = maxima.entry(cap).or_default();
+                *maximum = (*maximum).max(cost);
+            }
+        }
+        for (cap, units) in maxima {
+            let total = required.entry(cap).or_default();
+            *total = total.checked_add(units).context("panel cost overflow")?;
+        }
+    }
+    for (cap, units) in required {
+        match cap {
+            Cap::Group(id) => {
+                let spent = ledger.spent.get(id).copied().unwrap_or_default();
+                ensure!(
+                    pool.groups[id].limit.saturating_sub(spent) >= units,
+                    "insufficient panel quota in group {id}"
+                );
+            }
+            Cap::Window(id) => ensure!(
+                !ledger.unavailable.contains(id) && ledger.usage.remaining(pool, id, at)? >= units,
+                "insufficient panel quota in window {id}"
+            ),
+        }
+    }
+    Ok(())
+}
+
 // A campaign must be able to start every arm. Check grants and context
 // without launching workers. Project every permitted attempt on the panel.
 // A snapshot cannot guarantee future capacity, health or brief sizes.
@@ -161,10 +213,13 @@ fn preflight(
         .max()
         .unwrap_or(1);
     let mut ledger = Ledger::load(state)?;
+    // Use one instant throughout the projection. A rollover while calculating
+    // costs must not erase debits from earlier arms of this same panel.
+    let at = now();
     let mut project = |action: &Action, task: &Task| -> Result<()> {
         for _ in 0..action.funded_attempts(pool, &task.mission) {
-            ledger.stage(pool, &action.readers)?;
-            ledger.stage(pool, std::slice::from_ref(&action.writer))?;
+            ledger.stage_at(pool, &action.readers, at)?;
+            ledger.stage_at(pool, std::slice::from_ref(&action.writer), at)?;
         }
         Ok(())
     };
@@ -180,31 +235,7 @@ fn preflight(
             .unwrap_or(&pool.default);
         project(&pool.actions[name], task)?;
     }
-    // An unknown challenger might use any group. Its maximum cost depends
-    // on each test mission's budget and the action's own attempt ceiling.
-    for task in test {
-        let mut max_per_group = Map::<u64>::new();
-        for action in pool.actions.values() {
-            let n = action.funded_attempts(pool, &task.mission);
-            let mut costs = Map::<u64>::new();
-            for key in action.readers.iter().chain([&action.writer]) {
-                let worker = &pool.resources[key];
-                *costs.entry(worker.group.clone()).or_default() += n * u64::from(worker.units);
-            }
-            for (group, cost) in costs {
-                let maximum = max_per_group.entry(group).or_default();
-                *maximum = (*maximum).max(cost);
-            }
-        }
-        for (group, units) in max_per_group {
-            let used = ledger.spent.entry(group.clone()).or_default();
-            ensure!(
-                pool.groups[&group].limit.saturating_sub(*used) >= units,
-                "insufficient panel quota in {group}"
-            );
-            *used += units;
-        }
-    }
+    check_challenger(pool, &ledger, test, at)?;
     let panel = pool
         .actions
         .values()

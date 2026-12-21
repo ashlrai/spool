@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Read one visible balance when no supported usage feed is available.
+
+macOS only. Use a trusted account and a freshly loaded, focused usage page.
+The exact URL and label are case-sensitive. Keep that tab frontmost during
+the check. Browser automation and JavaScript from Apple Events must already
+be authorized by the user. This program never grants permissions, opens a
+page or signs in. It cannot check the selected account or freshness of the UI.
+
+Example with an existing USD grant, replacing the label and expiry as needed:
+  python3 -I adapters/visible.py --browser chrome \\
+    --url https://platform.openai.com/settings/organization/billing/overview \\
+    --label 'Promotional credits remaining' --limit-cents 50000 \\
+    --reset-at 1798761600 --window promo
+
+Use --percent-used or --percent-remaining instead of --limit-cents for
+percentages. Only one plain, visible label and amount on one line or two
+adjacent lines is supported. Complex layouts, frames and localized amounts
+may fail. Verify the original grant and future Unix reset time yourself.
+Only the normalized observation goes to stdout. No page contents are saved.
+"""
+
+import argparse
+from fractions import Fraction
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+PAGES = (
+    "https://platform.openai.com/settings/organization/billing/overview",
+    "https://platform.openai.com/settings/organization/billing/credit-grants",
+    "https://platform.openai.com/usage",
+    "https://chatgpt.com/codex/settings/usage",
+    "https://claude.ai/settings/usage",
+    "https://platform.claude.com/settings/billing",
+    "https://platform.claude.com/settings/usage",
+    "https://console.anthropic.com/settings/billing",
+    "https://console.anthropic.com/settings/usage",
+)
+
+# Each allowed URL has a fixed program. No argument becomes JavaScript.
+# Project only short, visible balance rows, never the page body or form data.
+_CAPTURE = r"""
+(function () {
+    const focused = () => location.href === EXPECTED_URL && window === top &&
+        document.visibilityState === 'visible' && document.hasFocus();
+    if (!focused()) return '';
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const rows = [];
+    let previous = null, count = 0, node;
+    while ((node = walker.nextNode())) {
+        if (++count > 3000) return '';
+        const el = node.parentElement;
+        if (!el || el.closest('script,style,noscript,form,input,select,textarea,button,[contenteditable],[hidden],[aria-hidden="true"]')) {
+            previous = null;
+            continue;
+        }
+        if (node.length > 160) { previous = null; continue; }
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const rects = range.getClientRects();
+        if (rects.length !== 1) continue;
+        const r = rects[0];
+        if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
+            r.right > innerWidth || r.bottom > innerHeight) continue;
+        const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
+        if (hit !== el) continue;
+        let hidden = false;
+        for (let ancestor = el; ancestor; ancestor = ancestor.parentElement) {
+            const style = getComputedStyle(ancestor);
+            if (style.visibility !== 'visible' || Number(style.opacity) === 0 ||
+                style.color === 'rgba(0, 0, 0, 0)') { hidden = true; break; }
+        }
+        if (hidden) continue;
+        const line = node.data.trim();
+        if (!line) continue;
+        const prior = previous;
+        previous = null;
+        const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
+        if (!match) {
+            previous = {text:line.replace(/:$/, ''), el:el, rect:r};
+            continue;
+        }
+        let name = match[1];
+        if (!name && prior && (prior.el === el || prior.el.parentElement === el.parentElement) &&
+            r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32) name = prior.text;
+        if (name && /^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/.test(name) &&
+            match[2].length <= 40) rows.push([name, match[2]]);
+        if (rows.length > 32) return '';
+    }
+    return focused() ? JSON.stringify(rows) : '';
+})()
+"""
+
+# Dashboard profiles deliberately have a separate URL list. The Claude new
+# chat page must never be a valid target for the general-purpose line reader.
+_PROFILES = {
+    "anthropic": ("https://platform.claude.com/spending/billing", 5),
+    "openai": ("https://platform.openai.com/settings/organization/billing/credit-grants", 4),
+    "claude": ("https://claude.ai/new", 3),
+}
+_LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
+_DASHBOARD = r"""
+(function () {
+    const focused = () => location.href === EXPECTED_URL && window === top &&
+        document.visibilityState === 'visible' && document.hasFocus();
+    if (!focused()) return '';
+    function visible(el) {
+        if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
+        for (let p = el; p; p = p.parentElement) {
+            const style = getComputedStyle(p);
+            if (style.visibility !== 'visible' || style.display === 'none' ||
+                Number(style.opacity) === 0) return false;
+        }
+        const r = el.getBoundingClientRect();
+        const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
+        const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
+        if (right <= left || bottom <= top) return false;
+        const hit = document.elementFromPoint((left+right)/2, (top+bottom)/2);
+        return !!hit && el.contains(hit);
+    }
+    const clean = s => s.trim().replace(/\s+/g, ' ');
+    const text = el => clean(el.innerText);
+    const rows = [];
+    let accounts = [];
+    COLLECT_ROWS
+    if (!focused() || !rows.length || rows.length > 32 ||
+        rows.some(row => row.some(s => s.length > 256))) return '';
+    return JSON.stringify({rows:rows, accounts:accounts});
+})()
+"""
+
+_TABLE = r"""
+    const expected = HEADERS;
+    const tables = Array.from(document.querySelectorAll('table')).filter(table => {
+        if (!visible(table) || !table.tHead || table.tHead.rows.length !== 1) return false;
+        const headers = Array.from(table.tHead.rows[0].cells);
+        return headers.length === expected.length && headers.every((cell, i) =>
+            visible(cell) && (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
+                                                   : text(cell) === expected[i]));
+    });
+    if (tables.length !== 1) return '';
+    for (const body of Array.from(tables[0].tBodies)) {
+        for (const tr of Array.from(body.rows)) {
+            if (!visible(tr)) continue;
+            const cells = Array.from(tr.cells);
+            if (cells.length !== expected.length || !cells.every(visible) ||
+                tr.querySelector('input,textarea,select,[contenteditable],table')) return '';
+            rows.push(cells.map(text));
+            if (rows.length > 32) return '';
+        }
+    }
+    ACCOUNT_CHECK
+"""
+
+_BUTTONS = r"""
+    for (const b of Array.from(document.querySelectorAll('button,[role="button"]'))) {
+        if (!visible(b) || b.closest('form,table') ||
+            b.querySelector('input,textarea,select,[contenteditable]')) continue;
+        const name = text(b);
+        if (name && name.length <= 128) accounts.push(name);
+        if (accounts.length > 64) return '';
+    }
+"""
+
+_METERS = r"""
+    const labels = ALLOWED_LABELS;
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d =>
+        visible(d) && Array.from(d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'))
+            .some(h => visible(h) && h.closest('[role="dialog"]') === d && text(h) === 'Usage'));
+    if (dialogs.length !== 1) return '';
+    const dialog = dialogs[0];
+    for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
+        if (!visible(meter) || meter.closest('[role="dialog"]') !== dialog) continue;
+        const percent = clean(meter.getAttribute('aria-valuetext') || '');
+        let p = meter;
+        for (let depth = 0; depth < 5; depth++) {
+            p = p.parentElement;
+            if (!p || p === dialog || !dialog.contains(p) ||
+                p.querySelector('input,textarea,select,[contenteditable]')) break;
+            if (!visible(p)) continue;
+            const lines = p.innerText.split(/\r?\n/).map(clean);
+            const names = lines.filter(line => labels.includes(line));
+            const resets = lines.filter(line => /^Resets\s/.test(line));
+            if (names.length === 1 && resets.length === 1) {
+                if (!percent || p.querySelectorAll('div[role="meter"]').length !== 1) return '';
+                rows.push([names[0], percent, resets[0]]);
+                break;
+            }
+        }
+    }
+""".replace("ALLOWED_LABELS", json.dumps(_LABELS))
+
+# macOS JXA checks the foreground application before addressing it. Select
+# again after the read to reject a focus change, navigation or switched tab.
+_JXA = r"""
+ObjC.import('AppKit');
+function run(argv) {
+    const scripts = FIXED_PROGRAMS;
+    const chrome = argv[0] === 'chrome', url = argv[1], label = argv[2];
+    const bundle = chrome ? 'com.google.Chrome' : 'com.apple.Safari';
+    function foreground() {
+        return ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier) === bundle;
+    }
+    if (!foreground() || !Object.prototype.hasOwnProperty.call(scripts, url)) return '';
+    const app = Application(bundle);
+    if (!app.running()) return '';
+    function current() {
+        const win = app.windows[0];
+        const tab = chrome ? win.activeTab : win.currentTab;
+        if (!foreground() || tab.url() !== url) throw Error();
+        return {tab:tab, window:win.id(), index:chrome ? tab.id() : tab.index()};
+    }
+    const before = current();
+    const text = chrome ? before.tab.execute({javascript:scripts[url]}) :
+                          app.doJavaScript(scripts[url], {in:before.tab});
+    const after = current();
+    if (before.window !== after.window || before.index !== after.index ||
+        typeof text !== 'string' || !text || text.length > 8192) return '';
+    const data = JSON.parse(text);
+    PROJECT_RESULT
+}
+"""
+
+_MATCH = r"""
+    const rows = data;
+    if (!Array.isArray(rows) || rows.length > 32) return '';
+    const matches = rows.filter(row => Array.isArray(row) && row.length === 2 && row[0] === label);
+    if (matches.length !== 1 || typeof matches[0][1] !== 'string' ||
+        !/^[0-9$%,. ]{1,32}(?:used|remaining)?$/.test(matches[0][1])) return '';
+    return matches[0][1];
+"""
+_ROWS = r"""
+    if (argv.length === 3 && (!Array.isArray(data.accounts) ||
+        data.accounts.filter(name => name === label).length !== 1)) return '';
+    return JSON.stringify(data.rows);
+"""
+_SCRIPT = _JXA.replace("PROJECT_RESULT", _MATCH).replace("FIXED_PROGRAMS", json.dumps({
+    page: _CAPTURE.replace("EXPECTED_URL", json.dumps(page)) for page in PAGES
+}))
+
+
+def _fixed_programs():
+    programs = {}
+    for source, (url, _) in _PROFILES.items():
+        for account in ([False] if source == "claude" else [False, True]):
+            if source == "claude":
+                body = _METERS
+            else:
+                headers = (["Received", "State", "Balance", "Expires"] if source == "openai"
+                           else ["Name", "Remaining balance", None, "Expires on", "Date granted"])
+                body = _TABLE.replace("HEADERS", json.dumps(headers))
+                body = body.replace("ACCOUNT_CHECK", _BUTTONS if account else "")
+            page = _DASHBOARD.replace("COLLECT_ROWS", body).replace("EXPECTED_URL", json.dumps(url))
+            programs[source, account] = _JXA.replace("PROJECT_RESULT", _ROWS).replace(
+                "FIXED_PROGRAMS", json.dumps({url: page}))
+    return programs
+
+
+_PROGRAMS = _fixed_programs()
+
+
+def require(ok):
+    if not ok:
+        raise ValueError()
+
+
+def _read(browser, script, url, limit, *extra):
+    require(sys.platform == "darwin" and browser in ("chrome", "safari"))
+    argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, browser, url, *extra]
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
+        # A legitimate result fits in a single tiny pipe write. A producer
+        # filling the pipe is terminated by the same deadline as a hung one.
+        try:
+            require(process.wait(timeout=5) == 0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise
+        data = os.read(process.stdout.fileno(), limit + 1)
+    require(len(data) <= limit and data.endswith(b"\n") and data.count(b"\n") == 1)
+    return data[:-1].decode("utf-8")
+
+
+def read_visible(browser, url, label):
+    require(url in PAGES)
+    return _read(browser, _SCRIPT, url, 64, label)
+
+
+def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]]:
+    """Read visible grant rows or Claude Usage meters, without navigation.
+
+    Optional account matching requires exactly one visible button with that
+    text on a billing dashboard. It does not authenticate an organization.
+    The caller must keep rows private and validate their meaning and dates.
+    """
+    try:
+        url, width = _PROFILES[source]
+        program = _PROGRAMS[source, account is not None]
+        extra = []
+        if account is not None:
+            name = " ".join(account.split())
+            require(0 < len(name) <= 128 and name.isprintable())
+            extra.append(name)
+        rows = json.loads(_read(browser, program, url, 8192, *extra))
+        require(isinstance(rows, list) and 1 <= len(rows) <= 32)
+        for row in rows:
+            require(isinstance(row, list) and len(row) == width)
+            require(all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in row))
+            if source == "claude":
+                require(row[0] in _LABELS and row[1] and row[2].startswith("Resets "))
+        return rows
+    except Exception:
+        raise ValueError("No matching visible usage dashboard.") from None
+
+
+def remaining(value, args):
+    if args.limit_cents is not None:
+        match = re.fullmatch(r"\$(0|[1-9][0-9]{0,11}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.([0-9]{2}))?", value)
+        require(match)
+        cents = int(match[1].replace(",", "")) * 100 + int(match[2] or 0)
+        require(cents <= args.limit_cents)
+        return cents * 10000 // args.limit_cents
+    match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
+    require(match and match[3] in (None, "used" if args.percent_used else "remaining"))
+    percent = Fraction(match[1] + (match[2] or ""))
+    require(percent <= 100)
+    return int((100 - percent if args.percent_used else percent) * 100)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError()
+
+
+def observe(argv):
+    # Reject a second URL, limit or direction instead of silently replacing it.
+    flags = [word.partition("=")[0] for word in argv if word.startswith("--")]
+    require(len(flags) == len(set(flags)))
+    parser = Parser(description=__doc__, allow_abbrev=False,
+                    formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--browser", choices=("chrome", "safari"), required=True)
+    parser.add_argument("--url", choices=PAGES, required=True)
+    parser.add_argument("--label", required=True)
+    parser.add_argument("--window", required=True)
+    parser.add_argument("--reset-at", required=True, type=int)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--limit-cents", type=int)
+    mode.add_argument("--percent-used", action="store_true")
+    mode.add_argument("--percent-remaining", action="store_true")
+    args = parser.parse_args(argv)
+    require(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", args.label))
+    require(args.label == args.label.strip())
+    require(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
+    now = int(time.time())
+    require(now < args.reset_at <= 253402300799)
+    bps = remaining(read_visible(args.browser, args.url, args.label), args)
+    require(now <= int(time.time()) < args.reset_at)
+    return {"version": 1, "observed_at": now, "windows": {
+        args.window: {"remaining_bps": bps, "reset_at": args.reset_at},
+    }}
+
+
+def main(argv):
+    try:
+        print(json.dumps(observe(argv), separators=(",", ":")))
+    except Exception:
+        print("No observation. Check the focused usage page, label and options.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

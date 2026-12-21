@@ -7,7 +7,7 @@ fix. For harder work, readers on other machines can investigate in parallel
 and hand short findings to the writer. A separate command checks the proposed
 files in a fresh directory. Your checkout stays unchanged.
 
-[First run](#try-it-offline) · [Three Macs](docs/three-macs.md) · [Providers](docs/providers.md) · [Agent API](docs/protocol.md) · [Train a planner](training/README.md) · [Design](docs/design.md)
+[First run](#try-it-offline) · [Three Macs](docs/three-macs.md) · [Usage](docs/usage.md) · [Providers](docs/providers.md) · [Agent API](docs/protocol.md) · [Train a planner](training/README.md) · [Design](docs/design.md)
 
 ## Try it offline
 
@@ -50,6 +50,24 @@ These are repeatable examples with rule-based Python workers. The extra
 repairs cost four more calls. The sample is too small to predict live model
 performance. Inspect `spool-demo/trial/report.json` for every pair and
 `spool-demo/trial/active.json` for the selected routes.
+
+## Put expiring capacity to work
+
+Track multiple limits on one account across your machines. For signed-in
+Codex and Google Antigravity CLIs, start with a read-only check.
+
+```sh
+spool init my-pool --track codex,agy
+spool usage --refresh --pool my-pool/pool.json
+```
+
+No model work is started. [Usage tracking](docs/usage.md) also supports
+Claude status-line events, selected visible macOS billing pages, custom
+collectors and local budgets. A missing required reading blocks that route.
+
+Give Spool a queue of [independent repairs](docs/protocol.md#batch-independent-repairs).
+It can schedule them concurrently, favor allowances that expire sooner and
+wait for new capacity. Each child has a separate patch and checkpoint.
 
 ## Learn from a failed check
 
@@ -145,7 +163,8 @@ sandbox for untrusted work. Send only files you intend each selected provider
 to receive. Keep local run records and training outputs private.
 
 Spool limits concurrent work and counts declared units against a shared
-ledger. It cannot determine provider entitlements, balances or overage fees.
+ledger. Provider readings can constrain dispatch. They cannot guarantee a
+final bill or prevent provider-side overage fees.
 Remote and subscription routes can cost money. Uncertain dispatches stay
 reserved until reconciled. See [recovery](docs/protocol.md#recover-a-run).
 

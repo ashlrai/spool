@@ -42,7 +42,7 @@ struct Reply {
     billing_class: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Observation {
     state: String,
     evidence: String,
@@ -206,7 +206,7 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
     }
     Ok(
         json!({"version":1,"live":permissions.live,"pool_sha256":hash(pool)?,
-        "resources":resources,"dispatched":false}),
+        "resources":resources,"windows":ledger.balances(pool,now()),"dispatched":false}),
     )
 }
 

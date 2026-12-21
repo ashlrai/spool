@@ -1,139 +1,92 @@
-# Run a first repair across three Macs
+# Run a repair across three Macs
 
-One Mac coordinates the work. Two others each read the same
-small Python file in parallel and return a short finding. A model on the
-coordinator reads both findings and proposes an edit. Only the coordinator
-checks the candidate. The peers need Python 3.9+, an SSH account and their
-own model server. They do not need Spool, a checkout or shared storage.
+One Mac coordinates the work and writes the proposed repair. Two peers read
+the same source in parallel and send their findings to the writer. Each Mac
+needs Python 3.9+ and a running local model server that supports structured
+JSON replies. Only the coordinator needs Spool and the checkout.
 
-## Start with one Mac
+## Describe the team offline
 
-Run these commands where you want a new directory. Use an installed `spool`
-binary and replace `MODEL_ID` with the exact name of an already installed
-local model from `ollama list`. Confirm the server on each Mac uses local
-inference and can return structured JSON.
+Choose the model IDs listed by the servers on their respective machines.
+This example uses an OpenAI-compatible MLX server on the coordinator, Ollama
+on the mini and another OpenAI-compatible server on the Studio. Replace the
+IDs, ports and SSH aliases before running it.
 
 ```sh
-spool init spool-home --model MODEL_ID
+spool init spool-home --model /opt/models/writer --port 18437 \
+  --peer spool-mini=org/reader:7b \
+  --peer spool-studio@8000=/opt/models/reviewer
 cd spool-home
-spool doctor
-spool doctor --live
-spool plan mission.json --action ollama --live
+spool plan mission.json --action team --allow ssh
 ```
 
-Initialization creates a fresh private directory without contacting workers.
-Omitting `--model` leaves every resource disabled. Passing it enables only
-the coordinator's Ollama worker. `spool doctor` checks configuration and
-the ledger offline. With `--live`, look for `model_listed` on the Ollama
-route. This checks the local inventory without generating a response.
-To test a real edit, run the mission.
+Initialization and this plan contact no hosts. The JSON from `init` lists
+the peers in order, the SHA-256 of `worker.py` and commands for live checks.
+The generated `pool.json` uses the following conventions.
+
+* Without a port, Spool uses Ollama on port 11434. With a port, it uses the
+  OpenAI-compatible endpoint on that machine's loopback interface. The port
+  after `@` belongs to the model server. Configure SSH ports in SSH config.
+* Supply one to sixteen distinct aliases. Each peer gets its own group and
+  solo action named `peer-1`, `peer-2` and so on. Model IDs must fit one
+  shell-safe word. Absolute model paths require a server port.
+* The default action uses only the coordinator's writer, `local` with a port
+  or `ollama` otherwise. Pin `--action team` for the readers and local writer.
+  The starter mission budgets one unit per reader and one for the writer.
+  Subscription and API examples stay disabled.
+
+For one Mac, omit the peers and try `spool init solo --model org/writer:7b`
+in a fresh directory. Without a model, all templates start disabled.
+
+## Install the adapter on confirmed peers
+
+Use existing aliases in the coordinator's `~/.ssh/config`. Confirm each
+machine's host key independently and establish noninteractive SSH access
+before continuing. Check that each remote account starts in its home
+directory and can run `python3`. Confirm local inference on every server.
+A loopback endpoint can still forward requests elsewhere.
+
+From the generated `spool-home`, send **only** `worker.py` to each confirmed
+peer. The copy stops if the remote directory already exists. Replace the
+aliases below with the same ones you supplied to `init`.
 
 ```sh
-spool run mission.json --id first --action ollama --live
-spool status first
-spool trace first
-```
-
-The expected edit replaces `total + busy` with `total - busy` in `slots.py`.
-The verifier compares the resulting text without executing the proposal.
-On success, inspect `.spool/runs/first/candidate/slots.py`. The input stays
-unchanged. A second attempt needs a new ID. Keep `.spool` private. The pool
-and mission include absolute paths on your Mac. Update them if you move
-the directory.
-
-## Connect two readers
-
-The example aliases work equally well for two more MacBooks.
-Use two SSH aliases in the coordinator's `~/.ssh/config`. Substitute the
-actual names and accounts of machines you administer.
-
-```sshconfig
-Host spool-mini
-    HostName your-mini.local
-    User your-mini-user
-    ForwardAgent no
-
-Host spool-studio
-    HostName your-studio.local
-    User your-studio-user
-    ForwardAgent no
-```
-
-Verify each peer's host key independently and establish SSH access before
-running the commands below. Spool requires known host keys and noninteractive
-login. From the local `spool-home`, copy **only** the generated adapter to a
-fresh directory under each remote account's home.
-
-```sh
+shasum -a 256 worker.py
 for peer in spool-mini spool-studio; do
-  ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes "$peer" 'mkdir -m 700 spool-home' &&
-  scp -oBatchMode=yes -oStrictHostKeyChecking=yes worker.py "$peer:spool-home/worker.py" &&
-  ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes "$peer" python3 -I spool-home/worker.py --help
+  ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no \
+    -- "$peer" 'umask 077 && mkdir -m 700 spool-home &&
+    cat > spool-home/worker.py && shasum -a 256 spool-home/worker.py' \
+    < worker.py || break
 done
 ```
 
-Check both results. The relative path assumes the SSH session starts in the
-remote account's home. For a preexisting directory, inspect the installed
-adapter before replacing anything. Use absolute remote paths in the resource
-command if Python or the adapter is elsewhere. SSH commands accept simple
-words. Shell expansions such as `~` and `$HOME` are unnecessary.
+Compare both remote hashes with the local hash and `worker_sha256` from
+`init`. If a copy fails, inspect that peer before continuing. Leave existing
+files in place. You can point its resource command at a verified adapter
+elsewhere. Keep the pool, credentials and `.spool` directory private.
 
-In `pool.json`, find `resources.mini-ollama` and `resources.studio-ollama`.
-Each command calls `python3 -I spool-home/worker.py ollama --model MODEL_ID`
-on its respective host. Set the model argument to the model installed on
-that Mac and set `disabled` to `false` for both. If you initialized without
-a model, configure and enable `resources.ollama` as well. No API keys or
-SSH credentials belong in this file.
-
-New pools opt in to checks with `"probe": true`. For an older setup, upgrade
-`worker.py` on all three Macs before adding that field to each resource.
-Check the readers over SSH before sending the source.
+## Check readiness and run
 
 ```sh
-spool doctor --live --allow ssh
-spool plan mission.json --action three-macs --allow ssh --live
-spool run mission.json --id trio --action three-macs --allow ssh --live
-spool trace trio
-spool status trio
+spool plan mission.json --action team --allow ssh --live
 ```
 
-The expected plan names `mini-ollama` and `studio-ollama` as readers and
-`ollama` as writer. Inspect the trace for the dispatches and the final
-status for verification. Each call costs one configured unit. The starter
-mission permits three. If a connection drops, check both the run status and
-the affected peer before retrying. An interrupted connection can leave
-work running remotely.
+Look for `model_listed` for the two readers and writer. This plan probes
+only the selected team, with no source or inference request. When ready,
+the next command sends the declared source to both peers.
 
-## Add another provider
+```sh
+spool run mission.json --id trio --action team --allow ssh --live
+spool trace trio
+spool status trio
+spool patch mission.json --id trio
+```
 
-The generated pool also has a single-writer action for every resource.
-Review the [provider setup guide](providers.md), replace placeholder
-arguments and enable only the resources you intend to use. CLI tools need
-a sign-in on the machine where they run. Check its noninteractive `PATH`
-for the right binary. For SSH resources keep `env` empty. Provision each
-worker's own environment on its host.
+A successful starter run uses three units and produces a verified candidate
+under `.spool/runs/trio/candidate/`. The coordinator checks the expected
+text change in `slots.py` without executing the proposal. The input stays
+unchanged. If SSH disconnects, [inspect the outstanding work](protocol.md#recover-a-run)
+before retrying. A remote job may still be running.
 
-| Resource | What to configure | Controller grant |
-| --- | --- | --- |
-| `local` | Replace `LOCAL_MODEL` and check the OpenAI-compatible loopback port, initially 8000 | None |
-| `codex`, `claude`, `grok` | Sign in through each CLI on the coordinator | `subscription` |
-| `devin` | Sign in and replace the absolute workspace placeholder with an empty directory you have already trusted | `subscription` |
-| `glm` | Install Claude Code, set `ZAI_CODING_PLAN_KEY` in the environment and replace `GLM_MODEL` | `subscription` |
-| `openai` | Replace `OPENAI_MODEL`, set `OPENAI_API_KEY` and select the intended organization and project | `credit` |
-| `anthropic` | Replace `ANTHROPIC_MODEL`, set `ANTHROPIC_API_KEY` and select the intended workspace | `credit` |
-| `mini-codex`, `studio-claude` | Sign in on the appropriate peer and confirm the CLI is on its SSH path | `ssh,subscription` |
-
-The `peer-review` action uses those two CLI peers and the local Ollama
-writer. Check the CLI prerequisites with `spool doctor --live --allow ssh,subscription`.
-A [probe](providers.md#check-one-worker-without-sending-a-task) can find a
-CLI without confirming sign-in or remaining quota. Preview the route with
-`spool plan mission.json --action peer-review --allow ssh,subscription --live`.
-Running it sends source to the peers and may incur provider charges.
-
-Each local CLI and its matching peer share one subscription group. That
-limits both routes together to one simultaneous call on this coordinator.
-Keep one coordinator and pool directory for each shared ledger. Edit the
-groups to reflect actual account sharing and limits. The initial five
-units per subscription or credit group are example dispatch allowances.
-Verify billing, available credit and overage settings with each provider
-before dispatch. A Spool allowance cannot cap a provider invoice.
+See [provider setup](providers.md) for other adapters and [the agent
+protocol](protocol.md) for custom missions, grants and capacity limits.

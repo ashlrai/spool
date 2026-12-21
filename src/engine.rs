@@ -18,6 +18,7 @@ pub struct Engine<'a> {
 }
 
 pub struct Choice {
+    pub next_reset: Option<u64>,
     pub action: String,
     pub policy: String,
     pub excluded: Map<String>,
@@ -74,7 +75,7 @@ impl Engine<'_> {
         Ok(request)
     }
 
-    fn eligible(&self, name: &str, mut ledger: Ledger) -> Result<()> {
+    fn eligible(&self, name: &str, mut ledger: Ledger, at: u64) -> Result<()> {
         let action = self.pool.actions.get(name).context("unknown action")?;
         for (role, keys) in [
             ("reader", action.readers.as_slice()),
@@ -86,7 +87,7 @@ impl Engine<'_> {
                 self.allowed(key)?;
                 ensure!(r.context_bytes >= bytes, "input too large for {key}");
             }
-            ledger.stage(self.pool, keys)?;
+            ledger.stage_at(self.pool, keys, at)?;
         }
         ensure!(
             action.units(self.pool) <= u64::from(self.mission.budget),
@@ -101,11 +102,29 @@ impl Engine<'_> {
         policy: Option<&Policy>,
         planner: bool,
     ) -> Result<Choice> {
+        self.choose_on(
+            forced,
+            policy,
+            planner,
+            &Ledger::load(self.state)?,
+            &mut Map::new(),
+            now(),
+        )
+    }
+
+    pub fn choose_on(
+        &self,
+        forced: Option<&str>,
+        policy: Option<&Policy>,
+        planner: bool,
+        ledger: &Ledger,
+        cache: &mut Map<health::Observation>,
+        at: u64,
+    ) -> Result<Choice> {
         let pool = self.pool;
-        let ledger = Ledger::load(self.state)?;
         let mut excluded = Map::new();
         for name in pool.actions.keys() {
-            if let Err(err) = self.eligible(name, ledger.clone()) {
+            if let Err(err) = self.eligible(name, ledger.clone(), at) {
                 excluded.insert(name.clone(), err.to_string());
             }
         }
@@ -150,13 +169,20 @@ impl Engine<'_> {
                 !excluded.contains_key(*id) && pinned.as_ref().is_none_or(|(name, _)| name == *id)
             })
             .collect();
-        let observations = health::inspect(
+        let keys: std::collections::BTreeSet<_> = candidates
+            .iter()
+            .flat_map(|(_, a)| a.readers.iter().chain([&a.writer]))
+            .collect();
+        let fresh = health::inspect(
             pool,
             self.permissions,
-            candidates
-                .iter()
-                .flat_map(|(_, a)| a.readers.iter().chain([&a.writer])),
+            keys.iter().copied().filter(|id| !cache.contains_key(*id)),
         );
+        cache.extend(fresh);
+        let observations = keys
+            .into_iter()
+            .filter_map(|id| cache.get(id).map(|value| (id.clone(), value.clone())))
+            .collect();
         for (id, a) in candidates {
             if let Err(err) = health::require(
                 &observations,
@@ -166,17 +192,30 @@ impl Engine<'_> {
                 excluded.insert(id.clone(), err.to_string());
             }
         }
+        let deadline = |a: &Action| {
+            a.readers
+                .iter()
+                .chain([&a.writer])
+                .filter_map(|key| ledger.usage.priority(pool, key, at))
+                .min()
+        };
         let (name, revision) = if let Some(selection) = pinned {
             selection
         } else {
             let free = pool.actions.keys().filter(|k| !excluded.contains_key(*k));
-            let id = if excluded.contains_key(&pool.default) {
-                free.min_by_key(|id| pool.actions[*id].units(pool))
-                    .unwrap_or(&pool.default)
-            } else {
-                &pool.default
-            };
-            (id.clone(), hash(&"default")?)
+            // Among otherwise eligible routes, draw down the earliest
+            // expiring allowance first. A pin always outranks this heuristic.
+            let id = free
+                .min_by_key(|id| {
+                    let a = &pool.actions[*id];
+                    (
+                        deadline(a).unwrap_or(u64::MAX),
+                        *id != &pool.default,
+                        a.units(pool),
+                    )
+                })
+                .unwrap_or(&pool.default);
+            (id.clone(), hash(&"earliest-reset-v1")?)
         };
         ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
@@ -186,6 +225,7 @@ impl Engine<'_> {
             );
         }
         Ok(Choice {
+            next_reset: deadline(&pool.actions[&name]),
             action: name,
             policy: revision,
             excluded,
@@ -375,9 +415,22 @@ impl Engine<'_> {
     }
 
     pub fn execute(&self, id: &str, choice: Option<Choice>) -> Result<Record> {
+        self.execute_bound(id, choice, None)
+    }
+
+    pub fn input_hash(&self) -> Result<String> {
+        hash(&(self.mission, &self.files, &self.verifier))
+    }
+
+    pub fn execute_bound(
+        &self,
+        id: &str,
+        choice: Option<Choice>,
+        batch: Option<&str>,
+    ) -> Result<Record> {
         let dir = run_dir(self.state, id)?;
         let path = dir.join("record.json");
-        let input = hash(&(self.mission, &self.files, &self.verifier))?;
+        let input = self.input_hash()?;
         let pool_sha = hash(self.pool)?;
         if choice.is_some() {
             fs::create_dir_all(dir.parent().unwrap())?;
@@ -386,6 +439,7 @@ impl Engine<'_> {
         let _guard = lock(&dir.join("lock"))?;
         let mut rec = if let Some(c) = choice {
             let mut record = Record {
+                batch_sha256: batch.map(str::to_owned),
                 id: id.to_string(),
                 input_sha256: input,
                 pool_sha256: pool_sha,
@@ -399,12 +453,13 @@ impl Engine<'_> {
                 replies: Map::new(),
                 hint_ids: Default::default(),
             };
-            record.event(&dir,"plan",json!({"action":record.action,"policy_sha256":record.policy_sha256,"pool_sha256":record.pool_sha256,"input_sha256":record.input_sha256,"excluded":c.excluded,"live":record.live,"observations":c.observations}))?;
+            record.event(&dir,"plan",json!({"action":record.action,"next_reset":c.next_reset,"policy_sha256":record.policy_sha256,"pool_sha256":record.pool_sha256,"input_sha256":record.input_sha256,"excluded":c.excluded,"live":record.live,"observations":c.observations}))?;
             record
         } else {
             let previous: Record = read(&path)?;
             ensure!(
                 previous.id == id
+                    && previous.batch_sha256.as_deref() == batch
                     && previous.input_sha256 == input
                     && previous.pool_sha256 == pool_sha,
                 "checkpoint inputs changed"
@@ -475,7 +530,7 @@ impl Engine<'_> {
                     )?;
                     break;
                 }
-                self.eligible(&rec.action, Ledger::load(self.state)?)?;
+                self.eligible(&rec.action, Ledger::load(self.state)?, now())?;
             }
             self.verify_inputs()?;
             let feedback =

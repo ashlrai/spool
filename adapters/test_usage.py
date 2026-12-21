@@ -1,0 +1,370 @@
+"""Exercise the public filter as a pipe with synthetic provider data only."""
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+FILTER = Path(__file__).with_name("usage.py")
+RESET = int(time.time()) + 7200
+STAMP = datetime.fromtimestamp(RESET, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+PRIVATE = "PRIVATE_PROVIDER_VALUE"
+CLAUDE = ("claude", "--map", "five_hour=short")
+CODEX = ("codex", "--map", "primary=short")
+GOOGLE = ("antigravity", "--map", "bucket=short")
+AGY = ("agy", "--group", "Gemini Models", "--map", "5h=short")
+
+
+def agy():
+    groups = [
+        {
+            "name": "Other",
+            "buckets": [{"window": "5h", "remaining_fraction": 1, "reset_time": STAMP}],
+        },
+        {
+            "name": "Gemini Models",
+            "buckets": [
+                {
+                    "id": PRIVATE,
+                    "window": "weekly",
+                    "remaining_fraction": 0.01,
+                    "reset_time": STAMP,
+                },
+                {"window": "5h", "remaining_fraction": 0.98765, "reset_time": STAMP},
+            ],
+        },
+    ]
+    return {
+        "status": "SUCCESS",
+        "num_turns": 0,
+        "command": {"name": "usage", "data": {"groups": groups}},
+        "session_id": PRIVATE,
+    }
+
+
+class UsageTests(unittest.TestCase):
+    def setUp(self):
+        self.env = {}
+
+    def invoke(self, data, *args):
+        return subprocess.run(
+            [sys.executable, "-I", "-B", "-S", FILTER, *args],
+            input=data if isinstance(data, bytes) else json.dumps(data).encode(),
+            env=self.env,
+            capture_output=True,
+            timeout=5,
+        )
+
+    def check(self, data, *args, **bps):
+        before = int(time.time())
+        result = self.invoke(data, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        self.assertNotIn(PRIVATE.encode(), result.stdout)
+        output = json.loads(result.stdout)
+        stamp = output.pop("observed_at")
+        self.assertIs(type(stamp), int)
+        self.assertLessEqual(before, stamp)
+        self.assertLessEqual(stamp, int(time.time()))
+        windows = {k: {"remaining_bps": v, "reset_at": RESET} for k, v in bps.items()}
+        self.assertEqual(output, {"version": 1, "windows": windows})
+
+    def reject(self, data, *args):
+        result = self.invoke(data, *args)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertNotIn(PRIVATE.encode(), result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
+
+    def fake_cli(self, name, code):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name)
+        program = home / "fake.py"
+        program.write_text(
+            """import json, os, sys, time
+from pathlib import Path
+home = Path(os.environ["HOME"])
+assert os.environ["PATH"] == str(home)
+assert not any(key in os.environ for key in ("OPENAI_API_KEY", "CODEX_HOME", "SSH_AUTH_SOCK"))
+assert not list(Path.cwd().iterdir())
+assert not sys.stdin.isatty()
+(home / "called").write_text(str(Path.cwd()))
+print("PRIVATE_PROVIDER_VALUE", file=sys.stderr)
+"""
+            + code
+        )
+        shim = home / name
+        cmd = shlex.join([sys.executable, "-I", "-S", "-B", str(program)])
+        shim.write_text(f'#!/bin/sh\nexec {cmd} "$@"\n')
+        shim.chmod(0o700)
+        self.env = dict(
+            HOME=temp.name,
+            PATH=temp.name,
+            OPENAI_API_KEY=PRIVATE,
+            CODEX_HOME=PRIVATE,
+            SSH_AUTH_SOCK=PRIVATE,
+        )
+        return home
+
+    def test_fetch_codex_sends_only_read_protocol_and_shuts_down(self):
+        report = {
+            "rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}
+        }
+        home = self.fake_cli(
+            "codex",
+            """
+assert sys.argv[1:] == ["app-server"]
+request = json.loads(input())
+assert request["id"] == 1 and request["method"] == "initialize"
+assert request["params"]["clientInfo"]["name"] == "spool"
+print(json.dumps({"id":1, "result":{}}), flush=True)
+assert json.loads(input()) == {"method":"initialized"}
+assert json.loads(input()) == {"method":"account/rateLimits/read","id":2,"params":{}}
+print(json.dumps({"method":"notification","params":"PRIVATE_PROVIDER_VALUE"}))
+print(json.dumps({"id":2,"result":%r}), flush=True)
+assert sys.stdin.read() == ""
+(home / "finished").touch()
+"""
+            % report,
+        )
+        self.check(PRIVATE, *CODEX, "--limit-id", "codex", "--fetch", short=4500)
+        self.assertTrue((home / "finished").is_file())
+        self.assertFalse(Path((home / "called").read_text()).exists())
+
+    def test_fetch_agy_fixed_argv_and_empty_stdin(self):
+        home = self.fake_cli(
+            "agy",
+            """
+assert sys.argv[1:] == ["usage", "--json"]
+assert sys.stdin.read() == ""
+print(json.dumps(%r))
+"""
+            % agy(),
+        )
+        self.check(PRIVATE, *AGY, "--fetch", "--timeout", "3", short=9876)
+        self.assertFalse(Path((home / "called").read_text()).exists())
+
+    def test_invalid_arguments_never_launch_a_command(self):
+        home = self.fake_cli("codex", "raise SystemExit(2)")
+        for extra in (
+            ("--map", "invalid=extra"),
+            ("--map", "secondary=../bad"),
+            ("--limit-id", "codex", "--limit-id", "other"),
+            ("--timeout", "0"),
+            ("--timeout", "16"),
+        ):
+            self.reject(PRIVATE, *CODEX, "--fetch", *extra)
+        self.reject(PRIVATE, *CLAUDE, "--fetch")
+        self.reject(PRIVATE, *GOOGLE, "--fetch")
+        self.reject(PRIVATE, *CODEX)
+        self.assertFalse((home / "called").exists())
+
+    def test_invalid_replies_fail_without_logging(self):
+        for frame in (
+            {"id": 1, "error": {"message": PRIVATE}},
+            {"id": 2, "result": {}},
+            {"id": True, "result": {}},
+            {"id": 1, "method": "auth", "params": PRIVATE},
+        ):
+            self.fake_cli("codex", f"input()\nprint(json.dumps({frame!r}), flush=True)")
+            self.reject({}, *CODEX, "--fetch")
+        self.fake_cli("agy", f"print(json.dumps({agy()!r}))\nraise SystemExit(1)")
+        self.reject({}, *AGY, "--fetch")
+
+    def test_fetch_limits_total_output_and_elapsed_time(self):
+        self.fake_cli("agy", f"print(' ' * (2 * 1024 * 1024) + json.dumps({agy()!r}))")
+        self.reject({}, *AGY, "--fetch")
+        self.fake_cli(
+            "codex",
+            """
+input()
+for _ in range(8):
+    print(json.dumps({"method":"event","params":"x" * 300000}), flush=True)
+time.sleep(10)
+""",
+        )
+        self.reject({}, *CODEX, "--fetch")
+        home = self.fake_cli("agy", "time.sleep(10)")
+        self.reject({}, *AGY, "--fetch", "--timeout", "1")
+        self.assertFalse(Path((home / "called").read_text()).exists())
+
+    def test_claude_only_selected_fields_and_exact_rounding(self):
+        data = {
+            "transcript_path": "/" + PRIVATE,
+            "session_id": PRIVATE,
+            "context_window": {"remaining_percentage": 100},
+            "rate_limits": {
+                "five_hour": {"used_percentage": 32.001, "resets_at": RESET},
+                "seven_day": {"used_percentage": 100, "resets_at": RESET},
+                "spend_limit": {"used_percentage": 0, "resets_at": RESET, "used_usd": PRIVATE},
+            },
+        }
+        self.check(
+            data,
+            *CLAUDE,
+            "--map",
+            "seven_day=week",
+            "--map",
+            "spend_limit=cap",
+            short=6799,
+            week=0,
+            cap=10000,
+        )
+        # Subtracting in floating point would lose the tiny positive debit.
+        raw = json.dumps(data).replace("32.001", "32.000000000000000000000000000001")
+        self.check(raw.encode(), *CLAUDE, short=6799)
+        self.check(json.dumps(data).replace("32.001", "32.01").encode(), *CLAUDE, short=6799)
+
+    def test_codex_single_and_rpc_with_explicit_bucket(self):
+        default = {"limitId": "codex", "primary": {"usedPercent": 5, "resetsAt": RESET}}
+        self.check({"rateLimits": default}, *CODEX, short=9500)
+        self.check({"rateLimits": default}, *CODEX, "--limit-id", "codex", short=9500)
+        other = {
+            "limitId": "other",
+            "primary": {"usedPercent": 80, "resetsAt": RESET},
+            "secondary": {"usedPercent": 0.001, "resetsAt": RESET},
+            "credits": {"balance": PRIVATE},
+        }
+        rpc = {
+            "id": PRIVATE,
+            "result": {
+                "rateLimits": default,
+                "rateLimitsByLimitId": {"other": other},
+                "rateLimitResetCredits": {"credits": [{"id": PRIVATE}]},
+            },
+        }
+        self.check(
+            rpc, *CODEX, "--limit-id", "other", "--map", "secondary=week", short=2000, week=9999
+        )
+        self.reject(rpc, *CODEX, "--limit-id", "codex")  # no fallback across buckets
+        self.reject({"rateLimits": default}, *CODEX, "--limit-id", "other")
+        self.reject(dict(rpc, error=PRIVATE), *CODEX)
+        other["limitId"] = "wrong"
+        self.reject(rpc, *CODEX, "--limit-id", "other")
+
+    def test_codex_block_overrides_positive_weekly_balance(self):
+        primary = {"windowDurationMins": 10080, "usedPercent": 1, "resetsAt": RESET}
+        limit = {
+            "primary": primary,
+            "secondary": None,
+            "rateLimitReachedType": None,
+            "ordinaryUsageAllowed": True,
+            "spendControlReached": False,
+        }
+        self.check({"rateLimits": limit}, *CODEX, short=9900)
+        self.reject({"rateLimits": limit}, *CODEX, "--map", "secondary=other")
+        for block in (
+            {"rateLimitReachedType": "weekly"},
+            {"spendControlReached": True},
+            {"ordinaryUsageAllowed": False},
+            {"disabled": True},
+            {"hasPermission": False},
+        ):
+            self.reject({"rateLimits": {**limit, **block}}, *CODEX)
+        self.reject({"rateLimits": limit, "ordinaryUsageAllowed": False}, *CODEX)
+        self.reject({"rateLimits": {"primary": dict(primary, disabled=True)}}, *CODEX)
+        data = {
+            "rateLimitsByLimitId": {"first": dict(limit, spendControlReached=True), "second": limit}
+        }
+        self.reject(data, *CODEX, "--limit-id", "first")
+        self.check(data, *CODEX, "--limit-id", "second", short=9900)
+
+    def test_google_status_line_and_utc_offsets(self):
+        bucket = {"remaining_fraction": 0.023499, "reset_time": STAMP, "disabled": False}
+        data = {"quota": {"bucket": bucket}, "transcript_path": PRIVATE}
+        self.check(data, *GOOGLE, short=234)
+        offset = datetime.fromtimestamp(RESET + 3600, timezone.utc)
+        bucket.update(
+            reset_time=offset.strftime("%Y-%m-%dT%H:%M:%S.123456789+01:00"), remaining_fraction=1
+        )
+        self.check(data, *GOOGLE, short=10000)
+        bucket["remaining_fraction"] = 0
+        self.check(data, *GOOGLE, short=0)
+
+    def test_agy_exact_named_group_and_window(self):
+        data = agy()
+        self.check(data, *AGY, "--map", "weekly=week", short=9876, week=100)
+        self.reject(data, "agy", "--map", "5h=short")
+        self.reject(data, "agy", "--group", "Gemini", "--map", "5h=short")
+        self.reject(data, *AGY, "--map", "unknown=second")
+        self.reject(dict(data, status="ERROR"), *AGY)
+        self.reject(dict(data, num_turns=1), *AGY)
+        self.reject(dict(data, num_turns=False), *AGY)
+        data["command"]["name"] = "chat"
+        self.reject(data, *AGY)
+
+    def test_agy_ambiguous_and_disabled_quota(self):
+        data = agy()
+        groups = data["command"]["data"]["groups"]
+        groups.append(groups[-1])
+        self.reject(data, *AGY)
+        groups.pop()
+        buckets = groups[-1]["buckets"]
+        buckets.append(buckets[-1])
+        self.reject(data, *AGY)
+        buckets.pop()
+        buckets[-1]["disabled"] = True
+        self.reject(data, *AGY)
+
+    def test_unknown_cannot_become_available(self):
+        for invalid in (True, None, "0", -0.1, 100.1, float("inf"), float("nan")):
+            self.reject(
+                {"rate_limits": {"five_hour": {"used_percentage": invalid, "resets_at": RESET}}},
+                *CLAUDE,
+            )
+        for reset in (0, int(time.time()), str(RESET), RESET * 1000, True, None):
+            self.reject({"rateLimits": {"primary": {"usedPercent": 0, "resetsAt": reset}}}, *CODEX)
+        for change in (
+            {"remaining_fraction": 1.1},
+            {"remaining_fraction": -0.1},
+            {"remaining_fraction": True},
+            {"disabled": True},
+            {"disabled": "false"},
+            {"reset_time": STAMP[:-1]},
+            {"reset_time": "1970-01-01T00:00:00Z"},
+            {"reset_time": "2040-01-01T00:00:00+01:90"},
+        ):
+            bucket = {"remaining_fraction": 1, "reset_time": STAMP, **change}
+            self.reject({"quota": {"bucket": bucket}}, *GOOGLE)
+        self.reject({"quota": {"bucket": {"remaining_amount": 30, "reset_time": STAMP}}}, *GOOGLE)
+        self.reject(
+            {"quota": {"bucket": {"remaining_fraction": 1, "reset_in_seconds": 30}}}, *GOOGLE
+        )
+
+    def test_atomic_mapping_and_invalid_inputs_do_not_echo(self):
+        data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
+        for extra in (
+            ("--map", "seven_day=other"),
+            ("--map", "five_hour=second"),
+            ("--map", "seven_day=short"),
+            ("--limit-id", PRIVATE),
+            ("--unknown", PRIVATE),
+            ("--group", PRIVATE),
+        ):
+            self.reject(data, *CLAUDE, *extra)
+        self.reject(data, "claude", "--map", "five_hour=../" + PRIVATE)
+        self.reject(data, "claude")
+        self.reject(
+            json.dumps(data)
+            .replace('"used_percentage":', '"used_percentage":42,"used_percentage":')
+            .encode(),
+            *CLAUDE,
+        )
+        for bad in (
+            b"\xff",
+            PRIVATE.encode(),
+            b"[]" * 2,
+            b"[" * 5000,
+            b" " * (2 * 1024 * 1024) + json.dumps(data).encode(),
+        ):
+            self.reject(bad, *CLAUDE)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Convert a fresh provider snapshot into JSON for spool observe.
+
+Use Claude Code or Antigravity status-line JSON, a Codex app-server
+account/rateLimits/read result, or agy usage --json output. Feed fresh
+events directly. These formats do not establish when a saved copy was
+captured. Every mapping is required. By default read stdin only. With
+--fetch use a trusted, already signed-in Codex or Antigravity CLI.
+"""
+
+import argparse
+from contextlib import suppress
+from datetime import datetime
+from decimal import Decimal
+from fractions import Fraction
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+MAX_BYTES = 2 * 1024 * 1024
+
+
+def require(condition):
+    if not condition:
+        raise ValueError()
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs))
+    return obj
+
+
+def integer(text):
+    # Bound parsing work even on Python versions without an integer digit limit.
+    require(len(text) <= 64)
+    return int(text)
+
+
+def invalid_constant(_):
+    raise ValueError()
+
+
+def decode(raw):
+    require(len(raw) <= MAX_BYTES)
+    return json.loads(
+        raw.decode("utf-8"),
+        parse_float=Decimal,
+        parse_int=integer,
+        parse_constant=invalid_constant,
+        object_pairs_hook=unique,
+    )
+
+
+def remaining_bps(value, *, fraction=False):
+    # Avoid binary floats and rounded subtraction near a basis-point boundary.
+    require(type(value) in (int, Decimal))
+    number = Decimal(value)
+    require(0 <= number <= (1 if fraction else 100))
+    require(abs(number.as_tuple().exponent) <= 128)
+    exact = Fraction(number)
+    return int(exact * 10000 if fraction else 10000 - exact * 100)
+
+
+def reset_seconds(text):
+    # Absolute RFC 3339 timestamps only. A countdown in an old snapshot
+    # would incorrectly extend the window if added to the current time.
+    match = re.fullmatch(
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+        r"(?:\.[0-9]{1,9})?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+        text,
+    )
+    require(match)
+    stamp, offset = match.groups()
+    return int(datetime.fromisoformat(stamp + offset.replace("Z", "+00:00")).timestamp())
+
+
+def require_codex_access(record):
+    # A non-empty time window does not override a provider-side block.
+    require(record.get("rateLimitReachedType") is None)
+    for flag in ("spendControlReached", "disabled", "permissionDenied"):
+        require(record.get(flag) is None or record[flag] is False)
+    for flag in ("ordinaryUsageAllowed", "hasPermission", "enabled"):
+        require(record.get(flag) is None or record[flag] is True)
+
+
+def codex_limits(data, limit_id):
+    require("error" not in data)
+    result = data.get("result", data)
+    require(isinstance(result, dict) and "error" not in result)
+    require_codex_access(result)
+    if limit_id is None:
+        return result["rateLimits"]
+    buckets = result.get("rateLimitsByLimitId")
+    if buckets is None:
+        # Legacy responses can be selected by ID only if the ID is explicit.
+        bucket = result["rateLimits"]
+        require(bucket.get("limitId") == limit_id)
+    else:
+        bucket = buckets[limit_id]
+        require(bucket.get("limitId", limit_id) == limit_id)
+    return bucket
+
+
+def agy_limits(data, group):
+    require(data["status"] == "SUCCESS")
+    require(type(data["num_turns"]) is int and data["num_turns"] == 0)
+    command = data["command"]
+    require(command["name"] == "usage")
+    groups = command["data"]["groups"]
+    require(isinstance(groups, list))
+    (selected,) = [item for item in groups if item["name"] == group]
+    require(selected.get("disabled", False) is False)
+    buckets = selected["buckets"]
+    require(isinstance(buckets, list))
+    return unique([(item["window"], item) for item in buckets])
+
+
+def mappings_for(provider, mappings):
+    result = {}
+    for mapping in mappings:
+        source, _, target = mapping.rpartition("=")
+        require(source and source.isprintable() and source not in result)
+        require(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", target) and target not in result.values())
+        if provider == "claude":
+            require(source in ("five_hour", "seven_day", "spend_limit"))
+        elif provider == "codex":
+            require(source in ("primary", "secondary"))
+        result[source] = target
+    require(result)
+    return result
+
+
+def normalize(data, provider, mappings, limit_id, group, now):
+    require(isinstance(data, dict))
+    if provider == "codex":
+        limits = codex_limits(data, limit_id)
+        require_codex_access(limits)
+    elif provider == "agy":
+        limits = agy_limits(data, group)
+    else:
+        limits = data["rate_limits" if provider == "claude" else "quota"]
+    require(isinstance(limits, dict))
+
+    windows = {}
+    for source, target in mappings.items():
+        window = limits[source]
+        require(isinstance(window, dict))
+        if provider == "claude":
+            remaining = remaining_bps(window["used_percentage"])
+            reset = window["resets_at"]
+        elif provider == "codex":
+            require_codex_access(window)
+            remaining = remaining_bps(window["usedPercent"])
+            reset = window["resetsAt"]
+        else:
+            # remaining_amount alone gives no denominator for a percentage.
+            require(window.get("disabled", False) is False)
+            remaining = remaining_bps(window["remaining_fraction"], fraction=True)
+            reset = reset_seconds(window["reset_time"])
+        require(type(reset) is int and now < reset <= 253402300799)  # through year 9999
+        windows[target] = {"remaining_bps": remaining, "reset_at": reset}
+    return {"version": 1, "observed_at": now, "windows": windows}
+
+
+def read_codex(child):
+    remaining = MAX_BYTES
+
+    def send(frame):
+        child.stdin.write(json.dumps(frame).encode() + b"\n")
+        child.stdin.flush()
+
+    def receive(expected_id):
+        nonlocal remaining
+        while True:
+            raw = child.stdout.readline(remaining + 1)
+            remaining -= len(raw)
+            require(remaining >= 0 and raw.endswith(b"\n"))
+            frame = decode(raw)
+            require(isinstance(frame, dict) and "error" not in frame)
+            if "id" not in frame and isinstance(frame.get("method"), str):
+                continue  # Ignore notifications, including their private metadata.
+            require(type(frame.get("id")) is int and frame["id"] == expected_id)
+            require("method" not in frame and isinstance(frame.get("result"), dict))
+            return frame["result"]
+
+    client = {"name": "spool", "title": "Spool", "version": "1"}
+    send({"method": "initialize", "id": 1, "params": {"clientInfo": client}})
+    receive(1)
+    send({"method": "initialized"})
+    send({"method": "account/rateLimits/read", "id": 2, "params": {}})
+    return receive(2)
+
+
+def deadline(*_):
+    raise TimeoutError()
+
+
+def stop(child):
+    # Let app-server shut down on EOF before escalating. A hung process
+    # may have children holding a pipe, so signal the private process group.
+    if child.stdin:
+        with suppress(BrokenPipeError):
+            child.stdin.close()
+    child.stdout.close()
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            child.wait(timeout=0.5)
+            return
+        except subprocess.TimeoutExpired:
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, sig)
+    child.wait()
+
+
+def fetch(provider, timeout):
+    command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"]}[provider]
+    env = {key: os.environ[key] for key in ("HOME", "PATH")}
+    require(all(env.values()))
+    with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
+        child = subprocess.Popen(
+            command,
+            env=env,
+            cwd=cwd,
+            start_new_session=True,
+            stdin=subprocess.PIPE if provider == "codex" else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            # One deadline for the entire exchange, including slow output.
+            signal.signal(signal.SIGALRM, deadline)
+            signal.alarm(timeout)
+            if provider == "codex":
+                return read_codex(child)
+            result = decode(child.stdout.read(MAX_BYTES + 1))
+            require(child.wait() == 0)
+            return result
+        finally:
+            signal.alarm(0)
+            stop(child)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # Never echo unrecognized arguments, which may contain private data.
+        raise ValueError()
+
+
+def main():
+    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("provider", choices=("claude", "codex", "antigravity", "agy"))
+    parser.add_argument("--map", metavar="SOURCE=WINDOW", action="append", required=True)
+    parser.add_argument("--limit-id", action="append", help="select a Codex rate limit bucket")
+    parser.add_argument("--group", action="append", help="exact model group for agy usage")
+    parser.add_argument("--fetch", action="store_true", help="contact Codex or agy for usage")
+    parser.add_argument("--timeout", type=int, help="fetch deadline in seconds (1-15, default 10)")
+    args = parser.parse_args()
+    require(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
+    require((args.group is not None) == (args.provider == "agy"))
+    require(not args.group or len(args.group) == 1)
+    require(args.timeout is None or (args.fetch and 1 <= args.timeout <= 15))
+    selected = args.limit_id[0] if args.limit_id else None
+    group = args.group[0] if args.group else None
+    require(all(name and name.isprintable() for name in (selected, group) if name is not None))
+    mappings = mappings_for(args.provider, args.map)
+    if args.fetch:
+        data = fetch(args.provider, args.timeout or 10)
+    else:
+        data = decode(sys.stdin.buffer.read(MAX_BYTES + 1))
+    result = normalize(data, args.provider, mappings, selected, group, int(time.time()))
+    wire = json.dumps(result, separators=(",", ":"))
+    require(len(wire) + 1 <= 65536)
+    print(wire)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        # One generic error, including for malformed JSON and missing windows.
+        sys.exit("No observation. Check the snapshot, mappings and reset times with --help.")
