@@ -4,6 +4,7 @@ use super::*;
 use crate::{Permissions, engine::Engine, health, meter, outcomes};
 use std::{
     collections::BTreeSet,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -22,6 +23,15 @@ pub struct Options {
     /// Learn from terminal queue outcomes and break ties when all routes have enough evidence.
     #[arg(long)]
     learn: bool,
+    /// Run this trusted discovery profile alongside the whole queue.
+    #[arg(long, requires = "campaign", value_name = "PROFILE")]
+    discover: Option<PathBuf>,
+    /// Persistent discovery budget ID. Reuse it when restarting a shift.
+    #[arg(long, requires = "discover", value_name = "ID")]
+    campaign: Option<String>,
+    /// Delay between local checks in a timed shift. Defaults to 30 seconds.
+    #[arg(long,requires="discover",value_parser=clap::value_parser!(u64).range(1..=3600))]
+    interval_seconds: Option<u64>,
     #[command(flatten)]
     permissions: Permissions,
 }
@@ -426,9 +436,18 @@ impl Wait {
     }
 }
 
+// Dropping the consumer (including on an early error) must also wake the
+// discovery thread. A failed producer closes admissions while active jobs drain.
+struct Cancel<'a>(&'a AtomicBool);
+impl Drop for Cancel<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
     fs::create_dir_all(&queue.dir)?;
-    let _consumer = {
+    let consumer = {
         // Clear a past stop only after we hold exclusive ownership. A stop
         // concurrent with startup is ordered by the same admission lock.
         let _edit = queue.edit()?;
@@ -436,15 +455,92 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         if queue.stopping()? {
             fs::remove_file(queue.dir.join("stop"))?;
         }
+        let progress = queue.dir.join("discovery-active.json");
+        if progress.try_exists()? {
+            fs::remove_file(progress)?;
+        }
         guard
     };
+    let end = Instant::now() + Duration::from_secs(opts.for_seconds);
+    let cancelled = AtomicBool::new(false);
+    let producer = match (&opts.discover, &opts.campaign) {
+        (Some(profile), Some(id)) => Some(discover::prepare(
+            queue,
+            pool,
+            pool_path,
+            discover::Options {
+                profile: profile.clone(),
+                id: id.clone(),
+                plan: false,
+                for_seconds: opts.for_seconds,
+                interval_seconds: opts.interval_seconds.unwrap_or(30),
+            },
+            &cancelled,
+            end,
+        )?),
+        _ => None,
+    };
+    let (report, discovery) = thread::scope(|scope| -> Result<_> {
+        let mut scanned = None;
+        // A one-shot drain must see the submissions from its one pass.
+        // During a shift the verifier and scheduler must make progress independently.
+        let background = match producer {
+            Some(p) if opts.for_seconds == 0 => {
+                scanned = Some(p.follow(true)?);
+                None
+            }
+            Some(p) => Some(scope.spawn(|| {
+                let outcome = p.follow(true);
+                if outcome.is_err() {
+                    cancelled.store(true, Ordering::Release);
+                }
+                outcome
+            })),
+            None => None,
+        };
+        let cancel = Cancel(&cancelled);
+        let report = consume(queue, pool, pool_path, opts, end, &cancelled);
+        drop(cancel);
+        if let Some(handle) = background {
+            scanned = Some(
+                handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("discovery panicked"))??,
+            );
+        }
+        Ok((report?, scanned))
+    })?;
+    drop(consumer);
+    let mut summary = queue.summary()?;
+    summary["skipped"] = json!(report.skipped);
+    summary["status"] = json!(if report.stopping { "stopped" } else { "idle" });
+    summary["finished"] = json!(report.finished);
+    if let Some(result) = discovery {
+        summary["discovery"] = result;
+    }
+    Ok(summary)
+}
+
+struct Drain {
+    skipped: Map<String>,
+    stopping: bool,
+    finished: usize,
+}
+
+fn consume(
+    queue: &Queue,
+    pool: &Pool,
+    pool_path: &Path,
+    opts: &Options,
+    end: Instant,
+    cancelled: &AtomicBool,
+) -> Result<Drain> {
     let mut stopping = false;
     // Terminal IDs are immutable. Avoid reopening and decoding their
     // receipts twice a second throughout a long-running shift.
     let mut terminal = BTreeSet::new();
     let digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
-    let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     let mut meters = meter::QueueMeters::default();
     let mut meter_keys = Map::new();
     let mut checked = Map::<Wait>::new();
@@ -479,7 +575,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                     next_scan = Instant::now();
                 }
             }
-            stopping = stopping || queue.stopping()?;
+            stopping = stopping || cancelled.load(Ordering::Acquire) || queue.stopping()?;
             if stopping && active.is_empty() {
                 break;
             }
@@ -545,6 +641,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                     for e in jobs {
                         if active.len() >= usize::from(opts.jobs)
                             || (timed && Instant::now() >= end)
+                            || cancelled.load(Ordering::Acquire)
                             || queue.paused()?
                             || queue.stopping()?
                         {
@@ -563,7 +660,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                         else {
                             continue;
                         };
-                        if timed && Instant::now() >= end {
+                        if cancelled.load(Ordering::Acquire) || (timed && Instant::now() >= end) {
                             break;
                         }
                         ensure!(
@@ -592,10 +689,9 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         Ok(())
     })?;
-    drop(_consumer);
-    let mut report = queue.summary()?;
-    report["skipped"] = json!(skipped);
-    report["status"] = json!(if stopping { "stopped" } else { "idle" });
-    report["finished"] = json!(finished);
-    Ok(report)
+    Ok(Drain {
+        skipped,
+        stopping,
+        finished,
+    })
 }

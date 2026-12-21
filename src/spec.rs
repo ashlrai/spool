@@ -72,6 +72,7 @@ pub struct Resource {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
     pub group: String,
+    #[schemars(length(min = 1))]
     pub command: Vec<String>,
     #[serde(default)]
     pub env: Vec<String>,
@@ -129,6 +130,7 @@ pub struct Policy {
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Guard {
+    #[schemars(length(min = 1))]
     pub verify: Vec<String>,
     #[schemars(range(min = 1, max = 3600000))]
     pub timeout_ms: u64,
@@ -146,6 +148,7 @@ pub struct Mission {
     pub files: Vec<String>,
     #[schemars(length(min = 1))]
     pub writable: Vec<String>,
+    #[schemars(length(min = 1))]
     pub verify: Vec<String>,
     #[serde(default)]
     pub verify_files: Vec<PathBuf>,

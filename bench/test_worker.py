@@ -32,3 +32,19 @@ class WorkerBehavior(unittest.TestCase):
             with self.subTest(goal=unrelated):
                 self.assertEqual(self.repaired(mode, src, unrelated), src)
                 self.assertNotEqual(self.repaired(mode, src, intended), src)
+
+    def test_limit_hints_match_whole_words_and_ignore_case(self):
+        cases = [
+            ("quick", "sum(costs) < bound", "<", "<="),
+            ("boundary", "total + cost >= bound", ">=", ">"),
+            ("boundary", "while i <= limit:\n    i += 1", "<=", "<"),
+        ]
+        for mode, src, old, new in cases:
+            for hint in ("At MOST, use the limit.", "at\tmost one", "fit AT  MOST budget"):
+                with self.subTest(hint=hint, source=src):
+                    self.assertEqual(self.repaired(mode, src, hint), src.replace(old, new))
+            for hint in ("repeat most jobs", "at mostly full capacity", "at a cost of most"):
+                with self.subTest(hint=hint, source=src):
+                    self.assertEqual(self.repaired(mode, src, hint), src)
+        src = "max(0, cap + busy)"
+        self.assertEqual(self.repaired("quick", src, "Remaining capacity"), src.replace("+", "-"))

@@ -51,12 +51,16 @@ Pass `--pool PATH` on each invocation. The default is `pool.json`.
 4. `queue status [ID]` returns all receipts or one job. Look for
    `queued`, `blocked`, `running`, `paused`, `interrupted`, `held`,
    `uncertain`, `abandoned`, `failed`, `cancelled`, `already_passing`
-   or `verified`. Inspect `reason`, `pending` and `units`. Use
+   or `verified`. Inspect `reason`, `pending` and `units`. A held reservation
+   may also carry a [diagnostic stage](all-in.md#diagnose-an-uncertain-response).
+   Use
    `queue patch ID` only after `verified`. Reserve IDs prefixed with
    `q-` for the queue. Resume bound jobs through `queue work`.
 
 [`queue discover PROFILE --id ID`](discovery.md) checks individual targets
-and submits reproduced findings. Reserve job names matching `find-` plus
+or complete missions and submits reproduced findings. To combine discovery
+and execution, pass `--discover PROFILE --campaign ID` to `queue work`.
+The consumer also accepts other compatible jobs. Reserve job names matching `find-` plus
 64 hex digits for this command. Inspect `counts`, per-target `items` and
 `added` in its JSON result. `jobs` and `granted_units` are lifetime totals
 for the campaign. `--plan` runs trusted checks without queue writes.

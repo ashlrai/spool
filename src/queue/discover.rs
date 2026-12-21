@@ -4,33 +4,50 @@ use super::*;
 use crate::{Permissions, engine::Engine};
 use std::{
     collections::BTreeSet,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
 #[derive(clap::Args)]
 pub struct Options {
-    profile: PathBuf,
+    pub(super) profile: PathBuf,
     /// Persistent budget name. Resume it across restarts.
     #[arg(long)]
-    id: String,
+    pub(super) id: String,
     /// Check local sources and report findings without submitting work.
     #[arg(long, conflicts_with = "for_seconds")]
-    plan: bool,
+    pub(super) plan: bool,
     /// Keep checking during this admission period.
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800))]
-    for_seconds: u64,
+    pub(super) for_seconds: u64,
     /// Delay between scans. Unchanged clean inputs are cached in memory.
     #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u64).range(1..=3600))]
-    interval_seconds: u64,
+    pub(super) interval_seconds: u64,
 }
 
 #[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("oneOf" = [{"required":["mission"]},{"required":["missions"]}]))]
 pub struct Discovery {
     #[schemars(range(min = 1, max = 1))]
     version: u8,
-    mission: PathBuf,
+    /// One file at a time, with {file} and {original} argument expansion.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "PathBuf")]
+    mission: Option<PathBuf>,
+    /// Independent complete missions, with their original verifier arguments.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Vec<PathBuf>", length(min = 1, max = 32))]
+    missions: Option<Vec<PathBuf>>,
     #[schemars(range(min = 1, max = 4096))]
     max_jobs: u32,
     #[schemars(range(min = 1))]
@@ -41,35 +58,34 @@ pub struct Discovery {
     priority: u8,
 }
 
+// Omitted keys are optional. An explicit null cannot mask a second selector.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 struct Template {
-    profile: Discovery,
+    source: PathBuf,
     mission: Mission,
     files: Map<String>,
     verifier: Map<String>,
+}
+
+struct Campaign {
+    profile: Discovery,
+    templates: Vec<Template>,
+    targets: Vec<Target>,
     pool_sha256: String,
     pin: String,
 }
 
 impl Template {
-    fn load(path: &Path, pool: &Pool) -> Result<Self> {
-        let path = path.canonicalize()?;
-        let profile: Discovery = read(&path)?;
-        let source = path
-            .parent()
-            .context("missing profile directory")?
-            .join(&profile.mission)
-            .canonicalize()?;
+    fn load(source: PathBuf) -> Result<Self> {
         let base = source.parent().context("missing mission directory")?;
         let mut mission: Mission = read(&source)?;
         mission.root = base.join(&mission.root).canonicalize()?;
         let files = mission.snapshot(base)?;
-        ensure!(
-            profile.version == 1
-                && (1..=4096).contains(&profile.max_jobs)
-                && (1..=64).contains(&profile.backlog)
-                && profile.budget >= mission.budget,
-            "expected discovery v1, 1–4096 jobs, backlog 1–64 and at least one mission budget"
-        );
         ensure!(
             !mission.verify_hints.is_empty()
                 && mission.writable.iter().collect::<BTreeSet<_>>().len() == mission.writable.len(),
@@ -83,53 +99,42 @@ impl Template {
                 "fixed verifier executable required"
             );
         }
-        let pool_sha256 = hash(pool)?;
-        // A change to selected source creates new work. A change to authority
-        // invalidates the entire campaign, even across process restarts.
-        let pin = hash(&(
-            "discovery-v1",
-            &profile,
-            source,
-            &mission,
-            &verifier,
-            &pool_sha256,
-        ))?;
         Ok(Self {
-            profile,
+            source,
             mission,
             files,
             verifier,
-            pool_sha256,
-            pin,
         })
     }
 
-    fn target(&self, name: &str) -> Result<Snapshot> {
+    fn snapshot(&self, selection: Option<&str>, pool_sha256: &str) -> Result<Snapshot> {
         let mut mission = self.mission.clone();
-        // Non-writable inputs are shared context. Never send other targets.
-        mission
-            .files
-            .retain(|p| p == name || !self.mission.writable.contains(p));
-        mission.writable = vec![name.to_owned()];
+        if let Some(name) = selection {
+            // Only single-file templates expand arguments and share context.
+            mission
+                .files
+                .retain(|p| p == name || !self.mission.writable.contains(p));
+            mission.writable = vec![name.to_owned()];
+            let original = mission.root.join(name);
+            let original = original.to_str().context("expected a UTF-8 path")?;
+            for command in std::iter::once(&mut mission.verify)
+                .chain(mission.guards.iter_mut().map(|g| &mut g.verify))
+            {
+                for arg in &mut command[1..] {
+                    match arg.as_str() {
+                        "{file}" => *arg = name.to_owned(),
+                        "{original}" => *arg = original.to_owned(),
+                        _ => {}
+                    }
+                }
+            }
+        }
         let files: Map<String> = mission
             .files
             .iter()
             .map(|p| (p.clone(), self.files[p].clone()))
             .collect();
         let mut verifier = self.verifier.clone();
-        let original = mission.root.join(name);
-        let original = original.to_str().context("expected a UTF-8 path")?;
-        for command in std::iter::once(&mut mission.verify)
-            .chain(mission.guards.iter_mut().map(|g| &mut g.verify))
-        {
-            for arg in &mut command[1..] {
-                match arg.as_str() {
-                    "{file}" => *arg = name.to_owned(),
-                    "{original}" => *arg = original.to_owned(),
-                    _ => {}
-                }
-            }
-        }
         // Pin the exact live selection until verification finishes. A stale
         // discovered job must never spend on a superseded source snapshot.
         for (file, body) in &files {
@@ -146,13 +151,123 @@ impl Template {
             version: 1,
             definition_sha256,
             input_sha256: hash(&(&mission, &files, &verifier))?,
-            pool_sha256: self.pool_sha256.clone(),
+            pool_sha256: pool_sha256.to_owned(),
         };
         Ok(Snapshot {
             mission,
             files,
             identity,
         })
+    }
+}
+
+// Preserve the single digest in existing grant.json files. Whole missions
+// claim every writable path, using the same root-relative digest convention.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Target {
+    File(String),
+    Mission { index: usize, paths: Vec<String> },
+}
+
+impl Target {
+    fn paths(&self) -> &[String] {
+        match self {
+            Self::File(path) => std::slice::from_ref(path),
+            Self::Mission { paths, .. } => paths,
+        }
+    }
+}
+
+impl Campaign {
+    fn load(path: &Path, pool: &Pool) -> Result<Self> {
+        let path = path.canonicalize()?;
+        let base = path.parent().context("missing profile directory")?;
+        let profile: Discovery = read(&path)?;
+        let paths = match (&profile.mission, &profile.missions) {
+            (Some(path), None) => std::slice::from_ref(path),
+            (None, Some(paths)) if (1..=32).contains(&paths.len()) => paths.as_slice(),
+            _ => anyhow::bail!("choose one mission or 1–32 complete missions"),
+        };
+        ensure!(
+            profile.version == 1
+                && (1..=4096).contains(&profile.max_jobs)
+                && (1..=64).contains(&profile.backlog),
+            "expected discovery v1, 1–4096 jobs and backlog 1–64"
+        );
+        let mut templates = Vec::new();
+        let mut targets = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (index, path) in paths.iter().enumerate() {
+            let source = base.join(path).canonicalize()?;
+            ensure!(seen.insert(source.clone()), "duplicate discovery mission");
+            let t = Template::load(source)?;
+            let writes: Vec<_> = t
+                .mission
+                .writable
+                .iter()
+                .map(|p| hash(&t.mission.root.join(p)))
+                .collect::<Result<_>>()?;
+            if profile.mission.is_some() {
+                targets.extend(writes.into_iter().map(Target::File));
+            } else {
+                targets.push(Target::Mission {
+                    index,
+                    paths: writes,
+                });
+            }
+            templates.push(t);
+        }
+        ensure!(
+            templates.iter().any(|t| t.mission.budget <= profile.budget),
+            "discovery needs at least one mission budget"
+        );
+        let pool_sha256 = hash(pool)?;
+        // Pin authority, not live source bytes. Keep the original v1 tuple
+        // and profile serialization byte-for-byte for existing campaigns.
+        let pin = if profile.mission.is_some() {
+            let t = &templates[0];
+            hash(&(
+                "discovery-v1",
+                &profile,
+                &t.source,
+                &t.mission,
+                &t.verifier,
+                &pool_sha256,
+            ))?
+        } else {
+            let definitions: Vec<_> = templates
+                .iter()
+                .map(|t| (&t.source, &t.mission, &t.verifier))
+                .collect();
+            hash(&("discovery-missions-v1", &profile, definitions, &pool_sha256))?
+        };
+        Ok(Self {
+            profile,
+            templates,
+            targets,
+            pool_sha256,
+            pin,
+        })
+    }
+
+    fn snapshot(&self, index: usize) -> Result<Snapshot> {
+        match self.targets[index] {
+            Target::File(_) => {
+                let t = &self.templates[0];
+                t.snapshot(Some(&t.mission.writable[index]), &self.pool_sha256)
+            }
+            Target::Mission { .. } => self.templates[index].snapshot(None, &self.pool_sha256),
+        }
+    }
+
+    fn budget(&self, target: &Target) -> Result<u32> {
+        let index = match target {
+            Target::File(_) if self.profile.mission.is_some() => 0,
+            Target::Mission { index, .. } if self.targets.get(*index) == Some(target) => *index,
+            _ => anyhow::bail!("invalid discovery target"),
+        };
+        Ok(self.templates[index].mission.budget)
     }
 }
 
@@ -164,7 +279,7 @@ struct Grant {
     id: String,
     pin: String,
     job: String,
-    target: String,
+    target: Target,
     units: u32,
 }
 
@@ -177,7 +292,7 @@ struct Capacity {
 }
 
 impl Capacity {
-    fn load(q: &Queue, t: &Template, id: &str) -> Result<Self> {
+    fn load(q: &Queue, t: &Campaign, id: &str) -> Result<Self> {
         let mut cap = Self::default();
         let (entries, unreadable) = q.entries(&BTreeSet::new())?;
         ensure!(
@@ -197,12 +312,12 @@ impl Capacity {
             }
             let grant: Grant = read(&path)?;
             ensure!(
-                grant.job == e.id && reserved(&e.id),
+                grant.job == e.id && reserved(&e.id) && !grant.target.paths().is_empty(),
                 "invalid discovery grant"
             );
             if grant.id == id {
                 ensure!(
-                    grant.pin == t.pin && grant.units == t.mission.budget,
+                    grant.pin == t.pin && grant.units == t.budget(&grant.target)?,
                     "discovery profile changed"
                 );
                 cap.jobs += 1;
@@ -212,21 +327,21 @@ impl Capacity {
                 || e.status == Status::Uncertain
                 || (e.status == Status::Held && e.reason.as_deref() != Some("input_changed"))
             {
-                cap.active.insert(grant.target);
+                cap.active.extend(grant.target.paths().iter().cloned());
             }
         }
         Ok(cap)
     }
 
-    fn exhausted(&self, t: &Template) -> bool {
+    fn unaffordable(&self, t: &Campaign, units: u32) -> bool {
         self.jobs >= t.profile.max_jobs
-            || self.granted + u64::from(t.mission.budget) > u64::from(t.profile.budget)
+            || self.granted + u64::from(units) > u64::from(t.profile.budget)
     }
 
-    fn blocked(&self, t: &Template, target: &str) -> Option<&'static str> {
-        if self.exhausted(t) {
+    fn blocked(&self, t: &Campaign, target: &Target, units: u32) -> Option<&'static str> {
+        if self.unaffordable(t, units) {
             Some("limit")
-        } else if self.active.contains(target) {
+        } else if target.paths().iter().any(|p| self.active.contains(p)) {
             Some("active")
         } else if self.backlog >= t.profile.backlog {
             Some("backlog")
@@ -245,18 +360,19 @@ struct Scanner<'a> {
     q: &'a Queue<'a>,
     pool: &'a Pool,
     pool_path: &'a Path,
-    opts: &'a Options,
+    opts: Options,
+    cancelled: &'a AtomicBool,
     pin: String,
     end: Option<Instant>,
     generation: u64,
-    clean: Map<String>,
+    clean: std::collections::BTreeMap<usize, String>,
     added: Vec<String>,
 }
 
 impl Scanner<'_> {
-    fn reload(&self) -> Result<Template> {
+    fn reload(&self) -> Result<Campaign> {
         let pool: Pool = read(self.pool_path)?;
-        let t = Template::load(&self.opts.profile, &pool)?;
+        let t = Campaign::load(&self.opts.profile, &pool)?;
         ensure!(
             self.pin == t.pin,
             "discovery profile, pool or verifier changed"
@@ -271,7 +387,8 @@ impl Scanner<'_> {
         Ok(
             if self.end.is_some_and(|deadline| Instant::now() >= deadline) {
                 Some("expired")
-            } else if self.q.stop_generation()? != self.generation
+            } else if self.cancelled.load(Ordering::Acquire)
+                || self.q.stop_generation()? != self.generation
                 || (self.q.stopping()? && self.q.consumer_active()?)
             {
                 Some("stopped")
@@ -306,21 +423,28 @@ impl Scanner<'_> {
         Ok(ids)
     }
 
-    fn inspect(&mut self, t: &Template, name: &str, cap: &mut Capacity) -> Result<Value> {
-        let s = t.target(name)?;
+    fn inspect(&mut self, t: &Campaign, index: usize, cap: &mut Capacity) -> Result<Value> {
+        let s = t.snapshot(index)?;
         let job = format!("find-{}", hash(&s.identity)?);
         if self.q.path(&job).try_exists()? {
             let e = self.q.get(&job)?;
             ensure!(e.identity == s.identity, "discovery receipt changed");
             return Ok(json!({"state":"duplicate","job":job,"status":e.status}));
         }
-        let target = hash(&t.mission.root.join(name))?;
-        if self.clean.get(name) == Some(&job) {
+        let target = &t.targets[index];
+        if self.clean.get(&index) == Some(&job) {
             return Ok(json!({"state":"clean"}));
+        }
+        // Look up receipts first, then avoid starting costly local checks
+        // for work we already know cannot be submitted. Preview checks all.
+        if !self.opts.plan
+            && let Some(reason) = cap.blocked(t, target, s.mission.budget)
+        {
+            return Ok(json!({"state":reason}));
         }
         let ids = match self.detect(&s) {
             Ok(ids) if ids.is_empty() => {
-                self.clean.insert(name.to_owned(), job);
+                self.clean.insert(index, job);
                 return Ok(json!({"state":"clean"}));
             }
             Ok(ids) => ids,
@@ -329,14 +453,11 @@ impl Scanner<'_> {
         if self.opts.plan {
             return Ok(json!({"state":"finding","job":job,"diagnostics":ids}));
         }
-        if let Some(reason) = cap.blocked(t, &target) {
-            return Ok(json!({"state":reason}));
-        }
         let grant = Grant {
             id: self.opts.id.clone(),
             pin: t.pin.clone(),
             job: job.clone(),
-            target,
+            target: target.clone(),
             units: s.mission.budget,
         };
         let identity = s.identity.clone();
@@ -347,11 +468,14 @@ impl Scanner<'_> {
                 // Other producers and the consumer may have changed the queue
                 // while we were checking. Never hold the lock across a command.
                 *cap = Capacity::load(self.q, t, &self.opts.id)?;
-                if let Some(reason) = self.controls()?.or_else(|| cap.blocked(t, &grant.target)) {
+                if let Some(reason) = self
+                    .controls()?
+                    .or_else(|| cap.blocked(t, target, grant.units))
+                {
                     refusal = reason;
                     return Ok(false);
                 }
-                if self.reload()?.target(name)?.identity != identity {
+                if self.reload()?.snapshot(index)?.identity != identity {
                     refusal = "unstable";
                     return Ok(false);
                 }
@@ -369,22 +493,22 @@ impl Scanner<'_> {
                 cap.jobs += 1;
                 cap.backlog += 1;
                 cap.granted += u64::from(grant.units);
-                cap.active.insert(grant.target);
+                cap.active.extend(target.paths().iter().cloned());
                 self.added.push(job.clone());
                 Ok(json!({"state":"queued","job":job,"diagnostics":ids}))
             }
         }
     }
 
-    fn scan(&mut self, t: &Template) -> Result<Value> {
+    fn scan(&mut self, t: &Campaign) -> Result<Value> {
         let mut cap = Capacity::load(self.q, t, &self.opts.id)?;
         let mut items = vec![];
         let mut counts = Map::<usize>::new();
-        for (index, name) in t.mission.writable.iter().enumerate() {
+        for index in 0..t.targets.len() {
             if self.controls()?.is_some() {
                 break;
             }
-            let mut item = self.inspect(t, name, &mut cap)?;
+            let mut item = self.inspect(t, index, &mut cap)?;
             item["target"] = json!(index + 1);
             *counts
                 .entry(
@@ -398,14 +522,25 @@ impl Scanner<'_> {
         }
         let fresh = self.reload()?;
         if self.opts.plan {
-            ensure!(fresh.files == t.files, "source changed during preview");
+            ensure!(
+                fresh
+                    .templates
+                    .iter()
+                    .zip(&t.templates)
+                    .all(|(a, b)| a.files == b.files),
+                "source changed during preview"
+            );
         }
         let cap = Capacity::load(self.q, t, &self.opts.id)?;
         let status = if self.opts.plan {
             "plan"
         } else if let Some(reason) = self.controls()? {
             reason
-        } else if cap.exhausted(t) {
+        } else if t
+            .templates
+            .iter()
+            .all(|m| cap.unaffordable(t, m.mission.budget))
+        {
             "limit"
         } else if counts.contains_key("check_error") {
             "check_error"
@@ -421,11 +556,40 @@ impl Scanner<'_> {
 }
 
 pub(super) fn run(q: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -> Result<Value> {
+    let end = Instant::now() + Duration::from_secs(opts.for_seconds);
+    prepare(q, pool, pool_path, opts, &AtomicBool::new(false), end)?.follow(false)
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Progress {
+    id: String,
+    status: String,
+    counts: Map<u32>,
+    jobs: u32,
+    granted_units: u64,
+    passes: u64,
+    updated_at: u64,
+}
+
+pub(super) struct Prepared<'a> {
+    scanner: Scanner<'a>,
+    template: Campaign,
+}
+
+// Check the profile and its persistent authority before allowing a combined
+// consumer to accept any work, including previously queued jobs.
+pub(super) fn prepare<'a>(
+    q: &'a Queue<'a>,
+    pool: &'a Pool,
+    pool_path: &'a Path,
+    opts: Options,
+    cancelled: &'a AtomicBool,
+    deadline: Instant,
+) -> Result<Prepared<'a>> {
     validate_id(&opts.id)?;
     let generation = q.stop_generation()?;
-    let start = Instant::now();
-    let end = (opts.for_seconds != 0).then(|| start + Duration::from_secs(opts.for_seconds));
-    let mut template = Template::load(&opts.profile, pool)?;
+    let end = (opts.for_seconds != 0).then_some(deadline);
+    let template = Campaign::load(&opts.profile, pool)?;
     let dir = q.dir.join("discovery");
     let path = dir.join(format!("{}.json", opts.id));
     if !opts.plan {
@@ -441,36 +605,70 @@ pub(super) fn run(q: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -> Re
             "discovery profile, pool or verifier changed"
         );
     }
-    let mut scanner = Scanner {
+    let scanner = Scanner {
         q,
         pool,
         pool_path,
-        opts: &opts,
+        opts,
+        cancelled,
         pin: template.pin.clone(),
         end,
         generation,
-        clean: Map::new(),
+        clean: Default::default(),
         added: vec![],
     };
-    let mut passes = 0u64;
-    loop {
-        let mut result = scanner.scan(&template)?;
-        passes += 1;
-        result["passes"] = json!(passes);
-        let Some(end) = end else { return Ok(result) };
-        if matches!(
-            result["status"].as_str(),
-            Some("limit" | "expired" | "stopped")
-        ) {
-            return Ok(result);
+    Ok(Prepared { scanner, template })
+}
+impl Prepared<'_> {
+    pub(super) fn follow(self, publish_progress: bool) -> Result<Value> {
+        let Self {
+            mut scanner,
+            mut template,
+        } = self;
+        let q = scanner.q;
+        let generation = scanner.generation;
+        let mut passes = 0u64;
+        loop {
+            let mut result = scanner.scan(&template)?;
+            passes += 1;
+            result["passes"] = json!(passes);
+            if publish_progress {
+                // No paths, prompts, job IDs, diagnostics or raw verifier output.
+                let progress = Progress {
+                    id: scanner.opts.id.clone(),
+                    status: result["status"]
+                        .as_str()
+                        .context("missing scan status")?
+                        .into(),
+                    counts: serde_json::from_value(result["counts"].clone())?,
+                    jobs: serde_json::from_value(result["jobs"].clone())?,
+                    granted_units: serde_json::from_value(result["granted_units"].clone())?,
+                    passes,
+                    updated_at: now(),
+                };
+                save(&q.dir.join("discovery-active.json"), &progress)?;
+            }
+            let Some(end) = scanner.end else {
+                return Ok(result);
+            };
+            if matches!(
+                result["status"].as_str(),
+                Some("limit" | "expired" | "stopped")
+            ) {
+                return Ok(result);
+            }
+            let wake = end.min(Instant::now() + Duration::from_secs(scanner.opts.interval_seconds));
+            let paused = result["status"] == "paused";
+            while Instant::now() < wake
+                && !scanner.cancelled.load(Ordering::Acquire)
+                && q.stop_generation()? == generation
+                && paused == q.paused()?
+            {
+                thread::sleep(
+                    Duration::from_millis(500).min(wake.saturating_duration_since(Instant::now())),
+                );
+            }
+            template = scanner.reload()?;
         }
-        let wake = end.min(Instant::now() + Duration::from_secs(opts.interval_seconds));
-        let paused = result["status"] == "paused";
-        while Instant::now() < wake && q.stop_generation()? == generation && paused == q.paused()? {
-            thread::sleep(
-                Duration::from_millis(500).min(wake.saturating_duration_since(Instant::now())),
-            );
-        }
-        template = scanner.reload()?;
     }
 }

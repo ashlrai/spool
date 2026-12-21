@@ -18,19 +18,22 @@ const MAX_BYTES: usize = 65_536;
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Collector {
+    #[schemars(length(min = 1))]
     command: Vec<String>,
     #[serde(default)]
     env: Vec<String>,
+    #[schemars(length(min = 1))]
     windows: Vec<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Sample {
+    #[schemars(range(min = 1, max = 1))]
     version: u8,
     observed_at: u64,
     #[serde(deserialize_with = "unique_map")]
-    #[schemars(with = "Map<Reading>")]
+    #[schemars(with = "Map<Reading>", extend("minProperties" = 1))]
     windows: Map<Reading>,
 }
 
@@ -58,6 +61,7 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 struct Reading {
     #[schemars(range(max = 10000))]
     remaining_bps: u16,
+    #[schemars(range(min = 1))]
     reset_at: u64,
 }
 

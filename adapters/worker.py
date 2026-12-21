@@ -5,6 +5,7 @@ import argparse
 import errno
 import http.client
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -66,6 +67,19 @@ class Refusal(Exception):
 
 class EditRejected(Refusal):
     """A complete writer proposal failed to apply to the original text."""
+
+
+class ProposalRejected(Exception):
+    """A confirmed single turn completed without a usable writer proposal."""
+
+
+class TerminalEvents:
+    """Only local control flow may set a diagnostic stage or attest completion."""
+
+    def __init__(self, enabled=False):
+        self.enabled = enabled
+        self.stage = "transport"
+        self.completed = False
 
 
 class QuotaPaused(Exception):
@@ -175,19 +189,45 @@ def expand_replacements(request, operations):
     return edits
 
 
-def proposal(request, content, tokens, *, replace=False):
+def proposal(request, content, tokens, *, replace=False, terminal=None):
     require(isinstance(content, str) and len(content.encode()) <= LIMIT, "invalid model reply")
-    result = decode(content)
+    # Invalid usage cannot authorize a successor, even with an unusable proposal.
+    if terminal is not None:
+        terminal.stage = "usage"
+    if tokens is not None:
+        require(type(tokens) is int and tokens >= 0, "invalid token usage")
+        if replace and request["role"] == "writer":
+            require(tokens < 2**64, "invalid token usage")
+    confirmed = terminal is not None and terminal.completed and request["role"] == "writer"
+    if terminal is not None:
+        terminal.stage = "proposal_json"
+    try:
+        result = decode(content)
+    except json.JSONDecodeError:
+        if confirmed:
+            raise ProposalRejected() from None
+        raise
+    if terminal is not None:
+        terminal.stage = "proposal_shape"
+        # Provider errors and control objects are never writer proposals.
+        if terminal.enabled and isinstance(result, dict):
+            require(result.keys().isdisjoint({"status", "error", "is_error", "type"}))
+    try:
+        return validate_proposal(request, result, tokens, replace)
+    except EditRejected:
+        raise
+    except Refusal:
+        if confirmed:
+            raise ProposalRejected() from None
+        raise
+
+
+def validate_proposal(request, result, tokens, replace):
     field = "replacements" if replace and request["role"] == "writer" else "edits"
     require(isinstance(result, dict) and result.keys() == {"brief", field})
     require(isinstance(result["brief"], str) and result["brief"].strip())
     result["brief"] = result["brief"].encode()[:4096].decode(errors="ignore")
-    # Usage must come from the provider envelope, never the generated text.
-    # Validate it before literal matching can issue an edit rejection.
-    if tokens is not None:
-        require(type(tokens) is int and tokens >= 0, "invalid token usage")
     if field == "replacements":
-        require(tokens is None or tokens < 2**64, "invalid token usage")
         result["edits"] = expand_replacements(request, result.pop(field))
     edits = result["edits"]
     require(string_map(edits))
@@ -347,37 +387,76 @@ def require_claude_builtins(plugins):
         allowed.remove(name)
 
 
-def claude_result(text, code, *, strict=False):
+def require_completed_usage(result, assistants):
+    usage = result["usage"]
+    for counts in [usage, *(event["message"].get("usage", {}) for event in assistants)]:
+        validate_usage(counts)
+        for key in ("cache_creation_input_tokens", "cache_read_input_tokens"):
+            if key in counts:
+                require(type(counts[key]) is int and 0 <= counts[key] < 2**64)
+        tools = counts.get("server_tool_use", {})
+        require(isinstance(tools, dict) and all(type(n) is int and n == 0 for n in tools.values()))
+    require("input_tokens" in usage and usage["output_tokens"] > 0)
+    cost = result.get("total_cost_usd", 0)
+    require(type(cost) in (int, float) and math.isfinite(cost) and cost >= 0)
+    models = result.get("modelUsage", {})
+    require(isinstance(models, dict))
+    for counts in models.values():
+        require(isinstance(counts, dict))
+        for key in ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"):
+            if key in counts:
+                require(type(counts[key]) is int and 0 <= counts[key] < 2**64)
+        searches = counts.get("webSearchRequests", 0)
+        require(type(searches) is int and searches == 0)
+
+
+def claude_result(text, code, *, strict=False, terminal=None):
     """Validate one complete Claude Code stream. Never search generated text for errors."""
+    terminal = terminal or TerminalEvents()
+    terminal.stage = "transport"
+    require(code in (0, 1))
+    terminal.stage = "stream_decode"
     # Split on LF only. Unicode line separators may occur inside JSON strings.
-    require(code in (0, 1) and 2 <= text.count("\n") <= 256)
+    require(2 <= text.count("\n") <= 256)
     events = [
         decode(line, parse_constant=lambda _: require(False))
         for line in text.removesuffix("\n").split("\n")
     ]
+    terminal.stage = "event_shape"
+    require(all(isinstance(event, dict) for event in events))
     init, result = events[0], events[-1]
+    terminal.stage = "session"
     session = init["session_id"]
     require(
         isinstance(session, str) and session and all(e["session_id"] == session for e in events)
     )
+    if terminal.enabled:
+        require(session.strip() and session.isprintable())
+    terminal.stage = "init_policy"
     require(init["type"] == "system" and init["subtype"] == "init")
     require(init["tools"] == [] and init["mcp_servers"] == [])
     require_claude_builtins(init.get("plugins", []))
+    terminal.stage = "terminal"
     require(result["type"] == "result" and result["subtype"] == "success")
     require(type(result["num_turns"]) is int and result["num_turns"] in (0, 1))
     require(result["permission_denials"] == [] and result.get("deferred_tool_use") is None)
     queued = result.get("queued_turn_count", 0)
     require(result.get("earlier_results", []) == [] and type(queued) is int and queued == 0)
-    require(isinstance(result["result"], str) and len(result["result"].encode()) <= LIMIT)
+    require(isinstance(result["result"], str))
+    terminal.stage = "reply_size"
+    require(len(result["result"].encode()) <= LIMIT)
 
+    terminal.stage = "event_shape"
     assistants = []
     texts = []
     retries = []
     status = None
+    rejected = False
     for event in events[1:-1]:
         if event["type"] == "rate_limit_event":
             status = event["rate_limit_info"]["status"]
             require(status in ("allowed", "allowed_warning", "rejected"))
+            rejected |= status == "rejected"
         elif event["type"] == "system" and event["subtype"] == "api_retry":
             # A retry is not a terminal refusal. Earlier ambiguous failures
             # also preclude a pause, even if a later request hit a limit.
@@ -392,6 +471,7 @@ def claude_result(text, code, *, strict=False):
             texts.extend(b["text"] for b in blocks if b["type"] == "text")
             assistants.append(event)
 
+    terminal.stage = "terminal"
     # SDKResultMessage keeps subtype=success even for a terminal API error.
     # https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
     if result["is_error"] is True:
@@ -410,6 +490,7 @@ def claude_result(text, code, *, strict=False):
         require(result["result"] in ("", "".join(texts)))
         require(result["stop_reason"] in (None, "stop_sequence"))
         require(message["stop_reason"] in (None, "stop_sequence"))
+        terminal.stage = "usage"
         require(type(result["total_cost_usd"]) in (int, float) and result["total_cost_usd"] == 0)
         require(result["modelUsage"] == {})
         require_zero_usage(result["usage"])
@@ -420,8 +501,34 @@ def claude_result(text, code, *, strict=False):
     require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
     require(result.get("terminal_reason", "completed") == "completed")
     require(assistants and all(a.get("error") is None for a in assistants))
+    if terminal.enabled:
+        require(not retries and not rejected and not result.get("local_command"))
+        require(result.get("structured_output") is None)
+        terminal.stage = "event_shape"
+        # A single assistant message can arrive as separate thinking/text blocks.
+        # Reject conflicting identities or evidence of an earlier failed attempt.
+        identity = assistants[0]["message"].get("id")
+        require(identity is None or (isinstance(identity, str) and identity.strip()))
+        messages = [event["message"] for event in assistants]
+        for event in [*events, *messages]:
+            require(event.get("error") is None and event.get("is_error", False) is False)
+            require(event.get("api_error_status") is None and event.get("aborted", False) is False)
+            require(event.get("errors", []) == [])
+        for message in messages:
+            require(message.get("id") == identity and message.get("role", "assistant") == "assistant")
+            require(message.get("type", "message") == "message")
+            require(message.get("stop_reason") in (None, "end_turn"))
+            for block in message["content"]:
+                field = "data" if block["type"] == "redacted_thinking" else block["type"]
+                require(isinstance(block[field], str))
+        require(texts and result["result"].strip())
+    terminal.stage = "text_mismatch"
     require(result["result"].strip() == "".join(texts).strip())
-    if strict:
+    terminal.stage = "usage"
+    if terminal.enabled:
+        require_completed_usage(result, assistants)
+        terminal.completed = True
+    elif strict:
         validate_usage(result.get("usage", {}))
         for event in assistants:
             validate_usage(event["message"].get("usage", {}))
@@ -523,7 +630,7 @@ def agy_request(args, tmp, env, prompt, *, strict=False):
                 cli.kill()
 
 
-def cli_request(args, task, role, tmp):
+def cli_request(args, task, role, tmp, *, terminal=None):
     provider = args.provider
     # Dedicated local sign-ins only. Do not pass ambient API credentials or
     # provider URL overrides to a subscription command.
@@ -692,10 +799,14 @@ def cli_request(args, task, role, tmp):
         limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)
         raw = output.read(limit + 1)
+        if terminal is not None:
+            terminal.stage = "reply_size"
         require(len(raw) <= limit, "CLI output too large")
+        if terminal is not None:
+            terminal.stage = "stream_decode"
         text = raw.decode()
         if args.quota_events:
-            return claude_result(text, completed.returncode, strict=strict)
+            return claude_result(text, completed.returncode, strict=strict, terminal=terminal)
         return text, None
 
 
@@ -717,6 +828,10 @@ def options():
         "--quota-events", action="store_true", help="inspect Claude Code terminal 429s (claude/GLM)"
     )
     parser.add_argument(
+        "--terminal-events", action="store_true",
+        help="report completed unusable writer proposals and failure stages with --quota-events",
+    )
+    parser.add_argument(
         "--probe", action="store_true", help="check prerequisites without inference"
     )
     parser.add_argument("--devin-workspace", type=Path, help="empty, pre-trusted directory")
@@ -727,6 +842,7 @@ def options():
     parser.add_argument("--max-tokens", type=int, help="HTTP output token cap, default 4096")
     args = parser.parse_args()
     require(not args.quota_events or args.provider in ("claude", "glm"), "invalid quota mode")
+    require(not args.terminal_events or args.quota_events, "--terminal-events needs --quota-events")
     require(args.provider in LOCAL or args.allow_remote, "remote inference needs --allow-remote")
     require(1 <= args.timeout <= 900, "invalid timeout")
     require(
@@ -874,11 +990,7 @@ def deadline(*_):
     raise TimeoutError(errno.ETIMEDOUT, "worker deadline exceeded")
 
 
-def main():
-    args = options()
-    signal.signal(signal.SIGALRM, deadline)
-    if args.probe:
-        return probe(args)
+def dispatch(args, terminal):
     signal.alarm(args.timeout)
     raw = sys.stdin.buffer.read(LIMIT + 1)
     require(len(raw) <= LIMIT, "request too large")
@@ -886,13 +998,36 @@ def main():
     task = task_text(request)
     if args.provider in CLI:
         with tempfile.TemporaryDirectory(prefix="spool-") as tmp:
-            result = cli_request(args, task, request["role"], Path(tmp))
+            result = cli_request(args, task, request["role"], Path(tmp), terminal=terminal)
     else:
         result = api_request(args, task, request["role"])
-    reply = proposal(request, *result, replace=args.replace)
+    reply = proposal(request, *result, replace=args.replace, terminal=terminal)
+    terminal.stage = "reply_size"
     wire = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
     require(len(wire) <= LIMIT, "reply too large")
+    terminal.stage = "transport"
     sys.stdout.buffer.write(wire)
+
+
+def main():
+    args = options()
+    signal.signal(signal.SIGALRM, deadline)
+    if args.probe:
+        return probe(args)
+    terminal = TerminalEvents(args.terminal_events)
+    try:
+        dispatch(args, terminal)
+    except (QuotaPaused, EditRejected, ProposalRejected):
+        raise
+    except Exception as error:
+        if not terminal.enabled:
+            raise
+        signal.alarm(0)
+        if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+            terminal.stage = "deadline"
+        diagnostic = dict(version=1, status="uncertain", stage=terminal.stage)
+        sys.stdout.buffer.write(json.dumps(diagnostic, separators=(",", ":")).encode())
+        sys.exit(70)
 
 
 if __name__ == "__main__":
@@ -906,6 +1041,10 @@ if __name__ == "__main__":
         signal.alarm(0)
         sys.stdout.buffer.write(b'{"version":1,"status":"edit_rejected"}')
         sys.exit(65)
+    except ProposalRejected:
+        signal.alarm(0)
+        sys.stdout.buffer.write(b'{"version":1,"status":"proposal_rejected"}')
+        sys.exit(66)
     except Refusal as error:
         sys.exit(str(error))
     except (TimeoutError, subprocess.TimeoutExpired):

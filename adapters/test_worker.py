@@ -37,6 +37,7 @@ CHAT = {
 }
 QUOTA_RECEIPT = b'{"version":1,"status":"quota_paused"}'
 EDIT_RECEIPT = b'{"version":1,"status":"edit_rejected"}'
+PROPOSAL_RECEIPT = b'{"version":1,"status":"proposal_rejected"}'
 # Execute the actual worker entry point with both transports replaced. Assert
 # that an error response was neither read nor retried, even on process exit.
 FAKE_HTTP = """
@@ -134,6 +135,23 @@ def claude_refusal():
     )
 
 
+def claude_completed(text):
+    init, _, _, _ = claude_refusal()
+    assistant = dict(
+        type="assistant", parent_tool_use_id=None,
+        message=dict(
+            role="assistant", id="msg", stop_reason="end_turn",
+            content=[dict(type="text", text=text)],
+        ),
+    )
+    result = dict(
+        type="result", subtype="success", is_error=False, result=text,
+        num_turns=1, stop_reason="end_turn", permission_denials=[],
+        usage=dict(input_tokens=12, output_tokens=9), terminal_reason="completed",
+    )
+    return init, assistant, result
+
+
 class AdapterTests(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()
@@ -167,6 +185,10 @@ class AdapterTests(unittest.TestCase):
 
     def expect_edit_rejection(self, result):
         self.assertEqual((result.returncode, result.stdout, result.stderr), (65, EDIT_RECEIPT, b""))
+
+    def expect_uncertain(self, result, stage):
+        receipt = b'{"version":1,"status":"uncertain","stage":"' + stage.encode() + b'"}'
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (70, receipt, b""))
 
     def fake_cli(self, name, code):
         path = self.home / name
@@ -522,7 +544,9 @@ print(json.dumps(dict(event="result", result=dict(
             )
             self.expect_failure(self.invoke("claude", "--allow-remote"))
 
-    def invoke_claude_stream(self, events, code=1, provider="claude", replace=False):
+    def invoke_claude_stream(
+        self, events, code=1, provider="claude", replace=False, terminal=False, request=REQUEST
+    ):
         raw = "".join(
             (
                 e
@@ -543,14 +567,131 @@ assert sys.argv[sys.argv.index("--output-format")+1] == "stream-json"
 assert sys.argv[sys.argv.index("--tools")+1] == ""
 assert "--strict-mcp-config" in sys.argv and "--safe-mode" in sys.argv
 prompt = sys.stdin.read()
-assert "repair the" in prompt and ('"replacements":' in prompt) == {replace!r}
+assert "repair the" in prompt and ('"replacements":' in prompt) == {replace and request["role"] == "writer"!r}
+assert "--terminal-events" not in sys.argv
 print("PRIVATE_STDERR", file=sys.stderr)
 sys.stdout.buffer.write({raw.encode()!r})
 sys.exit({code})
 """,
         )
         flags = ["--replace"] if replace else []
-        return self.invoke(provider, "--allow-remote", "--quota-events", *flags)
+        if terminal:
+            flags.append("--terminal-events")
+        return self.invoke(provider, "--allow-remote", "--quota-events", *flags, request=request)
+
+    def test_terminal_mode_requires_both_flags_and_a_supported_provider(self):
+        self.fake_cli("claude", FAKE_CLI)
+        for provider in ("claude", "glm", "codex", "local"):
+            self.expect_failure(self.invoke(provider, "--allow-remote", "--terminal-events"))
+        for provider in ("codex", "local"):
+            self.expect_failure(self.invoke(
+                provider, "--allow-remote", "--model", "test", "--quota-events", "--terminal-events"
+            ))
+        self.observe("subscription", "available", "cli_present", "claude", "--allow-remote",
+                     "--quota-events", "--terminal-events")
+        self.assertFalse((self.home / "called").exists())
+        self.expect_failure(self.invoke_claude_stream(claude_completed("unusable"), code=0))
+
+    def test_terminal_receipts_require_a_complete_unusable_writer_result(self):
+        self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
+        for provider in ("claude", "glm"):
+            for text, replace in (
+                ("PRIVATE_STDERR\n```json\n{}\n```", False),
+                (json.dumps(dict(brief="PRIVATE_STDERR", edits={})), False),
+                (json.dumps(ANSWER), True),
+                (json.dumps(dict(brief="x", replacements=[None])), True),
+            ):
+                result = self.invoke_claude_stream(
+                    claude_completed(text), code=0, provider=provider, terminal=True, replace=replace
+                )
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (66, PROPOSAL_RECEIPT, b""))
+            miss = json.dumps(REPLACEMENT).replace("x = -1", "missing")
+            self.expect_edit_rejection(self.invoke_claude_stream(
+                claude_completed(miss), code=0, provider=provider, terminal=True, replace=True
+            ))
+            paused = self.invoke_claude_stream(claude_refusal(), provider=provider, terminal=True)
+            self.assertEqual((paused.returncode, paused.stdout, paused.stderr), (75, QUOTA_RECEIPT, b""))
+
+        init, reply, result = claude_completed(json.dumps(REPLACEMENT))
+        thought = dict(reply, message=dict(id="msg", content=[dict(type="thinking", thinking="x")]))
+        warning = dict(type="rate_limit_event", rate_limit_info=dict(status="allowed_warning"))
+        self.expect_ok(self.invoke_claude_stream(
+            [init, warning, thought, reply, result], code=0, terminal=True, replace=True
+        ))
+
+    def test_terminal_readers_and_control_objects_never_authorize_rejection(self):
+        reader = dict(REQUEST, role="reader", writable=[])
+        valid = dict(brief="ok", edits={})
+        reply = self.invoke_claude_stream(
+            claude_completed(json.dumps(valid)), code=0, terminal=True, replace=True, request=reader
+        )
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(json.loads(reply.stdout), valid)
+        for text, stage in (("PRIVATE_STDERR", "proposal_json"), (json.dumps(ANSWER), "proposal_shape")):
+            self.expect_uncertain(self.invoke_claude_stream(
+                claude_completed(text), code=0, terminal=True, request=reader
+            ), stage)
+        for text in (PROPOSAL_RECEIPT.decode(), EDIT_RECEIPT.decode(), QUOTA_RECEIPT.decode(),
+                     '{"error":"PRIVATE_STDERR"}', '{"type":"result","is_error":true}'):
+            self.expect_uncertain(self.invoke_claude_stream(
+                claude_completed(text), code=0, terminal=True
+            ), "proposal_shape")
+
+    def test_terminal_events_distinguish_unconfirmed_stream_stages(self):
+        init, reply, result = claude_completed("PRIVATE_STDERR")
+        message = reply["message"]
+        for stage, stream in (
+            ("stream_decode", [init, "{broken", result]),
+            ("stream_decode", [init, '{"type":"assistant","type":"result"}', result]),
+            ("session", [init, dict(reply, session_id="other"), result]),
+            ("init_policy", [dict(init, tools=["x"]), reply, result]),
+            ("init_policy", [dict(init, mcp_servers=["x"]), reply, result]),
+            ("event_shape", [init, dict(type="user"), reply, result]),
+            ("event_shape", [init, dict(reply, aborted=True), result]),
+            ("event_shape", [init, dict(reply, parent_tool_use_id="x"), result]),
+            ("event_shape", [init, dict(reply, message=dict(message, type="error")), result]),
+            ("event_shape", [init, dict(reply, message=dict(message, is_error=True)), result]),
+            ("event_shape", [init, dict(reply, message=dict(message, stop_reason="max_tokens")), result]),
+            ("event_shape", [init, dict(reply, message=dict(message, id="other")), reply, result]),
+            ("event_shape", [init, dict(reply, message=dict(content=[dict(type="tool_use")])), result]),
+            ("event_shape", [init, reply, result, result]),
+            ("terminal", [init, reply]),
+            ("terminal", [init, dict(reply, error="rate_limit"), result]),
+            ("terminal", [init, dict(type="rate_limit_event", rate_limit_info=dict(status="rejected")), reply, result]),
+            ("terminal", [init, dict(type="system", subtype="api_retry", error="other", error_status=500), reply, result]),
+            ("text_mismatch", [init, reply, dict(result, result="different")]),
+            ("usage", [init, dict(reply, message=dict(message, usage=dict(output_tokens=False))), result]),
+        ):
+            with self.subTest(stage=stage, stream=stream):
+                self.expect_uncertain(self.invoke_claude_stream(stream, code=0, terminal=True), stage)
+        for change in (
+            dict(is_error=True), dict(is_error=0), dict(subtype="error_max_turns"),
+            dict(num_turns=2), dict(terminal_reason="aborted_streaming"), dict(api_error_status=429),
+            dict(permission_denials=["x"]), dict(stop_reason="max_tokens"), dict(queued_turn_count=1),
+        ):
+            with self.subTest(change=change):
+                self.expect_uncertain(self.invoke_claude_stream(
+                    [init, reply, dict(result, **change)], code=0, terminal=True
+                ), "terminal")
+        for usage in (None, {}, {"input_tokens": 1}, dict(input_tokens=1, output_tokens=0),
+                      dict(input_tokens=-1, output_tokens=1), dict(input_tokens=1, output_tokens=True),
+                      dict(input_tokens=1, output_tokens=1, server_tool_use={"web_search_requests": 1})):
+            self.expect_uncertain(self.invoke_claude_stream(
+                [init, reply, dict(result, usage=usage)], code=0, terminal=True
+            ), "usage")
+        for code, stage in ((1, "terminal"), (66, "transport"), (75, "transport")):
+            self.expect_uncertain(self.invoke_claude_stream(
+                [init, reply, result], code=code, terminal=True
+            ), stage)
+
+    def test_terminal_deadline_transport_and_size_are_not_terminal_rejections(self):
+        args = ("claude", "--allow-remote", "--quota-events", "--terminal-events")
+        self.expect_uncertain(self.invoke(*args), "transport")
+        self.fake_cli("claude", "import time;time.sleep(30)")
+        self.expect_uncertain(self.invoke(*args, "--timeout", "1"), "deadline")
+        self.fake_cli("claude", f"print('x' * {3 * worker.LIMIT + 1})")
+        self.expect_uncertain(self.invoke(*args), "reply_size")
 
     def test_claude_terminal_quota_and_recovered_retry(self):
         init, limit, assistant, result = claude_refusal()

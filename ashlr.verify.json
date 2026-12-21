@@ -13,6 +13,7 @@
     "adapters/test_dashboard.py",
     "adapters/test_desktop.py",
     "adapters/test_glm_usage.py",
+    "adapters/test_terminal.py",
     "adapters/test_usage.py",
     "adapters/test_visible.py",
     "adapters/test_watch.py",

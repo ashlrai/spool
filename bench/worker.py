@@ -14,6 +14,8 @@ def call(node, name):
 def propose(mode, source, goal):
     """Find one likely operator error, preserving the original formatting."""
     tree = ast.parse(source)
+    goal = goal.casefold()
+    at_most = re.search(r"\bat\s+most\b", goal) is not None
     words = set(re.findall(r"\w+", goal))
     lines = source.encode().splitlines()
 
@@ -37,14 +39,14 @@ def propose(mode, source, goal):
                     and any(word in words for word in ("free", "remaining", "unused"))):
                 return patch(expr, "+", "-", "Subtract consumption before clamping.")
 
-        if isinstance(node, ast.Compare) and len(node.ops) == 1 and "at most" in goal:
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and at_most:
             op = node.ops[0]
             if mode in ("quick", "boundary") and isinstance(op, ast.Lt) and call(node.left, "sum"):
                 return patch(node, "<", "<=", "An exact total still fits.")
             if mode == "boundary" and isinstance(op, ast.GtE) and isinstance(node.left, ast.BinOp):
                 return patch(node, ">=", ">", "Reject only a total above the bound.")
 
-        if mode == "boundary" and isinstance(node, ast.While) and "at most" in goal:
+        if mode == "boundary" and isinstance(node, ast.While) and at_most:
             for guard in ast.walk(node.test):
                 if (isinstance(guard, ast.Compare) and len(guard.ops) == 1
                         and isinstance(guard.ops[0], ast.LtE) and isinstance(guard.left, ast.Name)

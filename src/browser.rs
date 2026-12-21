@@ -60,7 +60,7 @@ pub struct Profile {
     #[schemars(range(min = 1, max = 60))]
     interval: u8,
     #[serde(deserialize_with = "unique_map")]
-    #[schemars(with = "Map<Source>")]
+    #[schemars(with = "Map<Source>", extend("minProperties" = 1))]
     sources: Map<Source>,
 }
 
@@ -71,7 +71,7 @@ struct Source {
     grant: Option<String>,
     /// Exact display label to observed window ID.
     #[serde(deserialize_with = "unique_map")]
-    #[schemars(with = "Map<String>")]
+    #[schemars(with = "Map<String>", extend("minProperties" = 1))]
     windows: Map<String>,
 }
 

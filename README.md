@@ -111,16 +111,21 @@ grants and SSH peers for the backlog and new arrivals.
 ## Find work automatically
 
 [Discover independent repairs](docs/discovery.md) from trusted checks.
-Spool reproduces each failure twice before queuing a job, limits the
-total work across restarts and skips unchanged inputs. Try it offline.
+Spool can split a file list into small jobs or run a set of complete
+multi-file missions. It reproduces failures twice and limits the total
+work across restarts. Try the combined scanner and queue offline.
 
 ```sh
 python3 examples/discover/prepare.py target/find-demo
 cd target/find-demo
 spool queue discover profile.json --id assertions --plan
-spool queue discover profile.json --id assertions
-spool queue work --jobs 2 --live --learn
+spool queue work --discover profile.json --campaign assertions --jobs 2 --live --learn
 ```
+
+Add `--for-seconds 3600` to accept more work for an hour. Run
+`spool queue status` from the same directory to see scan counts and
+charges. Add `--all-in` only in a trusted pool. It applies to the whole
+queue, including jobs submitted by other producers.
 
 ## Build on verified changes
 

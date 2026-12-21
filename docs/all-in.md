@@ -127,7 +127,7 @@ credentials or provider session state.
    capacity shortages can return `paused`. If no affordable authorized
    action can fit the required context on a running attempt, the trace
    records `context_exhausted` and the job fails.
-4. A lost connection, invalid reply or ambiguous exit leaves an
+4. A lost connection or any response without reliable completion evidence leaves an
    `uncertain` reservation. Spool won't repeat the call. Confirm that all
    workers have stopped before using the [settlement procedure](protocol.md).
    No alternate writer can evade a mission limit.
@@ -151,10 +151,18 @@ instead exit **65** with `{"version":1,"status":"edit_rejected"}` under
 the same size limit. Use this only for a definite local rejection. It
 does not signal quota exhaustion. Readers cannot issue it.
 
+A trusted writer may also report **66** with
+`{"version":1,"status":"proposal_rejected"}` after a completed turn
+whose generated text cannot be used as a proposal. This keeps the charge
+and skips the writer for that attempt, like exit 65. The bundled
+[Claude and GLM adapter](providers.md#confirm-writer-completion) requires
+an explicit opt-in and a validated stream. A worker that cannot establish
+completion must leave the call uncertain.
+
 Both the terminal code and the exact object fields are required. A model
-reply containing this text cannot trigger a handoff by itself. Report
-this only from a definitive provider signal. Do not turn free-form errors,
-tool output or timeouts into a pause.
+reply containing this text cannot trigger a handoff by itself. Report a
+quota pause only from a definitive provider signal. Do not turn free-form
+errors, tool output or timeouts into a pause.
 
 The bundled fixed-origin HTTP workers recognize HTTP 429. It can be a
 temporary rate limit, so a pause can outlast a short throttle. The optional
@@ -163,3 +171,20 @@ Claude Code and GLM `--quota-events` mode checks the
 and requires corroborating evidence of a rate limit without successful
 work. Older CLIs may lack this evidence. Other CLI routes rely on
 pre-dispatch quota readings and conservative recovery on ambiguous exits.
+
+## Diagnose an uncertain response
+
+A worker can exit **70** with a diagnostic. This example records a
+disagreement between the assistant text and the terminal response.
+
+```json
+{"version":1,"status":"uncertain","stage":"text_mismatch"}
+```
+
+Spool accepts only `deadline`, `transport`, `stream_decode`, `session`,
+`init_policy`, `event_shape`, `terminal`, `text_mismatch`, `usage`,
+`proposal_json`, `proposal_shape` and `reply_size`. The unknown event
+records elapsed milliseconds for that worker. Inspect `stage` on the
+held job, or use `spool trace q-JOB` for per-worker events. The diagnostic
+cannot authorize a retry, handoff, refund or settlement. Missing or
+malformed evidence leaves the reservation held.

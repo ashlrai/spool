@@ -118,8 +118,11 @@ fn preview_finds_two_independent_fixes_and_exports_only_verified_files() {
         assert!(!patch.contains("PRIVATE_CONTEXT"));
     }
     assert_eq!(d.run(SCAN)["counts"], json!({"duplicate":2,"clean":1}));
-    // max_jobs remains binding even when six budget units remain.
+    // The example leaves one grant for a later regression. Once consumed,
+    // max_jobs remains binding even when five budget units remain.
     d.write("src/clean.py", &d.read(FIRST));
+    assert_eq!(d.run(SCAN)["counts"], json!({"duplicate":2,"queued":1}));
+    d.write("src/clean.py", &d.read(SECOND));
     assert_eq!(d.run(SCAN)["counts"], json!({"duplicate":2,"limit":1}));
     assert_eq!(d.run(&["work"])["finished"], 0);
 }
@@ -224,7 +227,7 @@ fn clean_campaigns_pin_authority_even_before_the_first_grant() {
     for path in ["profile.json", "pool.json", "mission.json", "check.py"] {
         let original = d.read(path);
         match path {
-            "profile.json" => d.edit(path, |p| p["budget"] = json!(3)),
+            "profile.json" => d.edit(path, |p| p["budget"] = json!(4)),
             "pool.json" => d.edit(path, |p| p["groups"]["cpu"]["slots"] = json!(1)),
             "mission.json" => d.edit(path, |m| m["goal"] = json!("PRIVATE_OTHER")),
             _ => d.write(path, &format!("{original}# changed\n")),
@@ -363,4 +366,327 @@ fn slow_producer_with_no_worker_observes_a_stop_before_publication() {
     });
     assert!(d.run(&["status"])["jobs"].as_array().unwrap().is_empty());
     assert_eq!(d.run(SCAN)["counts"], json!({"queued":1}));
+}
+
+const SUITE: &[&str] = &["discover", "suite.json", "--id", "suite"];
+
+// All proposed edits are plain text. The verifier counts its invocations
+// independently of the worker and accepts only a complete repair.
+fn suite(jobs: &[(&[&str], u32)], budget: u32, backlog: u32) -> Example {
+    let d = Example::new();
+    d.write("private.txt", "PRIVATE_CONTEXT");
+    d.write(
+        "whole.py",
+        r#"
+from pathlib import Path
+import json, sys
+assert sys.argv[1:3] == ["{file}", "{original}"]
+with Path(__file__).with_name("checks").open("a") as log:
+    print(sys.argv[3], file=log)
+if any(Path(name).read_bytes() != b"fixed\n" for name in sys.argv[3:]):
+    print(json.dumps({"version":1,"failed":["broken"]}))
+    sys.exit(1)
+"#,
+    );
+    d.write(
+        "worker.py",
+        r#"
+import json, sys
+req = json.load(sys.stdin)
+assert set(req["files"]) == set(req["writable"]) | {"private.txt"}
+assert req["files"]["private.txt"] == "PRIVATE_CONTEXT"
+print(json.dumps({"brief":"PRIVATE_RESULT","edits":{k:"fixed\n" for k in req["writable"]}}))
+"#,
+    );
+    let mut paths = Vec::new();
+    for (i, (names, units)) in jobs.iter().enumerate() {
+        for name in *names {
+            if !d.root().join(name).exists() {
+                d.write(name, "broken\n");
+            }
+        }
+        let mut files = names.to_vec();
+        files.push("private.txt");
+        let mut verify = json!([
+            "python3",
+            "-I",
+            "-S",
+            d.root().join("whole.py"),
+            "{file}",
+            "{original}"
+        ]);
+        verify
+            .as_array_mut()
+            .unwrap()
+            .extend(names.iter().map(|v| json!(v)));
+        let path = format!("job-{i}.json");
+        let mission = json!({
+            "version":1, "family":"suite","root":".","goal":"Replace each broken line with fixed.",
+            "files":files, "writable":names, "allow_resources":["rule"], "verify":verify,
+            "verify_files":["whole.py"],"verify_hints":{"broken":"Replace the full selection."},
+            "guards":[{"timeout_ms":5000,"verify":["python3","-I","-S","-c",
+                "import sys; sys.exit(sys.argv[1:] != ['{original}', '{file}'])", "{original}","{file}"]}],
+            "budget":units, "timeout_ms":5000
+        });
+        d.write(&path, &mission.to_string());
+        paths.push(path);
+    }
+    d.write(
+        "suite.json",
+        &json!({"version":1, "missions":paths,
+        "max_jobs":8,"budget":budget,"backlog":backlog})
+        .to_string(),
+    );
+    d
+}
+
+#[test]
+fn complete_missions_keep_exact_argv_and_export_a_single_multi_file_patch() {
+    let d = suite(&[(&["a", "b"], 2), (&["c"], 1)], 3, 3);
+    let out = d.run(SUITE);
+    assert_eq!(out["counts"], json!({"queued":2}));
+    assert_eq!(out["granted_units"], 3);
+    assert_eq!(
+        d.run(&["work", "--jobs", "2"])["counts"],
+        json!({"verified":2})
+    );
+    let patch = d.invoke(&["patch", out["added"][0].as_str().unwrap()], 0);
+    assert_eq!(patch.matches("diff --git").count(), 2);
+    assert!(patch.contains("+++ b/a\n") && patch.contains("+++ b/b\n"));
+    assert_eq!(patch.matches("+fixed\n").count(), 2);
+    assert!(!patch.contains("PRIVATE_"));
+    assert_eq!(d.read("a"), "broken\n");
+    // Reordering changes campaign authority but must never mint another
+    // grant for an otherwise identical mission in a fresh campaign.
+    d.edit("suite.json", |p| {
+        p["missions"].as_array_mut().unwrap().reverse()
+    });
+    d.invoke(SUITE, 2);
+    let other = d.run(&["discover", "suite.json", "--id", "other"]);
+    assert_eq!(other["counts"], json!({"duplicate":2}));
+    assert_eq!(other["granted_units"], 0);
+    assert_eq!(other["items"][1]["job"], out["added"][0]);
+}
+
+#[test]
+fn preview_checks_every_mission_but_submission_skips_blocked_checks_and_funds_cheaper_work() {
+    let d = suite(&[(&["a"], 2), (&["b"], 2), (&["c"], 1)], 3, 1);
+    let first = d.run(SUITE);
+    assert_eq!(first["counts"], json!({"queued":1,"backlog":1,"limit":1}));
+    assert_eq!(first["status"], "idle");
+    assert_eq!(d.read("checks"), "a\na\n");
+    let preview = d.run(&["discover", "suite.json", "--id", "suite", "--plan"]);
+    assert_eq!(preview["counts"], json!({"duplicate":1,"finding":2}));
+    assert_eq!(d.read("checks"), "a\na\nb\nb\nc\nc\n");
+    assert_eq!(d.run(&["work"])["units"], 1);
+    d.write("checks", "");
+    let second = d.run(SUITE);
+    assert_eq!(
+        second["counts"],
+        json!({"duplicate":1,"queued":1,"limit":1})
+    );
+    assert_eq!(second["status"], "limit");
+    assert_eq!(second["granted_units"], 3);
+    assert_eq!(d.read("checks"), "c\nc\n");
+    assert_eq!(d.run(SUITE)["counts"], json!({"duplicate":2,"limit":1}));
+    assert_eq!(d.read("checks"), "c\nc\n");
+    assert_eq!(d.run(&["work"])["units"], 2);
+}
+
+#[test]
+fn overlap_on_any_write_path_blocks_both_directions_across_profile_types() {
+    for (first, second) in [(SCAN, SUITE), (SUITE, SCAN)] {
+        let d = suite(&[(&[SECOND, FIRST], 1)], 3, 3);
+        d.single(FIRST);
+        let out = d.run(first);
+        let id = out["added"][0].as_str().unwrap();
+        assert_eq!(d.run(second)["counts"], json!({"active":1}));
+        d.run(&["cancel", id]);
+        assert_eq!(d.run(second)["counts"], json!({"queued":1}));
+        assert_eq!(d.run(first)["granted_units"], 1);
+    }
+}
+
+#[test]
+fn discovery_profile_selectors_are_exclusive_and_checked_before_any_verifier_runs() {
+    let d = suite(&[(&["a"], 1)], 2, 1);
+    let original: Value = serde_json::from_str(&d.read("suite.json")).unwrap();
+    for choices in [
+        json!({}),
+        json!({"mission":null,"missions":["job-0.json"]}),
+        json!({"mission":"mission.json","missions":["job-0.json"]}),
+        json!({"missions":[]}),
+        json!({"missions":["job-0.json","./job-0.json"]}),
+        json!({"missions":vec!["job-0.json";33]}),
+    ] {
+        let mut invalid = original.clone();
+        let object = invalid.as_object_mut().unwrap();
+        object.remove("missions");
+        object.extend(choices.as_object().unwrap().clone());
+        d.write("suite.json", &invalid.to_string());
+        d.invoke(SUITE, 2);
+    }
+    assert!(!d.root().join("checks").exists());
+    assert!(!d.root().join(".spool").exists());
+}
+
+const COMBINED: &[&str] = &[
+    "work",
+    "--discover",
+    "suite.json",
+    "--campaign",
+    "suite",
+    "--jobs",
+    "2",
+    "--all-in",
+];
+
+#[test]
+fn combined_drain_runs_all_files_once_and_resumes_the_same_grants() {
+    let d = suite(&[(&["a", "b"], 2), (&["c"], 1)], 3, 2);
+    let report = d.run(COMBINED);
+    assert_eq!(report["discovery"]["jobs"], 2);
+    assert_eq!(report["discovery"]["granted_units"], 3);
+    assert_eq!(report["counts"], json!({"verified":2}));
+    assert_eq!(report["units"], 2);
+    assert_eq!(report["finished"], 2);
+    assert_eq!(report["consumer_active"], false);
+    let again = d.run(COMBINED);
+    assert_eq!(again["finished"], 0);
+    assert_eq!(again["discovery"]["counts"], json!({"duplicate":2}));
+    assert_eq!(again["units"], 2);
+    assert!(d.run(&["status"]).get("discovery").is_none());
+    assert!(d.run(&["work"]).get("discovery").is_none());
+}
+
+#[test]
+fn combined_shift_validates_authority_before_draining_other_jobs() {
+    let d = suite(&[(&["a"], 1)], 3, 2);
+    d.run(SUITE);
+    d.edit("job-0.json", |m| m["budget"] = json!(2));
+    d.invoke(COMBINED, 2);
+    let idle = d.run(&["status"]);
+    assert_eq!(idle["consumer_active"], false);
+    assert_eq!(idle["counts"], json!({"queued":1}));
+    assert_eq!(idle["units"], 0);
+}
+
+#[test]
+fn timed_shift_dispatches_while_the_next_checker_is_running_and_stops_both() {
+    let d = suite(&[(&["a"], 1), (&["b"], 1)], 3, 2);
+    d.prepend(
+        "whole.py",
+        r#"
+if sys.argv[3] == "b":
+    (root / 'started').touch()
+    while not (root / 'release').exists(): time.sleep(.02)
+"#,
+    );
+    thread::scope(|scope| {
+        let work = scope.spawn(|| {
+            let mut args = COMBINED.to_vec();
+            args.extend(["--for-seconds", "30"]);
+            d.run(&args)
+        });
+        wait_until(|| d.root().join("started").exists());
+        wait_until(|| d.run(&["status"])["counts"]["verified"] == 1);
+        assert_eq!(d.run(&["stop"])["stop_requested"], true);
+        d.write("release", "");
+        let report = work.join().unwrap();
+        assert_eq!(report["status"], "stopped");
+        assert_eq!(report["discovery"]["status"], "stopped");
+        assert_eq!(report["finished"], 1);
+        assert_eq!(report["jobs"].as_array().unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn live_progress_tracks_refills_and_clears_after_authority_failure() {
+    let d = suite(&[(&["a"], 1), (&["b"], 1)], 3, 1);
+    thread::scope(|scope| {
+        let work = scope.spawn(|| {
+            let mut args = COMBINED.to_vec();
+            args.extend(["--for-seconds", "30", "--interval-seconds", "1"]);
+            d.invoke(&args, 2)
+        });
+        wait_until(|| d.run(&["status"])["discovery"]["jobs"] == 2);
+        wait_until(|| d.run(&["status"])["counts"]["verified"] == 2);
+        let progress = &d.run(&["status"])["discovery"];
+        assert_eq!(progress["id"], "suite");
+        assert!(progress["passes"].as_u64().unwrap() >= 2);
+        assert_eq!(progress["granted_units"], 2);
+        assert!(progress.get("items").is_none());
+        d.edit("job-0.json", |m| m["goal"] = json!("changed"));
+        wait_until(|| d.run(&["status"])["consumer_active"] == false);
+        work.join().unwrap();
+    });
+    let idle = d.run(&["status"]);
+    assert_eq!(idle["units"], 2);
+    assert!(idle.get("discovery").is_none());
+}
+
+#[test]
+fn reviewed_repository_suite_finds_missing_bounds_and_fits_default_worker_input() {
+    let d = Example::new();
+    let sources = [
+        "src/spec.rs",
+        "src/lab.rs",
+        "src/meter.rs",
+        "src/quota.rs",
+        "src/batch.rs",
+        "src/browser.rs",
+        "src/queue/advance.rs",
+        "src/queue/discover.rs",
+    ];
+    fs::create_dir(d.root().join("src/queue")).unwrap();
+    for name in sources {
+        fs::copy(name, d.root().join(name)).unwrap();
+    }
+    let output = Command::new("python3")
+        .args(["-I", "-S", "examples/discover/schema.py"])
+        .arg(d.root().join("monitor"))
+        .arg("--root")
+        .arg(d.root())
+        .args(["--resource", "rule"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let args = ["discover", "monitor/profile.json", "--id", "repo", "--plan"];
+    assert_eq!(d.run(&args)["counts"], json!({"clean":sources.len()}));
+    for name in sources {
+        let text = d.read(name);
+        let line = text
+            .lines()
+            .find(|s| s.trim_start().starts_with("#[schemars("))
+            .unwrap();
+        d.write(name, &text.replacen(&format!("{line}\n"), "", 1));
+    }
+    assert_eq!(d.run(&args)["counts"], json!({"finding":sources.len()}));
+    let profile: Value = serde_json::from_str(&d.read("monitor/profile.json")).unwrap();
+    for job in profile["missions"].as_array().unwrap() {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(d.root())
+            .arg("plan")
+            .arg(PathBuf::from("monitor").join(job.as_str().unwrap()))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{job} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["dispatched"],
+            false
+        );
+    }
+    d.write(
+        "src/spec.rs",
+        &format!("{}// unrelated edit\n", d.read("src/spec.rs")),
+    );
+    assert_eq!(
+        d.run(&args)["counts"],
+        json!({"finding":sources.len()-1,"check_error":1})
+    );
+    assert!(!d.root().join(".spool").exists());
 }

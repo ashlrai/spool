@@ -17,21 +17,43 @@ struct Terminal {
     status: String,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Diagnostic {
+    version: u8,
+    status: String,
+    stage: String,
+}
+
 enum Outcome {
     Reply(Reply),
     QuotaPaused,
-    EditRejected,
+    Rejected(&'static str),
+    Uncertain(String),
 }
 
 fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> bool {
     code == Some(75) && terminal(raw, "quota_paused")
 }
 
+fn receipt<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Option<T> {
+    // serde can also decode a struct from a positional array.
+    if raw.len() > 256 || !raw.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+    serde_json::from_slice(raw).ok()
+}
+
 fn terminal(raw: &[u8], status: &str) -> bool {
-    raw.len() <= 256
-        && raw.trim_ascii_start().starts_with(b"{")
-        && serde_json::from_slice::<Terminal>(raw)
-            .is_ok_and(|p| p.version == 1 && p.status == status)
+    receipt::<Terminal>(raw).is_some_and(|p| p.version == 1 && p.status == status)
+}
+
+fn diagnostic(code: Option<i32>, raw: &[u8]) -> Option<String> {
+    if code != Some(70) {
+        return None;
+    }
+    let p = receipt::<Diagnostic>(raw)?;
+    (p.version == 1 && p.status == "uncertain" && valid_stage(&p.stage)).then_some(p.stage)
 }
 
 pub struct Engine<'a> {
@@ -353,8 +375,20 @@ impl Engine<'_> {
         if confirmed_pause(out.code, &out.stdout) {
             return Ok(Outcome::QuotaPaused);
         }
-        if role == "writer" && out.code == Some(65) && terminal(&out.stdout, "edit_rejected") {
-            return Ok(Outcome::EditRejected);
+        if role == "writer" {
+            let rejection = match out.code {
+                Some(65) => Some("edit_rejected"),
+                Some(66) => Some("proposal_rejected"),
+                _ => None,
+            };
+            if let Some(kind) = rejection
+                && terminal(&out.stdout, kind)
+            {
+                return Ok(Outcome::Rejected(kind));
+            }
+        }
+        if let Some(stage) = diagnostic(out.code, &out.stdout) {
+            return Ok(Outcome::Uncertain(stage));
         }
         ensure!(out.success, "worker {id} exited with {:?}", out.code);
         let mut reply: Reply = serde_json::from_slice(&out.stdout)
@@ -470,23 +504,27 @@ impl Engine<'_> {
         let results = thread::scope(|scope| {
             let jobs: Vec<_> = keys
                 .iter()
-                .map(|key| scope.spawn(|| self.call(key, &input, role)))
+                .map(|key| {
+                    scope.spawn(|| {
+                        // Time each call separately, including parallel readers.
+                        let started = Instant::now();
+                        let result = self.call(key, &input, role);
+                        (result, started.elapsed().as_millis())
+                    })
+                })
                 .collect();
             jobs.into_iter()
                 .map(|h| h.join().expect("worker thread"))
                 .collect::<Vec<_>>()
         });
         let mut failed = None;
-        for ((id, key), result) in ids.iter().zip(keys).zip(results) {
-            match result {
-                Ok(Outcome::EditRejected) => {
-                    // The adapter finished but could not apply literal edits.
+        for ((id, key), (result, elapsed_ms)) in ids.iter().zip(keys).zip(results) {
+            let (err, stage) = match result {
+                Ok(Outcome::Rejected(kind)) => {
+                    // The adapter finished without a usable proposal.
                     // Keep the charge without pausing an entire account.
-                    rec.event(
-                        dir,
-                        "edit_rejected",
-                        json!({"worker":key,"step":step,"role":role}),
-                    )?;
+                    rec.event(dir, kind, json!({"worker":key,"step":step,"role":role}))?;
+                    continue;
                 }
                 Ok(Outcome::QuotaPaused) => {
                     // Keep the reservation charged. Record the group pause
@@ -500,17 +538,28 @@ impl Engine<'_> {
                         "quota_paused",
                         json!({"worker":key,"step":step,"role":role}),
                     )?;
+                    continue;
                 }
                 Ok(Outcome::Reply(reply)) => {
                     let detail = json!({"worker":key,"step":step,"role":role,"tokens":reply.tokens,"brief_bytes":reply.brief.len(),"reply_sha256":hash(&reply)?});
                     rec.replies.insert(id.clone(), reply);
                     rec.event(dir, "reply", detail)?;
+                    continue;
                 }
-                Err(err) => {
-                    failed = Some(err);
-                    rec.event(dir, "unknown", json!({"worker":key,"step":step}))?;
-                }
+                Ok(Outcome::Uncertain(stage)) => (
+                    anyhow::anyhow!("worker {key} reported uncertainty"),
+                    Some(stage),
+                ),
+                Err(err) => (err, None),
+            };
+            // A diagnostic is never a stop receipt. Keep the entire reservation
+            // held even when the adapter can identify the failure stage.
+            failed = Some(err);
+            let mut detail = json!({"worker":key,"step":step,"elapsed_ms":elapsed_ms});
+            if let Some(stage) = stage {
+                detail["stage"] = json!(stage);
             }
+            rec.event(dir, "unknown", detail)?;
         }
         if let Some(err) = failed {
             rec.status = "uncertain".into();
@@ -774,6 +823,46 @@ mod tests {
             assert!(!confirmed_pause(code, bad.as_bytes()));
         }
         assert!(!confirmed_pause(code, &[&[b' '; 256][..], good].concat()));
+    }
+
+    #[test]
+    fn uncertain_diagnostics_require_exact_code_shape_and_stage() {
+        let code = Some(70);
+        for stage in [
+            "deadline",
+            "transport",
+            "stream_decode",
+            "session",
+            "init_policy",
+            "event_shape",
+            "terminal",
+            "text_mismatch",
+            "usage",
+            "proposal_json",
+            "proposal_shape",
+            "reply_size",
+        ] {
+            let raw = serde_json::to_vec(&json!({"version":1,"status":"uncertain","stage":stage}))
+                .unwrap();
+            assert_eq!(diagnostic(code, &raw).as_deref(), Some(stage));
+            for other in [None, Some(0), Some(65), Some(66), Some(75)] {
+                assert!(diagnostic(other, &raw).is_none());
+            }
+            assert!(diagnostic(code, &[&[b' '; 256][..], &raw].concat()).is_none());
+        }
+        for bad in [
+            r#"[1,"uncertain","deadline"]"#,
+            r#"{"version":1,"status":"uncertain"}"#,
+            r#"{"version":1,"status":"uncertain","stage":"private"}"#,
+            r#"{"version":1,"status":"uncertain","stage":{"deadline":null}}"#,
+            r#"{"version":1,"status":"uncertain","stage":"deadline","stage":"terminal"}"#,
+            r#"{"version":1,"status":"uncertain","stage":"deadline","error":"private"}"#,
+            r#"{"version":1,"status":"uncertain","stage":"deadline"}{}"#,
+            r#"{"version":2,"status":"uncertain","stage":"deadline"}"#,
+            r#"{"version":1,"status":"success","stage":"deadline"}"#,
+        ] {
+            assert!(diagnostic(code, bad.as_bytes()).is_none());
+        }
     }
 
     #[test]

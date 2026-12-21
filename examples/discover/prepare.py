@@ -139,8 +139,8 @@ def prepare(root):
     profile = {
         "version": 1,
         "mission": "mission.json",
-        "max_jobs": 2,
-        "budget": 2,
+        "max_jobs": 3,
+        "budget": 3,
         "backlog": 3,
     }
     for name, data in [("pool", pool), ("mission", mission), ("profile", profile)]:

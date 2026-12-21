@@ -23,6 +23,10 @@ if key in ('review', 'long'):
     print(json.dumps(dict(brief=brief, edits={})))
     sys.exit(0)
 mode = (root/key).read_text()
+if mode.startswith("receipt:"):
+    _, code, payload = mode.split(":", 2)
+    print(payload)
+    sys.exit(int(code))
 if mode in ("edit", "forged"):
     print('{"version":1,"status":"edit_rejected"}')
     sys.exit(65 if mode == "edit" else 0)
@@ -48,6 +52,9 @@ else:
     content = 'fixed' if mode == 'solo' else mode
 print(json.dumps(dict(brief="proposal", edits=dict(code=content))))
 "#;
+
+const REJECT: &str = r#"receipt:66:{"version":1,"status":"proposal_rejected"}"#;
+const UNKNOWN: &str = r#"receipt:70:{"version":1,"status":"uncertain","stage":"proposal_json"}"#;
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -315,13 +322,97 @@ fn second_writer_with_lost_receipt_cannot_steal_the_first_join() {
 
 #[test]
 fn model_text_and_unstructured_exit_are_never_receipts() {
-    for mode in ["text", "lost", "forged", "unconfirmed"] {
+    for mode in [
+        "text",
+        "lost",
+        "forged",
+        "unconfirmed",
+        r#"receipt:0:{"version":1,"status":"proposal_rejected"}"#,
+        r#"receipt:65:{"version":1,"status":"proposal_rejected"}"#,
+        r#"receipt:66:{"version":1,"status":"edit_rejected"}"#,
+        r#"receipt:66:{"version":1,"status":"proposal_rejected","extra":"PRIVATE_ERROR"}"#,
+        r#"receipt:66:{"version":1,"status":"proposal_rejected","status":"proposal_rejected"}"#,
+        r#"receipt:66:[1,"proposal_rejected"]"#,
+        r#"receipt:0:{"version":1,"status":"uncertain","stage":"deadline"}"#,
+        r#"receipt:70:{"version":1,"status":"uncertain","stage":"PRIVATE_ERROR"}"#,
+        r#"receipt:70:{"version":1,"status":"uncertain","stage":"deadline","extra":"PRIVATE_ERROR"}"#,
+    ] {
         let f = Fixture::new();
         fs::write(f.dir.path().join("primary"), mode).unwrap();
         f.invoke(&["run", "mission.json", "--id", "live", "--all-in"], 2);
-        assert_eq!(f.cli(&["status", "live"], 1)["status"], "uncertain");
+        let status = f.cli(&["status", "live"], 1);
+        assert_eq!(status["status"], "uncertain");
+        assert!(status.get("stage").is_none());
+        let detail = unknown(&f, "live");
+        assert!(detail.get("stage").is_none());
+        assert!(detail["elapsed_ms"].is_u64());
+        f.invoke(&["resume", "mission.json", "--id", "live", "--all-in"], 2);
         assert_eq!(f.calls(), "review\nprimary\n");
     }
+}
+
+fn unknown(f: &Fixture, id: &str) -> Value {
+    f.invoke(&["trace", id], 0)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|e| e["event"] == "unknown")
+        .unwrap()["detail"]
+        .clone()
+}
+
+#[test]
+fn a_reader_cannot_reject_an_edit_or_proposal() {
+    for mode in ["edit", REJECT] {
+        let mut f = Fixture::new();
+        f.pool["resources"]["review"]["command"][4] = json!("untrusted");
+        fs::write(f.dir.path().join("untrusted"), mode).unwrap();
+        f.invoke(&["run", "mission.json", "--id", "live", "--all-in"], 2);
+        let status = f.cli(&["status", "live"], 1);
+        assert_eq!(status["status"], "uncertain");
+        assert_eq!(status["pending"], true);
+        assert_eq!(status["units"], 1);
+        assert_eq!(f.calls(), "untrusted\n");
+    }
+}
+
+#[test]
+fn diagnostic_after_a_rejected_proposal_holds_the_second_dispatch_without_replay() {
+    let mut f = Fixture::new();
+    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+    fs::write(f.dir.path().join("primary"), REJECT).unwrap();
+    fs::write(f.dir.path().join("backup"), UNKNOWN).unwrap();
+    f.cli(&["queue", "add", "mission.json", "--id", "test"], 0);
+    let shift = ["queue", "work", "--all-in"];
+    let report = f.cli(&shift, 0);
+    let entry = f.cli(&["queue", "status", "test"], 0);
+    let run = f.cli(&["status", "q-test"], 1);
+    assert_eq!(entry["reason"], "unconfirmed_dispatch");
+    for item in [&entry, &run, &report["jobs"][0]] {
+        assert_eq!(item["status"], "uncertain");
+        assert_eq!(item["stage"], "proposal_json");
+        assert_eq!(item["pending"], true);
+        assert_eq!(item["units"], 3);
+    }
+    let detail = unknown(&f, "q-test");
+    assert_eq!(detail["worker"], "backup");
+    assert_eq!(detail["step"], 1);
+    assert_eq!(detail["stage"], "proposal_json");
+    assert!(detail["elapsed_ms"].is_u64());
+    assert_eq!(detail.as_object().unwrap().len(), 4);
+    f.invoke(&["queue", "retry", "test"], 2);
+    f.cli(&shift, 0);
+    assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+    assert_eq!(
+        f.cli(&["usage"], 0)["spent"],
+        json!({"cpu":1,"first":1,"second":1})
+    );
+    f.cli(&["settle", "q-test", "--workers-stopped"], 0);
+    assert!(
+        f.cli(&["queue", "status", "test"], 0)
+            .get("stage")
+            .is_none()
+    );
+    assert!(f.cli(&["status", "q-test"], 1).get("stage").is_none());
 }
 
 #[test]
@@ -417,37 +508,41 @@ fn all_in_starter_can_allocate_the_last_basis_point_without_enabling_other_accou
 }
 
 #[test]
-fn terminal_rejected_edit_uses_a_different_writer_without_pausing_the_account() {
-    let mut f = Fixture::new();
-    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
-    fs::write(f.dir.path().join("primary"), "edit").unwrap();
-    let out = f.run(0);
-    assert_eq!(out["writer"], "backup");
-    assert_eq!(out["handoffs"], 1);
-    assert_eq!(out["units"], 3);
-    assert_eq!(f.calls(), "review\nprimary\nbackup\n");
-    let usage = f.cli(&["usage"], 0);
-    assert_eq!(usage["pending"], json!({}));
-    assert!(usage["groups"]["first"]["paused_until"].is_null());
-    assert!(f.invoke(&["trace", "live"], 0).contains("edit_rejected"));
-    assert_eq!(f.resume(0)["units"], 3);
-    assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+fn terminal_rejections_use_a_different_writer_without_pausing_the_account() {
+    for (mode, kind) in [("edit", "edit_rejected"), (REJECT, "proposal_rejected")] {
+        let mut f = Fixture::new();
+        f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+        fs::write(f.dir.path().join("primary"), mode).unwrap();
+        let out = f.run(0);
+        assert_eq!(out["writer"], "backup");
+        assert_eq!(out["handoffs"], 1);
+        assert_eq!(out["units"], 3);
+        assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+        let usage = f.cli(&["usage"], 0);
+        assert_eq!(usage["pending"], json!({}));
+        assert!(usage["groups"]["first"]["paused_until"].is_null());
+        assert!(f.invoke(&["trace", "live"], 0).contains(kind));
+        assert_eq!(f.resume(0)["units"], 3);
+        assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+    }
 }
 
 #[test]
 fn rejected_writers_are_not_replayed_on_a_later_resume() {
-    let mut f = Fixture::new();
-    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
-    fs::write(f.dir.path().join("primary"), "edit").unwrap();
-    fs::write(f.dir.path().join("backup"), "stop").unwrap();
-    assert_eq!(f.run(1)["status"], "paused");
-    assert_eq!(f.resume(1)["status"], "paused");
-    assert_eq!(f.calls(), "review\nprimary\nbackup\n");
-    let mut g = Fixture::new();
-    g.mission["allow_resources"] = json!(["review", "primary"]);
-    fs::write(g.dir.path().join("primary"), "edit").unwrap();
-    assert_eq!(g.run(1)["status"], "failed");
-    assert_eq!(g.resume(1)["status"], "failed");
-    assert_eq!(g.calls(), "review\nprimary\n");
-    assert!(g.invoke(&["trace", "live"], 0).contains("no_valid_edit"));
+    for mode in ["edit", REJECT] {
+        let mut f = Fixture::new();
+        f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+        fs::write(f.dir.path().join("primary"), mode).unwrap();
+        fs::write(f.dir.path().join("backup"), "stop").unwrap();
+        assert_eq!(f.run(1)["status"], "paused");
+        assert_eq!(f.resume(1)["status"], "paused");
+        assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+        let mut g = Fixture::new();
+        g.mission["allow_resources"] = json!(["review", "primary"]);
+        fs::write(g.dir.path().join("primary"), mode).unwrap();
+        assert_eq!(g.run(1)["status"], "failed");
+        assert_eq!(g.resume(1)["status"], "failed");
+        assert_eq!(g.calls(), "review\nprimary\n");
+        assert!(g.invoke(&["trace", "live"], 0).contains("no_valid_edit"));
+    }
 }

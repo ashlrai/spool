@@ -28,6 +28,9 @@ fn pool_limits_match_worker_admission() {
     check_bounds(
         "pool",
         &[
+            ("/$defs/Resource/properties/command/minItems", 1),
+            ("/$defs/Collector/properties/command/minItems", 1),
+            ("/$defs/Collector/properties/windows/minItems", 1),
             ("/$defs/Group/properties/slots/minimum", 1),
             ("/$defs/Resource/properties/units/minimum", 1),
             ("/$defs/Resource/properties/context_bytes/minimum", 1),
@@ -41,6 +44,8 @@ fn mission_limits_match_snapshot_validation() {
     check_bounds(
         "mission",
         &[
+            ("/properties/verify/minItems", 1),
+            ("/$defs/Guard/properties/verify/minItems", 1),
             ("/properties/budget/minimum", 1),
             ("/properties/files/minItems", 1),
             ("/properties/files/maxItems", 512),
@@ -71,6 +76,31 @@ fn cycle_requires_version_one_experiments_and_follow_up_work() {
             ("/properties/version/maximum", 1),
             ("/properties/rounds/minItems", 1),
             ("/properties/work/minItems", 1),
+        ],
+    );
+}
+
+#[test]
+fn observation_bounds_match_meter_admission() {
+    check_bounds(
+        "observation",
+        &[
+            ("/properties/version/minimum", 1),
+            ("/properties/version/maximum", 1),
+            ("/properties/windows/minProperties", 1),
+            ("/$defs/Reading/properties/reset_at/minimum", 1),
+            ("/$defs/Reading/properties/remaining_bps/maximum", 10000),
+        ],
+    );
+}
+
+#[test]
+fn browser_profiles_require_nonempty_sources_and_window_maps() {
+    check_bounds(
+        "browser",
+        &[
+            ("/properties/sources/minProperties", 1),
+            ("/$defs/Source/properties/windows/minProperties", 1),
         ],
     );
 }

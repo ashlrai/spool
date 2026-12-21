@@ -163,8 +163,10 @@ impl Engine<'_> {
         // the coordinator was interrupted before selecting a successor.
         let rejected = |rec: &Record, key: &str| {
             rec.events.iter().any(|e| {
-                e["event"] == "edit_rejected"
-                    && e["detail"]["step"] == step
+                matches!(
+                    e["event"].as_str(),
+                    Some("edit_rejected" | "proposal_rejected")
+                ) && e["detail"]["step"] == step
                     && e["detail"]["worker"] == key
             })
         };

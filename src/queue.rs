@@ -287,9 +287,14 @@ impl Queue<'_> {
                 .filter(|r| r.id == e.run && r.batch_sha256 == e.binding && e.binding.is_some());
             if let Some(hold) = pending {
                 view["units"] = json!(hold.total_units);
-                if !active && !record.as_ref().is_some_and(|r| hold.confirmed(r)) {
-                    view["status"] = json!("uncertain");
-                    view["reason"] = json!("unconfirmed_dispatch");
+                if !record.as_ref().is_some_and(|r| hold.confirmed(r)) {
+                    if let Some(stage) = record.as_ref().and_then(Record::uncertain_stage) {
+                        view["stage"] = json!(stage);
+                    }
+                    if !active {
+                        view["status"] = json!("uncertain");
+                        view["reason"] = json!("unconfirmed_dispatch");
+                    }
                 }
             } else if let Some(rec) = record {
                 view["units"] = json!(rec.units);
@@ -316,10 +321,16 @@ impl Queue<'_> {
                 .context("unit overflow")?;
             jobs.push(view);
         }
-        Ok(
-            json!({"version":1,"paused":self.paused()?,"consumer_active":active,"stopping":active && self.stopping()?,"counts":counts,
-            "units":units,"jobs":jobs,"unreadable":unreadable}),
-        )
+        let mut report = json!({"version":1,"paused":self.paused()?,"consumer_active":active,"stopping":active && self.stopping()?,"counts":counts,
+            "units":units,"jobs":jobs,"unreadable":unreadable});
+        // The lock, not a leftover report from a previous process, establishes liveness.
+        if active
+            && let Ok(progress) =
+                read::<discover::Progress>(&self.dir.join("discovery-active.json"))
+        {
+            report["discovery"] = serde_json::to_value(progress)?;
+        }
+        Ok(report)
     }
     fn duplicate(&self, id: &str, identity: &Identity, priority: u8) -> Result<Value> {
         let existing = self.get(id)?;

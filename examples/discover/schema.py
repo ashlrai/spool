@@ -1,123 +1,135 @@
-"""Watch the reviewed Rust schema bounds in this checkout for exact regressions."""
+"""Snapshot Spool's reviewed Rust schema attributes as independent regression checks."""
 
 import argparse
+from collections import defaultdict
 import json
 from pathlib import Path
 import shutil
 import sys
 
-# Only these declarations can lose an annotation and trigger a job. Any other
-# change to either source requires a fresh review of the baseline.
-FIELDS = {
-    "src/spec.rs": {
-        "pub slots: u32,": "range(min = 1)",
-        "pub units: u32,": "range(min = 1)",
-        "pub context_bytes: usize,": "range(min = 1)",
-        "pub readers: Vec<String>,": "length(max = 16)",
-        "pub guards: Vec<Guard>,": "length(max = 32)",
-        "pub files: Vec<String>,": "length(min = 1, max = 512)",
-        "pub writable: Vec<String>,": "length(min = 1)",
-        "pub budget: u32,": "range(min = 1)",
-    },
-    "src/lab.rs": {
-        "train: Vec<PathBuf>,": "length(min = 1)",
-        "test: Vec<PathBuf>,": "length(min = 1)",
-        "minimum_per_family: usize,": "range(min = 1)",
-        "rounds: Vec<PathBuf>,": "length(min = 1)",
-        "work: Vec<PathBuf>,": "length(min = 1)",
-        "version: u8,": "range(min = 1, max = 1)",
-    },
-}
+
+# Keep an explicit list. New files in a checkout are never enrolled by discovery.
+SOURCES = (
+    "src/spec.rs",
+    "src/lab.rs",
+    "src/meter.rs",
+    "src/quota.rs",
+    "src/batch.rs",
+    "src/browser.rs",
+    "src/queue/advance.rs",
+    "src/queue/discover.rs",
+)
 
 
-def declarations(name):
-    for field, bounds in FIELDS[name].items():
-        yield f"    {field}\n".encode(), f"    #[schemars({bounds})]\n".encode()
+def attributes(lines):
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(b"#[schemars("):
+            if not line.rstrip().endswith(b")]") or i + 1 == len(lines):
+                raise ValueError("Review the new schema attribute format")
+            yield i
 
 
-def restore(name, text):
-    for field, attribute in declarations(name):
-        if text.count(b"\n" + field) != 1:
-            raise ValueError("Missing or ambiguous field")
-        if b"\n" + attribute + field not in text:
-            text = text.replace(b"\n" + field, b"\n" + attribute + field)
-    return text
+def baseline(name):
+    if name not in SOURCES:
+        raise ValueError("Unknown source")
+    return Path(name).stem + ".baseline"
 
 
 def check(directory, name, original, candidate):
-    expected = (directory / (Path(name).stem + ".baseline")).read_bytes()
-    # Both inputs are data. Even a byte outside the approved edit on the
-    # live branch prevents admission. Workers must reproduce the exact fix.
-    if restore(name, original) != expected:
+    expected = (directory / baseline(name)).read_bytes()
+    # Only a deletion of approved attributes can admit work. Any other source
+    # change requires reviewing a new snapshot. Never execute proposed source.
+    lines = expected.splitlines(keepends=True)
+    optional = set(attributes(lines))
+    current = iter(original.splitlines(keepends=True))
+    actual = next(current, None)
+    for i, line in enumerate(lines):
+        if line == actual:
+            actual = next(current, None)
+        elif i not in optional:
+            return 2
+    if actual is not None:
         return 2
     if candidate == expected:
         return 0
-    if candidate == original and original != expected:
-        print(json.dumps({"version": 1, "failed": ["schema"]}))
-        return 1
     if original == expected:
         return 2
-    print(json.dumps({"version": 1, "failed": ["scope"]}))
+    hint = "schema" if candidate == original else "scope"
+    print(json.dumps({"version": 1, "failed": [hint]}))
     return 1
 
 
+def goal(text):
+    lines = text.splitlines(keepends=True)
+    groups = defaultdict(list)
+    for i in attributes(lines):
+        groups[lines[i].strip()].append(str(i + 1))
+    if not groups:
+        raise ValueError("Expected schema attributes in every selected file")
+    # Line numbers describe the final file, so multiple missing attributes
+    # can be restored in ascending order. Keep even the largest prompt small.
+    return (
+        "Restore only missing Rust attributes. Use the field's indentation. "
+        "Final line numbers (1-based) after all insertions. Keep every other byte.\n"
+        + "\n".join(
+            f"{','.join(numbers)} {attr.decode()}" for attr, numbers in groups.items()
+        )
+    )
+
+
 def prepare(directory, root, resources):
+    if not resources or not all(r.strip() for r in resources):
+        raise ValueError("Choose the allowed workers")
     directory = directory.resolve()
-    snapshots = {}
-    rules = []
-    for name in FIELDS:
+    artifacts = {}
+    jobs = []
+    for name in SOURCES:
         path = root / name
-        text = path.read_bytes()
-        if path.resolve() != path or restore(name, text) != text:
-            raise ValueError("Start from a verified checkout with all bounds present")
-        snapshots[Path(name).stem + ".baseline"] = text
-        for field, bounds in FIELDS[name].items():
-            rules.append(f"{field} requires #[schemars({bounds})]")
-    command = directory / "schema.py"
-    mission = {
-        "version": 1,
-        "root": str(root),
-        "files": list(FIELDS),
-        "writable": list(FIELDS),
-        "family": "schema-validation",
-        "budget": 2,
-        "attempts": 2,
-        "timeout_ms": 150000,
-        "allow_resources": resources,
-        "goal": (
-            "Insert only missing schemars bounds for the supplied file, directly "
-            "above each named field after serde, indented four spaces. Keep every "
-            "existing byte unchanged. Match full declarations exactly.\n"
-            + "\n".join(rules)
-        ),
-        "verify": [
-            "python3",
-            "-I",
-            "-S",
-            str(command),
-            "--check",
-            "{file}",
-            "{original}",
-        ],
-        "verify_files": ["schema.py", *snapshots],
-        "verify_hints": {
-            "schema": "Add only the missing attributes from the goal.",
-            "scope": "Restore the exact attributes without reformatting other text.",
-        },
-    }
+        if path.resolve() != path or not path.is_file():
+            raise ValueError("Use a checkout without symlinks in selected paths")
+        expected = path.read_bytes()
+        artifacts[baseline(name)] = expected
+        mission = {
+            "version": 1,
+            "root": str(root),
+            "files": [name],
+            "writable": [name],
+            "family": "schema-validation",
+            "budget": 2,
+            "attempts": 2,
+            "timeout_ms": 150000,
+            "allow_resources": resources,
+            "goal": goal(expected),
+            "verify": [
+                "python3",
+                "-I",
+                "-S",
+                str(directory / "schema.py"),
+                "--check",
+                name,
+                str(path),
+            ],
+            "verify_files": ["schema.py", baseline(name)],
+            "verify_hints": {
+                "schema": "Restore missing attributes at their final line numbers.",
+                "scope": "Keep all other bytes unchanged.",
+            },
+        }
+        filename = Path(name).stem + ".json"
+        jobs.append(filename)
+        artifacts[filename] = (json.dumps(mission, indent=2) + "\n").encode()
     profile = {
         "version": 1,
-        "mission": "mission.json",
-        "budget": 4,
-        "max_jobs": 2,
+        "missions": jobs,
+        "budget": 2 * len(jobs),
+        "max_jobs": len(jobs),
         "backlog": 3,
     }
     directory.mkdir(mode=0o700, parents=True)
-    shutil.copyfile(__file__, command)
-    for name, body in snapshots.items():
-        (directory / name).write_bytes(body)
-    for name, data in [("mission", mission), ("profile", profile)]:
-        (directory / f"{name}.json").write_text(json.dumps(data, indent=2) + "\n")
+    shutil.copyfile(__file__, directory / "schema.py")
+    for name, data in artifacts.items():
+        (directory / name).write_bytes(data)
+    (directory / "profile.json").write_text(json.dumps(profile, indent=2) + "\n")
 
 
 def main():
@@ -130,7 +142,7 @@ def main():
                 Path(path).read_bytes(),
                 Path(name).read_bytes(),
             )
-        except (OSError, KeyError, ValueError):
+        except (OSError, ValueError):
             return 2
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)

@@ -120,6 +120,15 @@ before [settling the run](protocol.md#recover-a-run). Settlement abandons
 the run and retains the charge. Check the external result before creating
 a replacement mission. Never delete a checkpoint to clear a reservation.
 
+## Check a profile while working
+
+Use [integrated discovery](discovery.md#run-a-shift) for an ongoing shift.
+Pass `--discover profile.json --campaign checks` to `queue work`. Without
+`--for-seconds` it checks once before draining. With a duration it runs the
+checks independently of job dispatch and exposes the last pass through
+`queue status`. Budget limits on the profile apply to its own submissions.
+All queue producers share the same account reservations.
+
 ## Learn from accepted and rejected edits
 
 `--learn` lets local evidence choose among eligible initial actions with

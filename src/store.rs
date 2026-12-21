@@ -231,7 +231,39 @@ pub struct Record {
     pub hint_ids: std::collections::BTreeMap<u8, Vec<String>>,
 }
 
+// Use the same allowlist when ingesting adapter diagnostics and when
+// projecting a stored run into public status. Never relay arbitrary text.
+pub fn valid_stage(stage: &str) -> bool {
+    matches!(
+        stage,
+        "deadline"
+            | "transport"
+            | "stream_decode"
+            | "session"
+            | "init_policy"
+            | "event_shape"
+            | "terminal"
+            | "text_mismatch"
+            | "usage"
+            | "proposal_json"
+            | "proposal_shape"
+            | "reply_size"
+    )
+}
+
 impl Record {
+    pub fn uncertain_stage(&self) -> Option<&str> {
+        if !matches!(self.status.as_str(), "running" | "uncertain") {
+            return None;
+        }
+        self.events
+            .iter()
+            .rev()
+            .take_while(|e| !matches!(e["event"].as_str(), Some("dispatch" | "joined")))
+            .filter(|e| e["event"] == "unknown")
+            .find_map(|e| e["detail"]["stage"].as_str().filter(|s| valid_stage(s)))
+    }
+
     pub fn all_in(&self) -> bool {
         self.events
             .first()
@@ -267,10 +299,14 @@ impl Record {
             .iter()
             .filter(|e| e["event"] == "handoff")
             .count();
-        json!({"run":self.id, "status":self.status,"all_in":self.all_in(),"writer":writer,"handoffs":handoffs, "units":self.units, "action":self.action, "live":self.live,
+        let mut out = json!({"run":self.id, "status":self.status,"all_in":self.all_in(),"writer":writer,"handoffs":handoffs, "units":self.units, "action":self.action, "live":self.live,
             "input_sha256":self.input_sha256,"policy_sha256":self.policy_sha256,"pool_sha256":self.pool_sha256,
             "candidate_sha256":self.candidate_sha256,
-            "candidate":self.candidate_sha256.as_ref().map(|_|dir.join("candidate"))})
+            "candidate":self.candidate_sha256.as_ref().map(|_|dir.join("candidate"))});
+        if let Some(stage) = self.uncertain_stage() {
+            out["stage"] = json!(stage);
+        }
+        out
     }
 }
 

@@ -215,6 +215,25 @@ spool --pool glm-pool/pool.json usage --refresh --table
 
 For measurement alone use `spool init glm-pool --track glm`.
 
+## Confirm writer completion
+
+With Claude Code, Fable or GLM, enable structured worker receipts when
+creating an all-in pool. Set up the [Claude usage reader](#claude-code-with-a-weekly-plan)
+before running a job.
+
+```sh
+spool init team --track claude-cli,fable --connect claude,fable --all-in --terminal-events
+```
+
+For an existing compatible worker, use `--quota-events --terminal-events`
+with the updated adapter. The adapter checks a successful one-turn
+stream with a single session, no tools, matching assistant and result
+text, and valid reported usage. A completed unusable writer proposal can
+hand off under [all-in rules](all-in.md#implement-a-quota-aware-worker).
+Uncertain replies retain a reservation and may expose a fixed failure
+stage. No diagnostic contains raw model text. The default behavior is
+unchanged for existing pools.
+
 ## Send small edits
 
 Add `--replace` to `spool init` to ask bundled writers for literal text
@@ -230,7 +249,8 @@ The adapter accepts 1–32 changes with nonempty fields. Each `before`
 must match exactly once in the original writable file. All ranges must be
 disjoint. It reconstructs full files locally for the ordinary Spool reply.
 An unusable completed edit can trigger [handoff](all-in.md#what-a-handoff-preserves).
-Malformed or ambiguous replies leave the reservation held.
+Without evidence of completion, malformed or ambiguous replies leave the
+reservation held.
 
 ## Operating limits
 
