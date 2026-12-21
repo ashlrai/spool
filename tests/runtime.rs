@@ -455,3 +455,32 @@ fn changed_health_is_checked_after_baseline_and_preserved_on_resume() {
         "probe\nprobe\nprobe\ndispatch\n"
     );
 }
+
+#[test]
+fn writer_capacity_lost_during_probes_cannot_charge_readers() {
+    let mut p = Project::new();
+    p.mission["budget"] = json!(2);
+    p.pool["actions"]["one"]["readers"] = json!(["reader"]);
+    p.pool["resources"]["reader"] = probe_worker(&p, "reader", READY);
+    p.pool["resources"]["a"] = probe_worker(&p, "writer", READY);
+    p.pool["groups"]["shared"]["limit"] = json!(2);
+    // Simulate another run using one unit after the initial plan. The
+    // reader still fits by itself, but there is no budget for its writer.
+    p.pool["resources"]["a"]["command"][2] = json!(
+        r#"
+        set -eu
+        if [ -d "$1/.spool" ]; then
+            printf '%s' '{"spent":{"shared":1},"pending":{}}' > "$1/.spool/capacity.json"
+        fi
+        cat "$1/$2.reply"
+    "#
+    );
+    let error = p.out(&["run", "m.json", "--id", "contended", "--live"], 2);
+    assert!(String::from_utf8_lossy(&error.stderr).contains("quota exhausted"));
+    let ledger = p.read(".spool/capacity.json");
+    assert_eq!(ledger, json!({"spent":{"shared":1},"pending":{}}));
+    assert_eq!(
+        fs::read_to_string(p.root().join("reader.events")).unwrap(),
+        "probe\nprobe\n"
+    );
+}
