@@ -15,7 +15,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -25,5 +25,6 @@ jobs:
       - run: cargo build --locked
       - run: cargo test --locked
       - run: SPOOL_BIN=target/debug/spool python3 -m unittest discover -s adapters -v
+      - run: python3 -m unittest discover -s training -v
       - run: target/debug/spool up target/demo
       - run: target/debug/spool trace next --pool target/demo/pool.json

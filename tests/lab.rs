@@ -131,3 +131,30 @@ fn a_winning_policy_becomes_the_next_control_and_ties_do_not_replace_it() {
     assert_eq!(report["work"][0]["action"], "b");
     assert_eq!(report["work"][0]["status"], "verified");
 }
+
+#[test]
+fn a_cycle_does_not_claim_credit_for_work_that_already_passed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(run(root, false, 12, false).status.success());
+    fs::write(root.join("answer"), "pass").unwrap();
+    let mut work: Value =
+        serde_json::from_slice(&fs::read(root.join("train.json")).unwrap()).unwrap();
+    work["root"] = json!(".");
+    fs::write(root.join("work.json"), work.to_string()).unwrap();
+    let cycle = json!({"version":1,"rounds":["spec.json"],"work":["work.json"]});
+    fs::write(root.join("cycle.json"), cycle.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["cycle", "cycle.json", "--out", "trial"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["status"], "already_passing");
+    assert_eq!(report["work"][0]["units"], 0);
+}

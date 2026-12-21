@@ -235,3 +235,50 @@ fn already_passing_inputs_use_no_workers() {
     assert_eq!(p.run(0)["status"], "already_passing");
     assert!(!p.root().join(".spool/capacity.json").exists());
 }
+
+#[test]
+fn a_live_reservation_excludes_other_processes_on_the_same_account() {
+    use std::{
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+    let mut p = Project::new();
+    let gate = p.root().join("release");
+    let ready = p.root().join("ready");
+    p.mission["timeout_ms"] = json!(15_000);
+    p.pool["resources"]["a"]["command"] = json!([
+        "python3",
+        "-I",
+        "-c",
+        r#"
+import json,sys,time
+from pathlib import Path
+Path(sys.argv[1]).touch()
+while not Path(sys.argv[2]).exists():
+    time.sleep(0.01)
+print(json.dumps(dict(brief="done",edits=dict(code="new"))))
+"#,
+        ready,
+        gate
+    ]);
+    let mut first = p
+        .command(&["run", "m.json", "--id", "first"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !ready.is_file() && start.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(ready.is_file());
+    let mut second = p.command(&["run", "m.json", "--id", "second"]);
+    let output = second.output().unwrap();
+    fs::write(&gate, "release").unwrap();
+    assert!(first.wait().unwrap().success());
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no free slots"));
+    assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
+    assert!(second.output().unwrap().status.success());
+    assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 2);
+}
