@@ -18,8 +18,9 @@ if '--probe' in sys.argv:
 data = json.load(sys.stdin)
 with (root/'calls').open('a') as out:
     out.write(key + '\n')
-if key == 'review':
-    print(json.dumps(dict(brief="PRIVATE_REVIEW", edits={})))
+if key in ('review', 'long'):
+    brief = "PRIVATE_REVIEW" if key == 'review' else 'PRIVATE_LONG' + '"☃' * 300
+    print(json.dumps(dict(brief=brief, edits={})))
     sys.exit(0)
 mode = (root/key).read_text()
 if mode == "stop":
@@ -31,14 +32,14 @@ if mode == "lost":
 if mode == "text":
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(0)
-assert data["briefs"] == ["PRIVATE_REVIEW"]
+assert data["briefs"] == ([] if mode == 'solo' else ["PRIVATE_REVIEW"])
 feedback = json.loads(data["feedback"])
 assert feedback["hints"] == ["PRIVATE_HINT"]
 if feedback["stage"] == "retry":
     assert feedback["previous_edits"]["code"] == "wrong"
     content = "fixed"
 else:
-    content = mode
+    content = 'fixed' if mode == 'solo' else mode
 print(json.dumps(dict(brief="proposal", edits=dict(code=content))))
 "#;
 
@@ -105,9 +106,132 @@ impl Fixture {
             code,
         )
     }
+    fn resume(&self, code: i32) -> Value {
+        let args = [
+            "resume",
+            "mission.json",
+            "--id",
+            "live",
+            "--live",
+            "--all-in",
+        ];
+        self.cli(&args, code)
+    }
     fn calls(&self) -> String {
         fs::read_to_string(self.dir.path().join("calls")).unwrap()
     }
+
+    fn add_long_review(&mut self) {
+        self.pool["resources"]["long"] = self.pool["resources"]["review"].clone();
+        self.pool["resources"]["long"]["command"][4] = json!("long");
+        self.pool["actions"]["team"]["readers"] = json!(["long", "review"]);
+        self.pool["resources"]["primary"]["context_bytes"] = json!(256);
+        self.mission["allow_resources"] = json!(["long", "review", "primary", "backup"]);
+    }
+}
+
+#[test]
+fn solo_successor_can_keep_a_later_whole_review_and_the_approved_hint() {
+    let mut f = Fixture::new();
+    f.add_long_review();
+    // The first review fits as plain UTF-8 but exceeds the wire limit once
+    // quotes are escaped. The second fits intact, including the hint.
+    f.pool["resources"]["backup"]["context_bytes"] = json!(1500);
+    let out = f.run(0);
+    assert_eq!(out["status"], "verified");
+    assert_eq!(out["writer"], "backup");
+    assert_eq!(out["units"], 3);
+    let trace = f.invoke(&["trace", "live"], 0);
+    let handoff = trace
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|e| e["event"] == "handoff")
+        .unwrap();
+    assert_eq!(handoff["detail"]["completed_readers"], 2);
+    assert_eq!(handoff["detail"]["forwarded_readers"], 1);
+    assert!(!f.calls().contains("primary"));
+}
+
+#[test]
+fn only_an_explicit_solo_action_can_drop_the_last_review() {
+    for same_writer in [true, false] {
+        let mut f = Fixture::new();
+        let successor = if same_writer { "primary" } else { "backup" };
+        f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+        f.pool["actions"]["next"]["writer"] = json!(successor);
+        // The approved hint fits, but another complete review does not.
+        f.pool["resources"][successor]["context_bytes"] = json!(200);
+        fs::write(f.dir.path().join(successor), "solo").unwrap();
+        let out = f.run(0);
+        assert_eq!(out["status"], "verified");
+        assert_eq!(out["writer"], successor);
+        assert_eq!(out["handoffs"], 1);
+        assert_eq!(out["units"], if same_writer { 2 } else { 3 });
+        assert_eq!(f.calls().lines().filter(|&id| id == successor).count(), 1);
+    }
+}
+
+#[test]
+fn mandatory_review_overflow_ends_the_job_without_replay_even_after_a_partial_join() {
+    for partial in [false, true] {
+        let mut f = Fixture::new();
+        f.add_long_review();
+        f.mission["allow_resources"] = json!(["long", "review", "primary"]);
+        if partial {
+            f.pool["resources"]["review"]["command"][4] = json!("stopped");
+            fs::write(f.dir.path().join("stopped"), "stop").unwrap();
+        }
+        let out = f.run(1);
+        assert_eq!(out["status"], "failed");
+        assert_eq!(out["units"], 2);
+        assert!(
+            f.invoke(&["trace", "live"], 0)
+                .contains("context_exhausted")
+        );
+        assert_eq!(f.resume(1), out);
+        assert_eq!(f.calls().lines().count(), 2);
+        assert!(!f.calls().contains("primary"));
+        assert_eq!(f.cli(&["usage"], 0)["pending"], json!({}));
+    }
+}
+
+#[test]
+fn oversized_feedback_skips_unusable_team_before_spending_or_waiting() {
+    for (narrow, backup) in [("review", true), ("primary", true), ("primary", false)] {
+        let mut f = Fixture::new();
+        // Initial empty-feedback planning fits. The approved hint does not.
+        f.pool["resources"][narrow]["context_bytes"] = json!(140);
+        f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+        if backup {
+            fs::write(f.dir.path().join("backup"), "solo").unwrap();
+            let out = f.run(0);
+            assert_eq!(out["action"], "team");
+            assert_eq!(out["status"], "verified");
+            assert_eq!(f.calls(), "backup\n");
+        } else {
+            f.pool["resources"]["backup"]["context_bytes"] = json!(140);
+            let out = f.run(1);
+            assert_eq!(out["status"], "failed");
+            assert_eq!(out["units"], 0);
+            assert!(
+                f.invoke(&["trace", "live"], 0)
+                    .contains("context_exhausted")
+            );
+            assert!(!f.dir.path().join("calls").exists());
+        }
+    }
+}
+
+#[test]
+fn a_context_compatible_writer_on_cooldown_still_allows_resume() {
+    let mut f = Fixture::new();
+    f.add_long_review();
+    fs::write(f.dir.path().join("backup"), "stop").unwrap();
+    let out = f.run(1);
+    assert_eq!(out["status"], "paused");
+    assert_eq!(out["units"], 3);
+    assert_eq!(f.resume(1), out);
+    assert_eq!(f.calls().lines().count(), 3);
 }
 
 #[test]

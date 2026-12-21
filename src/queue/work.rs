@@ -1,11 +1,7 @@
 //! A local scheduler. Active workers own their frozen inputs. Operations on
 //! the queue lock are short, and the capacity ledger remains the final gate.
 use super::*;
-use crate::{
-    Permissions,
-    engine::{Choice, Engine},
-    health, meter, outcomes,
-};
+use crate::{Permissions, engine::Engine, health, meter, outcomes};
 use std::{
     collections::BTreeSet,
     thread,
@@ -52,7 +48,7 @@ struct Task {
     files: Map<String>,
     verifier: Map<String>,
     entry: Entry,
-    choice: Option<Choice>,
+    staged: Option<tempfile::TempDir>,
 }
 
 impl Task {
@@ -71,7 +67,7 @@ impl Task {
             files,
             verifier,
             entry,
-            choice: None,
+            staged: None,
         })
     }
 
@@ -81,7 +77,7 @@ impl Task {
             files,
             verifier,
             mut entry,
-            choice,
+            staged: _,
         } = self;
         let engine = Engine {
             state,
@@ -93,7 +89,7 @@ impl Task {
         };
         // Reconstruct the disposition from durable evidence even after a
         // verifier/transport error. Never turn a lost receipt into a retry.
-        let completed = engine.execute_bound(&entry.run, choice, entry.binding.as_deref());
+        let completed = engine.execute_bound(&entry.run, None, entry.binding.as_deref());
         if reconcile(&mut entry, &engine, options, completed.is_ok()).is_err() {
             entry.set(Status::Held, Some("checkpoint_mismatch"));
         }
@@ -157,7 +153,13 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
 }
 
 impl Queue<'_> {
-    fn replace(&self, old: &Entry, new: &Entry, admission: bool) -> Result<bool> {
+    fn replace(
+        &self,
+        old: &Entry,
+        new: &Entry,
+        admission: bool,
+        staged: Option<&tempfile::TempDir>,
+    ) -> Result<bool> {
         let _lock = self.edit()?;
         if admission && (self.paused()? || self.stopping()?) {
             return Ok(false);
@@ -168,6 +170,15 @@ impl Queue<'_> {
             || current.identity != old.identity
         {
             return Ok(false);
+        }
+        // Publish the first checkpoint before a job can become Running.
+        // If interrupted between these two saves, only an untouched bound
+        // plan can be adopted by another consumer in the same mode.
+        if let Some(stage) = staged {
+            let dir = run_dir(self.state, &old.run)?;
+            ensure!(!dir.try_exists()?, "run directory already exists");
+            fs::rename(stage.path(), &dir)?;
+            File::open(dir.parent().unwrap())?.sync_all()?;
         }
         if current.status != new.status
             || current.reason != new.reason
@@ -182,7 +193,7 @@ impl Queue<'_> {
     fn defer(&self, old: &Entry, status: Status, why: &str) -> Result<()> {
         let mut next = old.clone();
         next.set(status, Some(why));
-        self.replace(old, &next, false)?;
+        self.replace(old, &next, false, None)?;
         Ok(())
     }
 }
@@ -193,20 +204,44 @@ struct Slot<'a> {
 }
 
 fn reserve_projection(ledger: &mut Ledger, pool: &Pool, e: &Entry) {
-    let Some(name) = &e.action else { return };
-    if ledger.pending.contains_key(&e.run) {
-        return;
-    }
-    // Cover the gap between a scheduler claim and the real reservation.
-    // This in-memory slot projection is never written to the ledger.
-    let Some(action) = pool.actions.get(name) else {
+    let Some(action) = e.action.as_ref().and_then(|name| pool.actions.get(name)) else {
         return;
     };
-    let mut groups: Vec<_> = action
-        .readers
-        .iter()
-        .map(|k| pool.resources[k].group.clone())
-        .collect();
+    if ledger
+        .pending
+        .get(&e.run)
+        .is_some_and(|p| p.role != "reader")
+    {
+        // A real writer reservation already accounts for this dispatch.
+        return;
+    }
+
+    // Only the scheduler's private ledger is changed. Readers already in
+    // flight have paid, but their writer still needs both a slot and quota.
+    // Its stage can reuse a reader slot, so combine slots after staging.
+    let reading = ledger.pending.remove(&e.run);
+    let at = now();
+    let mut project = |keys: &[String]| {
+        // An active job can be between stages. Don't leave partial debits
+        // if capacity changed or a stage was already charged.
+        let mut trial = ledger.clone();
+        if trial.stage_at(pool, keys, at).is_ok() {
+            *ledger = trial;
+        }
+    };
+    project(std::slice::from_ref(&action.writer));
+    let mut groups = if let Some(pending) = reading {
+        pending.groups
+    } else {
+        if !action.readers.is_empty() {
+            project(&action.readers);
+        }
+        action
+            .readers
+            .iter()
+            .map(|k| pool.resources[k].group.clone())
+            .collect()
+    };
     let writer = &pool.resources[&action.writer].group;
     if !groups.contains(writer) {
         groups.push(writer.clone());
@@ -242,7 +277,35 @@ fn prepare(
         }
     };
     if e.binding.is_none() {
-        if ledger.pending.contains_key(&e.run) || run_dir(queue.state, &e.run)?.try_exists()? {
+        let dir = run_dir(queue.state, &e.run)?;
+        if ledger.pending.contains_key(&e.run) {
+            queue.defer(e, Status::Held, "run_conflict")?;
+            return Ok(None);
+        }
+        if dir.try_exists()? {
+            if let Ok(rec) = read::<Record>(&dir.join("record.json"))
+                && rec.id == e.run
+                && rec.batch_sha256.as_ref() == Some(&binding)
+                && rec.input_sha256 == e.identity.input_sha256
+                && rec.pool_sha256 == e.identity.pool_sha256
+                && rec.status == "running"
+                && rec.units == 0
+                && rec.replies.is_empty()
+                && rec.candidate_sha256.is_none()
+                && rec.live == opts.permissions.live
+                && rec.all_in() == opts.permissions.all_in
+                && pool.actions.contains_key(&rec.action)
+                && rec.events.len() == 1
+                && rec.events[0]["event"] == "plan"
+                && rec.events[0]["run"] == e.run
+                && rec.events[0]["detail"]["action"] == rec.action
+            {
+                task.entry.learned = !rec.events[0]["detail"]["learning"].is_null();
+                task.entry.action = Some(rec.action);
+                task.entry.binding = Some(binding);
+                task.entry.set(Status::Running, None);
+                return Ok(Some(task));
+            }
             queue.defer(e, Status::Held, "run_conflict")?;
             return Ok(None);
         }
@@ -264,12 +327,20 @@ fn prepare(
             queue.defer(e, Status::Held, "history_unavailable")?;
             return Ok(None);
         }
-        task.files = engine.files;
-        task.verifier = engine.verifier;
         task.entry.action = Some(choice.action.clone());
         task.entry.learned = choice.learning.is_some();
+        fs::create_dir_all(dir.parent().unwrap())?;
+        let stage = tempfile::tempdir_in(dir.parent().unwrap())?;
+        let rec = engine.write_plan(stage.path(), &e.run, choice, Some(&binding))?;
+        ensure!(
+            rec.input_sha256 == e.identity.input_sha256
+                && rec.pool_sha256 == e.identity.pool_sha256,
+            "staged input changed"
+        );
         task.entry.binding = Some(binding);
-        task.choice = Some(choice);
+        task.staged = Some(stage);
+        task.files = engine.files;
+        task.verifier = engine.verifier;
     }
     task.entry.set(Status::Running, None);
     Ok(Some(task))
@@ -338,7 +409,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                         .join()
                         .map_err(|_| anyhow::anyhow!("job panicked"))?;
                     ensure!(
-                        queue.replace(&slot.entry, &receipt, false)?,
+                        queue.replace(&slot.entry, &receipt, false, None)?,
                         "job changed during execution"
                     );
                     if receipt.status != Status::Paused {
@@ -366,21 +437,32 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                 && !queue.paused()?
             {
                 next_scan = Instant::now() + Duration::from_millis(500);
-                let jobs: Vec<_> = queue
-                    .entries(&terminal)?
-                    .0
-                    .into_iter()
-                    .filter(|e| {
-                        if !e.resumable() && e.status != Status::Held {
+                // Skip incompatible work before any provider account is polled.
+                let mut jobs = Vec::new();
+                for e in queue.entries(&terminal)?.0 {
+                    if !e.resumable() {
+                        if e.status != Status::Held {
                             terminal.insert(e.id.clone());
                             checked.remove(&e.id);
                             paused.remove(&e.id);
                         }
-                        e.resumable()
-                            && (timed || !paused.contains(&e.id))
-                            && !active.iter().any(|a| a.entry.id == e.id)
-                    })
-                    .collect();
+                        continue;
+                    }
+                    if (!timed && paused.contains(&e.id))
+                        || active.iter().any(|a| a.entry.id == e.id)
+                    {
+                        continue;
+                    }
+                    if e.identity.pool_sha256 != digest {
+                        skipped.insert(e.id, "pool_changed".into());
+                    } else if let Some(binding) = &e.binding
+                        && *binding != opts.binding(&e)?
+                    {
+                        skipped.insert(e.id, "requires_original_mode".into());
+                    } else {
+                        jobs.push(e);
+                    }
+                }
                 if !jobs.is_empty() {
                     ensure!(
                         hash(&read::<Pool>(pool_path)?)? == digest,
@@ -409,16 +491,6 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                         {
                             break;
                         }
-                        if e.identity.pool_sha256 != digest {
-                            skipped.insert(e.id, "pool_changed".into());
-                            continue;
-                        }
-                        if let Some(binding) = &e.binding
-                            && *binding != opts.binding(&e)?
-                        {
-                            skipped.insert(e.id, "requires_original_mode".into());
-                            continue;
-                        }
                         if matches!(e.status, Status::Blocked | Status::Paused)
                             && checked
                                 .get(&e.id)
@@ -439,7 +511,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                             hash(&read::<Pool>(pool_path)?)? == digest,
                             "pool changed, restart the queue"
                         );
-                        if !queue.replace(&e, &task.entry, true)? {
+                        if !queue.replace(&e, &task.entry, true, task.staged.as_ref())? {
                             continue;
                         }
                         reserve_projection(&mut ledger, pool, &task.entry);

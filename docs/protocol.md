@@ -1,7 +1,7 @@
 # Driving Spool from an agent
 
 Every run uses a trusted pool and a mission. Call `spool schema KIND` for
-the machine-readable shapes of `pool`, `mission`, `request`, `reply`, `policy`,
+the machine-readable shapes of `pool`, `mission`, [`plan`](advance.md), `request`, `reply`, `policy`,
 `batch`, `browser`, `observation`, `experiment` and `cycle`. Runtime checks also enforce cross-field constraints,
 file boundaries, eligibility and capacity.
 
@@ -210,7 +210,14 @@ coordinate independent state directories.
   invokes the pool's trusted local planner argv with JSON fields `family`
   and `goal` on stdin. It must emit only `{"action":"ID"}`. Explicit choices
   that cannot run fail closed. Planning reserves nothing and cannot guarantee
-  dispatch. An actual handoff can exceed the model's configured byte limit.
+  dispatch. A handoff that would exceed the configured byte limit needs
+  an eligible alternative with enough space.
+
+An optional `guards` list in a mission holds up to 32 additional
+`{"verify":["..."],"timeout_ms":5000}` checks. Each runs on fresh files after
+the main verifier passes. All guards must pass. Their output stays private,
+even when the main verifier supports feedback. Include their dependencies in
+`verify_files`. [Dependent repairs](advance.md) populate these automatically.
 
 ## Give workers feedback
 
@@ -336,8 +343,10 @@ are strings. A writer might receive this request.
 
 A reader receives an empty writable list and returns a nonempty brief with
 empty edits. A writer returns full replacements for one or more allowed files.
-Briefs are clipped at 4,096 UTF-8 bytes and wire replies at 2 MiB are the
-maximum. An optional integer `tokens` is reported usage. Omit unknown usage.
+Briefs are clipped at 4,096 UTF-8 bytes. Requests and replies are each
+limited to 2 MiB on the wire. The request must also fit the resource's
+`context_bytes` after JSON escaping and before reservation. An
+optional integer `tokens` is reported usage. Omit unknown usage.
 Spool ignores stderr and rejects malformed replies. Commands are trusted
 programs with the operating system permissions of their user.
 

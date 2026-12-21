@@ -117,10 +117,14 @@ credentials or provider session state.
    minutes when the deadline is unknown. A fresh observed window is still
    required after a reset. Inspect `groups.ID.paused_until` in `spool usage`.
 3. An eligible standalone writer can take over the same verification
-   attempt. Completed reader replies survive the transfer. Other teams'
-   mandatory readers cannot be skipped. A verifier rejection can start
-   the next budgeted attempt. A pause with no eligible successor returns
-   `paused` and can wait in a batch or queue.
+   attempt. Completed replies stay in the checkpoint. A solo successor
+   receives as many whole optional briefs as fit, in reader order. Its
+   handoff event records the completed and forwarded counts. The original
+   team's mandatory reviews and approved hints stay intact.
+   A verifier rejection can start the next budgeted attempt. Temporary
+   capacity shortages can return `paused`. If no affordable authorized
+   action can fit the required context on a running attempt, the trace
+   records `context_exhausted` and the job fails.
 4. A lost connection, invalid reply or ambiguous exit leaves an
    `uncertain` reservation. Spool won't repeat the call. Confirm that all
    workers have stopped before using the [settlement procedure](protocol.md).

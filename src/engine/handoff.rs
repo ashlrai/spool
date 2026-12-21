@@ -16,6 +16,35 @@ fn saved_writer(rec: &Record, step: u8) -> Result<Option<(&str, &Reply)>> {
 }
 
 impl Engine<'_> {
+    // A standalone successor has no required reviewers. Prefer the complete
+    // handoff, then keep whole briefs in reader order, skipping oversized
+    // ones. Count encoded JSON bytes, including separators and escapes.
+    fn successor_request(
+        &self,
+        key: &str,
+        briefs: &[String],
+        feedback: &feedback::Feedback,
+    ) -> Result<(Vec<u8>, usize)> {
+        let full = self.writer_request(key, briefs, feedback);
+        if full.is_ok() || briefs.is_empty() {
+            return Ok((full?, briefs.len()));
+        }
+        let base = self.writer_request(key, &[], feedback)?;
+        let mut spare = self.pool.resources[key].input_limit() - base.len();
+        let mut kept = Vec::new();
+        for brief in briefs {
+            let bytes = serde_json::to_vec(brief)?.len() + usize::from(!kept.is_empty());
+            if bytes <= spare {
+                spare -= bytes;
+                kept.push(brief.clone());
+            }
+        }
+        if kept.is_empty() {
+            return Ok((base, 0));
+        }
+        Ok((self.writer_request(key, &kept, feedback)?, kept.len()))
+    }
+
     pub(super) fn attempt(&self, dir: &Path, rec: &mut Record, step: u8) -> Result<Option<Reply>> {
         if let Some((_, reply)) = saved_writer(rec, step)? {
             // A crash after a join but before verification costs no new call.
@@ -35,16 +64,52 @@ impl Engine<'_> {
             .cloned()
             .collect();
         let cost = |id: &str| u64::from(pool.resources[id].units);
-        let required = missing.iter().map(|id| cost(id)).sum::<u64>() + cost(&initial.writer);
-        let fits = rec.units + required <= budget;
-        if fits && !missing.is_empty() {
-            // The original writer must still be able to accept the request
-            // before starting any new reader. Successful readers are retained.
-            let preflight = self.writer_request(&initial.writer, &[], &feedback);
-            if !flexible || preflight.is_ok() {
-                preflight?;
-                let input = self.request("reader", &[], &feedback.reader)?;
+        let team_cost = |rec: &Record| {
+            cost(&initial.writer)
+                + missing
+                    .iter()
+                    .filter(|id| !rec.replies.contains_key(&reader_id(id)))
+                    .map(|id| cost(id))
+                    .sum::<u64>()
+        };
+        // A completed review is mandatory for this attempt. Even the shortest
+        // outstanding review takes one byte plus JSON framing. These placeholder
+        // strings are only used to calculate a lower bound, never dispatched.
+        let team_fits = |rec: &Record| {
+            let minimum: Vec<_> = initial
+                .readers
+                .iter()
+                .map(|id| {
+                    rec.replies
+                        .get(&reader_id(id))
+                        .map_or_else(|| "?".into(), |r| r.brief.clone())
+                })
+                .collect();
+            self.writer_request(&initial.writer, &minimum, &feedback)
+                .is_ok()
+        };
+        let mut cheapest_fit = None;
+        if rec.units + team_cost(rec) <= budget && !missing.is_empty() {
+            let input = self.request("reader", &[], &feedback.reader)?;
+            if !flexible {
+                self.writer_request(&initial.writer, &[], &feedback)?;
+            }
+            if !flexible
+                || (team_fits(rec)
+                    && missing
+                        .iter()
+                        .all(|id| input.len() <= pool.resources[id].input_limit()))
+            {
                 self.dispatch(dir, rec, step, "reader", &missing, input)?;
+                // A quota stop can leave part of the original team unfinished.
+                // Wait for it only if the reviews we already have can still fit.
+                if missing
+                    .iter()
+                    .any(|id| !rec.replies.contains_key(&reader_id(id)))
+                    && team_fits(rec)
+                {
+                    cheapest_fit = Some(team_cost(rec));
+                }
             }
         }
         // A standalone successor may still benefit from a previous review
@@ -94,14 +159,19 @@ impl Engine<'_> {
         });
 
         let mut seen = BTreeSet::new();
-        let mut cheapest = required;
+        let mut cheapest = team_cost(rec);
         for (name, action) in routes {
             let key = &action.writer;
-            if !seen.insert(key) {
+            if seen.contains(key) {
                 continue;
             }
             if let Err(error) = self.allowed(key) {
                 if flexible {
+                    // Direct resume may be missing a previously granted API
+                    // permission. Its absence is not evidence of context failure.
+                    if name == &rec.action && team_fits(rec) {
+                        cheapest_fit = Some(cost(key));
+                    }
                     continue;
                 }
                 return Err(error);
@@ -110,11 +180,21 @@ impl Engine<'_> {
             if rec.units + cost(key) > budget {
                 continue;
             }
-            let request = match self.writer_request(key, &briefs, &feedback) {
+            let request = if name == &rec.action {
+                self.writer_request(key, &briefs, &feedback)
+                    .map(|r| (r, briefs.len()))
+            } else {
+                self.successor_request(key, &briefs, &feedback)
+            };
+            let (request, forwarded) = match request {
                 Ok(request) => request,
                 Err(_) if flexible => continue,
                 Err(error) => return Err(error),
             };
+            // A later explicit solo action using the same writer can fit even
+            // when its team action could not. Dispatch each writer at most once.
+            seen.insert(key);
+            cheapest_fit = Some(cheapest_fit.map_or(cost(key), |c| c.min(cost(key))));
             let keys = std::slice::from_ref(key);
             if flexible
                 && Ledger::load(self.state)?
@@ -129,7 +209,8 @@ impl Engine<'_> {
                     "handoff",
                     json!({
                         "step":step, "initial_action":rec.action, "action":name, "writer":key,
-                        "completed_readers":briefs.len(), "input_sha256":rec.input_sha256,
+                        "completed_readers":briefs.len(), "forwarded_readers":forwarded,
+                        "input_sha256":rec.input_sha256,
                     }),
                 )?;
             }
@@ -149,6 +230,11 @@ impl Engine<'_> {
                 "budget_exhausted",
                 json!({"step":step,"required":cheapest}),
             )?;
+        } else if cheapest_fit.is_none_or(|cost| rec.units + cost > budget) {
+            // The mission, context ceilings, checked hints and completed
+            // reviews are immutable on resume. No reset can make them fit.
+            rec.status = "failed".into();
+            rec.event(dir, "context_exhausted", json!({"step":step}))?;
         } else {
             rec.status = "paused".into();
             if !rec.events.last().is_some_and(|e| e["event"] == "paused") {

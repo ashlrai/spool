@@ -486,6 +486,10 @@ fn unfinished_reader_wakes_at_its_own_rollover_while_writer_is_still_fresh() {
     pool["windows"]["short"] = json!({"kind":"rolling","seconds":2,"limit":1});
     pool["groups"]["shared"]["windows"] = json!(["short"]);
     pool["groups"]["other"]["windows"] = json!(["dashboard"]);
+    // Keep the writer fresh throughout even a cold parallel interpreter
+    // startup. Assert the reader's early wake directly against the wait
+    // limit instead of relying on a five-second writer observation expiring.
+    pool["windows"]["dashboard"]["max_age_seconds"] = json!(30);
     pool["default"] = json!("team");
     pool["actions"] = json!({"team":{"readers":["alias"],"writer":"b"}});
     fs::write(path, pool.to_string()).unwrap();
@@ -494,7 +498,12 @@ fn unfinished_reader_wakes_at_its_own_rollover_while_writer_is_still_fresh() {
     m["budget"] = json!(3);
     fs::write(mission, m.to_string()).unwrap();
     batch.observe("dashboard", now() + 3600);
-    let done = batch.run(&["--all-in", "--wait-seconds", "8"], 0);
+    let start = Instant::now();
+    let done = batch.run(&["--all-in", "--wait-seconds", "15"], 0);
+    assert!(
+        start.elapsed() < Duration::from_secs(15),
+        "missed reader rollover"
+    );
     assert_eq!(done["units"], 3);
     assert_eq!(batch.calls(), "alias reader\nalias reader\nb writer\n");
 }

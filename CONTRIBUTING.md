@@ -16,6 +16,7 @@ cargo build --locked
 cargo test --locked
 SPOOL_BIN=target/debug/spool python3 -m unittest discover -s adapters -v
 python3 -m unittest discover -s examples/cycle-repair
+python3 -m unittest discover -s bench
 target/debug/spool up target/first-run
 ```
 
@@ -33,6 +34,7 @@ hosts, generated test identities and the bundled demo readers. The
 | Routing, execution and verification | `src/engine.rs` |
 | Verifier hints and retry feedback | `src/feedback.rs`, `tests/feedback.rs` |
 | Live prerequisite checks | `src/health.rs`, `adapters/worker.py` |
+| Dependent repairs | `src/queue/advance.rs`, `tests/advance.rs` |
 | Verified Git patches | `src/patch.rs`, `tests/patch.rs` |
 | Reservations and recovery | `src/store.rs` |
 | Process limits and cleanup | `src/transport.rs` |

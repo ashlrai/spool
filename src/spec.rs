@@ -87,6 +87,14 @@ pub struct Resource {
     pub probe: bool,
 }
 
+impl Resource {
+    // Count the serialized request, including JSON escaping and feedback.
+    // A local adapter rejection after reservation would be ambiguous.
+    pub fn input_limit(&self) -> usize {
+        self.context_bytes.min(MAX)
+    }
+}
+
 // Keep pre-probe pool revisions valid for policies and recovery.
 fn is_false(value: &bool) -> bool {
     !*value
@@ -113,6 +121,15 @@ pub struct Policy {
     pub routes: Map<String>,
 }
 
+/// A passing check that each subsequent edit must preserve.
+#[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Guard {
+    pub verify: Vec<String>,
+    #[schemars(range(min = 1, max = 3600000))]
+    pub timeout_ms: u64,
+}
+
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Mission {
@@ -126,6 +143,8 @@ pub struct Mission {
     pub verify: Vec<String>,
     #[serde(default)]
     pub verify_files: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guards: Vec<Guard>,
     /// Only these operator-approved explanations may leave the verifier.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub verify_hints: Map<String>,
@@ -269,6 +288,14 @@ impl Mission {
             "expected mission v1 with a goal and verifier command"
         );
         identifier(&self.family)?;
+        ensure!(
+            self.guards.len() <= 32
+                && self
+                    .guards
+                    .iter()
+                    .all(|g| command_ok(&g.verify) && (1..=3_600_000).contains(&g.timeout_ms)),
+            "invalid regression guards"
+        );
         ensure!(self.verify_hints.len() <= 32, "too many verifier hints");
         for (id, hint) in &self.verify_hints {
             identifier(id)?;

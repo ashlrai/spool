@@ -2,6 +2,7 @@
 
 import ast
 import json
+import re
 import sys
 
 
@@ -13,6 +14,7 @@ def call(node, name):
 def propose(mode, source, goal):
     """Find one likely operator error, preserving the original formatting."""
     tree = ast.parse(source)
+    words = set(re.findall(r"\w+", goal))
     lines = source.encode().splitlines()
 
     def patch(node, old, new, reason):
@@ -22,7 +24,7 @@ def propose(mode, source, goal):
             left = node.left
             row = left.end_lineno
             tail = lines[row - 1][left.end_col_offset:]
-            col = len(lines[row - 1]) - len(tail.lstrip())
+            col = len(lines[row - 1]) - len(tail.lstrip(b" \t\f)"))
         else:
             row, col = node.lineno, node.col_offset
         return dict(row=row, col=col, old=old, new=new, reason=reason)
@@ -32,7 +34,7 @@ def propose(mode, source, goal):
             floor, expr = node.args
             if (isinstance(floor, ast.Constant) and floor.value == 0
                     and isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add)
-                    and any(word in goal for word in ("free", "remaining", "unused"))):
+                    and any(word in words for word in ("free", "remaining", "unused"))):
                 return patch(expr, "+", "-", "Subtract consumption before clamping.")
 
         if isinstance(node, ast.Compare) and len(node.ops) == 1 and "at most" in goal:
@@ -54,12 +56,12 @@ def propose(mode, source, goal):
         if mode == "boundary" and call(node, "range") and len(node.args) == 3:
             _, stop, step = node.args
             if (isinstance(stop, ast.Constant) and stop.value == 1
-                    and ast.unparse(step) == "-1" and "nonempty" in goal):
+                    and ast.unparse(step) == "-1" and "nonempty" in words):
                 return patch(stop, "1", "0", "A descending range excludes its stop.")
 
         if (mode == "reduction" and call(node, "min") and node.args
                 and isinstance(node.args[0], ast.GeneratorExp)
-                and "all" in goal and "before" in goal):
+                and "all" in words and "before" in words):
             return patch(node.func, "min", "max", "Wait for the last prerequisite.")
     return {}
 

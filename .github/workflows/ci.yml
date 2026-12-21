@@ -24,6 +24,7 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo build --locked
       - run: cargo test --locked
+      - run: python3 -m unittest discover -s bench -v
       - run: SPOOL_BIN=target/debug/spool python3 -m unittest discover -s adapters -v
       - run: node --test adapters/browser/*.test.js adapters/claude-usage/read.test.mjs
       - run: python3 -m unittest discover -s training -v

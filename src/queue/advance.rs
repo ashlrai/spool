@@ -1,0 +1,460 @@
+//! The producer alone knows the plan. Reconstruct each generation from
+//! verified replies. Never edit the checkout or trust a worker directory.
+use super::*;
+use crate::{Permissions, engine::Engine};
+use std::{
+    collections::BTreeSet,
+    io::Write,
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Ordered trusted missions over the same source selection.
+    plan: PathBuf,
+    /// Stable lower-case name for this plan, up to 80 characters.
+    #[arg(long)]
+    id: String,
+    /// Follow the queue and submit subsequent repairs while waiting.
+    #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800),conflicts_with="patch")]
+    wait_seconds: u64,
+    /// Recheck a completed series and emit only its combined Git patch.
+    #[arg(long)]
+    patch: bool,
+}
+
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    #[schemars(range(min = 1, max = 1))]
+    version: u8,
+    #[schemars(length(min = 1, max = 32))]
+    missions: Vec<PathBuf>,
+    #[schemars(range(min = 1))]
+    budget: u32,
+    #[serde(default)]
+    priority: u8,
+}
+
+struct Suite {
+    plan: Plan,
+    missions: Vec<Mission>,
+    files: Map<String>,
+    verifier: Map<String>,
+    pool_sha256: String,
+    fingerprint: String,
+}
+
+type Passing = BTreeSet<usize>;
+
+impl Suite {
+    fn load(path: &Path, pool: &Pool) -> Result<Self> {
+        let path = path.canonicalize()?;
+        let base = path.parent().context("missing plan directory")?;
+        let plan: Plan = read(&path)?;
+        ensure!(
+            plan.version == 1 && (1..=32).contains(&plan.missions.len()) && plan.budget > 0,
+            "expected plan v1 with 1–32 missions and a positive budget"
+        );
+        let mut missions: Vec<Mission> = vec![];
+        let mut verifier = Map::new();
+        let mut files = Map::new();
+        for name in &plan.missions {
+            let path = base.join(name).canonicalize()?;
+            let parent = path.parent().context("missing mission directory")?;
+            let mut m: Mission = read(&path)?;
+            m.root = parent.join(&m.root).canonicalize()?;
+            ensure!(m.guards.is_empty(), "list guards as separate plan missions");
+            let selected = m.snapshot(parent)?;
+            if let Some(first) = missions.first() {
+                ensure!(
+                    first.root == m.root && files == selected,
+                    "missions must select the same source root and files"
+                );
+            } else {
+                files = selected;
+            }
+            let inputs = m.verifier(parent)?;
+            m.verify_files = inputs.keys().map(PathBuf::from).collect();
+            verifier.extend(inputs);
+            missions.push(m);
+        }
+        let pool_sha256 = hash(pool)?;
+        let fingerprint = hash(&(
+            "advance-v1",
+            &plan,
+            &missions,
+            &files,
+            &verifier,
+            &pool_sha256,
+        ))?;
+        Ok(Self {
+            plan,
+            missions,
+            files,
+            verifier,
+            pool_sha256,
+            fingerprint,
+        })
+    }
+
+    fn classify(&self, queue: &Queue, pool: &Pool, files: &Map<String>) -> Result<Passing> {
+        let mut passing = Passing::new();
+        for (index, mission) in self.missions.iter().enumerate() {
+            let engine = Engine {
+                pool,
+                state: queue.state,
+                permissions: &Permissions::default(),
+                mission,
+                files: Map::new(),
+                verifier: self.verifier.clone(),
+            };
+            if engine
+                .check(files)
+                .with_context(|| format!("check {} failed to run", index + 1))?
+            {
+                passing.insert(index);
+            }
+        }
+        Ok(passing)
+    }
+
+    fn next(&self, passing: &Passing) -> Option<usize> {
+        (0..self.missions.len()).find(|i| !passing.contains(i))
+    }
+
+    fn job(
+        &self,
+        target: usize,
+        passing: &Passing,
+        remaining: u64,
+        files: &Map<String>,
+    ) -> Result<Snapshot> {
+        let mut mission = self.missions[target].clone();
+        mission.root = "source".into();
+        mission.budget = mission.budget.min(remaining.try_into()?);
+        mission.verify_files = self.verifier.keys().map(PathBuf::from).collect();
+        for i in passing {
+            let m = self.missions.get(*i).context("unknown regression check")?;
+            mission.guards.push(Guard {
+                verify: m.verify.clone(),
+                timeout_ms: m.timeout_ms,
+            });
+        }
+        ensure!(
+            files.values().map(String::len).sum::<usize>() <= MAX,
+            "next input exceeds 2 MiB"
+        );
+        let identity = Identity {
+            version: 1,
+            definition_sha256: hash(&(&self.fingerprint, target, passing, remaining))?,
+            input_sha256: hash(&(&mission, files, &self.verifier))?,
+            pool_sha256: self.pool_sha256.clone(),
+        };
+        Ok(Snapshot {
+            mission,
+            files: files.clone(),
+            identity,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Promotion {
+    job: String,
+    units: u64,
+    candidate_sha256: String,
+    passing: Passing,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct History {
+    fingerprint: String,
+    baseline: Passing,
+    promotions: Vec<Promotion>,
+    // A crash during publication can only retry the same deterministic ID.
+    // Once acknowledged, a missing receipt must stop the producer.
+    pending: Option<String>,
+}
+
+impl History {
+    fn passing(&self) -> &Passing {
+        self.promotions
+            .last()
+            .map_or(&self.baseline, |p| &p.passing)
+    }
+}
+
+fn candidate(queue: &Queue, e: &Entry, job: &Snapshot) -> Result<Map<String>> {
+    queue.check_verified(e)?;
+    ensure!(
+        e.identity == job.identity && e.units <= u64::from(job.mission.budget),
+        "job or cost changed"
+    );
+    let (before, after) =
+        patch::verified(queue.state, &queue.path(&e.id).join("mission.json"), &e.run)?;
+    ensure!(before == job.files, "candidate has a different parent");
+    Ok(after)
+}
+
+fn monotone(old: &Passing, new: &Passing, target: usize, count: usize) -> Result<()> {
+    ensure!(
+        new.contains(&target) && new.is_superset(old) && new.iter().all(|i| *i < count),
+        "candidate failed its target or regressed a passing check"
+    );
+    Ok(())
+}
+
+fn key(id: &str, index: usize) -> String {
+    format!("seq-{id}-{}", index + 1)
+}
+
+fn restore(
+    queue: &Queue,
+    suite: &Suite,
+    id: &str,
+    history: &History,
+) -> Result<(Map<String>, u64)> {
+    let mut files = suite.files.clone();
+    let mut spent = 0;
+    let mut prior = &history.baseline;
+    let count = suite.missions.len();
+    ensure!(prior.iter().all(|i| *i < count), "invalid baseline");
+    for (index, promotion) in history.promotions.iter().enumerate() {
+        let target = suite.next(prior).context("unexpected extra promotion")?;
+        monotone(prior, &promotion.passing, target, count)?;
+        ensure!(promotion.job == key(id, index), "unexpected job");
+        let entry = queue.get(&promotion.job)?;
+        let job = suite.job(target, prior, u64::from(suite.plan.budget) - spent, &files)?;
+        files = candidate(queue, &entry, &job)?;
+        ensure!(
+            promotion.units == entry.units && promotion.candidate_sha256 == hash(&files)?,
+            "changed promotion"
+        );
+        spent += entry.units;
+        prior = &promotion.passing;
+    }
+    Ok((files, spent))
+}
+
+struct Producer<'a> {
+    queue: &'a Queue<'a>,
+    pool: &'a Pool,
+    pool_path: &'a Path,
+    opts: &'a Options,
+    suite: Suite,
+    checkpoint: PathBuf,
+}
+
+impl Producer<'_> {
+    fn unchanged(&self) -> Result<()> {
+        let current = Suite::load(&self.opts.plan, &read::<Pool>(self.pool_path)?)?;
+        ensure!(
+            self.suite.fingerprint == current.fingerprint,
+            "plan, source, verifier or pool changed"
+        );
+        Ok(())
+    }
+
+    fn advance(&self, deadline: Option<Instant>) -> Result<Value> {
+        let _lock = lock(&self.checkpoint.with_extension("lock"))?;
+        let suite = &self.suite;
+        let queue = self.queue;
+        let opts = self.opts;
+        let priority = suite.plan.priority;
+        let budget = u64::from(suite.plan.budget);
+        let mut checked = false;
+        let mut history: History = if self.checkpoint.try_exists()? {
+            read(&self.checkpoint)?
+        } else {
+            ensure!(!opts.patch, "no completed plan");
+            let baseline = suite.classify(queue, self.pool, &suite.files)?;
+            checked = true;
+            let history = History {
+                fingerprint: suite.fingerprint.clone(),
+                baseline,
+                promotions: vec![],
+                pending: None,
+            };
+            self.unchanged()?;
+            save(&self.checkpoint, &history)?;
+            history
+        };
+        ensure!(
+            history.fingerprint == suite.fingerprint,
+            "plan, source, verifier or pool changed"
+        );
+        let (mut files, mut spent) = restore(queue, suite, &opts.id, &history)?;
+        if let Some(id) = &history.pending {
+            ensure!(!opts.patch, "plan incomplete");
+            ensure!(
+                *id == key(&opts.id, history.promotions.len()),
+                "pending ID changed"
+            );
+            let target = suite
+                .next(history.passing())
+                .context("unexpected pending job")?;
+            let job = suite.job(target, history.passing(), budget - spent, &files)?;
+            let e = queue.get(id)?;
+            ensure!(
+                job.identity == e.identity && priority == e.priority,
+                "pending job changed"
+            );
+            if e.status == Status::Verified {
+                let after = candidate(queue, &e, &job)?;
+                let passing = suite.classify(queue, self.pool, &after)?;
+                monotone(history.passing(), &passing, target, suite.missions.len())?;
+                let sha = hash(&after)?;
+                ensure!(
+                    sha != hash(&suite.files)?
+                        && !history.promotions.iter().any(|p| p.candidate_sha256 == sha),
+                    "repeated source"
+                );
+                self.unchanged()?;
+                history.promotions.push(Promotion {
+                    job: id.clone(),
+                    units: e.units,
+                    candidate_sha256: sha,
+                    passing,
+                });
+                history.pending = None;
+                save(&self.checkpoint, &history)?;
+                spent += e.units;
+                files = after;
+                checked = true;
+            }
+        }
+        if !checked && history.pending.is_none() {
+            ensure!(
+                suite.classify(queue, self.pool, &files)? == *history.passing(),
+                "check results changed"
+            );
+        }
+        self.unchanged()?;
+        let target = suite.next(history.passing());
+        if opts.patch {
+            ensure!(
+                target.is_none() && !history.promotions.is_empty(),
+                "no completed changes"
+            );
+            let diff = patch::diff(&suite.files, &files)?;
+            self.unchanged()?;
+            std::io::stdout().lock().write_all(&diff)?;
+            return Ok(Value::Null);
+        }
+
+        let mut result = json!({"version":1,"id":opts.id,"plan_sha256":suite.fingerprint,
+            "source_sha256":hash(&suite.files)?,"current_sha256":hash(&files)?,
+            "checks":suite.missions.len(),"passed":history.passing().len(),
+            "promotions":history.promotions.iter().map(|p| &p.job).collect::<Vec<_>>(),
+            "budget":budget,"units":spent});
+        let Some(target) = target else {
+            result["status"] = json!(if history.promotions.is_empty() {
+                "already_passing"
+            } else {
+                "verified"
+            });
+            return Ok(result);
+        };
+        result["target"] = json!(target + 1);
+        if spent == budget {
+            result["status"] = json!("budget_exhausted");
+            return Ok(result);
+        }
+        let id = key(&opts.id, history.promotions.len());
+        if history.pending.is_none() {
+            let job = suite.job(target, history.passing(), budget - spent, &files)?;
+            // A timer can free a slot but cannot increase a frozen job's budget.
+            let m = &job.mission;
+            let minimum = self
+                .pool
+                .actions
+                .values()
+                .filter(|a| {
+                    a.readers.iter().chain([&a.writer]).all(|k| {
+                        let r = &self.pool.resources[k];
+                        !r.disabled
+                            && (m.allow_resources.is_empty() || m.allow_resources.contains(k))
+                            && m.requires.iter().all(|need| r.capabilities.contains(need))
+                    })
+                })
+                .map(|a| a.units(self.pool))
+                .min();
+            let Some(units) = minimum else {
+                result["status"] = json!("no_matching_action");
+                return Ok(result);
+            };
+            if units > u64::from(m.budget) {
+                result["status"] = json!("budget_exhausted");
+                result["required"] = json!(units);
+                return Ok(result);
+            }
+            if deadline.is_some_and(|t| Instant::now() >= t) {
+                result["status"] = json!("ready");
+                return Ok(result);
+            }
+            queue.publish(id.clone(), priority, job)?;
+            history.pending = Some(id.clone());
+            save(&self.checkpoint, &history)?;
+        }
+        let e = queue.get(&id)?;
+        let view = queue.view(&e, &Ledger::load(queue.state)?, queue.consumer_active()?)?;
+        result["status"] = json!(if (e.resumable() && view["status"] != "uncertain")
+            || e.status == Status::Verified
+        {
+            "waiting"
+        } else {
+            "stopped"
+        });
+        result["job"] = json!(id);
+        result["job_status"] = view["status"].clone();
+        result["units"] = json!(
+            spent
+                .checked_add(view["units"].as_u64().context("invalid units")?)
+                .context("unit overflow")?
+        );
+        Ok(result)
+    }
+}
+
+// Wait without holding the plan lock or repeatedly running the checks.
+pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -> Result<Value> {
+    validate_id(&opts.id)?;
+    ensure!(opts.id.len() <= 80, "plan ID exceeds 80 characters");
+    let dir = queue.dir.join("plans");
+    fs::create_dir_all(&dir)?;
+    let producer = Producer {
+        queue,
+        pool,
+        pool_path,
+        opts: &opts,
+        suite: Suite::load(&opts.plan, pool)?,
+        checkpoint: dir.join(format!("{}.json", opts.id)),
+    };
+    let end = Instant::now() + Duration::from_secs(opts.wait_seconds);
+    loop {
+        let result = producer.advance((opts.wait_seconds != 0).then_some(end))?;
+        if result["status"] != "waiting"
+            || result["job_status"] == "interrupted"
+            || Instant::now() >= end
+        {
+            return Ok(result);
+        }
+        let id = result["job"].as_str().context("missing waiting job")?;
+        while Instant::now() < end {
+            let e = queue.get(id)?;
+            if !e.resumable() || (e.status == Status::Running && !queue.consumer_active()?) {
+                break;
+            }
+            thread::sleep(
+                Duration::from_millis(250).min(end.saturating_duration_since(Instant::now())),
+            );
+        }
+        if Instant::now() >= end {
+            return producer.advance(Some(end));
+        }
+    }
+}

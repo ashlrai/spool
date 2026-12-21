@@ -67,7 +67,7 @@ struct Permissions {
 enum Command {
     /// Emit a JSON Schema for agents and editors.
     Schema {
-        #[arg(value_parser=["pool","mission","request","reply","experiment","cycle","policy","batch","observation","browser"])]
+        #[arg(value_parser=["pool","mission","plan","request","reply","experiment","cycle","policy","batch","observation","browser"])]
         kind: String,
     },
     /// Prepare or connect an optional Chrome dashboard reader.
@@ -224,6 +224,7 @@ fn app(cli: Cli) -> Result<Value> {
         let schema = match kind.as_str() {
             "pool" => schema_for!(Pool),
             "mission" => schema_for!(Mission),
+            "plan" => schema_for!(queue::Plan),
             "batch" => schema_for!(batch::Batch),
             "browser" => schema_for!(browser::Profile),
             "observation" => schema_for!(meter::Sample),

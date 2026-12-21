@@ -4,6 +4,7 @@ A queue accepts new missions while other jobs are running. One process owns
 placement on the coordinator. Producers can submit from other processes,
 including a [file watcher](watch.md). Use a [batch](protocol.md#batch-independent-repairs)
 when you want a fixed manifest, a plan preview or a learned planner file.
+Use [queue advance](advance.md) for successive fixes to the same code.
 
 ## See a repair locally
 
@@ -70,7 +71,8 @@ disk. Never run a public, unauthenticated bridge into the queue.
 * A listening consumer checks for arrivals about twice a second when
   slots are free. It reconsiders blocked work on ledger changes, known
   deadlines and a periodic retry. `--all-in` or `--refresh` runs the pool's
-  collectors before scheduling pending work and once a minute thereafter.
+  collectors before scheduling compatible pending work and once a minute
+  thereafter. A backlog requiring another pool or mode triggers no polls.
   Between full updates, Spool rechecks sources for accounts whose charged
   units changed once their reservations clear and more jobs need placement.
   Concurrent calls and attempts within one mission can precede that update. An empty queue makes no model or usage calls.
@@ -96,10 +98,17 @@ disk. Never run a public, unauthenticated bridge into the queue.
 
 A worker's explicit quota refusal keeps the charge. Another allowed writer
 can finish the same attempt using saved reviews, prior proposals and
-approved verifier hints. If none fits, the job pauses. See
+approved verifier hints. If capacity is temporarily unavailable, the job
+pauses. If no authorized, affordable route can fit the required context,
+a running all-in attempt fails with a `context_exhausted` event. See
 [handoff rules](all-in.md#what-a-handoff-preserves). A timed consumer can
 wake it when capacity returns. Restart with the same pool, `--all-in`,
 `--live`, `--learn` and `--allow` choices to continue claimed jobs.
+
+The scheduler accounts for the team's future writer while its readers are
+busy. It publishes the first plan checkpoint before marking the job running.
+After interruption, it can adopt a matching plan with no subsequent events,
+replies, charges or outstanding reservations.
 
 After a crash, inspect `status` and the run trace. An interrupted job may
 have a confirmed reply that can still be checked. Reopen the queue with

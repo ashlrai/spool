@@ -1,6 +1,8 @@
 //! One private, persistent inbox per pool. Publication is an atomic directory
 //! rename. Neither editing a live checkout nor appending work changes a claim.
+mod advance;
 mod work;
+pub use advance::Plan;
 
 use crate::{patch, spec::*, store::*};
 use anyhow::{Context, Result, ensure};
@@ -18,6 +20,8 @@ pub enum Command {
     Inspect { mission: PathBuf },
     /// Freeze an input snapshot. Repeating the same submission is idempotent.
     Add(Submission),
+    /// Advance dependent repairs and export a cumulative patch with --patch.
+    Advance(advance::Options),
     /// Drain ready work or listen for arrivals for a bounded time.
     Work(work::Options),
     /// Inspect the queue or one submission. Prints no file contents.
@@ -326,7 +330,7 @@ impl Queue<'_> {
         } = submission;
         validate_id(&id)?;
         let snapshot = Snapshot::capture(&mission, pool)?;
-        let identity = snapshot.identity;
+        let identity = &snapshot.identity;
         for (expected, actual) in [
             (expect_input, &identity.input_sha256),
             (expect_pool, &identity.pool_sha256),
@@ -337,6 +341,12 @@ impl Queue<'_> {
                 "submission changed after inspection"
             );
         }
+        self.publish(id, priority, snapshot)
+    }
+
+    fn publish(&self, id: String, priority: u8, snapshot: Snapshot) -> Result<Value> {
+        validate_id(&id)?;
+        let identity = snapshot.identity;
         if self.path(&id).try_exists()? {
             return self.duplicate(&id, &identity, priority);
         }
@@ -395,6 +405,23 @@ impl Queue<'_> {
         result["accepted"] = json!(true);
         Ok(result)
     }
+    fn check_verified(&self, e: &Entry) -> Result<()> {
+        ensure!(e.status == Status::Verified, "expected verified job");
+        let rec: Record = read(&run_dir(self.state, &e.run)?.join("record.json"))?;
+        ensure!(
+            rec.id == e.run
+                && rec.status == "verified"
+                && rec.units == e.units
+                && e.binding.is_some()
+                && rec.batch_sha256 == e.binding
+                && rec.input_sha256 == e.identity.input_sha256
+                && rec.pool_sha256 == e.identity.pool_sha256
+                && e.candidate_sha256 == rec.candidate_sha256,
+            "job receipt changed"
+        );
+        Ok(())
+    }
+
     fn control(&self, id: &str, retry: bool) -> Result<Value> {
         let _lock = self.edit()?;
         let mut e = self.get(id)?;
@@ -458,16 +485,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
         Command::Retry { id } => queue.control(&id, true),
         Command::Patch { id } => {
             let e = queue.get(&id)?;
-            ensure!(e.status == Status::Verified, "expected verified job");
-            let rec: Record = read(&run_dir(state, &e.run)?.join("record.json"))?;
-            ensure!(
-                e.binding.is_some()
-                    && rec.batch_sha256 == e.binding
-                    && rec.input_sha256 == e.identity.input_sha256
-                    && rec.pool_sha256 == e.identity.pool_sha256
-                    && e.candidate_sha256 == rec.candidate_sha256,
-                "job receipt changed"
-            );
+            queue.check_verified(&e)?;
             patch::emit(state, &queue.path(&id).join("mission.json"), &e.run)?;
             Ok(Value::Null)
         }
@@ -475,6 +493,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             let pool: Pool = read(pool_path)?;
             pool.validate()?;
             match cmd {
+                Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
                 Command::Add(s) => queue.add(s, &pool),
                 Command::Inspect { mission } => Ok(serde_json::to_value(
                     Snapshot::capture(&mission, &pool)?.identity,

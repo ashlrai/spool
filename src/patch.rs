@@ -23,7 +23,21 @@ fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
     invoke(&argv, cwd, input, 15_000, 8 * MAX, &[])
 }
 
-fn diff(before: &Map<String>, after: &Map<String>, expected: &str) -> Result<Vec<u8>> {
+/// Round-trip a change on private copies, including a sequence of verified
+/// changes to the same source set. Never let map keys escape those copies.
+pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>> {
+    ensure!(before != after, "no change to export");
+    ensure!(
+        before.keys().eq(after.keys())
+            && before
+                .keys()
+                .all(|name| name
+                    .split('/')
+                    .all(|part| !matches!(part, "" | "." | "..")
+                        && !part.eq_ignore_ascii_case(".git"))),
+        "expected a single set of relative source paths"
+    );
+    let expected = hash(after)?;
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
     let base = root.join("a");
@@ -91,7 +105,32 @@ fn inputs(mission_path: &Path, expected: &str) -> Result<(Mission, Map<String>)>
     Ok((mission, before))
 }
 
+/// Return the exact input and checked candidate, without running Git or
+/// reading mutable candidate files as the source of a later repair.
+pub(crate) fn verified(
+    state: &Path,
+    mission_path: &Path,
+    id: &str,
+) -> Result<(Map<String>, Map<String>)> {
+    with_verified(state, mission_path, id, |before, after| Ok((before, after)))
+}
+
 pub fn emit(state: &Path, mission_path: &Path, id: &str) -> Result<()> {
+    let patch = with_verified(state, mission_path, id, |before, after| {
+        diff(&before, &after)
+    })?;
+    std::io::stdout().lock().write_all(&patch)?;
+    Ok(())
+}
+
+// Keep the run lock through construction and recheck the unlocked source
+// and verified candidate before releasing any maps or patch bytes.
+fn with_verified<T>(
+    state: &Path,
+    mission_path: &Path,
+    id: &str,
+    build: impl FnOnce(Map<String>, Map<String>) -> Result<T>,
+) -> Result<T> {
     let dir = run_dir(state, id)?;
     ensure!(
         dir.canonicalize()? == dir,
@@ -155,13 +194,39 @@ pub fn emit(state: &Path, mission_path: &Path, id: &str) -> Result<()> {
         after != before && hash(&after)? == expected,
         "writer output changed"
     );
-    let patch = diff(&before, &after, expected)?;
+    let result = build(before, after)?;
     ensure!(
         tree_hash(&dir.join("candidate"))? == expected,
         "verified candidate changed"
     );
-    // The checkout is not locked while Git works on the copies.
     inputs(mission_path, &rec.input_sha256)?;
-    std::io::stdout().lock().write_all(&patch)?;
-    Ok(())
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cumulative_diff_tracks_only_the_first_and_last_snapshot() -> Result<()> {
+        let before = Map::from([
+            ("lib/a".to_owned(), "original\n".to_owned()),
+            ("lib/b".to_owned(), "pending\n".to_owned()),
+        ]);
+        let mut staged = before.clone();
+        staged.insert("lib/a".into(), "intermediate\n".into());
+        let mut after = staged.clone();
+        after.insert("lib/a".into(), "final\n".into());
+        after.insert("lib/b".into(), "done\n".into());
+        assert!(String::from_utf8(diff(&before, &staged)?)?.contains("+intermediate\n"));
+        assert!(String::from_utf8(diff(&staged, &after)?)?.contains("-intermediate\n"));
+        let patch = String::from_utf8(diff(&before, &after)?)?;
+        assert!(patch.contains("-original\n+final\n"));
+        assert!(patch.contains("-pending\n+done\n"));
+        assert!(!patch.contains("intermediate"));
+        assert!(diff(&before, &before).is_err());
+        after.remove("lib/b");
+        assert!(diff(&before, &after).is_err());
+        Ok(())
+    }
 }

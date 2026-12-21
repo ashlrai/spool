@@ -97,7 +97,7 @@ impl Engine<'_> {
         briefs: &[String],
         feedback: &feedback::Feedback,
     ) -> Result<Vec<u8>> {
-        let limit = self.pool.resources[writer].context_bytes;
+        let limit = self.pool.resources[writer].input_limit();
         let mut request = self.request("writer", briefs, &feedback.writer)?;
         // A structured retry can drop previous edits while retaining every
         // approved hint. Never cut a JSON string to meet a byte ceiling.
@@ -121,7 +121,7 @@ impl Engine<'_> {
             for key in keys {
                 let r = &self.pool.resources[key];
                 self.allowed(key)?;
-                ensure!(r.context_bytes >= bytes, "input too large for {key}");
+                ensure!(r.input_limit() >= bytes, "input too large for {key}");
             }
             ledger.stage_at(self.pool, keys, at)?;
         }
@@ -388,7 +388,7 @@ impl Engine<'_> {
             self.allowed(key)?;
             let r = &self.pool.resources[key];
             ensure!(
-                input.len() <= r.context_bytes,
+                input.len() <= r.input_limit(),
                 "handoff exceeds {key} context"
             );
             units += u64::from(r.units);
@@ -526,17 +526,36 @@ impl Engine<'_> {
     }
 
     fn assess(&self, files: &Map<String>) -> Result<(bool, Vec<String>)> {
+        let out = self.test_command(files, &self.mission.verify, self.mission.timeout_ms)?;
+        if !out.success {
+            return Ok((
+                false,
+                feedback::select(&self.mission.verify_hints, &out.stdout),
+            ));
+        }
+        // Run guards in independent directories. Never relay a regression
+        // check's diagnostics or interpret them as the current goal's hints.
+        for guard in &self.mission.guards {
+            if !self
+                .test_command(files, &guard.verify, guard.timeout_ms)?
+                .success
+            {
+                return Ok((false, vec![]));
+            }
+        }
+        Ok((true, vec![]))
+    }
+
+    fn test_command(
+        &self,
+        files: &Map<String>,
+        command: &[String],
+        timeout_ms: u64,
+    ) -> Result<crate::transport::Output> {
         self.verify_inputs()?;
         let dir = tempfile::tempdir()?;
         materialize(dir.path(), files)?;
-        let out = invoke(
-            &self.mission.verify,
-            dir.path(),
-            &[],
-            self.mission.timeout_ms,
-            MAX,
-            &[],
-        )?;
+        let out = invoke(command, dir.path(), &[], timeout_ms, MAX, &[])?;
         ensure!(
             matches!(out.code, Some(0 | 1)),
             "verifier infrastructure failure: {:?}",
@@ -549,12 +568,7 @@ impl Engine<'_> {
                 "verifier modified its inputs"
             );
         }
-        let ids = if out.success {
-            vec![]
-        } else {
-            feedback::select(&self.mission.verify_hints, &out.stdout)
-        };
-        Ok((out.success, ids))
+        Ok(out)
     }
 
     pub fn execute(&self, id: &str, choice: Option<Choice>) -> Result<Record> {
@@ -565,6 +579,32 @@ impl Engine<'_> {
         hash(&(self.mission, &self.files, &self.verifier))
     }
 
+    pub fn write_plan(
+        &self,
+        dir: &Path,
+        id: &str,
+        c: Choice,
+        batch: Option<&str>,
+    ) -> Result<Record> {
+        let mut record = Record {
+            batch_sha256: batch.map(str::to_owned),
+            id: id.to_string(),
+            input_sha256: self.input_hash()?,
+            pool_sha256: hash(self.pool)?,
+            policy_sha256: c.policy,
+            action: c.action,
+            live: self.permissions.live,
+            status: "running".into(),
+            units: 0,
+            events: vec![],
+            candidate_sha256: None,
+            replies: Map::new(),
+            hint_ids: Default::default(),
+        };
+        record.event(dir,"plan",json!({"action":record.action,"learning":c.learning,"all_in": self.permissions.all_in,"next_reset":c.next_reset,"policy_sha256":record.policy_sha256,"pool_sha256":record.pool_sha256,"input_sha256":record.input_sha256,"excluded":c.excluded,"live":record.live,"observations":c.observations}))?;
+        Ok(record)
+    }
+
     pub fn execute_bound(
         &self,
         id: &str,
@@ -573,38 +613,20 @@ impl Engine<'_> {
     ) -> Result<Record> {
         let dir = run_dir(self.state, id)?;
         let path = dir.join("record.json");
-        let input = self.input_hash()?;
-        let pool_sha = hash(self.pool)?;
         if choice.is_some() {
             fs::create_dir_all(dir.parent().unwrap())?;
             fs::create_dir(&dir).context("run directory exists, inspect status or resume")?;
         }
         let _guard = lock(&dir.join("lock"))?;
         let mut rec = if let Some(c) = choice {
-            let mut record = Record {
-                batch_sha256: batch.map(str::to_owned),
-                id: id.to_string(),
-                input_sha256: input,
-                pool_sha256: pool_sha,
-                policy_sha256: c.policy,
-                action: c.action,
-                live: self.permissions.live,
-                status: "running".into(),
-                units: 0,
-                events: vec![],
-                candidate_sha256: None,
-                replies: Map::new(),
-                hint_ids: Default::default(),
-            };
-            record.event(&dir,"plan",json!({"action":record.action,"learning":c.learning,"all_in": self.permissions.all_in,"next_reset":c.next_reset,"policy_sha256":record.policy_sha256,"pool_sha256":record.pool_sha256,"input_sha256":record.input_sha256,"excluded":c.excluded,"live":record.live,"observations":c.observations}))?;
-            record
+            self.write_plan(&dir, id, c, batch)?
         } else {
             let previous: Record = read(&path)?;
             ensure!(
                 previous.id == id
                     && previous.batch_sha256.as_deref() == batch
-                    && previous.input_sha256 == input
-                    && previous.pool_sha256 == pool_sha,
+                    && previous.input_sha256 == self.input_hash()?
+                    && previous.pool_sha256 == hash(self.pool)?,
                 "checkpoint inputs changed"
             );
             if let Some(reservation) = Ledger::load(self.state)?.pending.get(id) {

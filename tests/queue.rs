@@ -36,6 +36,9 @@ if name in ("s", "t") and job.startswith("quota") and not (root / (job + ".pause
     sys.exit(75)
 if job == "lost":
     sys.exit(4)
+if req["role"] == "reader":
+    print(json.dumps(dict(brief="PRIVATE_REPLY",edits={})))
+    sys.exit(0)
 (root / (job + ".finished")).touch()
 print(json.dumps(dict(brief="PRIVATE_REPLY",edits={"code":"wrong\n" if job == "bad" or (job.startswith("study") and name == "a") else "fixed\n"})))
 "#;
@@ -275,6 +278,93 @@ fn a_live_consumer_accepts_late_work_while_an_independent_worker_is_busy() {
     q.json(&["work"]);
     q.status("later", "verified", 1);
     assert_eq!(q.calls(), "hold a\nlate b\nlater a\n");
+}
+
+#[test]
+fn active_readers_keep_their_writer_slot_and_shared_window() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["actions"]["team"] = json!({"readers":["a"],"writer":"b"});
+    pool["default"] = json!("team");
+    // The alias needs only the slot. The other account needs only the window.
+    pool["resources"]["alias"] = pool["resources"]["b"].clone();
+    pool["actions"]["alias"] = json!({"writer":"alias"});
+    pool["windows"] = json!({"shared":{"kind":"rolling","seconds":600,"limit":1}});
+    pool["resources"]["b"]["windows"] = json!(["shared"]);
+    pool["groups"]["t"]["windows"] = json!(["shared"]);
+    fs::write(path, pool.to_string()).unwrap();
+    q.add("hold", &["a", "b"], 3);
+    thread::scope(|scope| {
+        let consumer = scope.spawn(|| q.json(&["work", "--jobs", "2", "--allow", "subscription"]));
+        q.wait("hold.started");
+        // The reader already holds a real reservation. Neither another
+        // writer nor a different group using its window should get in.
+        q.add("late", &["alias"], 2);
+        q.add("shared", &["t"], 1);
+        q.add("free", &["s"], 0);
+        q.wait("free.finished");
+        let during = q.calls();
+        fs::write(q.root().join("release"), "").unwrap();
+        consumer.join().unwrap();
+        assert_eq!(during, "hold a\nfree s\n");
+    });
+    q.status("hold", "verified", 2);
+    q.status("late", "verified", 1);
+    q.status("shared", "blocked", 0);
+    q.status("free", "verified", 1);
+    assert_eq!(q.calls(), "hold a\nfree s\nhold b\nlate b\n");
+}
+
+#[test]
+fn concurrent_claims_project_group_spend_before_the_first_dispatch() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["a"]["slots"] = json!(2);
+    pool["groups"]["a"]["limit"] = json!(1);
+    fs::write(path, pool.to_string()).unwrap();
+    q.add("high", &["a"], 2);
+    q.add("low", &["a"], 1);
+    q.json(&["work", "--jobs", "2"]);
+    q.status("high", "verified", 1);
+    q.status("low", "blocked", 0);
+    assert_eq!(q.calls(), "high a\n");
+}
+
+#[test]
+fn incompatible_jobs_alone_never_refresh_collectors() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let marker = q.root().join("collected");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["windows"] = json!({"week":{"kind":"observed","max_age_seconds":60,"limit":100}});
+    pool["groups"]["t"]["windows"] = json!(["week"]);
+    pool["collectors"] = json!({"test":{"windows":["week"],
+        "command":["python3","-I","-S","-c",r#"import json, sys, time
+from pathlib import Path
+Path(sys.argv[1]).touch()
+now = int(time.time())
+print(json.dumps(dict(version=1,observed_at=now,windows=dict(week=dict(remaining_bps=10000,reset_at=now+600)))))
+"#,marker]}});
+    fs::write(&path, pool.to_string()).unwrap();
+    q.add("quota", &["s"], 1);
+    q.json(&["work", "--all-in"]);
+    q.status("quota", "paused", 1);
+    fs::remove_file(&marker).unwrap();
+    let changed_mode = q.json(&["work", "--refresh"]);
+    assert_eq!(changed_mode["skipped"]["quota"], "requires_original_mode");
+    assert!(!marker.exists());
+    pool["groups"]["a"]["limit"] = json!(31);
+    fs::write(path, pool.to_string()).unwrap();
+    let changed_pool = q.json(&["work", "--all-in"]);
+    assert_eq!(changed_pool["skipped"]["quota"], "pool_changed");
+    assert!(!marker.exists());
+    q.add("fresh", &["a"], 0);
+    q.json(&["work", "--all-in"]);
+    assert!(marker.exists());
+    q.status("fresh", "verified", 1);
+    assert_eq!(q.calls(), "quota s\nfresh a\n");
 }
 
 #[test]
@@ -533,4 +623,57 @@ fn history_damage_holds_only_decisions_that_need_the_tie_breaker() {
     q.json(&["work", "--learn"]);
     q.status("tied", "verified", 1);
     assert_eq!(q.calls(), "single a\ntied a\n");
+}
+
+#[test]
+fn only_an_untouched_bound_plan_can_bridge_an_interrupted_claim() {
+    // Kill the consumer during its baseline check. A plan is durable and no
+    // dispatch is possible yet. Restore only the pre-claim receipt to model
+    // a loss of power between the checkpoint rename and receipt replacement.
+    let q = Queue::new();
+    q.define("before", &["a"]);
+    let path = q.root().join("before/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["verify"] = json!([
+        "sh",
+        "-c",
+        r#"if ! test -e "$1"; then touch "$1"; sleep 0.8; fi; grep -qx fixed code"#,
+        "check",
+        q.root().join("baseline")
+    ]);
+    fs::write(&path, m.to_string()).unwrap();
+    q.invoke(&["add", "before/m.json", "--id", "before"], 0);
+    let receipt = q.root().join(".spool/queue/jobs/before/receipt.json");
+    let unclaimed = fs::read(&receipt).unwrap();
+    let mut child = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    q.wait("baseline");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(q.calls().is_empty());
+    fs::write(&receipt, &unclaimed).unwrap();
+    q.json(&["work"]);
+    q.status("before", "verified", 1);
+    assert_eq!(q.calls(), "before a\n");
+    // A completed checkpoint is never treated as a fresh plan.
+    fs::write(receipt, &unclaimed).unwrap();
+    q.json(&["work"]);
+    q.status("before", "held", 0);
+    assert_eq!(q.calls(), "before a\n");
+}
+
+#[test]
+fn an_oversized_wire_request_is_excluded_before_reservation() {
+    let q = Queue::new();
+    let pool = q.root().join("fleet.json");
+    let mut p: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    p["resources"]["a"]["context_bytes"] = json!(4194304);
+    fs::write(pool, p.to_string()).unwrap();
+    q.define("escaped", &["a"]);
+    fs::write(q.root().join("escaped/code"), "\"".repeat(1_100_000)).unwrap();
+    q.invoke(&["add", "escaped/m.json", "--id", "escaped"], 0);
+    let report = q.json(&["work", "--all-in", "--live"]);
+    assert_eq!(report["counts"], json!({"blocked":1}));
+    assert!(q.calls().is_empty());
+    assert_eq!(report["units"], 0);
+    assert_eq!(report["jobs"][0]["pending"], false);
 }

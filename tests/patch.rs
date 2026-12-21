@@ -118,6 +118,36 @@ fn git_applies_exact_verified_contents_from_a_clean_diff() {
 }
 
 #[test]
+fn export_uses_the_supplied_pool_and_source_from_an_unrelated_directory() {
+    let tmp = project();
+    let root = tmp.path();
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::write(elsewhere.path().join("pool.json"), "invalid").unwrap();
+    fs::write(elsewhere.path().join("mission.json"), "invalid").unwrap();
+    let export = || {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(elsewhere.path())
+            .arg("patch")
+            .arg(root.join("mission.json"))
+            .args(["--id", "repair", "--pool"])
+            .arg(root.join("pool.json"))
+            .output()
+            .unwrap()
+    };
+    let lock = fs::File::open(root.join(RUN).join("lock")).unwrap();
+    lock.try_lock().unwrap();
+    let busy = export();
+    assert_eq!(busy.status.code(), Some(2));
+    assert!(busy.stdout.is_empty());
+    drop(lock);
+    let result = export();
+    assert!(result.status.success());
+    assert_eq!(result.stdout, spool(root, "patch").stdout);
+    assert_eq!(fs::read_to_string(root.join(NAME)).unwrap(), OLD);
+    assert!(!elsewhere.path().join(".spool").exists());
+}
+
+#[test]
 fn rejects_changed_inputs_verifier_and_candidate_tree() {
     let tmp = project();
     let root = tmp.path();

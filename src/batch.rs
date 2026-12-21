@@ -358,6 +358,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let preview_time = now();
     let mut wave = 0;
     let mut siblings_finished = false;
+    let mut attempted_at = now();
     let mut waiting = Duration::from_secs(options.wait_seconds);
     while !remaining.is_empty()
         || !resuming.is_empty()
@@ -370,6 +371,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         }
         // A receipt with an unconfirmed reservation is uncertain and never
         // enters this set. Only an explicit resume may recover running work.
+        if !resuming.is_empty() {
+            attempted_at = now();
+        }
         for i in std::mem::take(&mut resuming) {
             results[i] = tasks[i].execute(None, &manifest)?;
             if results[i]["status"] == "paused" {
@@ -457,11 +461,21 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         .filter(|key| allowed.is_empty() || allowed.contains(key)),
                 );
             }
+            // wait_for_capacity only detects blocked -> available changes
+            // after this snapshot. A short cooldown can expire during the
+            // worker's join and checkpoint writes, before waiting even starts.
+            let just_reset = watched.iter().any(|key| {
+                projection
+                    .paused_until(&pool.resources[*key].group, attempted_at)
+                    .is_some_and(|end| end <= at)
+            });
             let handoffs = watched
                 .into_iter()
                 .filter(|key| health::authorize(pool, &options.permissions, key).is_ok())
                 .map(|key| ([].as_slice(), key));
-            let interval = if siblings_finished && !paused.is_empty() {
+            let interval = if just_reset {
+                Duration::ZERO
+            } else if siblings_finished && !paused.is_empty() {
                 // A sibling may already have released a slot before this
                 // snapshot. Recheck once, then wait for a capacity transition.
                 CAPACITY_INTERVAL
@@ -493,6 +507,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             // Record intent before launching. Even if the coordinator dies
             // between creation and dispatch a missing receipt fails closed.
             save(&path, &manifest)?;
+            attempted_at = now();
             let completed = thread::scope(|scope| {
                 let bound = &manifest;
                 let handles: Vec<_> = chosen

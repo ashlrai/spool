@@ -1,0 +1,260 @@
+//! Real CLI, disposable pool, and a syntax-only worker. No live providers.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    process::{Command, Stdio},
+};
+
+struct Example(tempfile::TempDir);
+
+impl Example {
+    fn new() -> Self {
+        let d = Self(tempfile::tempdir().unwrap());
+        assert!(
+            Command::new("python3")
+                .args(["-I", "-S", "examples/advance/prepare.py"])
+                .arg(d.root())
+                .status()
+                .unwrap()
+                .success()
+        );
+        d
+    }
+    fn root(&self) -> std::path::PathBuf {
+        self.0.path().join("demo")
+    }
+    fn get(&self, path: &str) -> Value {
+        serde_json::from_slice(&fs::read(self.root().join(path)).unwrap()).unwrap()
+    }
+    fn set(&self, path: &str, v: Value) {
+        fs::write(self.root().join(path), v.to_string()).unwrap();
+    }
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(self.root()).arg("queue").args(args);
+        cmd
+    }
+    fn run(&self, args: &[&str]) -> Value {
+        let out = self.cmd(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!text.contains("sum(costs)"));
+        serde_json::from_str(&text).unwrap()
+    }
+    fn advance(&self) -> Value {
+        self.run(&["advance", "plan.json", "--id", "fix"])
+    }
+    fn error(&self, patch: bool) {
+        let mut cmd = self.cmd(&["advance", "plan.json", "--id", "fix"]);
+        if patch {
+            cmd.arg("--patch");
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+    }
+    fn drain(&self) -> Value {
+        self.run(&["work", "--live", "--learn"])
+    }
+    fn patch(&self) -> String {
+        let out = self
+            .cmd(&["advance", "plan.json", "--id", "fix", "--patch"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+#[test]
+fn autonomous_follow_compounds_repairs_and_rechecks_before_export() {
+    let d = Example::new();
+    let file = d.root().join("solution.py");
+    let initial = fs::read_to_string(&file).unwrap();
+    let mut worker = d
+        .cmd(&["work", "--live", "--learn", "--for-seconds", "30"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let result = d.run(&[
+        "advance",
+        "plan.json",
+        "--id",
+        "fix",
+        "--wait-seconds",
+        "20",
+    ]);
+    d.run(&["stop"]);
+    assert!(worker.wait().unwrap().success());
+    assert_eq!(result["status"], "verified", "{result}");
+    assert_eq!(result["passed"], 3);
+    assert_eq!(result["units"], 2);
+    assert_eq!(result["promotions"], json!(["seq-fix-1", "seq-fix-2"]));
+    assert_eq!(d.advance(), result);
+    assert_eq!(d.drain()["finished"], 0);
+    let second = d.get(".spool/queue/jobs/seq-fix-2/mission.json");
+    assert_eq!(second["budget"], 1);
+    assert_eq!(second["guards"].as_array().unwrap().len(), 2);
+    let parent = fs::read_to_string(
+        d.root()
+            .join(".spool/queue/jobs/seq-fix-2/source/solution.py"),
+    )
+    .unwrap();
+    assert_eq!(parent, initial.replace(" < ", " <= "));
+    assert_eq!(fs::read_to_string(&file).unwrap(), initial);
+    let patch = d.patch();
+    assert!(patch.contains("+    return sum(costs) <= limit"));
+    assert!(patch.contains("+    return max(0, limit - used)"));
+    assert_eq!(patch, d.patch());
+    fs::write(&file, "changed").unwrap();
+    d.error(true);
+    fs::write(&file, initial).unwrap();
+    fs::write(
+        d.root()
+            .join(".spool/runs/q-seq-fix-1/candidate/solution.py"),
+        "drift",
+    )
+    .unwrap();
+    d.error(true);
+}
+
+#[test]
+fn no_spend_on_passing_input_or_beyond_the_shared_budget() {
+    let d = Example::new();
+    let file = d.root().join("solution.py");
+    let fixed = fs::read_to_string(&file)
+        .unwrap()
+        .replace(" < ", " <= ")
+        .replace(" + ", " - ");
+    fs::write(file, fixed).unwrap();
+    assert_eq!(d.advance()["status"], "already_passing");
+    d.error(true);
+    assert_eq!(d.drain()["units"], 0);
+    let d = Example::new();
+    let mut p = d.get("plan.json");
+    p["budget"] = json!(1);
+    d.set("plan.json", p);
+    assert_eq!(d.advance()["target"], 1);
+    assert_eq!(d.drain()["units"], 1);
+    assert_eq!(d.advance()["status"], "budget_exhausted");
+    assert_eq!(d.advance()["passed"], 2);
+    assert_eq!(d.drain()["finished"], 0);
+    d.error(true);
+}
+
+#[test]
+fn a_regression_cannot_earn_a_verified_receipt() {
+    let d = Example::new();
+    let first = d.advance();
+    assert_eq!(first["passed"], 1);
+    assert_eq!(d.advance(), first);
+    d.drain();
+    assert_eq!(d.advance()["target"], 2);
+    // The second goal passes but this writer undoes the first fix.
+    let worker = d.root().join("worker.py");
+    let src = fs::read_to_string(&worker).unwrap();
+    fs::write(
+        worker,
+        src.replace("{path: result}", r#"{path: result.replace(" <= ", " < ")}"#),
+    )
+    .unwrap();
+    let report = d.drain();
+    assert_eq!(report["counts"], json!({"verified":1,"failed":1}));
+    assert_eq!(d.advance()["status"], "stopped");
+    assert_eq!(d.advance()["units"], 2);
+    assert_eq!(d.drain()["finished"], 0);
+    d.error(true);
+}
+
+#[test]
+fn publication_recovery_declarations_and_infrastructure_fail_closed() {
+    let d = Example::new();
+    let mut mission = d.get("balance.json");
+    mission["verify_files"] = json!(["fixture"]);
+    fs::write(d.root().join("fixture"), "v1").unwrap();
+    d.set("balance.json", mission.clone());
+    let first = d.advance();
+    // Crash after rename and before the producer saved its acknowledgment.
+    let path = ".spool/queue/plans/fix.json";
+    let mut history = d.get(path);
+    history["pending"] = Value::Null;
+    d.set(path, history);
+    assert_eq!(d.advance(), first);
+    fs::write(d.root().join("fixture"), "v2").unwrap();
+    d.error(false);
+    assert_eq!(d.drain()["counts"], json!({"held":1}));
+    assert_eq!(d.run(&["status"])["units"], 0);
+    fs::write(d.root().join("fixture"), "v1").unwrap();
+    mission["goal"] = json!("new instructions");
+    d.set("balance.json", mission);
+    d.error(false);
+
+    let d = Example::new();
+    let mut m = d.get("shape.json");
+    m["verify"] = json!(["sh", "-c", "exit 2"]);
+    d.set("shape.json", m);
+    d.error(false);
+    assert_eq!(d.drain()["finished"], 0);
+}
+
+#[test]
+fn an_uncertain_call_stops_the_plan_across_restarts() {
+    let d = Example::new();
+    d.advance();
+    let path = d.root().join("worker.py");
+    let src = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        src.replace("req = json.load(sys.stdin)", "sys.exit(3)"),
+    )
+    .unwrap();
+    assert_eq!(d.drain()["counts"], json!({"uncertain":1}));
+    for _ in 0..2 {
+        let result = d.advance();
+        assert_eq!(result["status"], "stopped");
+        assert_eq!(result["job_status"], "uncertain");
+        assert_eq!(result["units"], 1);
+        assert_eq!(d.drain()["finished"], 0);
+    }
+    d.error(true);
+}
+
+#[test]
+fn infeasible_routes_do_not_leave_permanent_waiters() {
+    let d = Example::new();
+    let mut pool = d.get("pool.json");
+    pool["resources"]["quick"]["units"] = json!(3);
+    d.set("pool.json", pool);
+    let result = d.advance();
+    assert_eq!(result["status"], "budget_exhausted");
+    assert_eq!(result["required"], 3);
+    assert_eq!(d.run(&["status"])["jobs"], json!([]));
+
+    let d = Example::new();
+    let mut first = d.get("boundary.json");
+    first["allow_resources"] = json!(["other"]);
+    d.set("boundary.json", first);
+    assert_eq!(d.advance()["status"], "no_matching_action");
+    assert_eq!(d.run(&["status"])["jobs"], json!([]));
+}
+
+#[test]
+fn only_one_root_and_file_selection_can_cross_stages() {
+    let d = Example::new();
+    let mut mission = d.get("balance.json");
+    let sub = d.root().join("other");
+    fs::create_dir(&sub).unwrap();
+    fs::copy(d.root().join("solution.py"), sub.join("solution.py")).unwrap();
+    mission["root"] = json!("other");
+    d.set("balance.json", mission);
+    d.error(false);
+    assert_eq!(d.run(&["status"])["jobs"], json!([]));
+}
