@@ -152,6 +152,32 @@ def claude_completed(text):
     return init, assistant, result
 
 
+def claude_shape_cases():
+    """One synthetic stream per fixed event label, shared with the queue test."""
+    init, reply, result = claude_completed("PRIVATE_STDERR")
+    message = reply["message"]
+    yield "event_shape", [init, {}, reply, result]
+    yield "event_kind", [init, dict(type="PRIVATE_KIND"), reply, result]
+    yield "event_system_status", [init, dict(type="system", subtype="status"), reply, result]
+    yield "event_system_other", [init, dict(type="system", subtype="PRIVATE_SUBTYPE"), reply, result]
+    yield "event_retry", [init, reply, dict(type="system", subtype="api_retry"), result]
+    yield "event_rate_status", [
+        init, dict(type="rate_limit_event", rate_limit_info=dict(status="PRIVATE_STATUS")), reply, result
+    ]
+    yield "event_parent_missing", [init, dict(type="assistant", message=message), result]
+    yield "event_parent", [init, dict(reply, parent_tool_use_id="PRIVATE_TOOL"), result]
+    yield "event_error_flags", [init, dict(reply, aborted=True), result]
+    other = dict(reply, message=dict(message, id="PRIVATE_ID"))
+    yield "event_message_id", [init, other, reply, result]
+    yield "event_message_shape", [init, dict(reply, message=dict(message, type="error")), result]
+    for stage, block in (
+        ("event_block_kind", dict(type="tool_use")),
+        ("event_block_payload", dict(type="redacted_thinking")),
+        ("event_empty_text", dict(type="thinking", thinking="PRIVATE_THOUGHT")),
+    ):
+        yield stage, [init, dict(reply, message=dict(message, content=[block])), result]
+
+
 class AdapterTests(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()
@@ -647,15 +673,17 @@ sys.exit({code})
             ("session", [init, dict(reply, session_id="other"), result]),
             ("init_policy", [dict(init, tools=["x"]), reply, result]),
             ("init_policy", [dict(init, mcp_servers=["x"]), reply, result]),
-            ("event_shape", [init, dict(type="user"), reply, result]),
-            ("event_shape", [init, dict(reply, aborted=True), result]),
-            ("event_shape", [init, dict(reply, parent_tool_use_id="x"), result]),
-            ("event_shape", [init, dict(reply, message=dict(message, type="error")), result]),
-            ("event_shape", [init, dict(reply, message=dict(message, is_error=True)), result]),
-            ("event_shape", [init, dict(reply, message=dict(message, stop_reason="max_tokens")), result]),
-            ("event_shape", [init, dict(reply, message=dict(message, id="other")), reply, result]),
-            ("event_shape", [init, dict(reply, message=dict(content=[dict(type="tool_use")])), result]),
-            ("event_shape", [init, reply, result, result]),
+            *claude_shape_cases(),
+            ("event_shape", [init, "null", reply, result]),
+            ("event_kind", [init, dict(type="user"), reply, result]),
+            ("event_kind", [init, reply, result, result]),
+            ("event_parent", [init, dict(reply, agent_id="PRIVATE_AGENT"), result]),
+            ("event_error_flags", [init, dict(reply, message=dict(message, is_error=True)), result]),
+            ("event_error_flags", [init, reply, dict(result, errors=None)]),
+            ("event_message_shape", [init, dict(reply, message=dict(message, stop_reason="max_tokens")), result]),
+            ("event_message_shape", [init, dict(reply, message=dict(message, content=[])), result]),
+            ("event_block_payload", [init, dict(reply, message=dict(content=[dict(type="text")])), result]),
+            ("event_empty_text", [init, reply, dict(result, result=" ")]),
             ("terminal", [init, reply]),
             ("terminal", [init, dict(reply, error="rate_limit"), result]),
             ("terminal", [init, dict(type="rate_limit_event", rate_limit_info=dict(status="rejected")), reply, result]),
@@ -684,6 +712,14 @@ sys.exit({code})
             self.expect_uncertain(self.invoke_claude_stream(
                 [init, reply, result], code=code, terminal=True
             ), stage)
+
+    def test_unrecognized_event_also_holds_apparent_quota_refusal(self):
+        init, *rest = claude_refusal()
+        unknown = dict(type="system", subtype="PRIVATE_SUBTYPE")
+        self.expect_uncertain(
+            self.invoke_claude_stream([init, unknown, *rest], code=1, terminal=True),
+            "event_system_other",
+        )
 
     def test_terminal_deadline_transport_and_size_are_not_terminal_rejections(self):
         args = ("claude", "--allow-remote", "--quota-events", "--terminal-events")

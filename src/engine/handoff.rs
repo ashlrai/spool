@@ -15,6 +15,31 @@ fn saved_writer(rec: &Record, step: u8) -> Result<Option<(&str, &Reply)>> {
     Ok(first)
 }
 
+// Only completed checks count. A reply waiting for verification on resume,
+// a quota stop, or a rejected proposal is not a failed verification attempt.
+fn repeating_writer(rec: &Record, step: u8) -> Result<Option<&str>> {
+    if step < 3 {
+        return Ok(None);
+    }
+    let failed = |n: u8| {
+        rec.events.iter().rev().any(|event| {
+            event["event"] == "check"
+                && event["detail"]["step"] == n
+                && event["detail"]["passed"] == false
+        })
+    };
+    if failed(step - 1)
+        && failed(step - 2)
+        && let Some((writer, last)) = saved_writer(rec, step - 1)?
+        && let Some((previous, earlier)) = saved_writer(rec, step - 2)?
+        && writer == previous
+        && last.edits == earlier.edits
+    {
+        return Ok(Some(writer));
+    }
+    Ok(None)
+}
+
 impl Engine<'_> {
     // A standalone successor has no required reviewers. Prefer the complete
     // handoff, then keep whole briefs in reader order, skipping oversized
@@ -159,11 +184,24 @@ impl Engine<'_> {
                 }
             })
             .collect();
+        // Reorder only the next funded solo retry. Different action names
+        // for the same writer do not help, and a costlier call cannot jump
+        // ahead. Normal eligibility and reservation checks still apply.
+        let repeated = if flexible && initial.readers.is_empty() {
+            repeating_writer(rec, step)?
+                .and_then(|id| pool.resources.get(id).map(|r| (id, r.units)))
+        } else {
+            None
+        };
         routes.sort_by_key(|(id, a)| {
             let key = &a.writer;
-            let group = &pool.groups[&pool.resources[key].group];
+            let resource = &pool.resources[key];
+            let group = &pool.groups[&resource.group];
             let deadline = ledger.usage.priority(pool, key, at);
+            let alternative =
+                repeated.is_some_and(|(writer, units)| key != writer && resource.units <= units);
             (
+                !alternative,
                 *id != &rec.action,
                 deadline.is_none(),
                 deadline.unwrap_or(u64::MAX),

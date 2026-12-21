@@ -484,28 +484,44 @@ def claude_result(text, code, *, strict=False, terminal=None):
     terminal.stage = "reply_size"
     require(len(result["result"].encode()) <= LIMIT)
 
-    terminal.stage = "event_shape"
     assistants = []
     texts = []
     retries = []
     status = None
     rejected = False
     for event in events[1:-1]:
-        if event["type"] == "rate_limit_event":
+        # Only fixed labels reach the controller. Select before indexing so
+        # missing fields have the same privacy boundary as unexpected values.
+        terminal.stage = "event_shape"
+        kind = event["type"]
+        if kind == "rate_limit_event":
+            terminal.stage = "event_rate_status"
             status = event["rate_limit_info"]["status"]
             require(status in ("allowed", "allowed_warning", "rejected"))
             rejected |= status == "rejected"
-        elif event["type"] == "system" and event["subtype"] == "api_retry":
+        elif kind == "system":
+            terminal.stage = "event_system_status" if event.get("subtype") == "status" else "event_system_other"
+            require(event["subtype"] == "api_retry")
+            terminal.stage = "event_retry"
             # A retry is not a terminal refusal. Earlier ambiguous failures
             # also preclude a pause, even if a later request hit a limit.
             require(not assistants)
             retries.append((event["error"], event["error_status"]))
         else:
-            require(event["type"] == "assistant" and event["parent_tool_use_id"] is None)
-            require(event.get("agent_id") is None and event.get("aborted", False) is False)
+            terminal.stage = "event_kind"
+            require(kind == "assistant")
+            terminal.stage = "event_parent_missing"
+            require("parent_tool_use_id" in event)
+            terminal.stage = "event_parent"
+            require(event["parent_tool_use_id"] is None and event.get("agent_id") is None)
+            terminal.stage = "event_error_flags"
+            require(event.get("aborted", False) is False)
+            terminal.stage = "event_message_shape"
             blocks = event["message"]["content"]
             require(isinstance(blocks, list) and blocks)
+            terminal.stage = "event_block_kind"
             require(all(b["type"] in ("text", "thinking", "redacted_thinking") for b in blocks))
+            terminal.stage = "event_block_payload"
             texts.extend(b["text"] for b in blocks if b["type"] == "text")
             assistants.append(event)
 
@@ -542,23 +558,29 @@ def claude_result(text, code, *, strict=False, terminal=None):
     if terminal.enabled:
         require(not retries and not rejected and not result.get("local_command"))
         require(result.get("structured_output") is None)
-        terminal.stage = "event_shape"
         # A single assistant message can arrive as separate thinking/text blocks.
         # Reject conflicting identities or evidence of an earlier failed attempt.
+        terminal.stage = "event_message_id"
         identity = assistants[0]["message"].get("id")
         require(identity is None or (isinstance(identity, str) and identity.strip()))
         messages = [event["message"] for event in assistants]
+        terminal.stage = "event_error_flags"
         for event in [*events, *messages]:
             require(event.get("error") is None and event.get("is_error", False) is False)
             require(event.get("api_error_status") is None and event.get("aborted", False) is False)
             require(event.get("errors", []) == [])
         for message in messages:
-            require(message.get("id") == identity and message.get("role", "assistant") == "assistant")
+            terminal.stage = "event_message_id"
+            require(message.get("id") == identity)
+            terminal.stage = "event_message_shape"
+            require(message.get("role", "assistant") == "assistant")
             require(message.get("type", "message") == "message")
             require(message.get("stop_reason") in (None, "end_turn"))
+            terminal.stage = "event_block_payload"
             for block in message["content"]:
                 field = "data" if block["type"] == "redacted_thinking" else block["type"]
                 require(isinstance(block[field], str))
+        terminal.stage = "event_empty_text"
         require(texts and result["result"].strip())
     terminal.stage = "text_mismatch"
     require(result["result"].strip() == "".join(texts).strip())

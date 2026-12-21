@@ -34,7 +34,9 @@ events = [
          stop_reason='end_turn',is_error=False,permission_denials=[],
          usage=dict(input_tokens=50,output_tokens=41))
 ]
-if mode == 'lost':
+if mode.startswith('['):
+    events = json.loads(mode)
+elif mode == 'lost':
     events.pop()
 elif mode == 'bad-usage':
     events[-1]['usage']['output_tokens'] = True
@@ -59,7 +61,7 @@ print(json.dumps(dict(brief='fixed',edits=dict(src='fixed'))))
 
 @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN to the built CLI")
 class TerminalPipeline(unittest.TestCase):
-    def setUp(self):
+    def prepare(self):
         self.spool = Path(os.environ["SPOOL_BIN"]).resolve(strict=True)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -134,6 +136,7 @@ class TerminalPipeline(unittest.TestCase):
         return json.loads(result.stdout)
 
     def exercise(self, mode):
+        self.prepare()
         (self.root / "mode").write_text(mode)
         args = ["queue", "work", "--all-in", "--live", "--learn"]
         first = self.cli(*args)["jobs"][0]
@@ -191,3 +194,10 @@ class TerminalPipeline(unittest.TestCase):
 
     def test_forged_status(self):
         self.held("forged", "proposal_shape")
+
+    def test_event_labels_survive_queue_and_trace_without_replay(self):
+        from test_worker import claude_shape_cases
+
+        for stage, stream in claude_shape_cases():
+            with self.subTest(stage=stage):
+                self.held(json.dumps(stream), stage)

@@ -146,6 +146,15 @@ including on resume. Spool skips outstanding reviews for the rejected
 writer's team on that attempt, preserving the budget for a successor.
 Other writers on the same account can still work.
 
+If a solo writer produces exactly the same file edits on two consecutive
+failed verification attempts, all-in prefers a different eligible solo
+writer for the next funded attempt. It first tries alternatives that cost
+no more units per call than the repeating writer. Writer IDs identify
+alternatives, even if two IDs point to the same underlying model. If no
+such writer fits, the usual route order still applies. This adds no
+attempts or budget. A mission needs at least three attempts to benefit.
+Team actions retain their required reviews.
+
 ## Implement a quota-aware worker
 
 A trusted adapter that has stopped with no successful result may exit
@@ -192,8 +201,17 @@ disagreement between the assistant text and the terminal response.
 
 Spool accepts only `deadline`, `transport`, `stream_decode`, `session`,
 `init_policy`, `event_shape`, `terminal`, `text_mismatch`, `usage`,
-`proposal_json`, `proposal_shape` and `reply_size`. The unknown event
-records elapsed milliseconds for that worker. Inspect `stage` on the
+`proposal_json`, `proposal_shape`, `reply_size` and the following
+more specific event labels.
+
+| Check | Fixed labels |
+| --- | --- |
+| Stream structure | `event_kind`, `event_system_status`, `event_system_other`, `event_retry`, `event_rate_status` |
+| Parent and error fields | `event_parent_missing`, `event_parent`, `event_error_flags` |
+| Reply identity and content | `event_message_id`, `event_message_shape`, `event_block_kind`, `event_block_payload`, `event_empty_text` |
+
+No event body, provider field values or session identifiers are copied
+into a diagnostic. The unknown event records elapsed milliseconds for that worker. Inspect `stage` on the
 held job, or use `spool trace q-JOB` for per-worker events. The diagnostic
 cannot authorize a retry, handoff, refund or settlement. Missing or
 malformed evidence leaves the reservation held.

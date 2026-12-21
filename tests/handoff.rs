@@ -45,6 +45,13 @@ if mode == "lost":
 if mode == "text":
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(0)
+if mode in ('repeat', 'progress'):
+    feedback = json.loads(data["feedback"])
+    assert feedback["hints"] == ["PRIVATE_HINT"]
+    previous = feedback.get("previous_edits", {}).get("code")
+    content = "wrong" if mode == "repeat" else {None:"wrong", "wrong":"different", "different":"fixed"}[previous]
+    print(json.dumps(dict(brief=feedback["stage"], edits=dict(code=content))))
+    sys.exit(0)
 assert data["briefs"] == ([] if mode == 'solo' else ["PRIVATE_REVIEW"])
 feedback = json.loads(data["feedback"])
 assert feedback["hints"] == ["PRIVATE_HINT"]
@@ -158,6 +165,110 @@ impl Fixture {
         fs::write(f.dir.path().join("backup"), "solo").unwrap();
         f
     }
+
+    fn repeated_solo() -> Self {
+        let mut f = Self::new();
+        f.pool["groups"]["first"]["billing"] = json!("local");
+        f.pool["groups"]["second"]["billing"] = json!("local");
+        f.pool["default"] = json!("solo");
+        f.pool["actions"]["solo"] = json!({"writer":"primary"});
+        // The same writer behind a different action is not an alternative.
+        f.pool["actions"]["duplicate"] = json!({"writer":"primary"});
+        f.mission["allow_resources"] = json!(["primary", "backup"]);
+        f.mission["attempts"] = json!(3);
+        f.mission["budget"] = json!(3);
+        fs::write(f.dir.path().join("primary"), "repeat").unwrap();
+        fs::write(f.dir.path().join("backup"), "solo").unwrap();
+        f
+    }
+}
+
+#[test]
+fn two_identical_failed_edits_prefer_another_solo_writer_for_the_next_attempt() {
+    let f = Fixture::repeated_solo();
+    let out = f.run(0);
+    assert_eq!(out["status"], "verified");
+    assert_eq!(out["action"], "solo");
+    assert_eq!(out["writer"], "backup");
+    assert_eq!(out["handoffs"], 1);
+    assert_eq!(out["units"], 3);
+    assert_eq!(f.resume(0), out);
+    assert_eq!(f.calls(), "primary\nprimary\nbackup\n");
+    assert_eq!(f.cli(&["usage"], 0)["spent"], json!({"first":2,"second":1}));
+}
+
+#[test]
+fn an_identical_edit_from_a_different_writer_resets_the_preference() {
+    let mut f = Fixture::repeated_solo();
+    f.mission["attempts"] = json!(4);
+    f.mission["budget"] = json!(4);
+    fs::write(f.dir.path().join("backup"), "repeat").unwrap();
+    let out = f.run(1);
+    assert_eq!(out["status"], "failed");
+    assert_eq!(out["handoffs"], 1);
+    assert_eq!(out["units"], 4);
+    assert_eq!(f.calls(), "primary\nprimary\nbackup\nprimary\n");
+}
+
+#[test]
+fn repeated_edits_never_expand_authority_or_require_an_alternative() {
+    for case in [
+        "pin",
+        "cost",
+        "cap",
+        "context",
+        "offline",
+        "allowlist",
+        "review",
+    ] {
+        let mut f = Fixture::repeated_solo();
+        match case {
+            "pin" => {}
+            "cost" => {
+                f.pool["resources"]["backup"]["units"] = json!(2);
+                f.mission["budget"] = json!(4);
+            }
+            "cap" => f.pool["actions"]["next"]["max_attempts"] = json!(2),
+            "context" => f.pool["resources"]["backup"]["context_bytes"] = json!(140),
+            "offline" => fs::write(f.dir.path().join("backup.offline"), "").unwrap(),
+            "allowlist" => f.mission["allow_resources"] = json!(["primary"]),
+            "review" => {
+                f.mission["allow_resources"] = json!(["primary", "backup", "review"]);
+                f.pool["actions"]["next"]["readers"] = json!(["review"]);
+            }
+            _ => unreachable!(),
+        }
+        let out = if case == "pin" {
+            f.cli(
+                &["run", "mission.json", "--id", "live", "--action", "solo"],
+                1,
+            )
+        } else {
+            f.run(1)
+        };
+        assert_eq!(out["status"], "failed", "{case}");
+        assert_eq!(out["units"], 3, "{case}");
+        assert_eq!(out["handoffs"], 0, "{case}");
+        assert_eq!(f.calls(), "primary\nprimary\nprimary\n", "{case}");
+    }
+}
+
+#[test]
+fn distinct_failed_edits_or_a_required_team_keep_the_original_route() {
+    let f = Fixture::repeated_solo();
+    fs::write(f.dir.path().join("primary"), "progress").unwrap();
+    assert_eq!(f.run(0)["status"], "verified");
+    assert_eq!(f.calls(), "primary\nprimary\nprimary\n");
+
+    let mut f = Fixture::repeated_solo();
+    f.pool["default"] = json!("team");
+    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+    f.mission["budget"] = json!(6);
+    assert_eq!(f.run(1)["units"], 6);
+    assert_eq!(
+        f.calls(),
+        "review\nprimary\nreview\nprimary\nreview\nprimary\n"
+    );
 }
 
 #[test]
