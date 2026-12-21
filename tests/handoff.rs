@@ -13,6 +13,9 @@ if key == 'check':
     print(json.dumps({"version":1, "failed":["repair"]}))
     sys.exit(1)
 if '--probe' in sys.argv:
+    if (root/'after-primary').exists():
+        with (root/'retry-probes').open('a') as log:
+            print(key, file=log)
     if (root/(key + '.offline')).exists():
         print(json.dumps(dict(version=1, state="unavailable", evidence="worker_unavailable")))
         sys.exit(0)
@@ -23,9 +26,31 @@ with (root/'calls').open('a') as out:
     out.write(key + '\n')
 if key in ('review', 'long') and not (root/key).exists():
     brief = "PRIVATE_REVIEW" if key == 'review' else 'PRIVATE_LONG' + '"☃' * 300
+    if (root/'fresh').exists() and json.loads(data["feedback"])["stage"] == "retry":
+        brief = "PRIVATE_RETRY_REVIEW"
+        if (root/'competitor.json').exists():
+            # Submit the competing job *inside* the wave and wait until
+            # the scheduler has considered it. No timing-based ordering.
+            import subprocess, time
+            state = root/'.spool'
+            ledger = (state/'capacity.json').read_bytes()
+            (root/'inflight').write_bytes(ledger)
+            subprocess.run([(root/'binary').read_text(), 'queue', 'add', 'competitor.json', '--id', 'late'],
+                           cwd=root, stdout=subprocess.DEVNULL, timeout=5, check=True)
+            receipt = state/'queue/jobs/late/receipt.json'
+            deadline = time.monotonic()+8
+            while time.monotonic() < deadline:
+                status = json.loads(receipt.read_bytes())['status']
+                if status != 'queued':
+                    (root/'contender').write_text(status)
+                    break
+                time.sleep(.02)
     print(json.dumps(dict(brief=brief, edits={})))
     sys.exit(0)
 mode = (root/key).read_text()
+if key == 'primary' and (root/'drop-review').exists():
+    (root/'review.offline').touch()
+    (root/'after-primary').touch()
 if mode == 'wrong-then-stop':
     mode = 'wrong' if json.loads(data["feedback"])["stage"] == "baseline" else "stop"
 if mode.startswith("receipt:"):
@@ -61,8 +86,9 @@ if mode in ('repeat', 'progress', 'alternate'):
             edits["spare"] = data["files"]["spare"]
     print(json.dumps(dict(brief=feedback["stage"], edits=edits)))
     sys.exit(0)
-assert data["briefs"] == ([] if mode == 'solo' else ["PRIVATE_REVIEW"])
 feedback = json.loads(data["feedback"])
+review = "PRIVATE_RETRY_REVIEW" if (root/'fresh').exists() and feedback["stage"] == "retry" else "PRIVATE_REVIEW"
+assert data["briefs"] == ([] if mode == 'solo' else [review])
 assert feedback["hints"] == ["PRIVATE_HINT"]
 if feedback["stage"] == "retry":
     assert feedback["previous_edits"]["code"] == "wrong"
@@ -169,6 +195,16 @@ impl Fixture {
         });
         f.mission["budget"] = json!(3);
         f.mission["attempts"] = json!(1);
+        f
+    }
+
+    fn fresh_retry() -> Self {
+        let mut f = Self::mirrored_team();
+        f.mission["attempts"] = json!(2);
+        f.mission["budget"] = json!(4);
+        f.pool["groups"]["first"]["limit"] = json!(1);
+        fs::write(f.dir.path().join("primary"), "wrong").unwrap();
+        fs::write(f.dir.path().join("fresh"), "").unwrap();
         f
     }
 
@@ -1275,4 +1311,198 @@ fn forecast_rechecks_reader_expiry_and_backup_meter_freshness_without_polling() 
     assert_eq!(limited["alternatives"]["next"]["recheck_by"], at + 120);
     assert_eq!(fs::read(path).unwrap(), ledger);
     assert_eq!(fs::read_to_string(polls).unwrap(), "poll\n");
+}
+
+#[test]
+fn queue_allows_a_fresh_review_for_the_backup_after_primary_exhaustion() {
+    for stopped in [false, true] {
+        let mut f = Fixture::fresh_retry();
+        if stopped {
+            f.pool["groups"]["first"]["limit"] = json!(20);
+            f.mission["budget"] = json!(5);
+            fs::write(f.dir.path().join("primary"), "stop").unwrap();
+            fs::write(f.dir.path().join("backup"), "wrong").unwrap();
+        }
+        f.cli(&["queue", "add", "mission.json", "--id", "retry"], 0);
+        let work = ["queue", "work", "--all-in", "--live"];
+        let job = &f.cli(&work, 0)["jobs"][0];
+        assert_eq!(job["status"], "verified", "{job}");
+        assert_eq!(job["action"], "team");
+        assert_eq!(job["writer"], "backup");
+        assert_eq!(job["handoffs"], if stopped { 2 } else { 1 });
+        assert_eq!(job["units"], f.mission["budget"]);
+        assert!(f.invoke(&["queue", "patch", "retry"], 0).contains("+fixed"));
+        assert_eq!(f.cli(&work, 0)["finished"], 0);
+        assert_eq!(
+            f.calls(),
+            if stopped {
+                "review\nprimary\nbackup\nreview\nbackup\n"
+            } else {
+                "review\nprimary\nreview\nbackup\n"
+            }
+        );
+        let usage = f.cli(&["usage"], 0);
+        assert_eq!(
+            usage["spent"],
+            json!({"cpu":2,"first":1,"second":if stopped {2} else {1}})
+        );
+        assert_eq!(usage["pending"], json!({}));
+    }
+}
+
+#[test]
+fn in_flight_retry_projects_the_backup_without_charging_it() {
+    let mut f = Fixture::fresh_retry();
+    f.pool["groups"]["second"]["limit"] = json!(1);
+    f.mission["timeout_ms"] = json!(20000);
+    let root = f.dir.path();
+    let mut other = f.mission.clone();
+    other["allow_resources"] = json!(["review", "backup"]);
+    other["goal"] = json!("other repair");
+    fs::write(root.join("competitor.json"), other.to_string()).unwrap();
+    fs::write(root.join("binary"), env!("CARGO_BIN_EXE_spool")).unwrap();
+    f.cli(&["queue", "add", "mission.json", "--id", "first"], 0);
+    let work = f.cli(&["queue", "work", "--all-in", "--live", "--jobs", "2"], 0);
+    assert_eq!(
+        fs::read_to_string(root.join("contender")).unwrap(),
+        "blocked"
+    );
+    let ledger: Value = serde_json::from_slice(&fs::read(root.join("inflight")).unwrap()).unwrap();
+    assert_eq!(ledger["pending"]["q-first"]["role"], "reader");
+    assert_eq!(ledger["spent"], json!({"cpu":2,"first":1}));
+    assert_eq!(work["counts"], json!({"verified":1,"blocked":1}), "{work}");
+    assert_eq!(f.cli(&["queue", "status", "first"], 0)["writer"], "backup");
+    assert_eq!(f.calls(), "review\nprimary\nreview\nbackup\n");
+    assert_eq!(f.cli(&["usage"], 0)["spent"]["second"], 1);
+}
+
+#[test]
+fn an_offline_shared_reader_is_probed_just_once_for_multiple_successors() {
+    let mut f = Fixture::fresh_retry();
+    f.pool["resources"]["third"] = f.pool["resources"]["backup"].clone();
+    f.pool["resources"]["third"]["command"][4] = json!("third");
+    f.pool["actions"]["z"] = json!({"writer":"third","readers":["review"]});
+    let root = f.dir.path();
+    fs::write(root.join("drop-review"), "").unwrap();
+    let got = f.run(1);
+    assert_eq!(got["status"], "paused");
+    assert_eq!(f.calls(), "review\nprimary\n");
+    let log = fs::read_to_string(root.join("retry-probes")).unwrap();
+    assert_eq!(log.lines().filter(|v| *v == "review").count(), 1);
+    assert!(!log.lines().any(|v| matches!(v, "primary" | "third")));
+    fs::remove_file(root.join("review.offline")).unwrap();
+    assert_eq!(f.resume(0)["status"], "verified");
+}
+
+#[test]
+fn fresh_review_waits_for_a_live_backup_that_can_cover_the_remaining_budget() {
+    let mut f = Fixture::fresh_retry();
+    f.pool["resources"]["primary"]["units"] = json!(2);
+    f.pool["groups"]["first"]["limit"] = json!(2);
+    f.mission["budget"] = json!(5);
+    let offline = f.dir.path().join("backup.offline");
+    fs::write(&offline, "").unwrap();
+    let paused = f.run(1);
+    assert_eq!(paused["status"], "paused");
+    assert_eq!(paused["units"], 3);
+    assert_eq!(paused["handoffs"], 0);
+    assert_eq!(f.calls(), "review\nprimary\n");
+    fs::remove_file(offline).unwrap();
+    let done = f.resume(0);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["units"], 5);
+    assert_eq!(f.resume(0), done);
+    assert_eq!(f.calls(), "review\nprimary\nreview\nbackup\n");
+}
+
+#[test]
+fn a_missing_api_grant_on_resume_cannot_retire_an_unfinished_review() {
+    let mut f = Fixture::mirrored_team();
+    f.mission["allow_resources"] = json!(["review", "primary"]);
+    f.pool["groups"]["first"]["billing"] = json!("api");
+    f.pool["windows"] = json!({"short":{"kind":"periodic","limit":1,"seconds":1}});
+    f.pool["groups"]["cpu"]["windows"] = json!(["short"]);
+    fs::write(f.dir.path().join("review"), "stop").unwrap();
+    fs::write(f.dir.path().join("primary"), "fixed").unwrap();
+    let granted = |op, code| {
+        f.cli(
+            &[
+                op,
+                "mission.json",
+                "--id",
+                "live",
+                "--live",
+                "--all-in",
+                "--allow",
+                "api",
+            ],
+            code,
+        )
+    };
+    let paused = granted("run", 1);
+    assert_eq!(paused["status"], "paused");
+    assert_eq!(paused["units"], 1);
+    fs::remove_file(f.dir.path().join("review")).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    // The reader recovered, but paying it still requires a permitted writer.
+    assert_eq!(f.resume(1), paused);
+    assert_eq!(f.calls(), "review\n");
+    let done = granted("resume", 0);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["units"], 3);
+    assert_eq!(f.calls(), "review\nreview\nprimary\n");
+}
+
+#[test]
+fn a_live_backup_without_probe_support_cannot_keep_an_exhausted_route_paused() {
+    for fresh in [false, true] {
+        let mut f = if fresh {
+            Fixture::fresh_retry()
+        } else {
+            Fixture::mirrored_team()
+        };
+        f.pool["groups"]["first"]["limit"] = json!(1);
+        f.pool["resources"]["backup"]["probe"] = json!(false);
+        let out = f.run(1);
+        assert_eq!(out["status"], "failed", "fresh review needed: {fresh}");
+        assert_eq!(out["units"], 2);
+        assert!(
+            f.invoke(&["trace", "live"], 0)
+                .contains("capacity_exhausted")
+        );
+        assert_eq!(f.resume(1), out);
+        assert_eq!(f.calls(), "review\nprimary\n");
+    }
+    // Offline mode can still use a worker that has no probe protocol.
+    let mut f = Fixture::fresh_retry();
+    f.pool["resources"]["backup"]["probe"] = json!(false);
+    let out = f.cli(&["run", "mission.json", "--id", "test", "--all-in"], 0);
+    assert_eq!(out["status"], "verified");
+    assert_eq!(f.calls(), "review\nprimary\nreview\nbackup\n");
+}
+
+#[test]
+fn fresh_review_cannot_be_funded_by_an_ineligible_backup() {
+    for case in ["identity", "budget", "cap", "shared", "scope"] {
+        let mut f = Fixture::fresh_retry();
+        match case {
+            "identity" => {
+                f.pool["resources"]["other-review"] = f.pool["resources"]["review"].clone();
+                f.pool["actions"]["next"]["readers"] = json!(["other-review"]);
+            }
+            "budget" => f.pool["resources"]["backup"]["units"] = json!(2),
+            "cap" => f.pool["actions"]["next"]["max_attempts"] = json!(1),
+            "shared" => {
+                // The reviewer alone fits, but the complete pair cannot fit.
+                f.pool["resources"]["backup"]["group"] = json!("cpu");
+                f.pool["groups"]["cpu"]["limit"] = json!(2);
+            }
+            _ => f.mission["allow_resources"] = json!(["review", "primary"]),
+        }
+        let out = f.run(1);
+        assert_eq!(out["status"], "failed", "{case}");
+        assert_eq!(out["units"], 2, "{case}");
+        assert_eq!(f.resume(1), out);
+        assert_eq!(f.calls(), "review\nprimary\n", "{case}");
+    }
 }

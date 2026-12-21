@@ -7,7 +7,7 @@ fn percent(bps: u64) -> String {
     format!("{}.{:02}%", bps / 100, bps % 100)
 }
 
-fn countdown(seconds: u64) -> String {
+pub(crate) fn countdown(seconds: u64) -> String {
     match seconds {
         0 => "due".into(),
         1..60 => format!("{seconds}s"),

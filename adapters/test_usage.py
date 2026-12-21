@@ -16,6 +16,7 @@ STAMP = datetime.fromtimestamp(RESET, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ
 PRIVATE = "PRIVATE_PROVIDER_VALUE"
 CLAUDE = ("claude", "--map", "five_hour=short")
 CODEX = ("codex", "--map", "primary=short")
+CODEX_INVENTORY = ("codex", "--inventory", "--limit-id", "codex")
 GOOGLE = ("antigravity", "--map", "bucket=short")
 AGY = ("agy", "--group", "Gemini Models", "--map", "5h=short")
 INVENTORY = ("agy", "--inventory")
@@ -135,6 +136,10 @@ assert sys.stdin.read() == ""
             % report,
         )
         self.check(PRIVATE, *CODEX, "--limit-id", "codex", "--fetch", short=4500)
+        self.assertEqual(
+            self.codex_inventory(PRIVATE, "--fetch"),
+            {"recommended_track": "codex", "primary": {"remaining_bps": 4500, "reset_at": RESET}},
+        )
         self.assertTrue((home / "finished").is_file())
         self.assertFalse(Path((home / "called").read_text()).exists())
 
@@ -164,6 +169,10 @@ print(json.dumps(%r))
         self.reject(PRIVATE, *CLAUDE, "--fetch")
         self.reject(PRIVATE, *GOOGLE, "--fetch")
         self.reject(PRIVATE, *CODEX)
+        self.reject({}, "codex", "--inventory", "--limit-id", PRIVATE, "--fetch")
+        self.reject({}, *CODEX_INVENTORY, "--require-complete", "--fetch")
+        self.reject({}, "codex", "--map", "secondary=week", "--require-complete", "--fetch")
+        self.reject({}, *CLAUDE, "--require-complete")
         self.assertFalse((home / "called").exists())
 
     def test_invalid_replies_fail_without_logging(self):
@@ -248,6 +257,103 @@ time.sleep(10)
         self.reject(dict(rpc, error=PRIVATE), *CODEX)
         other["limitId"] = "wrong"
         self.reject(rpc, *CODEX, "--limit-id", "other")
+
+    def codex_inventory(self, data, *args):
+        before = int(time.time())
+        result = self.invoke(data, *CODEX_INVENTORY, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        self.assertNotIn(PRIVATE.encode(), result.stdout)
+        report = json.loads(result.stdout)
+        self.assertEqual(report.pop("version"), 1)
+        self.assertEqual(report.pop("source"), "codex")
+        stamp = report.pop("observed_at")
+        self.assertIs(type(stamp), int)
+        self.assertLessEqual(before, stamp)
+        self.assertLessEqual(stamp, int(time.time()))
+        return report
+
+    def test_codex_complete_primary_accepts_weekly_but_no_extra_gate(self):
+        primary = {"usedPercent": 15, "resetsAt": RESET, "windowDurationMins": 10080}
+        single = {"limitId": "codex", "primary": primary, "credits": {"balance": PRIVATE}}
+        strict = (*CODEX, "--limit-id", "codex", "--require-complete")
+        for row in (single, dict(single, secondary=None)):
+            data = {"rateLimits": row, "accountId": PRIVATE}
+            self.check(data, *strict, short=8500)
+            self.assertEqual(self.codex_inventory(data), {
+                "recommended_track": "codex",
+                "primary": {"remaining_bps": 8500, "reset_at": RESET, "duration_minutes": 10080},
+            })
+            self.reject(data, *strict, "--map", "secondary=week")
+
+        for secondary in ({"usedPercent": 100, "resetsAt": RESET}, primary, False, {}, PRIVATE):
+            dual = dict(single, secondary=secondary)
+            for default, named in ((dual, single), (single, dual), (dual, dual)):
+                data = {"rateLimits": default, "rateLimitsByLimitId": {"codex": named}}
+                self.reject(data, *strict)
+                self.check(data, *CODEX, "--limit-id", "codex", short=8500)
+        # A different bucket can neither add a constraint nor supply a missing one.
+        data = {"rateLimits": dict(dual, limitId="other"), "rateLimitsByLimitId": {"codex": single}}
+        self.check(data, *strict, short=8500)
+        self.assertEqual(self.codex_inventory(data)["recommended_track"], "codex")
+
+    def test_codex_inventory_and_admission_agree_on_dual_limits(self):
+        primary = {"usedPercent": 50, "resetsAt": RESET}
+        week = {"usedPercent": 100, "resetsAt": RESET + 1, "windowDurationMins": 10080}
+        named = {"primary": primary, "secondary": week}
+        default = {
+            "limitId": "codex",
+            "primary": dict(primary, usedPercent=0, windowDurationMins=300),
+            "secondary": dict(week, usedPercent=0, resetsAt=RESET),
+        }
+        data = {"id": PRIVATE, "result": {"rateLimits": default, "rateLimitsByLimitId": {"codex": named}}}
+        dual = (*CODEX, "--limit-id", "codex", "--require-complete", "--map", "secondary=week")
+        self.check(data, *dual, short=5000, week=0)
+        self.assertEqual(self.codex_inventory(data), {
+            "recommended_track": "codex-dual",
+            "primary": {"remaining_bps": 5000, "reset_at": RESET, "duration_minutes": 300},
+            "secondary": {"remaining_bps": 0, "reset_at": RESET, "duration_minutes": 10080},
+        })
+        for bad in (
+            {"primary": primary}, dict(named, secondary=None),
+            dict(named, secondary=dict(week, disabled=True)),
+            dict(named, secondary=dict(week, resetsAt=1)),
+            dict(named, secondary=dict(week, windowDurationMins=60)),
+            dict(named, spendControlReached=True),
+        ):
+            data["result"]["rateLimitsByLimitId"]["codex"] = bad
+            self.reject(data, *dual)
+            self.reject(data, *CODEX_INVENTORY)
+        self.reject({"rateLimits": dict(default, limitId=PRIVATE)}, *CODEX_INVENTORY)
+
+    def test_codex_strict_views_require_the_same_windows_in_either_order(self):
+        primary = {"usedPercent": 15, "resetsAt": RESET}
+        week = {"usedPercent": 100, "resetsAt": RESET}
+        single = {"limitId": "codex", "primary": primary}
+        dual = dict(single, secondary=week)
+        strict = (*CODEX, "--limit-id", "codex", "--require-complete")
+        both = (*strict, "--map", "secondary=week")
+        for partial in (
+            single, dict(single, secondary=None),
+            {"limitId": "codex", "secondary": week}, dict(dual, primary=None),
+        ):
+            for default, named in ((partial, dual), (dual, partial)):
+                data = {"rateLimits": default, "rateLimitsByLimitId": {"codex": named}}
+                with self.subTest(default=default, named=named):
+                    self.reject(data, *both)
+                    self.reject(data, *CODEX_INVENTORY)
+
+        # Null and omitted secondaries both describe a primary-only profile.
+        empty = dict(single, secondary=None)
+        for default, named in ((empty, single), (single, empty)):
+            data = {"rateLimits": default, "rateLimitsByLimitId": {"codex": named}}
+            self.check(data, *strict, short=8500)
+            self.assertEqual(self.codex_inventory(data)["recommended_track"], "codex")
+
+        # Explicit legacy mappings still use a window omitted by the other view.
+        data = {"rateLimits": single, "rateLimitsByLimitId": {"codex": dual}}
+        self.check(data, *CODEX, "--limit-id", "codex", "--map", "secondary=week",
+                   short=8500, week=0)
 
     def test_codex_block_overrides_positive_weekly_balance(self):
         primary = {"windowDurationMins": 10080, "usedPercent": 1, "resetsAt": RESET}
@@ -502,7 +608,7 @@ print(json.dumps(%r))
         home = self.fake_cli("agy", "raise SystemExit(2)")
         for extra in (("--map", "5h=a"), ("--limit-id", "a"), ("--group", PRIVATE)):
             self.reject({}, *INVENTORY, "--fetch", *extra)
-        self.reject({}, "codex", "--inventory", "--fetch")
+        self.reject({}, *INVENTORY, "--require-complete", "--fetch")
         self.reject({}, "antigravity", "--inventory")
         self.assertFalse((home / "called").exists())
 

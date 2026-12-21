@@ -1,0 +1,511 @@
+//! Time-limited benefits are *priorities*. Neither a marketing message,
+//! multiplier nor a button ever authorizes one more dispatch. Only an
+//! independently collected balance can do that.
+use crate::{
+    meter,
+    spec::{Map, Pool, hash, unique_map},
+    store::{self, Ledger, lock, now, save},
+    transport::{self, PYTHON},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{fs, io::Read, path::Path};
+
+const VALID: u64 = 900;
+const FINAL_WINDOW: u64 = 1800;
+const WEEK: &str = "claude-week";
+const PANEL: &str = include_str!("../adapters/claude_panel.swift");
+const NORMALIZE: &str = include_str!("../adapters/offers.py");
+const DASHBOARD: &str = include_str!("../adapters/dashboard.py");
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Read the signed-in Claude Usage dialog and compare to Claude Code (macOS).
+    #[arg(long)]
+    pub refresh: bool,
+    /// Authorize a free weekly reset only after two matching, eligible observations.
+    #[arg(long, requires = "refresh", requires = "all_in")]
+    redeem_free: bool,
+    /// Allow the reader to open a dedicated Chrome usage window if absent.
+    #[arg(long, requires = "refresh")]
+    open_usage: bool,
+    /// Accept a normalized snapshot from a pool-bound browser reader.
+    #[arg(
+        long,
+        requires = "pool_sha256",
+        conflicts_with = "refresh",
+        hide = true
+    )]
+    capture: bool,
+    #[arg(long, requires = "capture", hide = true)]
+    pool_sha256: Option<String>,
+    #[arg(long)]
+    all_in: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Reading {
+    remaining_bps: u16,
+    reset_at: u64,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Panel {
+    version: u8,
+    observed_at: u64,
+    remaining_bps: u16,
+    reset_at: u64,
+    boost_until: Option<u64>,
+    weekly_expires_at: Option<u64>,
+    holiday_weekly: bool,
+    #[serde(deserialize_with = "unique_map")]
+    duet: Map<Reading>,
+}
+impl Panel {
+    fn valid(&self, at: u64) -> bool {
+        let future = |end: u64, days| end > at && end - at <= days * 86400u64;
+        self.version == 1
+            && self.observed_at <= at
+            && at - self.observed_at <= 30
+            && self.remaining_bps <= 10_000
+            && future(self.reset_at, 7u64)
+            && self.boost_until.is_none_or(|t| future(t, 100))
+            && self.weekly_expires_at.is_none_or(|t| future(t, 100))
+            && (!self.holiday_weekly
+                || self
+                    .weekly_expires_at
+                    .zip(self.boost_until)
+                    .is_some_and(|(a, b)| a <= b))
+            && (self.duet.is_empty()
+                || self.duet.len() == 2
+                    && self.duet.iter().all(|(k, r)| {
+                        r.remaining_bps <= 10_000
+                            && match k.as_str() {
+                                "duet-week" => future(r.reset_at, 7),
+                                "duet-day" => future(r.reset_at, 1),
+                                _ => false,
+                            }
+                    }))
+    }
+    fn due(&self, at: u64) -> bool {
+        self.weekly_expires_at.is_some_and(|end| {
+            // A near natural reset takes precedence if there is time to
+            // use a fresh week before this offer will lapse.
+            let imminent = end.saturating_sub(at) <= FINAL_WINDOW;
+            end > at + 25
+                && self.remaining_bps < 10000
+                && (self.remaining_bps == 0 || imminent)
+                && (self.reset_at > at + 300 || self.reset_at >= end)
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Evidence {
+    pool_sha256: String,
+    observed_at: u64,
+    remaining_bps: u16,
+    reset_at: u64,
+    weekly_expires_at: Option<u64>,
+    boost_until: Option<u64>,
+    holiday_weekly: bool,
+    matched: bool,
+    duet: bool,
+    source: String,
+    #[serde(default)]
+    ready_since: Option<u64>,
+    #[serde(default)]
+    claim: Option<Claim>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Claim {
+    requested_at: u64,
+    expires_at: u64,
+    reset_at: u64,
+    prior_bps: u16,
+    #[serde(default, deserialize_with = "unique_map")]
+    companions: Map<Reading>,
+    status: String,
+}
+
+impl Evidence {
+    fn fresh(&self, at: u64) -> bool {
+        at.checked_sub(self.observed_at).is_some_and(|n| n < VALID)
+    }
+    fn unspent(&self) -> bool {
+        self.claim
+            .as_ref()
+            .is_none_or(|c| Some(c.expires_at) != self.weekly_expires_at)
+    }
+    pub(crate) fn hold(&self, group: &str, at: u64) -> Option<u64> {
+        let c = self.claim.as_ref()?;
+        let end = c.requested_at.saturating_add(90);
+        (group == "claude" && c.requested_at <= at && end > at && c.status != "observed")
+            .then_some(end)
+    }
+    pub(crate) fn deadline(&self, pool: &Pool, id: &str, at: u64) -> Option<u64> {
+        if !matches!(id, "claude-week" | "claude-short" | "fable")
+            || !self.matched
+            || !self.fresh(at)
+            || self.reset_at <= at
+            || !account(pool)
+            || hash(pool).ok().as_deref() != Some(&self.pool_sha256)
+        {
+            return None;
+        }
+        let scope = id == WEEK || self.holiday_weekly;
+        self.weekly_expires_at
+            .filter(|_| scope && self.unspent())
+            .into_iter()
+            .chain(self.boost_until)
+            .filter(|&end| end > at)
+            .min()
+    }
+    // At most one recovery per covered meter for a claimed reset. The
+    // normal collector still requires two independent samples and withholds
+    // every known debit. A rendered success message cannot replenish it.
+    pub(crate) fn returned(
+        &self,
+        id: &str,
+        seen: u64,
+        bps: u16,
+        reset: u64,
+        previous: Option<u64>,
+        pool: &[u8; 32],
+    ) -> Option<u64> {
+        let c = self.claim.as_ref()?;
+        let (before, period) = match id {
+            WEEK => (c.prior_bps, c.reset_at),
+            "claude-short" | "fable" => {
+                let reading = c.companions.get(id)?;
+                (reading.remaining_bps, reading.reset_at)
+            }
+            _ => return None,
+        };
+        (matches!(c.status.as_str(), "submitted" | "observed")
+            && c.requested_at < seen
+            && seen <= c.requested_at.saturating_add(3600)
+            && previous.is_none_or(|t| t < c.requested_at)
+            && period == reset
+            && seen < period
+            && bps >= 9500
+            && bps > before
+            && self.pool_sha256
+                == format!("{:x}", sha2::digest::Output::<sha2::Sha256>::from(*pool)))
+        .then_some(c.requested_at)
+    }
+    fn state(&self, at: u64) -> &str {
+        if let Some(c) = &self.claim
+            && (self.weekly_expires_at.is_none() || self.weekly_expires_at == Some(c.expires_at))
+            && c.reset_at > at
+        {
+            return &c.status;
+        }
+        if !self.fresh(at) {
+            return "stale";
+        }
+        if !self.matched {
+            return "unmatched";
+        }
+        if let Some(end) = self.weekly_expires_at {
+            if end <= at {
+                return "expired";
+            }
+            if let Some(t) = self.ready_since {
+                return if self.observed_at >= t + 30 {
+                    "ready"
+                } else {
+                    "confirming"
+                };
+            }
+            return "available";
+        }
+        if self.boost_until.is_some_and(|t| t > at) {
+            "boost"
+        } else {
+            "none"
+        }
+    }
+}
+fn account(pool: &Pool) -> bool {
+    pool.groups
+        .get("claude")
+        .is_some_and(|g| g.billing == "subscription" && g.windows.iter().any(|id| id == WEEK))
+}
+fn matched(pool: &Pool, l: &Ledger, p: &Panel, at: u64) -> bool {
+    if !account(pool) || l.unavailable.contains(WEEK) {
+        return false;
+    }
+    let data = l.usage.report(pool, at);
+    let row = &data[WEEK];
+    row["error"].is_null()
+        && row["reset_at"] == p.reset_at
+        && row["observed_remaining_bps"] == p.remaining_bps
+        && row["observed_at"]
+            .as_u64()
+            .is_some_and(|t| at.saturating_sub(t) <= 90 && t <= at)
+}
+fn idle(l: &Ledger) -> bool {
+    !l.pending
+        .values()
+        .any(|r| r.groups.iter().any(|g| g == "claude"))
+}
+fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Result<Evidence> {
+    ensure!(p.valid(at), "expired or malformed usage panel");
+    let signature = hash(pool)?;
+    let old = l
+        .claude_offer
+        .as_ref()
+        .filter(|e| e.pool_sha256 == signature);
+    ensure!(
+        old.is_none_or(|e| e.observed_at <= p.observed_at),
+        "out of order offer"
+    );
+    let coupled = matched(pool, l, p, at);
+    let mut claim = old.and_then(|e| e.claim.clone());
+    if let Some(c) = claim.as_mut()
+        && c.status != "review"
+        && coupled
+        && p.observed_at > c.requested_at
+        && p.reset_at == c.reset_at
+        && p.remaining_bps >= 9500
+        && p.remaining_bps > c.prior_bps
+        && p.weekly_expires_at != Some(c.expires_at)
+    {
+        c.status = "observed".into()
+    }
+    let ready_since =
+        if native && coupled && p.due(at) && idle(l) && meter::collected_by(pool, "claude", WEEK) {
+            Some(
+                old.filter(|e| {
+                    e.fresh(at)
+                        && e.matched
+                        && e.source == "macos"
+                        && e.reset_at == p.reset_at
+                        && e.weekly_expires_at == p.weekly_expires_at
+                        && e.remaining_bps >= p.remaining_bps
+                })
+                .and_then(|e| e.ready_since)
+                .unwrap_or(p.observed_at),
+            )
+        } else {
+            None
+        };
+    let duet = coupled
+        && !p.duet.is_empty()
+        && meter::duet(pool, l, at, p.observed_at, &json!(p.duet)).is_ok();
+    Ok(Evidence {
+        pool_sha256: signature,
+        observed_at: p.observed_at,
+        remaining_bps: p.remaining_bps,
+        reset_at: p.reset_at,
+        weekly_expires_at: p.weekly_expires_at,
+        boost_until: p.boost_until,
+        holiday_weekly: p.holiday_weekly,
+        matched: coupled,
+        duet,
+        source: if native { "macos" } else { "browser" }.into(),
+        ready_since,
+        claim,
+    })
+}
+
+// Some offers also cover the short and model-specific allowances. Record
+// each one's own baseline and reset time from the same collector sample.
+// Never infer a refill of one allowance from a change to a different one.
+fn companions(pool: &Pool, l: &Ledger, p: &Panel, at: u64) -> Map<Reading> {
+    if !p.holiday_weekly {
+        return Map::new();
+    }
+    let rows = l.balances(pool, at);
+    ["claude-short", "fable"]
+        .into_iter()
+        .filter_map(|id| {
+            let row = &rows[id];
+            if !row["error"].is_null()
+                || row["observed_at"] != rows[WEEK]["observed_at"]
+                || !meter::collected_by(pool, "claude", id)
+            {
+                return None;
+            }
+            Some((
+                id.into(),
+                Reading {
+                    remaining_bps: row["observed_remaining_bps"].as_u64()?.try_into().ok()?,
+                    reset_at: row["reset_at"].as_u64()?,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn swift(args: &[&str]) -> Result<Vec<u8>> {
+    ensure!(
+        cfg!(target_os = "macos"),
+        "Use the browser reader on this platform"
+    );
+    let dir = tempfile::tempdir()?;
+    let mut argv = vec!["/usr/bin/swift".to_owned(), "-".into()];
+    argv.extend(args.iter().map(|s| s.to_string()));
+    let result = transport::invoke(
+        &argv,
+        dir.path(),
+        PANEL.as_bytes(),
+        35_000,
+        8192,
+        &["HOME".into(), "TMPDIR".into(), "DEVELOPER_DIR".into()],
+    )?;
+    ensure!(
+        result.success,
+        "Open the Claude Usage dialog in Chrome and check Accessibility access"
+    );
+    Ok(result.stdout)
+}
+fn panel(open: bool) -> Result<Panel> {
+    let data = swift(if open {
+        &["--open", "--reload"]
+    } else {
+        &["--reload"]
+    })?;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("dashboard.py"), DASHBOARD)?;
+    fs::write(dir.path().join("offers.py"), NORMALIZE)?;
+    let result = transport::invoke(
+        &[PYTHON.into(), "-I".into(), "-S".into(), "offers.py".into()],
+        dir.path(),
+        &data,
+        5_000,
+        8192,
+        &[],
+    )?;
+    ensure!(result.success, "No reliable Claude offer reading");
+    transport::object(&result.stdout).context("invalid offer reading")
+}
+fn capture() -> Result<Panel> {
+    let mut bytes = vec![];
+    std::io::stdin().take(8193).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 8192, "invalid offer reading");
+    transport::object(&bytes).context("invalid offer reading")
+}
+
+fn receipt(state: &Path, end: u64) -> std::path::PathBuf {
+    state.join("offers").join(format!("claude-week-{end}.json"))
+}
+
+// Runs inside both the ledger and offer locks. Keep the one-shot receipt
+// independent from the ledger so a crash between the two writes or a
+// subsequent change of pool cannot present an old control as a fresh grant.
+fn reserve(
+    pool: &Pool,
+    ledger: &Ledger,
+    state: &Path,
+    p: &Panel,
+    e: &mut Evidence,
+    at: u64,
+) -> Result<Option<u64>> {
+    let Some(end) = p.weekly_expires_at else {
+        return Ok(None);
+    };
+    if e.state(at) != "ready" || !p.due(at) || !idle(ledger) || e.source != "macos" {
+        return Ok(None);
+    }
+    let path = receipt(state, end);
+    let mut claim = Claim {
+        requested_at: at,
+        expires_at: end,
+        reset_at: p.reset_at,
+        prior_bps: p.remaining_bps,
+        companions: companions(pool, ledger, p, at),
+        status: "unconfirmed".into(),
+    };
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    ensure!(
+        dir.symlink_metadata()?.is_dir(),
+        "invalid offer receipt directory"
+    );
+    let old = match path.symlink_metadata() {
+        Ok(_) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(err.into()),
+    };
+    if old {
+        claim.status = "review".into();
+    } else {
+        save(&path, &claim)?;
+    }
+    e.claim = Some(claim);
+    Ok((!old).then_some(end))
+}
+
+pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
+    let key = hash(pool)?;
+    if let Some(pin) = options.pool_sha256.as_deref() {
+        ensure!(pin == key, "review the changed pool first");
+    }
+    if options.refresh || options.capture {
+        ensure!(account(pool), "Track the Claude weekly subscription first");
+        fs::create_dir_all(state)?;
+        let _guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
+        let p = if options.capture {
+            capture()?
+        } else {
+            let parsed = panel(options.open_usage)?;
+            let updated = meter::claude(pool, state, options.redeem_free)?;
+            ensure!(
+                updated || !options.redeem_free,
+                "confirm a current Claude Code balance before a reset"
+            );
+            parsed
+        };
+        let mut requested = None;
+        store::change(state, |ledger| {
+            let at = now();
+            let mut observed = decide(pool, ledger, &p, at, options.refresh)?;
+            if options.refresh && options.redeem_free && options.all_in {
+                requested = reserve(pool, ledger, state, &p, &mut observed, at)?;
+            }
+            ledger.claude_offer = Some(observed);
+            Ok(())
+        })?;
+        if let Some(end) = requested {
+            // The same scoped group and the same offer must still be visible.
+            // An unconfirmed outcome remains charged against this one-shot offer.
+            let result = swift(&[
+                "--redeem-free",
+                &end.to_string(),
+                &p.remaining_bps.to_string(),
+            ]);
+            if result
+                .as_deref()
+                .is_ok_and(|b| b.trim_ascii() == b"submitted")
+            {
+                store::change(state, |ledger| {
+                    let c = ledger
+                        .claude_offer
+                        .as_mut()
+                        .and_then(|e| e.claim.as_mut())
+                        .filter(|c| c.expires_at == end)
+                        .context("review prior reset")?;
+                    c.status = "submitted".into();
+                    save(&receipt(state, end), c)
+                })?;
+            }
+        }
+    }
+    let l = Ledger::load(state)?;
+    let evidence = l.claude_offer.filter(|e| e.pool_sha256 == key);
+    let at = now();
+    Ok(
+        json!({"version":1,"as_of":at,"pool_sha256":key,"supported":account(pool),
+        "native":cfg!(target_os="macos"),"state":evidence.as_ref().map_or("unknown",|e|e.state(at)),
+        "offer":evidence}),
+    )
+}
+
+#[cfg(test)]
+mod tests;

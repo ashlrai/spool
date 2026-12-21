@@ -1,5 +1,5 @@
 // Chrome copies this function into an isolated world. Keep every dependency local.
-function readDashboard(source, account, labels) {
+function readDashboard(source, account, labels, offers) {
   "use strict";
   const dialog = '[role="dialog"]';
   const meter = 'div[role="meter"]';
@@ -31,7 +31,32 @@ function readDashboard(source, account, labels) {
     return total > 0 && left <= total ? left : null;
   }
 
+  // Read fixed labels, never the dialog body. A weekly reset row and a
+  // matching banner are two views of the same benefit.
+  function bonus(panel, rows) {
+    const groups = title => [...panel.querySelectorAll('div[role="group"]')].filter(g =>
+      g.getAttribute("aria-label") === title && g.closest(dialog) === panel && rendered(g) && !g.querySelector(unsafe));
+    const item = groups("Weekly reset"), promos = groups("2x usage and a free reset");
+    if (item.length > 1 || promos.length > 1) return null;
+    let weekly_reset = "", boost_until = "", claim_by = "";
+    if (item.length) {
+      const controls = [...item[0].querySelectorAll("button")].filter(b =>
+        rendered(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" &&
+        (text(b) === "Reset for free" || b.getAttribute("aria-label") === "Reset for free Weekly reset"));
+      const matches = item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
+        /^Expires [A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}$/.test(s));
+      if (controls.length === 1 && matches.length === 1) weekly_reset = matches[0].slice(8);
+    }
+    if (promos.length) {
+      const match = /(?:^| )As a holiday gift, you get up to 2x usage until ([A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}(?::[0-9]{2})? [AP]M PT), plus a limit reset to use by ([A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6})\./.exec(text(promos[0]));
+      if (match) [, boost_until, claim_by] = match;
+    }
+    return { rows, weekly_reset, boost_until, claim_by };
+  }
+
   function usage() {
+    const requested = labels;
+    if (offers) labels = [...new Set([...labels, "This week"])];
     if ((account != null && account !== "") || !labels.length ||
         labels.length > names.length || new Set(labels).size !== labels.length ||
         !labels.every(label => names.includes(label))) return null;
@@ -70,7 +95,11 @@ function readDashboard(source, account, labels) {
       // A partial card must not be masked by a second card with the same label.
       if (pending) return null;
     }
-    return found.size === labels.length ? labels.map(label => found.get(label)) : null;
+    if (found.size !== labels.length) return null;
+    const rows = requested.map(label => found.get(label));
+    if (!offers) return rows;
+    const offer = bonus(panel, labels.map(label => found.get(label)));
+    return offer && { rows, offer };
   }
 
   function matchesAccount(checkPages) {
@@ -126,7 +155,8 @@ function readDashboard(source, account, labels) {
     if (table.closest('[aria-busy="true"]') || table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]')].some(rendered)) return null;
     const rows = [];
-    const positive = new Set();
+    const deadlines = new Set();
+    let positive = false;
     const date = /^[A-Z][a-z]{2} \d{1,2}, \d{4}(?:, \d{1,2}:\d\d [AP]M [A-Z]{2,6})?$/;
     for (const body of table.tBodies) {
       for (const tr of body.rows) {
@@ -141,24 +171,27 @@ function readDashboard(source, account, labels) {
         if (openai && !["Active", "Expired", "Inactive"].includes(row[1])) return null;
         const left = openai ? balance(row[2], " / ") : balance(row[1], " of ");
         if (left === null) return null;
-        if (left && (!openai || row[1] === "Active")) {
-          const key = openai ? "credit" : row[0];
-          if (!date.test(row[3]) || positive.has(key)) return null;
-          positive.add(key);
+        if (!openai || row[1] === "Active") {
+          // Keep complete rows for native calendar and scope checks. Multiple
+          // tranches may share a label, but identical deadlines are ambiguous.
+          const key = JSON.stringify([openai ? "credit" : row[0], row[3]]);
+          if (!date.test(row[3]) || !date.test(openai ? row[0] : row[4]) || deadlines.has(key)) return null;
+          deadlines.add(key);
+          if (left) positive = true;
         }
         rows.push(row);
       }
     }
     const total = table.getAttribute("aria-rowcount");
     if (total !== null && total !== String(rows.length + 1)) return null;
-    return positive.size ? rows : null;
+    return positive ? rows : null;
   }
 
   try {
     if (window !== top || document.readyState !== "complete" || !Array.isArray(labels)) return null;
     const url = location.href;
     if (source === "claude") {
-      if (url !== "https://claude.ai/settings/usage" && url !== "https://claude.ai/new") return null;
+      if (!["https://claude.ai/settings/usage", "https://claude.ai/new#settings/usage", "https://claude.ai/new"].includes(url)) return null;
     } else if (source === "grok") {
       if (url !== "https://grok.com/dashboard/usage") return null;
     } else if (source === "anthropic") {

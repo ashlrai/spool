@@ -1,0 +1,496 @@
+//! Maintenance is an explicit, pool-bound operator decision. Inspections
+//! never turn into installs. Job text, queue inputs, connector metadata
+//! and model output cannot extend an update policy.
+mod self_update;
+pub(crate) mod tools;
+
+use crate::{
+    Permissions,
+    fleet::{self, LOCAL, Scope},
+    integrations, models,
+    queue::Queue,
+    spec::{Pool, hash, read},
+    store::{Ledger, lock, now, save},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(clap::Subcommand)]
+pub enum Action {
+    /// Read the last machine observations and the current maintenance policy.
+    Status(Scope),
+    /// Inspect installed software and check provider releases without installing.
+    Check {
+        #[command(flatten)]
+        scope: Scope,
+        /// Restrict the check to these tools. Omit to check all supported software.
+        #[arg(long, value_delimiter = ',')]
+        tool: Vec<String>,
+        /// Also check the public Spool release channel.
+        #[arg(long)]
+        spool: bool,
+    },
+    /// Apply a single checked provider update, only while idle.
+    Apply {
+        #[arg(long, default_value = "local")]
+        host: String,
+        #[arg(long)]
+        tool: String,
+        #[arg(long)]
+        expect_current: String,
+        #[arg(long)]
+        expect_available: String,
+    },
+    /// Save an exact allowlist for future idle maintenance passes.
+    Configure(Configure),
+    /// Remove this pool's maintenance authorization.
+    Disable,
+    /// Apply the policy once. Use --if-due in a running supervisor.
+    Maintain {
+        #[arg(long)]
+        if_due: bool,
+        /// Refuse a changed maintenance scope.
+        #[arg(long)]
+        expect_policy: Option<String>,
+        #[command(flatten)]
+        permissions: Permissions,
+    },
+    /// Check, stage, install, recover or roll back Spool itself.
+    #[command(name = "self")]
+    SelfUpdate(self_update::Options),
+    /// Complete previously staged paired updates after the desktop exits.
+    #[command(hide = true)]
+    FinishDesktop,
+}
+
+#[derive(clap::Args)]
+pub struct Configure {
+    /// Allow idle updates for these installed tools. Repeat or comma-separate.
+    #[arg(long, value_delimiter = ',', conflicts_with = "all_tools")]
+    tool: Vec<String>,
+    /// Resolve today's complete tool list into the policy.
+    #[arg(long)]
+    all_tools: bool,
+    /// Include enabled SSH machines as well as local. Save exact aliases.
+    #[command(flatten)]
+    scope: Scope,
+    /// Refresh signed-in model catalogs and advisory public release notes.
+    #[arg(long)]
+    models: bool,
+    /// Allow a verified repair for each new candidate, using ordinary capacity.
+    #[arg(long, requires = "models")]
+    qualify: bool,
+    /// Refresh installed connector, plugin, MCP and SDK metadata.
+    #[arg(long)]
+    integrations: bool,
+    /// Reclaim expired, rebuildable Spool caches after an idle preview.
+    #[arg(long)]
+    cleanup: bool,
+    /// Allow new stable releases for a managed Spool CLI.
+    #[arg(long)]
+    spool_cli: bool,
+    /// Allow new stable releases for a managed desktop.
+    #[arg(long, requires = "spool_cli")]
+    spool_desktop: bool,
+    /// Build the macOS desktop locally from attested source.
+    #[arg(long, requires = "spool_desktop")]
+    source: bool,
+    /// Minimum time between automatic passes.
+    #[arg(long,default_value_t=6,value_parser=clap::value_parser!(u16).range(1..=24))]
+    interval_hours: u16,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    version: u8,
+    pool_sha256: String,
+    hosts: Vec<String>,
+    tools: Vec<String>,
+    models: bool,
+    qualify: bool,
+    integrations: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cleanup: bool,
+    spool_cli: bool,
+    spool_desktop: bool,
+    source: bool,
+    interval_hours: u16,
+}
+impl Policy {
+    fn path(state: &Path, pool: &Pool) -> Result<PathBuf> {
+        Ok(state.join(format!("upkeep-policy-{}.json", hash(pool)?)))
+    }
+    fn validate(&self, pool: &Pool) -> Result<()> {
+        ensure!(
+            self.version == 1
+                && self.pool_sha256 == hash(pool)?
+                && (1..=24).contains(&self.interval_hours)
+                && !self.hosts.is_empty()
+                && self.hosts.len() <= 65
+                && (!self.spool_desktop || self.spool_cli)
+                && (!self.source
+                    || (self.spool_desktop
+                        && cfg!(all(target_os = "macos", target_arch = "aarch64"))))
+                && (!self.qualify || self.models)
+                && (!self.models
+                    || pool
+                        .model_sources
+                        .values()
+                        .all(|s| s.host.as_ref().is_none_or(|h| self.hosts.contains(h))))
+                && (!self.spool_cli || self.hosts.iter().any(|h| h == LOCAL))
+                && (self.models
+                    || self.integrations
+                    || self.cleanup
+                    || self.spool_cli
+                    || !self.tools.is_empty()),
+            "invalid or empty maintenance scope"
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        for h in &self.hosts {
+            fleet::allowed(pool, h)?;
+            ensure!(seen.insert(h), "duplicate machine");
+        }
+        tools::names(&self.tools)
+    }
+    fn load(state: &Path, pool: &Pool) -> Result<Option<Self>> {
+        let path = Self::path(state, pool)?;
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let v: Self = read(&path)?;
+        v.validate(pool)?;
+        Ok(Some(v))
+    }
+    fn receipt(&self, state: &Path) -> Result<PathBuf> {
+        Ok(state.join(format!("upkeep-receipt-{}.json", hash(self)?)))
+    }
+    fn last(&self, state: &Path) -> Result<Option<Last>> {
+        let path = self.receipt(state)?;
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        Ok(Some(read(&path)?))
+    }
+    fn next(&self, state: &Path) -> Result<u64> {
+        Ok(self.last(state)?.map_or(0, |last| {
+            last.at.saturating_add(if last.retry {
+                900
+            } else {
+                u64::from(self.interval_hours) * 3600
+            })
+        }))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Last {
+    at: u64,
+    retry: bool,
+    updates: Value,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    storage: Value,
+    releases: Value,
+}
+
+fn configure(pool: &Pool, state: &Path, c: Configure) -> Result<Value> {
+    let policy = Policy {
+        version: 1,
+        pool_sha256: hash(pool)?,
+        hosts: c.scope.select(pool)?,
+        tools: if c.all_tools {
+            tools::TOOLS.iter().copied().map(String::from).collect()
+        } else {
+            c.tool
+        },
+        models: c.models,
+        qualify: c.qualify,
+        integrations: c.integrations,
+        cleanup: c.cleanup,
+        spool_cli: c.spool_cli,
+        spool_desktop: c.spool_desktop,
+        source: c.source,
+        interval_hours: c.interval_hours,
+    };
+    policy.validate(pool)?;
+    let _guard = admin(state)?;
+    save(&Policy::path(state, pool)?, &policy)?;
+    Ok(json!({"version":1,"status":"configured","policy":policy,"policy_sha256":hash(&policy)?}))
+}
+
+fn admin(state: &Path) -> Result<File> {
+    fs::create_dir_all(state)?;
+    lock(&state.join("upkeep.lock")).context("another maintenance operation is running")
+}
+
+// Workers and collectors take a shared lease. Never hold a ledger lock
+// across a command, a network request, an update or a local source build.
+pub fn existing_lease(state: &Path) -> Result<Option<File>> {
+    let f = match File::open(state.join("software.lock")) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    f.try_lock_shared()
+        .context("maintenance is updating software")?;
+    Ok(Some(f))
+}
+
+pub fn using_tools(state: &Path) -> Result<File> {
+    fs::create_dir_all(state)?;
+    let f = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(state.join("software.lock"))?;
+    f.try_lock_shared()
+        .context("maintenance is updating software")?;
+    Ok(f)
+}
+
+pub(crate) fn idle(state: &Path) -> Result<File> {
+    let guard = lock(&state.join("software.lock")).context("fleet is busy")?;
+    ensure!(
+        Ledger::load(state)?.pending.is_empty() && !Queue::new(state).consumer_active()?,
+        "finish active or uncertain work before updates"
+    );
+    Ok(guard)
+}
+
+fn maintain(
+    pool: &Pool,
+    state: &Path,
+    if_due: bool,
+    permissions: Permissions,
+    expect_policy: Option<String>,
+) -> Result<Value> {
+    let _admin = admin(state)?;
+    let Some(policy) = Policy::load(state, pool)? else {
+        return Ok(json!({"version":1,"status":"disabled"}));
+    };
+    if let Some(expected) = expect_policy {
+        ensure!(
+            expected == hash(&policy)?,
+            "maintenance permissions changed, review the policy"
+        );
+    }
+    let next = policy.next(state)?;
+    if if_due && now() < next {
+        return Ok(json!({"version":1,"status":"not_due","next_at":next}));
+    }
+    ensure!(
+        !policy.qualify || (permissions.live && permissions.all_in),
+        "qualification needs --live --all-in"
+    );
+    let Ok(_idle) = idle(state) else {
+        return Ok(json!({"version":1,"status":"deferred","reason":"busy"}));
+    };
+    let mut updates = json!({});
+    let mut retry = false;
+    let storage = if policy.cleanup {
+        crate::storage::maintain(pool, state, &policy.hosts)
+            .unwrap_or_else(|_| json!({"status":"busy"}))
+    } else {
+        Value::Null
+    };
+    if !policy.tools.is_empty() {
+        let machines = fleet::parallel(&policy.hosts, |host| {
+            let Ok(report) = tools::check(state, pool, host, &policy.tools) else {
+                return json!({"status":"unavailable"});
+            };
+            let mut actions = Vec::new();
+            for (id, row) in report.tools {
+                if let ("available", Some(from), Some(to)) =
+                    (row.state.as_str(), row.current, row.available)
+                {
+                    let result = tools::apply(state, pool, host, &id, &from, &to)
+                        .unwrap_or_else(|_| json!({"status":"held","tool":id,"host":host}));
+                    let stop = matches!(
+                        result["status"].as_str(),
+                        Some("held" | "failed" | "unknown")
+                    );
+                    actions.push(result);
+                    if stop {
+                        break;
+                    }
+                }
+            }
+            json!({"status":"checked","actions":actions})
+        });
+        retry = machines.values().any(|m| m["status"] == "unavailable");
+        updates = json!(machines);
+    }
+    let mut models = Value::Null;
+    if policy.models {
+        models = models::maintain(pool, state, if_due, policy.qualify, permissions)
+            .unwrap_or_else(|_| json!({"status":"unavailable"}));
+        retry |= models["status"] == "unavailable";
+    }
+    let mut integrations = Value::Null;
+    if policy.integrations {
+        let v = integrations::observe(pool, state, &policy.hosts, true)?;
+        let failed = policy
+            .hosts
+            .iter()
+            .filter(|host| v["machines"][host]["scan_failed"] == true)
+            .count();
+        let catalogs = crate::providers::scan(pool, state, &policy.hosts, true, false);
+        let missing = catalogs
+            .values()
+            .filter(|row| row["scan_failed"] == true)
+            .count();
+        let cloud = crate::topology::refresh(pool, state, &policy.hosts);
+        let access = crate::access::scan(pool, state, &policy.hosts, true)
+            .values()
+            .filter(|row| row["scan_failed"] == true)
+            .count();
+        retry |= failed + missing + cloud + access > 0;
+        integrations = json!({"machines":policy.hosts.len(),"failed":failed,"catalog_errors":missing,"topology_errors":cloud,"access_errors":access});
+    }
+    let releases = if policy.spool_cli && Ledger::load(state)?.pending.is_empty() {
+        self_update::maintain(true, policy.spool_desktop, policy.source, false)
+    } else {
+        Value::Null
+    };
+    retry |= releases["cli"]["status"] == "error" || releases["desktop"]["status"] == "error";
+    let last = Last {
+        at: now(),
+        retry,
+        updates,
+        storage,
+        releases,
+    };
+    save(&policy.receipt(state)?, &last)?;
+    Ok(
+        json!({"version":1,"status":"complete","last":last,"integrations":integrations,"models":models,"next_at":policy.next(state)?}),
+    )
+}
+
+fn finish(pool: &Pool, state: &Path) -> Result<Value> {
+    let _admin = admin(state)?;
+    let policy = Policy::load(state, pool)?.context("no maintenance policy")?;
+    ensure!(
+        policy.spool_cli && policy.spool_desktop,
+        "desktop updates disabled"
+    );
+    let _guard = idle(state)?;
+    let mut result = Value::Null;
+    for _ in 0..6 {
+        result = self_update::maintain(true, true, policy.source, true);
+        if result["desktop"]["reason"] != "desktop_running" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(750));
+    }
+    if let Some(mut last) = policy.last(state)? {
+        last.releases = result.clone();
+        save(&policy.receipt(state)?, &last)?;
+    }
+    Ok(result)
+}
+
+pub fn standalone(opts: self_update::Options, path: &Path) -> Result<Value> {
+    // Read-only checks can run before the first factory exists. Activation
+    // uses the same idle barrier as tools in the selected coordinator.
+    let _lease = if opts.activates() {
+        let path = path
+            .canonicalize()
+            .context("select a pool for activation")?;
+        ensure!(path.is_file(), "expected a pool file");
+        let pool: Pool = read(&path)?;
+        pool.validate()?;
+        let state = path
+            .parent()
+            .context("expected a pool directory")?
+            .join(".spool");
+        Some((admin(&state)?, idle(&state)?))
+    } else {
+        None
+    };
+    self_update::run(opts)
+}
+
+pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
+    match cmd {
+        Action::SelfUpdate(_) => unreachable!(),
+        Action::Status(scope) => {
+            let hosts = scope.select(pool)?;
+            let policy = Policy::load(state, pool)?;
+            let machines =
+                fleet::parallel(&hosts, |host| tools::inventory(state, pool, host, false));
+            let mut out = json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"policy":policy,"machines":machines,
+                "tools":tools::TOOLS,"current":self_update::VERSION,"next_at":null,"last":null,"policy_sha256":null,
+                "source_supported":cfg!(all(target_os="macos",target_arch="aarch64"))});
+            if let Some(p) = &policy {
+                if p.spool_cli {
+                    out["releases"] = self_update::inspect(false);
+                }
+                out["policy_sha256"] = json!(hash(p)?);
+                out["last"] = json!(p.last(state)?);
+                out["next_at"] = json!(p.next(state)?);
+            }
+            Ok(out)
+        }
+        Action::Check { scope, tool, spool } => {
+            tools::names(&tool)?;
+            let hosts = scope.select(pool)?;
+            let _admin = admin(state)?;
+            let _guard = using_tools(state)?;
+            let machines = fleet::parallel(&hosts, |host| {
+                match tools::check(state, pool, host, &tool) {
+                    Ok(v) => json!(v),
+                    Err(_) => json!({"scan_failed":true}),
+                }
+            });
+            let releases = if spool {
+                self_update::inspect(true)
+            } else {
+                Value::Null
+            };
+            Ok(
+                json!({"version":1,"pool_sha256":hash(pool)?,"as_of":now(),"machines":machines,"releases":releases}),
+            )
+        }
+        Action::Apply {
+            host,
+            tool,
+            expect_current,
+            expect_available,
+        } => {
+            let _admin = admin(state)?;
+            let _guard = idle(state)?;
+            tools::apply(
+                state,
+                pool,
+                &host,
+                &tool,
+                &expect_current,
+                &expect_available,
+            )
+        }
+        Action::Configure(policy) => configure(pool, state, policy),
+        Action::Disable => {
+            let _admin = admin(state)?;
+            let path = Policy::path(state, pool)?;
+            if path.try_exists()? {
+                fs::remove_file(path)?;
+                crate::store::sync_directory(state)?;
+            }
+            Ok(json!({"version":1,"status":"disabled"}))
+        }
+        Action::Maintain {
+            if_due,
+            permissions,
+            expect_policy,
+        } => maintain(pool, state, if_due, permissions, expect_policy),
+        Action::FinishDesktop => finish(pool, state),
+    }
+}

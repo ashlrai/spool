@@ -1,0 +1,83 @@
+# Spool desktop
+
+Open a local pool and watch work move from a request to a verified patch.
+The app uses React and Tauri 2. The native process runs a sibling Spool
+executable built from this checkout. The CLI and desktop can use the
+same pool, reservations, team and run history.
+
+## Run from source
+
+Install [Tauri's platform prerequisites](https://v2.tauri.app/start/prerequisites/),
+a stable Rust toolchain at least 1.92, Node.js 22.13 or later with npm,
+Python 3.9 or later and Git. Use a native terminal in a trusted checkout.
+See the [Windows notes](../docs/windows.md) for PowerShell and installers.
+
+```sh
+cd desktop
+npm ci --ignore-scripts --no-audit --no-fund
+npm run desktop
+```
+
+The first launch builds both Rust programs and can take several minutes.
+The dev server binds to loopback port 1420. The packaged app serves its own
+assets. After changing the CLI, restart `npm run desktop` to rebuild its
+copy of the engine. React edits reload in the running dev window.
+
+## Try one thing
+
+- **Try offline** runs a bundled challenge and an independent check.
+  It needs no provider account.
+- **Join the project** opens the [public challenges](../examples/community/README.md).
+  Review the portable result before sharing it.
+- **Create a factory** prepares a pool with selected tools. Check local
+  [sign-ins](../docs/access.md), billing and limits before live use.
+- **Open pool** attaches to an existing `pool.json`. Choose a private
+  directory controlled by your OS user. Read the worker and verifier
+  commands before trusting a pool. Review any changed configuration again.
+
+## Follow a handoff
+
+1. In **Agents → Topology**, select a worker. Follow its links to the model,
+   computer, allowance and provider tool. Check the evidence and its time.
+2. Open **Shared memory** to review the team audience and pending requests.
+   Select only the handoffs you want to run. Inspect their contents, workers
+   and budget before confirming a [batch](../docs/team-work.md).
+3. Use **Network** to watch events, deliveries and shared computers. A
+   delivery confirms the transport accepted a message. A reply is a
+   separate event. Opening a receipt never retries a send.
+4. Ask the **Leader** to explain a pause. Its [snapshot](../docs/lead.md)
+   can include shared notes and pending messages for the leader. The
+   selected provider can see that material. Check its advice against
+   **Usage**, **Compute** and **Work queue** before acting on it.
+5. Open **Changes** to review a verified patch. A mailbox answer only
+   passes a format check. Engineering missions run their own verifier.
+
+![The Network tab shows route activity, receipts and device evidence beside the leader conversation. All data is synthetic.](../docs/images/network.png)
+
+## Test and package
+
+Run these commands inside `desktop/` after installing dependencies.
+The native tests build against the same locked manifest as the app.
+Playwright uses a separate preview on loopback port 1421. Tests use
+synthetic accounts and temporary pools. Some invoke the native bridge
+with a real local engine. Others simulate the bridge for UI edge cases.
+
+```sh
+npm run prepare:engine -- --debug
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml --locked --all-targets
+npx playwright install chromium
+npm test
+```
+
+To test a local package, use the bundle for the current platform.
+Use `app` on macOS, `deb` on the supported Linux target or `nsis` on Windows.
+
+```sh
+npm run package -- --ci --bundles app -- --locked
+```
+
+Check the artifact using [the package tests](../tests/desktop_bundle.py)
+and the [verification workflow](../.github/workflows/ci.yml). Keep the
+desktop and bundled CLI together. See [release verification](../docs/releases.md)
+for provenance, checksums and upgrades.

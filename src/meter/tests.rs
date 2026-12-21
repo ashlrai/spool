@@ -1,0 +1,130 @@
+use super::*;
+#[test]
+fn disabled_windows_require_one_complete_unambiguous_zero_snapshot() -> Result<()> {
+    let collector = Collector {
+        command: vec![],
+        env: vec![],
+        windows: vec!["week".into(), "short".into()],
+    };
+    let snapshot = |remaining, disabled: Value| -> Result<()> {
+        let sample: Collected = serde_json::from_value(json!({
+            "version":1,"observed_at":100,"windows":{"week":{"remaining_bps":remaining,"reset_at":200}},
+            "disabled_windows":disabled
+        }))?;
+        sample.validate(&collector, 99)
+    };
+    snapshot(0, json!(["short"]))?;
+    for disabled in [
+        json!([]),
+        json!(["week"]),
+        json!(["short", "short"]),
+        json!(["other"]),
+    ] {
+        assert!(snapshot(0, disabled).is_err());
+    }
+    assert!(snapshot(5, json!(["short"])).is_err());
+    Ok(())
+}
+
+#[test]
+fn same_second_recovery_requires_a_poll_started_after_a_collector_failure() -> Result<()> {
+    let pool: Pool = serde_json::from_value(json!({
+        "version":1,"groups":{},"resources":{},"actions":{},"default":"test",
+        "windows":{"one":{"kind":"observed","limit":10,"max_age_seconds":60}}
+    }))?;
+    let sample = Sample::parse(br#"{"version":1,"observed_at":100,"windows":{"one":{"remaining_bps":5000,"reset_at":200}}}"#)?;
+    let mut ledger = Ledger::default();
+    let before_failure = ledger.clone();
+    ledger.block_window(
+        "one",
+        MeterFailure {
+            at: 100,
+            passive: false,
+            disabled: false,
+        },
+    );
+    assert!(sample.apply(&pool, &mut ledger, 100, None).is_err());
+    assert!(
+        sample
+            .apply(&pool, &mut ledger, 100, Some(&before_failure))
+            .is_err()
+    );
+    let retry = ledger.clone();
+    sample.apply(&pool, &mut ledger, 100, Some(&retry))?;
+    // Success followed by another failure can recreate an identical
+    // timestamp. A poll started before that success cannot clear it.
+    ledger.block_window(
+        "one",
+        MeterFailure {
+            at: 100,
+            passive: false,
+            disabled: false,
+        },
+    );
+    assert!(sample.apply(&pool, &mut ledger, 100, Some(&retry)).is_err());
+    let latest = ledger.clone();
+    sample.apply(&pool, &mut ledger, 100, Some(&latest))?;
+    let unavailable = Unavailable {
+        version: 1,
+        observed_at: 100,
+        windows: vec!["one".into()],
+    };
+    assert!(unavailable.fresh(131).is_err());
+    unavailable.apply(&mut ledger, 130)?;
+    let after = ledger.clone();
+    assert!(sample.apply(&pool, &mut ledger, 130, Some(&after)).is_err());
+    assert!(ledger.unavailable.contains("one"));
+    Ok(())
+}
+
+#[test]
+fn a_grant_switch_requires_a_fresh_poll_without_racing_work_or_readings() -> Result<()> {
+    let pool: Pool = serde_json::from_value(json!({
+        "version":1,"actions":{},"default":"test",
+        "resources":{"worker":{"group":"g","command":["never-run"],"units":7,"context_bytes":8192}},
+        "groups":{"g":{"billing":"credit","slots":1,"limit":100,"windows":["w"]}},
+        "windows":{"w":{"kind":"observed","limit":10,"max_age_seconds":300}}
+    }))?;
+    let read = |at: u64, end: u64, row: &str, depleted: Vec<String>| -> Result<Sample> {
+        Sample::parse(&serde_json::to_vec(&json!({
+            "version":1,"observed_at":at,
+            "windows":{"w":{"remaining_bps":7000,"reset_at":end,"grant":{
+                "scope_sha256":"a".repeat(64),"row_sha256":row.repeat(64),"depleted":depleted
+            }}}
+        }))?)
+    };
+    let first = read(100, 200, "b", vec![])?;
+    let next = read(101, 300, "c", vec!["b".repeat(64)])?;
+    let mut start = Ledger::default();
+    first.apply(&pool, &mut start, 100, None)?;
+    start.usage.charge(&pool, "worker", 100)?;
+    assert_eq!(start.usage.remaining(&pool, "w", 100)?, 0);
+    let mut ledger = start.clone();
+    assert!(next.apply(&pool, &mut ledger, 132, Some(&start)).is_err());
+    ledger.spent.insert("g".into(), 1);
+    assert!(next.apply(&pool, &mut ledger, 101, Some(&start)).is_err());
+    ledger = start.clone();
+    first.apply(&pool, &mut ledger, 100, None)?;
+    assert!(next.apply(&pool, &mut ledger, 101, Some(&start)).is_err());
+    let fresh = ledger.clone();
+    next.apply(&pool, &mut ledger, 101, Some(&fresh))?;
+    assert_eq!(ledger.usage.remaining(&pool, "w", 101)?, 7);
+    Ok(())
+}
+
+#[test]
+fn a_collector_cannot_supply_positional_grant_evidence() {
+    let raw = serde_json::to_vec(&json!({
+        "version":1,"observed_at":100,
+        "windows":{"one":{"remaining_bps":7000,"reset_at":200,
+            "grant":["a".repeat(64),"c".repeat(64),["b".repeat(64)]]}}
+    }))
+    .unwrap();
+    assert!(parse::<Collected>(&raw).is_err());
+}
+
+#[test]
+fn no_duplicate_window_can_override_a_zero_balance() {
+    let raw=br#"{"version":1,"observed_at":100,"windows":{"one":{"remaining_bps":0,"reset_at":110},"one":{"remaining_bps":10000,"reset_at":110}}}"#;
+    assert!(Sample::parse(raw).is_err());
+}

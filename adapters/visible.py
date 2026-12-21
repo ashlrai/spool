@@ -143,16 +143,24 @@ _TABLE = r"""
                                                    : text(cell) === expected[i]));
     });
     if (tables.length !== 1) return '';
-    for (const body of Array.from(tables[0].tBodies)) {
+    const table = tables[0];
+    if (table.closest('[aria-busy="true"]') ||
+        table.querySelector('input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]') ||
+        document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]').length) return '';
+    for (const body of Array.from(table.tBodies)) {
         for (const tr of Array.from(body.rows)) {
-            if (!visible(tr)) continue;
+            // A partial table cannot prove which grant is first or depleted.
+            const index = tr.getAttribute('aria-rowindex');
+            if (!visible(tr) || (index !== null && index !== String(rows.length + 2))) return '';
             const cells = Array.from(tr.cells);
-            if (cells.length !== expected.length || !cells.every(visible) ||
-                tr.querySelector('input,textarea,select,[contenteditable],table')) return '';
+            if (cells.length !== expected.length ||
+                !cells.every(cell => visible(cell) && cell.colSpan === 1 && cell.rowSpan === 1)) return '';
             rows.push(cells.map(text));
             if (rows.length > 32) return '';
         }
     }
+    const total = table.getAttribute('aria-rowcount');
+    if (total !== null && total !== String(rows.length + 1)) return '';
     ACCOUNT_CHECK
 """
 
@@ -161,6 +169,8 @@ _BUTTONS = r"""
         if (!visible(b) || b.closest('form,table') ||
             b.querySelector('input,textarea,select,[contenteditable]')) continue;
         const name = text(b);
+        if ([name, b.getAttribute('aria-label') || ''].some(v =>
+            /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v))) return '';
         if (name && name.length <= 128) accounts.push(name);
         if (accounts.length > 64) return '';
     }

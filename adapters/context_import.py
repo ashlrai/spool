@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Convert one explicitly selected project note to a private team import packet.
+
+No accounts, network requests, directory traversal, model calls or team edits.
+See docs/context-import.md for the supported export subset and review steps.
+"""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import unicodedata
+import zipfile
+
+
+SOURCES = ("chatgpt", "claude-memory", "grok-bot", "instinct", "markdown", "text", "project")
+PROJECT = ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "GROK.md", "SPOOL.md", "CONTRIBUTING.md")
+ARCHIVE_LIMIT = 32 * 1024 * 1024
+JSON_LIMIT = 16 * 1024 * 1024
+TEXT_LIMIT = 256 * 1024
+NOTE_LIMIT = 4096
+TOPIC = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+# Conservative guard for common accidentally pasted secrets. Never print
+# a match or offer to bypass the guard. A human must still inspect the note.
+SENSITIVE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
+    r"|\b(?:sk-(?:ant-|proj-)?|github_pat_|gh[pousr]_|xox[baprs]-|AIza|AKIA|ASIA|glpat-|xai-)[a-z0-9_-]{10,}"
+    r"|\bbearer\s+[a-z0-9._~+/-]{6,}|\bbasic\s+[a-z0-9+/]{16,}={0,2}"
+    r"|\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{5,}\.[a-z0-9_-]{5,}"
+    r"|[a-z][a-z0-9+.-]{1,20}://[^\s/]+:[^\s/]+@"
+    r"|(?:authorization|set.cookie|cookie|password|passwd|passphrase|credentials?|private[ _-]?key|"
+    r"api[ _-]?key|access[ _-]?key(?:_id)?|secret(?:[ _-]?key)?|token|session[ _-]?id|"
+    r"signing[ _-]?key|client[ _-]?secret|recovery[ _-]?codes?|seed[ _-]?phrase)"
+    r"""[\s"'*\x60]*(?:[:=]|\bis\b)"""
+    r"|(?:^|\s)ssh-(?:rsa|ed25519)\s+[a-z0-9+/]+"
+    r"|\b[0-9a-f]{32,}\b",
+    re.IGNORECASE,
+)
+SPEAKER = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]+|\*{1,2})?"
+    r"(?:user|assistant|system|developer|human|tool|chatgpt|claude|grok|instinct)"
+    r"(?:\*{1,2})?(?:[ \t]*:|[ \t]*$)", re.IGNORECASE | re.MULTILINE,
+)
+
+
+class Refused(Exception):
+    """Static error codes only. Third-party source bytes must stay private."""
+
+
+def require(ok, reason="unsupported_format"):
+    if not ok:
+        raise Refused(reason)
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def decode(raw):
+    def unique(items):
+        result = dict(items)
+        require(len(result) == len(items), "duplicate_fields")
+        return result
+
+    def invalid(_):
+        raise Refused("unsupported_format")
+
+    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique, parse_constant=invalid)
+
+
+def safe_text(text):
+    require(text.strip() and len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")
+    require(all(c in "\t\n\r" or unicodedata.category(c) not in ("Cc", "Cf", "Cs") for c in text),
+            "control_characters")
+    normalized = unicodedata.normalize("NFKC", text)
+    require(not SENSITIVE.search(normalized), "sensitive_content")
+    require(len(SPEAKER.findall(normalized)) < 2, "select_one_note")
+    for value in re.findall(r"[A-Za-z0-9+/_=-]{36,}", normalized):
+        require(not (any(c.isdigit() for c in value) and len(set(value)) >= 16), "sensitive_content")
+
+
+def source_file(path, limit):
+    require(path.is_absolute() and path.resolve(strict=True) == path, "source_path")
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "not_regular")
+    require(0 < info.st_size <= limit, "source_size")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        current = os.fstat(stream.fileno())
+        require(os.path.samestat(info, current) and current.st_nlink == 1, "source_changed")
+        raw = stream.read(limit + 1)
+        after = os.fstat(stream.fileno())
+    require(len(raw) == info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns,
+            "source_changed")
+    return raw
+
+
+def archive_member(raw, name, limit):
+    # Read one regular member in memory. Never unpack, open a nested ZIP,
+    # follow a link or interpret member names as local paths.
+    require(name and len(name) <= 512 and all(p not in ("", ".", "..") for p in name.split("/"))
+            and "\\" not in name and ":" not in name and name.isprintable(), "invalid_member")
+    # Cap directory entries before constructing Python ZipInfo objects.
+    require(raw.count(b"PK\x01\x02") <= 4096, "archive_size")
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        candidates = [entry for entry in archive.infolist() if entry.filename == name]
+        require(len(candidates) == 1, "select_one_member")
+        item = candidates[0]
+        require(item.orig_filename == name and not item.is_dir()
+                and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
+                and not (item.external_attr & 0x10)
+                and not item.flag_bits & 1 and item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
+                "unsupported_member")
+        require(0 < item.file_size <= limit and 0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
+        with archive.open(item) as stream:
+            data = stream.read(limit + 1)
+        require(len(data) == item.file_size, "source_size")
+        return data
+
+
+def read_source(args):
+    path = Path(args.input)
+    limit = JSON_LIMIT if args.source == "chatgpt" else TEXT_LIMIT
+    archive = path.suffix.lower() == ".zip"
+    require(archive == bool(args.member), "select_one_member")
+    if archive:
+        require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
+    name = args.member.split("/")[-1] if archive else path.name
+    if args.source == "chatgpt":
+        require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")
+    elif args.source == "project":
+        require(name in PROJECT, "project_file")
+    else:
+        ext = Path(name).suffix.lower()
+        require(ext in (".md", ".txt") and (args.source != "markdown" or ext == ".md")
+                and (args.source != "text" or ext == ".txt"), "text_file")
+    data = source_file(path, ARCHIVE_LIMIT if archive else limit)
+    return archive_member(data, args.member, limit) if archive else data
+
+
+def chatgpt(raw, args):
+    # Support the exported conversation mapping, never HTML, archived
+    # assistant state, tool payloads, hidden branches or session stores.
+    require(all(isinstance(v, str) and REFERENCE.fullmatch(v) for v in (args.conversation, args.message)),
+            "select_conversation_and_message")
+    rows = decode(raw)
+    require(isinstance(rows, list) and 0 < len(rows) <= 8192 and all(isinstance(r, dict) for r in rows))
+    candidates = [r for r in rows if args.conversation in (r.get("id"), r.get("conversation_id"))]
+    require(len(candidates) == 1, "select_one_conversation")
+    row = candidates[0]
+    require(all(row.get(key) in (None, args.conversation) for key in ("id", "conversation_id")),
+            "ambiguous_conversation")
+    project = row.get("project_id")
+    gizmo = row.get("gizmo_id")
+    if isinstance(gizmo, str) and gizmo.startswith("g-p-"):
+        require(project in (None, gizmo), "project_mismatch")
+        project = gizmo
+    require(project == args.project and (project is None or REFERENCE.fullmatch(project)), "project_mismatch")
+    nodes = row["mapping"]
+    require(isinstance(nodes, dict) and 0 < len(nodes) <= 16384)
+    seen, selected = set(), None
+    current = row["current_node"]
+    while current is not None:
+        require(isinstance(current, str) and current in nodes and current not in seen, "invalid_branch")
+        seen.add(current)
+        node = nodes[current]
+        require(node["id"] == current)
+        if current == args.message:
+            selected = node.get("message")
+        current = node["parent"]
+    require(isinstance(selected, dict) and selected["id"] == args.message, "select_active_message")
+    role = selected["author"]["role"]
+    meta = selected.get("metadata", {})
+    require(role in ("user", "assistant") and selected.get("recipient") == "all"
+            and selected.get("status") == "finished_successfully" and selected.get("channel") in (None, "final")
+            and isinstance(meta, dict)
+            and all(data.get(flag, False) is False for data in (selected, meta)
+                    for flag in ("is_visually_hidden_from_conversation", "is_hidden", "is_redacted",
+                                 "is_user_system_message"))
+            and not meta.get("attachments") and not meta.get("tool_calls"), "visible_text_only")
+    content = selected["content"]
+    pieces = content.get("parts")
+    require(content.get("content_type") == "text" and isinstance(pieces, list)
+            and 1 <= len(pieces) <= 64 and all(isinstance(p, str) for p in pieces), "visible_text_only")
+    return "chatgpt-" + role, "\n".join(pieces)
+
+
+def section(lines, title):
+    require(0 < len(title) <= 128 and title.isprintable(), "invalid_heading")
+    headings = []
+    fence = None
+    for i, line in enumerate(lines):
+        marker = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line)
+        if marker:
+            mark = marker[1]
+            if fence is None:
+                fence = mark
+            elif mark.startswith(fence) and not marker[2].strip():
+                fence = None
+            continue
+        match = re.fullmatch(r" {0,3}(#{1,6})[ \t]+(.+)", line) if fence is None else None
+        if match:
+            headings.append((i, len(match[1]), match[2].strip()))
+    matches = [(i, depth) for i, depth, label in headings if label == title]
+    require(len(matches) == 1, "select_one_heading")
+    start, depth = matches[0]
+    end = next((n for n, d, _ in headings if n > start and d <= depth), len(lines))
+    return lines[start:end]
+
+
+def selected_text(args, raw):
+    if args.source == "chatgpt":
+        source, text = chatgpt(raw, args)
+    else:
+        require(args.conversation is None and args.project is None and args.message is None, "invalid_selection")
+        source = args.source
+        if source == "project":
+            source += "-" + Path(args.input).stem.lower()
+        text = raw.decode("utf-8-sig")
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if args.lines is not None:
+        bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", args.lines)
+        require(bounds and int(bounds[1]) <= int(bounds[2]) <= len(lines), "invalid_lines")
+        lines = lines[int(bounds[1]) - 1:int(bounds[2])]
+    elif args.heading is not None:
+        lines = section(lines, args.heading)
+    note = "\n".join(lines).strip(" \t\r\n")
+    safe_text(note)
+    return source, note
+
+def write_packet(path, packet):
+    require(path.is_absolute() and path.suffix == ".json" and path.parent.resolve(strict=True) == path.parent
+            and all(piece.lower() not in (".spool", ".git") for piece in path.parts), "output_path")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "wb") as target:
+        target.write(encode(packet) + b"\n")
+        target.flush()
+        os.fsync(target.fileno())
+
+
+def convert(args):
+    require(TOPIC.fullmatch(args.topic) and KEY.fullmatch(args.author), "invalid_provenance")
+    safe_text(args.topic)
+    # Spool can assign a 32-hex-character opaque alias to an observed
+    # member or a worker whose resource name cannot be a team member ID.
+    if not re.fullmatch(r"(?:gb|w)-[a-f0-9]{32}", args.author):
+        safe_text(args.author)
+    require((args.expect is None) == (args.out is None), "review_required")
+    raw = read_source(args)
+    source, text = selected_text(args, raw)
+    # The contributor supplies a stable public topic. Re-importing a changed
+    # note uses the native team's pool- and revision-bound edit review.
+    key = f"ctx-{source}-{args.topic}"
+    if args.source == "chatgpt":
+        # Preserve distinction between messages under the same topic
+        # without publishing an account, project or conversation ID.
+        key += "-" + digest(encode([args.project, args.conversation, args.message]))[:8]
+    require(KEY.fullmatch(key), "invalid_provenance")
+    note = dict(id=key, author=args.author, source=source, text=text)
+    packet = dict(version=1, agents=[], memories=[note])
+    selection = {k: getattr(args, k) for k in ("source", "member", "conversation", "project",
+                                               "message", "heading", "lines")}
+    checksum = digest(encode(["spool-context-v1", digest(raw), selection, packet]))
+    result = dict(version=1, status="preview", preview_sha256=checksum,
+                  memories=[dict(id=key, source=source, author=args.author, bytes=len(text.encode()),
+                                 sha256=digest(text.encode()))])
+    if args.expect is not None:
+        require(args.expect == checksum, "changed")
+        write_packet(Path(args.out), packet)
+        result["status"] = "written"
+    return result
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, _):
+        raise Refused("arguments")
+
+
+def parse(argv):
+    parser = Parser(prog="context_import.py", allow_abbrev=False, description=__doc__)
+    parser.add_argument("--source", choices=SOURCES, required=True)
+    parser.add_argument("--input", required=True, help="Absolute path to one regular file")
+    parser.add_argument("--topic", required=True, help="Public note slug, up to 32 lowercase ID characters")
+    parser.add_argument("--author", default="operator", help="Existing team contributor ID")
+    parser.add_argument("--member", help="Exact member in a selected export ZIP")
+    parser.add_argument("--conversation", help="Exact ChatGPT conversation ID")
+    parser.add_argument("--project", help="Exact ChatGPT project ID when present")
+    parser.add_argument("--message", help="One active ChatGPT message ID")
+    selector = parser.add_mutually_exclusive_group()
+    selector.add_argument("--heading", help="One exact Markdown heading without its leading # marks")
+    selector.add_argument("--lines", help="Inclusive line range, such as 3-9")
+    parser.add_argument("--expect", help="Reviewed preview SHA-256")
+    parser.add_argument("--out", help="Absolute path for a new JSON team packet")
+    return parser.parse_args(argv)
+
+
+def main():
+    try:
+        result = convert(parse(sys.argv[1:]))
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, Refused) else "source_or_output_unavailable"
+        print(encode(dict(version=1, status="error", reason=reason)).decode())
+        return 2
+    print(encode(result).decode())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

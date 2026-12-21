@@ -1,0 +1,635 @@
+//! Read-only summaries of dispatches. The private reply map, source trees,
+//! mission text, command arguments and conversation history are never decoded.
+use crate::{
+    init, queue,
+    spec::{Map, Pool, hash, identifier, unique_map},
+    store::now,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{fs, io::Read, path::Path};
+
+const DAY: u64 = 86_400;
+const DIRECTORY_LIMIT: usize = 65_536;
+const RECORD_LIMIT: usize = 10_000;
+const MAX_BODY: u64 = 8 * 1024 * 1024;
+const MAX_SCAN: u64 = 128 * 1024 * 1024;
+const MAX_CALLS: u64 = 100_000;
+const MAX_SERIES: usize = 1024;
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Number of UTC calendar days to include, counting today.
+    #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u16).range(1..=365))]
+    days: u16,
+}
+
+// Projection of record.json. Unknown fields, including replies, are skipped by
+// serde. No part of the projection is serialized directly into the report.
+#[derive(Deserialize)]
+struct Receipt {
+    id: String,
+    pool_sha256: String,
+    status: String,
+    units: u64,
+    #[serde(default)]
+    live: bool,
+    candidate_sha256: Option<String>,
+    events: Vec<Event>,
+}
+
+#[derive(Deserialize)]
+struct Event {
+    seq: usize,
+    run: String,
+    at: u64,
+    event: String,
+    detail: Detail,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Detail {
+    pool_sha256: Option<String>,
+    family: Option<String>,
+    step: u8,
+    role: String,
+    worker: String,
+    workers: Vec<String>,
+    writer: String,
+    original_writer: Option<String>,
+    units: u64,
+    tokens: Option<u32>,
+    elapsed_ms: Option<u32>,
+    passed: Option<bool>,
+    changed: Option<bool>,
+    snapshot_sha256: Option<String>,
+    #[serde(deserialize_with = "unique_map")]
+    groups: Map<String>,
+    #[serde(deserialize_with = "unique_map")]
+    models: Map<String>,
+    #[serde(deserialize_with = "unique_map")]
+    worker_units: Map<u32>,
+}
+
+fn digest(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[derive(Clone)]
+struct Route {
+    worker: String,
+    group: Option<String>,
+    model: Option<String>,
+}
+
+struct Call {
+    route: Route,
+    at: u64,
+    writer: bool,
+    units: Option<u64>,
+    // A legacy parallel dispatch records the total, but not the split.
+    // Charge that amount once to overall totals, never to a guessed worker.
+    unsplit: u64,
+    handoff: bool,
+    source: Option<Route>,
+    outcome: Option<Outcome>,
+    tokens: Option<u32>,
+    elapsed: Option<u32>,
+    checked: bool,
+    verified: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    Reply,
+    Quota,
+    Rejected,
+    Unknown,
+}
+
+impl Detail {
+    fn attribution(&self, pool: Option<&Pool>) -> Result<Vec<(Route, Option<u64>)>> {
+        let count = self.workers.len();
+        ensure!((1..=16).contains(&count) && (1..=8).contains(&self.step));
+        ensure!(self.role == "reader" || (self.role == "writer" && count == 1));
+        ensure!((count as u64..=count as u64 * u64::from(u32::MAX)).contains(&self.units));
+        for key in self
+            .groups
+            .keys()
+            .chain(self.models.keys())
+            .chain(self.worker_units.keys())
+        {
+            ensure!(self.workers.contains(key));
+        }
+        let mut rows = Vec::with_capacity(count);
+        let mut total = 0;
+        for (index, worker) in self.workers.iter().enumerate() {
+            identifier(worker)?;
+            ensure!(!self.workers[..index].contains(worker));
+            let current = pool
+                .map(|p| p.resources.get(worker).context("worker"))
+                .transpose()?;
+            let group = self
+                .groups
+                .get(worker)
+                .or_else(|| current.map(|r| &r.group));
+            if let Some(group) = group {
+                identifier(group)?;
+                ensure!(current.is_none_or(|r| r.group == *group));
+            }
+            let model = self.models.get(worker);
+            ensure!(model.is_none_or(|id| crate::models::clean_id(id)));
+            let units = if !self.worker_units.is_empty() {
+                let units = *self.worker_units.get(worker).context("units")?;
+                ensure!(units > 0 && current.is_none_or(|r| r.units == units));
+                Some(u64::from(units))
+            } else if let Some(r) = current {
+                Some(u64::from(r.units))
+            } else if count == 1 {
+                Some(self.units)
+            } else {
+                None
+            };
+            total += units.unwrap_or_default();
+            rows.push((
+                Route {
+                    worker: worker.clone(),
+                    group: group.cloned(),
+                    model: model.cloned(),
+                },
+                units,
+            ));
+        }
+        ensure!(total == 0 || total == self.units);
+        Ok(rows)
+    }
+}
+
+impl Receipt {
+    fn qualification(&self, control_hash: &str) -> bool {
+        if !self.live || !self.id.strip_prefix("model-").is_some_and(digest) {
+            return false;
+        }
+        let mut dispatches = self.events.iter().filter(|e| e.event == "dispatch");
+        let Some(dispatch) = dispatches.next() else {
+            return false;
+        };
+        let d = &dispatch.detail;
+        dispatches.next().is_none()
+            && d.role == "writer"
+            && d.models.len() == 1
+            && match &d.family {
+                Some(family) => family == "model-qualification",
+                // Older qualifications can be identified by the exact
+                // bundled control. A user-supplied ID prefix is insufficient.
+                None => self.events.iter().any(|e| {
+                    e.event == "baseline"
+                        && e.detail.snapshot_sha256.as_deref() == Some(control_hash)
+                }),
+            }
+    }
+
+    // Validate each run before mutating any aggregates. A dispatch accounts
+    // for each worker once. Only the matching writer's joined reply can own
+    // the subsequent check, including a same-step retry after a quota stop.
+    fn calls(&self, id: &str, pool: Option<&Pool>) -> Result<Vec<Call>> {
+        ensure!(self.id == id && digest(&self.pool_sha256));
+        ensure!(matches!(
+            self.status.as_str(),
+            "running"
+                | "paused"
+                | "uncertain"
+                | "abandoned"
+                | "verified"
+                | "failed"
+                | "already_passing"
+        ));
+        let first = self.events.first().context("plan")?;
+        ensure!(
+            first.event == "plan" && first.detail.pool_sha256.as_ref() == Some(&self.pool_sha256)
+        );
+        let mut calls: Vec<Call> = Vec::new();
+        let mut batch: Option<(usize, &Detail)> = None;
+        let mut writer: Option<(usize, u8)> = None;
+        let mut prior: Option<Route> = None;
+        let mut transfer: Option<&Detail> = None;
+        let mut charged = 0_u64;
+        let mut verified = false;
+        for (seq, event) in self.events.iter().enumerate() {
+            ensure!(event.seq == seq && event.run == id && event.at > 0 && !verified);
+            let d = &event.detail;
+            match event.event.as_str() {
+                "handoff" => {
+                    ensure!(batch.is_none() && writer.is_none() && transfer.is_none());
+                    identifier(&d.writer)?;
+                    transfer = Some(d);
+                }
+                "dispatch" => {
+                    ensure!(batch.is_none() && writer.is_none());
+                    let rows = d.attribution(pool)?;
+                    batch = Some((calls.len(), d));
+                    charged = charged.checked_add(d.units).context("units")?;
+                    for (i, (route, units)) in rows.into_iter().enumerate() {
+                        let is_writer = d.role == "writer";
+                        let handoff = transfer.take();
+                        let mut source = None;
+                        if let Some(h) = handoff {
+                            ensure!(is_writer && h.writer == route.worker && h.step == d.step);
+                            source = prior.take().filter(|r| r.worker != route.worker);
+                            if source.is_none()
+                                && let Some(original) = &h.original_writer
+                                && *original != route.worker
+                            {
+                                identifier(original)?;
+                                source = Some(Route {
+                                    worker: original.clone(),
+                                    group: pool
+                                        .and_then(|p| p.resources.get(original))
+                                        .map(|r| r.group.clone()),
+                                    model: None,
+                                });
+                            }
+                        }
+                        if is_writer {
+                            prior = Some(route.clone());
+                        }
+                        calls.push(Call {
+                            route,
+                            at: event.at,
+                            writer: is_writer,
+                            units,
+                            unsplit: if i == 0 && units.is_none() {
+                                d.units
+                            } else {
+                                0
+                            },
+                            handoff: handoff.is_some(),
+                            source,
+                            outcome: None,
+                            tokens: None,
+                            elapsed: None,
+                            checked: false,
+                            verified: false,
+                        });
+                    }
+                }
+                "reply" | "quota_paused" | "unknown" | "edit_rejected" | "proposal_rejected"
+                | "dispatch_declined" => {
+                    let (start, dispatch) = batch.context("missing dispatch")?;
+                    ensure!(
+                        d.step == dispatch.step
+                            && (d.role == dispatch.role
+                                || (event.event == "unknown" && d.role.is_empty()))
+                    );
+                    let call = calls[start..]
+                        .iter_mut()
+                        .find(|c| c.route.worker == d.worker)
+                        .context("unexpected worker")?;
+                    ensure!(call.outcome.is_none());
+                    call.outcome = Some(match event.event.as_str() {
+                        "reply" => {
+                            call.tokens = d.tokens;
+                            call.elapsed = d.elapsed_ms;
+                            Outcome::Reply
+                        }
+                        "quota_paused" => Outcome::Quota,
+                        "unknown" => Outcome::Unknown,
+                        _ => Outcome::Rejected,
+                    });
+                }
+                "joined" => {
+                    let (start, dispatch) = batch.take().context("missing dispatch")?;
+                    ensure!(d.step == dispatch.step && d.role == dispatch.role);
+                    let one = calls.len() == start + 1;
+                    for call in &mut calls[start..] {
+                        ensure!(call.outcome.is_some() && call.outcome != Some(Outcome::Unknown));
+                        if call.outcome == Some(Outcome::Reply) && one {
+                            call.elapsed = call.elapsed.or(d.elapsed_ms);
+                            if call.writer {
+                                writer = Some((start, d.step));
+                            }
+                        }
+                    }
+                }
+                "check" => {
+                    let (index, step) = writer.take().context("unbound check")?;
+                    ensure!(step == d.step);
+                    let call = &mut calls[index];
+                    call.checked = true;
+                    verified = d.passed.context("invalid check")?;
+                    if verified {
+                        ensure!(
+                            d.changed == Some(true)
+                                && d.snapshot_sha256.as_deref().is_some_and(digest)
+                                && d.snapshot_sha256 == self.candidate_sha256
+                        );
+                        call.verified = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        ensure!(
+            verified == (self.status == "verified") && self.candidate_sha256.is_some() == verified
+        );
+        ensure!(charged == self.units);
+        Ok(calls)
+    }
+}
+
+#[derive(Default, Serialize)]
+struct Stats {
+    runs: u64,
+    writer_runs: u64,
+    reader_runs: u64,
+    calls: u64,
+    writer_calls: u64,
+    reader_calls: u64,
+    replies: u64,
+    units: u64,
+    checks: u64,
+    verified: u64,
+    handoffs: u64,
+    handoffs_in: u64,
+    handoffs_out: u64,
+    quota_pauses: u64,
+    rejected: u64,
+    uncertain: u64,
+    previous_calls: u64,
+    tokens: u64,
+    token_samples: u64,
+    latency_samples: u64,
+    p50_ms: Option<u32>,
+    p95_ms: Option<u32>,
+    #[serde(skip)]
+    samples: Vec<u32>,
+    // Runs are processed one at a time. The last nonzero serial in each
+    // bucket deduplicates retries and members of the same reader team.
+    #[serde(skip)]
+    last: [usize; 3],
+}
+
+impl Stats {
+    fn add(&mut self, serial: usize, c: &Call, previous: bool, overall: bool) {
+        if self.last[0] != serial {
+            self.runs += 1;
+            self.last[0] = serial;
+        }
+        let role = if c.writer { 1 } else { 2 };
+        if self.last[role] != serial {
+            self.writer_runs += u64::from(c.writer);
+            self.reader_runs += u64::from(!c.writer);
+            self.last[role] = serial;
+        }
+        self.calls += 1;
+        self.writer_calls += u64::from(c.writer);
+        self.reader_calls += u64::from(!c.writer);
+        self.replies += u64::from(c.outcome == Some(Outcome::Reply));
+        self.units += c.units.unwrap_or_default();
+        if overall {
+            self.units += c.unsplit;
+            self.handoffs_out += u64::from(c.source.is_some());
+        }
+        self.checks += u64::from(c.checked);
+        self.verified += u64::from(c.verified);
+        self.handoffs += u64::from(c.handoff);
+        self.handoffs_in += u64::from(c.handoff);
+        self.quota_pauses += u64::from(c.outcome == Some(Outcome::Quota));
+        self.rejected += u64::from(c.outcome == Some(Outcome::Rejected));
+        self.uncertain += u64::from(c.outcome == Some(Outcome::Unknown));
+        self.previous_calls += u64::from(previous);
+        if let Some(tokens) = c.tokens {
+            self.token_samples += 1;
+            self.tokens += u64::from(tokens);
+        }
+        if let Some(ms) = c.elapsed {
+            self.samples.push(ms);
+        }
+    }
+
+    fn finish(&mut self) {
+        let mut samples = std::mem::take(&mut self.samples);
+        if !samples.is_empty() {
+            samples.sort_unstable();
+            self.latency_samples = samples.len() as u64;
+            let rank = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1];
+            self.p50_ms = Some(rank(50));
+            self.p95_ms = Some(rank(95));
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+struct Coverage {
+    records: usize,
+    unreadable: usize,
+    truncated: bool,
+    ungrouped_calls: u64,
+    unmodeled_calls: u64,
+    unattributed_units: u64,
+}
+
+#[derive(Serialize)]
+struct Day {
+    day_start: u64,
+    #[serde(flatten)]
+    stats: Stats,
+}
+
+#[derive(Default, Serialize)]
+struct Report {
+    version: u8,
+    as_of: u64,
+    since: u64,
+    days: u16,
+    pool_sha256: String,
+    workload: Stats,
+    current: Stats,
+    previous: Stats,
+    lead: Stats,
+    qualifications: Stats,
+    workers: Map<Stats>,
+    groups: Map<Stats>,
+    models: Map<Stats>,
+    trend: Vec<Day>,
+    coverage: Coverage,
+}
+
+impl Report {
+    fn new(pool: &Pool, days: u16) -> Result<Self> {
+        let as_of = now();
+        let since = (as_of / DAY + 1).saturating_sub(u64::from(days)) * DAY;
+        Ok(Self {
+            version: 1,
+            as_of,
+            since,
+            days,
+            pool_sha256: hash(pool)?,
+            trend: (0..days)
+                .map(|i| Day {
+                    day_start: since + u64::from(i) * DAY,
+                    stats: Stats::default(),
+                })
+                .collect(),
+            ..Self::default()
+        })
+    }
+
+    fn rows(&mut self, route: &Route, mut f: impl FnMut(&mut Stats)) {
+        for (map, id) in [
+            (&mut self.workers, Some(&route.worker)),
+            (&mut self.groups, route.group.as_ref()),
+            (&mut self.models, route.model.as_ref()),
+        ] {
+            let Some(id) = id else { continue };
+            if map.len() >= MAX_SERIES && !map.contains_key(id) {
+                self.coverage.truncated = true;
+                continue;
+            }
+            f(map.entry(id.clone()).or_default());
+        }
+    }
+
+    fn include(
+        &mut self,
+        calls: Vec<Call>,
+        previous: bool,
+        lead: bool,
+        qualification: bool,
+    ) -> bool {
+        self.coverage.records += 1;
+        let serial = self.coverage.records;
+        let total = self.workload.calls + self.lead.calls + self.qualifications.calls;
+        let interval = self.since..=self.as_of;
+        if total + calls.iter().filter(|c| interval.contains(&c.at)).count() as u64 > MAX_CALLS {
+            self.coverage.truncated = true;
+            return false;
+        }
+        for c in calls.iter().filter(|c| interval.contains(&c.at)) {
+            if lead {
+                self.lead.add(serial, c, previous, true);
+                continue;
+            }
+            if qualification {
+                self.qualifications.add(serial, c, previous, true);
+                continue;
+            }
+            self.workload.add(serial, c, previous, true);
+            let revision = if previous {
+                &mut self.previous
+            } else {
+                &mut self.current
+            };
+            revision.add(serial, c, previous, true);
+            let day = ((c.at - self.since) / DAY) as usize;
+            self.trend[day].stats.add(serial, c, previous, true);
+            self.coverage.ungrouped_calls += u64::from(c.route.group.is_none());
+            self.coverage.unmodeled_calls += u64::from(c.route.model.is_none());
+            self.coverage.unattributed_units += c.unsplit;
+            self.rows(&c.route, |s| s.add(serial, c, previous, false));
+            if let Some(source) = &c.source {
+                self.rows(source, |s| s.handoffs_out += 1);
+            }
+        }
+        true
+    }
+
+    fn finalize(mut self) -> Result<Value> {
+        for stats in [
+            &mut self.workload,
+            &mut self.current,
+            &mut self.previous,
+            &mut self.lead,
+            &mut self.qualifications,
+        ]
+        .into_iter()
+        .chain(self.trend.iter_mut().map(|d| &mut d.stats))
+        .chain(self.workers.values_mut())
+        .chain(self.groups.values_mut())
+        .chain(self.models.values_mut())
+        {
+            stats.finish();
+        }
+        Ok(serde_json::to_value(self)?)
+    }
+}
+
+// Prioritize the most recently updated records only when scan limits matter.
+// The actual reporting window always uses dispatch times from the events.
+fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
+    let runs = state.join("runs");
+    for dir in [state, &runs] {
+        match dir.symlink_metadata() {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            meta => ensure!(meta?.is_dir(), "invalid analytics directory"),
+        }
+    }
+    let mut paths = Vec::new();
+    for (i, entry) in fs::read_dir(&runs)?.enumerate() {
+        if i == DIRECTORY_LIMIT {
+            report.coverage.truncated = true;
+            break;
+        }
+        let candidate = (|| -> Result<_> {
+            let entry = entry?;
+            let id = entry.file_name().into_string().ok().context("invalid id")?;
+            identifier(&id)?;
+            ensure!(entry.file_type()?.is_dir());
+            let meta = entry.path().join("record.json").symlink_metadata()?;
+            ensure!(meta.is_file() && meta.len() <= MAX_BODY);
+            Ok((std::cmp::Reverse(meta.modified()?), id, meta.len()))
+        })();
+        match candidate {
+            Ok(row) => paths.push(row),
+            Err(_) => report.coverage.unreadable += 1,
+        }
+    }
+    paths.sort_unstable();
+    let control = hash(&Map::from([(
+        "slots.py".to_owned(),
+        init::SOURCE.to_owned(),
+    )]))?;
+    let mut bytes = Vec::new();
+    let mut left = MAX_SCAN;
+    for (i, (_, id, size)) in paths.into_iter().enumerate() {
+        if i == RECORD_LIMIT || size + 1 > left {
+            report.coverage.truncated = true;
+            break;
+        }
+        // Don't leak parse diagnostics, raw identifiers or filesystem paths.
+        let result = (|| -> Result<bool> {
+            let dir = runs.join(&id);
+            ensure!(dir.symlink_metadata()?.is_dir());
+            let lead = match dir.join("lead.json").symlink_metadata() {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                meta => {
+                    ensure!(meta?.is_file());
+                    true
+                }
+            };
+            let file = queue::open_receipt(&dir.join("record.json"))?;
+            bytes.clear();
+            left -= size + 1;
+            file.take(size + 1).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() as u64 == size);
+            let receipt: Receipt = serde_json::from_slice(&bytes)?;
+            let previous = receipt.pool_sha256 != report.pool_sha256;
+            let calls = receipt.calls(&id, (!previous).then_some(pool))?;
+            Ok(report.include(calls, previous, lead, receipt.qualification(&control)))
+        })();
+        match result {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(_) => report.coverage.unreadable += 1,
+        }
+    }
+    Ok(())
+}
+
+pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
+    let mut report = Report::new(pool, opts.days)?;
+    scan(&mut report, pool, state)?;
+    report.finalize()
+}

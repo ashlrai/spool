@@ -9,6 +9,7 @@ Use an IANA timezone matching the display. No background sign-in or requests.
 import argparse
 from datetime import datetime, timedelta
 from fractions import Fraction
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -98,35 +99,74 @@ def claude_meter(value):
     return (total - used) * 10000 // total
 
 
-def grants(source, rows, zone, now, grant):
-    active = []
+def fingerprint(data):
+    raw = json.dumps(data, separators=(",", ":"), ensure_ascii=True).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def grants(source, rows, zone, now, grant, *, evidence=None):
+    """Choose one independently attributable grant from a complete table."""
+    require(source in ("anthropic", "openai"))
+    require(isinstance(rows, list) and 1 <= len(rows) <= 32)
+    if source == "anthropic":
+        require(isinstance(grant, str) and 0 < len(grant) <= 128 and grant.isprintable())
+    seen = set()
+    active = {}
+    issued = {}
     for row in rows:
+        require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
+        require(all(isinstance(s, str) and 0 < len(s) <= 256 and s.isprintable() for s in row))
+        require(tuple(row) not in seen)
+        seen.add(tuple(row))
         if source == "anthropic":
             name, balance, scope, expires, received = row
+            left, total = cents_pair(balance, " of ")
             if name != grant:
                 continue
-            require("API" in [part.strip() for part in scope.split(",")])
-            left, total = cents_pair(balance, " of ")
+            scopes = [part.strip() for part in scope.split(",")]
+            require(all(scopes) and len(set(scopes)) == len(scopes))
+            if "API" not in scopes:
+                continue
         else:
             received, state, balance, expires = row
+            left, total = cents_pair(balance, " / ")
             if state in ("Inactive", "Expired"):
                 continue
             require(state == "Active")
-            left, total = cents_pair(balance, " / ")
+            scopes = ["API"]
+        start = date_time(received, zone)
+        end = date_time(expires, zone)
+        require(start <= now and start < end)
+        if end <= now:
+            continue
+        # A zero and a positive row sharing an expiry are ambiguous too.
+        # Never turn a small positive sum rounded to 0 bps into zero proof.
+        require(end not in issued)
+        issued[end] = (left, start, total, sorted(scopes))
         if left:
-            end = date_time(expires, zone)
-            require(date_time(received, zone) <= now < end)
-            active.append((left * 10000 // total, end))
-    # Without a unique, unexpired grant there is no defensible reset time.
-    require(len(active) == 1)
-    return active[0]
+            active[end] = left * 10000 // total
+    require(active)
+    first = min(active)
+    # A single unscoped meter can report zero *usable* basis points.
+    # A sub-unit balance never proves depletion for rollover, and cannot
+    # be skipped to select a different grant.
+    require(active[first] > 0 or evidence is None and len(issued) == 1)
+    if evidence is not None:
+        def identity(end):
+            _, start, total, scopes = issued[end]
+            return fingerprint(["row-v1", evidence["scope_sha256"], start, end, total, scopes])
+
+        evidence["row_sha256"] = identity(first)
+        evidence["depleted"] = sorted(identity(end) for end in issued if end < first and not issued[end][0])
+    return active[first], first
 
 
-def normalize(source, rows, zone, now, mappings, grant=None):
+def normalize(source, rows, zone, now, mappings, grant=None, account=None):
     windows = {}
     names = set()
     require(rows and mappings)
     for mapping in mappings:
+        evidence = None
         key, dest = mapping.split("=")
         require(re.fullmatch("[a-zA-Z0-9_-]{1,96}", dest))
         require(key not in names and dest not in windows)
@@ -149,8 +189,14 @@ def normalize(source, rows, zone, now, mappings, grant=None):
             bps = claude_meter(value)
         else:
             require(key == "credit" and source in ("openai", "anthropic"))
-            bps, end = grants(source, rows, zone, now, grant)
+            if account is not None:
+                require(isinstance(account, str) and 0 < len(account) <= 128 and account.isprintable()
+                        and account == " ".join(account.split()))
+                evidence = {"scope_sha256": fingerprint(["grant-v1", source, account, grant, zone.key, dest])}
+            bps, end = grants(source, rows, zone, now, grant, evidence=evidence)
         windows[dest] = {"remaining_bps": bps, "reset_at": end}
+        if evidence is not None:
+            windows[dest]["grant"] = evidence
     return {"version": 1, "observed_at": now, "windows": windows}
 
 
@@ -177,7 +223,7 @@ def main():
     rows = capture(args.browser, args.source, args.account)
     print(
         json.dumps(
-            normalize(args.source, rows, zone, int(time.time()), args.map, args.grant)
+            normalize(args.source, rows, zone, int(time.time()), args.map, args.grant, args.account)
         )
     )
 

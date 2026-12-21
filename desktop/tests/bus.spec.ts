@@ -1,0 +1,458 @@
+import {expect,test,type Page} from '@playwright/test'
+import {join} from 'node:path'
+import type { BusReport } from '../src/Bus'
+import type { Operation, Snapshot } from '../src/types'
+
+function network(now:number,hash:string):BusReport{
+  const rows=[
+    ['joined','devin','leader'],['sharing_enabled','operator'],['memory_saved','claude'],
+    ['device_reported','devin'],['device_observed','devin'],['queued','operator','claude','one'],
+    ['submitted','operator','claude','one'],['delivered','operator','claude','one'],['acknowledged','claude','operator','one'],
+    ['submitted','operator','grok','two'],['delivered','operator','devin','three'],['reply_verified','devin','operator','reply'],
+  ]
+  return {
+    version:1,enabled:true,share_all:true,as_of:now,pool_sha256:hash,head:rows.length,oldest:1,
+    agents:[
+      {id:'operator',role:'human',provider:'spool',channel:'desktop',pending:1},
+      {id:'leader',role:'leader',provider:'spool',channel:'leader',pending:0},
+      {id:'devin',role:'worker',provider:'devin',channel:'cli',worker:'devin',parent:'leader',pending:2},
+      {id:'claude',role:'worker',provider:'claude',channel:'cli',worker:'claude',parent:'leader',pending:0},
+      {id:'grok',role:'agent',provider:'grok',channel:'grok-bot',pending:1},
+    ],
+    events:rows.map(([kind,from,to,id],i)=>({kind,from,to,id,seq:i+1,at:now-(rows.length-1-i)*80})),
+    routes:[
+      {agent:'devin',transport:'slack',state:'verified',checked_at:now-120},
+      {agent:'claude',transport:'duet',state:'stale',checked_at:now-90000},
+      {agent:'grok',transport:'grok-bot',state:'configured'},
+    ],
+    devices:[
+      {agent:'devin',kind:'hosted',state:'observed',observed_at:now-8,platform:'linux',cpu_threads:12,
+        ram_total_bytes:32*2**30,disk_free_bytes:47*2**30},
+      {agent:'devin',kind:'connected',state:'reported',host:'Studio',observed_at:now-80},
+      {agent:'claude',kind:'connected',state:'reported',host:'Cedar',observed_at:now-42},
+    ],
+    deliveries:[
+      {id:'one',agent:'claude',transport:'duet',state:'acknowledged',at:now-320},
+      {id:'two',agent:'grok',transport:'grok-bot',state:'submitted',at:now-160},
+      {id:'three',agent:'devin',transport:'slack',state:'delivered',at:now-80},
+    ],
+  }
+}
+
+async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active'){
+  const token='a'.repeat(64)
+  const hash='b'.repeat(64)
+  const now=Math.floor(Date.now()/1000)
+  const snapshot:Snapshot={
+    pool_sha256:hash,as_of:now,all_in:false,live:false,status:'ok',message:'',next:'',pending_reservations:0,
+    model_sources:[],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
+    workers:{},actions:{},eligible_actions:{},groups:{},
+    queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
+      other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},
+  }
+  const report=network(now,hash)
+  const next={...network(now,hash),events:[{kind:'queued',from:'leader',seq:1,at:now}],
+    head:1,routes:[],devices:[],deliveries:[]}
+  const other='c'.repeat(64)
+  report.enabled=mode==='active'
+  const polls:Operation[]=[]
+  const reads:Operation[]=[]
+  const service:{check?:()=>unknown}={}
+  const errors:string[]=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  const block:{pending?:Promise<void>}={}
+  await page.exposeFunction('networkFixture',async(frame:{token:string;request:Operation})=>{
+    const r=frame.request
+    const access={trusted:mode!=='untrusted',allIn:false,autoRefresh:false,rolling:[]}
+    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access}
+    if(r.op==='choose')return {name:'Other',file:'/other/pool.json',token:other,access}
+    if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(frame.token!==token&&frame.token!==other)errors.push('Wrong factory')
+    if(r.op==='history')return {turns:[],unreadable:0}
+    if(r.op==='snapshot')return snapshot
+    if(r.op==='slackReplies'){
+      reads.push(r)
+      if(!service.check)throw Error('Unexpected Slack request')
+      return service.check()
+    }
+    if(r.op==='team')return {version:1,pool_sha256:hash,enabled:true,share_all:true,revision:3,
+      agents:report.agents,memories:[],messages:[{id:'local-reply',from:'devin',to:'operator',at:now,reply_to:'three'}]}
+    if(r.op!=='bus'){errors.push(r.op);return null}
+    polls.push(r)
+    if(frame.token===other)return next
+    if(block.pending)await block.pending
+    return report
+  })
+  await page.addInitScript(()=>{
+    const shell=window as unknown as {networkFixture:(frame:unknown)=>Promise<unknown>}
+    Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{invoke:(command:string,frame:unknown)=>{
+      if(command!=='dispatch')throw Error('Unexpected command')
+      return shell.networkFixture(frame)
+    }}})
+  })
+  await page.goto('/')
+  await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
+  await page.getByRole('button',{name:'Network',exact:true}).click()
+  const view=page.getByRole('region',{name:'Agent network'})
+  if(mode==='active')await expect(view).toBeVisible()
+  const events=view.getByRole('region',{name:'Network events'})
+  const directory=view.getByRole('complementary',{name:'Network directory'})
+  const button=(name:string)=>view.getByRole('button',{name,exact:true})
+  return {report,view,button,events,directory,polls,errors,block,service,reads}
+}
+
+test('a focused agent can use both a reported Mac and an observed hosted session, separately from messaging',async({page})=>{
+  const {report,view,button,events,directory,polls,errors}=await mailbox(page)
+  await events.getByRole('button',{name:'Focus Devin'}).first().click()
+  await expect(view.getByLabel('Focus agent',{exact:true})).toHaveValue('devin')
+  await expect(view).toContainText('Reports to')
+  await expect(view).toContainText('2 pending locally')
+  await expect(directory.locator('[data-brand=slack]')).toBeVisible()
+  await expect(directory).toContainText('Slack')
+  await expect(directory).toContainText('Verified')
+  await expect(directory).toContainText('Studio')
+  await expect(directory).toContainText('Reported')
+  await expect(directory).toContainText('Hosted session')
+  await expect(directory).toContainText('Observed')
+  await expect(directory).toContainText('Linux')
+  await expect(directory).toContainText('12 threads')
+  await expect(directory).toContainText('32 GiB RAM')
+  await expect(directory).toContainText('47 GiB free')
+  await expect(directory).not.toContainText('Cedar')
+  await view.getByLabel('Event kind').selectOption('device_observed')
+  await expect(events).toContainText('Device observed')
+  await expect(events).not.toContainText('Device reported')
+  await button('Clear agent focus').click()
+  await expect(directory).toContainText('Cedar')
+  report.devices[0].state='stale'
+  report.routes[0].transport='dot'
+  await button('Refresh network').click()
+  await expect(directory).toContainText('OpenAI Dot')
+  await expect(directory.getByText('Stale',{exact:true})).toHaveCount(2)
+  await view.getByLabel('Event kind').selectOption('delivered')
+  await expect(events).toContainText('Slack')
+  await expect(events).not.toContainText('OpenAI Dot')
+  expect(polls.length).toBeGreaterThanOrEqual(2)
+  expect(errors).toEqual([])
+})
+
+test('receipt stages retain their exact meaning without reading bodies, IDs or private destinations',async({page})=>{
+  await page.setViewportSize({width:790,height:640})
+  const {report,view,button,events,errors}=await mailbox(page)
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark')
+  await expect(events).toContainText('Queued')
+  await expect(events).toContainText('Submitted')
+  await expect(events).toContainText('Delivered')
+  await expect(events).toContainText('Acknowledged')
+  Object.assign(report.events[0],{body:'hidden-raw-body',id:'hidden-memory-id'})
+  Object.assign(report.routes[0],{workspace:'hidden-workspace',target:'hidden-destination'})
+  Object.assign(report.deliveries[1],{id:'hidden-message-id',agent:'unknown-agent'})
+  report.routes[1].transport='hidden-transport'
+  report.agents[0].channel='hidden-channel'
+  await button('Refresh network').click()
+  await expect(view).toContainText('External route')
+  await expect(view).not.toContainText('hidden-')
+  await button('Deliveries 3').click()
+  const receipts=view.getByRole('region',{name:'Delivery receipts'})
+  await expect(receipts).toContainText('Service acceptance is unconfirmed and retry is held')
+  await expect(receipts).toContainText('The recipient may not have read it')
+  await expect(receipts).toContainText('acknowledged the message locally')
+  await expect(receipts).toContainText('Unknown member')
+  await expect(view).toContainText('1 awaiting a service receipt')
+  await expect(view).not.toContainText('hidden-')
+  await expect.poll(()=>page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+  expect(errors).toEqual([])
+})
+
+test('a paused timeline holds its snapshot during reads, warns on missed events and resumes at the current cursor',async({page})=>{
+  const {report,view,button,events,polls,errors}=await mailbox(page)
+  await button('Pause view').click()
+  report.events.push({kind:'memory_forgotten',from:'operator',seq:++report.head,at:report.as_of+1})
+  await button('Refresh network').click()
+  await expect(button('Resume · 1 new')).toBeVisible()
+  await expect(events).not.toContainText('Memory removed')
+  await button('Resume · 1 new').click()
+  await expect(events).toContainText('Memory removed')
+  await button('Pause view').click()
+  report.head+=180
+  report.events=Array.from({length:128},(_,i)=>({seq:report.head-127+i,at:report.as_of+2,kind:'received',from:'leader',to:'operator'}))
+  await button('Refresh network').click()
+  await expect(view).toContainText('More events arrived')
+  await expect(events).toContainText('Memory removed')
+  await button('Resume · 180 new').click()
+  await expect(events.getByText('Received',{exact:true})).toHaveCount(24)
+  await expect(events.getByText('#193',{exact:true})).toBeVisible()
+  expect(polls.every(o=>o.op==='bus')).toBe(true)
+  expect(errors).toEqual([])
+})
+
+test('an untrusted network performs no discovery',async({page})=>{
+  const {polls,errors}=await mailbox(page,'untrusted')
+  await expect(page.getByText('Inspect a trusted pool')).toBeVisible()
+  expect(polls).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('an uninitialized network explains team setup without claiming a live stream',async({page})=>{
+  const {view,polls,errors}=await mailbox(page,'disabled')
+  await expect(page.getByText('No team network yet')).toBeVisible()
+  await expect(view).toHaveCount(0)
+  expect(polls.length).toBeGreaterThan(0)
+  expect(errors).toEqual([])
+})
+
+test('a shared computer appears once and every member can find the same measurements',async({page})=>{
+  await page.setViewportSize({width:1440,height:1080})
+  const {report,button,directory,errors}=await mailbox(page)
+  for(const id of ['review','relay','builder'])report.agents.push({id,role:'agent',channel:'grok-bot',provider:'grok',pending:0})
+  report.devices=[
+    {...report.devices[0],agent:'grok',shared_by:['builder','claude','devin','relay','review'],
+      cpu_busy_bps:4215,ram_available_bytes:19*2**30,memory_pressure:'normal',
+      swap_used_bytes:2**29,swap_total_bytes:4*2**30},
+    {...report.devices[2],shared_by:['relay'],platform:'macos'},
+    report.devices[1],
+  ]
+  await button('Refresh network').click()
+  const linux=directory.getByRole('group',{name:'Hosted session · Grok',exact:true})
+  const shared=linux.getByRole('button',{name:/^6 agents/})
+  await expect(linux).toHaveCount(1)
+  await expect(shared).toHaveAttribute('aria-expanded','false')
+  await expect(linux).toContainText('42.15%')
+  await expect(linux).toContainText('19 GiB')
+  await expect(linux).toContainText('Memory pressureNormal')
+  await expect(linux).toContainText('512 MiB / 4 GiB')
+  await expect(directory.getByText('Hosted session',{exact:true})).toHaveCount(1)
+  const mac=directory.getByRole('group',{name:'Cedar · Claude',exact:true})
+  await expect(mac).toContainText('2 agents')
+  await expect(mac).not.toContainText('Owner')
+  await shared.press('Enter')
+  await expect(shared).toHaveAttribute('aria-expanded','true')
+  const roster=linux.getByRole('group',{name:'Sharing Hosted session'})
+  await expect(roster.getByRole('button')).toHaveCount(5)
+  if(process.env.SPOOL_TEST_SHOTS)await page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,'network-shared.png'),animations:'disabled'})
+  await roster.getByRole('button',{name:'Focus relay',exact:true}).click()
+  await expect(mac).toBeVisible()
+  await expect(linux).toContainText('Shared access')
+  await expect(directory).not.toContainText('Studio')
+  await expect(directory.getByText('42.15%')).toHaveCount(1)
+  await linux.getByRole('button',{name:'Focus Grok',exact:true}).click()
+  await expect(mac).toHaveCount(0)
+  await expect(linux).toHaveCount(1)
+  await expect(linux).not.toContainText('Shared access')
+  expect(errors).toEqual([])
+})
+
+test('large sharing lists stay bounded and narrow views distinguish unavailable, zero and stale metrics',async({page})=>{
+  await page.setViewportSize({width:760,height:720})
+  const {report,directory,button,view,errors}=await mailbox(page)
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark')
+  const shared_by=Array.from({length:210},(_,i)=>'helper-'+i)
+  for(const id of shared_by)report.agents.push({id,role:'agent',channel:'grok-bot',provider:'grok',pending:0})
+  const device={...report.devices[0],shared_by,cpu_busy_bps:0,ram_available_bytes:0,memory_pressure:'critical' as const,
+    swap_used_bytes:0,swap_total_bytes:0}
+  report.devices=[device]
+  await button('Refresh network').click()
+  const hosted=directory.getByRole('group',{name:/Hosted session · Devin/})
+  await expect(hosted).toContainText('CPU busy0%')
+  await expect(hosted).toContainText('RAM available0 B')
+  await expect(hosted).toContainText('Critical')
+  await expect(hosted).toContainText('Swap capacity0 B')
+  await hosted.getByRole('button',{name:/^211 agents/}).click()
+  const roster=hosted.getByRole('group',{name:'Sharing Hosted session'})
+  await expect(roster.getByRole('button',{name:/^Focus/})).toHaveCount(6)
+  await roster.getByRole('button',{name:'Next'}).click()
+  await expect(roster).toContainText('7–12 of 210')
+  await expect(roster.getByRole('button',{name:/^Focus/})).toHaveCount(6)
+  await expect.poll(()=>view.evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+  device.observed_at=report.as_of-90
+  await button('Refresh network').click()
+  await expect(hosted).toContainText('Stale')
+  await expect(hosted).not.toContainText('CPU busy')
+  await expect(hosted).not.toContainText('GiB')
+  device.state='reported'
+  await button('Refresh network').click()
+  await expect(hosted).toContainText('Reported')
+  await expect(hosted).not.toContainText('GiB')
+  await expect(hosted).not.toContainText('Critical')
+  expect(errors).toEqual([])
+})
+
+test('event counts follow the selected kind and a paused cursor cannot revive after a reset',async({page})=>{
+  const {report,view,button,events,errors}=await mailbox(page)
+  await view.getByLabel('Event kind').selectOption('delivered')
+  await expect(button('Events 2')).toBeVisible()
+  await view.getByLabel('Focus agent',{exact:true}).selectOption('devin')
+  await expect(button('Events 1')).toBeVisible()
+  await view.getByLabel('Event kind').selectOption('')
+  await button('Clear agent focus').click()
+  await button('Pause view').click()
+  const current=report.as_of
+  report.as_of-=30
+  report.head=1
+  report.events=[{kind:'received',from:'leader',at:report.as_of,seq:1}]
+  await button('Refresh network').click()
+  await expect(button('Pause view')).toBeVisible()
+  await expect(button('Events 1')).toBeVisible()
+  await expect(view).toContainText('Delayed')
+  await expect(view).toContainText('Counts reflect that snapshot')
+  report.as_of=current
+  report.head=20
+  report.events=Array.from({length:20},(_,n)=>({seq:n+1,at:current,kind:'received',from:'leader'}))
+  await button('Refresh network').click()
+  await expect(button('Events 20')).toBeVisible()
+  await expect(view).not.toContainText('Delayed')
+  await expect(events).not.toContainText('Verified reply')
+  expect(errors).toEqual([])
+})
+
+test('a late poll for a different factory cannot restore paused activity or old counts',async({page})=>{
+  const {report,view,button,polls,errors,block}=await mailbox(page)
+  await button('Pause view').click()
+  let release!:()=>void
+  block.pending=new Promise<void>(resolve=>{release=resolve})
+  const initial=polls.length
+  report.head+=30
+  try{
+    await button('Refresh network').click()
+    await expect.poll(()=>polls.length).toBeGreaterThan(initial)
+    await page.getByRole('navigation').getByRole('button',{name:'Switch factory'}).click()
+    await page.getByRole('dialog').getByText('Open an existing pool',{exact:true}).click()
+    await expect(page.getByRole('navigation')).toContainText('Other')
+    await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
+    await page.getByRole('button',{name:'Network',exact:true}).click()
+    await expect(button('Events 1')).toBeVisible()
+  }finally{release()}
+  await button('Refresh network').click()
+  await expect(button('Pause view')).toBeVisible()
+  await expect(button('Deliveries 0')).toBeVisible()
+  await expect(button('Events 1')).toBeVisible()
+  await expect(view).not.toContainText('Verified reply')
+  await expect(view).not.toContainText('Hosted session')
+  await expect(view).not.toContainText('30 new')
+  expect(errors).toEqual([])
+})
+
+test('pausing activity does not extend the lifetime of a device measurement',async({page})=>{
+  await page.clock.install()
+  const {directory,button,errors}=await mailbox(page)
+  const hosted=directory.getByRole('group',{name:/Hosted session · Devin/})
+  await expect(hosted).toContainText('32 GiB RAM')
+  await button('Pause view').click()
+  await page.clock.fastForward(46000)
+  await expect(button('Resume')).toBeVisible()
+  await expect(hosted).toContainText('Stale')
+  await expect(hosted).not.toContainText('GiB')
+  expect(errors).toEqual([])
+})
+
+test('a delivered Slack thread imports one explicitly selected page at a time and opens the local inbox',async({page})=>{
+  await page.clock.install()
+  const {report,view,button,service,reads,errors}=await mailbox(page)
+  const delivery=report.deliveries[2]
+  delivery.replies=1
+  await button('Refresh network').click()
+  await button('Deliveries 3').click()
+  await expect(view).toContainText('1 local reply')
+  await expect(button('Check replies')).toHaveCount(1)
+  await page.clock.fastForward(6000)
+  expect(reads).toEqual([])
+  service.check=()=>{
+    delivery.replies=12
+    return {state:'checked',matched:14,more:true,after:'private-cursor',text:'private-body',target:'private-destination'}
+  }
+  await button('Check replies').click()
+  const request={op:'slackReplies',poolSha256:report.pool_sha256,id:'three'}
+  await expect(view).toContainText('Page 1 · 14 matched')
+  await expect(view).toContainText('More replies available')
+  await expect(view).toContainText('12 local replies')
+  await expect(view).not.toContainText('private-')
+  expect(reads).toEqual([request])
+  service.check=()=>({state:'rate_limited',error:'private-diagnostics'})
+  await button('Check next page').click()
+  await expect(view.getByRole('alert')).toContainText('Slack rate limit')
+  await expect(view).toContainText('More replies available')
+  await expect(view).not.toContainText('private-')
+  service.check=()=>{
+    delivery.replies=13
+    return {state:'checked',matched:3,more:false}
+  }
+  await button('Check next page').click()
+  await expect(view).toContainText('Page 2 · 3 matched')
+  await expect(view).toContainText('13 local replies')
+  await expect(view).not.toContainText('More replies available')
+  await expect(view.getByRole('alert')).toHaveCount(0)
+  await button('Open local inbox').click()
+  const team=page.getByRole('region',{name:'Team workspace'})
+  await expect(team.getByLabel('Local mailbox filter')).toHaveValue('inbox')
+  await expect(team.getByRole('button',{name:'Read message local-reply'})).toBeVisible()
+  await expect(team.getByRole('dialog')).toHaveCount(0)
+  expect(reads).toEqual([request,{...request,next:true},{...request,next:true}])
+  expect(errors).toEqual([])
+})
+
+test('Slack checks require current team sharing and confirmed delivery and keep launch guidance local',async({page})=>{
+  await page.setViewportSize({width:780,height:650})
+  const {report,view,button,service,reads,errors}=await mailbox(page)
+  await button('Deliveries 3').click()
+  const row=report.deliveries[2]
+  report.share_all=false
+  await button('Refresh network').click()
+  await expect(view).toContainText('Reply checks require team sharing')
+  await expect(button('Check replies')).toHaveCount(0)
+  report.share_all=true
+  row.state='submitted'
+  await button('Refresh network').click()
+  await expect(button('Check replies')).toHaveCount(0)
+  row.state='acknowledged'
+  await button('Refresh network').click()
+  await expect(button('Check replies')).toBeEnabled()
+  await button('Pause view').click()
+  await expect(button('Check replies')).toBeDisabled()
+  await button('Resume').click()
+  const at=report.as_of
+  report.as_of-=60
+  await button('Refresh network').click()
+  await expect(button('Check replies')).toBeDisabled()
+  expect(reads).toEqual([])
+  report.as_of=at
+  await button('Refresh network').click()
+  service.check=()=>({state:'missing_oauth',token:'private-grant'})
+  await button('Check replies').click()
+  await expect(view.getByRole('alert')).toContainText('Set SPOOL_SLACK_TOKEN in the environment that launches Spool')
+  await expect(view.getByRole('textbox')).toHaveCount(0)
+  await expect(view).not.toContainText('private-')
+  await expect.poll(()=>view.evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+  service.check=()=>{throw Error('private-body')}
+  await button('Check replies').click()
+  await expect(view.getByRole('alert')).toContainText('Local replies may be incomplete')
+  await expect(view).not.toContainText('private-')
+  expect(reads).toHaveLength(2)
+  expect(errors).toEqual([])
+})
+
+test('a Slack follow-up points to its root, and an incomplete check cannot become a complete result',async({page})=>{
+  await page.clock.install()
+  const {report,view,button,service,reads,errors}=await mailbox(page)
+  const root=report.deliveries[2]
+  root.id='private-root'
+  report.deliveries.push({...root,id:'private-child',thread_root:root.id,at:report.as_of})
+  await button('Refresh network').click()
+  await button('Deliveries 4').click()
+  await expect(view).toContainText('Check replies on the original delivery')
+  await expect(view).not.toContainText('private-')
+  await expect(button('Check replies')).toHaveCount(1)
+  service.check=()=>({state:'checked',matched:0,more:true})
+  await button('Check replies').click()
+  await expect(view.getByRole('alert')).toContainText('Local replies may be incomplete')
+  await expect(button('Check next page')).toHaveCount(0)
+  service.check=()=>({state:'checked',matched:15,more:true})
+  await button('Check replies').click()
+  await expect(view).toContainText('Page 1 · 15 matched')
+  await expect(button('Check next page')).toBeEnabled()
+  await page.clock.fastForward(302000)
+  await expect(view).toContainText('Stale · Page 1')
+  await expect(button('Check next page')).toBeDisabled()
+  await expect(view).not.toContainText('private-')
+  expect(reads).toEqual(Array(2).fill({op:'slackReplies',poolSha256:report.pool_sha256,id:root.id}))
+  expect(errors).toEqual([])
+})

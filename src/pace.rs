@@ -41,6 +41,16 @@ enum Source<'a> {
 }
 
 impl Source<'_> {
+    // Offers can change the order of work. Capacity always comes from
+    // the actual window and account debits, including during a 2x period.
+    fn benefit(self, pool: &Pool, id: &str, at: u64) -> Option<u64> {
+        match self {
+            Self::Report(data) => data["windows"][id]["benefit_until"]
+                .as_u64()
+                .filter(|t| *t > at),
+            Self::Live(l) => l.claude_offer.as_ref()?.deadline(pool, id, at),
+        }
+    }
     fn group(self, pool: &Pool, id: &str, at: u64) -> (u64, u64, bool) {
         let group = &pool.groups[id];
         let (units, active, paused) = match self {
@@ -183,6 +193,10 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
     let mut expiries = Vec::new();
     for (id, units) in windows {
         let (left, deadline) = source.window(pool, &id, at);
+        if let Some(end) = source.benefit(pool, &id, at) {
+            hard = hard.into_iter().chain([end]).min();
+            expiries.push(end);
+        }
         let calls = left / units;
         if let Window::Expires { expires_at, .. } = pool.windows[&id] {
             hard = hard.into_iter().chain([expires_at]).min();
@@ -249,6 +263,10 @@ pub(crate) fn action(pool: &Pool, ledger: &Ledger, at: u64, action: &Action) -> 
 
 pub(crate) fn writer(pool: &Pool, ledger: &Ledger, at: u64, key: &str) -> Pace {
     project(pool, Source::Live(ledger), at, &[], key)
+}
+
+pub(crate) fn available_mix(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -> Value {
+    mix::project(pool, data, workers, at)
 }
 
 pub(crate) fn add_report(pool: &Pool, data: &mut Value) {

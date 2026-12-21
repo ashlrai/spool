@@ -1,0 +1,358 @@
+//! Private, pool-bound collaboration. Only explicit response commands may
+//! dispatch workers. Receiving or reading a message cannot start a model.
+pub(crate) mod bus;
+mod context;
+mod respond;
+mod roster;
+mod sources;
+mod state;
+mod work;
+use crate::{
+    spec::{Map, Pool, digest, hash},
+    store::now,
+    topology::Graph,
+};
+use anyhow::{Context, Result, ensure};
+use context::Contribution;
+pub(crate) use context::for_leader;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use state::{Agent, Memory, Message, Team, edit, key, load, text_ok};
+use std::{
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+const OPERATOR: &str = "operator";
+const LEADER: &str = "leader";
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Pin the pool revision when binding an agent bridge.
+    #[arg(long)]
+    expect_pool: Option<String>,
+    #[command(subcommand)]
+    command: Action,
+}
+
+#[derive(clap::Subcommand)]
+enum Action {
+    /// Inspect members, memory metadata and handoff receipts. Omits message text.
+    Status,
+    /// Commit any settled, verified replies missed during an interruption. Offline.
+    Recover,
+    /// Register the operator, leader and enabled workers. Local only by default.
+    Init {
+        #[arg(long)]
+        share_all: bool,
+    },
+    /// Change the audience only at the reviewed team revision.
+    Sharing {
+        #[arg(value_parser=["all","local"])]
+        mode: String,
+        #[arg(long)]
+        revision: u64,
+    },
+    /// Read the visible Grok Bot roster on macOS. No chat previews.
+    Sync {
+        #[arg(long, required = true)]
+        grok_bot: bool,
+    },
+    /// Preview a team export. Use --expect DIGEST to apply those exact records.
+    Import {
+        path: PathBuf,
+        #[arg(long)]
+        expect: Option<String>,
+    },
+    /// Preview selected project instructions such as AGENTS.md and CLAUDE.md.
+    Project {
+        root: PathBuf,
+        #[arg(long)]
+        expect: Option<String>,
+    },
+    /// Retrieve ranked active memories. Offset pages through the complete set.
+    Brief {
+        #[arg(long)]
+        agent: String,
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
+    /// Store a contribution from JSON stdin {"text":"..."}. Changes require the prior digest.
+    Remember {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        expect: Option<String>,
+        #[arg(long)]
+        expires_at: Option<u64>,
+        #[arg(long,value_parser=["all","local"])]
+        audience: Option<String>,
+    },
+    /// Remove a project memory from future briefs after checking its digest.
+    Forget {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        expect: String,
+    },
+    /// Read one operator-selected memory or local handoff.
+    Read {
+        #[arg(long,value_parser=["message","memory"])]
+        kind: String,
+        #[arg(long)]
+        id: String,
+    },
+    /// Write a local handoff from JSON stdin {"text":"..."}. Retries are idempotent.
+    Send {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        reply_to: Option<String>,
+    },
+    /// Read up to sixteen unacknowledged handoffs without marking them delivered.
+    Inbox {
+        #[arg(long)]
+        agent: String,
+    },
+    /// Answer an operator handoff with the recipient's gated worker.
+    Respond(respond::Options),
+    /// Answer a bounded set of new operator requests with their assigned workers.
+    Work(work::Options),
+    /// Acknowledge a specific handoff as its recipient.
+    Ack {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        id: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    text: String,
+}
+
+fn message() -> Result<String> {
+    let mut buf = vec![];
+    io::stdin().take(32769).read_to_end(&mut buf)?;
+    ensure!(buf.len() <= 32768, "input too large");
+    let data: Input = crate::transport::object(&buf).context("expected JSON text on stdin")?;
+    ensure!(text_ok(&data.text), "expected 1–4096 bytes of plain text");
+    Ok(data.text)
+}
+fn get(pool: &Pool, state: &Path) -> Result<Team> {
+    load(pool, state)?.context("initialize the team first")
+}
+
+pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
+    let scope = hash(pool)?;
+    ensure!(
+        opts.expect_pool.is_none_or(|s| s == scope),
+        "pool changed, review the connected team"
+    );
+    match opts.command {
+        Action::Status => Ok(load(pool, state)?.map(|t| t.status()).unwrap_or_else(|| {
+            json!({
+                "version":1,"enabled":false,"pool_sha256":scope,"revision":0,"share_all":false,
+                "agents":[],"memories":[],"messages":[]
+            })
+        })),
+        Action::Recover => respond::recover(pool, state),
+        Action::Init { share_all } => edit(pool, state, Some(share_all), |_| Ok(true)),
+        Action::Sharing { mode, revision } => edit(pool, state, None, |team| {
+            ensure!(
+                team.revision - 1 == revision,
+                "team changed, review the current members"
+            );
+            let updated = team.share_all != (mode == "all");
+            team.share_all = mode == "all";
+            Ok(updated)
+        }),
+        Action::Sync { grok_bot: true } => {
+            get(pool, state)?;
+            let roster = roster::observe()?;
+            edit(pool, state, None, |team| roster.merge(team))
+        }
+        Action::Sync { grok_bot: false } => anyhow::bail!("choose a reader"),
+        Action::Import { path, expect } => {
+            sources::apply(pool, state, sources::read_export(&path)?, expect)
+        }
+        Action::Project { root, expect } => {
+            sources::apply(pool, state, sources::project(&root)?, expect)
+        }
+        Action::Brief {
+            agent,
+            query,
+            offset,
+        } => get(pool, state)?.brief(&agent, &query, offset, now()),
+        Action::Remember {
+            agent,
+            id,
+            expect,
+            expires_at,
+            audience,
+        } => {
+            let text = message()?;
+            edit(pool, state, None, |team| {
+                ensure!(
+                    audience.is_none_or(|a| team.share_all == (a == "all")),
+                    "memory audience changed"
+                );
+                team.remember(
+                    Contribution {
+                        id,
+                        source: if agent == OPERATOR {
+                            "operator"
+                        } else {
+                            "agent"
+                        }
+                        .into(),
+                        author: agent,
+                        text,
+                        expect,
+                        expires_at,
+                    },
+                    now(),
+                )
+            })
+        }
+        Action::Forget { id, expect } => edit(pool, state, None, |team| {
+            let n = team.memories.get(&id).context("unknown memory")?;
+            ensure!(digest(n.text.as_bytes()) == expect, "memory changed");
+            team.memories.remove(&id);
+            Ok(true)
+        }),
+        Action::Read { kind, id } => {
+            let team = get(pool, state)?;
+            let text = if kind == "memory" {
+                &team.memories.get(&id).context("unknown memory")?.text
+            } else {
+                &team.messages.get(&id).context("unknown handoff")?.text
+            };
+            Ok(json!({"pool_sha256":scope,"id":id,"text":text,"sha256":digest(text.as_bytes())}))
+        }
+        Action::Send {
+            from,
+            to,
+            id,
+            reply_to,
+        } => {
+            let text = message()?;
+            edit(pool, state, None, |team| {
+                team.send(id, from, to, reply_to, text, now())
+            })
+        }
+        Action::Inbox { agent } => get(pool, state)?.inbox(&agent),
+        Action::Respond(options) => respond::run(pool, state, options),
+        Action::Work(options) => work::run(pool, state, options),
+        Action::Ack { agent, id } => edit(pool, state, None, |team| team.ack(&agent, &id, now())),
+    }
+}
+
+/// Validate a bridge at startup with the same sharing rules as a native call.
+pub(crate) fn validate_actor(pool: &Pool, state: &Path, id: &str) -> Result<()> {
+    ensure!(key(id) && id != OPERATOR, "select a non-operator team ID");
+    let team = get(pool, state)
+        .ok()
+        .context("initialize a valid team for this pool first")?;
+    team.agent(id)?;
+    Ok(())
+}
+
+pub(crate) fn sharing(pool: &Pool, state: &Path) -> Result<bool> {
+    Ok(load(pool, state)?.is_some_and(|t| t.share_all))
+}
+
+pub(crate) fn attach(pool: &Pool, state: &Path, graph: &mut Graph, at: u64) -> Result<()> {
+    let Some(team) = load(pool, state)? else {
+        return Ok(());
+    };
+    team.bus.graph(&team, graph, at);
+    let root = "team:project";
+    let n = graph.add(root, "Project team", "configured", None);
+    n.evidence = vec![
+        format!("{} members", team.agents.len()),
+        format!(
+            "{} active memories",
+            team.memories.values().filter(|m| m.active(at)).count()
+        ),
+        if team.share_all {
+            "Shared with team"
+        } else {
+            "Local only"
+        }
+        .into(),
+    ];
+    if let Some(r) = &team.roster {
+        let channel = graph.add("channel:grok-bot", "Grok Bot", "observed", Some("grok"));
+        channel.observed_at = Some(r.observed_at);
+        channel.evidence = vec![
+            format!("Sidebar · {}", r.state),
+            "Reporting links require confirmation".into(),
+        ];
+        graph.link("channel:grok-bot", "cloud:grok", "supports_handoff");
+    }
+    for a in team.agents.values() {
+        let id = format!("agent:{}", a.id);
+        let bot = a.id.starts_with("gb-");
+        let visible = team.roster.as_ref().filter(|r| r.contains(&a.id));
+        let status = if !bot {
+            "configured"
+        } else if visible.is_some_and(|r| at.checked_sub(r.observed_at).is_some_and(|t| t < 86400))
+        {
+            "observed"
+        } else {
+            "stale"
+        };
+        let label = if bot {
+            format!("Grok Bot · {}", &a.id[3..9])
+        } else {
+            a.id.clone()
+        };
+        let n = graph.add(&id, &label, status, Some(&a.provider));
+        n.observed_at = visible.map(|r| r.observed_at);
+        n.evidence.push(format!("Role · {}", a.role));
+        let pending = team
+            .messages
+            .values()
+            .filter(|m| m.to == a.id && m.acknowledged_at.is_none())
+            .count();
+        if a.parent.is_none() && a.role == "agent" {
+            n.evidence.push("Reporting link unknown".into())
+        }
+        if pending > 0 {
+            n.evidence.push(format!("{pending} pending handoffs"))
+        }
+        let channel = format!("channel:{}", a.channel);
+        graph.add(&channel, &a.channel, "configured", None);
+        graph.link(&id, &channel, "uses");
+        graph.link(&id, root, "member_of");
+        if let Some(worker) = &a.worker {
+            graph.link(&id, &format!("worker:{worker}"), "operates")
+        }
+        if let Some(parent) = &a.parent {
+            graph.link(&id, &format!("agent:{parent}"), "reports_to")
+        }
+    }
+    for m in team
+        .messages
+        .values()
+        .filter(|m| m.acknowledged_at.is_none())
+    {
+        graph.link(
+            &format!("agent:{}", m.from),
+            &format!("agent:{}", m.to),
+            "awaiting_receipt",
+        )
+    }
+    Ok(())
+}

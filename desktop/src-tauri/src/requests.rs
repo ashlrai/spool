@@ -1,0 +1,232 @@
+use crate::session::Access;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Factory {
+    pub name: String,
+    pub model: String,
+    pub port: Option<u16>,
+    pub peers: Vec<String>,
+    pub track: Vec<String>,
+    pub connect: Vec<String>,
+    pub glm_model: String,
+    #[serde(default)]
+    pub devin_model: String,
+    #[serde(default)]
+    pub openai_model: String,
+    #[serde(default)]
+    pub anthropic_model: String,
+    pub all_in: bool,
+    #[serde(default)]
+    pub follow_models: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Maintenance {
+    pub fleet: bool,
+    pub tools: Vec<String>,
+    pub models: bool,
+    pub qualify: bool,
+    pub integrations: bool,
+    #[serde(default)]
+    pub cleanup: bool,
+    pub spool_cli: bool,
+    pub spool_desktop: bool,
+    pub source: bool,
+    pub interval_hours: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Message {
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Control {
+    Pause,
+    Resume,
+    Checkpoint,
+    Drain,
+    Cancel,
+    Retry,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Artifact {
+    Patch,
+    Contribution,
+    ContributionPatch,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "op",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Request {
+    Bootstrap {},
+    Choose {},
+    Create {
+        factory: Factory,
+    },
+    Practice {
+        challenge: String,
+    },
+    Catalog {},
+    Demo {
+        challenge: String,
+    },
+    CheckCase {},
+    Settings {
+        access: Access,
+    },
+    Snapshot {
+        refresh: bool,
+    },
+    Analytics {
+        days: u16,
+    },
+    Bus {},
+    SlackReplies {
+        pool_sha256: String,
+        id: String,
+        #[serde(default)]
+        next: bool,
+    },
+    Team {},
+    TeamInit {
+        share_all: bool,
+    },
+    TeamSharing {
+        share_all: bool,
+        revision: u64,
+    },
+    TeamSync {},
+    TeamRemember {
+        id: String,
+        text: String,
+        expect: Option<String>,
+        share_all: bool,
+    },
+    TeamForget {
+        id: String,
+        expect: String,
+    },
+    TeamSend {
+        id: String,
+        to: String,
+        text: String,
+        reply_to: Option<String>,
+    },
+    TeamRead {
+        id: String,
+        kind: String,
+    },
+    TeamAck {
+        id: String,
+    },
+    TeamRespond {
+        id: String,
+    },
+    TeamWork {
+        pool_sha256: String,
+        revision: u64,
+        agents: Vec<String>,
+        messages: Vec<String>,
+    },
+    AccessReport {
+        refresh: bool,
+    },
+    Topology {
+        refresh: bool,
+    },
+    Integrations {
+        refresh: bool,
+    },
+    Providers {
+        refresh: bool,
+        #[serde(default)]
+        cloud: bool,
+    },
+    Offers {
+        refresh: bool,
+        #[serde(default)]
+        open_usage: bool,
+    },
+    Compute {
+        refresh: bool,
+    },
+    Storage {
+        host: Option<String>,
+        expect_plan: Option<String>,
+    },
+    Models {
+        refresh: bool,
+        qualify: bool,
+        resource: Option<String>,
+        expect_model: Option<String>,
+    },
+    Upkeep {
+        refresh: bool,
+    },
+    Maintenance {
+        policy: Option<Maintenance>,
+    },
+    Maintain {
+        if_due: bool,
+    },
+    History {},
+    Lead {
+        id: String,
+        message: String,
+        history: Vec<Message>,
+        resources: Vec<String>,
+    },
+    ResumeLead {
+        id: String,
+    },
+    Work {
+        jobs: u8,
+        seconds: u32,
+    },
+    Control {
+        action: Control,
+        id: Option<String>,
+    },
+    Trace {
+        run: String,
+    },
+    Describe {
+        id: String,
+    },
+    Patch {
+        id: String,
+    },
+    Save {
+        id: String,
+        kind: Artifact,
+    },
+    ChooseMission {},
+    FirstMission {},
+    Prepare {
+        challenge: String,
+        resources: Vec<String>,
+        budget: u32,
+    },
+    Submit {
+        draft: String,
+        id: String,
+        priority: u8,
+    },
+    Export {
+        id: String,
+    },
+}

@@ -8,6 +8,11 @@ const SCRIPT: &str = r#"
 import json, sys
 from pathlib import Path
 root, role = Path(__file__).parent, sys.argv[1]
+def selected(case, name, repeated):
+    # Simulate diagnostics arriving in different orders across attempts and files.
+    ids = case.split('/')[-1 if repeated else 0].split(',')
+    return ids[::-1] if name == 'bravo' else ids
+
 if role == 'check':
     name = sys.argv[2] if len(sys.argv) > 2 else 'code'
     if len(sys.argv) > 3:
@@ -15,8 +20,10 @@ if role == 'check':
     body = Path(name).read_text()
     if body == 'fixed':
         sys.exit(0)
-    hint = Path('case').read_text() if body == 'PRIVATE_wrong' else 'repair'
-    print(json.dumps(dict(version=1,failed=[hint])))
+    failed = ['repair']
+    if body == 'PRIVATE_wrong':
+        failed = selected(Path('case').read_text(), name, (root/'calls').read_text().endswith('aa'))
+    print(json.dumps(dict(version=1,failed=failed)))
     sys.exit(1)
 if '--probe' in sys.argv:
     ok = not (root/(role+'.offline')).exists()
@@ -36,7 +43,10 @@ else:
     feedback = json.loads(request['feedback'])
     assert feedback['stage'] == 'retry'
     assert feedback['previous_edits'][name] == 'PRIVATE_wrong'
-    assert feedback['hints'] == ['PRIVATE_hint']
+    # Learning may ignore order, but the worker must see the latest wire order.
+    ids = selected(request['files']['case'], name, (root/'calls').read_text().endswith('aab'))
+    texts = dict(repair='PRIVATE_hint', other='PRIVATE_other', third='PRIVATE_third')
+    assert feedback['hints'] == [texts[key] for key in ids]
     edit = 'PRIVATE_worse' if 'counter' in request['goal'] else 'fixed'
 print(json.dumps(dict(brief='PRIVATE_brief',edits={name:edit})))
 "#;
@@ -192,6 +202,8 @@ impl Fixture {
 #[test]
 fn discovery_learns_across_files_without_rechecking_or_replaying_finished_jobs() {
     let f = Fixture::discovery();
+    // Bravo emits the same two diagnostics in the opposite order.
+    fs::write(f.root.path().join("case"), "repair,other").unwrap();
     let result = f.feed("scan");
     assert_eq!(result["counts"], json!({"verified":3}), "{result}");
     assert_eq!(f.calls(), "aabaabab");
@@ -347,6 +359,39 @@ fn two_checked_recoveries_save_one_dispatch_on_a_new_job() {
     let report = f.cli(&["queue", "work", "--all-in", "--learn", "--live"], 0);
     assert_eq!(report["finished"], 0);
     assert_eq!(f.calls(), "ab");
+}
+
+#[test]
+fn reordered_hint_sets_share_retry_evidence_without_reordering_feedback() {
+    let mut f = Fixture::new();
+    f.mission["verify_hints"]["third"] = json!("PRIVATE_third");
+    let case = f.root.path().join("case");
+    fs::write(&case, "repair,other/other,repair").unwrap();
+    f.job("one", "one", 3, LEARN, "aab");
+    fs::write(&case, "other,repair/repair,other").unwrap();
+    f.job("two", "two", 3, LEARN, "aab");
+
+    fs::write(&case, "repair,third").unwrap();
+    f.job("different", "different", 2, LEARN, "aa");
+    assert!(f.first_check("different").get("retry").is_none());
+    fs::write(case, "repair,other").unwrap();
+    f.job("three", "three", 2, LEARN, "ab");
+    assert_eq!(f.first_check("three")["retry"]["recoveries"], 2);
+}
+
+#[test]
+fn different_hint_sets_on_the_same_edit_are_not_a_recovery() {
+    let mut f = Fixture::new();
+    f.mission["verify_hints"]["third"] = json!("PRIVATE_third");
+    fs::write(f.root.path().join("case"), "repair,other/repair,third").unwrap();
+    f.prepare("changed", 3);
+    f.cli(&["queue", "add", "mission.json", "--id", "changed"], 0);
+    f.cli(&["queue", "work", "--all-in", "--learn", "--live"], 0);
+    let row = f.cli(&["queue", "status", "changed"], 0);
+    assert_eq!(f.calls(), "aab");
+    assert_eq!(row["status"], "verified");
+    assert_ne!(row["recovery_recorded"], true);
+    assert!(!f.root.path().join(".spool/recovery/outcomes.json").exists());
 }
 
 #[test]

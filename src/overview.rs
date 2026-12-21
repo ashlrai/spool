@@ -1,0 +1,321 @@
+//! One operator view. Probe first, then take a single capacity snapshot for
+//! the queue, workers, coupled actions and next-hour estimates.
+use crate::{
+    Permissions, health, meter, pace, queue, report,
+    spec::{Map, Pool},
+    store::{Ledger, now},
+};
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::{fmt::Write, path::Path};
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Return only this run's existing JSON receipt.
+    #[arg(conflicts_with_all = ["table", "refresh", "live", "all_in", "allow", "jobs"])]
+    pub id: Option<String>,
+    /// Include the queue's job receipts in the same JSON snapshot.
+    #[arg(long, conflicts_with = "table")]
+    jobs: bool,
+    /// Show a compact operator view instead of JSON.
+    #[arg(long)]
+    pub table: bool,
+    /// Read configured usage collectors before reporting.
+    #[arg(long)]
+    refresh: bool,
+    /// Confirm one return in this subscription period. Repeat per window.
+    #[arg(long, requires = "refresh", value_name = "ID")]
+    recover_window: Vec<String>,
+    /// Confirm each return after exhaustion in this subscription period.
+    #[arg(long, requires = "refresh", value_name = "ID")]
+    rolling_return: Vec<String>,
+    #[command(flatten)]
+    permissions: Permissions,
+}
+
+impl Options {
+    pub fn online(&self) -> bool {
+        self.refresh || self.permissions.live
+    }
+}
+
+fn count(queue: &Value, key: &str) -> u64 {
+    queue["counts"][key].as_u64().unwrap_or(0)
+}
+
+// Keep actions advisory. No bulk retry or settlement can be inferred from
+// aggregate counts, and a supervisor never starts from the status command.
+fn guidance(
+    q: &Value,
+    routes: usize,
+    pending: usize,
+    failed: bool,
+) -> (&'static str, &'static str) {
+    if q["unreadable"] != 0
+        || count(q, "uncertain") + count(q, "held") + count(q, "interrupted") > 0
+    {
+        (
+            "review",
+            "Inspect held or interrupted work with spool queue status before retrying.",
+        )
+    } else if q["stopping"] == true {
+        ("stopping", "The consumer is draining its current claims.")
+    } else if q["paused"] == true {
+        (
+            "paused",
+            "Admissions are paused. Use spool queue resume when ready.",
+        )
+    } else if pending > 0 && q["consumer_active"] == false {
+        (
+            "reservations",
+            "Inspect outstanding reservations with spool pool. Direct runs may still be active.",
+        )
+    } else if q["other_pool_pending"] != 0 {
+        (
+            "pool_changed",
+            "Inspect work bound to a different pool with spool queue status.",
+        )
+    } else if count(q, "running") > 0 {
+        ("working", "Follow active jobs with spool queue status.")
+    } else if count(q, "queued") + count(q, "paused") + q["ready_plans"].as_u64().unwrap_or(0) > 0
+        && q["consumer_active"] == false
+    {
+        (
+            "start_consumer",
+            "Review the queue and start spool queue work with the intended permissions.",
+        )
+    } else if count(q, "blocked") + count(q, "paused") > 0 {
+        (
+            "waiting",
+            "Inspect waiting jobs with spool queue status and check their allowed workers.",
+        )
+    } else if failed || routes == 0 {
+        (
+            "check_capacity",
+            "Check worker access and usage readings before adding work.",
+        )
+    } else if q["consumer_active"] == true {
+        ("listening", "The queue is listening for new work.")
+    } else {
+        (
+            "idle",
+            "Preview a failing check with spool queue repair --help or add a trusted mission.",
+        )
+    }
+}
+
+pub fn cached(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Value> {
+    run(
+        pool,
+        state,
+        Options {
+            id: None,
+            jobs: false,
+            table: false,
+            refresh: false,
+            recover_window: vec![],
+            rolling_return: vec![],
+            permissions: Permissions {
+                all_in: permissions.all_in,
+                allow: permissions.allow.clone(),
+                live: false,
+            },
+        },
+    )
+}
+
+pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
+    let collectors = meter::collect_usage(
+        pool,
+        state,
+        opts.refresh,
+        &opts.recover_window,
+        &opts.rolling_return,
+    )?;
+    let p = &opts.permissions;
+    let probes = health::inspect(pool, p, pool.resources.keys());
+    let ledger = Ledger::load(state)?;
+    let at = now();
+    let usage = meter::snapshot(pool, &ledger, at, collectors)?;
+    let doctor = health::diagnose(pool, p, &probes, &ledger, at)?;
+    let queue = queue::activity(
+        state,
+        &ledger,
+        usage["pool_sha256"].as_str().unwrap(),
+        opts.jobs,
+    )?;
+    let mut workers = Map::new();
+    let mut available = Map::new();
+    let mut disabled = Map::new();
+    for (key, r) in &pool.resources {
+        let g = &pool.groups[&r.group];
+        let mut seen = std::collections::BTreeSet::new();
+        let windows: Vec<_> = g
+            .windows
+            .iter()
+            .chain(&r.windows)
+            .filter(|id| seen.insert(*id))
+            .collect();
+        if r.disabled {
+            disabled.insert(key.clone(), json!({"group":r.group,"billing":g.billing,"windows":windows,"remote":r.host.is_some()}));
+            continue;
+        }
+        let row = &doctor["resources"][key];
+        let state = if row["blocked"].is_string() {
+            "blocked"
+        } else {
+            available.insert(key.clone(), pace::writer(pool, &ledger, at, key));
+            if p.live { "ready" } else { "eligible" }
+        };
+        workers.insert(
+            key.clone(),
+            json!({
+                "group":r.group,"billing":row["billing"],"state":state,"blocked":row["blocked"],
+                "observation":row["observation"],"funding":row["funding"],"windows":windows,"remote":r.host.is_some(),
+                "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":g.slots,
+                "probe":r.probe,"context_bytes":r.input_limit(),"units":r.units,
+                "model":r.follow.as_ref().and_then(|t| t.active.as_ref()).map(|a| &a.model),
+                "channel":r.follow.as_ref().map(|t| &t.channel)
+            }),
+        );
+    }
+
+    // A reader and writer can fit separately and still overdraw a shared
+    // grant. Re-run the same two-stage capacity check before listing a route.
+    let mut actions = Map::new();
+    for (name, a) in &pool.actions {
+        if !a
+            .readers
+            .iter()
+            .chain([&a.writer])
+            .all(|k| available.contains_key(k))
+        {
+            continue;
+        }
+        let mut trial = ledger.clone();
+        if trial.stage_at(pool, &a.readers, at).is_ok()
+            && trial
+                .stage_at(pool, std::slice::from_ref(&a.writer), at)
+                .is_ok()
+        {
+            actions.insert(name.clone(), pace::action(pool, &ledger, at, a));
+        }
+    }
+    let mix = pace::available_mix(pool, &usage, &available, at);
+    let (next, message) = guidance(
+        &queue,
+        actions.len(),
+        ledger.pending.len(),
+        usage["status"] == "blocked",
+    );
+    let mut snapshot = json!({
+        "version":1,"as_of":at,"pool_sha256":usage["pool_sha256"],"status":usage["status"],
+        "live":p.live,"all_in":p.all_in,"refreshed":opts.refresh,"dispatched":false,
+        "collectors":usage["collectors"],"windows":usage["windows"],"groups":usage["groups"],
+        "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
+        "model_sources":pool.model_sources.keys().collect::<Vec<_>>(),
+        "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
+        "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
+    });
+    snapshot["queue"] = queue;
+    Ok(snapshot)
+}
+
+pub fn table(data: &Value) -> String {
+    let q = &data["queue"];
+    let at = data["as_of"].as_u64().unwrap();
+    let workers = data["workers"].as_object().unwrap();
+    let routes = data["eligible_actions"].as_object().unwrap().len();
+    let mode = if data["live"] == true {
+        "live probes"
+    } else {
+        "no probes"
+    };
+    let active = if q["consumer_active"] == true {
+        "active"
+    } else {
+        "stopped"
+    };
+    let mut out = format!(
+        "Spool  ·  {}  ·  consumer {active}  ·  {mode}\n{}\n\nThis pool    {} running   {} queued   {} waiting   {} to inspect   {} verified   {} failed",
+        data["next"].as_str().unwrap().replace('_', " "),
+        data["message"].as_str().unwrap(),
+        count(q, "running"),
+        count(q, "queued"),
+        count(q, "blocked") + count(q, "paused"),
+        count(q, "held")
+            + count(q, "uncertain")
+            + count(q, "interrupted")
+            + q["unreadable"].as_u64().unwrap(),
+        count(q, "verified"),
+        count(q, "failed")
+    );
+    if q["all_counts"] != q["counts"] {
+        let all = &q["all_counts"];
+        write!(
+            out,
+            "\nAll revisions    {} verified   {} failed   {} abandoned",
+            all["verified"].as_u64().unwrap_or(0),
+            all["failed"].as_u64().unwrap_or(0),
+            all["abandoned"].as_u64().unwrap_or(0)
+        )
+        .unwrap();
+    }
+    if let Some(t) = q["last_verified_at"].as_u64() {
+        write!(
+            out,
+            "\nLast verified in this pool {}",
+            if at <= t {
+                "just now".into()
+            } else {
+                format!("{} ago", report::countdown(at - t))
+            }
+        )
+        .unwrap();
+    }
+    if !data["windows"].as_object().unwrap().is_empty() {
+        write!(out, "\n\n{}", report::table(data)).unwrap();
+    }
+    let width = workers.keys().map(String::len).fold(12, usize::max);
+    let mut rows: Vec<_> = workers.iter().collect();
+    rows.sort_by_key(|(key, row)| {
+        (
+            row["blocked"].is_string(),
+            row["funding"]["spend_by"].as_u64().unwrap_or(u64::MAX),
+            *key,
+        )
+    });
+    if !rows.is_empty() {
+        write!(
+            out,
+            "\n\n{:width$}  {:>9}  {:>6}  {:>9}  {:>10}  State",
+            "Worker", "Funded", "Free", "Next hour", "Spend by"
+        )
+        .unwrap();
+    }
+    for (key, row) in rows {
+        let cap = &row["funding"];
+        let blocked = row["blocked"].as_str();
+        let status = blocked.unwrap_or_else(|| row["state"].as_str().unwrap());
+        let due = cap["spend_by"].as_u64().map_or_else(
+            || "-".into(),
+            |end| report::countdown(end.saturating_sub(at)),
+        );
+        let target = data["mix"]["calls"][key]
+            .as_u64()
+            .map_or_else(|| "-".into(), |n| n.to_string());
+        let calls = cap["funded"].as_u64().unwrap();
+        let free = cap["free_slots"].as_u64().unwrap();
+        write!(
+            out,
+            "\n{key:width$}  {calls:>9}  {free:>6}  {target:>9}  {due:>10}  {status}"
+        )
+        .unwrap();
+    }
+    write!(
+        out,
+        "\n\n{routes} eligible routes before mission checks. Funded calls can overlap."
+    )
+    .unwrap();
+    out
+}

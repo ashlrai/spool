@@ -7,6 +7,7 @@ mod forecast;
 pub(crate) use forecast::forecast;
 mod work;
 pub use advance::Plan;
+pub(crate) use attribution::open_receipt;
 pub use discover::Discovery;
 pub(crate) use discover::retry_scope;
 
@@ -30,10 +31,14 @@ pub enum Command {
     Advance(advance::Options),
     /// Find reproducible problems in selected files and fill available queue slots.
     Discover(discover::Options),
+    /// Preview one trusted failing check. Use --submit JOB to queue the pinned repair.
+    Repair(discover::repair::Options),
     /// Drain ready work or listen for arrivals for a bounded time.
     Work(work::Options),
     /// Inspect the queue or one submission. Prints no file contents.
     Status { id: Option<String> },
+    /// Read the private goal, paths, limits and resource scope of a frozen job.
+    Describe { id: String },
     /// Audit the reserve on an older rolling subscription from settled queue charges.
     Reconcile {
         /// One collected subscription window with a legacy reserve.
@@ -170,6 +175,27 @@ impl Entry {
 pub(crate) struct Queue<'a> {
     state: &'a Path,
     dir: PathBuf,
+    // A charged review protects its intended writer until the queue worker
+    // finishes, even between the reader join and the writer's live probe.
+    // These hints never debit capacity or outlive the active consumer.
+    reviewing: std::sync::Mutex<Map<String>>,
+}
+
+impl<'a> Queue<'a> {
+    pub(crate) fn new(state: &'a Path) -> Self {
+        Self {
+            state,
+            dir: state.join("queue"),
+            reviewing: Default::default(),
+        }
+    }
+
+    pub(crate) fn project_writer(&self, run: &str, key: &str) {
+        self.reviewing
+            .lock()
+            .expect("review projections")
+            .insert(run.into(), key.into());
+    }
 }
 
 fn validate_id(id: &str) -> Result<()> {
@@ -315,7 +341,7 @@ impl Queue<'_> {
         }
     }
     // Probe the held lock itself. A PID or an old file is not a liveness signal.
-    fn consumer_active(&self) -> Result<bool> {
+    pub(crate) fn consumer_active(&self) -> Result<bool> {
         let file = match File::open(self.dir.join("worker.lock")) {
             Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -328,6 +354,10 @@ impl Queue<'_> {
         }
     }
     fn get(&self, id: &str) -> Result<Entry> {
+        self.get_at(id, None)
+    }
+
+    fn get_at(&self, id: &str, snapshot: Option<&Ledger>) -> Result<Entry> {
         validate_id(id)?;
         ensure!(
             self.path(id).symlink_metadata()?.is_dir()
@@ -339,16 +369,22 @@ impl Queue<'_> {
             e.id == id && e.run == format!("q-{id}") && e.identity.version == 1,
             "invalid submission"
         );
-        // Older consumers saved an uncertain receipt before projecting the
-        // last route. Settlement updates the run and ledger only. Rebuild
-        // the view in memory without rewriting receipts or reviving a job.
-        if matches!(e.status, Status::Uncertain | Status::Abandoned)
-            && let Ok(rec) = read::<Record>(&run_dir(self.state, &e.run)?.join("record.json"))
+        // A crash can leave the receipt at running. Settlement updates only
+        // the bound run and ledger. Recover both the final route and debits
+        // here so a settled claim cannot block discovery or be resumed.
+        if matches!(
+            e.status,
+            Status::Running | Status::Uncertain | Status::Abandoned
+        ) && let Ok(rec) = read::<Record>(&run_dir(self.state, &e.run)?.join("record.json"))
             && e.matches_record(&rec)
             && rec.status == "abandoned"
-            && !Ledger::load(self.state)?.pending.contains_key(&e.run)
+            && match snapshot {
+                Some(ledger) => !ledger.pending.contains_key(&e.run),
+                None => !Ledger::load(self.state)?.pending.contains_key(&e.run),
+            }
         {
             e.update_route(&rec);
+            e.units = rec.units;
             e.status = Status::Abandoned;
             e.reason = None;
         }
@@ -358,9 +394,27 @@ impl Queue<'_> {
         &self,
         skip: &std::collections::BTreeSet<String>,
     ) -> Result<(Vec<Entry>, Vec<String>)> {
+        self.entries_at(skip, None)
+    }
+
+    // Share the status ledger across all rows. Live reads and admission
+    // continue to check the current ledger when inspecting a settlement.
+    fn entries_at(
+        &self,
+        skip: &std::collections::BTreeSet<String>,
+        snapshot: Option<&Ledger>,
+    ) -> Result<(Vec<Entry>, Vec<String>)> {
         let dir = self.dir.join("jobs");
-        let mut entries = vec![];
+        let mut entries = Vec::new();
         let mut unreadable = Vec::new();
+        let mut ids = Vec::new();
+        let receive = |id: &str, entries: &mut Vec<Entry>, unreadable: &mut Vec<String>| {
+            // Never run a damaged submission or expose raw parser diagnostics.
+            match self.get_at(id, snapshot) {
+                Ok(entry) => entries.push(entry),
+                Err(_) => unreadable.push(id.to_owned()),
+            }
+        };
         if dir.try_exists()? {
             for item in fs::read_dir(dir)? {
                 let item = item?;
@@ -370,13 +424,35 @@ impl Queue<'_> {
                 if skip.contains(&id) || validate_id(&id).is_err() {
                     continue;
                 }
-                // Never run a damaged submission or let it starve siblings.
-                // Do not echo raw parser diagnostics in the queue feed.
-                match self.get(&id) {
-                    Ok(entry) => entries.push(entry),
-                    Err(_) => unreadable.push(id),
+                if snapshot.is_some() {
+                    ids.push(id);
+                } else {
+                    receive(&id, &mut entries, &mut unreadable);
                 }
             }
+        }
+        // A single helper overlaps filesystem reads on large snapshots. If
+        // the OS cannot start it, finish the same scan on this thread.
+        let read = |ids: &[String], entries: &mut Vec<Entry>, unreadable: &mut Vec<String>| {
+            for id in ids {
+                receive(id, entries, unreadable);
+            }
+        };
+        if ids.len() >= 256 {
+            let (left, right) = ids.split_at(ids.len() / 2);
+            let (mut more, mut bad) = (Vec::new(), Vec::new());
+            std::thread::scope(|scope| {
+                let helper = std::thread::Builder::new()
+                    .spawn_scoped(scope, || read(right, &mut more, &mut bad));
+                read(left, &mut entries, &mut unreadable);
+                if helper.is_err() {
+                    read(right, &mut entries, &mut unreadable);
+                }
+            });
+            entries.extend(more);
+            unreadable.extend(bad);
+        } else {
+            read(&ids, &mut entries, &mut unreadable);
         }
         entries.sort_by(|a, b| {
             b.priority
@@ -423,8 +499,8 @@ impl Queue<'_> {
         Ok(view)
     }
     fn summary(&self) -> Result<Value> {
-        let (entries, unreadable) = self.entries(&Default::default())?;
         let ledger = Ledger::load(self.state)?;
+        let (entries, unreadable) = self.entries_at(&Default::default(), Some(&ledger))?;
         let active = self.consumer_active()?;
         let mut counts = Map::<usize>::new();
         let mut jobs = Vec::new();
@@ -439,7 +515,8 @@ impl Queue<'_> {
             jobs.push(view);
         }
         let mut report = json!({"version":1,"paused":self.paused()?,"consumer_active":active,"stopping":active && self.stopping()?,"counts":counts,
-            "units":units,"jobs":jobs,"unreadable":unreadable});
+            "units":units,"unreadable":unreadable});
+        report["jobs"] = Value::Array(jobs);
         advance::inbox::summarize(self, &mut report)?;
         // The lock, not a leftover report from a previous process, establishes liveness.
         if active
@@ -520,10 +597,10 @@ impl Queue<'_> {
         // Flush the frozen inputs before publishing the receipt.
         for file in snapshot.files.keys() {
             let path = root.join(file);
-            File::open(&path)?.sync_all()?;
+            File::options().write(true).open(&path)?.sync_all()?;
             let mut parent = path.parent();
             while let Some(dir) = parent.filter(|p| p.starts_with(&root)) {
-                File::open(dir)?.sync_all()?;
+                sync_directory(dir)?;
                 parent = dir.parent();
             }
         }
@@ -571,7 +648,7 @@ impl Queue<'_> {
         };
         save(&stage.path().join("receipt.json"), &e)?;
         fs::rename(stage.path(), self.path(&id))?;
-        File::open(self.dir.join("jobs"))?.sync_all()?;
+        sync_directory(&self.dir.join("jobs"))?;
         let mut result = serde_json::to_value(e)?;
         result["duplicate"] = json!(false);
         result["accepted"] = json!(true);
@@ -619,11 +696,57 @@ impl Queue<'_> {
     }
 }
 
+/// Keep historical receipts from an older pool revision out of the current
+/// backlog. Include metadata receipts only when explicitly requested.
+pub(crate) fn activity(
+    state: &Path,
+    ledger: &Ledger,
+    pool_hash: &str,
+    include_jobs: bool,
+) -> Result<Value> {
+    let q = Queue::new(state);
+    let (entries, unreadable) = q.entries_at(&Default::default(), Some(ledger))?;
+    let active = q.consumer_active()?;
+    let mut counts = Map::<usize>::new();
+    let mut units = 0_u64;
+    let mut other_pending = 0;
+    let mut last_verified = None;
+    let mut all_counts = Map::<usize>::new();
+    let mut jobs = Vec::new();
+    for e in entries {
+        let row = q.view(&e, ledger, active)?;
+        let status = row["status"].as_str().context("invalid receipt status")?;
+        *all_counts.entry(status.into()).or_default() += 1;
+        if e.identity.pool_sha256 == pool_hash {
+            *counts.entry(status.into()).or_default() += 1;
+            units = units
+                .checked_add(row["units"].as_u64().context("invalid units")?)
+                .context("unit overflow")?;
+            if status == "verified" {
+                last_verified = last_verified.max(Some(e.updated_at));
+            }
+        } else if e.resumable() || matches!(e.status, Status::Held | Status::Uncertain) {
+            other_pending += 1;
+        }
+        if include_jobs {
+            jobs.push(row);
+        }
+    }
+    let mut skipped = Map::new();
+    let plans = advance::inbox::Inbox::default().ready(&q, pool_hash, &mut skipped)?;
+    let mut report = json!({
+        "counts":counts, "all_counts":all_counts, "units":units, "paused":q.paused()?, "consumer_active":active,
+        "stopping":active && q.stopping()?, "ready_plans":plans.len(), "last_verified_at":last_verified,
+        "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
+    });
+    if include_jobs {
+        report["jobs"] = Value::Array(jobs);
+    }
+    Ok(report)
+}
+
 pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
-    let queue = Queue {
-        state,
-        dir: state.join("queue"),
-    };
+    let queue = Queue::new(state);
     match command {
         Command::Stop { checkpoint } => {
             let _edit = queue.edit()?;
@@ -653,7 +776,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 save(&flag, &true)?;
             } else if flag.try_exists()? {
                 fs::remove_file(flag)?;
-                File::open(&queue.dir)?.sync_all()?;
+                sync_directory(&queue.dir)?;
             }
             Ok(json!({"version":1,"paused":pause}))
         }
@@ -668,6 +791,25 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
         Command::Cancel { id } => queue.control(&id, false),
         Command::CancelPlan { id } => advance::inbox::cancel(&queue, &id),
         Command::Retry { id } => queue.control(&id, true),
+        Command::Describe { id } => {
+            let entry = queue.get(&id)?;
+            let base = queue.path(&id);
+            let path = base.join("mission.json");
+            ensure!(path.symlink_metadata()?.is_file(), "invalid frozen mission");
+            let m: Mission = read(&path)?;
+            ensure!(m.root == Path::new("source"), "invalid frozen source");
+            let files = m.snapshot(&base)?;
+            let verifier = m.verifier(&base)?;
+            ensure!(
+                hash(&(&m, &files, &verifier))? == entry.identity.input_sha256,
+                "frozen mission or verifier changed"
+            );
+            Ok(json!({
+                "version":1, "id":id, "family":m.family, "goal":m.goal,
+                "files":m.files, "writable":m.writable, "resources":m.allow_resources,
+                "attempts":m.attempts, "budget":m.budget, "guards":m.guards.len()
+            }))
+        }
         Command::Patch { id, json } => {
             let e = queue.get(&id)?;
             queue.check_verified(&e)?;
@@ -691,10 +833,14 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             Ok(Value::Null)
         }
         cmd => {
-            let pool: Pool = read(pool_path)?;
+            let mut pool: Pool = read(pool_path)?;
             pool.validate()?;
+            crate::models::attach(&mut pool, state)?;
             match cmd {
                 Command::Discover(options) => discover::run(&queue, &pool, pool_path, options),
+                Command::Repair(options) => {
+                    discover::repair::run(&queue, &pool, pool_path, options)
+                }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
                 Command::Add(s) => queue.add(s, &pool),
                 Command::Reconcile {

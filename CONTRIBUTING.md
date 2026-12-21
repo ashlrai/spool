@@ -1,5 +1,34 @@
 # Contributing to Spool
 
+## Make a first contribution
+
+Turn a scheduling edge case into a regression test. With the `spool` CLI
+installed, these commands run one local worker and reproduce its result.
+No account, Python installation, Git checkout or network access is needed.
+
+```sh
+spool community list --table
+spool community demo --out case.json
+spool community check case.json
+```
+
+The two entries in each of `before` and `after` count whole calls for
+workers A and B. Look for the condition that changed the allocation.
+[Choose an open challenge](examples/community/README.md), solve it yourself
+or use a local model or subscription, then submit a one-line change to
+[`cases.json`](examples/community/cases.json). Only four integers go into
+the repository. The export omits your pool, machine names and conversations.
+
+For your own project, [start a factory](examples/community/README.md#start-your-own-factory)
+with an approved pool, a failing check and a budget. You can use Spool
+without contributing to this repository.
+
+For a larger contribution, [connect your coding assistant](docs/agents.md),
+[set up the desktop app](desktop/README.md) or [add a worker](docs/protocol.md).
+The [team guide](docs/team.md) covers local handoffs with no external calls.
+
+## Propose a new task
+
 Start with one reproducible task. Include the input, intended edit boundary,
 an independent check and a wrong solution that the check rejects. Use
 synthetic or redistributable data. Avoid private prompts, local paths,
@@ -7,8 +36,10 @@ credentials, transcripts and generated checkpoints.
 
 ## Verify a change
 
-Use Rust 1.89+ with rustfmt and Clippy, Python 3.9+, Node.js 22+ and Git
-on macOS or Linux. Run the [CI checks](.github/workflows/ci.yml) from
+Use Rust 1.89+ for the CLI or 1.92+ for desktop. Install rustfmt and
+Clippy, Python 3.11+ for release checks,
+Node.js 22.13+ and Git. The provider adapters support Python 3.9+. See the
+[Windows notes](docs/windows.md) for the native PowerShell test selection. Run the [CI checks](.github/workflows/ci.yml) from
 the repository root. Build the CLI before running the adapter tests so
 they can exercise the controller. If you fetched the optional [training
 weights](training/README.md), activate their environment first with
@@ -20,9 +51,12 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo build --locked
 cargo test --locked
+python3 -I -S -O tests/platform_smoke.py target/debug/spool
+python3 -I -S -O -m unittest discover -s release -v
 python3 -m unittest discover -s bench -v
 SPOOL_BIN=target/debug/spool python3 -m unittest discover -s adapters -v
 node --test adapters/browser/*.test.js adapters/claude-usage/read.test.mjs
+node --experimental-strip-types --test desktop/src/brands/catalog.test.mjs
 python3 -m unittest discover -s training -v
 python3 -m unittest discover -s examples/cycle-repair -v
 python3 -m unittest discover -s examples/discover -v
@@ -44,6 +78,9 @@ with runtime validation and run `cargo test --locked --test schema`.
 
 | Area | Start here |
 | --- | --- |
+| Desktop interface and native bridge | `desktop/src/`, `desktop/src-tauri/src/`, `desktop/tests/` |
+| Shared context, routing messages and MCP | `src/team/`, `src/mcp.rs`, `adapters/slack_bus.py`, `tests/mcp.rs` |
+| Public challenges and portable examples | `src/community/cases.rs`, `examples/community/`, `tests/community.rs` |
 | Pool and mission validation | `src/spec.rs`, `tests/schema.rs` |
 | Routing, execution and verification | `src/engine.rs` |
 | Verifier hints and retry feedback | `src/feedback.rs`, `tests/feedback.rs` |

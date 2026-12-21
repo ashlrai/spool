@@ -3,6 +3,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import shutil
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -15,6 +16,43 @@ NOW = 1_798_700_000
 RESET = NOW + 1000
 AMOUNT = ["--limit-cents", "50000"]
 PRIVATE = "PRIVATE_BROWSER_DATA"
+
+
+@unittest.skipUnless(shutil.which("node"), "Node runs the isolated DOM fixture")
+class FocusedTables(unittest.TestCase):
+    def test_incomplete_or_paginated_focused_grant_tables_are_not_evidence(self):
+        # Run just the fixed local table projection against synthetic rows.
+        # No AppleScript, browser, extension, live page or network access.
+        body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        body = body.replace("ACCOUNT_CHECK", visible._BUTTONS)
+        harness = r"""
+const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+const row = () => ({cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
+    getAttribute:()=>null, querySelector:()=>null});
+function project(change) {
+    const visible = item => !item.hidden;
+    const text = item => item.value;
+    const rows=[], accounts=[], first=row(), second=row();
+    const grantTable={
+      tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell)}]},
+      tBodies:[{rows:[first,second]}], closest:()=>null, querySelector:()=>null, getAttribute:()=>null
+    };
+    const control={value:"Example",getAttribute:()=>null,querySelector:()=>null,closest:()=>null};
+    const document={querySelectorAll:s=>s==="table"?[grantTable]:s.startsWith("button")?[control]:[]};
+    change(grantTable,second,control);
+    BODY
+    return rows;
+}
+if (project(()=>{}).length !== 2) process.exit(1);
+for (const bad of [
+  (_,r)=>r.hidden=true, (_,r)=>r.cells[1].hidden=true, (_,r)=>r.cells[2].rowSpan=2,
+  (_,r)=>r.getAttribute=()=>"9", t=>t.getAttribute=()=>"7",
+  t=>t.closest=()=>true, t=>t.querySelector=()=>true, (_,r,c)=>c.value="Next page",
+]) if (project(bad)!=="") process.exit(2);
+"""
+        run = subprocess.run([shutil.which("node"), "-"], input=harness.replace("BODY", body).encode(),
+                             capture_output=True, timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
 
 
 class VisibleTests(unittest.TestCase):

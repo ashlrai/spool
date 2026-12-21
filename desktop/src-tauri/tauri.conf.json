@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Spool",
+  "version": "0.1.0",
+  "identifier": "ai.ashlr.spool",
+  "build": {
+    "beforeDevCommand": "npm run prepare:engine -- --debug && npm run dev",
+    "beforeBuildCommand": "npm run prepare:engine && npm run build",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Spool",
+        "width": 1440,
+        "height": 920,
+        "minWidth": 790,
+        "minHeight": 580,
+        "center": true,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'",
+      "capabilities": [
+        { "identifier": "main", "description": "Only local Spool operations.", "windows": ["main"], "permissions": [] }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "externalBin": ["binaries/spool"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "macOS": { "minimumSystemVersion": "12.3" }
+  }
+}

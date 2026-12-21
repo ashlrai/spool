@@ -1,0 +1,107 @@
+/* The machine table doubles as a set of filters for the inventory below. */
+.view.connections { gap: 20px; }
+.connections .intro, .cnActions { flex-wrap: wrap; }
+.cnActions { display: flex; align-items: center; gap: 8px; }
+.cnMachines, .cnCatalog { min-width: 0; }
+.cnMatrix { max-height: min(318px, 43vh); }
+.cnMatrix table { border-collapse: separate; border-spacing: 0; table-layout: fixed; min-width: 604px; }
+.cnMatrix thead th { position: sticky; top: 0; z-index: 1; }
+.cnMatrix th, .cnMatrix td { padding: 3px; text-align: center; }
+.cnMatrix th:first-child {
+  position: sticky; left: 0; z-index: 1; width: 162px;
+  text-align: left; border-right: 1px solid var(--rule);
+}
+.cnMatrix thead th:first-child { z-index: 2; padding-left: 14px; }
+.cnMatrix tbody th { background: var(--paper); border-top: 1px solid var(--rule); }
+.cnMatrix tbody :is(td, th) { height: 54px; }
+.cnMatrix :is(th, td) > button { width: 100%; min-height: 27px; }
+.cnMatrix td > button { min-height: 33px; color: var(--text); }
+.cnMatrix td > span { color: var(--faint); }
+.cnMatrix .cnMachine { text-align: left; justify-content: start; padding: 4px 9px; gap: 9px; }
+.cnMachine > span, .cnTitle > span { display: grid; min-width: 0; }
+.cnMachine strong, .cnSheetTitle span, .cnTitle :is(strong,small), .cnLocation, .cnOrigin > span {
+  display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.cnMachine strong { font-size: 12.5px; }
+.cnMachine small { font-size: 11px; font-weight: 430; overflow: hidden; text-overflow: ellipsis; }
+.cnMatrix .cnSelected :is(td, th) { background: var(--haze); }
+.cnMatrix button:hover { background: var(--hover); color: var(--ink); }
+.cnMatrix button[aria-pressed=true] { background: var(--tint); color: var(--brand); }
+.cnMatrix button[aria-pressed=true] strong { color: inherit; }
+.cnMatrix button:focus-visible, .cnEntries button:focus-visible { outline-offset: -2px; }
+.cnCaption { font-size: 11.5px; color: var(--soft); margin: 8px 1px 0; display: flex; gap: 4px 12px; flex-wrap: wrap; justify-content: space-between; }
+.cnCaption summary { list-style: none; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.cnCaption summary::-webkit-details-marker { display: none; }
+.cnCaption details[open] { flex: 1 0 100%; min-width: 0; }
+.cnCaption details[open] summary svg:last-child { transform: rotate(180deg); }
+.cnCaption details > div {
+  display: flex; flex-wrap: wrap; gap: 14px 25px; margin-top: 7px; padding: 12px 14px;
+  border-radius: 8px; background: var(--float); overflow-wrap: anywhere; max-height: 190px; overflow: auto;
+}
+.cnFilters {
+  display: grid; gap: 8px;
+  grid-template-columns: minmax(156px, 2.5fr) minmax(102px, 1.1fr) minmax(138px, 1fr) minmax(120px, 1fr);
+}
+.cnFilters select { width: 100%; font-size: 12px; height: 34px; padding: 5px 8px; text-overflow: ellipsis; }
+.cnFilters .search { width: auto; min-width: 0; }
+.cnResults { display: flex; gap: 12px; color: var(--soft); font-size: 12px; align-items: center; min-height: 36px; }
+.cnResults .link { font-size: inherit; }
+.cnGrid {
+  width: 100%; display: grid; align-items: center; gap: 12px; padding: 0 12px;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.13fr) minmax(0, 1fr) minmax(113px, .88fr) 15px;
+}
+.cnColumns {
+  min-height: 32px; color: var(--soft); background: var(--float); font-size: 11.5px;
+  font-weight: 510; border: 1px solid var(--rule); border-radius: 8px 8px 0 0;
+}
+.cnEntry {
+  text-align: left; min-height: 51px; padding-block: 7px; line-height: 1.42; font-size: 12.5px;
+  border-bottom: 1px solid var(--rule); border-radius: 0;
+}
+.cnEntry:hover { background: var(--haze); }
+.cnEntry:hover .cnChevron, .cnEntry:hover strong { color: var(--brand); }
+.cnTitle, .cnOrigin, .cnSheetTitle { display: flex; align-items: center; min-width: 0; gap: 10px; }
+.cnTitle strong { font-size: 13px; }
+.cnTitle > svg, .cnOrigin, .cnLocation { color: var(--soft); }
+.cnOrigin { gap: 7px; }
+.cnLocation, .cnOrigin { font-size: 12px; }
+.cnSignal { display: grid; min-width: 0; }
+.cnSignal small { font-size: 11px; color: var(--warn); }
+.cnChevron { color: var(--faint); }
+.cnMore { display: flex; margin: 16px auto 0; }
+.cnSheet .cnExplanation { padding: 11px 0; font-size: 12.5px; border-top: 1px solid var(--rule); }
+.cnSheet .cnRelated h3 { margin-bottom: 6px; }
+.cnRelated > button { width: 100%; gap: 9px; padding: 9px 6px; color: var(--soft); }
+.cnRelated > button:hover { background: var(--haze); }
+.cnRelated > button > span:first-child { margin-right: auto; text-align: left; color: var(--ink); overflow-wrap: anywhere; }
+.cnRelated small { display: block; }
+.cnSheet .between .inlineName { overflow-wrap: anywhere; }
+@container (min-width: 930px) {
+  .cnMatrix th:first-child { width: 198px; }
+}
+@container (max-width: 725px) {
+  .cnFilters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .cnFilters .search { grid-column: 1/-1; }
+  .cnGrid { gap: 0 8px; padding-inline: 7px; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 109px 14px; }
+  .cnEntry { min-height: 56px; }
+  .cnColumns span:nth-child(3) { display: none; }
+  .cnTitle, .cnSignal, .cnChevron { grid-row: 1/3; }
+  .cnTitle { grid-column: 1; }
+  .cnOrigin { grid-column: 2; grid-row: 1; align-self: end; }
+  .cnLocation { grid-column: 2; grid-row: 2; font-size: 11px; align-self: start; }
+  .cnSignal { grid-column: 3; }
+  .cnChevron { grid-column: 4; }
+  .cnSignal .status { font-size: 11.5px; gap: 5px; }
+}
+@container (max-width: 520px) {
+  .cnFilters { gap: 6px; }
+  .cnFilters select { font-size: 11.5px; padding-inline: 4px; }
+  .cnGrid { grid-template-columns: minmax(0, 1fr) 108px 13px; gap: 3px 6px; }
+  .cnColumns { display: none; }
+  .cnEntry { border-top: 1px solid var(--rule); border-bottom: 0; padding-block: 10px; }
+  .cnTitle { grid-column: 1; grid-row: 1; }
+  .cnOrigin { grid-column: 1; grid-row: 2; padding-left: 31px; }
+  .cnLocation { grid-column: 2; grid-row: 2; }
+  .cnSignal { grid-column: 2; grid-row: 1; }
+  .cnChevron { grid-column: 3; }
+}

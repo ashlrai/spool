@@ -1,26 +1,23 @@
 //! Export a verified result for review. All Git operations use disposable files.
 use crate::{
-    spec::{MAX, Map, Mission, hash, materialize, read},
+    spec::{MAX, Map, Mission, hash, materialize, read, source_path},
     store::{Ledger, Record, run_dir, tree_hash},
-    transport::{Output, invoke},
+    transport::{Output, invoke_git},
 };
 use anyhow::{Context, Result, ensure};
 use std::{fs, io::Write, path::Path};
 
 fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
-    // invoke clears the caller's environment. Also suppress machine-wide Git
-    // configuration and discovery, even for inputs resembling a bare repo.
+    // The snapshot contains exact bytes. Keep line endings independent
+    // of Git's platform defaults even when the caller runs on Windows.
     let mut argv = vec![
-        "/usr/bin/env".into(),
-        "GIT_CONFIG_NOSYSTEM=1".into(),
-        "GIT_CONFIG_GLOBAL=/dev/null".into(),
-        "GIT_ATTR_NOSYSTEM=1".into(),
-        "GIT_DIR=/dev/null".into(),
         "git".into(),
         "--no-pager".into(),
+        "-c".into(),
+        "core.autocrlf=false".into(),
     ];
     argv.extend(args.iter().map(|s| s.to_string()));
-    invoke(&argv, cwd, input, 15_000, 8 * MAX, &[])
+    invoke_git(&argv, cwd, input, 15_000, 8 * MAX)
 }
 
 /// Round-trip a change on private copies, including a sequence of verified
@@ -28,13 +25,7 @@ fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
 pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>> {
     ensure!(before != after, "no change to export");
     ensure!(
-        before.keys().eq(after.keys())
-            && before
-                .keys()
-                .all(|name| name
-                    .split('/')
-                    .all(|part| !matches!(part, "" | "." | "..")
-                        && !part.eq_ignore_ascii_case(".git"))),
+        before.keys().eq(after.keys()) && before.keys().all(|name| source_path(name)),
         "expected a single set of relative source paths"
     );
     let expected = hash(after)?;

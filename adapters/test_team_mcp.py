@@ -1,0 +1,298 @@
+"""Read-only by default. Native tests use a fresh, entirely offline team."""
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import team_mcp as m
+
+
+ENGINE = os.environ.get("SPOOL_BIN")
+SCOPE = "a" * 64
+META = {m.NAMESPACE + "protocolVersion": m.VERSION, m.NAMESPACE + "clientCapabilities": {}}
+CLIENT = dict(name="test", version="1")
+
+
+def request(index, method, modern=True, **params):
+    if modern:
+        params["_meta"] = META
+    return dict(jsonrpc="2.0", id=index, method=method, params=params)
+
+
+def call(index, op, modern=True, **args):
+    return request(index, "tools/call", modern, name="spool_team_" + op, arguments=args)
+
+
+def frames(*items):
+    return b"".join((m.encode(item) if not isinstance(item, bytes) else item) + b"\n" for item in items)
+
+
+class Wire(unittest.TestCase):
+    def setUp(self):
+        self.native = SimpleNamespace(actor="alice", contribute=False, call=Mock(return_value={"ok": True}))
+
+    def exchange(self, *commands, structured=False):
+        stream = io.BytesIO()
+        m.Server(self.native, stream, structured).serve(io.BytesIO(frames(*commands)))
+        return [json.loads(line) for line in stream.getvalue().splitlines()]
+
+    def test_modern_discovery_stateless_metadata_and_read_only(self):
+        discover, listing, refusal, inbox = self.exchange(
+            request(1, "server/discover"), request(2, "tools/list"),
+            call(3, "send", to="bob", id="hello", text="PRIVATE"),
+            call("inbox", "inbox"))
+        for packet in (discover, listing):
+            result = packet["result"]
+            self.assertEqual(result["cacheScope"], "private")
+            self.assertEqual(result["ttlMs"], 0)
+            self.assertEqual(result["resultType"], "complete")
+        self.assertEqual(discover["result"]["supportedVersions"][0], "2026-07-28")
+        self.assertEqual(discover["result"]["capabilities"], {"tools": {}})
+        catalog = listing["result"]["tools"]
+        self.assertEqual([t["name"] for t in catalog], ["spool_team_brief", "spool_team_inbox"])
+        for tool in catalog:
+            self.assertTrue(tool["annotations"]["readOnlyHint"])
+            self.assertFalse(tool["annotations"]["openWorldHint"])
+            self.assertFalse(tool["inputSchema"]["additionalProperties"])
+        self.assertEqual(refusal["error"]["code"], -32602)
+        self.assertNotIn("PRIVATE", str(refusal))
+        self.assertNotIn("structuredContent", inbox["result"])
+        self.assertEqual(inbox["id"], "inbox")
+        self.assertEqual(inbox["result"]["resultType"], "complete")
+        self.assertEqual(self.native.call.call_count, 1)
+
+    def test_legacy_requires_completed_initialization(self):
+        for version in m.LEGACY:
+            commands = [
+                request("start", "initialize", False, protocolVersion=version, clientInfo=CLIENT, capabilities={}),
+                call(1, "brief", False),
+                dict(jsonrpc="2.0", method="notifications/initialized"),
+                request(2, "ping", False),
+                call(3, "brief", False, query="shared notes", offset=0),
+            ]
+            start, premature, ping, result = self.exchange(*commands, structured=True)
+            self.assertEqual(start["result"]["protocolVersion"], version)
+            self.assertIn("error", premature)
+            self.assertEqual(ping["result"], {})
+            self.assertNotIn("resultType", result["result"])
+            self.assertEqual(result["result"]["structuredContent"], {"ok": True})
+        self.assertEqual(self.native.call.call_count, 2)
+
+    def test_version_and_capability_errors(self):
+        wrong = request(1, "server/discover")
+        wrong["params"]["_meta"] = {**META, m.NAMESPACE + "protocolVersion": "2099-01-01"}
+        missing = request(2, "tools/list")
+        missing["params"]["_meta"] = {m.NAMESPACE + "protocolVersion": m.VERSION}
+        replies = self.exchange(wrong, missing, request(3, "tools/list", False),
+                                request(4, "arbitrary/exec"), request(5, "tools/list", cursor="PRIVATE"))
+        self.assertEqual([r["error"]["code"] for r in replies], [-32022, -32602, -32002, -32601, -32602])
+        self.assertEqual(replies[0]["error"]["data"]["supported"], [m.VERSION, *m.LEGACY])
+        self.assertNotIn("PRIVATE", str(replies))
+        self.native.call.assert_not_called()
+
+    def test_untrusted_frames_and_notification_cannot_dispatch(self):
+        notify = call(1, "inbox")
+        del notify["id"]
+        packets = self.exchange(
+            b"\xff", b'{"id":2,"id":1}', b'{"id":NaN}', b"[]", b" " * (m.FRAME_LIMIT + 1),
+            call(True, "inbox"), call(None, "inbox"), notify, request(99, "ping"))
+        self.assertEqual(len(packets), 8)
+        self.assertTrue(all("error" in r for r in packets[:-1]))
+        self.assertEqual(packets[-1]["id"], 99)
+        self.native.call.assert_not_called()
+
+    def test_cancellation_does_not_send_any_late_reply(self):
+        def await_cancelled(name, fields, cancelled):
+            if not cancelled.wait(timeout=1):
+                raise ValueError()
+            return {"private": "PRIVATE"}
+
+        self.native.call.side_effect = await_cancelled
+        result = self.exchange(call("cancel", "inbox"),
+                               dict(jsonrpc="2.0", method="notifications/cancelled", params={"requestId": "cancel"}),
+                               request("alive", "ping"))
+        self.assertEqual([r["id"] for r in result], ["alive"])
+
+    def test_untrusted_tool_input_stays_outside_native_args(self):
+        self.native.contribute = True
+        bad = [
+            ("brief", {"actor": "operator"}), ("brief", {"offset": True}), ("brief", {"offset": 513}),
+            ("brief", {"query": "--agent operator"}), ("brief", {"query": "upper\nlower"}),
+            ("inbox", {"pool": "PRIVATE"}), ("send", {"id": "x", "text": "PRIVATE", "to": "alice"}),
+            ("send", {"id": "x", "text": "PRIVATE", "to": "bob", "from": "operator"}),
+            ("remember", {"id": "x", "text": "ok", "expect": "bad"}),
+            ("remember", {"id": "x", "text": "•" * 1366}), ("remember", {"id": "x", "text": "\x00x"}),
+            ("remember", {"id": "x", "text": " "}), ("ack", {"id": "../x"}),
+            ("ack", {"id": "x" * 65}), ("ack", {"id": "--pool"}),
+        ]
+        replies = self.exchange(*(call(i, op, **fields) for i, (op, fields) in enumerate(bad)))
+        self.assertEqual(len(replies), len(bad))
+        self.assertTrue(all(p["result"]["isError"] for p in replies))
+        self.assertNotIn("PRIVATE", str(replies))
+        self.native.call.assert_not_called()
+        cmd, body = m.arguments("spool_team_send", dict(id="r1", to="bob", reply_to="q1",
+                                                      text="PRIVATE\n--pool"), "alice")
+        self.assertEqual(cmd, ["send", "--from", "alice", "--id", "r1", "--to", "bob", "--reply-to", "q1"])
+        self.assertEqual(m.decode(body), {"text": "PRIVATE\n--pool"})
+
+    def test_errors_do_not_echo_exceptions_or_input(self):
+        self.native.call.side_effect = RuntimeError("PRIVATE_FAILURE")
+        [failure] = self.exchange(call(1, "brief", query="PRIVATE"), structured=True)
+        self.assertTrue(failure["result"]["isError"])
+        self.assertNotIn("PRIVATE", str(failure))
+        self.assertNotIn("structuredContent", failure["result"])
+
+    def test_bound_native_response_projection(self):
+        envelope = dict(version=1, pool_sha256=SCOPE, revision=7, agent="alice", total=1, extra="PRIVATE")
+        agent = dict(id="alice", role="agent", channel="local", provider="custom", pending=1,
+                     reporting="unknown", private="PRIVATE")
+        text = "visible project note"
+        memory = dict(id="m", author="alice", source="agent", revision=2, updated_at=3, text=text,
+                      sha256=hashlib.sha256(text.encode()).hexdigest(), private="PRIVATE")
+        brief = dict(envelope, agents=[agent], memories=[memory], next_offset=None)
+        inbox = dict(envelope, messages=[{"id": "q", "from": "bob", "to": "alice", "at": 4,
+                                         "text": "hi", "extra": "PRIVATE"}])
+        for op, report in (("brief", brief), ("inbox", inbox)):
+            view = m.project(report, op, "alice", SCOPE, 0)
+            self.assertNotIn("PRIVATE", str(view))
+            self.assertNotIn("pool_sha256", view)
+            if op == "brief":
+                self.assertEqual(view["agents"][0]["reporting"], "unknown")
+                self.assertEqual(view["agents"][0]["pending"], 1)
+            with self.assertRaises(ValueError):
+                m.project(report, op, "other", SCOPE, 0)
+            with self.assertRaises(ValueError):
+                m.project(report, op, "alice", "e" * 64, 0)
+        inbox["messages"][0]["to"] = "bob"
+        memory["text"] = "tampered"
+        for op, report in (("brief", brief), ("inbox", inbox)):
+            with self.assertRaises(ValueError):
+                m.project(report, op, "alice", SCOPE, 0)
+        receipt = m.project(dict(brief, enabled=True, share_all=True), "send", "alice", SCOPE, 0)
+        self.assertEqual(receipt, {"ok": True, "revision": 7})
+
+    def test_cannot_bind_operator_or_relative_paths(self):
+        fields = dict(contribute=False, expect_pool=SCOPE, pool=str(Path(__file__).resolve()),
+                      spool=sys.executable, actor="alice")
+        for change in (dict(actor="operator"), dict(actor="bad/actor"), dict(spool="spool"),
+                       dict(pool="pool.json"), dict(expect_pool="BAD")):
+            with self.assertRaises(ValueError):
+                m.Native(SimpleNamespace(**dict(fields, **change)))
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable fixtures")
+    def test_native_timeout_output_cap_and_binary_replacement(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            exe = root / "spool"
+            pool = root / "pool.json"
+            pool.write_bytes(b"{}")
+            args = SimpleNamespace(actor="alice", contribute=False, pool=pool, spool=exe, expect_pool=SCOPE)
+            for script in ("import time; time.sleep(8)", "print('x' * 2500000)"):
+                exe.write_text(f"#!{sys.executable} -I\n{script}\n")
+                exe.chmod(0o700)
+                native = m.Native(args)
+                with patch.object(m, "TIMEOUT", 0.35), self.assertRaises(ValueError):
+                    native.call("spool_team_inbox", {}, threading.Event())
+            exe.write_text("replaced")
+            with patch.object(subprocess, "Popen") as run, self.assertRaises(ValueError):
+                native.call("spool_team_inbox", {}, threading.Event())
+            run.assert_not_called()
+
+@unittest.skipUnless(ENGINE, "set SPOOL_BIN to run with a native Spool CLI")
+class Native(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.spool = Path(ENGINE).resolve(strict=True)
+        self.pool = self.root / "pool.json"
+        self.config = {
+            "version": 1, "default": "solo",
+            "groups": {"offline": {"billing": "local", "limit": 10, "slots": 1}},
+            "resources": {name: {"group": "offline", "command": ["never-run"], "units": 1, "context_bytes": 8192}
+                          for name in ("alice", "bob")},
+            "actions": {"solo": {"writer": "alice"}, "another": {"writer": "bob"}},
+        }
+        self.pool.write_bytes(m.encode(self.config))
+        self.env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
+        self.scope = self.command("status")["pool_sha256"]
+
+    def command(self, *args):
+        proc = subprocess.run([self.spool, "--pool", self.pool, "team", *args], env=self.env, cwd=self.root,
+                              capture_output=True, timeout=5, check=True)
+        return json.loads(proc.stdout)
+
+    def bridge(self, actor, *commands, contribute=False, scope=None):
+        argv = [sys.executable, "-B", "-I", "-S", str(Path(m.__file__).resolve()), "--spool", self.spool,
+                "--pool", self.pool, "--expect-pool", scope or self.scope, "--actor", actor, "--structured"]
+        if contribute:
+            argv.append("--contribute")
+        proc = subprocess.run(argv, env=self.env, cwd=self.root, input=frames(*commands),
+                              capture_output=True, timeout=12, check=True)
+        self.assertFalse(proc.stderr)
+        self.assertNotIn(str(self.root).encode(), proc.stdout)
+        self.assertNotIn(self.scope.encode(), proc.stdout)
+        by_id = {packet["id"]: packet for packet in map(json.loads, proc.stdout.splitlines())}
+        self.assertEqual(len(by_id), len(commands))
+        return [by_id[cmd["id"]]["result"] for cmd in commands]
+
+    def test_native_handoff_receipts_revision_and_revocation(self):
+        status = self.command("init", "--share-all")
+        first, retry, note, brief, wrong = self.bridge(
+            "alice", call(1, "send", to="bob", id="handoff", text="Try the offline worker."),
+            call(2, "send", to="bob", id="handoff", text="Try the offline worker."),
+            call(3, "remember", id="notes", text="Initial plan\nNo network."),
+            call(4, "brief", query="offline plan", offset=0),
+            call(5, "remember", id="notes", text="Unreviewed overwrite", expect="0" * 64), contribute=True)
+        self.assertEqual(first["structuredContent"], {"ok": True, "revision": status["revision"] + 1})
+        self.assertEqual(first, retry)
+        self.assertEqual(note["structuredContent"]["revision"], status["revision"] + 2)
+        entry = brief["structuredContent"]["memories"][0]
+        self.assertEqual(entry["text"], "Initial plan\nNo network.")
+        self.assertTrue(wrong["isError"])
+        [updated] = self.bridge("alice", call(1, "remember", id="notes", text="Updated plan", expect=entry["sha256"]),
+                                contribute=True)
+        self.assertFalse(updated["isError"])
+        inbox, reply, foreign, ack, empty = self.bridge(
+            "bob", call(1, "inbox"), call(2, "send", id="response", reply_to="handoff", to="alice", text="Received."),
+            call(3, "remember", id="notes", text="Another author", expect=entry["sha256"]),
+            call(4, "ack", id="handoff"), call(5, "inbox"), contribute=True)
+        self.assertEqual(inbox["structuredContent"]["messages"][0]["text"], "Try the offline worker.")
+        self.assertTrue(foreign["isError"])
+        self.assertFalse(reply["isError"])
+        self.assertFalse(ack["isError"])
+        self.assertEqual(empty["structuredContent"]["total"], 0)
+        [answer] = self.bridge("alice", call("read", "inbox"))
+        self.assertEqual(answer["structuredContent"]["messages"][0]["reply_to"], "handoff")
+        self.command("sharing", "local", "--revision", str(ack["structuredContent"]["revision"]))
+        blocked = self.bridge("alice", call(1, "brief"), call(2, "inbox"),
+                              call(3, "send", to="bob", id="late", text="PRIVATE"), contribute=True)
+        self.assertTrue(all(r["isError"] for r in blocked))
+        self.assertNotIn("PRIVATE", str(blocked))
+
+    def test_native_local_only_and_stale_pool(self):
+        status = self.command("init")
+        local = self.bridge("alice", call(1, "brief"), call(2, "remember", id="secret", text="PRIVATE"),
+                            contribute=True)
+        self.assertTrue(all(r["isError"] for r in local))
+        self.command("sharing", "all", "--revision", str(status["revision"]))
+        self.assertFalse(self.bridge("alice", call(1, "brief"))[0]["isError"])
+        self.assertTrue(self.bridge("unknown", call(1, "brief"))[0]["isError"])
+        self.config["groups"]["offline"]["limit"] += 1
+        self.pool.write_bytes(m.encode(self.config))
+        stale = self.bridge("alice", call(1, "brief"), call(2, "remember", id="secret", text="PRIVATE"),
+                            contribute=True)
+        self.assertTrue(all(r["isError"] for r in stale))
+
+
+if __name__ == "__main__":
+    unittest.main()

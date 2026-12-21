@@ -1,0 +1,313 @@
+//! Provider-specific catalogs and account relationships. Discovery never
+//! changes authorization or treats a visible model, app or key as a balance.
+use crate::{
+    fleet::{self, LOCAL, Scope, Snapshot},
+    meter,
+    spec::{Map, Pool, hash, unique_map},
+    store::now,
+    transport,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, path::Path, thread};
+
+const DEVIN: &[u8] = include_bytes!("../adapters/devin_inventory.py");
+const GROK: &[u8] = include_bytes!("../adapters/grok.py");
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Read only CLI model availability, cost tiers and usage capabilities.
+    #[arg(long)]
+    pub refresh: bool,
+    /// Also request Grok Build's model list using its dedicated key on this machine.
+    #[arg(long, requires = "refresh")]
+    cloud: bool,
+    #[command(flatten)]
+    scope: Scope,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Family {
+    id: String,
+    #[serde(deserialize_with = "unique_map")]
+    tiers: Map<Vec<String>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Devin {
+    version: u8,
+    observed_at: u64,
+    plan: String,
+    families: Vec<Family>,
+    other: u32,
+}
+
+pub(crate) fn public_id(s: &str) -> bool {
+    s.len() <= 127
+        && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && !s.contains("..")
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-".contains(&c))
+}
+impl Devin {
+    fn valid(&self) -> bool {
+        let mut families = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        self.version == 1
+            && self.observed_at > 0
+            && self.other <= 8192
+            && (1..=256).contains(&self.families.len())
+            && matches!(
+                self.plan.as_str(),
+                "max" | "pro" | "free" | "teams" | "team" | "enterprise" | "trial" | "unknown"
+            )
+            && self.families.iter().all(|f| {
+                public_id(&f.id)
+                    && families.insert(&f.id)
+                    && !f.tiers.is_empty()
+                    && f.tiers.iter().all(|(tier, variants)| {
+                        matches!(
+                            tier.as_str(),
+                            "free" | "low" | "medium" | "high" | "unknown"
+                        ) && !variants.is_empty()
+                            && variants
+                                .iter()
+                                .all(|id| public_id(id) && ids.insert(id) && ids.len() <= 8192)
+                    })
+            })
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grok {
+    version: u8,
+    observed_at: u64,
+    cli: String,
+    cli_version: Option<String>,
+    usage: String,
+    used_percent: Option<u8>,
+    reset_at: Option<u64>,
+    cloud_key: bool,
+    billing: String,
+}
+impl Grok {
+    fn valid(&self) -> bool {
+        self.version == 1
+            && self.observed_at > 0
+            && self.billing == "unknown"
+            && matches!(
+                self.cli.as_str(),
+                "ok" | "missing" | "unsupported" | "failed"
+            )
+            && matches!(
+                self.usage.as_str(),
+                "offline" | "missing" | "unsupported" | "failed" | "unrecognized"
+            )
+            && self
+                .cli_version
+                .as_deref()
+                .is_none_or(crate::upkeep::tools::version)
+            && self.used_percent.is_none()
+            && self.reset_at.is_none()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cloud {
+    version: u8,
+    observed_at: u64,
+    cloud_key: bool,
+    state: String,
+    models: Vec<String>,
+    billing: String,
+}
+impl Cloud {
+    fn valid(&self) -> bool {
+        self.version == 1
+            && self.observed_at > 0
+            && self.billing == "unknown"
+            && matches!(
+                self.state.as_str(),
+                "ok" | "missing" | "unauthorized" | "forbidden" | "rate_limited" | "failed"
+            )
+            && (self.state == "ok" || self.models.is_empty())
+            && self.models.len() <= 128
+            && self.models.iter().all(|id| {
+                id.strip_prefix("grok-")
+                    .or_else(|| id.strip_prefix("composer-"))
+                    .is_some_and(|v| {
+                        !v.starts_with('0')
+                            && (1..=3).contains(&v.split('.').count())
+                            && v.split('.').all(|s| {
+                                (1..=3).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_digit())
+                            })
+                    })
+            })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Catalog {
+    version: u8,
+    observed_at: u64,
+    devin: Option<Devin>,
+    grok: Option<Grok>,
+    cloud: Option<Cloud>,
+}
+
+impl Snapshot for Catalog {
+    const NAME: &'static str = "providers";
+    fn observed_at(&self) -> u64 {
+        self.observed_at
+    }
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.version == 1
+                && self.devin.as_ref().is_none_or(Devin::valid)
+                && self.grok.as_ref().is_none_or(Grok::valid)
+                && self.cloud.as_ref().is_none_or(Cloud::valid),
+            "invalid account catalog"
+        );
+        Ok(())
+    }
+}
+
+fn cloud() -> Result<Cloud> {
+    let dir = tempfile::tempdir()?;
+    let out = transport::invoke(
+        &[
+            transport::PYTHON.into(),
+            "-I".into(),
+            "-S".into(),
+            "-".into(),
+            "cloud".into(),
+        ],
+        dir.path(),
+        GROK,
+        45_000,
+        64 * 1024,
+        &["GROK_BUILD_API_KEY".into()],
+    )?;
+    let data: Cloud = transport::object(&out.stdout).context("cloud catalog unavailable")?;
+    ensure!(out.success && data.valid(), "invalid cloud catalog");
+    Ok(data)
+}
+
+fn present(key: &str) -> bool {
+    std::env::var_os(key).is_some_and(|s| !s.is_empty())
+}
+
+fn inspect(state: &Path, pool: &Pool, host: &str, with_cloud: bool) -> Result<Catalog> {
+    let (devin, grok, cloud) = thread::scope(|scope| {
+        let devin = scope.spawn(|| {
+            fleet::invoke_script::<Devin>(pool, host, DEVIN, &[], 35_000)
+                .ok()
+                .filter(|d| d.valid() && now().abs_diff(d.observed_at) <= 120)
+        });
+        let grok = scope.spawn(|| {
+            fleet::invoke_script::<Grok>(
+                pool,
+                host,
+                GROK,
+                &["inventory".into(), "--usage".into()],
+                29_000,
+            )
+            .ok()
+            .filter(|d| d.valid() && now().abs_diff(d.observed_at) <= 120)
+        });
+        let cloud = if host == LOCAL && with_cloud {
+            cloud().ok()
+        } else {
+            None
+        };
+        (
+            devin.join().ok().flatten(),
+            grok.join().ok().flatten(),
+            cloud,
+        )
+    });
+    let prior = Catalog::cached(state, pool, host).ok().flatten();
+    let cloud = if !with_cloud && host == LOCAL {
+        prior.and_then(|c| c.cloud)
+    } else {
+        cloud
+    };
+    let row = Catalog {
+        version: 1,
+        observed_at: now(),
+        devin,
+        grok,
+        cloud,
+    };
+    row.store(state, pool, host)?;
+    Ok(row)
+}
+
+pub fn scan(
+    pool: &Pool,
+    state: &Path,
+    hosts: &[String],
+    refresh: bool,
+    with_cloud: bool,
+) -> Map<Value> {
+    fleet::parallel(hosts, |host| {
+        let data = if refresh {
+            inspect(state, pool, host, with_cloud).map(Some)
+        } else {
+            Catalog::cached(state, pool, host)
+        };
+        match data {
+            Ok(Some(v)) => json!(v),
+            Ok(None) => Value::Null,
+            Err(_) => json!({"scan_failed":true}),
+        }
+    })
+}
+
+pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
+    let hosts = opts.scope.select(pool)?;
+    ensure!(
+        !opts.cloud || hosts.iter().any(|h| h == LOCAL),
+        "cloud discovery is coordinator only"
+    );
+    let machines = scan(pool, state, &hosts, opts.refresh, opts.cloud);
+    let usage = meter::usage(pool, state, false, &[], &[])?;
+    let mut accounts = Map::new();
+    for (id, g) in &pool.groups {
+        if g.billing == "local" {
+            continue;
+        }
+        let mut workers = Map::new();
+        let mut windows: BTreeSet<_> = g.windows.iter().collect();
+        for (key, r) in &pool.resources {
+            if &r.group == id {
+                windows.extend(&r.windows);
+                workers.insert(key.clone(),json!({"enabled":!r.disabled,"host":r.host.as_deref().unwrap_or(LOCAL),
+                    "model":r.follow.as_ref().and_then(|t|t.active.as_ref()).map(|a|&a.model),
+                    "windows":r.windows,"included_only":r.command.iter().any(|s|s=="--devin-included")}));
+            }
+        }
+        let windows: Map<_> = windows
+            .into_iter()
+            .map(|w| (w.clone(), &usage["windows"][w]))
+            .collect();
+        accounts.insert(id.clone(),json!({"billing":g.billing,"slots":g.slots,"workers":workers,"windows":windows,
+            "active":usage["groups"][id]["active"],"spent":usage["groups"][id]["used"],"limit":g.limit}));
+    }
+    // Presence is reported independently from selection or authentication.
+    // No credential and no tenant name enters a cache or worker request.
+    let settings = json!({
+        "openai":{"configured":present("OPENAI_API_KEY"),"scoped":present("OPENAI_ORGANIZATION_ID")},
+        "anthropic":{"configured":present("ANTHROPIC_API_KEY"),"scoped":present("ANTHROPIC_WORKSPACE_ID")},
+        "glm":{"configured":present("ZAI_CODING_PLAN_KEY")},
+        "grok_build":{"configured":present("GROK_BUILD_API_KEY")}
+    });
+    Ok(
+        json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"machines":machines,"accounts":accounts,"settings":settings}),
+    )
+}

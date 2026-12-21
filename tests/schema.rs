@@ -1,14 +1,18 @@
 //! Exercise the public JSON Schemas that agents use before submitting work.
-use serde_json::Value;
-use std::process::Command;
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
 
-fn check_bounds(kind: &str, expected: &[(&str, u64)]) {
+fn schema(kind: &str) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_spool"))
         .args(["schema", kind])
         .output()
         .unwrap();
     assert!(output.status.success(), "spool schema {kind} failed");
-    let schema: Value = serde_json::from_slice(&output.stdout).unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn check_bounds(kind: &str, expected: &[(&str, u64)]) {
+    let schema = schema(kind);
     let mut errors = Vec::new();
     for &(path, bound) in expected {
         let actual = schema.pointer(path).and_then(Value::as_u64);
@@ -103,4 +107,340 @@ fn browser_profiles_require_nonempty_sources_and_window_maps() {
             ("/$defs/Source/properties/windows/minProperties", 1),
         ],
     );
+}
+
+const ID: &str = "^[A-Za-z0-9_-]{1,96}$";
+
+fn optional(owner: &Value, field: &str, kind: &str) {
+    assert!(
+        !owner["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == field)
+    );
+    let types = owner["properties"][field]["type"].as_array().unwrap();
+    assert_eq!(types.len(), 2);
+    for t in [kind, "null"] {
+        assert!(types.iter().any(|v| v == t), "missing {t} for {field}");
+    }
+}
+
+#[test]
+fn pool_maps_resource_references_and_actions_preserve_their_types() {
+    let s = schema("pool");
+    for (name, def, required) in [
+        ("windows", "Window", false),
+        ("collectors", "Collector", false),
+        ("groups", "Group", true),
+        ("resources", "Resource", true),
+        ("actions", "Action", true),
+    ] {
+        let field = &s["properties"][name];
+        assert_eq!(field["propertyNames"]["pattern"], ID, "{name}");
+        assert_eq!(
+            field["additionalProperties"]["$ref"],
+            format!("#/$defs/{def}")
+        );
+        assert_eq!(
+            field["minProperties"].as_u64().unwrap_or(0),
+            u64::from(required)
+        );
+        assert_eq!(
+            s["required"].as_array().unwrap().iter().any(|k| k == name),
+            required
+        );
+    }
+    assert_eq!(s["properties"]["default"]["pattern"], ID);
+    let resource = &s["$defs"]["Resource"];
+    let action = &s["$defs"]["Action"];
+    let r = &resource["properties"];
+    let a = &action["properties"];
+    for field in [
+        &r["group"],
+        &r["env"]["items"],
+        &a["readers"]["items"],
+        &a["writer"],
+    ] {
+        assert_eq!(field["type"], "string");
+        assert_eq!(field["pattern"], ID);
+    }
+    optional(resource, "host", "string");
+    assert_eq!(r["host"]["pattern"], "^[A-Za-z0-9._][A-Za-z0-9._-]*$");
+    assert_eq!(a["readers"]["uniqueItems"], true);
+    optional(action, "max_attempts", "integer");
+    assert_eq!(a["max_attempts"]["minimum"], 1);
+    assert_eq!(a["max_attempts"]["maximum"], 8);
+}
+
+#[test]
+fn mission_hint_text_policy_binding_and_batch_names_have_explicit_limits() {
+    let m = schema("mission");
+    let fields = &m["properties"];
+    assert_eq!(fields["family"]["pattern"], ID);
+    let hints = &fields["verify_hints"];
+    assert_eq!(hints["propertyNames"]["pattern"], ID);
+    assert_eq!(hints["maxProperties"], 32);
+    assert_eq!(hints["additionalProperties"]["type"], "string");
+    optional(&m, "verify_failure_line", "string");
+    for (field, max) in [
+        (&fields["goal"], 65536),
+        (&hints["additionalProperties"], 448),
+        (&fields["verify_failure_line"], 512),
+    ] {
+        assert_eq!(field["minLength"], 1);
+        assert_eq!(field["maxLength"], max);
+    }
+    assert_eq!(
+        schema("policy")["properties"]["pool_sha256"]["pattern"],
+        "^[0-9a-f]{64}$"
+    );
+    let batch = schema("batch");
+    let job = &batch["$defs"]["Job"];
+    assert_eq!(batch["properties"]["jobs"]["items"]["$ref"], "#/$defs/Job");
+    assert_eq!(job["properties"]["id"]["pattern"], "^[A-Za-z0-9_-]{1,94}$");
+    optional(job, "action", "string");
+    assert_eq!(job["properties"]["action"]["pattern"], ID);
+}
+
+#[test]
+fn dashboard_names_and_observation_destinations_preserve_typed_values() {
+    let b = schema("browser");
+    let sources = &b["properties"]["sources"];
+    let mut names: Vec<_> = sources["propertyNames"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["anthropic", "claude", "grok", "openai"]);
+    assert_eq!(sources["additionalProperties"]["$ref"], "#/$defs/Source");
+    let source = &b["$defs"]["Source"];
+    for key in ["account", "grant"] {
+        optional(source, key, "string");
+        assert_eq!(source["properties"][key]["minLength"], 1);
+        assert_eq!(source["properties"][key]["maxLength"], 128);
+    }
+    // Human-facing labels can contain spaces. Only the destination is an ID.
+    let windows = &source["properties"]["windows"];
+    assert!(windows.get("propertyNames").is_none());
+    assert_eq!(windows["additionalProperties"]["type"], "string");
+    assert_eq!(windows["additionalProperties"]["pattern"], ID);
+    let sample = schema("observation");
+    let windows = &sample["properties"]["windows"];
+    assert_eq!(windows["propertyNames"]["pattern"], ID);
+    assert_eq!(windows["additionalProperties"]["$ref"], "#/$defs/Reading");
+}
+
+// Pair the published shapes with actual CLI admission. No worker, checker,
+// provider or registered browser is needed for any of these boundaries.
+fn write(root: &Path, file: &str, value: &Value) {
+    fs::write(root.join(file), value.to_string()).unwrap();
+}
+
+fn cli(root: &Path, args: &[&str], code: i32) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+    if args == ["observe"] {
+        cmd.stdin(fs::File::open(root.join("observation.json")).unwrap());
+    }
+    let out = cmd.args(args).current_dir(root).output().unwrap();
+    assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+    if code == 0 {
+        serde_json::from_slice(&out.stdout).unwrap()
+    } else {
+        Value::Null
+    }
+}
+
+fn pool() -> Value {
+    json!({"version":1, "default":"writer",
+        "groups":{"solo":{"slots":1,"billing":"local","limit":5}},
+        "resources":{"worker":{"group":"solo","host":null,"units":1,"context_bytes":131072,"command":["unused"]}},
+        "actions":{"writer":{"writer":"worker","max_attempts":null}}
+    })
+}
+
+fn mission() -> Value {
+    json!({"version":1,"root":".","family":"repair","goal":"fix","budget":1,
+           "files":["file"],"writable":["file"],"verify":["unused"],"timeout_ms":5000})
+}
+
+#[test]
+fn rust_admits_maximum_names_host_and_text_but_rejects_overflow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = format!("Aa_-{}", "9".repeat(92));
+    let mut p = pool();
+    p["resources"]["worker"]["env"] = json!([key]);
+    let check_pool = |p: &Value, code| {
+        write(root, "pool.json", p);
+        cli(root, &["pool"], code);
+    };
+    check_pool(&p, 0);
+    p["resources"]["worker"]["env"] = json!([format!("{key}x")]);
+    check_pool(&p, 2);
+    p["resources"]["worker"]["env"] = json!([]);
+    for (host, code) in [
+        ("_mac-1.local", 0),
+        ("-option", 2),
+        ("", 2),
+        ("bad host", 2),
+    ] {
+        p["resources"]["worker"]["host"] = json!(host);
+        check_pool(&p, code);
+    }
+    let mut p = pool();
+    p["groups"][&key] = p["groups"]["solo"].clone();
+    p["resources"][&key] = p["resources"]["worker"].clone();
+    p["resources"][&key]["group"] = json!(key);
+    p["actions"][&key] = json!({"readers":["worker"],"writer":key,"max_attempts":8});
+    p["default"] = json!(key);
+    check_pool(&p, 0);
+    p["actions"][&key]["readers"] = json!(["worker", "worker"]);
+    check_pool(&p, 2);
+    for field in ["groups", "resources", "actions"] {
+        let mut changed = pool();
+        changed[field] = json!({});
+        check_pool(&changed, 2);
+    }
+    check_pool(&pool(), 0);
+    fs::write(root.join("file"), "input").unwrap();
+    let mut m = mission();
+    m["family"] = json!(key);
+    m["goal"] = json!("a".repeat(65536));
+    m["verify_hints"] = json!({&key:"x".repeat(448)});
+    m["verify_failure_line"] = json!("x".repeat(512));
+    let inspect = |m: &Value, code| {
+        write(root, "mission.json", m);
+        cli(root, &["queue", "inspect", "mission.json"], code);
+    };
+    inspect(&m, 0);
+    for (field, invalid) in [
+        ("family", json!(format!("{key}x"))),
+        ("goal", json!("x".repeat(65537))),
+        ("verify_hints", json!({&key:"x".repeat(449)})),
+        ("verify_hints", json!({"bad name":"hint"})),
+        ("verify_failure_line", json!("x".repeat(513))),
+    ] {
+        let mut changed = m.clone();
+        changed[field] = invalid;
+        inspect(&changed, 2);
+    }
+}
+
+#[test]
+fn rust_checks_the_actual_pool_digest_and_combined_batch_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "pool.json", &pool());
+    fs::write(root.join("file"), "input").unwrap();
+    write(root, "mission.json", &mission());
+    let p = cli(root, &["pool"], 0);
+    let digest = p["pool_sha256"].as_str().unwrap();
+    assert_eq!(digest.len(), 64);
+    assert!(
+        digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    let mut policy = json!({"version":1,"pool_sha256":digest,"routes":{"repair":"writer"}});
+    let plan = ["plan", "mission.json", "--policy", "policy.json"];
+    write(root, "policy.json", &policy);
+    cli(root, &plan, 0);
+    policy["pool_sha256"] = json!("A".repeat(64));
+    write(root, "policy.json", &policy);
+    cli(root, &plan, 2);
+
+    for (prefix, len, action, code) in [
+        ("x", 94, Value::Null, 0),
+        ("x", 94, json!("writer"), 0),
+        ("x", 95, Value::Null, 2),
+        ("xy", 94, Value::Null, 2),
+        ("x", 1, json!("missing"), 2),
+    ] {
+        let batch = json!({"version":1,"jobs":[{"id":"y".repeat(len),"mission":"mission.json","action":action}]});
+        write(root, "batch.json", &batch);
+        cli(
+            root,
+            &["batch", "batch.json", "--id", prefix, "--plan"],
+            code,
+        );
+    }
+}
+
+#[test]
+fn rust_accepts_observed_identifiers_and_rejects_invalid_window_names() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = pool();
+    let name = "a".repeat(96);
+    p["windows"] = json!({&name:{"kind":"observed","max_age_seconds":300,"limit":100}});
+    write(root, "pool.json", &p);
+    let at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for (id, code) in [(name.as_str(), 0), ("bad name", 2)] {
+        write(
+            root,
+            "observation.json",
+            &json!({"version":1,"observed_at":at,
+            "windows":{(id):{"remaining_bps":10000,"reset_at":at+3600}}}),
+        );
+        cli(root, &["observe"], code);
+    }
+}
+
+// Use the same offline Python timezone check as tests/browser.rs. Preparing
+// an unregistered extension needs no account, URL fetch or Chrome session.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn rust_accepts_the_four_advertised_dashboard_sources_and_bounds_their_labels() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = pool();
+    for name in ["promo", "plan", "week", "credit"] {
+        p["windows"][name] = json!({"kind":"observed","max_age_seconds":300,"limit":100});
+    }
+    write(root, "pool.json", &p);
+    let label = "a".repeat(128);
+    let profile = json!({"version":1,"timezone":"UTC","interval":1,"sources":{
+        "anthropic":{"account":label,"grant":label,"windows":{"credit":"promo"}},
+        "claude":{"account":null,"grant":null,"windows":{"This week":"plan"}},
+        "grok":{"account":label,"windows":{"weekly":"week"}},
+        "openai":{"account":label,"windows":{"credit":"credit"}}
+    }});
+    write(root, "profile.json", &profile);
+    let out = cli(
+        root,
+        &["browser", "prepare", "profile.json", "--out", "reader"],
+        0,
+    );
+    assert_eq!(out["registered"], false);
+    for (path, value) in [
+        ("/sources/anthropic/grant", json!("g".repeat(129))),
+        ("/sources/openai/account", json!("")),
+        (
+            "/sources/claude/windows/This week",
+            json!("bad destination"),
+        ),
+        ("/sources/unsupported", profile["sources"]["grok"].clone()),
+    ] {
+        let mut bad = profile.clone();
+        if path == "/sources/unsupported" {
+            bad["sources"].as_object_mut().unwrap().remove("grok");
+            bad["sources"]["unsupported"] = value;
+        } else {
+            *bad.pointer_mut(path).unwrap() = value;
+        }
+        write(root, "profile.json", &bad);
+        cli(
+            root,
+            &["browser", "prepare", "profile.json", "--out", "rejected"],
+            2,
+        );
+        assert!(!root.join("rejected").exists());
+    }
 }

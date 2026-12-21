@@ -1,0 +1,918 @@
+"""Verified user-local Spool installation. Python 3.9+, stdlib only."""
+
+import argparse
+import contextlib
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+import uuid
+import zipfile
+
+# The Rust host prepends the trusted helper to stdin. Direct execution and
+# isolated tests load only the adjacent source file.
+if "SourceBuild" not in globals():
+    import importlib.util
+    if Path(__file__).name != "install.py":
+        raise RuntimeError("Missing embedded source builder")
+    spec = importlib.util.spec_from_file_location("source_build", Path(__file__).with_name("source_build.py"))
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    SourceBuild, SourceError = builder.SourceBuild, builder.SourceError
+
+REPO = "ashlrai/spool"
+REPO_ID = 1505198232
+WORKFLOW = REPO + "/.github/workflows/release.yml"
+PREDICATE = "https://slsa.dev/provenance/v1"
+MAC = "aarch64-apple-darwin"
+LINUX = "x86_64-unknown-linux-gnu"
+WIN = "x86_64-pc-windows-msvc"
+DESKTOP = {MAC: ".app.zip", LINUX: ".deb", WIN: "-setup.exe"}
+MIB = 1024 * 1024
+SLOTS = ("installed", "previous", "staged")
+
+
+class Stop(Exception):
+    """Only these fixed reason codes may leave the helper."""
+
+
+def require(ok, reason):
+    if not ok:
+        raise Stop(reason)
+
+
+def version(value):
+    require(isinstance(value, str) and len(value) <= 63
+            and re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value),
+            "invalid_version")
+    return tuple(map(int, value.split(".")))
+
+
+def tag_version(tag):
+    require(isinstance(tag, str) and tag.startswith("v"), "invalid_version")
+    return version(tag[1:])
+
+
+def host():
+    system = platform.system()
+    arch = platform.machine().lower()
+    if system == "Darwin" and arch == "arm64":
+        return MAC
+    if arch in ("x86_64", "amd64"):
+        if system == "Linux" and platform.libc_ver()[0] == "glibc":
+            return LINUX
+        if system == "Windows":
+            return WIN
+    return None
+
+
+def names(kind, target, tag, source=False):
+    tag_version(tag)
+    cli = f"spool-{tag}-{target}" + (".exe" if target == WIN else "")
+    app = f"Spool-{tag}-{target}{DESKTOP[target]}"
+    asset = f"Spool-{tag}-source.tar.gz" if source else cli if kind == "cli" else app
+    return asset, f"spool-{tag}.intoto.jsonl"
+
+
+def unique(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "invalid_metadata")
+    return result
+
+
+def parse(raw):
+    try:
+        return json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError) as error:
+        raise Stop("invalid_metadata") from error
+
+
+class Redirects(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, url):
+        parsed = urlsplit(url)
+        require(parsed.scheme == "https" and parsed.netloc in {
+            "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+        }, "unexpected_redirect")
+        return super().redirect_request(request, fp, code, msg, headers, url)
+
+
+def fetch(url, limit, file=None):
+    deadline = time.monotonic() + 90
+    request = Request(url, headers={"User-Agent": "Spool-public-release-check/1"})
+    body = bytearray()
+    total = 0
+    try:
+        with build_opener(ProxyHandler({}), Redirects()).open(request, timeout=20) as response:
+            require(response.status == 200, "network_error")
+            while True:
+                chunk = response.read(128 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                require(total <= limit and time.monotonic() < deadline, "download_limit")
+                if file is None:
+                    body.extend(chunk)
+                else:
+                    file.write(chunk)
+    except HTTPError as error:
+        if error.code == 404 and url.endswith("/releases/latest"):
+            return None
+        raise Stop("rate_limited" if error.code in (403, 429) else "network_error") from error
+    except (URLError, TimeoutError, OSError) as error:
+        raise Stop("network_error") from error
+    return parse(body) if file is None else total
+
+
+def api(path):
+    return fetch(f"https://api.github.com/repos/{REPO}{path}", 2 * MIB)
+
+
+def latest(kind, target, source=False):
+    repository = api("")
+    require(repository.get("id") == REPO_ID and repository.get("full_name") == REPO
+            and repository.get("private") is False and repository.get("default_branch") == "main",
+            "unexpected_repository")
+    release = api("/releases/latest")
+    if release is None:
+        return None
+    require(release["draft"] is False and release["prerelease"] is False
+            and release["published_at"], "not_stable")
+    tag = release["tag_name"]
+    tag_version(tag)
+    ref = api(f"/git/ref/tags/{tag}")
+    require(ref["ref"] == f"refs/tags/{tag}", "tag_mismatch")
+    obj = ref["object"]
+    if obj["type"] == "tag":
+        require(re.fullmatch("[0-9a-f]{40}", obj["sha"]), "invalid_metadata")
+        annotated = api("/git/tags/" + obj["sha"])
+        require(annotated["tag"] == tag, "tag_mismatch")
+        obj = annotated["object"]
+    require(obj["type"] == "commit" and re.fullmatch("[0-9a-f]{40}", obj["sha"]),
+            "tag_mismatch")
+    row = {"tag": tag, "sha": obj["sha"], "source": source}
+    for key, name in zip(("asset", "bundle"), names(kind, target, tag, source)):
+        items = [a for a in release["assets"] if a["name"] == name]
+        require(len(items) == 1 and items[0]["state"] == "uploaded", "asset_missing")
+        item = items[0]
+        maximum = (2 if key == "bundle" else 32 if source else 192 if kind == "desktop" else 64) * MIB
+        require(type(item["size"]) is int and 0 < item["size"] <= maximum, "download_limit")
+        require(re.fullmatch("sha256:[a-f0-9]{64}", item["digest"] or ""), "digest_missing")
+        row[key] = item["digest"][7:]
+        row[key + "_size"] = item["size"]
+    return row
+
+
+def regular(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and not reparse(info), "unsafe_file")
+    return info
+
+
+def reparse(info):
+    return bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def digest(path):
+    regular(path)
+    result = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(128 * 1024), b""):
+            result.update(chunk)
+    return result.hexdigest()
+
+
+def directory(path, create=False):
+    if create:
+        path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and not reparse(info), "unsafe_directory")
+
+
+def sync_dir(path):
+    if os.name != "nt":
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
+def execute(argv, reason, timeout=20, extra=None, codes=(0,)):
+    # No profile, provider variables or local GitHub credentials. The signed
+    # bundle lets gh verify without a GitHub login or repository checkout.
+    with tempfile.TemporaryDirectory(prefix="spool-verify-") as temp:
+        env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP")
+               if k in os.environ}
+        env.update(HOME=temp, USERPROFILE=temp, GH_CONFIG_DIR=temp, GH_HOST="github.com",
+                   GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1", GH_NO_EXTENSION_UPDATE_NOTIFIER="1")
+        env.update(extra or {})
+        try:
+            with tempfile.TemporaryFile() as output:
+                proc = subprocess.run(argv, env=env, cwd=temp, timeout=timeout, stdin=subprocess.DEVNULL,
+                                      stdout=output, stderr=subprocess.DEVNULL)
+                require(proc.returncode in codes and output.tell() <= 4 * MIB, reason)
+                output.seek(0)
+                return proc.returncode, output.read()
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise Stop(reason) from error
+
+
+def verify(path, bundle, row):
+    require(regular(path).st_size == row["asset_size"]
+            and regular(bundle).st_size == row["bundle_size"]
+            and digest(path) == row["asset"] and digest(bundle) == row["bundle"], "digest_mismatch")
+    program = shutil.which("gh")
+    require(program and Path(program).is_absolute()
+            and (os.name != "nt" or Path(program).suffix.lower() == ".exe"), "gh_required")
+    _, info = execute([program, "--version"], "gh_required")
+    found = re.match(rb"gh version ([0-9]+)\.([0-9]+)\.([0-9]+)", info)
+    require(found and tuple(map(int, found.groups())) >= (2, 88, 1), "gh_upgrade_required")
+    _, result = execute([
+        program, "attestation", "verify", path, "--bundle", bundle, "--repo", REPO,
+        "--signer-workflow", WORKFLOW, "--source-ref", "refs/heads/main",
+        "--source-digest", row["sha"], "--deny-self-hosted-runners",
+        "--predicate-type", PREDICATE, "--format", "json",
+    ], "attestation_failed", timeout=60)
+    valid = False
+    for attestation in parse(result):
+        statement = attestation["verificationResult"]["statement"]
+        if statement["predicateType"] != PREDICATE:
+            continue
+        for subject in statement["subject"]:
+            if (subject["name"] == path.name
+                    and subject["digest"].get("sha256") == row["asset"]):
+                valid = True
+    require(valid, "subject_mismatch")
+    require(digest(path) == row["asset"], "digest_mismatch")
+
+
+def windows_signature(path, app, expected):
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    script = (
+        "$ErrorActionPreference='Stop';"
+        "$s=Get-AuthenticodeSignature -LiteralPath $env:SPOOL_VERIFY_FILE;"
+        "[Console]::WriteLine($s.Status.ToString());"
+        "if ($env:SPOOL_VERIFY_APP -eq '1') {"
+        "[Console]::WriteLine((Get-Item -LiteralPath $env:SPOOL_VERIFY_FILE).VersionInfo.ProductVersion)}"
+    )
+    _, body = execute([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
+                      "signature_check_failed", extra={"SPOOL_VERIFY_FILE": str(path),
+                                                       "SPOOL_VERIFY_APP": "1" if app else "0"})
+    lines = body.decode("ascii").splitlines()
+    require(lines and lines[0] in ("Valid", "NotSigned"), "invalid_os_signature")
+    if app:
+        require(len(lines) == 2 and lines[1] in (expected, expected + ".0"), "version_mismatch")
+
+
+def check_cli(path, target, expected):
+    require(regular(path).st_size > 0, "invalid_executable")
+    if target == MAC:
+        execute(["/usr/bin/codesign", "--verify", "--strict", path], "invalid_os_signature")
+    elif target == WIN:
+        windows_signature(path, False, expected)
+    _, body = execute([path, "--version"], "executable_check_failed", timeout=10)
+    require(body.strip() == ("spool " + expected).encode("ascii"), "version_mismatch")
+
+
+def check_info(data, expected):
+    info = plistlib.loads(data)
+    require(info["CFBundleIdentifier"] == "ai.ashlr.spool"
+            and info["CFBundleExecutable"] == "spool-desktop"
+            and info["CFBundlePackageType"] == "APPL"
+            and info["CFBundleShortVersionString"] == expected, "invalid_app")
+
+
+def inspect_package(path, target, expected):
+    if target == WIN:
+        windows_signature(path, True, expected)
+    elif target == LINUX:
+        for key, values in (("Package", ("spool", "spool-desktop")), ("Version", (expected,)),
+                            ("Architecture", ("amd64",))):
+            _, value = execute(["/usr/bin/dpkg-deb", "--field", path, key], "invalid_deb")
+            require(value.decode("ascii").strip() in values, "invalid_deb")
+    else:
+        with zipfile.ZipFile(path) as package:
+            entries = package.infolist()
+            require(len(entries) <= 4096 and sum(i.file_size for i in entries) <= 512 * MIB,
+                    "invalid_app")
+            seen = set()
+            for entry in entries:
+                name = entry.filename
+                pieces = name.rstrip("/").split("/")
+                kind = stat.S_IFMT(entry.external_attr >> 16)
+                require(pieces[0] == "Spool.app" and "\\" not in name and ":" not in name
+                        and not {"..", ".", ""}.intersection(pieces) and name.casefold() not in seen
+                        and kind in (0, stat.S_IFREG, stat.S_IFDIR), "invalid_app")
+                seen.add(name.casefold())
+            metadata = package.getinfo("Spool.app/Contents/Info.plist")
+            require(metadata.file_size < MIB, "invalid_app")
+            check_info(package.read(metadata), expected)
+
+
+def desktop_running():
+    code, _ = execute(["/usr/bin/pgrep", "-x", "spool-desktop"], "desktop_state_unknown",
+                      codes=(0, 1))
+    return code == 0
+
+
+def mac_replace(source, destination, swap):
+    # Darwin renamex_np supports a single atomic swap, including whole app
+    # bundles. Fail closed if the volume cannot perform this operation.
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    flag = 0x2 if swap else 0x4  # RENAME_SWAP or RENAME_EXCL
+    require(rename(os.fsencode(source), os.fsencode(destination), flag) == 0, "swap_failed")
+
+
+def exists(path):
+    return os.path.lexists(path)
+
+
+@contextlib.contextmanager
+def exclusive(path):
+    if exists(path):
+        regular(path)
+    with path.open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise Stop("update_busy") from error
+        yield
+
+
+def fingerprint(path):
+    if not exists(path):
+        return None
+    if not path.is_dir():
+        return digest(path)
+    directory(path)
+    result = hashlib.sha256()
+    count = 0
+    size = 0
+    def walk(folder):
+        nonlocal count, size
+        for child in sorted(folder.iterdir()):
+            count += 1
+            require(count <= 4096, "invalid_app")
+            result.update(os.fsencode(child.relative_to(path)) + b"\x00")
+            if child.is_dir():
+                directory(child)
+                result.update(b"D")
+                walk(child)
+            else:
+                info = regular(child)
+                size += info.st_size
+                require(size <= 512 * MIB, "invalid_app")
+                result.update(f"F{info.st_mode & 0o111}:{digest(child)}".encode("ascii"))
+    walk(path)
+    return result.hexdigest()
+
+
+def sync_app(folder):
+    for path in folder.iterdir():
+        if path.is_dir():
+            directory(path)
+            sync_app(path)
+        else:
+            regular(path)
+            with path.open("rb") as file:
+                os.fsync(file.fileno())
+    sync_dir(folder)
+
+
+def probe(path, kind, target, tag, *, development=False):
+    if kind == "desktop":
+        directory(path)
+        check_info((path / "Contents/Info.plist").read_bytes(), tag[1:])
+        regular(path / "Contents/MacOS/spool-desktop")
+        execute(["/usr/bin/codesign", "--verify", "--deep", "--strict", path],
+                "invalid_os_signature")
+        # Distribution approval is mandatory for downloaded apps. Local
+        # builds are never launched here. macOS controls the user's launch.
+        if not development:
+            execute(["/usr/sbin/spctl", "--assess", "--type", "execute", path], "os_not_approved")
+        path = path / "Contents/MacOS/spool"
+    check_cli(path, target, tag[1:])
+
+
+class Installer:
+    def __init__(self, home, kind, target, current):
+        self.home = home
+        self.kind = kind
+        self.target = target
+        self.current = current
+        local = self.home / ".local/share/spool"
+        self.base = local / "updates" / kind
+        self.record = self.base / "state.json"
+        self.destination = None
+        if kind == "cli":
+            self.destination = local / "bin" / ("spool.exe" if target == WIN else "spool")
+        elif target == MAC:
+            self.destination = home / "Applications/Spool.app"
+        self.state = {"version": 1, "target": target, "kind": kind, "pending": None,
+                      "installed": None, "previous": None, "staged": None}
+        self.managed = False
+        self.newest = None
+
+    def result(self, status, row=None, path=None, verified=False, reason=None):
+        def label(item):
+            return item["tag"][1:] if item else None
+        source = bool(row and row.get("source"))
+        adopted = bool(row and row.get("adopted"))
+        asset = self.paths(row)[0].name if adopted else (
+            names(self.kind, self.target, row["tag"], source)[0] if row else None)
+        return {
+            "version": 1, "status": status, "kind": self.kind, "target": self.target,
+            "current": self.current, "latest": label(self.newest),
+            "tag": row["tag"] if row else None, "sha": row.get("sha") if row else None,
+            "asset": asset,
+            "path": str(path) if path else None, "verified": verified and not adopted, "reason": reason,
+            "source": source, "adopted": adopted,
+            "source_sha256": row["asset"] if source else None,
+            "local_sha256": row.get("local") if row else None,
+            "installed_sha": (self.state["installed"] or {}).get("sha"),
+            "installed_source": bool((self.state["installed"] or {}).get("source")),
+            "staged_sha": (self.state["staged"] or {}).get("sha"),
+            "destination": str(self.destination) if self.destination else None,
+            "managed": self.managed, "pending": self.state["pending"] is not None,
+            **{key: label(self.state[key]) for key in SLOTS},
+        }
+
+    def tree(self, folder, create=False):
+        path = self.home
+        for child in folder.relative_to(path).parts:
+            path /= child
+            if not create and not exists(path):
+                return False
+            directory(path, create)
+        return True
+
+    def load(self):
+        if not self.tree(self.base) or not exists(self.record):
+            require(not any(self.state[k] for k in (*SLOTS, "pending")), "state_changed")
+            return
+        require(regular(self.record).st_size <= 16384, "invalid_state")
+        data = parse(self.record.read_bytes())
+        require(data.keys() == self.state.keys() and data["version"] == 1
+                and data["kind"] == self.kind and data["target"] == self.target, "invalid_state")
+        for key in SLOTS:
+            row = data[key]
+            if row is None:
+                continue
+            tag_version(row["tag"])
+            adopted = row.get("adopted", False)
+            source = row.get("source", False)
+            require(type(adopted) is bool and type(source) is bool
+                    and re.fullmatch("[0-9a-f]{32}", row["slot"])
+                    and type(row["asset_size"]) is int and 0 < row["asset_size"] <= 192 * MIB
+                    and re.fullmatch("[0-9a-f]{64}", row["asset"])
+                    and (key == "staged" or re.fullmatch("[0-9a-f]{64}", row["payload"])),
+                    "invalid_state")
+            if self.kind == "desktop" and key != "staged":
+                require(all(re.fullmatch("[0-9a-f]{64}", row[f])
+                            for f in ("engine_sha256", "desktop_sha256")), "invalid_state")
+            if adopted:
+                require(not source and key != "staged" and self.destination and row["local"] == row["asset"]
+                        and "sha" not in row and "bundle" not in row, "invalid_state")
+                continue
+            require(re.fullmatch("[0-9a-f]{40}", row["sha"])
+                    and type(row["bundle_size"]) is int and 0 < row["bundle_size"] <= 2 * MIB
+                    and re.fullmatch("[0-9a-f]{64}", row["bundle"]), "invalid_state")
+            if source:
+                require(self.kind == "desktop" and self.target == MAC
+                        and re.fullmatch("[0-9a-f]{64}", row["local"]), "invalid_state")
+        pending = data["pending"]
+        if pending is not None:
+            require(self.destination and re.fullmatch("[0-9a-f]{32}", pending["slot"])
+                    and re.fullmatch("[0-9a-f]{64}", pending["payload"]), "invalid_state")
+        self.state = data
+        active = data["installed"]
+        self.managed = bool(active and self.destination and self.tree(self.destination.parent)
+                            and fingerprint(self.destination) == active["payload"])
+
+    def save(self, **updates):
+        data = {**self.state, **updates}
+        file = tempfile.NamedTemporaryFile(dir=self.base, delete=False)
+        try:
+            with file:
+                file.write(json.dumps(data, separators=(",", ":")).encode("ascii"))
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(file.name, self.record)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                Path(file.name).unlink()
+        self.state = data
+        sync_dir(self.base)
+
+    def paths(self, row):
+        folder = self.base / ("cache-" + row["slot"])
+        if row.get("adopted"):
+            return folder / (self.destination.name + (".zip" if self.kind == "desktop" else "")), None
+        return tuple(folder / name for name in names(self.kind, self.target, row["tag"], row.get("source")))
+
+    def package(self, row):
+        asset = self.paths(row)[0]
+        return asset.with_name("Spool.app.zip") if row.get("source") else asset
+
+    def discard(self, row):
+        if not row or any(self.state[k] and self.state[k]["slot"] == row["slot"] for k in SLOTS):
+            return
+        asset, bundle = self.paths(row)
+        with contextlib.suppress(OSError, Stop):
+            directory(asset.parent)
+            cached = [(asset, "asset"), (bundle, "bundle")]
+            if row.get("source"):
+                cached.append((self.package(row), "local"))
+            for path, key in cached:
+                if path and digest(path) == row[key]:
+                    path.unlink()
+            asset.parent.rmdir()
+
+    def stage(self, row):
+        row = {**row, "slot": uuid.uuid4().hex}
+        asset, bundle = self.paths(row)
+        asset.parent.mkdir(mode=0o700)
+        try:
+            for file, key in ((asset, "asset"), (bundle, "bundle")):
+                url = f"https://github.com/{REPO}/releases/download/{row['tag']}/{file.name}"
+                with file.open("xb") as out:
+                    size = row[key + "_size"]
+                    require(fetch(url, size, out) == size, "download_incomplete")
+                    out.flush()
+                    os.fsync(out.fileno())
+            verify(asset, bundle, row)
+            package = self.package(row)
+            if row.get("source"):
+                row["local"] = SourceBuild.build(self.home, asset, row, package)
+                require(digest(package) == row["local"], "digest_mismatch")
+                with package.open("rb") as stream:
+                    os.fsync(stream.fileno())
+                self.check_local_package(package, row["tag"])
+            if self.kind == "cli":
+                asset.chmod(0o700)
+                probe(asset, self.kind, self.target, row["tag"])
+            elif not row.get("source"):
+                inspect_package(asset, self.target, row["tag"][1:])
+            require(digest(asset) == row["asset"], "digest_mismatch")
+            sync_dir(asset.parent)
+            old = self.state["staged"]
+            self.save(staged=row)
+            self.discard(old)
+        finally:
+            if self.state["staged"] != row:
+                shutil.rmtree(asset.parent, ignore_errors=True)
+        status = "staged" if self.destination else "manual"
+        return self.result(status, row, package, verified=True)
+
+    def check_local_package(self, package, tag):
+        inspect_package(package, self.target, tag[1:])
+        with tempfile.TemporaryDirectory(dir=package.parent) as tmp:
+            output = Path(tmp)
+            execute(["/usr/bin/ditto", "-x", "-k", package, output], "invalid_app")
+            path = output / "Spool.app"
+            payload = fingerprint(path)
+            probe(path, self.kind, self.target, tag, development=True)
+            require(payload == fingerprint(path), "digest_mismatch")
+            return payload
+
+    def adopt(self, running, checksum, desktop_checksum):
+        # Only register a trusted executable already running for the operator.
+        # The Rust caller supplies its own canonical path and byte identity.
+        # Never infer trust from an unrelated file found at the destination.
+        require(not self.state["installed"], "already_managed")
+        tag = "v" + self.current
+        app = self.kind == "desktop"
+        path = self.destination
+        existing = self.tree(path.parent) and exists(path)
+        require(running and checksum and re.fullmatch("[0-9a-f]{64}", checksum),
+                "missing_executable_identity")
+        binary = Path(running)
+        require(binary.is_absolute() and binary.resolve(strict=True) == binary
+                and digest(binary) == checksum, "identity_mismatch")
+        if os.name != "nt":
+            info = regular(binary)
+            require(info.st_uid == os.getuid() and not info.st_mode & 0o022, "unsafe_file")
+        if app:
+            require(existing and binary == path / "Contents/MacOS/spool" and desktop_checksum
+                    and digest(binary.with_name("spool-desktop")) == desktop_checksum,
+                    "identity_mismatch")
+        else:
+            require(not desktop_checksum, "invalid_arguments")
+            require(not existing or digest(path) == checksum, "destination_changed")
+        original = fingerprint(path) if existing else None
+        probe(path if app else binary, self.kind, self.target, tag, development=True)
+        row = {"tag": tag, "slot": uuid.uuid4().hex, "adopted": True}
+        asset, _ = self.paths(row)
+        asset.parent.mkdir(mode=0o700)
+        try:
+            if app:
+                execute(["/usr/bin/ditto", "-c", "-k", "--keepParent", path, asset], "invalid_app")
+                require(self.check_local_package(asset, tag) == original, "digest_mismatch")
+            else:
+                shutil.copyfile(binary, asset)
+                asset.chmod(0o700)
+                require(digest(asset) == checksum, "digest_mismatch")
+            size = regular(asset).st_size
+            require(0 < size <= 192 * MIB, "download_limit")
+            row.update(asset_size=size, asset=digest(asset))
+            row["local"] = row["asset"]
+            with asset.open("rb") as stream:
+                os.fsync(stream.fileno())
+            sync_dir(asset.parent)
+            if not existing:
+                return self.activate(row, False)
+            require(original == fingerprint(path), "destination_changed")
+            row["payload"] = original
+            if app:
+                row.update(engine_sha256=checksum, desktop_sha256=desktop_checksum)
+            self.save(installed=row)
+            self.managed = True
+            return self.result("adopted", row, path)
+        finally:
+            if not self.state["pending"] and (self.state["installed"] or {}).get("slot") != row["slot"]:
+                shutil.rmtree(asset.parent, ignore_errors=True)
+
+    def transaction(self, slot):
+        return self.destination.parent / (".spool-update-" + slot)
+
+    def recover(self):
+        pending = self.state["pending"]
+        active = self.state["installed"]
+        if pending is None:
+            return self.result("ready", active)
+        path = self.destination
+        self.tree(path.parent)
+        folder = self.transaction(pending["slot"])
+        directory(folder)
+        old = active["payload"] if active else None
+        actual = fingerprint(path)
+        if actual != old:
+            require(actual == pending["payload"], "recovery_conflict")
+            if self.kind == "desktop":
+                require(not desktop_running(), "desktop_running")
+            if old is None:
+                # Initial installation has no previous executable to restore.
+                backup = folder / "unconfirmed"
+                require(not exists(backup), "recovery_conflict")
+                path.rename(backup)
+            else:
+                backup = folder / ("Spool.app" if self.kind == "desktop" else "previous")
+                require(fingerprint(backup) == old, "recovery_conflict")
+                if self.kind == "desktop":
+                    mac_replace(backup, path, True)
+                else:
+                    os.replace(backup, path)
+            sync_dir(path.parent)
+        require(fingerprint(path) == old, "recovery_conflict")
+        self.save(pending=None)
+        self.managed = active is not None
+        # A crashed transaction may contain unfamiliar files. Only remove
+        # known leftovers whose identity still matches the journal.
+        with contextlib.suppress(OSError, Stop):
+            for name in ("Spool.app", "spool", "spool.exe", "unconfirmed", "previous"):
+                child = folder / name
+                if exists(child) and fingerprint(child) in (old, pending["payload"]):
+                    if child.is_dir():
+                        shutil.rmtree(child)
+                    else:
+                        child.unlink()
+            folder.rmdir()
+        return self.result("recovered", active, path if active else None, verified=self.managed)
+
+    def activate(self, row, rollback):
+        asset, bundle = self.paths(row)
+        directory(asset.parent)
+        adopted = bool(row.get("adopted"))
+        if adopted:
+            require(regular(asset).st_size == row["asset_size"] and digest(asset) == row["asset"],
+                    "digest_mismatch")
+        else:
+            verify(asset, bundle, row)
+        if row.get("source"):
+            asset = self.package(row)
+            require(digest(asset) == row["local"], "digest_mismatch")
+        local = {"development": True} if adopted or row.get("source") else {}
+        path = self.destination
+        if not path:
+            return self.result("manual", row, asset, verified=True)
+        app = self.kind == "desktop"
+        if app and desktop_running():
+            return self.result("staged", row, asset, verified=True, reason="desktop_running")
+        old = self.state["installed"]
+        expected = old["payload"] if old else None
+        self.tree(path.parent, create=True)
+        require(old or not exists(path), "destination_changed")
+        require(fingerprint(path) == expected, "destination_changed")
+        slot = uuid.uuid4().hex
+        folder = self.transaction(slot)
+        folder.mkdir(mode=0o700)
+        candidate = folder / path.name
+        try:
+            if app:
+                inspect_package(asset, self.target, row["tag"][1:])
+                execute(["/usr/bin/ditto", "-x", "-k", asset, folder], "invalid_app")
+            else:
+                shutil.copy2(asset, candidate)
+                candidate.chmod(0o700)
+                with candidate.open("r+b") as file:
+                    os.fsync(file.fileno())
+                require(digest(candidate) == row["asset"], "digest_mismatch")
+                if old:
+                    os.link(path, folder / "previous")
+            payload = fingerprint(candidate)
+            require(payload and (not rollback or payload == row["payload"]), "digest_mismatch")
+            probe(candidate, self.kind, self.target, row["tag"], **local)
+            if app:
+                sync_app(candidate)
+            sync_dir(folder)
+            sync_dir(path.parent)
+            # The old receipt stays active until the replacement passes at
+            # its final path. Interruption always recovers the prior state.
+            self.save(pending={"slot": slot, "payload": payload})
+            require(fingerprint(path) == expected and fingerprint(candidate) == payload,
+                    "destination_changed")
+            if app:
+                require(not desktop_running(), "desktop_running")
+                mac_replace(candidate, path, bool(old))
+            elif old:
+                os.replace(candidate, path)
+            else:
+                os.link(candidate, path)
+            sync_dir(path.parent)
+            probe(path, self.kind, self.target, row["tag"], **local)
+            require(fingerprint(path) == payload, "digest_mismatch")
+            previous = self.state["previous"]
+            installed = dict(row, payload=payload)
+            if app:
+                # A confirmed desktop exit can compare the paired executables
+                # before handing a staged update to an independent process.
+                nested = path / "Contents/MacOS"
+                installed.update(engine_sha256=digest(nested / "spool"),
+                                 desktop_sha256=digest(nested / "spool-desktop"))
+            self.save(installed=installed, previous=None if rollback else old, pending=None,
+                      staged=self.state["staged"] if rollback or adopted else None)
+            self.managed = True
+            self.discard(old if rollback else previous)
+            status = "rolled_back" if rollback else "adopted" if adopted else "installed"
+            return self.result(status, installed, path, verified=True)
+        except Exception:
+            if self.state["pending"]:
+                self.recover()
+            raise
+        finally:
+            if not self.state["pending"]:
+                shutil.rmtree(folder, ignore_errors=True)
+
+    def run(self, action, tag, *, source=False, running=None, checksum=None, desktop_checksum=None,
+            expected_sha=None):
+        version(self.current)
+        require(self.kind in ("cli", "desktop"), "invalid_arguments")
+        require(tag is None or action in ("stage", "install", "build", "preflight"), "invalid_arguments")
+        if expected_sha is not None:
+            require(tag and action in ("stage", "install", "build", "preflight")
+                    and re.fullmatch("[a-f0-9]{40}", expected_sha), "invalid_arguments")
+        if action == "preflight":
+            require(self.kind == "cli" and expected_sha, "invalid_arguments")
+        require(not source or action == "install", "invalid_arguments")
+        require(not (running or checksum or desktop_checksum) or action == "adopt", "invalid_arguments")
+        if action == "build" or source:
+            require(self.kind == "desktop", "invalid_arguments")
+            require(tag is not None, "tag_required")
+            if self.target != MAC:
+                return self.result("unsupported", reason="unsupported_platform")
+        if action == "adopt" and not self.destination:
+            return self.result("unsupported", reason="unsupported_platform")
+        if tag is not None:
+            tag_version(tag)
+        if not self.target or (self.target == LINUX and self.kind == "desktop"
+                               and not Path("/usr/bin/dpkg-deb").is_file()):
+            return self.result("unsupported", reason="unsupported_platform")
+        self.load()
+        if action == "status":
+            staged = self.state["staged"]
+            path = self.package(staged) if staged else self.destination if self.managed else None
+            return self.result("ready", staged or self.state["installed"], path)
+        if action == "recover" and not self.state["pending"]:
+            return self.result("ready", self.state["installed"])
+        if action != "recover":
+            require(self.state["pending"] is None, "recovery_required")
+        if action in ("stage", "check", "build"):
+            self.newest = latest(self.kind, self.target, action == "build")
+            if self.newest is None:
+                return self.result("no_release")
+            require(tag is None or tag == self.newest["tag"], "tag_mismatch")
+            require(not expected_sha or self.newest["sha"] == expected_sha, "revision_changed")
+            proposed = tag_version(self.newest["tag"])
+            active = self.state["installed"]
+            # A newly upgraded sidecar may be finishing a staged CLI update
+            # after a crash. Compare each managed target to its own version.
+            current = version(self.current)
+            newer = (proposed >= current and proposed > tag_version(active["tag"])
+                     if active else proposed > current)
+            if action == "check":
+                return self.result("available" if newer else "current", self.newest)
+            require(proposed >= version(self.current) and (not active or proposed > tag_version(active["tag"])),
+                    "version_not_newer")
+        if action in ("stage", "build", "adopt"):
+            self.tree(self.base, create=True)
+        else:
+            require(self.tree(self.base), "no_previous" if action == "rollback" else "not_staged")
+        with exclusive(self.base / "lock"):
+            self.load()
+            if action == "recover":
+                return self.recover()
+            require(self.state["pending"] is None, "recovery_required")
+            if action == "adopt":
+                return self.adopt(running, checksum, desktop_checksum)
+            if action == "rollback":
+                require(self.destination and self.state["previous"], "no_previous")
+                return self.activate(self.state["previous"], True)
+            if action in ("install", "preflight"):
+                require(tag is not None, "tag_required")
+                row = self.state["staged"]
+                require(row and row["tag"] == tag, "not_staged")
+                require(source == row.get("source", False), "source_mode_mismatch")
+            else:
+                require(action in ("stage", "build"), "invalid_arguments")
+                row = self.newest
+            if expected_sha:
+                require(row["sha"] == expected_sha, "revision_changed")
+                require(self.managed, "destination_changed")
+            current = version(self.current)
+            proposed = tag_version(row["tag"])
+            active = self.state["installed"]
+            require(proposed >= current and (not active or proposed > tag_version(active["tag"])),
+                    "version_not_newer")
+            if action in ("stage", "build"):
+                return self.stage(row)
+            if action == "preflight":
+                asset, bundle = self.paths(row)
+                directory(asset.parent)
+                verify(asset, bundle, row)
+                probe(asset, self.kind, self.target, row["tag"])
+                return self.result("staged", row, asset, verified=True)
+            return self.activate(row, False)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Stop("invalid_arguments")
+
+
+def main():
+    app = None
+    try:
+        parser = Parser(description=__doc__, allow_abbrev=False)
+        parser.add_argument("action", choices=("check", "stage", "build", "adopt", "install", "preflight",
+                                               "rollback", "recover", "status"))
+        parser.add_argument("--kind", choices=("cli", "desktop"), required=True)
+        parser.add_argument("--current", required=True)
+        parser.add_argument("--tag")
+        parser.add_argument("--source", action="store_true")
+        parser.add_argument("--running-cli")
+        parser.add_argument("--running-sha256")
+        parser.add_argument("--desktop-sha256")
+        parser.add_argument("--expected-sha")
+        args = parser.parse_args()
+        version(args.current)
+        app = Installer(Path.home().resolve(), args.kind, host(), args.current)
+        return app.run(args.action, args.tag, source=args.source, running=args.running_cli,
+                       checksum=args.running_sha256, desktop_checksum=args.desktop_sha256,
+                       expected_sha=args.expected_sha)
+    except (Stop, SourceError) as error:
+        reason = str(error)
+    except PermissionError:
+        reason = "destination_busy"
+    except Exception:
+        # OS diagnostics, provider URLs and malformed public input stay local.
+        reason = "invalid_or_unavailable"
+    if app:
+        return app.result("error", reason=reason)
+    return {"version":1,"status":"error","reason":reason}
+
+
+if __name__ == "__main__":
+    report = main()
+    print(json.dumps(report, separators=(",", ":")))
+    sys.exit(2 if report["status"] == "error" else 0)

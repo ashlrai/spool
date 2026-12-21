@@ -1,0 +1,253 @@
+//! The local delivery ledger owns the only claim. This entry point launches
+//! one isolated adapter and never interprets a hold as permission to retry.
+use super::{delivery, key};
+use crate::transport;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{env, path::Path, process::Stdio};
+
+const SCRIPT: &str = concat!(
+    "import sys\nif sys.version_info < (3, 9): sys.exit(2)\n",
+    include_str!("../../../adapters/slack_bus.py")
+);
+const TOKEN: &str = "SPOOL_SLACK_TOKEN";
+
+#[derive(clap::Args)]
+#[command(
+    after_help = "Pin the pool before selecting Slack, for example\n  spool --pool PATH bus --expect-pool SHA slack --id LOCAL_ID check\nOnly SPOOL_SLACK_TOKEN authorizes Slack access. A held post needs a receipt check before any further action."
+)]
+pub struct Options {
+    /// Local operator message ID. The route and body come from its pinned record.
+    #[arg(long)]
+    id: String,
+    #[command(subcommand)]
+    action: Action,
+}
+
+#[derive(clap::Subcommand)]
+enum Action {
+    /// Verify the account and channel for a message before any submission.
+    Check,
+    /// Claim and submit the exact reviewed message once.
+    Post(Review),
+    /// Confirm an unresolved post by reading its precise service timestamp.
+    Reconcile {
+        #[command(flatten)]
+        review: Review,
+        #[arg(long)]
+        timestamp: String,
+    },
+    /// Read one page of replies to a delivered message without posting.
+    Replies {
+        #[arg(long)]
+        after: Option<String>,
+    },
+}
+
+#[derive(clap::Args)]
+struct Review {
+    /// Slack member ID returned by check.
+    #[arg(long)]
+    sender: String,
+    /// Digest of the operator-reviewed bus preview.
+    #[arg(long)]
+    expect: String,
+}
+
+fn timestamp(s: &str) -> bool {
+    delivery::remote_id("slack", s)
+}
+
+impl Action {
+    fn args(&self) -> Result<Vec<&str>> {
+        let (mut argv, review) = match self {
+            Self::Check => return Ok(vec!["check"]),
+            Self::Replies { after } => {
+                let mut args = vec!["replies"];
+                if let Some(after) = after {
+                    ensure!(timestamp(after), "invalid Slack cursor");
+                    args.extend(["--after", after]);
+                }
+                return Ok(args);
+            }
+            Self::Post(review) => (vec!["post"], review),
+            Self::Reconcile {
+                timestamp: ts,
+                review,
+            } => {
+                ensure!(timestamp(ts), "invalid Slack timestamp");
+                (vec!["reconcile", "--timestamp", ts], review)
+            }
+        };
+        ensure!(
+            delivery::slack(&review.sender, b"UW"),
+            "invalid Slack sender"
+        );
+        ensure!(
+            review.expect.len() == 64
+                && review
+                    .expect
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "invalid Slack preview digest"
+        );
+        argv.extend(["--sender", &review.sender, "--expect", &review.expect]);
+        Ok(argv)
+    }
+}
+
+fn hold(name: &str) -> Value {
+    json!({"state": name, "check_local_receipt": true})
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hold {
+    state: String,
+    check_local_receipt: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+enum Receipt {
+    Connected {
+        sender: String,
+    },
+    Checked {
+        matched: u8,
+        more: bool,
+        after: Value,
+    },
+    Delivered {
+        version: u8,
+        pool_sha256: String,
+        id: String,
+    },
+}
+
+// Never pass through interpreter output, service errors or local message text.
+fn accepted(opts: &Options, scope: &str, result: transport::Output) -> Option<Value> {
+    if result.code == Some(2) {
+        let err = transport::object::<Hold>(&result.stdout)?;
+        return (err.check_local_receipt
+            && matches!(
+                err.state.as_str(),
+                "missing_oauth"
+                    | "rate_limited"
+                    | "service_unavailable"
+                    | "not_in_channel"
+                    | "channel_not_found"
+                    | "missing_scope"
+                    | "invalid_auth"
+                    | "token_revoked"
+                    | "ratelimited"
+                    | "service_declined"
+                    | "different_workspace"
+                    | "unknown_sender"
+                    | "channel_not_approved"
+                    | "pool_changed"
+                    | "invalid_paths"
+                    | "local_hold"
+                    | "changed_body"
+                    | "preview_changed"
+                    | "message_too_long"
+                    | "different_sender"
+                    | "different_sender_or_time"
+                    | "invalid_receipt"
+                    | "unavailable"
+            ))
+        .then(|| hold(&err.state));
+    }
+    if !result.success {
+        return None;
+    }
+    let receipt = transport::object::<Receipt>(&result.stdout)?;
+    let valid = match (&opts.action, &receipt) {
+        (Action::Check, Receipt::Connected { sender }) => delivery::slack(sender, b"UW"),
+        (
+            Action::Post(_) | Action::Reconcile { .. },
+            Receipt::Delivered {
+                version: 1,
+                pool_sha256,
+                id,
+            },
+        ) => pool_sha256 == scope && *id == opts.id,
+        (
+            Action::Replies { after: prior },
+            Receipt::Checked {
+                matched,
+                after,
+                more,
+            },
+        ) => {
+            if *matched == 0 {
+                !more && *after == json!(prior)
+            } else {
+                // Canonical timestamps have no leading zero and exactly six
+                // fractional digits. Compare without floating-point rounding.
+                *matched <= 15
+                    && after.as_str().is_some_and(|next| {
+                        timestamp(next)
+                            && prior
+                                .as_deref()
+                                .is_none_or(|prev| (next.len(), next) > (prev.len(), prev))
+                    })
+            }
+        }
+        _ => false,
+    };
+    valid.then(|| json!(receipt))
+}
+
+fn invoke(
+    path: &Path,
+    scope: &str,
+    id: &str,
+    args: &[&str],
+    token: &str,
+) -> Option<transport::Output> {
+    let exe = env::current_exe().ok()?.canonicalize().ok()?;
+    let mut cmd = transport::isolated_python(SCRIPT)?;
+    cmd.arg("--spool")
+        .arg(&exe)
+        .arg("--pool")
+        .arg(path)
+        .args(["--expect-pool", scope, "--id", id])
+        .args(args)
+        .current_dir(exe.parent()?)
+        .env(TOKEN, token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // No caller stdin, no retries. The adapter passes only fixed local
+    // operations to this same executable, without the OAuth environment.
+    transport::run(cmd, &[], 90_000, 4096).ok()
+}
+
+pub(super) fn run(path: &Path, scope: Option<&str>, opts: Options) -> Result<Value> {
+    let scope = scope.context("bus --expect-pool is required for Slack")?;
+    ensure!(key(&opts.id), "invalid local message ID");
+    let args = opts.action.args()?;
+    let Some(token) = env::var(TOKEN)
+        .ok()
+        .filter(|v| !v.is_empty() && v.len() < 2048 && v.bytes().all(|b| b.is_ascii_graphic()))
+    else {
+        return Ok(hold("missing_oauth"));
+    };
+    // The bridge calls this same binary several times. Keep idle software
+    // replacement out of the interval between a claim and its receipt.
+    let state = path
+        .parent()
+        .context("missing pool directory")?
+        .join(".spool");
+    if !state.is_dir() {
+        return Ok(hold("local_hold"));
+    }
+    let Ok(_lease) = crate::upkeep::using_tools(&state) else {
+        return Ok(hold("local_hold"));
+    };
+    Ok(invoke(path, scope, &opts.id, &args, &token)
+        .and_then(|out| accepted(&opts, scope, out))
+        .unwrap_or_else(|| hold("unavailable")))
+}

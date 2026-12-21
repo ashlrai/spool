@@ -34,7 +34,8 @@ def receive(stream):
     data = json.loads(frame.decode("utf-8"), object_pairs_hook=unique)
     require(
         isinstance(data, dict)
-        and set(data) == {"version", "source", "observed_at", "rows"}
+        and set(data).difference({"offer"}) == {"version", "source", "observed_at", "rows"}
+        and ("offer" not in data or data.get("source") == "claude")
     )
     require(type(data["version"]) is int and data["version"] == 1)
     require(type(data["observed_at"]) is int)
@@ -56,6 +57,19 @@ def reading(data, profile, zone):
         )
     if source in ("claude", "grok"):
         require(sorted(row[0] for row in rows) == sorted(profile["windows"]))
+    else:
+        # The rendered organization check happens in the isolated reader.
+        # Neither account labels nor destination IDs come from the message.
+        account = profile["account"]
+        require(
+            isinstance(account, str)
+            and 0 < len(account) <= 128
+            and account.isprintable()
+            and account == " ".join(account.split())
+        )
+        require(set(profile["windows"]) == {"credit"})
+        require((profile["grant"] is not None) == (source == "anthropic"))
+        require(len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()) <= 8192)
     normalize = runpy.run_path(str(ROOT / "dashboard.py"))["normalize"]
     result = normalize(
         source,
@@ -64,6 +78,7 @@ def reading(data, profile, zone):
         data["observed_at"],
         [f"{k}={v}" for k, v in profile["windows"].items()],
         profile["grant"],
+        profile.get("account"),
     )
     require(set(result["windows"]) == set(profile["windows"].values()))
     return result
@@ -77,7 +92,7 @@ def serve():
     require(
         re.fullmatch(r"chrome-extension://[a-p]{32}/", expected) and actual == expected
     )
-    config = json.loads((ROOT / "binding.json").read_text(), object_pairs_hook=unique)
+    config = json.loads((ROOT / "binding.json").read_text(encoding="utf-8"), object_pairs_hook=unique)
     data = receive(sys.stdin.buffer)
     profile = config["profile"]["sources"][data["source"]]
     argv = [
@@ -88,6 +103,11 @@ def serve():
         "--pool-sha256",
         config["pool_sha256"],
     ]
+    use_offers = data["source"] == "claude" and profile.get("offers") is True
+    require(use_offers or "offer" not in data)
+    if not profile["windows"]:
+        require(use_offers and data["rows"] == [])
+        return capture(config, data)
     try:
         sample = reading(data, profile, config["profile"]["timezone"])
         argv.append("--withdraw-on-conflict")
@@ -111,7 +131,26 @@ def serve():
         stderr=subprocess.DEVNULL,
         timeout=8,
     )
-    return valid and out.returncode == 0
+    accepted = valid and out.returncode == 0
+    if use_offers and accepted:
+        return capture(config, data)
+    return accepted
+
+
+def capture(config, data):
+    panel = data["offer"]
+    require(isinstance(panel, dict) and "timezone" not in panel)
+    normalize = runpy.run_path(str(ROOT / "offers.py"))["parse"]
+    packet = normalize(dict(panel, timezone=config["profile"]["timezone"]), data["observed_at"])
+    # The host never sends an action, an executable, or a redemption flag.
+    packet["duet"] = {}  # only mapped meters may enter the ledger above
+    result = subprocess.run(
+        [config["binary"], "offers", "--capture", "--pool", config["pool"],
+         "--pool-sha256", config["pool_sha256"]],
+        input=json.dumps(packet).encode("utf-8"), env={}, cwd=ROOT,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4,
+    )
+    return result.returncode == 0
 
 
 if __name__ == "__main__":

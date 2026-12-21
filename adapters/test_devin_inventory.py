@@ -1,0 +1,634 @@
+"""Devin CLI capability fixtures. No sign-ins, model calls or persistent changes."""
+
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import devin_inventory as devin
+import worker
+
+
+PRIVATE = "PRIVATE_ACCOUNT_METADATA"
+HIGH = "swe-2-1-high"
+MAX = "swe-2-1-max"
+NOW = 1797887112
+
+
+def model(uid, tier="Free"):
+    return {"model_uid": uid, "cost_tier": tier, "description": PRIVATE, "name": PRIVATE}
+
+
+def family(name, *variants):
+    return {"slug": name, "variants": list(variants), "description": PRIVATE}
+
+
+def payload(*families):
+    return json.dumps({"families": families, "user": PRIVATE, "memberships": [PRIVATE]})
+
+
+CATALOG = payload(
+    family(
+        "swe-2-1",
+        model(HIGH),
+        model(MAX),
+        model("swe-2-1-low"),
+        model("swe-2-1-priority-high", "High cost"),
+        model("swe-2-1-ultrafast", "Med cost"),
+    ),
+    family("swe-2-flash", model("swe-2-flash-medium"), model("swe-2-flash-max")),
+    family(
+        "others",
+        model("swe-2-high"),
+        model("gpt-6.2", "Low cost"),
+        model("named-model", "Changed tier"),
+        model("custom/" + PRIVATE),
+    ),
+)
+
+
+class DevinCatalogTests(unittest.TestCase):
+    def test_preview_requires_exact_non_swe_uid_and_current_free_price(self):
+        uid = "glm-5.3"
+        for plan in ("pro", "max", "teams", "team"):
+            data = devin.project(payload(family("glm", model(uid), model("glm-5.4"))), plan)
+            self.assertEqual(
+                devin.channels(data, uid)["models"], [{"id": uid, "channels": ["preview"]}]
+            )
+            with self.assertRaises(ValueError):
+                devin.channels(data)
+            with patch("devin_inventory.inventory", return_value=(data, True)):
+                self.assertTrue(devin.permit(uid, preview=uid))
+                for model_id, choice in [(uid, None), ("glm-5.4", uid), (uid, "glm-5.4")]:
+                    with self.assertRaises(ValueError):
+                        devin.permit(model_id, preview=choice)
+        for plan, family_id, variant, price in [
+            ("max", "glm", uid, "Low cost"),
+            ("pro", "glm", uid, "free"),
+            ("pro", "glm", uid, "Free "),
+            ("pro", "glm", uid, None),
+            ("free", "glm", uid, "Free"),
+            ("unknown", "glm", uid, "Free"),
+            ("enterprise", "glm", uid, "Free"),
+            ("trial", "glm", uid, "Free"),
+            ("max", "swe-2", uid, "Free"),
+            ("max", "other", HIGH, "Free"),
+            ("max", "other", "swe-2-1-max-priority", "Free"),
+            ("max", "other", "glm-latest", "Free"),
+            ("max", "other", "auto", "Free"),
+        ]:
+            report = devin.project(payload(family(family_id, model(variant, price))), plan)
+            with self.assertRaises(ValueError):
+                devin.channels(report, variant)
+        self.assertFalse(devin.preview_uid("../invalid"))
+
+    def test_plan_requires_one_recognized_line_and_discards_identity(self):
+        self.assertEqual(devin.parse_plan("Logged in\n  Plan:              Max\n"), "max")
+        self.assertEqual(devin.parse_plan("\x1b[32m✓\x1b[0m Logged in\nPlan: Pro\n"), "pro")
+        for label in ("Pro", "Max", "TEAMS", "Team", "Free", "Trial", "Enterprise"):
+            text = (
+                f"Signed in as {PRIVATE}\n  \x1b[1mPlan:\x1b[0m {label}\r\nWorkspace: {PRIVATE}\n"
+            )
+            self.assertEqual(devin.parse_plan(text), label.lower())
+        for text in (
+            "",
+            PRIVATE,
+            "Plan: NewPlan",
+            "Plan: Max+",
+            "Plan: Team Pro",
+            "Not signed in\nPlan: Max",
+            "Plan: Pro\nUnauthenticated",
+            "not logged in\nPlan: Teams",
+            "Plan: Pro\nPlan: Max",
+            "Plan: Max\nPlan: Max",
+            "Membership plan: Max",
+            "Organization: Plan: Pro",
+            "Plan: Max",
+            "Logged in\nPlan:\nMax",
+            "Signed in\nPlan: Max\nPlan: Pro+",
+            "Logged in\nPlan: Max\nSession expired",
+            "Signed in\nPlan: Pro\nNot authenticated",
+            "Logged in\nPlan: Pro\nLogged out",
+            "Signed in\nPlan: Pro\nNot currently logged in",
+            "Logged in\nPlan: Max\nAuthentication failed",
+            "Logged in\nPlan: Team\nSigned out",
+            "Status: Logged in\nPlan: Max\nUnauthenticated",
+            "Message: Logged in\nPlan: Max",
+        ):
+            self.assertEqual(devin.parse_plan(text), "unknown", text)
+
+    def test_only_included_swe_is_followed_in_a_mixed_account_catalog(self):
+        data = devin.project(
+            payload(
+                family(
+                    "swe-2-1",
+                    model(MAX),
+                    model("swe-2-1-max-priority", "Med cost"),
+                    model("swe-2-1-max-lightning", "High cost"),
+                ),
+                family("swe-2-flash", model("swe-2-flash-high")),
+                *(
+                    family(uid, model(uid, "Low cost"))
+                    for uid in ("glm-5.3", "glm-5.3-flash", "glm-5.2")
+                ),
+            ),
+            "max",
+        )
+        self.assertEqual(
+            data["families"][0]["tiers"],
+            {
+                "free": [MAX],
+                "medium": ["swe-2-1-max-priority"],
+                "high": ["swe-2-1-max-lightning"],
+            },
+        )
+        self.assertEqual(
+            devin.channels(data)["models"],
+            [
+                {"id": "swe-2-flash-high", "channels": ["flash-high"]},
+                {"id": MAX, "channels": ["swe-max"]},
+            ],
+        )
+
+    def test_canonical_tiers_and_private_metadata_projection(self):
+        with patch("devin_inventory.time.time", return_value=NOW):
+            data = devin.project(CATALOG, "max")
+        self.assertEqual(set(data), {"version", "plan", "observed_at", "families", "other"})
+        self.assertEqual(
+            (data["version"], data["observed_at"], data["plan"], data["other"]), (1, NOW, "max", 1)
+        )
+        self.assertNotIn(PRIVATE, json.dumps(data))
+        self.assertEqual(
+            data["families"][0],
+            {
+                "id": "swe-2-1",
+                "tiers": {
+                    "free": [HIGH, MAX, "swe-2-1-low"],
+                    "high": ["swe-2-1-priority-high"],
+                    "medium": ["swe-2-1-ultrafast"],
+                },
+            },
+        )
+        self.assertEqual(
+            data["families"][2]["tiers"],
+            {"free": ["swe-2-high"], "low": ["gpt-6.2"], "unknown": ["named-model"]},
+        )
+
+    def test_unknown_cost_is_never_interpreted_as_free(self):
+        for tier in (None, False, "", "free", "Free ", "FREE", "Included", "No cost", "New"):
+            report = devin.project(payload(family("swe", model(HIGH, tier))), "max")
+            self.assertEqual(report["families"][0]["tiers"], {"unknown": [HIGH]})
+            with self.assertRaises(ValueError):
+                devin.channels(report)
+        data = devin.project(payload(family("swe", {"model_uid": HIGH})), "pro")
+        self.assertIn("unknown", data["families"][0]["tiers"])
+
+    def test_tier_plan_and_exact_variant_must_all_match(self):
+        for plan in ("max", "pro", "team", "teams"):
+            for uid in (
+                HIGH,
+                MAX,
+                "swe-2-1-xhigh",
+                "swe-2-medium",
+                "swe-2-flash-high",
+                "swe-2-flash-max",
+                "swe-2-1-low",
+                "swe-2",
+                "swe-2-1",
+            ):
+                self.assertTrue(devin.included(plan, uid, "free"), (plan, uid))
+        for uid in (
+            "swe-2-1-high-priority",
+            "swe-2-1-ultrafast-high",
+            "swe-2-1-max-fast",
+            "swe-2-1-ultrafast",
+            "SWE-2-1-high",
+            "swe-2-1-high ",
+            "swe-2-high\n",
+            "swe-2-1.1-high",
+            "swe-2--max",
+            "swe-2-1-2-high",
+            "swe-9999",
+            "swe-2-1-max/secret",
+            "swe-2-flash-extra",
+            "swe-2-speed-high",
+            "swe-2-1-fast",
+            "gpt-6.2",
+            "claude-opus",
+        ):
+            self.assertFalse(devin.included("max", uid, "free"), uid)
+        for tier in ("low", "medium", "high", "unknown", "Free", None):
+            self.assertFalse(devin.included("max", HIGH, tier))
+        for plan in ("free", "trial", "enterprise", "unknown", "Max", None):
+            self.assertFalse(devin.included(plan, HIGH, "free"))
+
+    def test_channels_preserve_effort_speed_and_compare_versions_numerically(self):
+        data = devin.project(
+            payload(
+                family(
+                    "swe",
+                    *[
+                        model(uid)
+                        for uid in (
+                            "swe-2-1-high",
+                            "swe-2-10-high",
+                            "swe-2-9-high",
+                            "swe-3-max",
+                            "swe-2-1-max",
+                            "swe-2-1-low",
+                            "swe-2-1-xhigh",
+                            "swe-2",
+                            "swe-2-ultrafast-high",
+                        )
+                    ],
+                ),
+                family(
+                    "flash",
+                    model("swe-2-flash-high"),
+                    model("swe-2-1-flash-high"),
+                    model("swe-2-flash"),
+                ),
+                family("paid", model("swe-12-2-high", "Low cost"), model("other-free")),
+            ),
+            "pro",
+        )
+        result = devin.channels(data)
+        self.assertEqual(result["observed_at"], data["observed_at"])
+        self.assertEqual(result["version"], 1)
+        self.assertEqual(
+            {row["channels"][0]: row["id"] for row in result["models"]},
+            {
+                "swe-default": "swe-2",
+                "swe-high": "swe-2-10-high",
+                "swe-max": "swe-3-max",
+                "swe-low": "swe-2-1-low",
+                "swe-xhigh": "swe-2-1-xhigh",
+                "flash-high": "swe-2-1-flash-high",
+                "flash-default": "swe-2-flash",
+            },
+        )
+        for plan in ("trial", "free", "enterprise", "unknown"):
+            with self.assertRaises(ValueError):
+                devin.channels(dict(data, plan=plan))
+
+    def test_only_safe_labels_survive_and_empty_duplicate_or_oversize_catalogs_fail(self):
+        invalid = (
+            "bad/uid",
+            "../name",
+            "sp ace",
+            "a..b",
+            "é",
+            "private@host",
+            "_reserved",
+            "a" * 128,
+        )
+        data = devin.project(
+            payload(
+                family("../path", model("x"), model("y")),
+                family("safe", model(HIGH), *(model(x) for x in invalid)),
+            ),
+            "max",
+        )
+        self.assertEqual(data["other"], len(invalid) + 2)
+        self.assertEqual(data["families"], [{"id": "safe", "tiers": {"free": [HIGH]}}])
+        for raw in [
+            payload(),
+            payload(family("empty")),
+            payload(family("x", model("bad/name"))),
+            payload(family("x", model(HIGH), model(HIGH, "Low cost"))),
+            payload(family("x", model(HIGH)), family("y", model(HIGH))),
+            payload(family("x", model(HIGH)), family("hidden/slug", model(HIGH, "High cost"))),
+            payload(family("x", model(HIGH)), family("x", model(MAX))),
+            '{"families":[],"families":[]}',
+            '{"families":{}}',
+            payload(*(family("f" + str(i), model("v" + str(i))) for i in range(257))),
+            payload(family("x", *(model("v" + str(i)) for i in range(8193)))),
+        ]:
+            with self.assertRaises(ValueError):
+                devin.project(raw, "max")
+
+    def test_permit_requires_the_exact_free_id_even_when_its_family_has_a_free_peer(self):
+        for modern in (True, False):
+            with patch(
+                "devin_inventory.inventory", return_value=(devin.project(CATALOG, "max"), modern)
+            ) as load:
+                self.assertIs(devin.permit(HIGH), modern)
+                self.assertIs(devin.permit(MAX), modern)
+                for uid in ("swe-2-1-medium", "swe-2-1-priority-high", "gpt-6.2", "named-model"):
+                    with self.assertRaises(ValueError):
+                        devin.permit(uid)
+                self.assertEqual(load.call_count, 6)
+
+
+class DevinCommandTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name).resolve()
+        self.workspace = self.home / "spool-home" / "devin"
+        self.workspace.mkdir(parents=True)
+        self.scratch = self.home / "scratch"
+        self.scratch.mkdir()
+        self.binary = self.home / "devin.exe"
+        self.binary.touch()
+        self.args = []
+        self.modern = True
+        self.account = f"Signed in as {PRIVATE}\nPlan: Max\n"
+        self.catalog = CATALOG
+        self.write_during_scan = False
+        self.policy = None
+        self.answer = '{"answer":"synthetic"}'
+        self.ambient = {
+            "HOME": str(self.home),
+            "PATH": str(self.home),
+            "DEVIN_API_KEY": PRIVATE,
+            "DEVIN_PERMISSION_MODE": "dangerous",
+            "ANTHROPIC_API_KEY": PRIVATE,
+            "OPENAI_API_KEY": PRIVATE,
+            "ZAI_CODING_PLAN_KEY": PRIVATE,
+            "NODE_OPTIONS": PRIVATE,
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", str(self.home)),
+        }
+        for patcher in (
+            patch.dict(os.environ, self.ambient, clear=True),
+            patch("shutil.which", return_value=str(self.binary)),
+            patch("subprocess.run", side_effect=self.command),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def command(self, argv, **options):
+        args = argv[1:]
+        self.args.append(args)
+        self.assertIn(argv[0], ("devin", str(self.binary)))
+        self.assertNotIn(PRIVATE, json.dumps(args))
+        self.assertNotIn(PRIVATE, json.dumps(options["env"]))
+        self.assertNotIn("DEVIN_PERMISSION_MODE", options["env"])
+        self.assertGreater(options["timeout"], 0)
+        if "--print" in args:
+            self.assertEqual(Path(options["cwd"]), self.workspace)
+            self.assertNotIn("--respect-workspace-trust", args)
+            self.assertNotIn("dangerous", args)
+            self.assertEqual(options["input"], b"")
+            self.assertEqual(options["stderr"], subprocess.DEVNULL)
+            policy = Path(args[args.index("--config") + 1])
+            self.policy = json.loads(policy.read_text())
+            self.assertIn(PRIVATE, Path(args[args.index("--prompt-file") + 1]).read_text())
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            data = self.answer
+        else:
+            self.assertEqual(options["stdin"], subprocess.DEVNULL)
+            self.assertEqual(options["env"]["NO_COLOR"], "1")
+            self.assertNotEqual(Path(options["cwd"]), self.workspace)
+            self.assertLessEqual(options["timeout"], 20)
+            mode = ["--process-model", "in-process"] if self.modern else []
+            if args == ["--help"]:
+                data = "--process-model" if self.modern else "Devin help"
+            elif args == ["auth", "status", *mode]:
+                data = self.account
+            elif args == ["models", "list", "--format", "json", *mode]:
+                data = self.catalog
+                if self.write_during_scan:
+                    (self.workspace / "unexpected").write_text("occupied")
+            else:
+                self.fail("unexpected provider command")
+        options["stdout"].write(data.encode())
+        return SimpleNamespace(returncode=0)
+
+    def options(self, *more, provider="devin"):
+        with patch.object(sys, "argv", ["worker.py", provider, "--allow-remote", *map(str, more)]):
+            return worker.options()
+
+    def included_args(self, uid=HIGH):
+        return self.options("--devin-included", "--devin-home-workspace", "--model", uid)
+
+    def dispatch(self, args):
+        return worker.cli_request(args, PRIVATE, "writer", self.scratch)
+
+    def receipt(self, role="writer", enrolled=True, preview=None):
+        # Run the real entry point, retaining the synthetic command transport.
+        payload = dict(
+            version=1,
+            role=role,
+            goal=PRIVATE,
+            files={"x.py": "x=2\n"},
+            writable=["x.py"],
+            briefs=[],
+            feedback="",
+        )
+        argv = [
+            worker.__file__,
+            "devin",
+            "--devin-included",
+            "--allow-remote",
+            "--devin-workspace",
+            str(self.workspace),
+            "--model",
+            HIGH,
+        ]
+        if enrolled:
+            argv.append("--decline-events")
+        if preview:
+            argv[argv.index("--model") + 1] = preview
+            argv.extend(["--devin-preview", preview])
+        wire = BytesIO()
+        request = BytesIO(json.dumps(payload).encode())
+        with (
+            patch.object(sys, "argv", argv),
+            patch.object(sys, "stdin", SimpleNamespace(buffer=request)),
+            patch.object(sys, "stdout", SimpleNamespace(buffer=wire)),
+            patch.object(signal, "signal"),
+            patch.object(signal, "setitimer", create=True, return_value=(0, 0)),
+            self.assertRaises(SystemExit) as exit,
+        ):
+            runpy.run_path(worker.__file__, run_name="__main__")
+        self.assertNotIn(PRIVATE, str(exit.exception.code))
+        self.assertNotIn(PRIVATE.encode(), wire.getvalue())
+        return exit.exception.code, wire.getvalue()
+
+    def test_preview_uid_is_bound_to_the_exact_model_before_every_prompt(self):
+        uid = "glm-5.3"
+        base = ["--devin-home-workspace", "--model", uid]
+        for argv in (
+            [*base, "--devin-preview", uid],
+            [*base, "--devin-included"],
+            [*base, "--devin-included", "--devin-preview", "glm-5.4"],
+            [
+                "--devin-home-workspace",
+                "--model",
+                HIGH,
+                "--devin-included",
+                "--devin-preview",
+                HIGH,
+            ],
+        ):
+            with self.assertRaises(worker.Refusal):
+                self.options(*argv)
+        args = self.options(*base, "--devin-included", "--devin-preview", uid, "--decline-events")
+        self.catalog = payload(family("glm", model(uid), model("glm-5.4")))
+        self.dispatch(args)
+        self.assertEqual(self.args[-1][-2:], ["--model", uid])
+        self.catalog = payload(family("glm", model(uid, "Med cost"), model("glm-5.4")))
+        self.assertEqual(
+            self.receipt(preview=uid), (67, b'{"version":1,"status":"dispatch_declined"}')
+        )
+        self.assertEqual(sum("--print" in args for args in self.args), 1)
+
+    def test_only_opted_in_preflight_failure_can_attest_non_dispatch(self):
+        marker = (67, b'{"version":1,"status":"dispatch_declined"}')
+        self.catalog = payload(family("swe", model(HIGH, "Low cost"), model(MAX)))
+        self.assertEqual(self.receipt(), marker)
+        for role, enabled in (("reader", True), ("writer", False)):
+            code, data = self.receipt(role, enabled)
+            self.assertNotEqual(code, 67)
+            self.assertEqual(data, b"")
+        self.catalog = CATALOG
+        self.account = "Signed out\nPlan: Max"
+        self.assertEqual(self.receipt(), marker)
+        self.account = "Logged in\nPlan: Max"
+        self.write_during_scan = True
+        self.assertEqual(self.receipt(), marker)
+        self.assertEqual(self.receipt(), marker)
+        self.assertFalse(any("--print" in args for args in self.args))
+
+    def test_deadline_or_post_launch_content_and_exit_cannot_certify_non_dispatch(self):
+        marker = '{"version":1,"status":"dispatch_declined"}'
+        for timeout in (TimeoutError(PRIVATE), subprocess.TimeoutExpired(PRIVATE, 1)):
+            with patch("subprocess.run", side_effect=timeout):
+                code, data = self.receipt()
+                self.assertNotEqual(code, 67)
+                self.assertEqual(data, b"")
+        for self.answer in (
+            marker,
+            "broken",
+            subprocess.TimeoutExpired(PRIVATE, 1),
+            subprocess.CalledProcessError(67, PRIVATE, output=marker),
+        ):
+            self.args.clear()
+            code, data = self.receipt()
+            self.assertNotEqual(code, 67)
+            self.assertEqual(data, b"")
+            self.assertEqual(sum("--print" in args for args in self.args), 1)
+
+    def test_inventory_only_uses_documented_status_and_structured_models(self):
+        for self.modern in (True, False):
+            self.args.clear()
+            report, modern = devin.inventory()
+            self.assertIs(modern, self.modern)
+            self.assertEqual(report["plan"], "max")
+            self.assertNotIn(PRIVATE, json.dumps(report))
+            mode = ["--process-model", "in-process"] if modern else []
+            self.assertEqual(
+                self.args,
+                [
+                    ["--help"],
+                    ["auth", "status", *mode],
+                    ["models", "list", "--format", "json", *mode],
+                ],
+            )
+
+    def test_worker_checks_the_model_and_tier_again_before_every_dispatch(self):
+        args = self.included_args()
+        self.assertEqual(args.devin_workspace, self.workspace)
+        self.assertEqual(self.dispatch(args), ('{"answer":"synthetic"}', None))
+        self.assertEqual(len(self.args), 4)
+        argv = self.args[-1]
+        self.assertEqual(argv[argv.index("--model") + 1], HIGH)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "normal")
+        self.assertEqual(argv[argv.index("--process-model") + 1], "in-process")
+        self.assertFalse(self.policy["subagents_enabled"])
+        self.assertFalse(any(self.policy["read_config_from"].values()))
+        for rule in ("exec", "edit", "read", "mcp__*", "Fetch(https://*/*)"):
+            self.assertIn(rule, self.policy["permissions"]["deny"])
+        self.catalog = payload(family("swe", model(HIGH, "Low cost"), model(MAX)))
+        with self.assertRaises(worker.Refusal):
+            self.dispatch(args)
+        self.assertEqual(sum("--print" in argv for argv in self.args), 1)
+        self.assertEqual(sum("status" in argv for argv in self.args), 2)
+
+    def test_legacy_auto_and_explicit_absolute_workspace(self):
+        self.modern = False
+        args = self.options("--devin-workspace", self.workspace, "--devin-included", "--model", MAX)
+        self.dispatch(args)
+        argv = self.args[-1]
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "auto")
+        self.assertNotIn("--process-model", argv)
+        self.assertEqual(argv[argv.index("--model") + 1], MAX)
+
+    def test_metered_uid_does_not_masquerade_as_a_verified_free_variant(self):
+        args = self.options("--devin-workspace", self.workspace, "--model", "gpt-6.2")
+        self.assertFalse(args.devin_included)
+        self.dispatch(args)
+        self.assertEqual(len(self.args), 1)
+        self.assertEqual(self.args[-1][-2:], ["--model", "gpt-6.2"])
+
+    def test_missing_plan_unlisted_uid_and_workspace_change_stop_before_prompt(self):
+        args = self.included_args()
+        for self.account, self.catalog in [
+            ("Logged in\nPlan: Free", CATALOG),
+            ("Logged in\nPlan: Trial", CATALOG),
+            ("Logged in\nPlan: Enterprise", CATALOG),
+            ("Plan: Pro", CATALOG),
+            ("not logged in\nPlan: Pro", CATALOG),
+            (PRIVATE, CATALOG),
+            ("Logged in\nPlan: Max", PRIVATE),
+            ("Logged in\nPlan: Max", payload(family("swe", model(MAX)))),
+        ]:
+            with self.assertRaises(worker.Refusal) as refusal:
+                self.dispatch(args)
+            self.assertNotIn(PRIVATE, str(refusal.exception))
+        self.catalog = CATALOG
+        self.account = "Signed in\nPlan: Max"
+        self.write_during_scan = True
+        with self.assertRaises(worker.Refusal):
+            self.dispatch(args)
+        self.assertFalse(any("--print" in argv for argv in self.args))
+
+    def test_workspace_and_model_flags_are_specific_to_devin(self):
+        for flags in [
+            ["--devin-home-workspace", "--decline-events", "--model", HIGH],
+            ["--devin-home-workspace", "--devin-workspace", self.workspace],
+            ["--devin-home-workspace", "--devin-included"],
+            ["--devin-included", "--model", HIGH],
+            ["--devin-included", "--model", "swe-2-1-priority-high", "--devin-home-workspace"],
+            ["--devin-included", "--model", "swe-2-1-ultrafast", "--devin-home-workspace"],
+            ["--devin-included", "--model", "gpt-6.2", "--devin-home-workspace"],
+        ]:
+            with self.assertRaises(worker.Refusal):
+                self.options(*flags)
+        for flag in ("--devin-home-workspace", "--devin-included"):
+            with self.assertRaises(worker.Refusal):
+                self.options(flag, "--model", HIGH, provider="codex")
+        args = self.options("--devin-workspace", "relative", "--devin-included", "--model", HIGH)
+        with self.assertRaises(worker.Refusal):
+            self.dispatch(args)
+        self.assertEqual(self.args, [])
+
+    def test_unsupported_cli_and_oversize_reply_fail_closed(self):
+        with patch("shutil.which", return_value=None), self.assertRaises(ValueError):
+            devin.inventory()
+        with patch("devin_inventory.LIMIT", 8), self.assertRaises(ValueError):
+            devin.inventory()
+        with (
+            patch("subprocess.run", return_value=SimpleNamespace(returncode=1)),
+            self.assertRaises(ValueError),
+        ):
+            devin.inventory()
+        with (
+            patch("devin_inventory.time.monotonic", side_effect=[1, 25]),
+            self.assertRaises(TimeoutError),
+        ):
+            devin.inventory()
+
+
+if __name__ == "__main__":
+    unittest.main()

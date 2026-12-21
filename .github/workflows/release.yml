@@ -1,0 +1,157 @@
+name: Draft release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable version tag at the selected main commit (vX.Y.Z)
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: spool-release
+  cancel-in-progress: false
+
+env:
+  SPOOL_RELEASE_TAG: ${{ inputs.tag }}
+
+jobs:
+  gate:
+    if: github.repository_id == '1505198232' && github.repository == 'ashlrai/spool' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I -S -O -m unittest discover -s release -v
+      - run: python3 -I -S -O release/spool_release.py gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spool-release-source
+          path: target/release-source/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  build:
+    needs: gate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bundle: deb
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bundle: app
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.22.3'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: spool-release-source
+          path: target/release-source/
+          digest-mismatch: error
+      - name: Build only from the release source archive
+        run: python -I -S -O release/spool_release.py extract
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential file libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev \
+            libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: target/release-checkout/desktop
+      - run: npm run package -- --ci --bundles ${{ matrix.bundle }} -- --locked
+        working-directory: target/release-checkout/desktop
+      - name: Smoke-test both the packaged engine and the standalone executable
+        run: python -I -S -O release/spool_release.py stage ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spool-release-${{ matrix.target }}
+          path: target/release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  attest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: spool-release-*
+          path: target/platforms/
+          digest-mismatch: error
+      - run: python3 -I -S -O release/spool_release.py assemble
+      - id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: target/release-assets/*
+          create-storage-record: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spool-provenance
+          path: ${{ steps.provenance.outputs.bundle-path }}
+          if-no-files-found: error
+          retention-days: 1
+
+  draft:
+    needs: attest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: spool-release-*
+          path: target/platforms/
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: spool-provenance
+          path: target/provenance/
+          digest-mismatch: error
+      - name: Recheck the tag and CI, verify every attestation and create a draft only
+        run: python3 -I -S -O release/spool_release.py draft
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,1381 @@
+//! Python stand-ins for every worker and collector. No provider access.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    process::{Command, Output, Stdio},
+};
+
+const WORKER: &str = r#"
+import json, pathlib, sys, time
+root = pathlib.Path(__file__).parent
+key = sys.argv[1]
+with (root/'calls').open('a', encoding='utf-8') as out:
+    print(key + ('.probe' if '--probe' in sys.argv else ''), file=out)
+if key == 'meter':
+    now = int(time.time())
+    reset = int(pathlib.Path(__file__).stat().st_mtime) + 86400
+    bps = int((root/'remaining').read_text()) if (root/'remaining').exists() else 4234
+    print(json.dumps(dict(version=1, observed_at=now,
+          windows={'week':dict(remaining_bps=bps, reset_at=reset)})))
+    sys.exit(0)
+if '--probe' in sys.argv:
+    if (root/(key + '.offline')).exists():
+        print(json.dumps(dict(version=1,state='unavailable',evidence='worker_unavailable')))
+    else:
+        print(json.dumps(dict(version=1,state='available',evidence='worker_ready')))
+    sys.exit(0)
+raw = sys.stdin.buffer.read()
+(root/(key + '.input')).write_bytes(raw)
+mode = (root/key).read_text(encoding='utf-8') if (root/key).exists() else 'normal'
+if mode == 'stop':
+    print('{"version":1,"status":"quota_paused"}')
+    sys.exit(75)
+if mode == 'lost':
+    print('{"version":1,"status":"uncertain","stage":"transport"}')
+    sys.exit(70)
+body = dict(answer='The approved reply.', action='pause')
+if mode == 'malformed':
+    body.update(command='PRIVATE_COMMAND')
+print(json.dumps(dict(brief='PRIVATE_BRIEF', edits={'answer.json':json.dumps(body)})))
+"#;
+const TURN: &str = r#"{"version":1,"message":"PRIVATE_MESSAGE","history":[{"role":"user","text":"PRIVATE_HISTORY"},{"role":"assistant","text":"Prior reply"}]}"#;
+const LEAD: &[&str] = &[
+    "lead",
+    "--id",
+    "turn",
+    "--resource",
+    "primary,next",
+    "--all-in",
+    "--live",
+];
+const RESUME: &[&str] = &["lead", "--id", "turn", "--resume", "--all-in", "--live"];
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    pool: Value,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("PRIVATE_COMMAND.py");
+        fs::write(&script, WORKER).unwrap();
+        let py = if cfg!(windows) { "python" } else { "python3" };
+        let cmd = |key: &str| json!([py, "-I", "-S", script, key]);
+        let resource = |name: &str, group: &str| {
+            json!({
+                "group":group,"command":cmd(name),"units":1,"probe":true,"context_bytes":8192
+            })
+        };
+        let pool = json!({
+            "version":1, "default":"team",
+            "windows":{"week":{"kind":"observed","limit":100,"max_age_seconds":300}},
+            "collectors":{"sample":{"command":cmd("meter"),"windows":["week"]}},
+            "groups":{
+                "paid":{"slots":1,"billing":"subscription","limit":100},
+                "grant":{"slots":1,"billing":"credit","limit":25,"windows":["week"]},
+                "cash":{"slots":1,"billing":"api","limit":100},
+                "cpu":{"slots":2,"billing":"local","limit":30}
+            },
+            "resources":{
+                "primary":resource("primary","paid"), "next":resource("next","grant"),
+                "local":resource("local","cpu"), "api":resource("api","cash"),
+                "reader":resource("reader","cpu"),
+                "remote":{"group":"cpu","command":["worker"],"units":1,"host":"PRIVATE_HOST","context_bytes":3000}
+            },
+            "actions":{
+                "team":{"readers":["next"],"writer":"primary"},
+                "first":{"writer":"primary"}, "backup":{"writer":"next"},
+                "cheapest":{"writer":"local"}, "expensive":{"writer":"api"},
+                "legacy":{"readers":["reader"],"writer":"local"}
+            }
+        });
+        Self { dir, pool }
+    }
+
+    fn write(&self, path: &str, body: &str) {
+        fs::write(self.dir.path().join(path), body).unwrap();
+    }
+
+    fn read(&self, path: &str) -> Value {
+        serde_json::from_slice(&fs::read(self.dir.path().join(path)).unwrap()).unwrap()
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.dir.path().join("calls")).unwrap_or_default()
+    }
+
+    fn command(&self, args: &[&str], input: &str, code: i32) -> Output {
+        self.write("pool.json", &self.pool.to_string());
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(args)
+            .current_dir(self.dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        command
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = command.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE_"));
+        let mut exposed = String::from_utf8_lossy(&out.stdout).into_owned();
+        if args.contains(&"--include-text") {
+            exposed = exposed.replace("PRIVATE_MESSAGE", "");
+        }
+        assert!(
+            !exposed.contains("PRIVATE_"),
+            "unexpected private output from {args:?}"
+        );
+        out
+    }
+
+    fn cli(&self, args: &[&str], input: &str, code: i32) -> Value {
+        let out = self.command(args, input, code);
+        serde_json::from_slice(if code == 2 { &out.stderr } else { &out.stdout }).unwrap()
+    }
+}
+
+#[test]
+fn ordered_solo_writer_sees_frozen_fleet_and_private_conversation_only() {
+    let f = Fixture::new();
+    let result = f.cli(LEAD, TURN, 0);
+    assert_eq!(
+        result,
+        json!({"version":1,"status":"verified","id":"turn","writer":"primary",
+        "units":1,"handoffs":0,"answer":"The approved reply.","action":"pause"})
+    );
+    let request = f.read("primary.input");
+    let raw = request.to_string();
+    assert!(!raw.contains("PRIVATE_HOST") && !raw.contains("PRIVATE_COMMAND"));
+    assert_eq!(request["role"], "writer");
+    assert_eq!(request["writable"], json!(["answer.json"]));
+    assert_eq!(request["files"].as_object().unwrap().len(), 3);
+    assert_eq!(
+        serde_json::from_str::<Value>(request["files"]["request.json"].as_str().unwrap()).unwrap(),
+        serde_json::from_str::<Value>(TURN).unwrap()
+    );
+    let fleet: Value =
+        serde_json::from_str(request["files"]["fleet.json"].as_str().unwrap()).unwrap();
+    assert_eq!(fleet["queue"]["paused"], false);
+    assert_eq!(fleet["pending_reservations"], 0);
+    assert_eq!(fleet["workers"]["remote"]["remote"], true);
+    assert_eq!(fleet["windows"]["week"]["observed_remaining_bps"], 4234);
+    assert_eq!(fleet["windows"]["week"]["remaining_units"], 42);
+    assert_eq!(fleet["workers"]["api"]["state"], "blocked");
+    assert_eq!(f.cli(&["queue", "status"], "", 0)["paused"], false);
+    assert!(!f.dir.path().join("next.input").exists());
+    assert!(!f.calls().contains("local") && !f.calls().contains("api"));
+    for cmd in ["trace", "status"] {
+        let out = f.command(&[cmd, "turn"], "", 0);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("The approved reply."));
+    }
+    let before = f.calls();
+    assert_eq!(f.cli(RESUME, "", 0), result);
+    f.cli(LEAD, TURN, 2);
+    f.write(
+        ".spool/runs/turn/candidate/answer.json",
+        r#"{"answer":"forged","action":"resume"}"#,
+    );
+    f.cli(RESUME, "", 2);
+    assert_eq!(before, f.calls());
+}
+
+#[test]
+fn handoff_bills_both_writers_and_keeps_the_same_input() {
+    let f = Fixture::new();
+    f.write("primary", "stop");
+    let result = f.cli(LEAD, TURN, 0);
+    assert_eq!(result["writer"], "next");
+    assert_eq!(result["handoffs"], 1);
+    assert_eq!(result["units"], 2);
+    assert_eq!(f.read("primary.input"), f.read("next.input"));
+    let ledger = f.read(".spool/capacity.json");
+    assert_eq!(ledger["spent"], json!({"paid":1,"grant":1}));
+    assert_eq!(ledger["pending"], json!({}));
+    assert!(ledger["cooldowns"]["paid"].is_number());
+    assert!(!f.calls().contains("local"));
+}
+
+#[test]
+fn paused_turn_resumes_bound_to_original_request_pool_and_permissions() {
+    let mut f = Fixture::new();
+    f.write("primary", "stop");
+    f.write("next.offline", "");
+    let paused = f.cli(LEAD, TURN, 1);
+    assert_eq!(paused["status"], "paused");
+    let row = f.cli(&["lead", "--history", "--include-text"], "", 0);
+    assert_eq!(row["turns"][0]["message"], "PRIVATE_MESSAGE");
+    assert_eq!(row["turns"][0]["status"], "paused");
+    assert_eq!(row["turns"][0]["resume"], json!({"allIn":true,"live":true}));
+    assert!(row["turns"][0]["answer"].is_null());
+    assert!(paused["answer"].is_null() && paused["action"].is_null());
+    let before = f.calls();
+    f.cli(&["lead", "--id", "turn", "--resume", "--all-in"], "", 2);
+    f.cli(&[RESUME, &["--resource", "next,primary"]].concat(), "", 2);
+    f.cli(&[RESUME, &["--budget", "2"]].concat(), "", 2);
+    f.pool["groups"]["cpu"]["limit"] = json!(31);
+    f.cli(RESUME, "", 2);
+    f.pool["groups"]["cpu"]["limit"] = json!(30);
+    let path = ".spool/runs/turn/lead.json";
+    let original = f.read(path);
+    let mut forged = original.clone();
+    forged["request"]["message"] = json!("changed");
+    f.write(path, &forged.to_string());
+    f.cli(RESUME, "", 2);
+    f.write(path, &original.to_string());
+    assert_eq!(before, f.calls());
+    fs::remove_file(f.dir.path().join("next.offline")).unwrap();
+    f.cli(&["queue", "pause"], "", 0);
+    let resumed = f.cli(RESUME, "", 0);
+    assert_eq!(resumed["writer"], "next");
+    assert_eq!(resumed["units"], 2);
+    assert_eq!(f.read("primary.input"), f.read("next.input"));
+}
+
+#[test]
+fn lost_reply_is_held_across_resume_and_never_replayed() {
+    let f = Fixture::new();
+    f.write("primary", "lost");
+    let result = f.cli(LEAD, TURN, 1);
+    assert_eq!(result["status"], "uncertain");
+    assert_eq!(result["units"], 1);
+    assert!(result["action"].is_null() && result["answer"].is_null());
+    let before = f.calls();
+    assert_eq!(f.cli(RESUME, "", 1), result);
+    let held = f.cli(&["lead", "--history"], "", 0);
+    assert_eq!(held["turns"][0]["status"], "uncertain");
+    assert_eq!(held["turns"][0]["resume"], Value::Null);
+    assert_eq!(held["turns"][0]["units"], 1);
+    assert_eq!(
+        f.read(".spool/capacity.json")["pending"]["turn"]["total_units"],
+        1
+    );
+    f.cli(&["settle", "turn", "--workers-stopped"], "", 0);
+    assert_eq!(f.cli(RESUME, "", 1)["status"], "abandoned");
+    assert_eq!(
+        f.cli(&["lead", "--history"], "", 0)["turns"][0]["status"],
+        "abandoned"
+    );
+    assert_eq!(before, f.calls());
+    assert!(!f.dir.path().join("next.input").exists());
+}
+
+#[test]
+fn api_and_budget_limits_apply_before_calling_a_writer() {
+    let f = Fixture::new();
+    f.write("primary", "stop");
+    let result = f.cli(&[LEAD, &["--budget", "1"]].concat(), TURN, 1);
+    assert_eq!(result["status"], "failed");
+    assert_eq!(result["units"], 1);
+    assert!(!f.dir.path().join("next.input").exists());
+    let args: &[&str] = &[
+        "lead",
+        "--resource",
+        "api,local",
+        "--id",
+        "api-turn",
+        "--all-in",
+    ];
+    assert_eq!(f.cli(args, TURN, 0)["writer"], "local");
+    assert!(!f.calls().contains("api"));
+    assert_eq!(
+        f.cli(
+            &[
+                "lead",
+                "--resource",
+                "api",
+                "--id",
+                "grant",
+                "--allow",
+                "api"
+            ],
+            TURN,
+            0
+        )["writer"],
+        "api"
+    );
+}
+
+#[test]
+fn malformed_answers_fail_without_exposing_proposals_or_actions() {
+    let f = Fixture::new();
+    f.write("primary", "malformed");
+    let result = f.cli(LEAD, TURN, 1);
+    assert_eq!(result["status"], "failed");
+    assert_eq!(result["units"], 1);
+    assert!(result["answer"].is_null() && result["action"].is_null());
+    for raw in [
+        r#"{"answer":"PRIVATE_","action":"shell"}"#,
+        r#"{"answer":"PRIVATE_","action":"none","action":"pause"}"#,
+        r#"{"answer":"PRIVATE_","action":"pause","extra":true}"#,
+        r#"{"answer":"   ","action":"pause"}"#,
+        r#"{"answer":"\u001b[31m","action":"none"}"#,
+        r#"["PRIVATE_","pause"]"#,
+        r#"{"answer":"PRIVATE_","action":"pause"}{}"#,
+    ] {
+        f.write("answer.json", raw);
+        f.cli(&["check-lead"], "", 1);
+    }
+}
+
+#[test]
+fn malformed_inputs_and_team_only_resources_never_reach_collectors() {
+    let f = Fixture::new();
+    for raw in [
+        r#"{"version":1,"message":"PRIVATE_","extra":true}"#,
+        r#"{"version":2,"message":"PRIVATE_"}"#,
+        r#"{"version":1,"message":"PRIVATE_","message":"PRIVATE_"}"#,
+        r#"{"version":1,"message":"\n"}"#,
+        r#"{"version":1,"message":"PRIVATE_","history":[{"role":"system","text":"x"}]}"#,
+        r#"{"version":1,"message":"PRIVATE_","history":[{"role":"user","text":"x","tool":"y"}]}"#,
+        r#"{"version":1,"message":"PRIVATE_","history":[["user","x"]]}"#,
+        r#"[1,"PRIVATE_",[]]"#,
+        &json!({"version":1,"message":"a".repeat(8193)}).to_string(),
+        &json!({"version":1,"message":"x","history":vec![json!({"role":"user","text":"x"});17]})
+            .to_string(),
+        &" ".repeat(65_537),
+    ] {
+        f.cli(LEAD, raw, 2);
+    }
+    for list in ["primary,primary", "reader", "unknown"] {
+        f.cli(
+            &["lead", "--id", "turn", "--resource", list, "--all-in"],
+            TURN,
+            2,
+        );
+    }
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
+}
+
+const HISTORY: &[&str] = &["lead", "--history"];
+const TEXT: &[&str] = &["lead", "--history", "--include-text"];
+
+#[test]
+fn history_is_read_only_and_text_requires_opt_in() {
+    let mut f = Fixture::new();
+    assert_eq!(
+        f.cli(HISTORY, "", 0),
+        json!({"version":1,"turns":[],"unreadable":0})
+    );
+    assert!(!f.dir.path().join(".spool").exists());
+    f.cli(LEAD, TURN, 0);
+    f.cli(
+        &[
+            "lead",
+            "--id",
+            "second",
+            "--resource",
+            "api",
+            "--allow",
+            "api",
+        ],
+        TURN,
+        0,
+    );
+    let before = f.calls();
+    let summary = f.cli(HISTORY, "", 0);
+    assert_eq!(summary["unreadable"], 0);
+    let rows = summary["turns"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], "second");
+    assert_eq!(rows[0]["writer"], "api");
+    assert_eq!(rows[1]["id"], "turn");
+    for row in rows {
+        assert!(row.get("message").is_none() && row.get("answer").is_none());
+        assert_eq!(row["action"], "pause");
+        assert_eq!(row["status"], "verified");
+        assert_eq!(row.get("resume"), Some(&Value::Null));
+        assert!(row["at"].as_u64().unwrap() > 0);
+    }
+    let full = f.cli(&[TEXT, &["--limit", "1"]].concat(), "", 0);
+    assert_eq!(full["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(full["turns"][0]["id"], "second");
+    assert_eq!(full["turns"][0]["answer"], "The approved reply.");
+    assert_eq!(full["turns"][0]["message"], "PRIVATE_MESSAGE");
+    assert!(!full.to_string().contains("Prior reply"));
+    f.pool["groups"]["cpu"]["limit"] = json!(28);
+    assert_eq!(
+        f.cli(TEXT, "", 0),
+        json!({"version":1,"turns":[],"unreadable":0})
+    );
+    assert_eq!(f.calls(), before);
+}
+
+#[test]
+fn resume_metadata_requires_an_idle_turn_with_matching_inputs_and_no_extra_grants() {
+    let f = Fixture::new();
+    f.write("primary", "stop");
+    assert_eq!(
+        f.cli(
+            &["lead", "--id", "turn", "--resource", "primary", "--all-in"],
+            TURN,
+            1
+        )["status"],
+        "paused"
+    );
+    let calls = f.calls();
+    let history = || f.cli(&["lead", "--history"], "", 0)["turns"][0].clone();
+    assert_eq!(history()["resume"], json!({"allIn":true,"live":false}));
+
+    // A second coordinator might already be resuming the paused checkpoint.
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(f.dir.path().join(".spool/runs/turn/lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let active = history();
+    assert_eq!(active["status"], "running");
+    assert!(active["resume"].is_null());
+    drop(lock);
+    assert_eq!(history()["status"], "paused");
+
+    let other = f
+        .dir
+        .path()
+        .join(format!("alternate{}", std::env::consts::EXE_SUFFIX));
+    let spool = env!("CARGO_BIN_EXE_spool");
+    if fs::hard_link(spool, &other).is_err() {
+        fs::copy(spool, &other).unwrap();
+    }
+    let output = Command::new(other)
+        .args(["lead", "--history"])
+        .current_dir(f.dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let moved: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(moved["turns"][0]["status"], "paused");
+    assert!(moved["turns"][0]["resume"].is_null());
+    assert_eq!(f.calls(), calls);
+
+    let extra = Fixture::new();
+    extra.write("primary", "stop");
+    extra.write("next.offline", "");
+    extra.cli(&[LEAD, &["--allow", "api"]].concat(), TURN, 1);
+    let summary = extra.cli(&["lead", "--history"], "", 0);
+    assert_eq!(summary["turns"][0]["status"], "paused");
+    assert!(summary["turns"][0]["resume"].is_null());
+}
+
+#[test]
+fn history_skips_unrelated_runs_and_omits_corrupt_leader_data() {
+    let f = Fixture::new();
+    f.cli(LEAD, TURN, 0);
+    let before = f.calls();
+    let run = ".spool/runs/turn";
+    let copied = ".spool/runs/copied";
+    fs::create_dir(f.dir.path().join(copied)).unwrap();
+    let record = f.read(&format!("{run}/record.json"));
+    let snapshot = f.read(&format!("{run}/lead.json"));
+    f.write(&format!("{copied}/record.json"), &record.to_string());
+    assert_eq!(f.cli(TEXT, "", 0)["unreadable"], 0);
+    f.write(&format!("{copied}/lead.json"), &snapshot.to_string());
+    let copied_result = f.cli(TEXT, "", 0);
+    assert_eq!(copied_result["unreadable"], 1);
+    assert_eq!(copied_result["turns"].as_array().unwrap().len(), 1);
+    let empty = json!({"version":1,"turns":[],"unreadable":2});
+    let path = format!("{run}/record.json");
+    let source = fs::read_to_string(f.dir.path().join(&path)).unwrap();
+    let mut changed = record;
+    changed["units"] = json!(2);
+    f.write(&path, &changed.to_string());
+    assert_eq!(f.cli(TEXT, "", 0), empty);
+    f.cli(RESUME, "", 2);
+    f.write(&path, &source);
+    let mut altered = snapshot.clone();
+    altered["request"]["message"] = json!("PRIVATE_FORGERY");
+    f.write(&format!("{run}/lead.json"), &altered.to_string());
+    assert_eq!(f.cli(TEXT, "", 0), empty);
+    f.write(&format!("{run}/lead.json"), &snapshot.to_string());
+    let candidate = format!("{run}/candidate/answer.json");
+    f.write(
+        &candidate,
+        r#"{"answer":"PRIVATE_FORGED","action":"drain"}"#,
+    );
+    assert_eq!(f.cli(TEXT, "", 0), empty);
+    assert_eq!(f.calls(), before);
+}
+
+#[test]
+fn history_rejects_dispatch_flags_and_out_of_range_limits() {
+    let f = Fixture::new();
+    for flags in [
+        &["--limit", "0"][..],
+        &["--limit", "101"],
+        &["--resource", "api"],
+        &["--id", "turn"],
+        &["--allow", "api"],
+        &["--all-in"],
+        &["--live"],
+        &["--budget", "1"],
+        &["--resume"],
+    ] {
+        f.command(&[HISTORY, flags].concat(), "", 2);
+    }
+    f.command(&[LEAD, &["--include-text"]].concat(), "", 2);
+    f.command(&[LEAD, &["--limit", "1"]].concat(), "", 2);
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool").exists());
+}
+
+#[test]
+fn unrelated_local_turn_preserves_a_pending_subscription_return() {
+    for mode in ["--rolling-return", "--recover-window"] {
+        let mut f = Fixture::new();
+        f.pool["groups"]["grant"]["billing"] = json!("subscription");
+        let poll = ["usage", "--refresh", mode, "week"];
+        f.write("remaining", "0");
+        f.cli(&poll, "", 0);
+        f.write("remaining", "6250");
+        f.cli(&poll, "", 0);
+        let path = ".spool/capacity.json";
+        let prior = f.read(path)["usage"]["week"].clone();
+        assert_eq!(prior["observation"]["recovery"]["state"], "pending");
+        let turn = [
+            "lead",
+            "--id",
+            "local-only",
+            "--resource",
+            "local",
+            "--all-in",
+        ];
+        assert_eq!(f.cli(&turn, TURN, 0)["writer"], "local");
+        assert_eq!(f.read(path)["usage"]["week"], prior);
+        assert_eq!(f.calls().lines().filter(|k| *k == "meter").count(), 2);
+
+        // Only the selected account's opted-in poll may confirm this
+        // return. Bring the first sample back 35s in this isolated ledger.
+        let mut ledger = f.read(path);
+        let sample = &mut ledger["usage"]["week"]["observation"];
+        sample["observed_at"] = json!(sample["observed_at"].as_u64().unwrap() - 35);
+        for key in ["first_at", "committed_at"] {
+            sample["recovery"][key] = json!(sample["recovery"][key].as_u64().unwrap() - 35);
+        }
+        f.write(path, &ledger.to_string());
+        f.write("remaining", "6100");
+        let args = [
+            "lead",
+            "--id",
+            "restored",
+            "--resource",
+            "next,local",
+            "--all-in",
+            mode,
+            "week",
+        ];
+        let result = f.cli(&args, TURN, 0);
+        assert_eq!(result["writer"], "next");
+        let usage = f.read(path);
+        assert_eq!(
+            usage["usage"]["week"]["observation"]["recovery"]["restored"],
+            61
+        );
+        assert_eq!(usage["spent"]["grant"], 1);
+        let before = f.calls();
+        assert_eq!(
+            f.cli(&["lead", "--id", "restored", "--resume", "--all-in"], "", 0),
+            result
+        );
+        assert_eq!(before, f.calls());
+        assert_eq!(f.cli(HISTORY, "", 0)["unreadable"], 0);
+    }
+}
+
+#[test]
+fn unauthorized_or_impossible_writers_cannot_trigger_polling() {
+    for reason in [
+        "disabled",
+        "api",
+        "unsupported",
+        "too_expensive",
+        "too_small",
+    ] {
+        let mut f = Fixture::new();
+        match reason {
+            "disabled" => f.pool["resources"]["next"]["disabled"] = json!(true),
+            "api" => f.pool["groups"]["grant"]["billing"] = json!("api"),
+            "unsupported" => f.pool["resources"]["next"]["probe"] = json!(false),
+            "too_expensive" => f.pool["resources"]["next"]["units"] = json!(2),
+            "too_small" => f.pool["resources"]["next"]["context_bytes"] = json!(16),
+            _ => unreachable!(),
+        }
+        let args = [
+            "lead",
+            "--id",
+            "limited",
+            "--resource",
+            "next,local",
+            "--all-in",
+            "--live",
+            "--budget",
+            "1",
+        ];
+        assert_eq!(f.cli(&args, TURN, 0)["writer"], "local");
+        assert!(!f.calls().contains("meter"), "unexpected poll for {reason}");
+        assert!(!f.calls().contains("next"));
+    }
+}
+
+#[test]
+fn recovery_options_reject_unknown_or_unapproved_windows_before_collecting() {
+    let mut f = Fixture::new();
+    // Credits and subscriptions have different return rules.
+    f.cli(&[LEAD, &["--rolling-return", "week"]].concat(), TURN, 2);
+    f.pool["groups"]["grant"]["billing"] = json!("subscription");
+    f.cli(&[LEAD, &["--rolling-return", "missing"]].concat(), TURN, 2);
+    f.cli(
+        &[
+            LEAD,
+            &["--recover-window", "week", "--rolling-return", "week"],
+        ]
+        .concat(),
+        TURN,
+        2,
+    );
+    for mode in ["--recover-window", "--rolling-return"] {
+        f.command(
+            &["lead", "--id", "turn", "--resource", "next", mode, "week"],
+            "",
+            2,
+        );
+        f.command(&["lead", "--history", "--all-in", mode, "week"], "", 2);
+    }
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool").exists());
+}
+
+#[test]
+fn paused_continuation_polls_the_same_authorized_pool_without_touching_other_collectors() {
+    let mut f = Fixture::new();
+    f.pool["groups"]["grant"]["billing"] = json!("subscription");
+    f.pool["windows"]["extra"] = f.pool["windows"]["week"].clone();
+    f.pool["groups"]["cash"]["windows"] = json!(["extra"]);
+    let mut extra = f.pool["collectors"]["sample"].clone();
+    extra["windows"] = json!(["extra"]);
+    let cmd = extra["command"].as_array_mut().unwrap();
+    *cmd.last_mut().unwrap() = json!("unrelated");
+    f.pool["collectors"]["extra"] = extra;
+    f.write("primary", "stop");
+    f.write("next.offline", "");
+    let first = [LEAD, &["--rolling-return", "week"]].concat();
+    let again = [RESUME, &["--rolling-return", "week"]].concat();
+    assert_eq!(f.cli(&first, TURN, 1)["status"], "paused");
+    let before = f.calls();
+    assert!(!before.contains("unrelated"));
+    assert_eq!(before.lines().filter(|k| *k == "meter").count(), 1);
+    f.cli(&[again.as_slice(), &["--allow", "api"]].concat(), "", 2);
+    assert_eq!(before, f.calls());
+    fs::remove_file(f.dir.path().join("next.offline")).unwrap();
+    let result = f.cli(&again, "", 0);
+    assert_eq!(result["writer"], "next");
+    assert_eq!(result["units"], 2);
+    let done = f.calls();
+    assert_eq!(done.lines().filter(|k| *k == "meter").count(), 2);
+    assert!(!done.contains("unrelated"));
+    assert_eq!(f.cli(&again, "", 0), result);
+    assert_eq!(f.cli(RESUME, "", 0), result);
+    assert_eq!(f.cli(TEXT, "", 0)["turns"][0]["answer"], result["answer"]);
+    assert_eq!(done, f.calls());
+}
+
+#[test]
+fn shared_context_is_frozen_across_quota_handoff_and_independent_of_new_edits() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    let remember = ["team", "remember", "--agent", "primary", "--id", "rule"];
+    let saved = f.cli(&remember, r#"{"text":"PRIVATE_FIRST"}"#, 0);
+    let digest = saved["memories"][0]["sha256"].as_str().unwrap();
+    let sent = [
+        "team", "send", "--from", "primary", "--to", "leader", "--id", "q1",
+    ];
+    f.cli(&sent, r#"{"text":"PRIVATE_LEADER_ONLY"}"#, 0);
+    f.cli(
+        &[
+            "team", "send", "--from", "primary", "--to", "next", "--id", "q2",
+        ],
+        r#"{"text":"PRIVATE_OTHER"}"#,
+        0,
+    );
+    f.write("primary", "stop");
+    f.write("next.offline", "");
+    assert_eq!(f.cli(LEAD, TURN, 1)["status"], "paused");
+    let input = f.read("primary.input");
+    let fleet: Value =
+        serde_json::from_str(input["files"]["fleet.json"].as_str().unwrap()).unwrap();
+    let project = &fleet["project_context"];
+    assert_eq!(project["memories"][0]["text"], "PRIVATE_FIRST");
+    assert_eq!(project["handoffs"][0]["text"], "PRIVATE_LEADER_ONLY");
+    assert!(!input.to_string().contains("PRIVATE_OTHER"));
+    f.cli(
+        &[&remember[..], &["--expect", digest]].concat(),
+        r#"{"text":"PRIVATE_REVISED"}"#,
+        0,
+    );
+    fs::remove_file(f.dir.path().join("next.offline")).unwrap();
+    assert_eq!(f.cli(RESUME, "", 0)["status"], "verified");
+    assert_eq!(f.read("next.input"), input);
+    let meta = f.cli(&["team", "status"], "", 0);
+    assert_eq!(meta["messages"].as_array().unwrap().len(), 2);
+    assert_ne!(meta["memories"][0]["sha256"], digest);
+    assert_eq!(
+        meta["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "leader")
+            .unwrap()["pending"],
+        1
+    );
+}
+
+#[test]
+fn private_team_metadata_never_adds_text_to_a_model_turn() {
+    let f = Fixture::new();
+    f.cli(&["team", "init"], "", 0);
+    let note = [
+        "team",
+        "remember",
+        "--agent",
+        "operator",
+        "--id",
+        "rule",
+        "--audience",
+        "local",
+    ];
+    f.cli(&note, r#"{"text":"PRIVATE_LOCAL"}"#, 0);
+    f.cli(
+        &[
+            "team", "send", "--from", "operator", "--to", "primary", "--id", "q",
+        ],
+        r#"{"text":"PRIVATE_LOCAL"}"#,
+        2,
+    );
+    f.cli(&["team", "brief", "--agent", "primary"], "", 2);
+    f.cli(LEAD, TURN, 0);
+    assert!(
+        !f.read("primary.input")
+            .to_string()
+            .contains("project_context")
+    );
+    f.cli(&["team", "sharing", "all", "--revision", "1"], "", 2);
+    f.cli(&["team", "sharing", "all", "--revision", "2"], "", 0);
+    f.cli(&note, r#"{"text":"PRIVATE_LOCAL"}"#, 2);
+}
+
+#[test]
+fn team_digest_bound_import_rejects_hierarchy_cycles_and_overwrites() {
+    let f = Fixture::new();
+    let before = f.cli(&["team", "status"], "", 0);
+    assert_eq!(before["enabled"], false);
+    assert!(!f.dir.path().join(".spool").exists());
+    let setup = f.cli(&["team", "init", "--share-all"], "", 0);
+    let hash = setup["pool_sha256"].as_str().unwrap();
+    let path = "members.json";
+    let mut export = json!({"version":1,"agents":[
+        {"id":"planner","role":"orchestrator","channel":"mcp","provider":"custom","parent":"leader"},
+        {"id":"judge","role":"reviewer","channel":"cli","provider":"custom","parent":"planner"},
+        {"id":"person","role":"agent","channel":"imessage","provider":"instinct"}
+    ],"memories":[{"id":"imported","source":"project","author":"judge","text":"PRIVATE_IMPORT"}]});
+    let preview = ["team", "import", path];
+    f.write(path, &export.to_string());
+    let plan = f.cli(&preview, "", 0);
+    let apply = [
+        &preview[..],
+        &["--expect", plan["preview_sha256"].as_str().unwrap()],
+    ]
+    .concat();
+    let mut changed = export.clone();
+    changed["memories"][0]["text"] = json!("PRIVATE_CHANGED");
+    f.write(path, &changed.to_string());
+    f.cli(&apply, "", 2);
+    changed["agents"][0]["parent"] = json!("planner");
+    f.write(path, &changed.to_string());
+    f.cli(&preview, "", 2);
+    changed["agents"][0]["parent"] = json!("judge");
+    changed["agents"][1]["role"] = json!("orchestrator");
+    f.write(path, &changed.to_string());
+    f.cli(&preview, "", 2);
+    f.write(path, &export.to_string());
+    let saved = f.cli(&apply, "", 0);
+    f.cli(&apply, "", 2);
+    assert_eq!(saved["revision"], 2);
+    let members = saved["agents"].as_array().unwrap();
+    let member = |id: &str| members.iter().find(|v| v["id"] == id).unwrap();
+    assert_eq!(member("person")["reporting"], "unknown");
+    assert_eq!(member("judge")["reporting"], "configured");
+    assert_eq!(member("leader")["reporting"], "root");
+    export["agents"][0]["worker"] = json!("api");
+    f.write(path, &export.to_string());
+    f.cli(&preview, "", 2);
+    let map = f.cli(&["topology", "--focus", "agent:planner"], "", 0);
+    assert_eq!(map["pool_sha256"], hash);
+    assert!(
+        map["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["relation"] == "reports_to" && e["from"] == "agent:judge")
+    );
+    assert!(!map.to_string().contains("PRIVATE_IMPORT"));
+    assert_eq!(f.calls(), "");
+}
+
+#[test]
+fn handoffs_are_local_idempotent_and_acknowledged_by_the_named_recipient() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    let send = [
+        "team", "send", "--id", "msg", "--from", "primary", "--to", "next",
+    ];
+    let text = r#"{"text":"A local request."}"#;
+    let a = f.cli(&send, text, 0);
+    assert_eq!(a, f.cli(&send, text, 0));
+    f.cli(&send, r#"{"text":"A conflict."}"#, 2);
+    assert_eq!(
+        f.cli(&["team", "inbox", "--agent", "next"], "", 0)["messages"][0]["text"],
+        "A local request."
+    );
+    assert_eq!(
+        f.cli(&["team", "inbox", "--agent", "primary"], "", 0)["total"],
+        0
+    );
+    f.cli(
+        &["team", "ack", "--id", "msg", "--agent", "operator"],
+        "",
+        2,
+    );
+    f.cli(
+        &[
+            "team",
+            "send",
+            "--id",
+            "r",
+            "--from",
+            "reader",
+            "--to",
+            "primary",
+            "--reply-to",
+            "msg",
+        ],
+        text,
+        2,
+    );
+    f.cli(
+        &[
+            "team",
+            "send",
+            "--id",
+            "r",
+            "--from",
+            "next",
+            "--to",
+            "primary",
+            "--reply-to",
+            "msg",
+        ],
+        text,
+        0,
+    );
+    let ack = ["team", "ack", "--id", "msg", "--agent", "next"];
+    let received = f.cli(&ack, "", 0);
+    assert_eq!(received, f.cli(&ack, "", 0));
+    assert_eq!(received, f.cli(&send, text, 0));
+    assert_eq!(
+        f.cli(&["team", "inbox", "--agent", "next"], "", 0)["total"],
+        0
+    );
+    assert_eq!(f.calls(), "");
+}
+
+#[test]
+fn memory_edits_require_prior_content_author_and_exact_pool() {
+    let mut f = Fixture::new();
+    let init = f.cli(&["team", "init", "--share-all"], "", 0);
+    let scope = init["pool_sha256"].as_str().unwrap();
+    let note = [
+        "team",
+        "--expect-pool",
+        scope,
+        "remember",
+        "--agent",
+        "next",
+        "--id",
+        "goal",
+    ];
+    let body = r#"{"text":"Verify the replay."}"#;
+    for bad in [
+        r#"["bad"]"#,
+        r#"{"text":"a","text":"b"}"#,
+        r#"{"text":""}"#,
+        r#"{"text":"bad","cmd":"xx"}"#,
+    ] {
+        f.cli(&note, bad, 2);
+    }
+    let saved = f.cli(&note, body, 0);
+    let sha = saved["memories"][0]["sha256"].as_str().unwrap();
+    assert_eq!(saved, f.cli(&note, body, 0));
+    let new = r#"{"text":"New decision."}"#;
+    f.cli(&note, new, 2);
+    f.cli(
+        &[
+            "team", "remember", "--agent", "primary", "--id", "goal", "--expect", sha,
+        ],
+        new,
+        2,
+    );
+    f.cli(&[&note[..], &["--expect", sha]].concat(), new, 0);
+    f.cli(&["team", "forget", "--id", "goal", "--expect", sha], "", 2);
+    let page = f.cli(
+        &["team", "brief", "--agent", "primary", "--query", "decision"],
+        "",
+        0,
+    );
+    assert_eq!(page["memories"][0]["text"], "New decision.");
+    f.cli(
+        &[
+            "team",
+            "forget",
+            "--id",
+            "goal",
+            "--expect",
+            page["memories"][0]["sha256"].as_str().unwrap(),
+        ],
+        "",
+        0,
+    );
+    assert_eq!(
+        f.cli(&["team", "brief", "--agent", "next"], "", 0)["total"],
+        0
+    );
+    f.pool["groups"]["cpu"]["slots"] = json!(1);
+    f.cli(&note, body, 2);
+    assert_eq!(f.cli(&["team", "status"], "", 0)["enabled"], false);
+}
+
+#[test]
+fn project_instructions_are_bounded_and_selected_by_name() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.write("CLAUDE.md", &"✅".repeat(2000));
+    f.write("AGENTS.md", "PRIVATE_NOTES");
+    f.write("UNRELATED.md", "PRIVATE_OTHER");
+    let preview = f.cli(&["team", "project", "."], "", 0);
+    assert_eq!(preview["memories"].as_array().unwrap().len(), 3);
+    f.write("CLAUDE.md", "new version");
+    f.cli(
+        &[
+            "team",
+            "project",
+            ".",
+            "--expect",
+            preview["preview_sha256"].as_str().unwrap(),
+        ],
+        "",
+        2,
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("UNRELATED.md", f.dir.path().join("SPOOL.md")).unwrap();
+        f.cli(&["team", "project", "."], "", 2);
+    }
+}
+
+#[test]
+fn a_named_response_consumes_one_reservation_and_delivers_one_checked_reply() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    let send = [
+        "team", "send", "--from", "operator", "--to", "primary", "--id", "req",
+    ];
+    f.cli(&send, r#"{"text":"PRIVATE_SELECTED"}"#, 0);
+    f.cli(
+        &[
+            "team", "send", "--from", "operator", "--to", "leader", "--id", "hidden",
+        ],
+        r#"{"text":"PRIVATE_UNRELATED"}"#,
+        0,
+    );
+    let args = ["team", "respond", "--id", "req", "--live", "--all-in"];
+    f.cli(&args[..4], "", 2);
+    f.cli(&args[..5], "", 2);
+    assert!(f.calls().is_empty());
+    let out = f.cli(&args, "", 0);
+    assert_eq!(out["status"], "verified");
+    assert_eq!(out["units"], 1);
+    assert_eq!(out["writer"], "primary");
+    let request = f.read("primary.input").to_string();
+    assert!(request.contains("PRIVATE_SELECTED"));
+    assert!(!request.contains("PRIVATE_UNRELATED"));
+    assert_eq!(f.cli(&["lead", "--history"], "", 0)["turns"], json!([]));
+    let inbox = f.cli(&["team", "inbox", "--agent", "operator"], "", 0);
+    assert_eq!(inbox["total"], 1);
+    assert_eq!(inbox["messages"][0]["text"], "The approved reply.");
+    assert_eq!(inbox["messages"][0]["reply_to"], "req");
+    assert_eq!(inbox["messages"][0]["receipt"]["run"], out["id"]);
+    assert_eq!(
+        f.cli(&["team", "inbox", "--agent", "primary"], "", 0)["total"],
+        0
+    );
+    let calls = f.calls();
+    assert_eq!(f.cli(&args, "", 0), out);
+    assert_eq!(f.calls(), calls);
+    assert_eq!(f.read(".spool/capacity.json")["spent"], json!({"paid":1}));
+}
+
+#[test]
+fn worker_messages_cannot_spend_and_uncertain_answers_stay_pending() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    let body = r#"{"text":"PRIVATE_CONTENT"}"#;
+    f.cli(
+        &[
+            "team", "send", "--from", "next", "--to", "primary", "--id", "a",
+        ],
+        body,
+        0,
+    );
+    f.cli(
+        &["team", "respond", "--id", "a", "--all-in", "--live"],
+        "",
+        2,
+    );
+    assert!(f.calls().is_empty());
+    f.write("primary", "lost");
+    f.cli(
+        &[
+            "team", "send", "--from", "operator", "--to", "primary", "--id", "b",
+        ],
+        body,
+        0,
+    );
+    let args = ["team", "respond", "--id", "b", "--all-in", "--live"];
+    let uncertain = f.cli(&args, "", 1);
+    assert_eq!(uncertain["status"], "uncertain");
+    assert!(uncertain.get("answer").is_none());
+    let calls = f.calls();
+    f.cli(&args, "", 2);
+    f.cli(&[&args[..], &["--resume"]].concat(), "", 1);
+    assert_eq!(calls, f.calls());
+    let state = f.cli(&["team", "status"], "", 0);
+    assert_eq!(state["messages"].as_array().unwrap().len(), 2);
+    assert!(
+        state["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["acknowledged_at"].is_null())
+    );
+    assert_eq!(
+        f.read(".spool/capacity.json")["pending"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn explicit_team_fallback_has_a_single_verified_writer_and_two_charges() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.write("primary", "stop");
+    f.cli(
+        &[
+            "team", "send", "--from", "operator", "--to", "primary", "--id", "review",
+        ],
+        r#"{"text":"Please review."}"#,
+        0,
+    );
+    let result = f.cli(
+        &[
+            "team",
+            "respond",
+            "--id",
+            "review",
+            "--fallback",
+            "next",
+            "--live",
+            "--all-in",
+        ],
+        "",
+        0,
+    );
+    assert_eq!(result["status"], "verified");
+    assert_eq!(result["writer"], "next");
+    assert_eq!(result["handoffs"], 1);
+    assert_eq!(result["units"], 2);
+    assert_eq!(f.read("primary.input"), f.read("next.input"));
+    let receipt = f.cli(&["team", "inbox", "--agent", "operator"], "", 0);
+    assert_eq!(receipt["messages"][0]["receipt"]["writer"], "next");
+}
+
+#[test]
+fn recovering_interrupted_mail_commit_does_not_replay_work_or_treat_changed_proof_as_success() {
+    let f = Fixture::new();
+    let init = f.cli(&["team", "init", "--share-all"], "", 0);
+    let path = format!(
+        ".spool/team/{}/state.json",
+        init["pool_sha256"].as_str().unwrap()
+    );
+    let args = ["team", "respond", "--id", "work", "--live", "--all-in"];
+    f.cli(
+        &[
+            "team", "send", "--from", "operator", "--to", "primary", "--id", "work",
+        ],
+        r#"{"text":"A consistency check."}"#,
+        0,
+    );
+    let before = f.read(&path);
+    let done = f.cli(&args, "", 0);
+    let proof = format!(
+        ".spool/runs/{}/lead-completion.json",
+        done["id"].as_str().unwrap()
+    );
+    let expected = f.read(&proof);
+    let calls = f.calls();
+    let settled = f.read(".spool/capacity.json");
+    assert_eq!(settled["spent"], json!({"paid":1}));
+    // Crash between the committed engine receipt and the atomic mail write.
+    f.write(&path, &before.to_string());
+    f.write(&proof, r#"{"version":1,"sha256":"changed"}"#);
+    let recover = ["team", "recover"];
+    assert_eq!(f.cli(&recover, "", 0)["held"], 1);
+    assert_eq!(
+        f.cli(&["team", "inbox", "--agent", "operator"], "", 0)["total"],
+        0
+    );
+    f.write(&proof, &expected.to_string());
+    let recovered = f.cli(&recover, "", 0);
+    assert_eq!(recovered["restored"], 1);
+    assert_eq!(recovered["dispatched"], false);
+    assert_eq!(f.cli(&recover, "", 0)["restored"], 0);
+    let inbox = f.cli(&["team", "inbox", "--agent", "operator"], "", 0);
+    assert_eq!(inbox["total"], 1);
+    assert_eq!(inbox["messages"][0]["text"], "The approved reply.");
+    assert_eq!(f.cli(&args, "", 0), done);
+    assert_eq!(f.read(".spool/capacity.json"), settled);
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
+fn revoking_sharing_withholds_a_paused_brief_until_authorized_again() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.cli(
+        &["team", "remember", "--id", "op", "--agent", "operator"],
+        r#"{"text":"PRIVATE_DECISION"}"#,
+        0,
+    );
+    f.write("primary", "stop");
+    f.write("next.offline", "");
+    f.cli(LEAD, TURN, 1);
+    f.cli(&["team", "sharing", "local", "--revision", "2"], "", 0);
+    fs::remove_file(f.dir.path().join("next.offline")).unwrap();
+    let calls = f.calls();
+    f.cli(RESUME, "", 2);
+    assert_eq!(calls, f.calls());
+    f.cli(&["team", "sharing", "all", "--revision", "3"], "", 0);
+    assert_eq!(f.cli(RESUME, "", 0)["writer"], "next");
+}
+
+#[test]
+fn context_ranking_respects_the_final_serialized_wire_size() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    let note = ["team", "remember", "--agent", "primary", "--id"];
+    f.cli(
+        &[&note[..], &["long"]].concat(),
+        &json!({"text":"\"".repeat(4096)}).to_string(),
+        0,
+    );
+    f.cli(
+        &[&note[..], &["short"]].concat(),
+        r#"{"text":"PRIVATE_SIZING"}"#,
+        0,
+    );
+    f.cli(LEAD, TURN, 0);
+    let input = f.read("primary.input");
+    assert!(input.to_string().contains("PRIVATE_SIZING"));
+    assert!(input.to_string().len() <= 8192);
+}
+
+#[test]
+fn updating_project_instructions_retires_only_reviewed_stale_chunks() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.write("AGENTS.md", &"A".repeat(6055));
+    f.write("CLAUDE.md", "PRIVATE_CLAUDE");
+    f.cli(
+        &[
+            "team", "remember", "--id", "retained", "--agent", "operator",
+        ],
+        r#"{"text":"PRIVATE_KEEP"}"#,
+        0,
+    );
+    let preview = || f.cli(&["team", "project", "."], "", 0);
+    let apply = |v: &Value, code| {
+        f.cli(
+            &[
+                "team",
+                "project",
+                ".",
+                "--expect",
+                v["preview_sha256"].as_str().unwrap(),
+            ],
+            "",
+            code,
+        )
+    };
+    let initial = preview();
+    assert_eq!(initial["memories"].as_array().unwrap().len(), 3);
+    apply(&initial, 0);
+    assert_eq!(preview()["changes"], false);
+    f.write("AGENTS.md", "Short instructions");
+    fs::remove_file(f.dir.path().join("CLAUDE.md")).unwrap();
+    let review = preview();
+    assert_eq!(
+        review["removed"],
+        json!(["project-agents-02", "project-claude-01"])
+    );
+    let status = || f.cli(&["team", "status"], "", 0);
+    assert_eq!(status()["memories"].as_array().unwrap().len(), 4);
+    let digest = initial["memories"][2]["sha256"].as_str().unwrap();
+    f.cli(
+        &[
+            "team",
+            "remember",
+            "--id",
+            "project-claude-01",
+            "--agent",
+            "operator",
+            "--expect",
+            digest,
+        ],
+        r#"{"text":"PRIVATE_MANUAL"}"#,
+        0,
+    );
+    apply(&review, 2);
+    let revised = preview();
+    assert_eq!(revised["removed"], json!(["project-agents-02"]));
+    apply(&revised, 0);
+    assert_eq!(status()["memories"].as_array().unwrap().len(), 3);
+    fs::create_dir(f.dir.path().join("other")).unwrap();
+    f.write("other/AGENTS.md", "Short instructions");
+    f.cli(&["team", "project", "other"], "", 2);
+    fs::remove_file(f.dir.path().join("AGENTS.md")).unwrap();
+    let empty = preview();
+    assert_eq!(empty["removed"], json!(["project-agents-01"]));
+    apply(&empty, 0);
+    assert_eq!(status()["memories"].as_array().unwrap().len(), 2);
+    assert!(!status().to_string().contains("PRIVATE_"));
+}
+
+#[test]
+fn leader_can_explain_shared_computers_without_exposing_destinations_or_host_aliases() {
+    let mut f = Fixture::new();
+    // The local network inspector displays the approved SSH alias. The
+    // provider-bound leader packet must omit it.
+    f.pool["resources"]["remote"]["host"] = json!("node.invalid");
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    let data = json!({"version":1,"agents":[{"id":"qa","role":"agent","channel":"slack","provider":"slack"}]});
+    f.write("new.json", &data.to_string());
+    let preview = f.cli(&["team", "import", "new.json"], "", 0);
+    f.cli(
+        &[
+            "team",
+            "import",
+            "new.json",
+            "--expect",
+            preview["preview_sha256"].as_str().unwrap(),
+        ],
+        "",
+        0,
+    );
+    f.cli(
+        &["bus", "bind", "--agent", "qa"],
+        r#"{"transport":"slack","workspace":"T0000000000","target":"C1111111111"}"#,
+        0,
+    );
+    f.cli(
+        &["bus", "device", "--agent", "qa", "--hosted", "linux"],
+        "",
+        0,
+    );
+    f.cli(
+        &[
+            "bus",
+            "device",
+            "--agent",
+            "primary,qa",
+            "--host",
+            "node.invalid",
+        ],
+        "",
+        0,
+    );
+    f.cli(
+        &["bus", "share", "--owner", "qa", "--agent", "reader,local"],
+        "",
+        0,
+    );
+    f.cli(LEAD, TURN, 0);
+    let request = f.read("primary.input");
+    let fleet: Value =
+        serde_json::from_str(request["files"]["fleet.json"].as_str().unwrap()).unwrap();
+    let context = &fleet["project_context"]["network"];
+    assert_eq!(context["unique_hosted_computers"], 1);
+    assert_eq!(context["distinct_connected_hosts"], 1);
+    assert_eq!(context["computers"][0]["other_agents_total"], 2);
+    assert_eq!(
+        context["computers"][0]["shared_by"],
+        json!(["local", "reader"])
+    );
+    assert_eq!(context["routes"][0]["channel"], "slack");
+    assert_eq!(context["routes"][0]["state"], "configured");
+    let raw = context.to_string();
+    for token in ["node.invalid", "T0000000000", "C1111111111", "cpu_threads"] {
+        assert!(!raw.contains(token));
+    }
+    f.cli(
+        &[
+            "bus",
+            "share",
+            "--owner",
+            "qa",
+            "--agent",
+            "primary,local,reader,next,remote",
+        ],
+        "",
+        0,
+    );
+    f.cli(
+        &[
+            "lead",
+            "--id",
+            "larger",
+            "--resource",
+            "primary",
+            "--all-in",
+            "--live",
+        ],
+        TURN,
+        0,
+    );
+    let request = f.read("primary.input");
+    let fleet: Value =
+        serde_json::from_str(request["files"]["fleet.json"].as_str().unwrap()).unwrap();
+    let network = &fleet["project_context"]["network"];
+    let computer = &network["computers"][0];
+    assert_eq!(computer["other_agents_total"], 5);
+    assert!(computer.get("shared_by").is_none());
+    assert!(!network.to_string().contains("node.invalid"));
+}

@@ -1,0 +1,500 @@
+//! Public challenges are built into Spool. Accept only fixed-shape numerical
+//! contributions. Contributors supply their own trusted workers and tools.
+mod cases;
+use self::cases::{Challenge, Evidence, Numbers, challenges};
+use crate::{
+    Permissions,
+    engine::Engine,
+    patch, queue,
+    spec::{Map, Mission, Pool, hash, read},
+    store::save,
+    transport::object,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+const CASES: &str = "examples/community/cases.json";
+const INCLUDED: &str = include_str!("../examples/community/cases.json");
+const LIMIT: u64 = 4096;
+
+#[derive(clap::Subcommand)]
+pub enum Command {
+    /// Show the challenges and coverage in this build. Runs offline.
+    List {
+        /// Show a compact table instead of the full JSON catalog.
+        #[arg(long)]
+        table: bool,
+    },
+    /// Print a public task for a person or chat assistant. Never sends a message.
+    Prompt { challenge: String },
+    /// Run an isolated demo with the bundled local search worker.
+    Demo {
+        challenge: Option<String>,
+        /// Save the portable case in a new file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Create an offline pool or a mission for selected resources. Does not dispatch.
+    Prepare {
+        challenge: String,
+        /// A fresh private directory.
+        dir: PathBuf,
+        /// Existing resources from --pool, including required readers.
+        #[arg(long, value_delimiter = ',')]
+        resource: Vec<String>,
+        /// Allow an already covered challenge with the bundled offline worker only.
+        #[arg(long, conflicts_with = "resource")]
+        practice: bool,
+        /// Maximum total units, including retries. The default is three.
+        #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u32).range(1..))]
+        budget: u32,
+    },
+    /// Reproduce a numerical case and its control without running supplied code.
+    Check {
+        file: PathBuf,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Recheck one verified result and omit all private run metadata.
+    Export {
+        job: String,
+        /// For a direct spool run, supply its original mission. Defaults to a queue job.
+        #[arg(long)]
+        mission: Option<PathBuf>,
+        #[command(flatten)]
+        output: Output,
+    },
+    #[command(hide = true)]
+    Verify { challenge: String, contract: String },
+    #[command(hide = true)]
+    Search {
+        challenge: String,
+        #[arg(long)]
+        probe: bool,
+    },
+}
+
+#[derive(clap::Args)]
+pub struct Output {
+    /// Generate a Git diff for an uncovered challenge.
+    #[arg(long)]
+    patch: bool,
+    /// Save the case or patch in a new file and print the portable case.
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+fn challenge(id: &str) -> Result<Challenge> {
+    challenges()
+        .find(|item| item.id() == id)
+        .context("unknown community challenge")
+}
+
+type Catalog = Map<Option<Numbers>>;
+
+fn render(catalog: &Catalog) -> String {
+    let mut lines = Vec::new();
+    for (id, values) in catalog {
+        let data = values.map_or_else(|| "null".into(), |v| format!("{v:?}"));
+        lines.push(format!("  \"{id}\": {data}"));
+    }
+    format!("{{\n{}\n}}\n", lines.join(",\n"))
+}
+
+fn catalog() -> Result<Catalog> {
+    let data: Catalog = serde_json::from_str(INCLUDED)?;
+    ensure!(
+        data.keys().cloned().eq(challenges().map(Challenge::id))
+            && render(&data) == INCLUDED.replace("\r\n", "\n"),
+        "invalid community case index"
+    );
+    Ok(data)
+}
+
+fn list(table: bool) -> Result<Value> {
+    let data = catalog()?;
+    let open = data.values().filter(|v| v.is_none()).count();
+    if table {
+        let mut out = io::stdout().lock();
+        writeln!(out, "{open} open · {} covered\n", data.len() - open)?;
+        writeln!(out, "{:<12} {:<10} CHALLENGE", "ID", "STATUS")?;
+        let mut rows = challenges().collect::<Vec<_>>();
+        rows.sort_by_key(|c| data[&c.id()].is_some());
+        for c in rows {
+            let status = if data[&c.id()].is_some() {
+                "covered"
+            } else {
+                "open"
+            };
+            writeln!(out, "{:<12} {:<10} {}", c.id(), status, c.title())?;
+        }
+        if open != 0 {
+            writeln!(out, "\nRead one task with `spool community prompt ID`.")?;
+        }
+        return Ok(Value::Null);
+    }
+    let rows: Vec<_> = challenges()
+        .map(|c| c.summary(data[&c.id()].is_some()))
+        .collect();
+    Ok(json!({"version":1,"open":open,"covered":data.len()-open,"challenges":rows}))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Packet {
+    version: u8,
+    challenge: String,
+    values: Numbers,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    case_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evidence: Option<Evidence>,
+}
+
+impl Packet {
+    fn checked(c: Challenge, values: Numbers) -> Result<Self> {
+        let evidence = c
+            .replay(values)?
+            .context("numbers do not meet the challenge")?;
+        let mut record = Self {
+            version: 1,
+            challenge: c.id(),
+            values,
+            case_sha256: None,
+            evidence: None,
+        };
+        record.case_sha256 = Some(hash(&record)?);
+        record.evidence = Some(evidence);
+        Ok(record)
+    }
+
+    fn inspect(file: &Path) -> Result<Self> {
+        ensure!(
+            file.symlink_metadata()?.is_file(),
+            "expected a regular case file"
+        );
+        let mut input = Vec::new();
+        fs::File::open(file)?
+            .take(LIMIT + 1)
+            .read_to_end(&mut input)?;
+        ensure!(input.len() as u64 <= LIMIT, "case exceeds 4096 bytes");
+        let submitted: Self = object(&input).context("expected a community case object")?;
+        ensure!(submitted.version == 1, "expected case version 1");
+        let c = challenge(&submitted.challenge)?;
+        let actual = Self::checked(c, submitted.values)?;
+        ensure!(
+            (submitted.evidence.is_none() && submitted.case_sha256.is_none())
+                || (submitted.case_sha256 == actual.case_sha256
+                    && submitted.evidence == actual.evidence),
+            "case digest or evidence disagrees with replay"
+        );
+        Ok(actual)
+    }
+
+    fn diff(&self) -> Result<Vec<u8>> {
+        let mut data = catalog()?;
+        let before = Map::from([(CASES.into(), render(&data))]);
+        ensure!(
+            data[&self.challenge].is_none(),
+            "challenge is already covered in this build"
+        );
+        data.insert(self.challenge.clone(), Some(self.values));
+        let after = Map::from([(CASES.into(), render(&data))]);
+        patch::diff(&before, &after)
+    }
+
+    fn emit(self, Output { patch, out }: Output) -> Result<Value> {
+        let record = serde_json::to_value(&self)?;
+        if let Some(path) = out {
+            // Keep JSON and patch bytes independent of shell redirection and
+            // platform encoding. A retry never overwrites a reviewed file.
+            let dir = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            if patch {
+                tmp.write_all(&self.diff()?)?;
+            } else {
+                writeln!(tmp, "{record}")?;
+            }
+            tmp.as_file().sync_all()?;
+            tmp.persist_noclobber(path)?;
+        } else if patch {
+            io::stdout().lock().write_all(&self.diff()?)?;
+            return Ok(Value::Null);
+        }
+        Ok(record)
+    }
+}
+
+fn filename(c: Challenge) -> String {
+    format!("case-{}.json", c.id())
+}
+
+fn contract(c: Challenge) -> Result<String> {
+    hash(&("community-pace-v1", c.id(), c.goal()))
+}
+
+fn numbers(data: &[u8]) -> Option<Numbers> {
+    if data.len() > 128 {
+        return None;
+    }
+    serde_json::from_slice(data).ok()
+}
+
+fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> {
+    // Reuse Spool's locked, settled reconstruction, then require a single
+    // known fixture and replay it. Only canonical numbers leave this function.
+    let path = pool.canonicalize()?;
+    ensure!(path.is_file(), "expected a pool file");
+    let state = path.parent().unwrap().join(".spool");
+    let edits: Map<String> = if let Some(file) = mission {
+        let (before, after) = patch::verified(&state, &file.canonicalize()?, &job)?;
+        ensure!(
+            before.len() == 1 && before.values().all(|v| v == "[]\n"),
+            "expected one fresh community fixture"
+        );
+        after
+    } else {
+        let mut result = queue::run(
+            queue::Command::Patch {
+                id: job,
+                json: true,
+            },
+            &state,
+            &path,
+        )?;
+        serde_json::from_value(result["edits"].take())?
+    };
+    ensure!(edits.len() == 1, "expected one community fixture");
+    let (name, body) = edits.iter().next().unwrap();
+    let c = challenges()
+        .find(|&c| filename(c) == *name)
+        .context("unrecognized community fixture")?;
+    let values = numbers(body.as_bytes()).context("expected four small integers")?;
+    Packet::checked(c, values)
+}
+
+fn verify(c: Challenge, expected: &str) -> Result<Value> {
+    ensure!(contract(c)? == expected, "community challenge changed");
+    let data = fs::read(filename(c))?;
+    let valid = if let Some(values) = numbers(&data) {
+        c.replay(values)?.is_some()
+    } else {
+        false
+    };
+    Ok(json!({"status": if valid { "ok" } else { "failed" }}))
+}
+
+fn search(c: Challenge, probe: bool) -> Result<Value> {
+    if probe {
+        return Ok(
+            json!({"version":1,"state":"available","evidence":"worker_ready","billing_class":"local"}),
+        );
+    }
+    let mut input = Vec::new();
+    io::stdin().take(8193).read_to_end(&mut input)?;
+    let req = object::<Value>(&input).context("invalid community request")?;
+    let name = filename(c);
+    ensure!(
+        input.len() <= 8192
+            && req["version"] == 1
+            && req["role"] == "writer"
+            && req["goal"] == c.goal()
+            && req["writable"] == json!([name])
+            && req["files"] == json!({&name:"[]\n"}),
+        "expected a fresh community mission"
+    );
+    Ok(
+        json!({"brief":"Found a numerical example by local enumeration.",
+        "edits":{name:format!("{:?}\n",c.example()?)}}),
+    )
+}
+
+struct Prepared {
+    mission: Mission,
+    path: PathBuf,
+    pool: Pool,
+    pool_path: PathBuf,
+    offline: bool,
+}
+
+fn prepare(
+    c: Challenge,
+    dir: &Path,
+    mut resources: Vec<String>,
+    budget: u32,
+    source: &Path,
+) -> Result<Prepared> {
+    let exe = std::env::current_exe()?;
+    let offline = resources.is_empty();
+    let pool: Pool = if offline {
+        resources.push("search".into());
+        serde_json::from_value(json!({
+            "version":1,"default":"local",
+            "groups":{"local":{"billing":"local","slots":1,"limit":budget}},
+            "resources":{"search":{"group":"local","units":1,"context_bytes":8192,"probe":true,
+                "command":[exe,"community","search",c.id()]}},
+            "actions":{"local":{"writer":"search"}}
+        }))?
+    } else {
+        read(source)?
+    };
+    pool.validate()?;
+    let keys: BTreeSet<_> = resources.iter().collect();
+    ensure!(
+        keys.len() == resources.len()
+            && keys
+                .iter()
+                .all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
+        "select distinct, enabled resources from --pool"
+    );
+    ensure!(
+        pool.actions.values().any(|a| {
+            a.readers
+                .iter()
+                .chain([&a.writer])
+                .all(|k| keys.contains(k))
+                && a.units(&pool) <= u64::from(budget)
+        }),
+        "no complete action fits these resources and budget"
+    );
+    let name = filename(c);
+    let mission: Mission = serde_json::from_value(json!({
+        "version":1, "family":"community-pace", "goal":c.goal(), "root":".",
+        "files":[name], "writable":[name], "allow_resources":resources,
+        "budget":budget, "attempts":3, "timeout_ms":150000,
+        "verify":[exe,"community","verify",c.id(),contract(c)?],
+        "verify_failure_line":json!({"status":"failed"}).to_string(),
+        "verify_hints":{"boundary":"Use exactly four integers. Recalculate whole calls on both sides of the change."}
+    }))?;
+    // Never reuse a directory, import a pool into the public record or copy
+    // the contributor's account configuration into a generated mission.
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    fs::create_dir(dir).context("choose a new directory for this challenge")?;
+    let root = dir.canonicalize()?;
+    let pool_path = if offline {
+        let path = root.join("pool.json");
+        save(&path, &pool)?;
+        path
+    } else {
+        source.canonicalize()?
+    };
+    let path = root.join("mission.json");
+    fs::File::create_new(root.join(name))?.write_all(b"[]\n")?;
+    save(&path, &mission)?;
+    Ok(Prepared {
+        mission,
+        path,
+        pool,
+        pool_path,
+        offline,
+    })
+}
+
+fn demo(selected: Option<String>) -> Result<Packet> {
+    let cases = catalog()?;
+    let c = match selected {
+        Some(id) => challenge(&id)?,
+        None => challenges()
+            .find(|c| cases[&c.id()].is_none())
+            .or_else(|| challenges().next())
+            .context("empty community catalog")?,
+    };
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?.join("challenge");
+    let task = prepare(c, &root, Vec::new(), 1, Path::new(""))?;
+    let state = root.join(".spool");
+    let engine = Engine {
+        pool: &task.pool,
+        state: &state,
+        mission: &task.mission,
+        permissions: &Permissions {
+            live: true,
+            ..Permissions::default()
+        },
+        files: task.mission.snapshot(&root)?,
+        verifier: task.mission.verifier(&root)?,
+    };
+    let choice = engine.choose(None, None, false)?;
+    let record = engine.execute("demo", Some(choice))?;
+    ensure!(
+        record.status == "verified" && record.units == 1,
+        "offline search did not verify"
+    );
+    let (_, edits) = patch::verified(&state, &task.path, "demo")?;
+    let values = numbers(edits[&filename(c)].as_bytes()).context("invalid offline example")?;
+    Packet::checked(c, values)
+}
+
+pub fn run(command: Command, pool: &Path) -> Result<Value> {
+    match command {
+        Command::List { table } => list(table),
+        Command::Prompt { challenge: id } => {
+            writeln!(io::stdout().lock(), "{}", challenge(&id)?.prompt())?;
+            Ok(Value::Null)
+        }
+        Command::Demo { challenge, out } => demo(challenge)?.emit(Output { patch: false, out }),
+        Command::Prepare {
+            challenge: id,
+            dir,
+            resource,
+            practice,
+            budget,
+        } => {
+            let c = challenge(&id)?;
+            ensure!(
+                practice || catalog()?[&id].is_none(),
+                "challenge is already covered in this build"
+            );
+            let task = prepare(c, &dir, resource, budget, pool)?;
+            Ok(json!({
+                "version":1,"status":"prepared","challenge":id,"offline":task.offline,"practice":practice,
+                "job":format!("community-{id}"),"mission":task.path,"pool":task.pool_path,
+                "budget":budget,"resources":task.mission.allow_resources,"goal":task.mission.goal
+            }))
+        }
+        Command::Check { file, output } => Packet::inspect(&file)?.emit(output),
+        Command::Export {
+            job,
+            mission,
+            output,
+        } => export(job, pool, mission)?.emit(output),
+        Command::Verify {
+            challenge: id,
+            contract,
+        } => verify(challenge(&id)?, &contract),
+        Command::Search {
+            challenge: id,
+            probe,
+        } => search(challenge(&id)?, probe),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_every_published_case_and_prove_each_challenge_is_satisfiable() {
+        let data = catalog().unwrap();
+        for c in challenges() {
+            let values = data[&c.id()].unwrap_or_else(|| c.example().unwrap());
+            let evidence = c.replay(values).unwrap().unwrap();
+            assert_ne!(evidence.before, evidence.after);
+            for invalid in [[0; 4], [255; 4], [1, 1, 2, 1], [1, 1, 1, 1]] {
+                assert!(c.replay(invalid).unwrap().is_none());
+            }
+        }
+    }
+}

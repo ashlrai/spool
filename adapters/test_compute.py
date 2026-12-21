@@ -1,0 +1,275 @@
+"""Offline aggregate counter fixtures and a native, read-only sampler smoke test."""
+
+import contextlib
+import ctypes as c
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+import compute as m
+
+
+FIELDS = {
+    "version", "platform", "observed_at", "sample_ms", "cpu_threads", "cpu_busy_bps",
+    "ram_total_bytes", "ram_available_bytes", "swap_total_bytes", "swap_used_bytes",
+    "swap_in_bytes_per_sec", "swap_out_bytes_per_sec", "load_1m", "compressed_bytes",
+    "commit_limit_bytes", "commit_used_bytes", "memory_pressure", "pressure",
+    "disk_total_bytes", "disk_free_bytes", "disk_pressure",
+}
+
+
+class Fixture:
+    platform = "linux"
+    threads = 4
+
+    def __init__(self):
+        self.readings = iter([((100, 100), 1024, 2048), ((130, 170), 2048, 4096)])
+
+    def snapshot(self):
+        return next(self.readings)
+
+    def memory(self):
+        return dict(ram_total_bytes=8 * m.GIB, ram_available_bytes=4 * m.GIB, swap_total_bytes=100,
+                    swap_used_bytes=50, memory_pressure="normal")
+
+
+def sample(machine, seconds=0.25):
+    with patch.object(m.time, "monotonic", side_effect=[0, 0.01, seconds]), \
+            patch.object(m.time, "sleep") as sleep, \
+            patch.object(m.os, "getloadavg", return_value=(1.2346, 4, 5), create=True):
+        result = m.sample(machine)
+    sleep.assert_called_once_with(0.24)
+    return result
+
+
+class ComputeTests(unittest.TestCase):
+    def test_home_volume_readings_are_bounded_and_never_expose_paths(self):
+        self.assertEqual(m.disk_signal(100 * m.GIB, -1), "unknown")
+        self.assertEqual(m.disk_signal(0, 0), "unknown")
+        self.assertEqual(m.disk_signal(1024 * m.GIB, 22 * m.GIB), "normal")
+        self.assertEqual(m.disk_signal(1024 * m.GIB, 9 * m.GIB), "elevated")
+        self.assertEqual(m.disk_signal(1024 * m.GIB, 4 * m.GIB), "critical")
+        self.assertEqual(m.disk_signal(32 * m.GIB, 4 * m.GIB), "normal")
+        with patch.object(m.shutil, "disk_usage", side_effect=OSError("private folder")):
+            row = sample(Fixture())
+        self.assertEqual(row["disk_pressure"], "unknown")
+        self.assertIsNone(row["disk_free_bytes"])
+        self.assertNotIn("private", json.dumps(row))
+
+    def test_native_read_only_sample_matches_closed_public_shape(self):
+        raw = Path(m.__file__).read_bytes()
+        env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "PATH", "TEMP", "TMP") if k in os.environ}
+        env["SPOOL_PRIVATE_FIXTURE"] = "never include my private context"
+        start = int(time.time())
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-"], input=raw, env=env, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertFalse(result.stderr)
+        self.assertLess(len(result.stdout), 1024)
+        row = json.loads(result.stdout)
+        self.assertEqual(set(row), FIELDS)
+        self.assertEqual(row["version"], 1)
+        self.assertIn(row["platform"], ("macos", "linux", "windows"))
+        self.assertTrue(start <= row["observed_at"] <= int(time.time()))
+        self.assertGreater(row["cpu_threads"], 0)
+        self.assertGreater(row["ram_total_bytes"], 0)
+        self.assertGreaterEqual(row["sample_ms"], 200)
+        if row["cpu_busy_bps"] is not None:
+            self.assertTrue(0 <= row["cpu_busy_bps"] <= 10000)
+        for key in ["memory_pressure", "pressure"]:
+            self.assertIn(row[key], ("normal", "elevated", "critical", "unknown"))
+        for field in ["swap_used_bytes", "ram_available_bytes"]:
+            if row[field] is not None:
+                self.assertTrue(0 <= row[field] <= row[field.split("_")[0] + "_total_bytes"])
+        if sys.platform == "win32":
+            self.assertIsNone(row["load_1m"])
+            self.assertIsNone(row["swap_in_bytes_per_sec"])
+        if sys.platform == "darwin":
+            self.assertIsNotNone(row["compressed_bytes"])
+            self.assertIsNotNone(row["ram_available_bytes"])
+
+    def test_sample_uses_counter_deltas_and_monotonic_elapsed_time(self):
+        row = sample(Fixture())
+        self.assertEqual(set(row), FIELDS)
+        self.assertEqual(row["cpu_busy_bps"], 3000)
+        self.assertEqual(row["sample_ms"], 250)
+        self.assertEqual(row["load_1m"], 1.235)
+        self.assertEqual(row["swap_in_bytes_per_sec"], 4096)
+        self.assertEqual(row["swap_out_bytes_per_sec"], 8192)
+        self.assertEqual(row["pressure"], "normal")
+
+    def test_gaps_regressions_and_suspend_never_invent_an_idle_sample(self):
+        for last in (None, (99, 150), (150, 50), (100, 100)):
+            self.assertIsNone(m.busy((100, 100), last))
+        self.assertEqual(m.busy((100, 100), (100, 200)), 0)
+        self.assertEqual(m.busy((100, 100), (200, 100)), 10000)
+        self.assertIsNone(m.rate(10, 5, 0.25))
+        self.assertIsNone(m.rate(None, 5, 0.25))
+        self.assertEqual(m.rate(5, 5, 0.25), 0)
+        row = sample(Fixture(), 15)
+        self.assertIsNone(row["cpu_busy_bps"])
+        self.assertIsNone(row["swap_in_bytes_per_sec"])
+        self.assertIsNone(row["swap_out_bytes_per_sec"])
+        self.assertEqual(row["pressure"], "unknown")
+        self.assertEqual(row["memory_pressure"], "normal")
+
+    def test_linux_guest_time_is_not_counted_twice_and_affinity_selects_only_matching_cores(self):
+        ticks = ("cpu  60 10 20 90 20 10 5 5 55 5\n"
+                 "cpu0 50 10 10 50 0 0 0 0 40 5\n"
+                 "cpu1 10 0 10 40 20 10 5 5 15 0\n")
+        self.assertEqual(m.linux_cpu(ticks), (110, 110))
+        self.assertEqual(m.linux_cpu(ticks, {1}), (40, 60))
+        self.assertIsNone(m.linux_cpu(ticks, {1, 2}))
+        self.assertIsNone(m.linux_cpu("cpu 1 2"))
+        self.assertEqual(m.linux_cpu("cpu 1 2 3 4"), (6, 4))
+
+    def test_linux_uses_only_aggregate_interfaces_and_page_equivalent_io(self):
+        files = {
+            "stat": "cpu 10 0 0 20\ncpu0 8 0 0 9\ncpu1 2 0 0 11\n",
+            "meminfo": "MemTotal: 8388608 kB\nMemFree: 2048 kB\nMemAvailable: 2097152 kB\n"
+                       "SwapTotal: 4096 kB\nSwapFree: 1024 kB\n",
+            "vmstat": "pswpin 4\npswpout 12\npgpgout 321\n",
+            "pressure/memory": "some avg10=1.50 avg60=0.00 total=3000000\nfull avg10=0.00",
+        }
+        with patch.object(m.os, "sched_getaffinity", return_value={1}, create=True), \
+                patch.object(m.os, "cpu_count", return_value=2), \
+                patch.object(m.os, "sysconf", return_value=4096, create=True), \
+                patch.object(m, "proc", side_effect=lambda name: files[name]) as read:
+            host = m.Linux()
+            self.assertEqual(host.threads, 1)
+            self.assertEqual(host.snapshot(), ((2, 11), 16384, 49152))
+            memory = host.memory()
+            self.assertEqual(memory["ram_available_bytes"], 2 * m.GIB)
+            self.assertEqual(memory["swap_used_bytes"], 3 * 1024**2)
+            self.assertEqual(memory["memory_pressure"], "elevated")
+            self.assertEqual({call.args[0] for call in read.call_args_list}, set(files))
+        self.assertEqual(m.linux_stalls("full avg10=1.00"), "critical")
+        self.assertEqual(m.linux_stalls("some avg10=0.10"), "unknown")
+
+    def test_linux_missing_data_stays_unknown_and_zero_swap_is_distinct(self):
+        short = m.linux_memory("MemTotal: 10 kB\nMemFree: 1 kB\nSwapFree: 0 kB")
+        self.assertIsNone(short["ram_available_bytes"])
+        self.assertIsNone(short["swap_total_bytes"])
+        self.assertIsNone(short["swap_used_bytes"])
+        no_swap = m.linux_memory("SwapTotal: 0 kB\nSwapFree: 0 kB")
+        self.assertEqual(no_swap["swap_used_bytes"], 0)
+        invalid = m.linux_memory("SwapTotal: 0 kB\nSwapFree: 9 kB")
+        self.assertIsNone(invalid["swap_used_bytes"])
+
+    def test_mac_vm_layout_pressure_and_speculative_pages(self):
+        self.assertEqual(m.MachVM.swapins.offset, 112)
+        self.assertEqual(m.MachVM.compressor.offset, 128)
+        self.assertEqual(c.sizeof(m.MachVM), 160)
+        vm = m.MachVM(free=100, inactive=30, speculative=50, purgeable=5, compressor=9)
+        swap = m.MachSwap(total=8192, used=4096)
+        for level, expected in ((1, "normal"), (2, "elevated"), (4, "critical")):
+            result = m.mac_memory(32 * m.GIB, vm, 16384, swap, level)
+            self.assertEqual(result["ram_available_bytes"], 130 * 16384)
+            self.assertEqual(result["compressed_bytes"], 9 * 16384)
+            self.assertEqual(result["swap_used_bytes"], 4096)
+            self.assertEqual(result["memory_pressure"], expected)
+        partial = m.mac_memory(32 * m.GIB, None, 16384, None, None)
+        self.assertIsNone(partial["compressed_bytes"])
+        self.assertIsNone(partial["swap_used_bytes"])
+        self.assertEqual(partial["memory_pressure"], "unknown")
+
+    def test_mac_short_vm_record_cannot_create_a_false_zero_trend(self):
+        host = m.Mac.__new__(m.Mac)
+        host.host = 1
+        def short(_port, _flavor, _record, count):
+            count._obj.value = 24
+            return 0
+        self.assertIsNone(host.statistics(short, 4, m.MachVM(), 38))
+        self.assertIsNone(host.statistics(lambda *a: 1, 4, m.MachVM(), 38))
+
+    def test_windows_cpu_removes_idle_from_kernel_and_ignores_partial_groups(self):
+        class Kernel:
+            @staticmethod
+            def GetSystemTimes(idle, kernel, user):
+                idle._obj.value, kernel._obj.value, user._obj.value = 200, 275, 25
+                return 1
+        host = m.Windows.__new__(m.Windows)
+        host.kernel, host.threads = Kernel(), 24
+        self.assertEqual(host.snapshot(), ((100, 200), None, None))
+        host.threads = 128
+        self.assertEqual(host.snapshot(), (None, None, None))
+
+    def test_actual_windows_pagefiles_are_separate_from_commit_and_mask_filenames(self):
+        class Kernel:
+            @staticmethod
+            def K32GetPerformanceInfo(stats, size):
+                if size != c.sizeof(m.Performance):
+                    raise AssertionError("wrong performance structure size")
+                info = stats._obj
+                info.page_size, info.physical, info.available = 4096, 12000, 8000
+                info.committed, info.limit = 14000, 16000
+                return 1
+
+            @staticmethod
+            def K32EnumPageFilesW(callback, context):
+                for total, used in ((1000, 200), (2000, 600)):
+                    entry = m.PageFile(cb=c.sizeof(m.PageFile), total=total, used=used)
+                    if not callback(context, c.pointer(entry), None):
+                        return 0
+                return 1
+
+        host = m.Windows.__new__(m.Windows)
+        host.kernel = Kernel()
+        with patch.object(c, "WINFUNCTYPE", c.CFUNCTYPE, create=True):
+            row = host.memory()
+            self.assertEqual(row["commit_limit_bytes"], 16000 * 4096)
+            self.assertEqual(row["commit_used_bytes"], 14000 * 4096)
+            self.assertEqual(row["swap_total_bytes"], 3000 * 4096)
+            self.assertEqual(row["swap_used_bytes"], 800 * 4096)
+            self.assertEqual(row["memory_pressure"], "elevated")
+            with patch.object(host.kernel, "K32EnumPageFilesW", return_value=0):
+                missing = host.memory()
+            self.assertIsNone(missing["swap_used_bytes"])
+            self.assertEqual(missing["commit_used_bytes"], row["commit_used_bytes"])
+
+    def test_windows_physical_fallback_never_substitutes_commit_for_swap(self):
+        class Limited:
+            @staticmethod
+            def GlobalMemoryStatusEx(value):
+                info = value._obj
+                info.physical, info.available, info.unused[0] = 8 * m.GIB, 4 * m.GIB, 90 * m.GIB
+                return 1
+        host = m.Windows.__new__(m.Windows)
+        host.kernel, host.threads = Limited(), 4
+        memory = host.memory()
+        self.assertEqual(memory["ram_total_bytes"], 8 * m.GIB)
+        self.assertIsNone(memory["swap_total_bytes"])
+        self.assertIsNone(memory["swap_used_bytes"])
+
+    def test_dynamic_commit_limit_keeps_physical_and_pagefile_observations(self):
+        counters = m.Performance(physical=1_000_000, available=300_000, limit=900_000,
+                                 committed=900_001, page_size=4096)
+        report = m.windows_memory(counters, (100_000, 100))
+        self.assertEqual(report["memory_pressure"], "critical")
+        self.assertIsNone(report["commit_used_bytes"])
+        self.assertEqual(report["swap_used_bytes"], 100 * 4096)
+
+    def test_memory_pressure_thresholds_and_cpu_saturation(self):
+        self.assertEqual(m.memory_signal(8 * m.GIB, None), "unknown")
+        self.assertEqual(m.memory_signal(8 * m.GIB, 0), "critical")
+        self.assertEqual(m.memory_signal(8 * m.GIB, m.GIB), "elevated")
+        self.assertEqual(m.memory_signal(256 * m.GIB, 20 * m.GIB), "normal")
+        self.assertEqual(m.pressure("normal", 9000, 3.9, 4), "normal")
+        self.assertEqual(m.pressure("normal", 9000, 4, 4), "elevated")
+        self.assertEqual(m.pressure("normal", 9500, None, 4), "elevated")
+        self.assertEqual(m.pressure("critical", 0, 0, 4), "critical")
+        self.assertEqual(m.pressure("unknown", 0, 0, 4), "unknown")
+
+    def test_unavailable_host_returns_a_fixed_error_with_no_diagnostics(self):
+        out = io.StringIO()
+        with patch.object(m, "collect", side_effect=OSError("private machine path")), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})

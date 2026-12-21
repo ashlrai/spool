@@ -27,10 +27,33 @@ fn replay(case: Case, first: &str, team_fits: bool) {
     let reader = json!({"brief":"reviewed","edits":{}});
     let writer = json!({"brief":"repair","edits":{"code":"fixed"}});
     let resource = |group: &str, units, reply: &Value| {
+        let command = if cfg!(windows) {
+            json!([
+                "python",
+                "-I",
+                "-S",
+                "-c",
+                "import sys; sys.stdout.write(sys.argv[1])",
+                reply.to_string()
+            ])
+        } else {
+            json!(["printf", "%s", reply.to_string()])
+        };
         json!({
             "group":group, "units":units, "context_bytes":8192,
-            "command":["printf","%s",reply.to_string()]
+            "command":command
         })
+    };
+    let verify = if cfg!(windows) {
+        json!([
+            "python",
+            "-I",
+            "-S",
+            "-c",
+            "import pathlib,sys; sys.exit(pathlib.Path('code').read_bytes() != b'fixed')"
+        ])
+    } else {
+        json!(["grep", "-qx", "fixed", "code"])
     };
     let mut pool = json!({
         "version":1,"default":"a",
@@ -60,7 +83,7 @@ fn replay(case: Case, first: &str, team_fits: bool) {
     ] {
         let job = json!({"version":1,"root":".","family":"fix","goal":id,
             "files":["code"],"writable":["code"],"allow_resources":resources,
-            "timeout_ms":5000,"budget":budget,"verify":["grep","-qx","fixed","code"]});
+            "timeout_ms":5000,"budget":budget,"verify":verify});
         let file = format!("{id}.json");
         fs::write(root.join(&file), job.to_string()).unwrap();
         cli(

@@ -1,0 +1,262 @@
+use super::*;
+use std::{cmp::Reverse, collections::BTreeSet};
+
+pub(super) struct Contribution {
+    pub id: String,
+    pub author: String,
+    pub source: String,
+    pub text: String,
+    pub expires_at: Option<u64>,
+    pub expect: Option<String>,
+}
+
+fn tokens(s: &str) -> BTreeSet<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() >= 3)
+        .take(128)
+        .map(|t| t.to_lowercase())
+        .collect()
+}
+
+impl Team {
+    pub fn remember(&mut self, c: Contribution, at: u64) -> Result<bool> {
+        let Contribution {
+            id,
+            author,
+            source,
+            text,
+            expect,
+            mut expires_at,
+        } = c;
+        self.agent(&author)?;
+        ensure!(
+            key(&id) && text_ok(&text) && expires_at.is_none_or(|t| t > at),
+            "invalid memory id, text or expiry"
+        );
+        if let Some(old) = self.memories.get(&id) {
+            ensure!(
+                old.active(at),
+                "expired memory, forget it before replacing it"
+            );
+            expires_at = expires_at.or(old.expires_at);
+            ensure!(
+                author == OPERATOR || old.author == author,
+                "only the author or operator may revise a memory"
+            );
+            if old.author == author
+                && old.text == text
+                && old.expires_at == expires_at
+                && old.source == source
+            {
+                return Ok(false);
+            }
+            ensure!(
+                expect == Some(digest(old.text.as_bytes())),
+                "memory changed, supply the current digest to update it"
+            );
+        } else {
+            ensure!(expect.is_none(), "expected memory is missing");
+        }
+        self.memories.insert(
+            id,
+            Memory {
+                author,
+                source,
+                project: None,
+                revision: self.revision,
+                updated_at: at,
+                expires_at,
+                text,
+            },
+        );
+        Ok(true)
+    }
+
+    pub fn send(
+        &mut self,
+        id: String,
+        from: String,
+        to: String,
+        reply_to: Option<String>,
+        text: String,
+        at: u64,
+    ) -> Result<bool> {
+        ensure!(
+            !id.starts_with("reply-") && !id.starts_with("inbound-"),
+            "reserved message ID"
+        );
+        self.agent(&from)?;
+        self.agent(&to)?;
+        ensure!(
+            self.agents.contains_key(&to) && to != from && key(&id) && text_ok(&text),
+            "invalid handoff"
+        );
+        if let Some(prev) = self.messages.get(&id) {
+            ensure!(
+                prev.from == from
+                    && prev.to == to
+                    && prev.text == text
+                    && prev.reply_to == reply_to,
+                "message ID already used"
+            );
+            return Ok(false);
+        }
+        if let Some(parent) = &reply_to {
+            ensure!(
+                self.messages
+                    .get(parent)
+                    .is_some_and(|p| p.from == to && p.to == from && p.at <= at),
+                "wrong reply thread"
+            );
+        }
+        self.messages.insert(
+            id,
+            Message {
+                from,
+                to,
+                reply_to,
+                at,
+                acknowledged_at: None,
+                text,
+                receipt: None,
+            },
+        );
+        Ok(true)
+    }
+    pub fn ack(&mut self, agent: &str, id: &str, at: u64) -> Result<bool> {
+        self.agent(agent)?;
+        let msg = self.messages.get_mut(id).context("unknown message")?;
+        ensure!(
+            msg.to == agent && at >= msg.at,
+            "only the recipient can acknowledge this message"
+        );
+        if msg.acknowledged_at.is_some() {
+            return Ok(false);
+        }
+        msg.acknowledged_at = Some(at);
+        Ok(true)
+    }
+    fn pending(&self, actor: &str) -> Vec<(&String, &Message)> {
+        let mut pending: Vec<_> = self
+            .messages
+            .iter()
+            .filter(|(_, m)| m.to == actor && m.acknowledged_at.is_none())
+            .collect();
+        pending.sort_by_key(|(_, m)| m.at);
+        pending
+    }
+    pub fn inbox(&self, actor: &str) -> Result<Value> {
+        self.agent(actor)?;
+        let pending = self.pending(actor);
+        let messages: Vec<_> = pending
+            .iter()
+            .take(16)
+            .map(|(id, m)| {
+                let mut msg = m.metadata(id);
+                msg["text"] = json!(m.text);
+                msg
+            })
+            .collect();
+        Ok(
+            json!({"version":1,"pool_sha256":self.pool_sha256,"revision":self.revision,
+            "agent":actor,"messages":messages,"total":pending.len()}),
+        )
+    }
+
+    fn ranked(&self, query: &str, at: u64) -> Vec<(&String, &Memory)> {
+        let terms = tokens(query);
+        let mut rows: Vec<_> = self.memories.iter().filter(|(_, n)| n.active(at)).collect();
+        rows.sort_by_cached_key(|(id, n)| {
+            let title = tokens(id).intersection(&terms).count();
+            let body = tokens(&n.text).intersection(&terms).count();
+            (
+                Reverse(3 * title + body),
+                Reverse(n.revision),
+                Reverse(n.updated_at),
+            )
+        });
+        rows
+    }
+
+    pub fn brief(&self, actor: &str, query: &str, offset: usize, at: u64) -> Result<Value> {
+        self.agent(actor)?;
+        ensure!(
+            query.len() <= 512 && offset <= 512,
+            "invalid query or offset"
+        );
+        let rows = self.ranked(query, at);
+        let memories: Vec<_> = rows
+            .iter()
+            .skip(offset)
+            .take(12)
+            .map(|(id, n)| {
+                let mut v = n.metadata(id);
+                v["text"] = json!(n.text);
+                v
+            })
+            .collect();
+        let end = offset + memories.len();
+        Ok(
+            json!({"version":1,"pool_sha256":self.pool_sha256,"revision":self.revision,
+            "agent":actor,"agents":self.profiles(),"memories":memories,"total":rows.len(),
+            "next_offset":(end<rows.len()).then_some(end)}),
+        )
+    }
+
+    // Rank the whole active collection first, then fit complete records.
+    // Freezing this projection in the leader input also freezes its provenance.
+    fn leader_packet(&self, query: &str, at: u64, limit: usize, leader: bool) -> Result<Value> {
+        let notes = self.ranked(query, at);
+        let pending = if leader { self.pending(LEADER) } else { vec![] };
+        let mut packet = json!({"revision":self.revision,"members":self.agents.len(),
+            "active_memories":notes.len(),"pending":pending.len(),"memories":[],"handoffs":[]});
+        if leader && let Some(network) = bus::briefing(self, query, at)? {
+            packet["network"] = network;
+        }
+        let mut left = limit.saturating_sub(serde_json::to_vec(&packet)?.len());
+        let mut push = |name: &str, row: Value| -> Result<()> {
+            let bytes = serde_json::to_vec(&row)?.len() + 1;
+            if bytes <= left {
+                left -= bytes;
+                packet[name].as_array_mut().unwrap().push(row);
+            }
+            Ok(())
+        };
+        for (id, m) in pending.iter().take(4) {
+            push(
+                "handoffs",
+                json!({"id":id,"from":m.from,"at":m.at,"text":m.text}),
+            )?;
+        }
+        for (id, m) in notes.iter().take(32) {
+            push(
+                "memories",
+                json!({"id":id,"author":m.author,"source":m.source,"revision":m.revision,"text":m.text}),
+            )?;
+        }
+        Ok(packet)
+    }
+}
+
+pub(crate) fn for_leader(
+    pool: &Pool,
+    state: &Path,
+    query: &str,
+    writers: &[String],
+    leader: bool,
+) -> Result<Option<Value>> {
+    let Some(team) = load(pool, state)? else {
+        return Ok(None);
+    };
+    if !team.share_all {
+        return Ok(None);
+    }
+    // No cross-pool routing or newly added writer gets a private snapshot.
+    if !writers
+        .iter()
+        .all(|id| team.agents.values().any(|a| a.worker.as_ref() == Some(id)))
+    {
+        return Ok(None);
+    }
+    Ok(Some(team.leader_packet(query, now(), 6144, leader)?))
+}

@@ -26,6 +26,8 @@ if "--probe" in sys.argv:
         wait_for_release()
     (root / (name + ".probed")).touch()
     if (root / (name + ".offline")).exists():
+        with (root / "offline-probes").open("a") as log:
+            print(name, file=log)
         print(json.dumps(dict(version=1, state="unavailable", evidence="worker_unavailable")))
         sys.exit(0)
     if name == "b" and (root / "count-probes").exists():
@@ -314,6 +316,54 @@ fn priority_skips_blocked_work_and_pause_and_cancellation_survive_restart() {
 }
 
 #[test]
+fn unrelated_completions_do_not_repeat_offline_probes() {
+    let q = Queue::new();
+    fs::write(q.root().join("b.offline"), "").unwrap();
+    q.add("waiting", &["b"], 1);
+    for i in 0..6 {
+        q.add(&format!("available-{i}"), &["a"], 0);
+    }
+    let report = q.json(&["work", "--live", "--jobs", "1"]);
+    assert_eq!(report["counts"]["verified"], 6);
+    assert_eq!(report["counts"]["blocked"], 1);
+    assert_eq!(report["units"], 6);
+    assert_eq!(
+        fs::read_to_string(q.root().join("offline-probes")).unwrap(),
+        "b\n"
+    );
+    // A new drain starts fresh, including after a provider has recovered.
+    fs::remove_file(q.root().join("b.offline")).unwrap();
+    q.json(&["work", "--live", "--jobs", "1"]);
+    q.status("waiting", "verified", 1);
+    assert_eq!(q.calls().lines().count(), 7);
+}
+
+#[test]
+fn an_already_passing_peer_releases_projected_capacity_without_spending() {
+    for worker in ["a", "b"] {
+        let q = Queue::new();
+        if worker == "b" {
+            // Different accounts can compete solely for a model window.
+            let path = q.root().join("fleet.json");
+            let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            pool["windows"] = json!({"shared":{"kind":"rolling","seconds":600,"limit":1}});
+            pool["groups"]["a"]["windows"] = json!(["shared"]);
+            pool["resources"]["b"]["windows"] = json!(["shared"]);
+            fs::write(path, pool.to_string()).unwrap();
+        }
+        q.add("clean", &["a"], 1);
+        q.add("repair", &[worker], 0);
+        // Both jobs are scanned together. The higher-priority job occupies
+        // the only slot or window until its baseline passes with no debit.
+        let report = q.json(&["work", "--jobs", "2"]);
+        assert_eq!(report["counts"]["already_passing"], 1);
+        assert_eq!(report["counts"]["verified"], 1);
+        assert_eq!(report["units"], 1);
+        assert_eq!(q.calls(), format!("repair {worker}\n"));
+    }
+}
+
+#[test]
 fn a_live_consumer_accepts_late_work_while_an_independent_worker_is_busy() {
     let q = Queue::new();
     q.add("hold", &["a"], 0);
@@ -470,6 +520,29 @@ fn assert_one_refresh_at_reset(q: &Queue) {
         .collect();
     assert_eq!(times.len(), 2, "{times:?}");
     assert!(times[1] > times[0], "{times:?}");
+}
+
+#[test]
+fn a_fresh_reading_wakes_blocked_work_even_when_the_balance_is_unchanged() {
+    let q = metered("funded");
+    q.add("waiting", &["t"], 1);
+    q.add("hold", &["a"], 0);
+    fs::write(q.root().join("t.offline"), "").unwrap();
+    thread::scope(|scope| {
+        let consumer = scope.spawn(|| q.json(&["work", "--live", "--all-in", "--jobs", "1"]));
+        q.wait("hold.started");
+        q.status("waiting", "blocked", 0);
+        fs::remove_file(q.root().join("t.offline")).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(q.root())
+            .args(["--pool", "fleet.json", "usage", "--refresh"])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        fs::write(q.root().join("release"), "").unwrap();
+        assert_eq!(consumer.join().unwrap()["counts"]["verified"], 2);
+    });
+    assert_eq!(q.calls(), "hold a\nwaiting t\n");
 }
 
 #[test]
@@ -859,6 +932,29 @@ fn consumer_crash_after_dispatch_keeps_the_reservation_and_never_replays() {
     let ledger: Value =
         serde_json::from_slice(&fs::read(q.root().join(".spool/capacity.json")).unwrap()).unwrap();
     assert_eq!(ledger["pending"]["q-interrupted"]["total_units"], 1);
+    // Settlement is separate from the queue and must also recover a receipt
+    // written before a crash, when the run was still marked as running.
+    let receipt = q.root().join(".spool/queue/jobs/interrupted/receipt.json");
+    let mut old: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    old["status"] = json!("running");
+    old["units"] = json!(0);
+    fs::write(&receipt, old.to_string()).unwrap();
+    let settled = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(q.root())
+        .args([
+            "--pool",
+            "fleet.json",
+            "settle",
+            "q-interrupted",
+            "--workers-stopped",
+        ])
+        .output()
+        .unwrap();
+    assert!(settled.status.success(), "{settled:?}");
+    q.status("interrupted", "abandoned", 1);
+    assert_eq!(q.json(&["work"])["finished"], 0);
+    assert_eq!(q.calls(), "interrupted a\nrecovery b\n");
+    assert_eq!(fs::read_to_string(&receipt).unwrap(), old.to_string());
 }
 
 #[test]

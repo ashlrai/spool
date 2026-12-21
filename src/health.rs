@@ -32,6 +32,11 @@ pub fn authorize(pool: &Pool, permissions: &Permissions, id: &str) -> Result<()>
         r.host.is_none() || permissions.all_in || permissions.allow.iter().any(|x| x == "ssh"),
         "requires --allow ssh"
     );
+    ensure!(
+        r.target.is_none() || permissions.live,
+        "execution target requires --live: {id}"
+    );
+    crate::models::require_ready(r)?;
     Ok(())
 }
 
@@ -42,6 +47,8 @@ struct Reply {
     state: String,
     evidence: String,
     billing_class: Option<String>,
+    #[serde(default, deserialize_with = "crate::topology::optional_target")]
+    target: Option<crate::topology::Target>,
 }
 
 #[derive(Clone, Serialize)]
@@ -98,6 +105,16 @@ impl Observation {
             ) | ("unknown", "inventory_unknown")
         );
         if reply.version != 1 || !valid {
+            return result;
+        }
+        // A local launcher or a model list alone says nothing about a
+        // remote environment, its billing scope, or an accelerator allocation.
+        if reply.state == "available"
+            && (r.target != reply.target
+                || (r.target.is_some()
+                    && (reply.evidence != "worker_ready" || reply.billing_class.is_none())))
+        {
+            result.evidence = "target_unconfirmed".into();
             return result;
         }
         if let Some(actual) = reply.billing_class {
@@ -173,6 +190,16 @@ pub fn require<'a>(
 pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Value> {
     let reports = inspect(pool, permissions, pool.resources.keys());
     let ledger = Ledger::load(state)?;
+    diagnose(pool, permissions, &reports, &ledger, now())
+}
+
+pub(crate) fn diagnose(
+    pool: &Pool,
+    permissions: &Permissions,
+    reports: &Map<Observation>,
+    ledger: &Ledger,
+    at: u64,
+) -> Result<Value> {
     let mut resources = Map::new();
     for (id, r) in &pool.resources {
         let g = &pool.groups[&r.group];
@@ -189,10 +216,10 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
             .and_then(|_| {
                 ledger
                     .clone()
-                    .stage(pool, std::slice::from_ref(id))
+                    .stage_at(pool, std::slice::from_ref(id), at)
                     .map(|_| ())
             })
-            .and_then(|_| require(&reports, permissions, std::iter::once(id)))
+            .and_then(|_| require(reports, permissions, std::iter::once(id)))
             .err()
             .map(|e| e.to_string());
         resources.insert(
@@ -202,13 +229,14 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
                 "disabled":r.disabled, "probe":r.probe, "blocked":blocked,
                 "observation":reports.get(id), "free_slots":(g.slots as usize).saturating_sub(busy),
                 "remaining_units":remaining,"expires_at":g.expires_at,
+                "funding":crate::pace::writer(pool,ledger,at,id),
                 "authentication":"unknown","provider_quota":"unknown","credit_balance":"unknown",
             }),
         );
     }
     Ok(
-        json!({"version":1,"live":permissions.live,"pool_sha256":hash(pool)?,
-        "resources":resources,"windows":ledger.balances(pool,now()),"dispatched":false}),
+        json!({"version":1,"live":permissions.live,"pool_sha256":hash(pool)?,"as_of":at,
+        "resources":resources,"windows":ledger.balances(pool,at),"dispatched":false}),
     )
 }
 

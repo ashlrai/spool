@@ -3,6 +3,12 @@
 use super::*;
 use std::fs;
 
+// Scope and compare failures by approved ID, leaving the verifier's order
+// intact in the checkpoint and the feedback delivered to the next writer.
+fn hint_set(ids: &[String]) -> BTreeSet<&str> {
+    ids.iter().map(String::as_str).collect()
+}
+
 fn eligible(engine: &Engine<'_>, rec: &Record) -> bool {
     rec.batch_sha256.is_some()
         && rec.all_in()
@@ -17,6 +23,7 @@ fn eligible(engine: &Engine<'_>, rec: &Record) -> bool {
         && rec.hint_ids.get(&1).is_some_and(|ids| {
             !ids.is_empty()
                 && ids.len() <= 4
+                && hint_set(ids).len() == ids.len()
                 && ids
                     .iter()
                     .all(|id| engine.mission.verify_hints.contains_key(id))
@@ -27,18 +34,14 @@ fn eligible(engine: &Engine<'_>, rec: &Record) -> bool {
 // goals using the same file still represent distinct repairs. Changing the
 // checker, its dependencies or even the meaning of a hint starts cold.
 fn scope(engine: &Engine<'_>, rec: &Record) -> Result<String> {
+    let hints = hint_set(&rec.hint_ids[&1]);
     // The discovered input is already pinned in the grant's job identity.
     // Its selected source and expanded verifier argv vary between findings.
     if let Some(template) = crate::queue::retry_scope(engine, rec)? {
-        return hash(&(
-            "retry-discovery-v1",
-            template,
-            &rec.action,
-            &rec.hint_ids[&1],
-        ));
+        return hash(&("retry-discovery-v1", template, &rec.action, &hints));
     }
     let m = engine.mission;
-    hash(&(
+    let base = hash(&(
         "retry-v1",
         &m.family,
         &m.verify,
@@ -46,8 +49,12 @@ fn scope(engine: &Engine<'_>, rec: &Record) -> Result<String> {
         &m.guards,
         &engine.verifier,
         &rec.action,
-        &rec.hint_ids[&1],
-    ))
+        &hints,
+    ))?;
+    match &m.verify_failure_line {
+        Some(line) => hash(&("retry-line-v1", base, line)),
+        None => Ok(base),
+    }
 }
 
 fn task(engine: &Engine<'_>) -> Result<String> {
@@ -95,7 +102,10 @@ pub(crate) fn record(engine: &Engine<'_>, rec: &Record) -> Result<bool> {
             if a == b
                 && b != c
                 && first["snapshot_sha256"] == second["snapshot_sha256"]
-                && rec.hint_ids.get(&1) == rec.hint_ids.get(&2)
+                && rec.hint_ids.get(&2).is_some_and(|ids| {
+                    ids.len() == rec.hint_ids[&1].len()
+                        && hint_set(ids) == hint_set(&rec.hint_ids[&1])
+                })
                 && first["hint_count"] == second["hint_count"] =>
         {
             let Some(third) = checks.next().filter(|e| e["changed"] == true) else {

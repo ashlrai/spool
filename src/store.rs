@@ -23,8 +23,21 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer_pretty(&mut temp, value)?;
     temp.as_file().sync_all()?;
-    temp.persist(path)?;
-    File::open(dir)?.sync_all()?;
+    let persisted = temp.persist(path)?;
+    // Windows FlushFileBuffers requires a writable file handle. Flush again
+    // after the temporary attribute has been removed and the file renamed.
+    #[cfg(windows)]
+    persisted.sync_all()?;
+    drop(persisted);
+    sync_directory(dir)
+}
+
+/// Unix can fsync the containing directory after a rename or deletion.
+/// Windows has no corresponding directory flush here, so we sync the files
+/// themselves and rely on the filesystem for directory metadata durability.
+pub(crate) fn sync_directory(_dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    File::open(_dir)?.sync_all()?;
     Ok(())
 }
 
@@ -47,6 +60,8 @@ pub fn run_dir(state: &Path, id: &str) -> Result<PathBuf> {
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Ledger {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_offer: Option<crate::offers::Evidence>,
     #[serde(default, skip_serializing_if = "crate::quota::Usage::is_empty")]
     pub usage: crate::quota::Usage,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -96,7 +111,12 @@ impl Reservation {
 
 impl Ledger {
     pub fn paused_until(&self, group: &str, at: u64) -> Option<u64> {
-        self.cooldowns.get(group).copied().filter(|end| *end > at)
+        let claim = self.claude_offer.as_ref().and_then(|o| o.hold(group, at));
+        self.cooldowns
+            .get(group)
+            .copied()
+            .filter(|end| *end > at)
+            .max(claim)
     }
 
     /// Pause every alias of an account after a confirmed quota stop. A
@@ -140,6 +160,15 @@ impl Ledger {
 
     pub fn balances(&self, pool: &Pool, at: u64) -> Value {
         let mut rows = self.usage.report(pool, at);
+        if let Some(offer) = &self.claude_offer {
+            for id in ["claude-week", "claude-short", "fable"] {
+                if pool.windows.contains_key(id)
+                    && let Some(end) = offer.deadline(pool, id, at)
+                {
+                    rows[id]["benefit_until"] = json!(end);
+                }
+            }
+        }
         for key in &self.unavailable {
             if pool.windows.contains_key(key) {
                 rows[key]["remaining"] = json!(0);
@@ -191,10 +220,6 @@ impl Ledger {
             }
         }
         Ok(true)
-    }
-
-    pub fn stage(&mut self, pool: &Pool, keys: &[String]) -> Result<Vec<String>> {
-        self.stage_at(pool, keys, now())
     }
 
     pub fn stage_at(&mut self, pool: &Pool, keys: &[String], at: u64) -> Result<Vec<String>> {
@@ -390,13 +415,14 @@ pub fn tree_hash(dir: &Path) -> Result<String> {
                 visit(root, &path, files)?;
             } else {
                 ensure!(item.file_type()?.is_file(), "unexpected entry in candidate");
-                files.insert(
-                    path.strip_prefix(root)?
-                        .to_str()
-                        .context("invalid file name")?
-                        .to_string(),
-                    fs::read_to_string(path)?,
-                );
+                let name = path
+                    .strip_prefix(root)?
+                    .to_str()
+                    .context("invalid file name")?;
+                // Mission keys and patch paths always use forward slashes.
+                #[cfg(windows)]
+                let name = name.replace('\\', "/");
+                files.insert(name.to_owned(), fs::read_to_string(path)?);
             }
         }
         Ok(())
@@ -429,6 +455,19 @@ pub fn settle(state: &Path, id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::quota::Window;
+
+    #[test]
+    fn nested_candidate_paths_use_mission_separators() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let files = Map::from([("src/nested/code.txt".into(), "line\n".to_string())]);
+        let tree = dir.path().join("candidate");
+        materialize(&tree, &files)?;
+        assert_eq!(tree_hash(&tree)?, hash(&files)?);
+        save(&dir.path().join("state.json"), &0)?;
+        save(&dir.path().join("state.json"), &1)?;
+        assert_eq!(read::<u8>(&dir.path().join("state.json"))?, 1);
+        Ok(())
+    }
 
     fn pool() -> Pool {
         let pool: Pool = serde_json::from_value(json!({

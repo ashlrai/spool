@@ -1,0 +1,308 @@
+import { test as base, expect, type Page } from '@playwright/test'
+import type { Maintenance, Operation, Snapshot, Workspace } from '../src/types'
+import type { ComputeSample } from '../src/Compute'
+
+// Drive the shipped views at the Tauri boundary. No underlying command,
+// credential, provider, installation or real filesystem is accessible here.
+const pool='1'.repeat(64),approval='2'.repeat(64),gb=1024**3
+const cached={op:'models',refresh:false,qualify:false}
+const candidate='gpt-example-2'
+const qualify={op:'models',refresh:false,qualify:true,resource:'codex',expectModel:candidate}
+const button=(page:Page,name:string)=>page.getByRole('button',{name,exact:true})
+const visit=(page:Page,name:string)=>page.getByRole('navigation').getByRole('button',{name,exact:true}).click()
+
+function factory(){
+  const now=Math.floor(Date.now()/1000)
+  const workspace:Workspace={name:'Workshop',file:'/example/pool.json',token:'e'.repeat(64),
+    access:{trusted:true,allIn:true,rolling:[],autoRefresh:false,monitorCompute:false}}
+  const grant={free_slots:1,funded:1,paused:false,spend_by:null,next_hour:null,limiting_windows:[],limiting_groups:[]}
+  const snapshot:Snapshot={pool_sha256:pool,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
+    model_sources:['codex'],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
+    groups:{openai:{active:0,slots:1,used:2,limit:10,billing:'subscription',windows:[],expires_at:null,paused_until:null}},
+    workers:{codex:{group:'openai',billing:'subscription',remote:false,windows:[],state:'eligible',peer:null,blocked:null,probe:true,
+      model:'gpt-example-1',channel:'default',capabilities:['code'],context_bytes:8192,slot_limit:1,units:1,observation:null,funding:grant}},
+    actions:{solo:{writer:'codex',readers:[]}},eligible_actions:{solo:grant},
+    queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]}}
+  const header={version:1,pool_sha256:pool,as_of:now}
+  const source={fresh:true,failed:true,attempted_at:now-60,observed_at:now-3600,
+    models:[{id:'gpt-example-1',channels:[]},{id:candidate,channels:['default']}]}
+  const track={source:'codex',channel:'default',disabled:false,model:'gpt-example-1',candidate,pending:true,
+    verified_run:'model-'+'3'.repeat(64),valid_until:now+82800,last_check:{at:now-2000,status:'verified',run:'model-'+'3'.repeat(64),model:'gpt-example-1'}}
+  const models={...header,sources:{codex:source},tracks:{codex:track},checks:{},release_checked_at:now,
+    release_fresh:true,release_failed:false,releases:{version:1,observed_at:now,providers:{
+      codex:{ids:['gpt-public-only'],ok:true},agy:{ids:['gemini-public'],ok:true},claude:{ids:['claude-public'],ok:true},
+      glm:{ids:['glm-public'],ok:true},grok:{ids:['grok-public'],ok:true}}}}
+  const inventory=(current:string)=>({version:1,observed_at:now,platform:'macos',tools:{
+    codex:{manager:'npm',current,available:'1.2.4',state:current==='1.2.4'?'current':'available',detail:'newer_release',observed_at:now},
+    gemini:{manager:'none',current:null,available:null,state:'missing',detail:'not_found',observed_at:now}}})
+  const staged={status:'ready',managed:true,pending:false,installed:'0.1.0',staged:'0.2.0',staged_sha:'a'.repeat(40),source:false}
+  const releases={cli:staged,desktop:{...staged,staged_sha:'b'.repeat(40)}}
+  const tools=['codex','gemini']
+  const machines={local:inventory('1.2.3'),studio:inventory('1.2.4')}
+  const policy:Maintenance={models:false,qualify:false,integrations:false,cleanup:false,tools:['codex'],fleet:false,
+    intervalHours:6,spoolCli:false,spoolDesktop:false,source:false}
+  const sample=(offset:number):ComputeSample=>({version:1,platform:'macos',observed_at:now-offset,sample_ms:250,cpu_threads:8,
+    cpu_busy_bps:offset?1200:4100,load_1m:2.5,ram_available_bytes:9*gb,ram_total_bytes:16*gb,compressed_bytes:gb,
+    swap_total_bytes:2*gb,swap_used_bytes:0,swap_in_bytes_per_sec:0,swap_out_bytes_per_sec:0,commit_limit_bytes:null,
+    commit_used_bytes:null,disk_free_bytes:(offset?31:29)*gb,disk_total_bytes:128*gb,disk_pressure:'normal',memory_pressure:'normal',pressure:'normal'})
+  const machine={sample:sample(0),workers:['codex'],fresh:true,scan_failed:false,trend:[sample(20),sample(0)]}
+  const plan=(key:string)=>({version:1,platform:'macos',observed_at:now,state:'preview',truncated:false,plan_sha256:key.repeat(64),
+    scanned_files:9,skipped_files:6,eligible_files:3,eligible_bytes:gb,reclaimed_files:0,reclaimed_bytes:0,
+    categories:{inventory:{files:2,bytes:1024},scratch:{files:1,bytes:gb-1024}}})
+  const plans={local:plan('a'),studio:plan('b'),lab:{...plan('c'),state:'blocked',truncated:true},offline:{scan_failed:true}}
+  const calls:Operation[]=[]
+  const state={workspace,snapshot,models,releases,calls,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,cleanup:'applied'}
+  function invoke(req:Operation){
+    calls.push(req)
+    switch(req.op){
+      case 'bootstrap':return workspace
+      case 'catalog':return {open:0,covered:0,challenges:[]}
+      case 'history':return {turns:[],unreadable:0}
+      case 'snapshot':return snapshot
+      case 'models':{
+        if(!req.qualify)return models
+        if(state.changed)throw Error('Model changed, review the current candidate')
+        track.model=candidate
+        track.pending=false
+        track.verified_run='model-'+'4'.repeat(64)
+        track.last_check={at:now,status:'verified',run:track.verified_run,model:candidate}
+        return {...models,checks:{codex:{status:'verified',run:track.verified_run,model:candidate,units:1}}}
+      }
+      case 'upkeep':{
+        const p=state.policy
+        return {...header,tools,machines,current:'0.1.0',source_supported:true,maintaining:state.maintenanceBusy,
+          authorized:!!p&&workspace.maintenance===approval,policy_sha256:p?approval:null,last:null,next_at:p?0:null,
+          policy:p&&{version:1,pool_sha256:pool,hosts:p.fleet?['local','studio']:['local'],tools:p.tools,
+            models:p.models,qualify:p.qualify,integrations:p.integrations,cleanup:p.cleanup,spool_cli:p.spoolCli,
+            spool_desktop:p.spoolDesktop,source:p.source,interval_hours:p.intervalHours},
+          releases:p?.spoolCli?releases:null,checked:req.refresh?{...header,machines,releases}:undefined}
+      }
+      case 'maintenance':
+        state.policy=req.policy
+        workspace.maintenance=req.policy?approval:null
+        return workspace
+      case 'maintain':return {version:1,status:'deferred',reason:'busy'}
+      case 'compute':return {...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}}}
+      case 'storage':{
+        if(!req.expectPlan)return {...header,machines:plans}
+        const applied=state.cleanup!=='changed'
+        return {...header,machines:{studio:{...plans.studio,plan_sha256:state.cleanup==='applied'?plans.studio.plan_sha256:'d'.repeat(64),
+          state:applied?'applied':'changed',reclaimed_files:applied?3:0,reclaimed_bytes:applied?gb:0}}}
+      }
+      default:throw Error('Unexpected operation '+req.op)
+    }
+  }
+  return {invoke,state}
+}
+
+type Frame={token:string;request:Operation}
+const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
+  fixture:async({page,baseURL},use)=>{
+    const {state,invoke}=factory()
+    const violations:string[]=[]
+    page.on('pageerror',err=>violations.push(err.message))
+    await page.route(/^https?:\/\//,route=>{
+      const origin=new URL(route.request().url()).origin
+      if(origin===new URL(baseURL!).origin)return route.continue()
+      violations.push(origin)
+      return route.abort()
+    })
+    await page.exposeFunction('fixtureDispatch',({token,request}:Frame)=>{
+      if(token!==(['bootstrap','catalog'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
+      try{return invoke(request)}catch(e){
+        if(!state.changed||request.op!=='models'||!request.qualify)violations.push(String(e))
+        throw e
+      }
+    })
+    await page.addInitScript(()=>{
+      const bridge=window as unknown as {fixtureDispatch:(frame:Frame)=>Promise<unknown>}
+      Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{invoke:(command:string,frame:Frame)=>{
+        if(command!=='dispatch')throw Error('Unexpected command')
+        return bridge.fixtureDispatch(frame)
+      }}})
+    })
+    await use(state)
+    expect(violations).toEqual([])
+  }
+})
+
+test('model checks bind a single reviewed channel candidate and leave public listings advisory',async({page,fixture})=>{
+  await page.goto('/')
+  await visit(page,'Models')
+  const review=button(page,'Review qualification for codex')
+  await expect(review).toBeVisible()
+  expect(fixture.calls.filter(c=>c.op==='models')).toEqual([cached])
+  const channel=page.getByRole('article',{name:'Codex model channel'})
+  await expect(channel).toContainText('gpt-example-1')
+  await expect(channel).toContainText(candidate)
+  await expect(page.getByText('Saved catalog')).toBeVisible()
+  const news=page.locator('section').filter({has:page.getByRole('heading',{name:'Public releases'})})
+  await news.locator('summary').filter({hasText:'Codex'}).click()
+  await expect(news.getByText('gpt-public-only')).toBeVisible()
+  await expect(news.getByRole('button')).toHaveCount(0)
+  await button(page,'Refresh catalogs').click()
+  await expect(review).toBeEnabled()
+  expect(fixture.calls.filter(c=>c.op==='models').at(-1)).toEqual({...cached,refresh:true})
+  await review.click()
+  await expect(page.getByText(/one writer call/)).toContainText(candidate)
+  await button(page,'Cancel').click()
+  expect(fixture.calls.some(c=>c.op==='models'&&c.qualify)).toBe(false)
+  await review.click()
+  await button(page,'Run live repair').click()
+  await expect(page.getByText('Codex · Repair verified · 1 unit')).toBeVisible()
+  await expect(channel).toContainText('Matches approval')
+  await expect(review).toHaveCount(0)
+  expect(fixture.calls.filter(c=>c.op==='models'&&c.qualify)).toEqual([qualify])
+})
+
+test('a changed candidate needs a new review, and uncertain checks never replay',async({page,fixture})=>{
+  fixture.changed=true
+  await page.goto('/')
+  await visit(page,'Models')
+  const review=button(page,'Review qualification for codex')
+  await review.click()
+  await button(page,'Run live repair').click()
+  await expect(page.getByRole('alert')).toContainText('Model changed')
+  await expect(review).toBeDisabled()
+  fixture.models.tracks.codex.last_check={status:'uncertain',model:candidate,at:fixture.models.as_of,run:'model-'+'5'.repeat(64)}
+  await button(page,'Reload status').click()
+  await expect(page.getByText(/will not replay/)).toBeVisible()
+  await expect(review).toHaveCount(0)
+  expect(fixture.calls.filter(c=>c.op==='models'&&c.qualify)).toEqual([qualify])
+})
+
+test('local access and expired catalogs block live qualification',async({page,fixture})=>{
+  fixture.workspace.access.allIn=false
+  fixture.snapshot.all_in=false
+  await page.goto('/')
+  await visit(page,'Models')
+  await expect(page.getByText(/Review all-in access/)).toBeVisible()
+  await expect(button(page,'Review qualification for codex')).toHaveCount(0)
+  fixture.models.sources.codex.observed_at-=86400
+  await button(page,'Refresh catalogs').click()
+  await expect(page.getByText('Refresh the signed-in catalog.')).toBeVisible()
+  await visit(page,'Updates')
+  await button(page,'Review scope').click()
+  await expect(page.getByRole('checkbox',{name:/Include connected/})).toBeDisabled()
+  await expect(page.getByRole('checkbox',{name:/Qualify new models/})).toBeDisabled()
+  expect(fixture.calls.some(c=>c.op==='models'&&c.qualify||c.op==='maintain'||c.op==='maintenance')).toBe(false)
+})
+
+test('saved policy needs local approval before idle maintenance, and approval can be revoked',async({page,fixture})=>{
+  await page.goto('/')
+  await visit(page,'Updates')
+  await expect(page.getByText('Review required')).toBeVisible()
+  await expect(button(page,'Run maintenance')).toHaveCount(0)
+  await button(page,'Check for updates').click()
+  await expect(page.getByText(/Update check finished/)).toBeVisible()
+  expect(fixture.calls.filter(c=>c.op==='upkeep')).toEqual([{op:'upkeep',refresh:false},{op:'upkeep',refresh:true}])
+  const software=page.getByRole('table')
+  await expect(software).toContainText('1.2.3')
+  await page.getByRole('button',{name:/^studio/}).click()
+  await expect(software).toContainText('Up to date')
+  await button(page,'Review scope').click()
+  await page.getByRole('checkbox',{name:/Include connected/}).check()
+  await page.getByRole('checkbox',{name:/Storage cleanup/}).check()
+  const cli=page.getByRole('checkbox',{name:/Update the managed CLI/})
+  const desktop=page.getByRole('checkbox',{name:/Pair Desktop/})
+  await expect(desktop).toBeDisabled()
+  await cli.check()
+  await desktop.check()
+  await page.getByRole('checkbox',{name:/Build Desktop/}).check()
+  await cli.uncheck()
+  await expect(desktop).not.toBeChecked()
+  await expect(page.getByRole('checkbox',{name:/Build Desktop/})).not.toBeChecked()
+  await page.getByRole('combobox').selectOption('12')
+  await button(page,'Approve maintenance').click()
+  await expect(page.getByText('Approved on this device')).toBeVisible()
+  expect(fixture.calls.filter(c=>c.op==='maintenance')).toEqual([{op:'maintenance',policy:{
+    tools:['codex'],fleet:true,cleanup:true,models:false,qualify:false,integrations:false,
+    source:false,spoolCli:false,spoolDesktop:false,intervalHours:12}}])
+  await button(page,'Run maintenance').click()
+  await expect(page.getByText(/Deferred until active/)).toBeVisible()
+  expect(fixture.calls.filter(c=>c.op==='maintain')).toEqual([{op:'maintain',ifDue:false}])
+  await button(page,'Revoke approval').click()
+  await button(page,'Confirm removal').click()
+  await expect(button(page,'Set up maintenance')).toBeVisible()
+  expect(fixture.calls.filter(c=>c.op==='maintenance').at(-1)).toEqual({op:'maintenance',policy:null})
+})
+
+test('normal quit is suggested only for staged versions with a matching revision',async({page,fixture})=>{
+  Object.assign(fixture.policy!,{spoolCli:true,spoolDesktop:true})
+  fixture.workspace.maintenance=approval
+  await page.goto('/')
+  await visit(page,'Updates')
+  await expect(page.getByText(/Waiting for matching CLI/)).toBeVisible()
+  fixture.releases.desktop.staged_sha=fixture.releases.cli.staged_sha
+  await button(page,'Check for updates').click()
+  await expect(page.getByText(/Quit normally once/)).toBeVisible()
+  expect(fixture.calls.some(c=>c.op==='maintain'||c.op==='maintenance')).toBe(false)
+})
+
+test('machine history and disk space share the keyboard cursor, cleanup requires the exact host plan',async({page,fixture})=>{
+  await page.goto('/')
+  await visit(page,'Compute')
+  const slider=page.getByRole('slider',{name:'Inspect machine history'})
+  await expect(slider).toHaveAttribute('aria-valuetext',/Disk free 29 GiB/)
+  await slider.press('ArrowLeft')
+  await expect(slider).toHaveAttribute('aria-valuetext',/CPU busy 12%.*Disk free 31 GiB/)
+  await button(page,'Latest').click()
+  await page.getByRole('button',{name:/^studio,/}).click()
+  await expect(page.getByText(/readings are stale/)).toBeVisible()
+  const calls=()=>fixture.calls.filter(c=>c.op==='storage')
+  expect(calls()).toEqual([])
+  await button(page,'Preview cleanup').click()
+  const review=button(page,'Review cleanup on studio')
+  await review.click()
+  await expect(button(page,'Review cleanup on lab')).toHaveCount(0)
+  await expect(page.getByText('Scan unavailable')).toBeVisible()
+  await button(page,'Cancel').click()
+  expect(calls()).toEqual([{op:'storage'}])
+  await review.click()
+  await button(page,'Remove 1 GiB').click()
+  await expect(page.getByText(/Cleanup complete/)).toBeVisible()
+  expect(calls()).toEqual([{op:'storage'},{op:'storage',host:'studio',expectPlan:'b'.repeat(64)}])
+  await expect(review).toHaveCount(0)
+  await expect(button(page,'Review cleanup on this computer')).toBeVisible()
+})
+
+test('changed cleanup plans need a fresh preview',async({page,fixture})=>{
+  fixture.cleanup='changed'
+  await page.goto('/')
+  await visit(page,'Compute')
+  await button(page,'Preview cleanup').click()
+  const review=button(page,'Review cleanup on studio')
+  await review.click()
+  await button(page,'Remove 1 GiB').click()
+  await expect(page.getByText(/Plan changed/)).toBeVisible()
+  await expect(review).toHaveCount(0)
+  await button(page,'Preview again').click()
+  await expect(review).toBeVisible()
+  expect(fixture.calls.filter(c=>c.op==='storage'&&c.expectPlan)).toHaveLength(1)
+})
+
+test('an interrupted or mismatched cleanup receipt cannot be replayed',async({page,fixture})=>{
+  fixture.cleanup='wrong-receipt'
+  await page.goto('/')
+  await visit(page,'Compute')
+  await button(page,'Preview cleanup').click()
+  await button(page,'Review cleanup on studio').click()
+  await button(page,'Remove 1 GiB').click()
+  await expect(page.getByRole('alert')).toContainText('Cleanup could not be confirmed on studio')
+  await expect(button(page,'Review cleanup on studio')).toHaveCount(0)
+  await expect(page.getByText(/Cleanup complete/)).toHaveCount(0)
+  expect(fixture.calls.filter(c=>c.op==='storage'&&c.expectPlan)).toHaveLength(1)
+})
+
+test('untrusted factories cannot inspect, qualify, maintain or clean machines',async({page,fixture})=>{
+  fixture.workspace.access.trusted=false
+  fixture.workspace.access.allIn=false
+  fixture.snapshot.all_in=false
+  await page.goto('/')
+  for(const name of ['Models','Updates','Compute']){
+    await visit(page,name)
+    await expect(page.getByRole('heading',{name,level:1})).toBeVisible()
+    await expect(page.getByRole('main').getByRole('button',{name:'Review access'})).toBeVisible()
+  }
+  expect(fixture.calls.filter(c=>!['bootstrap','catalog','snapshot'].includes(c.op))).toEqual([])
+})

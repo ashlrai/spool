@@ -409,7 +409,7 @@ fn write_task(root: &Path, task: &Value, live: bool) -> Result<PathBuf> {
         &json!({
             "version":1, "family":task["family"], "goal":goal, "root":".",
             "files":["solution.py"], "writable":["solution.py"],
-            "verify":["python3","-I","-S",root.join("check.py"),fixture],
+            "verify":[crate::transport::PYTHON,"-I","-S",root.join("check.py"),fixture],
             "verify_files":[root.join("check.py"),fixture],
             "budget":3, "timeout_ms":if live {120000} else {10000}
         }),
@@ -422,7 +422,7 @@ fn demo_pool(root: &Path, model: Option<&str>, port: Option<u16>) -> Result<Pool
     let rule = |name: &str| {
         json!({
             "group":"cpu","units":1,"context_bytes":32768,"probe":true,
-            "command":["python3","-I","-S",root.join("worker.py"),name]
+            "command":[crate::transport::PYTHON,"-I","-S",root.join("worker.py"),name]
         })
     };
     let mut resources = Map::from([("quick".into(), rule("quick"))]);
@@ -439,7 +439,7 @@ fn demo_pool(root: &Path, model: Option<&str>, port: Option<u16>) -> Result<Pool
             "model".into(),
             json!({
                 "group":"cpu","units":3,"context_bytes":32768,"probe":true,
-                "command":["python3","-I",root.join("adapter.py"),provider,"--model",model,
+                "command":[crate::transport::PYTHON,"-I",root.join("adapter.py"),provider,"--model",model,
                            "--port",port.unwrap_or(11434).to_string()]
             }),
         );

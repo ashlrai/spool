@@ -1,13 +1,57 @@
-//! Supervision for trusted, operator-configured commands. A process group
-//! handles ordinary descendants, but does not sandbox code or cancel remote jobs.
+//! Supervision for trusted, operator-configured commands. Process groups and
+//! Windows jobs cover ordinary descendants. They cannot sandbox code or cancel remote jobs.
 
 use anyhow::{Context, Result, ensure};
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
+
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::wait_stdio;
+
+// Use the standard local installer name when generating commands. Literal
+// commands supplied by operators, including SSH argv, are never rewritten.
+pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
+// Do not look in the caller's working directory, honor shell aliases, or
+// resolve an implicit Windows command extension such as .cmd or .bat.
+pub(crate) fn isolated_python(script: &'static str) -> Option<Command> {
+    use std::env;
+    let name = format!("{}{}", PYTHON, env::consts::EXE_SUFFIX);
+    for dir in env::split_paths(&env::var_os("PATH")?).filter(|d| d.is_absolute()) {
+        let Ok(bin) = dir.join(&name).canonicalize() else {
+            continue;
+        };
+        let Ok(meta) = bin.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                continue;
+            }
+        }
+        #[cfg(windows)]
+        if !bin
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            continue;
+        }
+        let mut cmd = Command::new(bin);
+        cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", script])
+            .env_clear();
+        #[cfg(windows)]
+        cmd.env("SystemRoot", env::var_os("SystemRoot")?);
+        return Some(cmd);
+    }
+    None
+}
 
 // Serde also accepts positional arrays for structs. Wire replies must
 // always name their fields, even if the array would decode successfully.
@@ -22,62 +66,6 @@ pub struct Output {
     pub success: bool,
     pub code: Option<i32>,
     pub stdout: Vec<u8>,
-}
-
-struct Group {
-    child: Child,
-    stopped: bool,
-}
-
-impl Group {
-    fn exited(&self) -> io::Result<bool> {
-        // Observe without reaping. The leader's PID must remain reserved until
-        // the last group signal, even if a background process holds stdout.
-        // SAFETY: waitid gets writable, zeroed storage for one siginfo_t.
-        // With WNOHANG, si_pid remains zero when there is no status to read.
-        unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            if libc::waitid(
-                libc::P_PID,
-                self.child.id() as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            ) < 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(info.si_pid() != 0)
-        }
-    }
-
-    fn stop(&mut self) {
-        if self.stopped {
-            return;
-        }
-        // SAFETY: process_group(0) created this dedicated group at spawn.
-        // The child has not been reaped, so the ID cannot be reused yet.
-        unsafe { libc::killpg(self.child.id() as libc::pid_t, libc::SIGKILL) };
-        self.stopped = true;
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        self.stop();
-        let _ = self.child.wait();
-    }
-}
-
-fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
-    let fd = pipe.as_raw_fd();
-    // SAFETY: the borrowed pipe keeps its descriptor live for both calls.
-    unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
 }
 
 /// A probe shares the exact route with dispatch. No mission bytes are
@@ -98,7 +86,7 @@ pub fn worker(r: &crate::spec::Resource, request: Option<(&[u8], u64)>) -> Resul
         ];
         env = vec!["HOME".into(), "SSH_AUTH_SOCK".into()];
     }
-    argv.extend(r.command.clone());
+    argv.extend(crate::models::command(r)?);
     let (input, timeout_ms, limit) = match request {
         Some((input, timeout)) => (input, timeout, crate::spec::MAX),
         None => {
@@ -114,135 +102,97 @@ pub fn worker(r: &crate::spec::Resource, request: Option<(&[u8], u64)>) -> Resul
 pub fn invoke(
     argv: &[String],
     cwd: &Path,
-    mut input: &[u8],
+    input: &[u8],
     timeout_ms: u64,
     limit: usize,
     pass_env: &[String],
 ) -> Result<Output> {
+    run(command(argv, cwd, pass_env)?, input, timeout_ms, limit)
+}
+
+/// Suppress repository discovery and machine-specific configuration in the
+/// disposable trees used to generate and round-trip a verified patch.
+pub fn invoke_git(
+    argv: &[String],
+    cwd: &Path,
+    input: &[u8],
+    timeout_ms: u64,
+    limit: usize,
+) -> Result<Output> {
+    ensure!(argv.first().is_some_and(|s| s == "git"), "expected git");
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut cmd = command(argv, cwd, &[])?;
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null)
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_DIR", null);
+    run(cmd, input, timeout_ms, limit)
+}
+
+fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Result<Command> {
     let program = argv
         .first()
         .filter(|s| !s.is_empty())
         .context("empty command")?;
-    ensure!(timeout_ms > 0, "command timeout must be positive");
     let mut command = Command::new(program);
     command
         .args(&argv[1..])
         .current_dir(cwd)
         .env_clear()
-        .env(
-            "PATH",
-            std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
-        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0);
-    for key in pass_env {
-        ensure!(
-            !key.is_empty() && !key.contains(['=', '\0']),
-            "invalid environment name"
-        );
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    command.env(
+        "PATH",
+        std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
+    );
+    #[cfg(windows)]
+    for key in ["PATH", "SystemRoot"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
     }
-
-    let start = Instant::now();
-    let timeout = Duration::from_millis(timeout_ms);
-    let mut group = Group {
-        child: command.spawn().context("could not start command")?,
-        stopped: false,
-    };
-    let mut stdin = group.child.stdin.take();
-    let mut stdout = group.child.stdout.take().context("missing stdout pipe")?;
-    nonblocking(&stdout).context("configure stdout")?;
-    if let Some(writer) = &stdin {
-        nonblocking(writer).context("configure stdin")?;
-    }
-    let mut output = Vec::new();
-    let mut buffer = [0; 16384];
-    let mut eof = false;
-    loop {
-        ensure!(start.elapsed() < timeout, "command timed out");
-        let exited = match group.exited() {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            result => result.context("observe command status")?,
+    for key in pass_env {
+        // Reserved for the dedicated, pinned Slack bridge. A pool or a
+        // worker cannot opt into receiving it, even on case-insensitive hosts.
+        if key.eq_ignore_ascii_case("SPOOL_SLACK_TOKEN") {
+            continue;
+        }
+        ensure!(
+            !key.is_empty() && !key.contains(['=', '\0']),
+            "invalid environment name"
+        );
+        let value = std::env::var_os(key);
+        #[cfg(windows)]
+        let value = if key.eq_ignore_ascii_case("HOME") {
+            value.or_else(|| std::env::var_os("USERPROFILE"))
+        } else {
+            value
         };
-        if exited {
-            group.stop();
-        }
-        // Interleave both pipe directions so a worker can start emitting
-        // output before it finishes reading a large request.
-        let mut progress = false;
-        if input.is_empty() || exited {
-            stdin = None;
-        }
-        if let Some(writer) = &mut stdin {
-            match writer.write(input) {
-                Ok(0) => stdin = None,
-                Ok(n) => {
-                    input = &input[n..];
-                    progress = true;
-                }
-                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => stdin = None,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e).context("write command input"),
-            }
-        }
-        if !eof {
-            match stdout.read(&mut buffer) {
-                Ok(0) => eof = true,
-                Ok(n) => {
-                    ensure!(n <= limit - output.len(), "command output exceeds limit");
-                    output.extend_from_slice(&buffer[..n]);
-                    continue;
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e).context("read command output"),
-            }
-        }
-        if exited {
-            break;
-        }
-        if !progress {
-            // Poll in short intervals to observe leader exit even if a
-            // descendant inherits a pipe and keeps it open indefinitely.
-            let mut fds = [
-                libc::pollfd {
-                    fd: stdin.as_ref().map_or(-1, AsRawFd::as_raw_fd),
-                    events: libc::POLLOUT,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: if eof { -1 } else { stdout.as_raw_fd() },
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-            ];
-            let ms = timeout.saturating_sub(start.elapsed()).as_millis().min(10) as i32;
-            // SAFETY: both entries in fds remain live throughout poll.
-            if unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) } < 0 {
-                let e = io::Error::last_os_error();
-                if e.kind() != io::ErrorKind::Interrupted {
-                    return Err(e).context("poll command pipes");
-                }
-            }
+        if let Some(value) = value {
+            command.env(key, value);
         }
     }
-
-    let status = group.child.wait().context("reap command")?;
-    Ok(Output {
-        success: status.success(),
-        code: status.code(),
-        stdout: output,
-    })
+    Ok(command)
 }
 
-#[cfg(test)]
+pub(crate) fn run(command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
+    ensure!(timeout_ms > 0, "command timeout must be positive");
+    #[cfg(unix)]
+    {
+        unix::run(command, input, timeout_ms, limit)
+    }
+    #[cfg(windows)]
+    {
+        windows::run(command, input, timeout_ms, limit)
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     fn run(script: &str, input: &[u8], timeout: u64, limit: usize) -> Result<Output> {
         invoke(

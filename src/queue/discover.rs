@@ -2,6 +2,7 @@
 //! supplies commands, goals, recipients and file names. Diagnostics are IDs.
 use super::*;
 use crate::{Permissions, engine::Engine};
+pub(super) mod repair;
 use std::{
     collections::BTreeSet,
     sync::atomic::{AtomicBool, Ordering},
@@ -9,9 +10,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone)]
+pub(super) enum Source {
+    Profile(PathBuf),
+    Repair {
+        mission: Box<Mission>,
+        expected: String,
+    },
+}
+
+impl From<std::ffi::OsString> for Source {
+    fn from(path: std::ffi::OsString) -> Self {
+        Self::Profile(path.into())
+    }
+}
+
 #[derive(clap::Args)]
 pub struct Options {
-    pub(super) profile: PathBuf,
+    pub(super) profile: Source,
     /// Persistent budget name. Resume it across restarts.
     #[arg(long)]
     pub(super) id: String,
@@ -83,8 +99,12 @@ struct Campaign {
 
 impl Template {
     fn load(source: PathBuf) -> Result<Self> {
+        let mission = read(&source)?;
         let base = source.parent().context("missing mission directory")?;
-        let mut mission: Mission = read(&source)?;
+        Self::from_mission(&source, base, mission)
+    }
+
+    fn from_mission(source: &Path, base: &Path, mut mission: Mission) -> Result<Self> {
         mission.root = base.join(&mission.root).canonicalize()?;
         let files = mission.snapshot(base)?;
         ensure!(
@@ -101,7 +121,7 @@ impl Template {
             );
         }
         Ok(Self {
-            source,
+            source: source.into(),
             mission,
             files,
             verifier,
@@ -181,7 +201,18 @@ impl Target {
 }
 
 impl Campaign {
-    fn load(path: &Path, pool: &Pool) -> Result<Self> {
+    fn load(source: &Source, pool: &Pool) -> Result<Self> {
+        let path = match source {
+            Source::Profile(path) => path,
+            Source::Repair { mission, expected } => {
+                let t = Self::repair(mission, pool)?;
+                ensure!(
+                    t.repair_job()? == *expected,
+                    "repair inputs changed since preview"
+                );
+                return Ok(t);
+            }
+        };
         let path = path.canonicalize()?;
         let base = path.parent().context("missing profile directory")?;
         let profile: Discovery = read(&path)?;
@@ -328,10 +359,7 @@ pub(crate) fn retry_scope(engine: &Engine<'_>, rec: &Record) -> Result<Option<St
     let Some(id) = rec.id.strip_prefix("q-").filter(|id| reserved(id)) else {
         return Ok(None);
     };
-    let queue = Queue {
-        state: engine.state,
-        dir: engine.state.join("queue"),
-    };
+    let queue = Queue::new(engine.state);
     let entry = queue.get(id)?;
     ensure!(entry.matches_record(rec), "discovery receipt changed");
     let Some(grant) = Grant::bound(&queue, &entry, engine.mission.budget)? else {

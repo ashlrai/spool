@@ -10,7 +10,10 @@ use crate::{
 };
 use std::{
     collections::BTreeSet,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -75,7 +78,7 @@ impl Options {
             );
             profiles.push(discover::Options {
                 id: id.clone(),
-                profile: profile.clone(),
+                profile: discover::Source::Profile(profile.clone()),
                 plan: false,
                 for_seconds: self.for_seconds,
                 interval_seconds: self.interval_seconds.unwrap_or(30),
@@ -141,20 +144,7 @@ impl Task {
     // operation probes a worker or grants permission to dispatch it.
     fn candidates<'a>(&self, pool: &'a Pool, permissions: &Permissions) -> Result<Vec<&'a Action>> {
         let m = &self.mission;
-        let minimum = |role, writable| {
-            serde_json::to_vec(&Request {
-                version: 1,
-                role,
-                goal: &m.goal,
-                files: &self.files,
-                writable,
-                briefs: &[],
-                feedback: "",
-            })
-            .map(|bytes| bytes.len())
-        };
-        let writer = minimum("writer", &m.writable)?;
-        let reader = minimum("reader", &[])?;
+        let InputSizes { writer, reader } = InputSizes::minimum(m, &self.files)?;
         let allowed = |key: &String, bytes| {
             let r = &pool.resources[key];
             r.input_limit() >= bytes
@@ -242,6 +232,11 @@ impl Task {
         // Reconstruct the disposition from durable evidence even after a
         // verifier/transport error. Never turn a lost receipt into a retry.
         let completed = engine.resume_queued(queue, &entry.run, entry.binding.as_deref());
+        queue
+            .reviewing
+            .lock()
+            .expect("review projections")
+            .remove(&entry.run);
         if reconcile(&mut entry, &engine, options, completed.is_ok()).is_err() {
             entry.set(Status::Held, Some("checkpoint_mismatch"));
         }
@@ -347,7 +342,7 @@ impl Queue<'_> {
             let dir = run_dir(self.state, &old.run)?;
             ensure!(!dir.try_exists()?, "run directory already exists");
             fs::rename(stage.path(), &dir)?;
-            File::open(dir.parent().unwrap())?.sync_all()?;
+            sync_directory(dir.parent().unwrap())?;
         }
         if current.status != new.status
             || current.reason != new.reason
@@ -374,7 +369,7 @@ struct Slot<'a> {
     handle: thread::ScopedJoinHandle<'a, Entry>,
 }
 
-fn reserve_projection(ledger: &mut Ledger, pool: &Pool, e: &Entry, at: u64) {
+fn reserve_projection(queue: &Queue, ledger: &mut Ledger, pool: &Pool, e: &Entry, at: u64) {
     let Some(action) = e.action.as_ref().and_then(|name| pool.actions.get(name)) else {
         return;
     };
@@ -391,6 +386,14 @@ fn reserve_projection(ledger: &mut Ledger, pool: &Pool, e: &Entry, at: u64) {
     // flight have paid, but their writer still needs both a slot and quota.
     // Its stage can reuse a reader slot, so combine slots after staging.
     let reading = ledger.pending.remove(&e.run);
+    let reviewed = queue
+        .reviewing
+        .lock()
+        .expect("review projections")
+        .get(&e.run)
+        .cloned();
+    let projected = reviewed.as_ref().unwrap_or(&action.writer);
+    let writer = &pool.resources[projected].group;
     let mut project = |keys: &[String]| {
         // An active job can be between stages. Don't leave partial debits
         // if capacity changed or a stage was already charged.
@@ -399,9 +402,12 @@ fn reserve_projection(ledger: &mut Ledger, pool: &Pool, e: &Entry, at: u64) {
             *ledger = trial;
         }
     };
-    project(std::slice::from_ref(&action.writer));
+    project(std::slice::from_ref(projected));
     let mut groups = if let Some(pending) = reading {
         pending.groups
+    } else if reviewed.is_some() {
+        // The reviews joined. Their real charges already appear in the ledger.
+        vec![]
     } else {
         if !action.readers.is_empty() {
             project(&action.readers);
@@ -412,7 +418,6 @@ fn reserve_projection(ledger: &mut Ledger, pool: &Pool, e: &Entry, at: u64) {
             .map(|k| pool.resources[k].group.clone())
             .collect()
     };
-    let writer = &pool.resources[&action.writer].group;
     if !groups.contains(writer) {
         groups.push(writer.clone());
     }
@@ -433,7 +438,7 @@ fn prepare(
     opts: &Options,
     e: &Entry,
     ledger: &Ledger,
-    cache: &mut Map<health::Observation>,
+    cache: &mut Checks,
     peers: placement::Lookahead,
 ) -> Result<Option<Task>> {
     let binding = job_binding(e, &opts.permissions, opts.learn)?;
@@ -489,8 +494,12 @@ fn prepare(
             verifier: std::mem::take(&mut task.verifier),
         };
         let at = now();
-        let Ok(mut choice) = engine.choose_on(None, None, false, ledger, cache, at) else {
+        let Ok(mut choice) = engine.choose_on(None, None, false, ledger, &mut cache.live, at)
+        else {
             queue.defer(e, Status::Blocked, "no_eligible_route")?;
+            cache
+                .blocked
+                .insert(e.id.clone(), Blocked::new(&engine, ledger, at));
             return Ok(None);
         };
         if opts.learn && engine.rank_queue_choice(&mut choice, ledger, at).is_err() {
@@ -521,16 +530,99 @@ fn prepare(
     Ok(Some(task))
 }
 
-// Only clock transitions and durable capacity changes need a new probe.
-// Each distinct blocked job otherwise gets a periodic opportunity to recover.
+#[derive(Default)]
+struct Checks {
+    // Positive observations are shared only within one placement snapshot.
+    live: Map<health::Observation>,
+    blocked: Map<Blocked>,
+}
+
+// For unclaimed work, only changes to a possible recipient can lift a block.
+// Include projected debits and slots. An already-passing peer releases its
+// slot without changing the durable ledger at all.
+struct Blocked {
+    until: u64,
+    groups: Map<(u64, usize, Option<u64>)>,
+    windows: Map<(bool, Option<u64>, Option<u64>)>,
+}
+
+impl Blocked {
+    fn group(ledger: &Ledger, id: &str, at: u64) -> (u64, usize, Option<u64>) {
+        let busy = ledger
+            .pending
+            .values()
+            .flat_map(|p| &p.groups)
+            .filter(|g| *g == id)
+            .count();
+        (
+            ledger.spent.get(id).copied().unwrap_or_default(),
+            busy,
+            ledger.paused_until(id, at),
+        )
+    }
+
+    fn window(pool: &Pool, ledger: &Ledger, id: &str, at: u64) -> (bool, Option<u64>, Option<u64>) {
+        (
+            ledger.unavailable.contains(id),
+            ledger.usage.remaining(pool, id, at).ok(),
+            ledger.usage.revision(id),
+        )
+    }
+
+    fn new(engine: &Engine, ledger: &Ledger, at: u64) -> Self {
+        let pool = engine.pool;
+        let mut groups = Map::new();
+        let mut windows = Map::new();
+        for (key, resource) in &pool.resources {
+            if engine.allowed(key).is_err() {
+                continue;
+            }
+            let id = &resource.group;
+            groups
+                .entry(id.clone())
+                .or_insert_with(|| Self::group(ledger, id, at));
+            for window in pool.groups[id].windows.iter().chain(&resource.windows) {
+                windows
+                    .entry(window.clone())
+                    .or_insert_with(|| Self::window(pool, ledger, window, at));
+            }
+        }
+        let until = windows
+            .keys()
+            .filter_map(|id| ledger.usage.window_deadline(pool, id, at, 0))
+            .chain(groups.keys().filter_map(|id| ledger.paused_until(id, at)))
+            .chain(groups.keys().filter_map(|id| pool.groups[id].expires_at))
+            .filter(|&end| end > at)
+            .fold(at.saturating_add(30), u64::min);
+        Self {
+            until,
+            groups,
+            windows,
+        }
+    }
+
+    fn changed(&self, pool: &Pool, ledger: &Ledger, at: u64) -> bool {
+        at >= self.until
+            || self
+                .groups
+                .iter()
+                .any(|(id, old)| *old != Self::group(ledger, id, at))
+            || self
+                .windows
+                .iter()
+                .any(|(id, old)| *old != Self::window(pool, ledger, id, at))
+    }
+}
+
+// Paused handoffs use the pre-dispatch durable fingerprint. Their next
+// eligible writer can differ from the original team after a quota stop.
 struct Wait {
     ledger: String,
     until: u64,
 }
 
 impl Wait {
-    fn from_ledger(pool: &Pool, ledger: &Ledger, fingerprint: &str) -> Self {
-        let at = now();
+    fn from_ledger(pool: &Pool, ledger: &Ledger, fingerprint: &str, at: u64) -> Self {
         let until = pool
             .windows
             .keys()
@@ -632,6 +724,18 @@ struct Drain {
     finished: usize,
 }
 
+const MAX_PRODUCERS: usize = 4;
+
+// Wake the scheduler on success, early return and unwind. Never block a
+// child during scope teardown. Joining the handle still determines the result.
+struct Completion<'a>(&'a mpsc::SyncSender<thread::ThreadId>);
+
+impl Drop for Completion<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.try_send(thread::current().id());
+    }
+}
+
 fn consume(
     queue: &Queue,
     pool: &Pool,
@@ -650,6 +754,7 @@ fn consume(
     let timed = opts.for_seconds != 0;
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());
     let mut meter_keys = Map::new();
+    let mut cache = Checks::default();
     let mut checked = Map::<Wait>::new();
     let mut paused = BTreeSet::new();
     // During a single drain, resume a contended handoff only after a
@@ -662,12 +767,19 @@ fn consume(
     let mut final_rescan = false;
     let mut finished = 0usize;
     let mut inbox = advance::inbox::Inbox::default();
+    let (sender, notices) = mpsc::sync_channel(usize::from(opts.jobs) + MAX_PRODUCERS);
     thread::scope(|scope| -> Result<()> {
         let mut active: Vec<Slot> = Vec::new();
         let mut producers: Vec<(String, thread::ScopedJoinHandle<'_, Result<()>>)> = vec![];
+        let signal = &sender;
+        let mut ready = Vec::new();
         loop {
+            // A notice can arrive just before is_finished() changes. Join
+            // the precise thread even if the same job resumes in a new one.
+            ready.extend(notices.try_iter());
             for i in (0..producers.len()).rev() {
-                if producers[i].1.is_finished() {
+                let handle = &producers[i].1;
+                if handle.is_finished() || ready.contains(&handle.thread().id()) {
                     let (_, handle) = producers.swap_remove(i);
                     handle
                         .join()
@@ -676,7 +788,8 @@ fn consume(
                 }
             }
             for i in (0..active.len()).rev() {
-                if active[i].handle.is_finished() {
+                let handle = &active[i].handle;
+                if handle.is_finished() || ready.contains(&handle.thread().id()) {
                     let slot = active.swap_remove(i);
                     let receipt = slot
                         .handle
@@ -710,11 +823,18 @@ fn consume(
                             }
                         }
                     }
-                    // A released slot can unblock an unstarted job. A paused
-                    // peer needs a capacity change or its own clock deadline.
+                    // Preserve only paused handoffs here. Unclaimed jobs
+                    // compare their own projected capacity on the next scan.
                     checked.retain(|id, _| paused.contains(id));
                     next_scan = Instant::now();
                 }
+            }
+            ready.clear();
+            // A sibling can finish while earlier receipts become durable.
+            // Drain those completions before making a placement decision.
+            if let Ok(id) = notices.try_recv() {
+                ready.push(id);
+                continue;
             }
             if active.is_empty() {
                 waiting_for_peer.clear();
@@ -733,7 +853,7 @@ fn consume(
                 next_scan = Instant::now() + Duration::from_millis(500);
                 // Keep local verifier latency off the dispatch thread. At most
                 // one generation per plan can be in production at a time.
-                if producers.len() < 4 {
+                if producers.len() < MAX_PRODUCERS {
                     for id in inbox.ready(queue, &digest, &mut skipped)? {
                         if producers.iter().any(|(name, _)| name == &id) {
                             continue;
@@ -742,6 +862,7 @@ fn consume(
                         producers.push((
                             id,
                             scope.spawn(move || {
+                                let _notice = Completion(signal);
                                 advance::inbox::step(
                                     queue,
                                     pool,
@@ -752,7 +873,7 @@ fn consume(
                                 )
                             }),
                         ));
-                        if producers.len() == 4 {
+                        if producers.len() == MAX_PRODUCERS {
                             break;
                         }
                     }
@@ -762,6 +883,7 @@ fn consume(
                 for e in queue.entries(&terminal)?.0 {
                     if !e.resumable() {
                         meter_keys.remove(&e.id);
+                        cache.blocked.remove(&e.id);
                         if e.status != Status::Held {
                             terminal.insert(e.id.clone());
                             checked.remove(&e.id);
@@ -804,12 +926,12 @@ fn consume(
                     let project = |observed: &Ledger, slots: &[Slot<'_>]| {
                         let mut ledger = observed.clone();
                         for slot in slots {
-                            reserve_projection(&mut ledger, pool, &slot.entry, now());
+                            reserve_projection(queue, &mut ledger, pool, &slot.entry, now());
                         }
                         ledger
                     };
                     let mut ledger = project(&observed, &active);
-                    let mut cache = Map::new();
+                    cache.live.clear();
                     let interrupted = || -> Result<bool> {
                         Ok((timed && Instant::now() >= end)
                             || cancelled.load(Ordering::Acquire)
@@ -840,22 +962,31 @@ fn consume(
                                 if fingerprint != actual {
                                     actual = fingerprint;
                                     ledger = project(&observed, &active);
-                                    cache.clear();
+                                    cache.live.clear();
                                 }
                                 if interrupted()? {
                                     break;
                                 }
                             }
                         }
-                        if matches!(e.status, Status::Blocked | Status::Paused)
-                            && checked
+                        let at = now();
+                        if e.status == Status::Blocked
+                            && !ledger.pending.contains_key(&e.run)
+                            && cache
+                                .blocked
                                 .get(&e.id)
-                                .is_some_and(|wait| wait.ledger == actual && now() < wait.until)
+                                .is_some_and(|wait| !wait.changed(pool, &ledger, at))
                         {
                             continue;
                         }
-                        let wait = Wait::from_ledger(pool, &ledger, &actual);
-                        checked.insert(e.id.clone(), wait);
+                        if e.status == Status::Paused
+                            && checked
+                                .get(&e.id)
+                                .is_some_and(|wait| wait.ledger == actual && at < wait.until)
+                        {
+                            continue;
+                        }
+                        cache.blocked.remove(&e.id);
                         let peers = placement::Lookahead {
                             entries: jobs.as_slice(),
                             slots: usize::from(opts.jobs) - active.len(),
@@ -878,6 +1009,7 @@ fn consume(
                             }
                             continue;
                         };
+                        checked.insert(e.id.clone(), Wait::from_ledger(pool, &ledger, &actual, at));
                         let resume_group = if e.status == Status::Paused && opts.permissions.all_in
                         {
                             task.resume_group(pool, opts, &ledger).unwrap_or_default()
@@ -908,12 +1040,15 @@ fn consume(
                             continue;
                         }
                         meter_keys.remove(&e.id);
-                        reserve_projection(&mut ledger, pool, &task.entry, now());
+                        reserve_projection(queue, &mut ledger, pool, &task.entry, now());
                         active.push(Slot {
                             entry: task.entry.clone(),
                             releases_at_start: releases,
                             resume_group,
-                            handle: scope.spawn(move || task.execute(queue, pool, opts)),
+                            handle: scope.spawn(move || {
+                                let _notice = Completion(signal);
+                                task.execute(queue, pool, opts)
+                            }),
                         });
                         started = true;
                     }
@@ -925,9 +1060,13 @@ fn consume(
                         && refresh
                         && active.is_empty()
                         && !final_rescan
-                        && checked.iter().any(|(id, w)| {
-                            !paused.contains(id) && (actual != w.ledger || now() >= w.until)
-                        })
+                        && (cache
+                            .blocked
+                            .values()
+                            .any(|w| w.changed(pool, &ledger, now()))
+                            || checked.iter().any(|(id, w)| {
+                                !paused.contains(id) && (actual != w.ledger || now() >= w.until)
+                            }))
                         && !interrupted()?
                     {
                         final_rescan = true;
@@ -939,8 +1078,8 @@ fn consume(
             if active.is_empty() && producers.is_empty() && (!timed || Instant::now() >= end) {
                 break;
             }
-            if !started {
-                thread::sleep(Duration::from_millis(75));
+            if !started && let Ok(id) = notices.recv_timeout(Duration::from_millis(75)) {
+                ready.push(id);
             }
         }
         Ok(())
@@ -950,4 +1089,47 @@ fn consume(
         stopping,
         finished,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_completion_notice_preserves_child_errors_and_panics() {
+        let (sender, notices) = mpsc::sync_channel(1);
+        thread::scope(|scope| {
+            let failed = scope.spawn(|| {
+                let _notice = Completion(&sender);
+                Err::<(), _>("check failed")
+            });
+            let id = failed.thread().id();
+            assert_eq!(failed.join().unwrap(), Err("check failed"));
+            assert_eq!(notices.try_recv(), Ok(id));
+
+            let panicked = scope.spawn(|| {
+                let _notice = Completion(&sender);
+                panic!("worker stopped");
+            });
+            let id = panicked.thread().id();
+            assert!(panicked.join().is_err());
+            assert_eq!(notices.try_recv(), Ok(id));
+        });
+    }
+
+    #[test]
+    fn a_full_notification_channel_cannot_strand_a_worker_at_shutdown() {
+        let (sender, notices) = mpsc::sync_channel(1);
+        sender.try_send(thread::current().id()).unwrap();
+        let (finished, result) = mpsc::channel();
+        let child = thread::spawn(move || {
+            drop(Completion(&sender));
+            finished.send(()).unwrap();
+        });
+        let status = result.recv_timeout(Duration::from_secs(5));
+        // Unblock a regressed sender before asserting so this test stays bounded.
+        drop(notices);
+        child.join().unwrap();
+        assert_eq!(status, Ok(()));
+    }
 }

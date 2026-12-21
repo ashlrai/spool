@@ -1,0 +1,211 @@
+//! Read only leader-bound turns. A queue job may share a pool and a writer,
+//! but its private mission and candidate must never appear in a conversation.
+use super::*;
+use crate::spec::MAX;
+use std::{fs::File, time::SystemTime};
+
+pub(super) fn checkpoint<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= (MAX * 4) as u64,
+        "invalid leader checkpoint"
+    );
+    object(&fs::read(path)?).context("invalid leader checkpoint")
+}
+
+fn terminal(r: &Record) -> bool {
+    matches!(r.status.as_str(), "verified" | "failed")
+}
+
+// Completions are immutable. Record a separate digest for the entire receipt,
+// including events and private replies. Mutable turns stay resumable through
+// the engine's original input binding and outstanding reservation checks.
+pub(super) fn save_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()> {
+    if s.pool_sha256.is_some() && terminal(r) {
+        let path = dir.join("lead-completion.json");
+        if !path.try_exists()? {
+            save(&path, &json!({"version":1,"sha256":hash(r)?}))?;
+        }
+        verify_completion(r, dir, s)?;
+    }
+    Ok(())
+}
+
+pub(super) fn verify_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()> {
+    let path = dir.join("lead-completion.json");
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let proof: Value = checkpoint(&path)?;
+    ensure!(
+        s.pool_sha256.is_some()
+            && terminal(r)
+            && proof == json!({"version":1,"sha256":hash(r)?})
+            && fs::read(dir.join("record.json"))? == serde_json::to_vec_pretty(r)?,
+        "leader receipt changed"
+    );
+    Ok(())
+}
+
+fn status(dir: &Path, r: &Record, ledger: &Ledger) -> Result<(&'static str, u64)> {
+    let hold = ledger.pending.get(&r.id);
+    let units = hold.map_or(r.units, |h| h.total_units);
+    let status = match r.status.as_str() {
+        "verified" if hold.is_none() => "verified",
+        "failed" if hold.is_none() => "failed",
+        "abandoned" if hold.is_none() => "abandoned",
+        "uncertain" if hold.is_some() => "uncertain",
+        "running" | "paused" if r.status == "running" || hold.is_none() => {
+            // A leftover lock file alone says nothing about liveness.
+            let file = File::open(dir.join("lock"))?;
+            match file.try_lock_shared() {
+                Err(fs::TryLockError::WouldBlock) => "running",
+                Err(fs::TryLockError::Error(err)) => return Err(err.into()),
+                Ok(()) if hold.is_some_and(|h| !h.confirmed(r)) => "uncertain",
+                Ok(()) if r.status == "paused" => "paused",
+                Ok(()) => "interrupted",
+            }
+        }
+        _ => anyhow::bail!("invalid leader status"),
+    };
+    Ok((status, units))
+}
+
+fn project(
+    pool: &Pool,
+    pool_hash: &str,
+    ledger: &Ledger,
+    dir: &Path,
+    id: &str,
+    include_text: bool,
+) -> Result<Option<(u64, SystemTime, Value)>> {
+    let path = dir.join("record.json");
+    let s: Snapshot = checkpoint(&dir.join("lead.json"))?;
+    if s.pool_sha256.as_ref().is_some_and(|h| h != pool_hash) {
+        return Ok(None);
+    }
+    let r: Record = checkpoint(&path)?;
+    if s.pool_sha256.is_none() && r.pool_sha256 != pool_hash {
+        return Ok(None);
+    }
+    ensure!(
+        r.id == id
+            && r.pool_sha256 == pool_hash
+            && r.batch_sha256 == Some(s.binding(id, r.all_in(), r.live)?)
+            && pool
+                .actions
+                .get(&r.action)
+                .is_some_and(|a| a.readers.is_empty() && s.resources.contains(&a.writer))
+            && r.events
+                .iter()
+                .enumerate()
+                .all(|(seq, e)| e["run"] == id && e["seq"] == seq),
+        "invalid leader binding"
+    );
+    let plan = r.events.first().context("missing leader plan")?;
+    let d = &plan["detail"];
+    ensure!(
+        plan["event"] == "plan"
+            && d["input_sha256"] == r.input_sha256
+            && d["pool_sha256"] == pool_hash
+            && d["action"] == r.action
+            && d["policy_sha256"] == r.policy_sha256
+            && d["live"] == r.live,
+        "invalid leader plan"
+    );
+    if terminal(&r) && s.pool_sha256.is_some() {
+        ensure!(
+            dir.join("lead-completion.json").try_exists()?,
+            "missing completed leader receipt"
+        );
+    }
+    verify_completion(&r, dir, &s)?;
+    let (state, units) = status(dir, &r, ledger)?;
+    let (writer, handoffs) = r.route();
+    let last = r.events.last().context("missing leader event")?;
+    let at = last["at"].as_u64().context("missing leader time")?;
+    ensure!(
+        units <= u64::from(s.budget)
+            && writer.is_none_or(|w| s.resources.iter().any(|id| id == w))
+            && ((state == "verified") == r.candidate_sha256.is_some()),
+        "invalid leader result"
+    );
+    if state == "verified" {
+        ensure!(
+            last["event"] == "check"
+                && last["detail"]["passed"] == true
+                && last["detail"]["snapshot_sha256"].as_str() == r.candidate_sha256.as_deref(),
+            "invalid leader verification"
+        );
+    }
+    let files = s.files()?;
+    // The verifier includes this executable's path. A different installation
+    // may read a turn without being able to continue its exact mission.
+    let resume = if matches!(state, "paused" | "interrupted")
+        && s.grants.is_empty()
+        && !id.starts_with('-')
+        && r.input_sha256 == hash(&(&s.mission()?, &files, &Map::<String>::new()))?
+    {
+        Some(json!({"allIn":r.all_in(), "live":r.live}))
+    } else {
+        None
+    };
+    let value = receipt(&r, dir, files)?;
+    let mut row = json!({"id":id,"at":at,"status":state,"units":units,"writer":writer,
+        "handoffs":handoffs,"action":value["action"],"resume":resume});
+    if include_text {
+        row["message"] = json!(s.request.message);
+        row["answer"] = value["answer"].clone();
+    }
+    Ok(Some((
+        at,
+        path.metadata()?
+            .modified()
+            .unwrap_or(SystemTime::UNIX_EPOCH),
+        row,
+    )))
+}
+
+pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) -> Result<Value> {
+    let runs = state.join("runs");
+    let mut unreadable = 0usize;
+    let mut turns = std::collections::BTreeMap::new();
+    if runs.try_exists()? {
+        ensure!(runs.symlink_metadata()?.is_dir(), "invalid run directory");
+        let ledger = Ledger::load(state)?;
+        let revision = hash(pool)?;
+        for file in fs::read_dir(runs)? {
+            let file = file?;
+            let Ok(id) = file.file_name().into_string() else {
+                continue;
+            };
+            if !file.file_type()?.is_dir() || identifier(&id).is_err() {
+                continue;
+            }
+            let dir = file.path();
+            match dir.join("lead.json").symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    unreadable += 1;
+                    continue;
+                }
+                Ok(_) => {}
+            }
+            // Never include a parser diagnostic or a corrupt turn's ID.
+            match project(pool, &revision, &ledger, &dir, &id, include_text) {
+                Err(_) => unreadable += 1,
+                Ok(None) => {}
+                Ok(Some((at, modified, row))) => {
+                    turns.insert((at, modified, id), row);
+                    if turns.len() > limit {
+                        turns.pop_first();
+                    }
+                }
+            }
+        }
+    }
+    Ok(
+        json!({"version":1, "turns":turns.into_values().rev().collect::<Vec<_>>(),
+        "unreadable":unreadable}),
+    )
+}

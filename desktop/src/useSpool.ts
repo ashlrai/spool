@@ -1,0 +1,224 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { invoke } from '@tauri-apps/api/core'
+import type { Access, Catalog, Control, Draft, Factory, History, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
+import { leaderRouting } from './model'
+
+function dispatch<T>(token:string,request:Operation){
+  return invoke<T>('dispatch',{token,request})
+}
+const seconds=()=>Math.floor(Date.now()/1000)
+const errorText=(e:unknown)=>e instanceof Error ? e.message : String(e)
+const emptyHistory: History = {turns:[],unreadable:0}
+
+// An offline snapshot can update the queue while a live probe is in progress.
+// Keep a brief record of fresh probe evidence, with its original timestamp.
+function retainProbes(now: Snapshot, prev: Snapshot|null) {
+  if(!prev || prev.pool_sha256!==now.pool_sha256 || now.live || prev.all_in!==now.all_in)return now
+  for(const [id,worker] of Object.entries(now.workers)){
+    const old=prev.workers[id]?.observation
+    if(old&&old.checked_at>now.as_of-90)worker.observation=old
+  }
+  return now
+}
+
+export function useSpool(){
+  const [session,setSession]=useState<Workspace|null>(null)
+  const [loading,setLoading]=useState(true)
+  const [catalog,setCatalog]=useState<Catalog|null>(null)
+  const [snapshot,setSnapshot]=useState<Snapshot|null>(null)
+  const [history,setHistory]=useState<History>(emptyHistory)
+  const [sheet,setSheet]=useState<Sheet|null>(null)
+  const [page,setPage]=useState<Page>('overview')
+  const [panel,setPanel]=useState(window.innerWidth>=1140)
+  const [theme,setTheme]=useState(()=>localStorage.getItem('theme')??(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))
+  const [notice,setNotice]=useState('')
+  const [error,setError]=useState('')
+  const [readError,setReadError]=useState('')
+  const [now,setNow]=useState(seconds)
+  const [working,setWorking]=useState(false)
+  const [refreshing,setRefreshing]=useState(false)
+  const [refreshAt,setRefreshAt]=useState<number|null>(null)
+  const [chosen,setChosen]=useState<string[]|null>(null)
+  const [pending,setPending]=useState<{id:string;message:string}|null>(null)
+  const [sending,setSending]=useState(false)
+  const [query,setQuery]=useState('')
+  const [pendingOp,setPendingOp]=useState(false)
+  const active=useRef('')
+  const epoch=useRef(0)
+  const inAction=useRef(false)
+  const refreshingRef=useRef(false)
+  const workingRef=useRef(false)
+  const asking=useRef(false)
+  const lastLive=useRef(0)
+  const token=session?.token??''
+  const leaders=snapshot?leaderRouting(snapshot,chosen):[]
+  const call=useCallback(<T,>(request:Operation)=>dispatch<T>(token,request),[token])
+  const report=useCallback((e:unknown)=>{setNotice('');setError(errorText(e))},[])
+  const tell=useCallback((txt:string)=>{setError('');setNotice(txt)},[])
+  const navigate=useCallback((p:Page)=>{setPage(p);setSheet(null);setQuery('')},[])
+  const close=useCallback(()=>{setSheet(null)},[])
+  const open=useCallback((value:Sheet)=>{setError('');setSheet(value)},[])
+
+  useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem('theme',theme)},[theme])
+  useEffect(()=>{if(notice){const t=setTimeout(()=>setNotice(''),4400);return()=>clearTimeout(t)}},[notice])
+  useEffect(()=>{
+    const t=setInterval(()=>{if(!document.hidden)setNow(seconds())},1000)
+    return()=>clearInterval(t)
+  },[])
+
+  const select=useCallback((ws:Workspace,reset=true)=>{
+    epoch.current++
+    active.current=ws.token
+    setSession(ws)
+    setError('');setReadError('');setNotice('')
+    setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(null)
+    setRefreshAt(null);lastLive.current=0
+    if(reset)navigate('overview')
+    try {
+      const list=JSON.parse(localStorage.getItem('route:'+ws.token)??'null')
+      if(Array.isArray(list)&&list.every(x=>typeof x==='string'))setChosen(list)
+    } catch { /* Use the operator's default order. */ }
+  },[navigate])
+  useEffect(()=>{
+    let mounted=true
+    dispatch<Catalog>('' ,{op:'catalog'}).then(c=>{if(mounted)setCatalog(c)}).catch(report)
+    dispatch<Workspace|null>('',{op:'bootstrap'}).then(ws=>{if(mounted&&ws)select(ws)})
+      .catch(report).finally(()=>{if(mounted)setLoading(false)})
+    return()=>{mounted=false}
+  },[select,report])
+
+  const pullHistory=useCallback(async()=>{
+    if(!session?.access.trusted)return
+    const generation=epoch.current
+    const updated=await call<History>({op:'history'})
+    if(epoch.current===generation)setHistory(updated)
+  },[call,session])
+  const pull=useCallback(async(refresh=false)=>{
+    if(!session||active.current!==token)return
+    const generation=epoch.current
+    if(refresh){
+      if(!session.access.trusted){open({type:'access'});return}
+      if(refreshingRef.current)return
+      refreshingRef.current=true;setRefreshing(true)
+      lastLive.current=seconds()
+    }
+    try{
+      const result=await call<Snapshot>({op:'snapshot',refresh})
+      if(generation!==epoch.current)return
+      setSnapshot(prev=>prev&&prev.as_of>result.as_of?prev:retainProbes(result,prev))
+      setReadError('');setNow(seconds())
+      if(refresh)setRefreshAt(result.as_of)
+    }catch(e){
+      if(generation===epoch.current){
+        if(refresh)report(e)
+        else setReadError(errorText(e))
+      }
+    }finally{
+      if(refresh){refreshingRef.current=false;setRefreshing(false)}
+    }
+  },[call,session,token,open,report])
+  useEffect(()=>{
+    if(!session)return
+    let done=false
+    let timer:ReturnType<typeof setTimeout>
+    let checking=false
+    async function tick(){
+      if(done||checking)return
+      clearTimeout(timer)
+      checking=true
+      if(!document.hidden){
+        await pull()
+        if(!done && session?.access.autoRefresh && !workingRef.current && seconds()-lastLive.current>=60)void pull(true)
+      }
+      checking=false
+      if(!done)timer=setTimeout(tick,workingRef.current||asking.current?1300:3500)
+    }
+    const visible=()=>{if(!document.hidden){setNow(seconds());void tick()}}
+    void tick()
+    void pullHistory().catch(report)
+    document.addEventListener('visibilitychange',visible)
+    return()=>{done=true;clearTimeout(timer);document.removeEventListener('visibilitychange',visible)}
+  },[session,pull,pullHistory,report])
+
+  const perform=useCallback(async(fn:()=>Promise<void>)=>{
+    if(inAction.current)return
+    inAction.current=true
+    setPendingOp(true);setError('')
+    try{await fn()}catch(e){report(e)}finally{inAction.current=false;setPendingOp(false)}
+  },[report])
+  const requireTrust=()=>{
+    if(!session?.access.trusted){open({type:'access'});return false}
+    return true
+  }
+  const choose=()=>perform(async()=>{const ws=await call<Workspace|null>({op:'choose'});if(ws)select(ws)})
+  const practice=(challenge:string)=>perform(async()=>{
+    const ws=await call<Workspace>({op:'practice',challenge})
+    select(ws);tell('Practice case verified locally. Open Changes to inspect the result.')
+  })
+  const create=(factory:Factory)=>perform(async()=>{
+    const setup=await call<Setup|null>({op:'create',factory})
+    if(setup){select(setup.workspace);open({type:'setup',setup})}
+  })
+  const settings=(access:Access)=>perform(async()=>{
+    const ws=await call<Workspace>({op:'settings',access})
+    select(ws,false);tell('Factory settings saved on this device.')
+  })
+  const configureMaintenance=(policy:Maintenance|null)=>perform(async()=>{
+    const ws=await call<Workspace>({op:'maintenance',policy})
+    select(ws,false)
+    tell(policy?'Automatic maintenance authorized for this factory.':'Automatic maintenance disabled.')
+  })
+  const preview=(op:Extract<Operation,{op:'prepare'}>|{op:'firstMission'|'chooseMission'})=>perform(async()=>{
+    if(!requireTrust())return
+    const draft=await call<Draft|null>(op)
+    if(draft)open({type:'draft',draft})
+  })
+  const submit=(draft:Draft,id:string,priority:number)=>perform(async()=>{
+    const result=await call<{duplicate?:boolean}>({op:'submit',draft:draft.token,id,priority})
+    await pull();navigate('queue')
+    tell(result.duplicate?'This job is already in the queue.':'Job added to the queue.')
+  })
+  const control=(action:Control,id?:string)=>perform(async()=>{
+    if(!requireTrust())return
+    await call({op:'control',action,id});await pull();close()
+    tell(({pause:'Admissions paused. In-flight calls can finish.',resume:'Admissions reopened.',checkpoint:'Stopping at the next confirmed checkpoint.',drain:'Draining current jobs.',retry:'Job returned to the queue.',cancel:'Job canceled.'})[action])
+  })
+  async function work(jobs:number,duration:number){
+    if(!requireTrust()||workingRef.current)return
+    setError('');close();setWorking(true);workingRef.current=true
+    try{
+      const op=call<{finished:number}>({op:'work',jobs,seconds:duration})
+      void pull()
+      const result=await op
+      tell('Queue stopped · '+result.finished+' finished')
+    }catch(e){report(e)}finally{setWorking(false);workingRef.current=false;await pull()}
+  }
+  function saveRouting(list:string[]){
+    localStorage.setItem('route:'+token,JSON.stringify(list));setChosen(list);close()
+  }
+  async function ask(message:string,context:boolean,resume?:string){
+    if(!requireTrust()||asking.current)return false
+    if(!resume&&!leaders.length){open({type:'route'});return false}
+    if(!resume&&(!message.trim()||new TextEncoder().encode(message).length>8192)){report('Enter a message of up to 8,192 bytes.');return false}
+    const id=resume??'lead-'+crypto.randomUUID()
+    const prior=context?history.turns.filter(t=>t.status==='verified'&&t.answer&&t.message).slice(0,4).reverse()
+      .flatMap(t=>[{role:'user',text:t.message},{role:'assistant',text:t.answer!}]):[]
+    while(new TextEncoder().encode(JSON.stringify(prior)).byteLength>42000)prior.splice(0,2)
+    setError('');setPending({id,message});setSending(true);asking.current=true
+    try{
+      const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources:leaders,history:prior})
+      if(turn.status!=='verified')tell('Leader turn '+turn.status+'. Review its receipt before continuing.')
+      await pullHistory()
+      return true
+    }catch(e){report(e);await pullHistory().catch(()=>undefined);return false}
+    finally{setSending(false);setPending(null);asking.current=false;void pull()}
+  }
+  async function copy(text:string){
+    try{await navigator.clipboard.writeText(text);tell('Copied to clipboard.');return true}
+    catch{report('Clipboard access unavailable. Select the text and copy it manually.');return false}
+  }
+  return {session,loading,catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
+    sheet,open,close,refreshing,working,pendingOp,refreshAt,leaders,pending,sending,query,setQuery,navigate,
+    call,report,tell,pull,pullHistory,perform,requireTrust,choose,practice,create,settings,configureMaintenance,preview,submit,control,work,saveRouting,ask,copy}
+}
+export type App=ReturnType<typeof useSpool>

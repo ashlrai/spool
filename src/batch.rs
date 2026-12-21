@@ -60,8 +60,10 @@ pub struct Batch {
 #[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Job {
+    #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,94}$"))]
     id: String,
     mission: PathBuf,
+    #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,96}$"))]
     action: Option<String>,
 }
 

@@ -1,0 +1,1390 @@
+#!/usr/bin/env python3
+"""Inventory provider software, check official releases, or update one existing tool.
+
+    python3 -I -S upkeep.py
+    python3 -I -S upkeep.py --check --tool codex --tool claude
+    python3 -I -S upkeep.py --apply --tool codex --expect-current 0.172.0 --expect-available 0.179.0
+
+No model calls, login, app launches, or restarts. See
+docs/provider-updates.md for the supported managers and update boundaries.
+"""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import Future, TimeoutError as FutureTimeout, wait
+from dataclasses import dataclass
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import shutil
+import ssl
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+from threading import Thread
+import time
+
+PLATFORM = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
+HOME = Path.home()
+BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"), Path("/home/linuxbrew/.linuxbrew"))
+MAC_APPS = Path("/Applications")
+LIMIT = 1024 * 1024
+MAX_ARCHIVE = 768 * LIMIT
+MAX_INSTALL = 2 * 1024 * LIMIT
+VERSION = r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){1,3}"
+TOOLS = {
+    "claude": "claude-code",
+    "codex": "codex",
+    "grok": "grok-build",
+    "agy": "antigravity-cli",
+    "devin": "devin-cli",
+    "gemini": "gemini-cli",
+    "ollama": "ollama",
+    "lms": None,
+    "cursor-cli": "cursor-cli",
+}
+# Exact bundle name, identifier, signing team and optional catalog token.
+APPS = {
+    "claude-desktop": ("Claude", "com.anthropic.claudefordesktop", "Q6L2SF6YDW", "claude"),
+    "claude-duet": ("Claude Duet", "com.anthropic.aibo.macOS", "Q6L2SF6YDW", "claude-duet"),
+    "chatgpt": ("ChatGPT", "com.openai.codex", "2DC432GLL2", "chatgpt"),
+    "codex-app": ("Codex", "com.openai.codex", "2DC432GLL2", "codex-app"),
+    "devin-desktop": ("Devin", "com.exafunction.windsurf", "83Z2LHX6XW", None),
+    "grok-bot": ("Grok Bot", "com.anysphere.sand", "DCNK4UB866", "grok-bot"),
+    "chrome": ("Google Chrome", "com.google.Chrome", "EQHXZ8M8AV", "google-chrome"),
+    "lm-studio": ("LM Studio", "ai.elementlabs.lmstudio", "D65G88RHWN", "lm-studio"),
+    "cursor": ("Cursor", "com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", None),
+    "ollama": ("Ollama", "com.electron.ollama", "3MU9H2V9Y9", "ollama-app"),
+}
+NAMES = tuple(dict.fromkeys((*TOOLS, *APPS)))
+NPM = {
+    "codex": ("@openai/codex", "bin/codex.js"),
+    "gemini": ("@google/gemini-cli", "bundle/gemini.js"),
+}
+SIGNED = {
+    "claude": ("com.anthropic.claude-code", "Q6L2SF6YDW"),
+    "codex": ("codex", "2DC432GLL2"),
+    "grok": ("xai-grok-pager", "5Y6N3AJ54S"),
+    "devin": ("devin", "83Z2LHX6XW"),
+    "agy": ("cli", "EQHXZ8M8AV"),
+    "lms": ("lms", "D65G88RHWN"),
+}
+
+
+class Refusal(Exception):
+    """A fixed reason, never a command's output."""
+
+
+def require(ok, reason="identity_mismatch"):
+    if not ok:
+        raise Refusal(reason)
+
+
+def version(tool, value):
+    require(isinstance(value, str) and len(value) <= 48, "invalid_version")
+    pattern = VERSION
+    if tool == "cursor-cli":
+        pattern = r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9a-f]{7,16}"
+    if tool == "lm-studio":
+        pattern += r"(?:\+[0-9]{1,8})?"
+    require(re.fullmatch(pattern, value), "invalid_version")
+    return value
+
+
+def number(value):
+    return tuple(int(part) for part in value.split("-")[0].replace("+", ".").split("."))
+
+
+def decode(raw, *, allow_empty_error=False):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs))
+        return obj
+
+    require(len(raw) <= LIMIT)
+
+    def invalid(_):
+        raise Refusal("invalid_metadata")
+
+    result = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid)
+    require(
+        isinstance(result, dict)
+        and ("error" not in result or (allow_empty_error and result["error"] is None))
+    )
+    return result
+
+
+def bounded(path):
+    require(path.is_file() and not path.is_symlink())
+    with path.open("rb") as file:
+        data = file.read(LIMIT + 1)
+    require(len(data) <= LIMIT)
+    return data
+
+
+def background(fn, *args):
+    future = Future()
+
+    def run():
+        try:
+            future.set_result(fn(*args))
+        except Exception as exc:
+            future.set_exception(exc)
+
+    Thread(target=run, daemon=True).start()
+    return future
+
+
+def public(host, path):
+    # No ambient proxy, cookies, bearer token, user-supplied URL or redirects.
+    conn = http.client.HTTPSConnection(host, timeout=8, context=ssl.create_default_context())
+    try:
+        conn.request("GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
+        response = conn.getresponse()
+        require(response.status == 200, "release_unavailable")
+        raw = response.read(LIMIT + 1)
+        require(len(raw) <= LIMIT, "release_unavailable")
+        return raw
+    finally:
+        conn.close()
+
+
+def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=False, package_files=False):
+    # Use an empty home for every probe. Native installers alone need the
+    # user's own installation root. No inherited API keys or script options.
+    windows = PLATFORM == "windows"
+    paths = [Path(argv[0]).parent]
+    if windows:
+        system = os.environ["SYSTEMROOT"]
+        paths.append(Path(system) / "System32")
+    else:
+        paths.extend(Path(p) for p in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"))
+    child_env = dict(
+        HOME=str(cwd),
+        PATH=os.pathsep.join(map(str, paths)),
+        LC_ALL="C",
+        TERM="dumb",
+        NO_COLOR="1",
+        TMPDIR=str(cwd),
+        DISABLE_AUTOUPDATER="1",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+        CLAUDE_CONFIG_DIR=str(cwd / "claude"),
+    )
+    if windows:
+        child_env.update(SYSTEMROOT=system, USERPROFILE=str(cwd), TEMP=str(cwd), TMP=str(cwd))
+    child_env.update(env or {})
+    child = subprocess.Popen(
+        list(map(str, argv)),
+        cwd=cwd,
+        env=child_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL if mutate else subprocess.PIPE,
+        stderr=subprocess.STDOUT if include_errors else subprocess.DEVNULL,
+        bufsize=0,
+        # Spool's private state uses 077. Shared npm prefixes and staged
+        # macOS bundles need normal package read and execute permissions.
+        # Set this on the child only, never on this multithreaded adapter.
+        umask=0o022 if package_files and not windows else -1,
+        creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
+    )
+
+    def output():
+        data = bytearray()
+        while len(data) <= LIMIT:
+            chunk = child.stdout.read(min(65536, LIMIT + 1 - len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
+        return bytes(data)
+
+    try:
+        deadline = time.monotonic() + timeout
+        data = b"" if mutate else background(output).result(timeout=timeout)
+        require(
+            len(data) <= LIMIT and child.wait(timeout=max(0, deadline - time.monotonic())) == 0,
+            "command_failed",
+        )
+        return data.strip()
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+        if child.stdout is not None:
+            child.stdout.close()
+
+
+def signed(path, bundle, team, cwd):
+    requirement = (
+        f'=anchor apple generic and certificate leaf[subject.OU] = "{team}" and identifier "{bundle}"'
+    )
+    command(["/usr/bin/codesign", "--verify", "--strict", "-R" + requirement, path], cwd)
+
+
+def probed(tool, exe, cwd):
+    flags = ["--no-auto-update"] if tool == "grok" else []
+    line = command([exe, *flags, "--version"], cwd).decode("ascii").strip()
+    if tool == "lms" and re.fullmatch(r"CLI commit: [0-9a-f]{7,40}", line):
+        return None
+    patterns = {
+        "claude": rf"({VERSION}) \(Claude Code\)",
+        "codex": rf"codex-cli ({VERSION})",
+        "grok": rf"grok ({VERSION})(?: \([0-9a-f]+\))?",
+        "devin": rf"devin ({VERSION})(?: \([0-9a-f]+\))?",
+        "ollama": rf"ollama version is ({VERSION})",
+        "lms": rf"(?:lms )?({VERSION})",
+    }
+    match = re.fullmatch(patterns.get(tool, r"(\S+)"), line)
+    require(match)
+    return version(tool, match[1])
+
+
+@dataclass(frozen=True)
+class Install:
+    tool: str
+    current: str | None
+    manager: str
+    path: Path
+    prefix: Path | None = None
+    receipt: str | None = None
+
+    @property
+    def app(self):
+        return self.path.suffix == ".app"
+
+    @property
+    def package(self):
+        return APPS[self.tool][3] if self.app else TOOLS[self.tool]
+
+
+def brew_version(tool, raw):
+    # Some casks store a separate numeric build or a release hash after a comma.
+    require(isinstance(raw, str) and re.fullmatch(r"[0-9a-f.+-]{1,48}(?:,[0-9a-f]{1,64})?", raw))
+    label, _, build = raw.partition(",")
+    if tool == "lm-studio" and build:
+        label += "+" + build
+    return version(tool, label)
+
+
+def mac_app(tool):
+    title, bundle, _, token = APPS[tool]
+    path = MAC_APPS / (title + ".app")
+    if not path.exists():
+        return None
+    require(path.is_dir() and not path.is_symlink())
+    info = plistlib.loads(bounded(path / "Contents/Info.plist"))
+    require(info.get("CFBundleIdentifier") == bundle)
+    current = version(tool, info.get("CFBundleShortVersionString"))
+    if token:
+        for prefix in BREW_ROOTS:
+            folder = prefix / "Caskroom" / token
+            if folder.is_dir():
+                markers = [p for p in folder.iterdir() if p.is_dir() and not p.name.startswith(".")]
+                if len(markers) == 1 and not markers[0].is_symlink():
+                    return Install(tool, current, "homebrew-cask", path, prefix, markers[0].name)
+    return Install(tool, current, "app", path)
+
+
+def npm_install(tool, root, launcher):
+    package, suffix = NPM[tool]
+    base = root / ("node_modules" if PLATFORM == "windows" else "lib/node_modules") / package
+    require(
+        base.resolve() == base and (base / suffix).is_file() and (base / suffix).resolve() == base / suffix
+    )
+    if PLATFORM != "windows":
+        require(launcher.resolve() == base / suffix)
+    else:
+        shim = bounded(launcher).decode("utf-8").replace("\\", "/")
+        require(f"node_modules/{package}/{suffix}" in shim)
+    meta = decode(bounded(base / "package.json"))
+    require(meta.get("name") == package and meta.get("bin", {}).get(tool) == suffix)
+    return Install(tool, version(tool, meta.get("version")), "npm", launcher, root)
+
+
+def discover(tool, cwd):
+    if PLATFORM == "macos" and tool in APPS:
+        result = mac_app(tool)
+        if result or tool != "ollama":
+            return result
+    if tool not in TOOLS:
+        return desktop_package(tool, cwd)
+    name = "cursor-agent" if tool == "cursor-cli" else tool
+    windows = PLATFORM == "windows"
+    local = HOME / ".local/bin"
+    prefixes = (*BREW_ROOTS, Path("/usr"), HOME / ".local")
+    bins = [local, *(root / "bin" for root in prefixes), HOME / ".lmstudio/bin"]
+    if windows:
+        bins = [local, HOME / "AppData/Roaming/npm"]
+    # Match the active installation. Never execute an unfamiliar PATH entry.
+    active = shutil.which(name)
+    if active:
+        exe = Path(active)
+    else:
+        suffix = ".cmd" if windows and tool in NPM else ".exe" if windows else ""
+        exe = next((p / (name + suffix) for p in bins if (p / (name + suffix)).is_file()), None)
+    if exe is None:
+        return None
+    require(exe.is_absolute() and exe.parent in bins and exe.is_file(), "unrecognized_path")
+    real = exe.resolve(strict=True)
+    if windows and tool in NPM and exe.parent == bins[1]:
+        require(exe.name.lower() == name + ".cmd" and not exe.is_symlink())
+        return npm_install(tool, exe.parent, exe)
+    if not windows:
+        for prefix in BREW_ROOTS:
+            if exe.parent != prefix / "bin" or not TOOLS[tool]:
+                continue
+            for folder, manager in (("Caskroom", "homebrew-cask"), ("Cellar", "homebrew-formula")):
+                root = prefix / folder / TOOLS[tool]
+                if real.is_relative_to(root):
+                    parts = real.relative_to(root).parts
+                    require(len(parts) >= 2 and real.name == ("gemini.js" if tool == "gemini" else name))
+                    if folder == "Cellar":
+                        require(tool in {"gemini", "ollama"}, "unsupported_manager")
+                    current = brew_version(tool, parts[0])
+                    return Install(tool, current, manager, exe, prefix, parts[0])
+        if tool in NPM:
+            return npm_install(tool, exe.parent.parent, exe)
+    if tool == "claude" and exe.parent == local:
+        versions = HOME / ".local/share/claude/versions"
+        if real.parent == versions:
+            current = version(tool, real.name.removesuffix(".exe"))
+        else:
+            # New native macOS builds sign a versioned application bundle.
+            require(PLATFORM == "macos" and real.is_relative_to(versions / "bundles"))
+            match = re.fullmatch(
+                rf"({VERSION})@[0-9a-f]{{12}}\.[0-9a-f]{{8}}/claude\.app/Contents/MacOS/claude",
+                real.relative_to(versions / "bundles").as_posix(),
+            )
+            require(match and (versions / match[1]).resolve(strict=True) == real)
+            current = version(tool, match[1])
+    elif tool == "grok" and exe.parent == local:
+        if real.parent == HOME / ".grok/bin":
+            match = re.fullmatch(rf"grok-({VERSION})(?:\.exe)?", real.name)
+        else:
+            require(real.parent == HOME / ".grok/downloads")
+            match = re.fullmatch(
+                rf"grok-(?:({VERSION})-)?{PLATFORM}-(?:aarch64|x86_64)(?:\.exe)?", real.name
+            )
+        require(match)
+        current = match[1]
+    elif tool == "cursor-cli" and real.parent.parent == HOME / ".local/share/cursor-agent/versions":
+        require(real.name == "cursor-agent")
+        return Install(tool, version(tool, real.parent.name), "native", exe)
+    elif PLATFORM == "macos" and tool in {"agy", "devin", "lms"} and real == exe:
+        signed(exe, *SIGNED[tool], cwd)
+        return Install(tool, probed(tool, exe, cwd), "native", exe)
+    else:
+        raise Refusal("unrecognized_path")
+    if PLATFORM == "macos":
+        signed(real, *SIGNED[tool], cwd)
+    observed = probed(tool, real, cwd)
+    require(not current or current == observed)
+    return Install(tool, observed, "native", exe)
+
+
+def desktop_package(tool, cwd):
+    # Native desktop stores are advisory. Do not launch an app to discover it.
+    if PLATFORM == "windows":
+        import winreg
+
+        title = APPS[tool][0]
+        key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + title
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, key) as app:
+                    require(winreg.QueryValueEx(app, "DisplayName")[0] == title)
+                    value = winreg.QueryValueEx(app, "DisplayVersion")[0]
+                    return Install(tool, version(tool, value), "system", Path(title))
+            except FileNotFoundError:
+                continue
+    elif PLATFORM == "linux":
+        deb = {
+            "chrome": "google-chrome-stable",
+            "cursor": "cursor",
+            "lm-studio": "lm-studio",
+            "claude-desktop": "claude-desktop",
+        }.get(tool)
+        if deb and Path("/usr/bin/dpkg-query").is_file():
+            try:
+                raw = command(["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Status} ${Version}", deb], cwd)
+            except Refusal:
+                return None
+            if raw.startswith(b"installed "):
+                value = raw.split()[1].decode("ascii").split("-")[0]
+                return Install(tool, version(tool, value), "system", Path(deb))
+    return None
+
+
+def catalog(install):
+    token = install.package
+    if install.manager == "homebrew-formula":
+        meta = decode(public("formulae.brew.sh", f"/api/formula/{token}.json"))
+        require(meta.get("name") == token and meta.get("tap") == "homebrew/core")
+    else:
+        meta = decode(public("formulae.brew.sh", f"/api/cask/{token}.json"))
+        require(meta.get("token") == token and meta.get("tap") == "homebrew/cask")
+    require(not any(meta.get(k) for k in ("disabled", "deprecated", "pinned")), "unsupported_package")
+    return meta
+
+
+def release(install, channel, cwd):
+    tool = install.tool
+    if install.manager == "system":
+        # A Windows or Debian application need not share the macOS build
+        # number, publisher schedule or update mechanism.
+        return None
+    if tool == "claude" and install.manager == "native":
+        value = public("downloads.claude.ai", "/claude-code-releases/" + channel)
+        return version(tool, value.decode("ascii").strip())
+    if tool == "grok" and install.manager == "native":
+        raw = command([install.path, "--no-auto-update", "update", "--check", "--json"], cwd, timeout=12)
+        info = decode(raw, allow_empty_error=True)
+        require(
+            info.get("installer") == "internal" and info.get("channel") == "stable", "unsupported_channel"
+        )
+        target = version(tool, info.get("latestVersion"))
+        require(
+            info.get("currentVersion") == install.current
+            and info.get("updateAvailable") is (number(target) > number(install.current))
+        )
+        return target
+    if install.manager == "npm":
+        name, suffix = NPM[tool]
+        meta = decode(public("registry.npmjs.org", "/" + name.replace("/", "%2f") + "/latest"))
+        require(meta.get("name") == name and meta.get("bin", {}).get(tool) == suffix)
+        return version(tool, meta.get("version"))
+    token = install.package
+    if token is None:
+        return None
+    meta = catalog(install)
+    if install.manager == "homebrew-formula":
+        return version(tool, meta["versions"]["stable"])
+    target = brew_version(tool, meta["version"])
+    if native_package(install) and number(target) > number(install.current):
+        package_source(install, target, meta)
+    return target
+
+
+def windows_images():
+    # tasklist exposes only basenames. The same CLI can also ship embedded
+    # inside a desktop app, so compare the actual executable image paths.
+    import ctypes as c
+    from ctypes import wintypes as win
+
+    kernel = c.WinDLL("kernel32")
+    kernel.OpenProcess.restype = win.HANDLE
+    ids = (win.DWORD * 32768)()
+    size = win.DWORD()
+    require(
+        kernel.K32EnumProcesses(ids, c.sizeof(ids), c.byref(size)) and 0 < size.value < c.sizeof(ids),
+        "process_state_unavailable",
+    )
+    image = c.create_unicode_buffer(32768)
+    for pid in ids[: size.value // c.sizeof(win.DWORD)]:
+        handle = win.HANDLE(kernel.OpenProcess(0x1000, False, pid))  # QUERY_LIMITED_INFORMATION
+        if handle:
+            try:
+                length = win.DWORD(len(image))
+                if kernel.QueryFullProcessImageNameW(handle, 0, image, c.byref(length)):
+                    yield image.value
+            finally:
+                kernel.CloseHandle(handle)
+
+
+def process_images(cwd):
+    # Never request arguments or environment. Both can contain private input.
+    if PLATFORM == "windows":
+        return list(windows_images())
+    if PLATFORM == "linux" and Path("/proc/self/exe").exists():
+        images = []
+        for path in Path("/proc").glob("[0-9]*/exe"):
+            try:
+                images.append(os.readlink(path).removesuffix(" (deleted)"))
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                continue
+        return images
+    raw = command(["/bin/ps", "-ww", "-axo", "comm="], cwd)
+    return raw.decode("utf-8", "replace").splitlines()
+
+
+def ensure_stopped(install, cwd):
+    paths = [install.path, install.path.resolve()]
+    aliases = {install.path.name.removesuffix(".cmd")}
+    roots = []
+    if install.app:
+        roots.append(install.path)
+        aliases.add(APPS[install.tool][0])
+        if install.tool == "lm-studio":
+            aliases.update(("lms", "llmster"))
+        if install.tool == "claude-duet":
+            aliases.add("Aibo")
+        for title in tuple(aliases):
+            aliases.update({title + " Helper", title + " Helper (Renderer)", title + " Helper (GPU)"})
+    elif install.manager == "native":
+        # Updaters can prune older versions even though PATH now points
+        # elsewhere. Include signed macOS .app bundles nested here.
+        roots.extend(
+            {
+                "claude": [HOME / ".local/share/claude/versions"],
+                "grok": [HOME / ".grok/bin", HOME / ".grok/downloads"],
+                "cursor-cli": [HOME / ".local/share/cursor-agent/versions"],
+            }.get(install.tool, [])
+        )
+    elif install.manager == "npm":
+        modules = "node_modules" if PLATFORM == "windows" else "lib/node_modules"
+        roots.append(install.prefix / modules / NPM[install.tool][0])
+    elif install.manager.startswith("homebrew-"):
+        kind = "Caskroom" if install.manager == "homebrew-cask" else "Cellar"
+        roots.append(install.prefix / kind / install.package)
+    images = process_images(cwd)
+    require(images, "process_state_unavailable")
+    for image in images:
+        path = Path(image.strip())
+        # When only a process title is available, err on the side of waiting.
+        # A complete path outside these roots belongs to a separate install.
+        if path.is_absolute():
+            busy = path in paths or any(path.is_relative_to(root) for root in roots)
+        else:
+            busy = path.name in aliases
+        if install.app and APPS[install.tool][1] + ".ShipIt" in path.parts:
+            busy = True
+        require(not busy, "process_running")
+
+
+def npm_command(install, target, cwd):
+    package, _ = NPM[install.tool]
+    prefix = install.prefix
+    if PLATFORM == "windows":
+        root = Path(os.environ["ProgramFiles"]) / "nodejs"
+        node = root / "node.exe"
+        npm = root / "node_modules/npm/bin/npm-cli.js"
+        modules = prefix / "node_modules"
+    else:
+        node = prefix / "bin/node"
+        npm = (prefix / "bin/npm").resolve(strict=True)
+        modules = prefix / "lib/node_modules"
+        require(
+            npm.is_relative_to(prefix) and npm.parts[-4:] == ("node_modules", "npm", "bin", "npm-cli.js")
+        )
+    require(node.is_file() and node.resolve().is_relative_to(node.parent.parent))
+    meta = decode(bounded(npm.parent.parent / "package.json"))
+    require(meta.get("name") == "npm" and meta.get("bin", {}).get("npm") == "bin/npm-cli.js")
+    # The npm 11 plan includes absolute paths for every change. A summary
+    # containing just counters cannot establish that global siblings survive.
+    require(number(version("npm", meta["version"]))[0] == 11, "unsupported_manager")
+    argv = [
+        node,
+        npm,
+        "install",
+        "--global",
+        "--prefix",
+        prefix,
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "--no-update-notifier",
+        "--fetch-retries=1",
+        "--fetch-timeout=20000",
+        "--userconfig",
+        cwd / "user.npmrc",
+        "--globalconfig",
+        cwd / "system.npmrc",
+        "--registry=https://registry.npmjs.org/",
+        "--json",
+        f"{package}@{target}",
+    ]
+    raw = command([*argv, "--dry-run"], cwd, timeout=40)
+    # npm prints human-readable change rows before the JSON on some releases.
+    preview, mark, body = raw.partition(b"{")
+    plan = decode(mark + body)
+    validate_npm_plan(plan, modules / package, package, install.current, target)
+    if preview.strip():
+        lines = [
+            f"{label} {row['name']} {row['version']}" for label in ("add", "remove") for row in plan[label]
+        ]
+        lines.extend(
+            f"change {row['from']['name']} {row['from']['version']} => {row['to']['version']}"
+            for row in plan["change"]
+        )
+        require(sorted(preview.decode().strip().splitlines()) == sorted(lines), "unexpected_package")
+    return argv, {}
+
+
+def validate_npm_plan(plan, root, package, current, target):
+    require(
+        set(plan) <= {"add", "added", "change", "changed", "remove", "removed", "audited", "funding"},
+        "unsupported_plan",
+    )
+
+    def location(row):
+        path = Path(row["path"])
+        require(
+            path.is_absolute() and ".." not in path.parts and path.resolve() == path, "unexpected_package"
+        )
+        require(path == root or path.is_relative_to(root / "node_modules"), "unexpected_package")
+        return path
+
+    matched = 0
+    for label in ("add", "remove", "change"):
+        rows = plan.get(label)
+        count = plan.get({"add": "added", "remove": "removed", "change": "changed"}[label])
+        require(isinstance(rows, list) and type(count) is int and len(rows) == count, "unsupported_plan")
+        for item in rows:
+            if label == "change":
+                old, new = item["from"], item["to"]
+                path = location(old)
+                require(path == location(new), "unexpected_package")
+                if path == root:
+                    require(
+                        old["name"] == new["name"] == package
+                        and old["version"] == current
+                        and new["version"] == target,
+                        "plan_changed",
+                    )
+                    matched += 1
+            else:
+                require(location(item) != root, "unexpected_package")
+    require(matched == 1, "plan_changed")
+
+
+def validate_cask(install, cask, target):
+    require(cask.get("token") == install.package and cask.get("tap") == "homebrew/cask")
+    require(brew_version(install.tool, cask["version"]) == target, "plan_changed")
+    require(cask.get("installed") == install.receipt, "plan_changed")
+    require(re.fullmatch("[a-f0-9]{64}", cask.get("sha256", "")), "unpinned_package")
+    require(not set(cask.get("depends_on", {})) - {"arch", "macos"}, "unexpected_package")
+    found = 0
+    for item in cask["artifacts"]:
+        require(
+            not set(item)
+            - {
+                "app",
+                "binary",
+                "command_wrapper",
+                "target",
+                "zap",
+                "uninstall",
+                "generate_completions_from_executable",
+            },
+            "unsupported_plan",
+        )
+        if "uninstall" in item:
+            require(install.app, "unsupported_plan")
+            bundle = APPS[install.tool][1]
+            for action in item["uninstall"]:
+                require(set(action) == {"quit"}, "unsupported_plan")
+                ids = action["quit"]
+                ids = [ids] if isinstance(ids, str) else ids
+                require(ids and set(ids) <= {bundle, bundle + ".helper"}, "unexpected_package")
+        if "app" in item:
+            require(install.app and item.get("target") == str(install.path), "unexpected_package")
+            found += 1
+        if "binary" in item or "command_wrapper" in item:
+            require(
+                not install.app
+                and item.get("target")
+                in {
+                    str(install.path),
+                    "$HOMEBREW_PREFIX/bin/" + install.path.name,
+                },
+                "unexpected_package",
+            )
+            found += 1
+    require(found == 1, "unsupported_plan")
+
+
+def brew_command(install, target, cwd):
+    cask = install.manager == "homebrew-cask"
+    kind = "--cask" if cask else "--formula"
+    token = install.package
+    brew = install.prefix / "bin/brew"
+    require(brew.is_file() and brew.resolve().is_relative_to(install.prefix))
+    env = {
+        "HOMEBREW_NO_AUTO_UPDATE": "1",
+        "HOMEBREW_NO_ANALYTICS": "1",
+        "HOMEBREW_NO_COLOR": "1",
+        "HOMEBREW_NO_INSTALL_CLEANUP": "1",
+        "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK": "1",
+        "HOMEBREW_NO_ENV_HINTS": "1",
+        "HOMEBREW_CACHE": str(cwd / "brew-cache"),
+        "NONINTERACTIVE": "1",
+    }
+    reported = command([brew, "--version"], cwd, env=env)
+    require(re.match(rb"Homebrew [5-7]\.", reported), "unsupported_manager")
+    listing = decode(command([brew, "info", "--json=v2", kind, token], cwd, env=env, timeout=25))
+    key = "casks" if cask else "formulae"
+    require(
+        len(listing[key]) == 1 and not listing.get("formulae" if cask else "casks"), "unexpected_package"
+    )
+    item = listing[key][0]
+    require(not any(item.get(k) for k in ("pinned", "disabled", "deprecated")), "unsupported_package")
+    if cask:
+        validate_cask(install, item, target)
+        raw_target = item["version"]
+    else:
+        require(item.get("name") == token and item.get("tap") == "homebrew/core")
+        require(item["versions"]["stable"] == target and not item.get("revision"), "plan_changed")
+        require(install.current in {row.get("version") for row in item["installed"]}, "plan_changed")
+        raw_target = target
+    argv = [brew, "upgrade", kind, token]
+    summary = command([*argv, "--dry-run"], cwd, env=env, timeout=30, include_errors=True).decode("utf-8")
+    validate_brew_plan(summary, token, install.receipt, raw_target)
+    return argv, env
+
+
+def validate_brew_plan(summary, name, old, target):
+    lines = [line.strip() for line in summary.splitlines() if line.strip()]
+    require(
+        len(lines) == 2
+        and re.fullmatch(
+            r"(?:==> )?Would upgrade 1 (?:requested )?outdated (?:package|formula|cask):?", lines[0]
+        )
+        and re.fullmatch(
+            re.escape(f"{name} {old} -> {target}") + r"(?: +\([0-9.]+ ?[kMGT]?B\))?", lines[1]
+        ),
+        "unexpected_package",
+    )
+
+
+# Native macOS releases use vendor artifacts. Homebrew supplies an independent
+# version and checksum only. Never execute a downloaded installer or install a
+# missing tool, change managers, or launch a desktop app.
+NATIVE_APPS = {"claude-desktop": "Claude.app", "claude-duet": "Aibo.app", "grok-bot": "Grok Bot.app"}
+
+
+def native_package(install):
+    return PLATFORM == "macos" and (
+        (install.manager == "native" and install.tool == "cursor-cli")
+        or (install.manager == "app" and install.tool in NATIVE_APPS)
+    )
+
+
+def package_source(install, target, meta):
+    require(
+        native_package(install) and brew_version(install.tool, meta["version"]) == target, "plan_changed"
+    )
+    arch = {"arm64": "arm64", "x86_64": "x64"}.get(platform.machine())
+    require(arch, "unsupported_platform")
+    requirements = meta.get("depends_on", {})
+    require(not set(requirements) - {"arch", "macos"}, "unsupported_package")
+    if requirements.get("macos"):
+        minimum = requirements["macos"]
+        require(set(minimum) == {">="} and len(minimum[">="]) == 1, "unsupported_platform")
+        minimum = minimum[">="][0]
+        require(re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum), "unsupported_platform")
+        require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
+    host = "downloads.cursor.com"
+    suffix = meta["version"].partition(",")[2]
+    if install.tool == "cursor-cli":
+        path = f"/lab/{target}/darwin/{arch}/agent-cli-package.tar.gz"
+    elif install.tool == "grok-bot":
+        extra = "_x64" if arch == "x64" else ""
+        path = f"/sand/stable/darwin-{arch}/{target}/Grok_Bot_{target}{extra}.dmg"
+    elif install.tool == "claude-desktop":
+        host = "downloads.claude.ai"
+        require(re.fullmatch("[0-9a-f]{40}", suffix), "unsupported_package")
+        path = f"/releases/darwin/universal/{target}/Claude-{suffix}.zip"
+    else:
+        host = "downloads.claude.ai"
+        require(arch == "arm64" and re.fullmatch("[0-9]{1,18}", suffix), "unsupported_platform")
+        path = f"/claude-duet/mac/builds/{suffix}/AiboMac-{target}.zip"
+    # Intel casks can expose per-OS checksums. Only one unambiguous digest
+    # for the exact same first-party URL and release is accepted.
+    hashes = {
+        entry.get("sha256")
+        for entry in [meta, *meta.get("variations", {}).values()]
+        if entry.get("url") == f"https://{host}{path}"
+        and entry.get("version", meta["version"]) == meta["version"]
+    }
+    require(len(hashes) == 1, "unsupported_package")
+    checksum = hashes.pop()
+    require(isinstance(checksum, str) and re.fullmatch("[0-9a-f]{64}", checksum), "unpinned_package")
+    return host, path, checksum
+
+
+def fetch_package(source, output, deadline):
+    host, path, expected = source
+    if path.endswith(".tar.gz"):
+        publisher = public(host, path + ".sha256").decode("ascii").strip()
+        require(publisher == f"{expected}  agent-cli-package.tar.gz", "checksum_mismatch")
+    conn = http.client.HTTPSConnection(host, timeout=15, context=ssl.create_default_context())
+    try:
+        conn.request("GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
+        response = conn.getresponse()
+        require(response.status == 200, "release_unavailable")
+        length = int(response.getheader("Content-Length", "0"))
+        require(0 < length <= MAX_ARCHIVE, "unsupported_package")
+        digest = hashlib.sha256()
+        with output.open("xb") as package:
+            while package.tell() < length:
+                require(time.monotonic() < deadline, "preflight_timeout")
+                block = response.read(min(LIMIT, length - package.tell()))
+                require(block, "release_unavailable")
+                digest.update(block)
+                package.write(block)
+        require(digest.hexdigest() == expected, "checksum_mismatch")
+    finally:
+        conn.close()
+
+
+def current_user(path, *, directory=False):
+    info = path.lstat()
+    require(info.st_uid == os.getuid() and not info.st_mode & 0o022, "permissions_mismatch")
+    require(stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+    require(path.resolve(strict=True) == path, "unrecognized_path")
+    return info
+
+
+def cursor_files(root):
+    current_user(root, directory=True)
+    for file in ["package.json", "node", "index.js", "cursor-agent"]:
+        current_user(root / file)
+    require(decode(bounded(root / "package.json")).get("name") == "@anysphere/agent-cli-runtime")
+    require(os.access(root / "node", os.X_OK) and os.access(root / "cursor-agent", os.X_OK))
+
+
+def cursor_links(install):
+    local = HOME / ".local"
+    versions = local / "share/cursor-agent/versions"
+    active = versions / install.current
+    for base in [local, local / "bin", local / "share", versions.parent, versions]:
+        current_user(base, directory=True)
+    cursor_files(active)
+    links = [local / "bin" / name for name in ("cursor-agent", "agent")]
+    require(install.path == links[0] and versions.stat().st_dev == links[0].parent.stat().st_dev)
+    for link in links:
+        info = link.lstat()
+        require(stat.S_ISLNK(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid())
+        require(link.resolve(strict=True) == active / "cursor-agent", "launcher_mismatch")
+    return links
+
+
+def extract_cursor(archive, staged):
+    # Extract only ordinary files under the vendor's single package directory.
+    # Never apply member-supplied owners, special modes or link targets.
+    with tarfile.open(archive, "r|gz") as bundle:
+        total = 0
+        for count, item in enumerate(bundle):
+            parts = item.name.split("/")
+            require(
+                count < 20_000
+                and (item.isfile() or item.isdir())
+                and parts[0] == "dist-package"
+                and all(p not in ("", ".", "..") for p in parts)
+                and not item.sparse,
+                "unsupported_package",
+            )
+            file = staged.joinpath(*parts[1:])
+            total += item.size
+            require(0 <= item.size <= total <= MAX_INSTALL, "unsupported_package")
+            if item.isdir():
+                file.mkdir(exist_ok=True)
+                file.chmod(0o755)
+            else:
+                with bundle.extractfile(item) as src, file.open("xb") as out:
+                    shutil.copyfileobj(src, out, LIMIT)
+                    require(out.tell() == item.size)
+                file.chmod(0o755 if item.mode & 0o111 else 0o644)
+    cursor_files(staged)
+
+
+def mac_policy(install, cwd):
+    require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
+    # Leave centrally managed software with IT. No profile payload or
+    # application preferences are read.
+    lines = command(["/usr/bin/profiles", "status", "-type", "enrollment"], cwd).splitlines()
+    require(lines == [b"Enrolled via DEP: No", b"MDM enrollment: No"], "managed_installation")
+    if install.app:
+        app = install.path
+        require(app == MAC_APPS / (APPS[install.tool][0] + ".app"))
+        current_user(app, directory=True)
+        parent = app.parent.stat()
+        require(
+            parent.st_uid in {0, os.getuid()}
+            and not parent.st_mode & 0o002
+            and os.access(app.parent, os.W_OK)
+            and not (app / "Contents/_MASReceipt").exists(),
+            "managed_installation",
+        )
+        require(
+            not any((p / "Caskroom" / install.package).exists() for p in BREW_ROOTS),
+            "manager_version_mismatch",
+        )
+    else:
+        cursor_links(install)
+
+
+def validate_zip(archive, expected):
+    import posixpath
+    import zipfile
+
+    # Preserve the vendor's framework symlinks with ditto. Validate every
+    # target first and reject an archive that writes through one of its links.
+    links = set()
+    names = set()
+    total = 0
+    with zipfile.ZipFile(archive) as z:
+        for item in z.infolist():
+            name = item.filename.rstrip("/")
+            parts = name.split("/")
+            total += item.file_size
+            require(
+                len(names) < 60_000
+                and name not in names
+                and total <= MAX_INSTALL
+                and parts[0] == expected
+                and all(p not in ("", ".", "..") for p in parts),
+                "unsupported_package",
+            )
+            names.add(name)
+            mode = item.external_attr >> 16
+            if stat.S_ISLNK(mode):
+                require(item.file_size < 4096 and parts[0] == expected)
+                dest = z.read(item).decode("utf-8")
+                joined = posixpath.normpath(posixpath.join(posixpath.dirname(name), dest))
+                require(joined.startswith(expected + "/") and "\0" not in dest, "unsupported_package")
+                links.add(name)
+            else:
+                require(stat.S_ISREG(mode) or stat.S_ISDIR(mode), "unsupported_package")
+    for name in names:
+        require(not any(p.as_posix() in links for p in Path(name).parents), "unsupported_package")
+
+
+def stage_app(install, archive, stage, cwd):
+    name = NATIVE_APPS[install.tool]
+    result = stage / name
+    if install.tool != "grok-bot":
+        validate_zip(archive, name)
+        command(["/usr/bin/ditto", "-x", "-k", archive, stage], cwd, timeout=55, package_files=True)
+    else:
+        # Use a fresh private mount point. Never open Finder or launch the
+        # enclosed app. On failure leave a busy mount alone for user review.
+        mount = stage / "volume"
+        mount.mkdir()
+        image = "/usr/bin/hdiutil"
+        try:
+            info = command(
+                [
+                    image,
+                    "attach",
+                    "-plist",
+                    "-readonly",
+                    "-nobrowse",
+                    "-noautoopen",
+                    "-mountpoint",
+                    mount,
+                    archive,
+                ],
+                cwd,
+                timeout=40,
+            )
+            volumes = [
+                e["mount-point"] for e in plistlib.loads(info)["system-entities"] if "mount-point" in e
+            ]
+            require(volumes == [str(mount)] and mount.is_mount(), "unexpected_volume")
+            source = mount / name
+            require(source.is_dir() and not source.is_symlink())
+            command(["/usr/bin/ditto", source, result], cwd, timeout=55, package_files=True)
+        finally:
+            if mount.is_mount():
+                command([image, "detach", mount], cwd, timeout=18)
+    return result
+
+
+def check_bundle(path, tool, target, cwd):
+    current_user(path, directory=True)
+    info = plistlib.loads(bounded(path / "Contents/Info.plist"))
+    _, bundle, team, _ = APPS[tool]
+    require(info.get("CFBundleIdentifier") == bundle and info.get("CFBundleShortVersionString") == target)
+    program = info["CFBundleExecutable"]
+    require(re.fullmatch(r"[A-Za-z0-9 _.-]+", program) and program not in {".", ".."})
+    executable = path / "Contents/MacOS" / program
+    current_user(executable)
+    signed(path, bundle, team, cwd)
+    command(["/usr/bin/codesign", "--verify", "--deep", "--strict", path], cwd, timeout=25)
+    # A first Gatekeeper assessment of a universal app can take over 25s
+    # on a low-power Mac. Keep the assessment mandatory and bounded.
+    try:
+        command(["/usr/sbin/spctl", "--assess", "--type", "execute", path], cwd, timeout=75)
+    except (FutureTimeout, subprocess.TimeoutExpired) as exc:
+        raise Refusal("preflight_timeout") from exc
+    archs = command(["/usr/bin/lipo", "-archs", executable], cwd).decode("ascii").split()
+    require(platform.machine() in archs, "unsupported_platform")
+    minimum = info.get("LSMinimumSystemVersion")
+    if minimum:
+        require(number(platform.mac_ver()[0]) >= number(version(tool, minimum)), "unsupported_platform")
+
+
+def rename_macos(src, dst, *, swap):
+    # Darwin RENAME_SWAP exchanges both entries atomically. RENAME_EXCL
+    # publishes a new version directory only if it is still absent.
+    import ctypes as c
+
+    rename = c.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = [c.c_char_p, c.c_char_p, c.c_uint]
+    rename.restype = c.c_int
+    require(rename(os.fsencode(src), os.fsencode(dst), 2 if swap else 4) == 0, "rename_failed")
+
+
+def fingerprint(path):
+    item = path.lstat()
+    return item.st_dev, item.st_ino, item.st_uid, item.st_gid, item.st_mode
+
+
+def replacement(install, target, archive, stage, cwd):
+    if install.app:
+        app = stage_app(install, archive, stage, cwd)
+        check_bundle(app, install.tool, target, cwd)
+        require(fingerprint(app)[2:] == fingerprint(install.path)[2:], "permissions_mismatch")
+        return [(app, install.path)], None
+    fresh = stage / "package"
+    destination = HOME / ".local/share/cursor-agent/versions" / target
+    require(not os.path.lexists(destination), "version_exists")
+    extract_cursor(archive, fresh)
+    links = []
+    for entry in cursor_links(install):
+        staged = stage / entry.name
+        staged.symlink_to(destination / "cursor-agent")
+        if hasattr(os, "lchmod"):
+            os.lchmod(staged, stat.S_IMODE(entry.lstat().st_mode))
+        require(fingerprint(entry)[2:] == fingerprint(staged)[2:], "permissions_mismatch")
+        links.append((staged, entry))
+    return links, (fresh, destination)
+
+
+def transaction(install, target, swaps, payload, identity, cwd):
+    # Every previous entry stays in the private staging directory until
+    # identity, version and ownership of the replacement are confirmed.
+    original = [(src, dst, fingerprint(src), fingerprint(dst)) for src, dst in swaps]
+    moved = []
+    published = None
+    try:
+        require([old for _, _, _, old in original] == identity, "plan_changed")
+        if payload:
+            staged, location = payload
+            token = fingerprint(staged)
+            rename_macos(staged, location, swap=False)
+            published = (location, staged, token)
+        for src, dst, fresh, old in original:
+            require(fingerprint(dst) == old and fingerprint(src) == fresh, "plan_changed")
+            rename_macos(src, dst, swap=True)
+            moved.append((src, dst, fresh, old))
+            require(fingerprint(src) == old and fingerprint(dst) == fresh, "plan_changed")
+        observed = discover(install.tool, cwd)
+        require(observed == Install(install.tool, target, install.manager, install.path))
+        if install.app:
+            check_bundle(observed.path, install.tool, target, cwd)
+        else:
+            cursor_links(observed)
+            require(probed(install.tool, observed.path, cwd) == target)
+        require(
+            all(fingerprint(dst) == fresh and fingerprint(src) == old for src, dst, fresh, old in moved)
+        )
+        return report("updated", "verified", observed, target), True
+    except Exception:
+        if not moved and not published:
+            raise
+        try:
+            ensure_stopped(install, cwd)
+            for src, dst, fresh, old in reversed(moved):
+                require(fingerprint(src) == old and fingerprint(dst) == fresh, "plan_changed")
+                rename_macos(src, dst, swap=True)
+                require(fingerprint(dst) == old)
+            if published:
+                location, staged, token = published
+                require(fingerprint(location) == token)
+                rename_macos(location, staged, swap=False)
+            require(discover(install.tool, cwd) == install)
+            verify(install, cwd)
+            return report("failed", "restored_previous", install, target), True
+        except Exception:
+            return report("failed", "recovery_required", None, target), False
+
+
+def prepare_directory_group(stage, marker, target_group):
+    # On macOS a new directory in /Applications inherits the admin group.
+    # Set only the newly created 0700 staging directory to the original
+    # app's group via an open descriptor. Never alter the installed app.
+    if marker[3] == target_group:
+        return
+    require(target_group in {os.getgid(), *os.getgroups()}, "permissions_mismatch")
+    fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        require((info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_mode) == marker
+                and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, "plan_changed")
+        os.fchown(fd, -1, target_group)
+        require(fingerprint(stage) == (*marker[:3], target_group, marker[4]), "permissions_mismatch")
+    finally:
+        os.close(fd)
+
+
+def apply_package(install, target, cwd):
+    validate_pair(install, target)
+    require(target != install.current, "plan_changed")
+    mac_policy(install, cwd)
+    source = package_source(install, target, catalog(install))
+    before = [install.path] if install.app else cursor_links(install)
+    identity = [fingerprint(path) for path in before]
+    deadline = time.monotonic() + 380
+    stage = install.path.parent / (".spool-recovery-" + install.tool)
+    require(not os.path.lexists(stage), "recovery_required")
+    require(shutil.disk_usage(stage.parent).free > MAX_INSTALL + MAX_ARCHIVE, "insufficient_space")
+    archive = cwd / "package"
+    fetch_package(source, archive, deadline - (245 if install.app else 145))
+    stage.mkdir(mode=0o700)
+    marker = fingerprint(stage)
+    cleanup = True
+    try:
+        if install.app:
+            prepare_directory_group(stage, marker, identity[0][3])
+            marker = fingerprint(stage)
+        swaps, payload = replacement(install, target, archive, stage, cwd)
+        require(time.monotonic() + (125 if install.app else 65) < deadline, "preflight_timeout")
+        require(package_source(install, target, catalog(install)) == source, "plan_changed")
+        require(discover(install.tool, cwd) == install, "plan_changed")
+        mac_policy(install, cwd)
+        verify(install, cwd)
+        require([fingerprint(path) for path in before] == identity, "plan_changed")
+        ensure_stopped(install, cwd)
+        require(fingerprint(stage) == marker, "plan_changed")
+        cleanup = False
+        result, cleanup = transaction(install, target, swaps, payload, identity, cwd)
+        return result
+    finally:
+        if (
+            cleanup
+            and stage.is_dir()
+            and fingerprint(stage) == marker
+            and not (stage / "volume").is_mount()
+        ):
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+def supported(install):
+    if native_package(install):
+        return True
+    if install.manager == "npm":
+        return True
+    if install.manager in ("homebrew-cask", "homebrew-formula"):
+        return install.tool != "grok" and not (install.app and install.tool in {"chrome", "ollama"})
+    return install.manager == "native" and install.tool in {"claude", "grok"}
+
+
+def validate_pair(install, target):
+    tool = install.tool
+    if install.receipt:
+        require(brew_version(tool, install.receipt) == install.current, "manager_version_mismatch")
+    if tool in {"claude", "grok", "codex", "gemini"}:
+        major = {"claude": 2, "grok": 1, "codex": 0, "gemini": 0}[tool]
+        require(number(install.current)[0] == number(target)[0] == major, "unsupported_major")
+    if tool == "claude":
+        require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
+    if number(target) < number(install.current):
+        raise Refusal("installed_newer")
+    require(target == install.current or number(target) > number(install.current), "ambiguous_version")
+
+
+def prepare(install, target, cwd):
+    require(supported(install), "unsupported_manager")
+    validate_pair(install, target)
+    require(number(target) > number(install.current), "plan_changed")
+    if install.manager == "npm":
+        return npm_command(install, target, cwd)
+    if install.manager.startswith("homebrew-"):
+        return brew_command(install, target, cwd)
+    env = {"HOME": str(HOME)}
+    if PLATFORM == "windows":
+        env["USERPROFILE"] = str(HOME)
+    if install.tool == "claude":
+        return [install.path, "install", target], env
+    require(install.tool == "grok")
+    return [install.path, "--no-auto-update", "update", "--version", target], env
+
+
+def verify(install, cwd):
+    if install.app:
+        _, identifier, team, _ = APPS[install.tool]
+        signed(install.path, identifier, team, cwd)
+    elif native_package(install):
+        cursor_links(install)
+    elif install.manager == "npm" and PLATFORM == "windows":
+        node = Path(os.environ["ProgramFiles"]) / "nodejs/node.exe"
+        package, bin_path = NPM[install.tool]
+        script = install.prefix / "node_modules" / package / bin_path
+        raw = command([node, script, "--version"], cwd).decode("ascii")
+        require(raw.removeprefix("codex-cli ") == install.current)
+    elif install.manager != "native":
+        if (
+            PLATFORM == "macos"
+            and install.manager == "homebrew-cask"
+            and install.tool in {"claude", "codex", "devin"}
+        ):
+            signed(install.path.resolve(strict=True), *SIGNED[install.tool], cwd)
+        require(probed(install.tool, install.path, cwd) == install.current)
+
+
+def report(state, detail, install=None, target=None):
+    return {
+        "current": install.current if install else None,
+        "available": target,
+        "manager": install.manager if install else ("none" if state == "missing" else "unknown"),
+        "state": state,
+        "detail": detail,
+    }
+
+
+def inspect(tool, args):
+    install = None
+    target = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="spool-upkeep-") as scratch:
+            cwd = Path(scratch)
+            install = discover(tool, cwd)
+            if not install:
+                return None, report("missing", "not_found")
+            if not install.current:
+                return install, report("manual", "version_not_reported", install)
+            if not args.check and not args.apply:
+                return install, report("installed", "inventory", install)
+            if native_package(install):
+                stage = install.path.parent / (".spool-recovery-" + install.tool)
+                require(not os.path.lexists(stage), "recovery_required")
+            target = release(install, args.claude_channel, cwd)
+            if not target:
+                return install, report("manual", "use_app_updater", install)
+            if args.expect_available and target != args.expect_available:
+                raise Refusal("plan_changed")
+            validate_pair(install, target)
+            if target == install.current:
+                if args.apply:
+                    verify(install, cwd)
+                return install, report("current", "matches_release", install, target)
+            if args.expect_current and install.current != args.expect_current:
+                raise Refusal("plan_changed")
+            ensure_stopped(install, cwd)
+            if native_package(install):
+                mac_policy(install, cwd)
+                if install.app:
+                    verify(install, cwd)
+            if not supported(install):
+                return install, report("manual", "use_vendor_updater", install, target)
+            return install, report("available", "newer_release", install, target)
+    except Refusal as exc:
+        if str(exc) in {"unsupported_package", "managed_installation", "unsupported_platform"}:
+            return install, report("manual", str(exc), install, target)
+        state = "running" if str(exc) == "process_running" else "blocked"
+        return install, report(state, str(exc), install, target)
+    except Exception:
+        return install, report("unknown", "check_failed", install, target)
+
+
+def apply(install, target):
+    changed = False
+    observed = install
+    deadline = time.monotonic() + 170
+    try:
+        with tempfile.TemporaryDirectory(prefix="spool-upgrade-") as scratch:
+            cwd = Path(scratch)
+            ensure_stopped(install, cwd)
+            if install.manager != "native":
+                require(discover(install.tool, cwd) == install, "plan_changed")
+            verify(install, cwd)
+            if native_package(install):
+                return apply_package(install, target, cwd)
+            argv, env = prepare(install, target, cwd)
+            require(discover(install.tool, cwd) == install, "plan_changed")
+            ensure_stopped(install, cwd)
+            remaining = deadline - time.monotonic()
+            require(remaining >= 45, "preflight_timeout")
+            changed = True
+            # Some native installers replace the binary before a final step
+            # fails. Always verify the installation and never replay the write.
+            observed = None
+            error = None
+            try:
+                shared = install.manager == "npm" and install.prefix in (*BREW_ROOTS, Path("/usr"))
+                command(argv, cwd, env=env, timeout=min(115, remaining), mutate=True, package_files=shared)
+            except Exception as exc:
+                error = exc
+            observed = discover(install.tool, cwd)
+            require(
+                observed
+                and observed.manager == install.manager
+                and observed.current == target
+                and observed.path == install.path
+                and observed.prefix == install.prefix
+            )
+            verify(observed, cwd)
+            if observed.tool == "grok":
+                require(release(observed, "stable", cwd) == target)
+            if error:
+                require(isinstance(error, Refusal) and str(error) == "command_failed")
+                return report("updated", "verified_after_nonzero", observed, target)
+            return report("updated", "verified", observed, target)
+    except Exception as exc:
+        if changed:
+            return report("failed", "update_unconfirmed", observed, target)
+        reason = str(exc) if isinstance(exc, Refusal) else "preflight_failed"
+        return report("running" if reason == "process_running" else "blocked", reason, install, target)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Invalid upkeep request. See --help.\n")
+
+
+def parse(argv):
+    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--check", action="store_true", help="Read release metadata")
+    parser.add_argument(
+        "--tool", choices=NAMES, action="append", help="Select a tool. Repeat to check several."
+    )
+    parser.add_argument("--apply", action="store_true", help="Update one named installation")
+    parser.add_argument("--expect-current")
+    parser.add_argument("--expect-available")
+    parser.add_argument("--claude-channel", choices=("latest", "stable"), default="latest")
+    args = parser.parse_args(argv)
+    if args.apply and len(args.tool or []) != 1:
+        parser.error("apply requires one tool")
+    if args.expect_current is not None or args.expect_available is not None:
+        try:
+            require(args.apply and args.expect_current and args.expect_available)
+            version(args.tool[0], args.expect_current)
+            version(args.tool[0], args.expect_available)
+        except Refusal:
+            parser.error("expected versions must be paired with apply")
+    return args
+
+
+def main(argv=None):
+    args = parse(argv)
+    selected = tuple(dict.fromkeys(args.tool or NAMES))
+    tasks = {tool: background(inspect, tool, args) for tool in selected}
+    done, _ = wait(tasks.values(), timeout=34)
+    tools = {}
+    for tool, task in tasks.items():
+        if task not in done or task.exception():
+            result = report("unknown", "check_incomplete")
+        else:
+            install, result = task.result()
+            if args.apply and result["state"] == "available":
+                result = apply(install, result["available"])
+        tools[tool] = result
+    print(
+        json.dumps(
+            dict(version=1, observed_at=int(time.time()), platform=PLATFORM, tools=tools),
+            separators=(",", ":"),
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

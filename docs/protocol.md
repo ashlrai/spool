@@ -43,6 +43,28 @@ diagnostics must be JSON objects with named fields. A positional array
 is invalid even if its values have the expected types. Invalid diagnostics
 supply no hints. Invalid replies cannot confirm a dispatch.
 
+## Confirm a Devin writer stopped before launch
+
+The bundled `adapters/worker.py` adapter in `devin` mode accepts
+`--allow-remote --devin-included --decline-events`. These flags allow a
+trusted subscription writer to report that its plan, model or workspace
+check stopped it before it launched the prompt. The adapter must exit
+**67** and write this object to stdout within 256 bytes, with no extra fields.
+
+```json
+{"version":1,"status":"dispatch_declined"}
+```
+
+Spool records `dispatch_declined`, retains the local attempt charge and
+leaves the account unpaused. All-in runs may transfer the same step to an
+eligible writer within the mission budget, reusing compatible completed
+reviews. A pinned action stays pinned. Analytics counts a rejected attempt.
+
+Reader responses, other commands, mismatched codes, malformed objects,
+timeouts and provider output after launch cannot certify this stop.
+Inspect an uncertain reservation before continuing. See the
+[Devin setup guide](devin.md) for the included and preview checks.
+
 ## Submit jobs incrementally
 
 Use the [queue](queue.md) for independent producers and one coordinator.

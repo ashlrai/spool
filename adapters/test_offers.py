@@ -1,0 +1,102 @@
+import datetime
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import unittest
+from zoneinfo import ZoneInfo
+
+SCRIPT = Path(__file__).with_name("offers.py")
+D = runpy.run_path(str(SCRIPT))
+START = int(datetime.datetime(2026, 12, 21, 19, 0, tzinfo=datetime.timezone.utc).timestamp())
+
+
+def labels():
+    return {
+        "timezone": "America/New_York",
+        "rows": [
+            ["This week", "70% used", "Resets Friday 6:00 PM"],
+            ["Claude Duet credit", "$3.48 / $15 USD used", "Resets Fri 6:00 PM"],
+            ["24-hour limit", "$3.21 / $20 USD used", "Resets at 9:08 AM"],
+        ],
+        "weekly_reset": "Dec 25, 2:59 AM EST",
+        "boost_until": "Jan 3, 4 PM PT",
+        "claim_by": "Dec 25, 2:59 AM EST",
+    }
+
+
+class OfferReaderTests(unittest.TestCase):
+    def test_actual_label_format_year_boundary_and_independent_duet_meters(self):
+        data = D["parse"](labels(), START)
+        self.assertEqual(data["remaining_bps"], 3000)
+        self.assertEqual(data["boost_until"], 1799020800)
+        self.assertEqual(data["weekly_expires_at"], 1798185540)
+        self.assertTrue(data["holiday_weekly"])
+        self.assertEqual(data["duet"]["duet-week"]["remaining_bps"], 7680)
+        self.assertEqual(data["duet"]["duet-day"]["remaining_bps"], 8395)
+        self.assertNotEqual(data["duet"]["duet-day"]["reset_at"], data["reset_at"])
+
+    def test_banner_alone_cannot_indicate_a_redeemable_reset(self):
+        panel = labels()
+        panel.update(weekly_reset="")
+        result = D["parse"](panel, START)
+        self.assertFalse(result["holiday_weekly"])
+        self.assertIsNone(result["weekly_expires_at"])
+        self.assertIsNotNone(result["boost_until"])
+        panel.update(claim_by="", boost_until="")
+        self.assertIsNone(D["parse"](panel, START)["boost_until"])
+
+    def test_ordinary_weekly_reset_does_not_cover_other_meters(self):
+        panel = labels()
+        panel.update(claim_by="", boost_until="")
+        panel["rows"].pop()
+        result = D["parse"](panel, START)
+        self.assertEqual(result["weekly_expires_at"], 1798185540)
+        self.assertFalse(result["holiday_weekly"])
+        self.assertEqual(result["duet"], {})
+
+    def test_changed_contested_or_expired_dates_fail_closed(self):
+        for update in (
+            {"claim_by": "Dec 24, 2:59 AM EST"},
+            {"weekly_reset": "Dec 25, 2:59 AM EDT"},
+            {"weekly_reset": "Dec 25, 2:59 AM PT"},
+            {"weekly_reset": "Dec 15, 2:59 AM EST"},
+            {"boost_until": "Dec 22, 4 PM PT"},
+            {"boost_until": "Jan 3, 4 PM PST"},
+            {"boost_until": "Jan 3, 4 PM PT\n"},
+            {"claim_by": ""},
+            {"account": "PRIVATE"},
+        ):
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                D["parse"](dict(labels(), **update), START)
+        with self.assertRaises(ValueError):
+            D["parse"](labels(), 1798185540)
+        with self.assertRaises(ValueError):
+            D["end_time"]("Nov 1, 1:15 AM EDT", ZoneInfo("America/New_York"), START - 70*86400)
+
+    def test_unscoped_or_duplicated_weekly_rows_rejected(self):
+        for extra in (
+            ["This week", "1% used", "Resets Thu 6:00 PM"],
+            ["Private", "1% used", "Resets Thu 6:00 PM"],
+        ):
+            sample = labels()
+            sample["rows"].append(extra)
+            with self.assertRaises(ValueError):
+                D["parse"](sample, START)
+        sample = labels()
+        sample["rows"][0][1] = "$1 / $10 USD used"
+        with self.assertRaises(ValueError):
+            D["parse"](sample, START)
+
+    def test_no_content_on_error_in_isolated_interpreter(self):
+        for payload in (json.dumps(dict(labels(), extra="PRIVATE")).encode(), b"PRIVATE"*1300):
+            bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                                 input=payload, capture_output=True, timeout=10)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertEqual(bad.stdout, b"")
+            self.assertNotIn(b"PRIVATE", bad.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

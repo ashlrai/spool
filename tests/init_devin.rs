@@ -1,0 +1,427 @@
+//! End-to-end starter checks without a real Devin account or network.
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+fn invoke(dir: &Path, args: &[&str], expected: i32) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+    #[cfg(unix)]
+    if args[0] != "init" && dir.join("../.local/bin").is_dir() {
+        let home = dir.parent().unwrap();
+        cmd.env_clear()
+            .env("HOME", home)
+            .env("PATH", home.join(".local/bin"));
+    }
+    let out = cmd.current_dir(dir).args(args).output().unwrap();
+    assert_eq!(out.status.code(), Some(expected), "{args:?}: {out:?}");
+    if expected == 2 {
+        assert!(out.stdout.is_empty());
+        return Value::String(String::from_utf8(out.stderr).unwrap());
+    }
+    if args[0] == "trace" {
+        return Value::Array(
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect(),
+        );
+    }
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn starter(home: &Path, plan: &str, extra: &[&str]) -> Value {
+    let workspace = home.join("trusted empty");
+    fs::create_dir(&workspace).unwrap();
+    let mut args = vec![
+        "init",
+        "kit",
+        "--track",
+        plan,
+        "--all-in",
+        "--connect",
+        "devin",
+        "--devin-workspace",
+        workspace.to_str().unwrap(),
+    ];
+    args.extend_from_slice(extra);
+    let kit = invoke(home, &args, 0);
+    assert_eq!(kit["enabled"], json!(["devin"]));
+    assert_eq!(kit["contacted"], false);
+    assert!(fs::read_dir(&workspace).unwrap().next().is_none());
+    assert!(!home.join("kit/.spool").exists());
+    assert!(
+        fs::read(home.join("kit/devin_inventory.py")).unwrap()
+            == include_bytes!("../adapters/devin_inventory.py"),
+        "the generated inventory helper must match the current adapter"
+    );
+    let pool: Value =
+        serde_json::from_slice(&fs::read(home.join("kit/pool.json")).unwrap()).unwrap();
+    let r = &pool["resources"]["devin"];
+    assert_eq!(r["env"], json!(["HOME"]));
+    assert_eq!(r["probe"], true);
+    assert_eq!(pool["actions"]["devin"]["writer"], "devin");
+    let argv = r["command"].as_array().unwrap();
+    assert!(
+        argv.windows(2)
+            .any(|p| p == ["--devin-workspace", workspace.to_str().unwrap()])
+    );
+    assert!(argv.contains(&json!("--allow-remote")));
+    pool
+}
+
+#[test]
+fn included_worker_keeps_paid_windows_visible_without_spending_them() {
+    for (plan, windows) in [
+        ("devin-pro", json!(["devin-pro-day", "devin-pro-week"])),
+        ("devin-max", json!(["devin-max-week"])),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = starter(tmp.path(), plan, &["--replace"]);
+        let r = &pool["resources"]["devin"];
+        let argv = r["command"].as_array().unwrap();
+        assert!(argv.windows(2).any(|p| p == ["--model", "swe-2-1-high"]));
+        assert!(argv.contains(&json!("--devin-included")));
+        assert!(argv.contains(&json!("--decline-events")));
+        assert!(argv.contains(&json!("--replace")));
+        assert_eq!(r["group"], "devin-included");
+        assert!(r["windows"].is_null() && r["follow"].is_null());
+        let included = &pool["groups"]["devin-included"];
+        assert!(included["windows"].is_null());
+        assert_eq!(included["billing"], "subscription");
+        assert_eq!(included["slots"], 1);
+        assert_eq!(included["limit"], u32::MAX);
+        assert_eq!(pool["groups"]["devin"]["windows"], windows);
+        let kit = tmp.path().join("kit");
+        let providers = invoke(&kit, &["providers"], 0);
+        let map = &providers["accounts"];
+        assert_eq!(
+            map["devin-included"]["workers"]["devin"]["included_only"],
+            true
+        );
+        for w in windows.as_array().unwrap() {
+            assert!(map["devin"]["windows"][w.as_str().unwrap()].is_object());
+        }
+        let forecast = invoke(&kit, &["plan", "mission.json", "--forecast", "--all-in"], 0);
+        assert_eq!(forecast["action"], "devin");
+        assert_eq!(forecast["dispatched"], false);
+    }
+}
+
+#[test]
+fn explicit_model_stays_on_its_own_meter_and_requires_observation() {
+    for (plan, uid, first) in [
+        ("devin-pro", "glm-5.3", "devin-pro-day"),
+        ("devin-max", "swe-2-1-max-priority", "devin-max-week"),
+        ("devin-max", "swe-2-1-high", "devin-max-week"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = starter(tmp.path(), plan, &["--devin-model", uid]);
+        let r = &pool["resources"]["devin"];
+        let argv = r["command"].as_array().unwrap();
+        assert!(argv.windows(2).any(|p| p == ["--model", uid]));
+        assert!(!argv.contains(&json!("--devin-included")));
+        assert!(!argv.contains(&json!("--decline-events")));
+        assert!(r["follow"].is_null());
+        assert_eq!(r["group"], "devin");
+        assert!(pool["groups"]["devin-included"].is_null());
+        let reason = invoke(
+            &tmp.path().join("kit"),
+            &["plan", "mission.json", "--forecast", "--all-in"],
+            2,
+        );
+        assert!(
+            reason
+                .as_str()
+                .unwrap()
+                .contains(&format!("missing observation for {first}"))
+        );
+    }
+}
+
+#[test]
+fn invalid_flags_and_unusable_workspaces_leave_no_kit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let empty = root.join("trusted");
+    fs::create_dir(&empty).unwrap();
+    let valid = empty.to_str().unwrap();
+    let flags = [
+        "init",
+        "kit",
+        "--track",
+        "devin-pro",
+        "--all-in",
+        "--connect",
+        "devin",
+    ];
+    let reject = |args: &[&str]| {
+        invoke(root, args, 2);
+        assert!(!root.join("kit").exists());
+    };
+    reject(&flags);
+    for path in [
+        "trusted",
+        root.to_str().unwrap(),
+        root.join("missing").to_str().unwrap(),
+    ] {
+        reject(&[&flags[..], &["--devin-workspace", path]].concat());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&empty, root.join("link")).unwrap();
+        reject(
+            &[
+                &flags[..],
+                &["--devin-workspace", root.join("link").to_str().unwrap()],
+            ]
+            .concat(),
+        );
+    }
+    let setup = [&flags[..], &["--devin-workspace", valid]].concat();
+    for (i, bad) in [
+        (1, "trusted/kit"),
+        (3, "codex"),
+        (3, "devin-pro,devin-max"),
+        (6, "devin,devin"),
+        (6, "codex"),
+    ] {
+        let mut args = setup.clone();
+        args[i] = bad;
+        reject(&args);
+    }
+    for uid in [
+        "",
+        "-v",
+        "glm..5",
+        "a/b",
+        "model name",
+        "é",
+        "A",
+        "_bad",
+        &"m".repeat(128),
+    ] {
+        reject(&[&setup[..], &["--devin-model", uid]].concat());
+    }
+    let follow = [&setup[..], &["--follow-models"]].concat();
+    reject(&[&setup[..], &["--devin-preview", "glm-5.3"]].concat());
+    reject(
+        &[
+            &follow[..],
+            &["--devin-preview", "glm-5.3", "--devin-model", "glm-5.3"],
+        ]
+        .concat(),
+    );
+    for uid in [
+        "",
+        "glm..5",
+        "a/b",
+        "latest",
+        "glm-latest",
+        "auto",
+        "swe-2-1-high",
+        "swe-2-1-max-lightning",
+    ] {
+        reject(&[&follow[..], &["--devin-preview", uid]].concat());
+    }
+    assert!(fs::read_dir(&empty).unwrap().next().is_none());
+}
+
+#[cfg(unix)]
+fn install_devin_double(home: &Path) {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let bin = home.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let py = Command::new("python3")
+        .args(["-I", "-S", "-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    assert!(py.status.success());
+    symlink(
+        String::from_utf8(py.stdout).unwrap().trim(),
+        bin.join("python3"),
+    )
+    .unwrap();
+    let cli = bin.join("devin");
+    fs::write(
+        &cli,
+        "#!/bin/sh\nexec python3 -I -S \"$HOME/double.py\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(home.join("double.py"),r#"
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+home = Path.home()
+if args == ["--help"]:
+    print("--process-model")
+    sys.exit(0)
+mode = ["--process-model", "in-process"]
+if args == ["auth", "status", *mode]:
+    print("Logged in\n  Plan:              Max\n")
+elif args == ["models", "list", "--format", "json", *mode]:
+    if (home / "invalid").exists():
+        print("{}")
+        sys.exit(0)
+    price = "Low cost" if (home / "changed").exists() else "Free"
+    variants = [dict(model_uid=uid, cost_tier=tier) for uid,tier in [
+        ("swe-2-1-high","Free"), ("swe-2-2-high",price), ("swe-2-1-max","Free"),
+        ("swe-2-1-max-priority","Med cost"), ("swe-2-1-max-lightning","High cost")]]
+    preview = [dict(model_uid="glm-5.3",cost_tier=price), dict(model_uid="glm-5.4",cost_tier="Free")]
+    print(json.dumps(dict(families=[dict(slug="swe",variants=variants),dict(slug="glm",variants=preview)])))
+elif "--print" in args:
+    assert Path.cwd() == (home / "trusted empty").resolve()
+    assert args[args.index("--permission-mode")+1] == "normal"
+    uid = args[args.index("--model")+1]
+    with (home / "calls").open("a") as log:
+        print(uid,file=log)
+    print(json.dumps(dict(brief="fixed", edits={"slots.py":"def free_slots(total, busy):\n    return max(0, total - busy)\n"})))
+else:
+    sys.exit(2)
+"#).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn signed_in_high_channel_qualifies_solo_and_stops_when_price_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let kit = home.join("kit");
+    let pool = starter(home, "devin-max", &["--follow-models"]);
+    assert_eq!(
+        pool["resources"]["devin"]["follow"],
+        json!({"source":"devin","channel":"swe-high","prefix":"swe-"})
+    );
+    assert_eq!(pool["model_sources"]["devin"]["command"][4], "--channels");
+    install_devin_double(home);
+    let loaded = invoke(&kit, &["models", "--refresh"], 0);
+    assert_eq!(
+        loaded["tracks"]["devin"]["candidate"], "swe-2-2-high",
+        "{loaded}"
+    );
+    assert!(loaded["tracks"]["devin"]["model"].is_null());
+    let good = invoke(&kit, &["models", "--qualify", "--all-in", "--live"], 0);
+    assert_eq!(good["checks"]["devin"]["status"], "verified", "{good}");
+    assert_eq!(good["tracks"]["devin"]["model"], "swe-2-2-high", "{good}");
+    let run = |id, expected| {
+        invoke(
+            &kit,
+            &["run", "mission.json", "--live", "--all-in", "--id", id],
+            expected,
+        )
+    };
+    assert_eq!(run("approved", 0)["status"], "verified");
+    fs::write(home.join("changed"), "").unwrap();
+    let denied = run("changed", 1);
+    assert_eq!(denied["status"], "failed");
+    assert_eq!(invoke(&kit, &["usage"], 0)["pending"], json!({}));
+    let events = invoke(&kit, &["trace", "changed"], 0);
+    assert!(
+        events
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["event"] == "dispatch_declined")
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("calls")).unwrap(),
+        "swe-2-2-high\nswe-2-2-high\n"
+    );
+    let next = invoke(&kit, &["models", "--refresh"], 0);
+    assert_eq!(next["tracks"]["devin"]["candidate"], "swe-2-1-high");
+    assert!(next["tracks"]["devin"]["model"].is_null());
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_is_exact_and_a_failed_refresh_cannot_retain_a_paid_variant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let kit = home.join("kit");
+    let pool = starter(
+        home,
+        "devin-max",
+        &["--follow-models", "--devin-preview", "glm-5.3"],
+    );
+    let worker = &pool["resources"]["devin"];
+    assert_eq!(worker["group"], "devin-included");
+    assert_eq!(
+        worker["follow"],
+        json!({"source":"devin","channel":"preview","prefix":"glm-5.3"})
+    );
+    let command = worker["command"].as_array().unwrap();
+    assert!(
+        command
+            .windows(2)
+            .any(|p| p == ["--devin-preview", "glm-5.3"])
+    );
+    assert!(command.windows(2).any(|p| p == ["--model", "glm-5.3"]));
+    assert!(command.contains(&json!("--decline-events")));
+    let source = pool["model_sources"]["devin"]["command"]
+        .as_array()
+        .unwrap();
+    assert_eq!(&source[4..], ["--channels", "--devin-preview", "glm-5.3"]);
+    install_devin_double(home);
+    let refresh = || invoke(&kit, &["models", "--refresh"], 0);
+    let before = refresh();
+    assert_eq!(before["tracks"]["devin"]["candidate"], "glm-5.3");
+    assert!(before["tracks"]["devin"]["model"].is_null());
+    invoke(
+        &kit,
+        &[
+            "models",
+            "--qualify",
+            "--resource",
+            "devin",
+            "--expect-model",
+            "glm-5.4",
+            "--live",
+            "--all-in",
+        ],
+        2,
+    );
+    assert!(!home.join("calls").exists());
+    let qualified = invoke(
+        &kit,
+        &[
+            "models",
+            "--qualify",
+            "--resource",
+            "devin",
+            "--expect-model",
+            "glm-5.3",
+            "--live",
+            "--all-in",
+        ],
+        0,
+    );
+    assert_eq!(
+        qualified["tracks"]["devin"]["model"], "glm-5.3",
+        "{qualified}"
+    );
+    let run = |id, code| {
+        invoke(
+            &kit,
+            &["run", "mission.json", "--live", "--all-in", "--id", id],
+            code,
+        )
+    };
+    assert_eq!(run("included", 0)["status"], "verified");
+    // The newer 5.4 remains free. It is never allowed to substitute for the pin.
+    fs::write(home.join("changed"), "").unwrap();
+    assert_eq!(run("withdrawn", 1)["status"], "failed");
+    let lost = refresh();
+    assert!(lost["tracks"]["devin"]["candidate"].is_null());
+    assert!(lost["tracks"]["devin"]["model"].is_null());
+    assert_eq!(lost["sources"]["devin"]["failed"], true);
+    fs::remove_file(home.join("changed")).unwrap();
+    assert_eq!(refresh()["tracks"]["devin"]["candidate"], "glm-5.3");
+    fs::write(home.join("invalid"), "").unwrap();
+    let malformed = refresh();
+    assert!(malformed["tracks"]["devin"]["model"].is_null());
+    assert!(malformed["tracks"]["devin"]["candidate"].is_null());
+    assert_eq!(
+        fs::read_to_string(home.join("calls")).unwrap(),
+        "glm-5.3\nglm-5.3\n"
+    );
+}

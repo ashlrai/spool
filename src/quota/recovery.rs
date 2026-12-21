@@ -2,8 +2,9 @@
 //! two fresh, opted-in polls of the same exhausted period under the same
 //! pool. Default collection and passive observations cannot restore units.
 use super::*;
-use crate::{meter, store::Ledger};
+use crate::store::Ledger;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 const CONFIRM_SECONDS: u64 = 30;
 
@@ -15,6 +16,9 @@ pub(super) enum Receipt {
         first_at: u64,
         committed_at: u64,
         units: u64,
+        // Keep early-reset samples separate from ordinary rolling returns.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claim_at: Option<u64>,
     },
     Confirmed {
         first_at: u64,
@@ -102,39 +106,64 @@ impl Policy {
         Self::configured(pool, windows, &[])
     }
 
+    // Index the collected scopes and all account aliases once. The desktop
+    // can discover valid return flags without polling providers or hashing
+    // the entire pool for every possible window.
+    fn scopes(pool: &Pool) -> BTreeMap<&String, BTreeSet<&String>> {
+        let mut scopes: BTreeMap<_, _> = crate::meter::collected_windows(pool)
+            .filter(|id| {
+                matches!(pool.windows.get(*id), Some(Window::Observed { max_age_seconds, .. })
+                if *max_age_seconds > CONFIRM_SECONDS)
+            })
+            .map(|id| (id, BTreeSet::new()))
+            .collect();
+        let groups = pool.groups.iter().map(|(name, g)| (name, &g.windows));
+        let workers = pool.resources.values().map(|r| (&r.group, &r.windows));
+        for (name, windows) in groups.chain(workers) {
+            for id in windows {
+                if let Some(aliases) = scopes.get_mut(id) {
+                    aliases.insert(name);
+                }
+            }
+        }
+        scopes
+    }
+
+    fn subscriptions(pool: &Pool, accounts: &BTreeSet<&String>) -> Result<()> {
+        ensure!(
+            !accounts.is_empty(),
+            "recovery needs an attached subscription"
+        );
+        ensure!(
+            accounts.iter().all(|id| pool
+                .groups
+                .get(*id)
+                .is_some_and(|g| g.billing == "subscription")),
+            "only subscription windows can recover"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn supported_windows(pool: &Pool) -> Vec<&String> {
+        Self::scopes(pool)
+            .into_iter()
+            .filter_map(|(id, accounts)| Self::subscriptions(pool, &accounts).is_ok().then_some(id))
+            .collect()
+    }
+
     pub fn configured(pool: &Pool, windows: &[String], rolling: &[String]) -> Result<Self> {
         if windows.is_empty() && rolling.is_empty() {
             return Ok(Self::default());
         }
         let mut groups = Map::new();
+        let mut scopes = Self::scopes(pool);
         for id in windows.iter().chain(rolling) {
             ensure!(!groups.contains_key(id), "duplicate recovery window");
-            ensure!(
-                meter::collected(pool, id)
-                    && matches!(pool.windows.get(id), Some(Window::Observed { max_age_seconds, .. })
-                        if *max_age_seconds > CONFIRM_SECONDS),
-                "recovery needs a collected window lasting more than 30 seconds"
-            );
-            let mut accounts = BTreeSet::new();
-            for (name, group) in &pool.groups {
-                if group.windows.contains(id)
-                    || pool
-                        .resources
-                        .values()
-                        .any(|r| r.group == *name && r.windows.contains(id))
-                {
-                    ensure!(
-                        group.billing == "subscription",
-                        "only subscription windows can recover"
-                    );
-                    accounts.insert(name.clone());
-                }
-            }
-            ensure!(
-                !accounts.is_empty(),
-                "recovery needs an attached subscription"
-            );
-            groups.insert(id.clone(), accounts);
+            let accounts = scopes
+                .remove(id)
+                .context("recovery needs a collected window lasting more than 30 seconds")?;
+            Self::subscriptions(pool, &accounts)?;
+            groups.insert(id.clone(), accounts.into_iter().cloned().collect());
         }
         Ok(Self {
             pool: Sha256::digest(serde_json::to_vec(pool)?).into(),
@@ -251,6 +280,34 @@ impl Policy {
             .copied()
             .max()
             .unwrap_or_default();
+        // An authorized early refill retains the provider's ordinary reset
+        // time. A free-reset intent alone never reopens the group. Require
+        // a later, increased, nearly full collector reading twice as below.
+        let claim_at = ledger.claude_offer.as_ref().and_then(|benefit| {
+            if !self.rolling.contains(id) || groups.len() != 1 || !groups.contains("claude") {
+                return None;
+            }
+            let o = ledger.usage.0.get(id)?.observation?;
+            if cooldown > observed_at && cooldown != o.reset_at {
+                return None;
+            }
+            let previous = match o.recovery {
+                Some(Receipt::Confirmed { confirmed_at, .. }) => Some(confirmed_at),
+                _ => None,
+            };
+            benefit
+                .returned(
+                    id,
+                    o.observed_at,
+                    o.remaining_bps?,
+                    o.reset_at,
+                    previous,
+                    &self.pool,
+                )
+                .filter(|since| o.last_charge_at.is_none_or(|t| t < *since))
+        });
+        let claimed = claim_at.is_some();
+        let cooldown = if claimed { 0 } else { cooldown };
         let idle = |l: &Ledger| {
             !l.pending
                 .values()
@@ -286,7 +343,7 @@ impl Policy {
                 .legacy_bound
                 .get_or_insert_with(|| ledger.spent.values().copied().fold(0, u64::saturating_add));
         }
-        if counter.used != limit {
+        if counter.used != limit && !claimed {
             return;
         }
         let repeat = match o.recovery {
@@ -328,6 +385,7 @@ impl Policy {
             first_at: o.observed_at,
             committed_at: at,
             units,
+            claim_at,
         };
         if let Some(old) = prior
             && let Some(Receipt::Pending {
@@ -335,8 +393,11 @@ impl Policy {
                 first_at,
                 committed_at,
                 units: first,
+                claim_at: prior_claim,
             }) = self.pending(old, id)
             && pool == self.pool
+            && prior_claim == claim_at
+            && claim_at.is_none_or(|start| first_at > start)
             && old.reset_at == o.reset_at
             && old.revision.checked_add(1) == Some(o.revision)
             && !before.unavailable.contains(id)
@@ -349,7 +410,16 @@ impl Policy {
             let lower = first.min(units);
             if o.observed_at >= committed_at.saturating_add(CONFIRM_SECONDS) {
                 let restored = lower - withheld;
+                if claimed && limit - restored >= counter.used {
+                    return;
+                }
                 counter.used = limit - restored;
+                if claimed
+                    && id == "claude-week"
+                    && ledger.cooldowns.get("claude") == Some(&o.reset_at)
+                {
+                    ledger.cooldowns.remove("claude");
+                }
                 o.recovery = Some(Receipt::Confirmed {
                     first_at,
                     confirmed_at: o.observed_at,
@@ -369,6 +439,7 @@ impl Policy {
                     first_at,
                     committed_at,
                     units: lower,
+                    claim_at,
                 };
             }
         }

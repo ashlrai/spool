@@ -1,0 +1,174 @@
+//! Shared transport for built-in, non-interactive machine inventory.
+//! Only operator-enabled SSH aliases can be addressed. No URLs, commands,
+//! adapter paths or environment variables come from the dashboard or a job.
+use crate::{
+    spec::{Map, Pool, digest, hash, read},
+    store::{lock, now, save},
+    transport::{PYTHON, invoke, object},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Serialize, de::DeserializeOwned};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    thread,
+};
+
+pub const LOCAL: &str = "local";
+pub fn hosts(pool: &Pool) -> BTreeSet<String> {
+    pool.resources
+        .values()
+        .filter(|r| !r.disabled)
+        .filter_map(|r| r.host.clone())
+        .filter(|h| h != LOCAL)
+        .collect()
+}
+
+#[derive(clap::Args, Default)]
+pub struct Scope {
+    /// Include all enabled SSH peers and the coordinator.
+    #[arg(long, conflicts_with = "host")]
+    fleet: bool,
+    /// Select the coordinator (local) or a single enabled SSH alias.
+    #[arg(long)]
+    host: Option<String>,
+}
+
+impl Scope {
+    pub fn select(&self, pool: &Pool) -> Result<Vec<String>> {
+        if self.fleet {
+            let hosts = hosts(pool);
+            ensure!(hosts.len() <= 64, "select one of at most 64 peers");
+            Ok(std::iter::once(LOCAL.to_owned()).chain(hosts).collect())
+        } else {
+            let host = self.host.as_deref().unwrap_or(LOCAL);
+            allowed(pool, host)?;
+            Ok(vec![host.to_owned()])
+        }
+    }
+}
+
+pub fn allowed(pool: &Pool, host: &str) -> Result<()> {
+    ensure!(
+        host == LOCAL || hosts(pool).contains(host),
+        "expected local or an enabled SSH alias"
+    );
+    Ok(())
+}
+
+pub fn parallel<T: Send>(hosts: &[String], f: impl Fn(&str) -> T + Sync) -> Map<T> {
+    let mut output = Map::new();
+    for batch in hosts.chunks(4) {
+        thread::scope(|s| {
+            let handles: Vec<_> = batch.iter().map(|id| (id, s.spawn(|| f(id)))).collect();
+            for (id, h) in handles {
+                output.insert(id.clone(), h.join().expect("machine task"));
+            }
+        })
+    }
+    output
+}
+
+// The embedded script is stdin, not a command-line argument (including on
+// Windows). A remote shell sees only fixed words and restricted version IDs.
+pub fn invoke_script<T: DeserializeOwned>(
+    pool: &Pool,
+    host: &str,
+    body: &[u8],
+    args: &[String],
+    timeout: u64,
+) -> Result<T> {
+    allowed(pool, host)?;
+    ensure!(
+        args.iter().all(|s| !s.is_empty()
+            && s.len() <= 64
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.+".contains(&b))),
+        "invalid inventory argument"
+    );
+    let (argv, env) = if host == LOCAL {
+        let mut cmd = vec![PYTHON.into(), "-I".into(), "-S".into(), "-".into()];
+        cmd.extend_from_slice(args);
+        (
+            cmd,
+            vec![
+                "HOME".into(),
+                "USERPROFILE".into(),
+                "LOCALAPPDATA".into(),
+                "APPDATA".into(),
+                "TEMP".into(),
+                "TMP".into(),
+                "DISABLE_UPDATES".into(),
+            ],
+        )
+    } else {
+        let cmd = format!(
+            r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin"; exec python3 -I -S - {}"#,
+            args.join(" ")
+        );
+        (
+            vec![
+                "ssh".into(),
+                "-T".into(),
+                "-oBatchMode=yes".into(),
+                "-oForwardAgent=no".into(),
+                "-oStrictHostKeyChecking=yes".into(),
+                "-oConnectTimeout=8".into(),
+                "--".into(),
+                host.to_owned(),
+                cmd,
+            ],
+            vec!["HOME".into(), "SSH_AUTH_SOCK".into()],
+        )
+    };
+    let temp = tempfile::tempdir()?;
+    let out = invoke(&argv, temp.path(), body, timeout, 512 * 1024, &env)?;
+    ensure!(out.success, "machine inventory unavailable");
+    object(&out.stdout).context("invalid inventory response")
+}
+
+pub trait Snapshot: Serialize + DeserializeOwned {
+    const NAME: &'static str;
+    fn observed_at(&self) -> u64;
+    fn validate(&self) -> Result<()>;
+    fn path(state: &Path, pool: &Pool, host: &str) -> Result<PathBuf> {
+        allowed(pool, host)?;
+        Ok(state.join("inventory").join(format!(
+            "{}-{}-{}.json",
+            Self::NAME,
+            hash(pool)?,
+            digest(host.as_bytes())
+        )))
+    }
+    fn cached(state: &Path, pool: &Pool, host: &str) -> Result<Option<Self>> {
+        let path = Self::path(state, pool, host)?;
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        ensure!(
+            fs::metadata(&path)?.len() <= 1024 * 1024,
+            "invalid inventory size"
+        );
+        let row: Self = read(&path)?;
+        row.validate()?;
+        Ok(Some(row))
+    }
+    fn store(&self, state: &Path, pool: &Pool, host: &str) -> Result<()> {
+        self.validate()?;
+        ensure!(
+            now().abs_diff(self.observed_at()) <= 300,
+            "machine clock mismatch"
+        );
+        let path = Self::path(state, pool, host)?;
+        fs::create_dir_all(path.parent().unwrap())?;
+        let _lock = lock(&path.with_extension("lock"))?;
+        if let Ok(Some(prev)) = Self::cached(state, pool, host)
+            && prev.observed_at() > self.observed_at()
+            && prev.observed_at() <= now()
+        {
+            return Ok(());
+        }
+        save(&path, self)
+    }
+}

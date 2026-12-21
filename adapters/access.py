@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Report the local CLIs' own sign-in status. No account data leaves the host."""
+
+from concurrent.futures import Future
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+from threading import Thread
+import time
+
+
+WINDOWS = os.name == "nt"
+MAC = sys.platform == "darwin"
+PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
+DEADLINE = 12
+VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
+PROVIDERS = ("codex", "claude", "devin", "grok", "agy", "gemini")
+COMMANDS = {
+    "codex": ("login", rf"codex-cli {VERSION}"),
+    "claude": ("auth", rf"{VERSION} \(Claude Code\)"),
+    "devin": ("auth", rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?"),
+}
+SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
+               if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
+
+
+class Unavailable(Exception):
+    pass
+
+
+def require(ok):
+    if not ok:
+        raise Unavailable()
+
+
+def result(state="unknown", evidence="unavailable"):
+    return {"state": state, "evidence": evidence}
+
+
+def executable(name):
+    # No relative paths, command interpreters or Windows script shims.
+    for parent in SEARCH:
+        candidate = parent / (name + ".exe" if WINDOWS else name)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+        if WINDOWS and any((parent / (name + suffix)).is_file() for suffix in (".cmd", ".bat")):
+            raise Unavailable()
+    return None
+
+
+def background(fn, *args):
+    future = Future()
+
+    def work():
+        try:
+            future.set_result(fn(*args))
+        except Exception as exc:
+            future.set_exception(exc)
+
+    Thread(target=work, daemon=True).start()
+    return future
+
+
+def environment(folder, status):
+    # Identity and help probes use an empty home. Only the exact documented
+    # status command can see the host's default profile via the official CLI.
+    home = Path.home() if status else folder
+    require(home.is_absolute())
+    env = dict(PATH=os.pathsep.join(map(str, SEARCH)), HOME=str(home), USERPROFILE=str(home),
+               TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
+               DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
+               NO_COLOR="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+    if WINDOWS:
+        for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"):
+            if not status and key != "SystemRoot":
+                env[key] = str(folder)
+            elif key in os.environ:
+                env[key] = os.environ[key]
+    elif status:
+        # An env-cleared Claude process can report a false sign-out when
+        # USER is missing. Recover the OS identity, never a provider account.
+        import pwd
+        user = pwd.getpwuid(os.geteuid()).pw_name
+        env.update(USER=user, LOGNAME=user)
+    return env
+
+
+def run(exe, tool, args, folder, deadline):
+    group = COMMANDS[tool][0]
+    status = args == (group, "status")
+    require(status or args in (("--version",), ("--help",), (group, "--help")))
+    until = min(deadline, time.monotonic() + (5 if status else 3))
+    require(until > time.monotonic())
+    env = environment(folder, status)
+    argv = [str(exe), *args]
+    if MAC:
+        rule = "(version 1) (allow default) (deny network*)"
+        options = []
+        if status:
+            rule += ' (deny file-write* (subpath (param "PROFILE")))'
+            options = ["-D", "PROFILE=" + env["HOME"]]
+        argv = ["/usr/bin/sandbox-exec", *options, "-p", rule, *argv]
+    # Codex emits its status on stderr. A keychain or network failure on
+    # either stream must also prevent an apparent sign-out from being trusted.
+    child = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT if status else subprocess.DEVNULL,
+                             start_new_session=not WINDOWS,
+                             creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+    limit = 16 * 1024 if status else 96 * 1024
+
+    def read():
+        with child.stdout as stream:
+            return stream.read(limit + 1)
+
+    try:
+        body = background(read).result(timeout=max(0, until - time.monotonic()))
+        require(0 < len(body) <= limit)
+        code = child.wait(timeout=max(0, until - time.monotonic()))
+        require(status or code == 0)
+        return code, re.sub(r"\x1b\[[0-9;]*m", "", body.decode("utf8")).strip()
+    except Exception:
+        if child.returncode is None:
+            try:
+                if WINDOWS:
+                    child.kill()
+                else:
+                    os.killpg(child.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                child.wait(timeout=0.25)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        raise
+
+
+def unique(pairs):
+    value = dict(pairs)
+    require(len(pairs) == len(value))
+    return value
+
+
+def classify(tool, code, text):
+    require(code in (0, 1) and text)
+    if tool == "claude":
+        data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
+        require(isinstance(data, dict) and type(data.get("loggedIn")) is bool)
+        signed_in = data["loggedIn"]
+        require(signed_in == (code == 0))
+        require(not signed_in or data.get("authMethod") != "none")
+    elif tool == "codex":
+        lines = text.splitlines()
+        # Read-only installations can warn when PATH setup is skipped.
+        require(all(re.fullmatch(r"WARNING: .+could not create PATH .+", line) for line in lines[:-1]))
+        signed_in = bool(re.fullmatch(r"Logged in using [^\r\n]{1,512}", lines[-1]))
+        require((signed_in and code == 0) or (lines[-1] == "Not logged in" and code == 1))
+    else:
+        # Devin can exit successfully even when it reports no login.
+        require(tool == "devin")
+        # The macOS profile intentionally prevents writes to local CLI logs.
+        lines = [line for line in text.splitlines() if not re.fullmatch(
+            r"warning: could not open log file .+operation not permitted \(os error 1\).+", line, re.I)]
+        require(lines)
+        first, *rest = lines
+        require(not any(re.search(r"\b(?:logged in|authenticated|signed in)\b", line, re.I) for line in rest))
+        signed_in = first in ("Logged in (via Devin).", "Logged in (via Windsurf).") or bool(
+            re.fullmatch(r"(?:Logged in|Authenticated)(?: as .{1,512})?\.?", first))
+        require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
+        for line in rest:
+            require(not re.search(r"\b(?:invalid|expired|revoked|unauthorized|forbidden)\b", line, re.I))
+            # A local login is independent of Devin's optional server lookup.
+            # With network disabled the CLI still identifies its login method.
+            if signed_in and re.search(r"failed to fetch from server\W+connection failed\b", line, re.I):
+                continue
+            require(not re.search(r"\b(?:failed|error|denied|unavailable|timeout|locked|offline|unable)\b"
+                                  r"|could not|timed out", line, re.I))
+    return result("signed_in" if signed_in else "signed_out", "status")
+
+
+def advertised(text, usage, name):
+    if not re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
+        return False
+    section = False
+    headings = {"commands:", "subcommands:"}
+    if usage == "devin":
+        headings.add("setup:")
+    for line in text.splitlines():
+        if line and not line[0].isspace():
+            section = line.lower() in headings
+        if section and re.match(r"^[ \t]{1,4}" + name + r"(?:\s{2,}|\s+\[options\]|$)", line, re.I):
+            return True
+    return False
+
+
+def inspect(tool, deadline):
+    exe = executable(tool)
+    if exe is None:
+        return result("missing", "missing")
+    if tool not in COMMANDS:
+        return result(evidence="unsupported")
+    group, version = COMMANDS[tool]
+    with tempfile.TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        identity = exe.stat()
+
+        def command(*args):
+            require(os.path.samestat(identity, exe.stat()))
+            return run(exe, tool, args, folder, deadline)
+
+        require(re.fullmatch(version, command("--version")[1]))
+        # Some CLIs treat an unknown subcommand as a model prompt.
+        if not advertised(command("--help")[1], tool, group):
+            return result(evidence="unsupported")
+        if not advertised(command(group, "--help")[1], f"{tool} {group}", "status"):
+            return result(evidence="unsupported")
+        return classify(tool, *command(group, "status"))
+
+
+def observe():
+    end = time.monotonic() + DEADLINE
+    probes = {name: background(inspect, name, end) for name in PROVIDERS}
+    providers = {}
+    for name, probe in probes.items():
+        try:
+            providers[name] = probe.result(timeout=max(0, end + 0.5 - time.monotonic()))
+        except Exception:
+            providers[name] = result()
+    return {"version": 1, "observed_at": int(time.time()), "platform": PLATFORM, "providers": providers}
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        raise SystemExit(2)
+    print(json.dumps(observe(), separators=(",", ":")))

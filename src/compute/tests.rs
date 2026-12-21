@@ -1,0 +1,118 @@
+use super::*;
+
+fn reading(at: u64, cpu: u16) -> Sample {
+    serde_json::from_value(json!({"version":1,"platform":"linux","observed_at":at,"sample_ms":225,
+        "cpu_threads":8,"cpu_busy_bps":cpu,"ram_total_bytes":1<<20,"ram_available_bytes":1<<19,
+        "disk_total_bytes":1<<27,"disk_free_bytes":1<<25,"disk_pressure":"normal",
+        "swap_total_bytes":800,"swap_used_bytes":20,"memory_pressure":"normal","pressure":"normal"})).unwrap()
+}
+fn example() -> Pool {
+    let pool:Pool=serde_json::from_value(json!({
+        "version":1,"default":"here",
+        "groups":{"device":{"billing":"local","slots":2,"limit":100},
+                  "online":{"billing":"subscription","slots":1,"limit":30}},
+        "resources":{
+            "local":{"group":"device","command":["worker"],"units":1,"context_bytes":6000},
+            "other":{"group":"device","command":["worker"],"host":"other","units":1,"context_bytes":6000},
+            "remote":{"group":"online","command":["worker"],"host":"other","units":1,"context_bytes":6000,
+                "probe":true,"target":{"kind":"hosted_session","provider":"example"}}
+        },
+        "actions":{"here":{"writer":"local"},"peer":{"writer":"other"},"cloud":{"writer":"remote"}}
+    })).unwrap();
+    pool.validate().unwrap();
+    pool
+}
+fn history(a: Sample, b: Sample) -> History {
+    let mut h = History::default();
+    h.machines
+        .entry("local".into())
+        .or_default()
+        .receive(Some(a), 200);
+    h.machines
+        .entry("other".into())
+        .or_default()
+        .receive(Some(b), 200);
+    h
+}
+
+#[test]
+fn tie_break_requires_fresh_evidence_on_both_sides_and_material_difference() {
+    let p = example();
+    let first = reading(200, 7000);
+    let choose = |h: &History, at| {
+        h.prefer(&p.default, p.actions.keys(), &p, at)
+            .map(|(id, trace)| (id.clone(), trace))
+    };
+    assert!(choose(&history(first.clone(), reading(200, 5501)), 200).is_none());
+    let h = history(first.clone(), reading(200, 5500));
+    let (winner, why) = choose(&h, 245).unwrap();
+    assert_eq!(winner, "peer");
+    assert_eq!(why["to_cpu_bps"], 5500);
+    assert!(choose(&h, 246).is_none());
+    assert!(choose(&h, 199).is_none());
+    let mut failed = h;
+    failed.machines.get_mut("other").unwrap().receive(None, 201);
+    assert!(choose(&failed, 201).is_none());
+    assert!(choose(&history(reading(188, 7000), reading(200, 0)), 234).is_none());
+    assert!(choose(&history(reading(200, 7000), reading(188, 0)), 234).is_none());
+    let mut unknown = reading(200, 0);
+    unknown.memory_pressure = Pressure::Unknown;
+    assert!(choose(&history(first, unknown), 201).is_none());
+}
+
+#[test]
+fn pressure_outweighs_cpu_and_cloud_never_inherits_a_launcher_sample() {
+    let p = example();
+    let mut a = reading(200, 50);
+    a.disk_pressure = Some(Pressure::Critical);
+    let b = reading(200, 9300);
+    let h = history(a.clone(), b.clone());
+    let (id, why) = h.prefer(&p.default, p.actions.keys(), &p, 201).unwrap();
+    assert_eq!(id, "peer");
+    assert_eq!(why["from_pressure"], "critical");
+    assert!(
+        h.prefer(
+            &p.default,
+            p.actions.keys().filter(|s| s.as_str() == "cloud"),
+            &p,
+            201
+        )
+        .is_none()
+    );
+    let reverse = history(b, a);
+    assert!(
+        reverse
+            .prefer(&p.default, p.actions.keys(), &p, 201)
+            .is_none()
+    );
+    let cloud = String::from("cloud");
+    assert!(reverse.prefer(&cloud, p.actions.keys(), &p, 201).is_none());
+}
+
+#[test]
+fn history_is_bounded_stale_values_omit_live_metrics_and_new_platform_restarts_the_series() {
+    let mut host = Machine::default();
+    for n in 1..=40 {
+        host.receive(Some(reading(n, n as u16)), n)
+    }
+    assert_eq!(host.trend.len(), HISTORY);
+    assert_eq!(host.trend[0].observed_at, 11);
+    host.receive(Some(reading(40, 1000)), 40);
+    assert_eq!(host.trend.len(), HISTORY);
+    assert_eq!(host.current(40).unwrap().cpu_busy_bps, Some(1000));
+    assert!(host.current(40).unwrap().live_metrics(86).is_none());
+    host.receive(Some(reading(39, 2000)), 40);
+    assert!(host.scan_failed);
+    assert!(host.current(40).is_none());
+    assert_eq!(host.trend.last().unwrap().observed_at, 40);
+    let mut changed = reading(41, 40);
+    changed.platform = "windows".into();
+    host.receive(Some(changed.clone()), 41);
+    assert_eq!(host.trend.len(), 1);
+    changed.observed_at = 1050;
+    host.receive(Some(changed), 1050);
+    assert_eq!(host.trend.len(), 1);
+    host.receive(Some(reading(1110, 90)), 1050);
+    assert!(host.scan_failed);
+    assert_eq!(host.trend.last().unwrap().observed_at, 1050);
+}

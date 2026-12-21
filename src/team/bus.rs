@@ -1,0 +1,290 @@
+//! Durable mailbox events, explicitly scoped external delivery, and computer
+//! observations. Routes never contain credentials or grant model permissions.
+mod delivery;
+mod devices;
+mod events;
+mod slack;
+
+use super::*;
+use crate::spec::unique_map;
+pub(super) use events::Before;
+use std::collections::VecDeque;
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Bus {
+    head: u64,
+    events: VecDeque<events::Event>,
+    #[serde(deserialize_with = "unique_map")]
+    routes: Map<delivery::Route>,
+    #[serde(deserialize_with = "unique_map")]
+    deliveries: Map<delivery::Delivery>,
+    #[serde(deserialize_with = "unique_map")]
+    devices: Map<devices::Device>,
+}
+
+impl Bus {
+    pub fn validate(&self, pool: &Pool, team: &Team) -> Result<()> {
+        ensure!(
+            events::validate(&self.events, self.head)
+                && self.routes.len() <= 512
+                && self
+                    .routes
+                    .iter()
+                    .all(|(id, r)| team.agents.get(id).is_some_and(|a| r.valid(a)))
+                && self.deliveries.iter().all(|(id, d)| d.valid(id, team))
+                && self.devices.len() <= 2048
+                && self.devices.iter().all(|(id, d)| d.valid(id, pool, team)),
+            "invalid network state"
+        );
+        Ok(())
+    }
+    pub fn graph(&self, t: &Team, g: &mut Graph, at: u64) {
+        for (id, route) in &self.routes {
+            let channel = format!("channel:route:{id}");
+            let n = g.add(
+                &channel,
+                &format!("{} · {id}", route.transport),
+                route.status(at),
+                Some(&route.transport),
+            );
+            n.observed_at = route.checked_at;
+            n.evidence
+                .push("Delivery route pinned to a single destination".into());
+            g.link(&format!("agent:{id}"), &channel, "reachable_via");
+        }
+        for d in self.devices.values() {
+            d.graph(t, g, at)
+        }
+    }
+}
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Require this exact pool when using a connector or reading a cursor.
+    #[arg(long)]
+    expect_pool: Option<String>,
+    #[command(subcommand)]
+    command: Action,
+}
+#[derive(clap::Subcommand)]
+enum Action {
+    /// Recent activity, delivery states and device observations. Omits bodies and endpoints.
+    Status,
+    /// Read events after a durable cursor. Advance the cursor only after processing the page.
+    Events {
+        #[arg(long, default_value_t = 0)]
+        after: u64,
+        #[arg(long,default_value_t=128,value_parser=clap::value_parser!(u16).range(1..=512))]
+        limit: u16,
+        #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=60))]
+        wait: u64,
+    },
+    /// Pin one external transport and destination for a member from JSON stdin.
+    Bind {
+        #[arg(long)]
+        agent: String,
+    },
+    /// Check, post, reconcile or read replies for one pinned Slack thread.
+    Slack(slack::Options),
+    /// Record a connected or hosted execution environment without granting access.
+    Device(devices::Options),
+    /// Set the additional agents sharing one hosted computer. Does not add capacity.
+    Share(devices::Sharing),
+    /// Inspect a private operator message and its exact destination before sending.
+    Preview {
+        #[arg(long)]
+        id: String,
+    },
+    /// Reserve one external attempt before a bridge contacts the service.
+    Claim {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        expect: String,
+    },
+    /// Read the original private request for a held attempt. Cannot submit it again.
+    Pending {
+        #[arg(long)]
+        id: String,
+    },
+    /// Attach a matching provider readback from JSON stdin.
+    Deliver {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        expect: String,
+    },
+    /// Read the private provider reference for one delivered thread.
+    Thread {
+        #[arg(long)]
+        id: String,
+    },
+    /// Append a bounded reply from exactly this thread. Never runs a command.
+    Receive {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        expect: String,
+    },
+}
+
+fn input<T: serde::de::DeserializeOwned>() -> Result<T> {
+    let mut buf = vec![];
+    io::stdin().take(32769).read_to_end(&mut buf)?;
+    ensure!(buf.len() <= 32768, "network input too large");
+    crate::transport::object(&buf).context("invalid network record")
+}
+pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Value> {
+    if let Some(ref expect) = opts.expect_pool {
+        ensure!(hash(pool)? == *expect, "network pool changed")
+    }
+    match opts.command {
+        Action::Status => status(pool, state),
+        Action::Slack(options) => slack::run(path, opts.expect_pool.as_deref(), options),
+        Action::Events { after, limit, wait } => {
+            events::page(pool, state, after, limit.into(), wait)
+        }
+        Action::Bind { agent } => delivery::bind(pool, state, agent, input()?),
+        Action::Device(opts) => devices::register(pool, state, opts),
+        Action::Share(opts) => devices::share(pool, state, opts),
+        Action::Preview { id } => delivery::preview(pool, state, id),
+        Action::Claim { id, expect } => delivery::claim(pool, state, id, expect),
+        Action::Pending { id } => delivery::pending(pool, state, &id),
+        Action::Thread { id } => delivery::thread(pool, state, &id),
+        Action::Deliver { id, expect } => {
+            delivery::observe(pool, state, id, expect, input()?, false)
+        }
+        Action::Receive { id, expect } => {
+            delivery::observe(pool, state, id, expect, input()?, true)
+        }
+    }
+}
+fn status(pool: &Pool, state: &Path) -> Result<Value> {
+    let at = now();
+    let Some(t) = load(pool, state)? else {
+        return Ok(
+            json!({"version":1,"enabled":false,"share_all":false,"as_of":at,"pool_sha256":hash(pool)?,
+            "agents":[],"head":0,"oldest":0,"routes":[],"deliveries":[],"devices":[],"events":[]}),
+        );
+    };
+    let b = &t.bus;
+    let routes: Vec<_> = b
+        .routes
+        .iter()
+        .map(|(agent, r)| {
+            let mut v = json!({"agent":agent,"transport":r.transport,"state":r.status(at)});
+            if let Some(time) = r.checked_at {
+                v["checked_at"] = json!(time)
+            }
+            v
+        })
+        .collect();
+    let deliveries: Vec<_> = b
+        .deliveries
+        .iter()
+        .map(|(id, d)| -> Result<Value> {
+            let ack = t.messages[id].acknowledged_at;
+            let state = match (d.delivered, ack) {
+                (None, _) => "submitted",
+                (Some(_), None) => "delivered",
+                (Some(_), Some(_)) => "acknowledged",
+            };
+            let mut row = json!({"id":id,"agent":d.agent,"transport":d.transport,"state":state,
+            "at":ack.max(d.delivered).unwrap_or(d.submitted),"replies":d.reply_count()});
+            if let Some(parent) = delivery::thread_parent(&t, &t.messages[id])? {
+                row["thread_root"] = json!(parent.local);
+            }
+            Ok(row)
+        })
+        .collect::<Result<_>>()?;
+    let devices = devices::inventory(&t, at);
+    let events: Vec<_> = b
+        .events
+        .iter()
+        .skip(b.events.len().saturating_sub(128))
+        .collect();
+    Ok(
+        json!({"version":1,"enabled":true,"share_all":t.share_all,"pool_sha256":t.pool_sha256,"as_of":at,"head":b.head,
+        "oldest":if b.head==0{0}else{b.head-b.events.len() as u64+1},"agents":t.profiles(),
+        "events":events,"routes":routes,"deliveries":deliveries,"devices":devices}),
+    )
+}
+
+// An operator may explicitly share project context with the leader. Supply
+// actionable relationships and current evidence without passing endpoints,
+// machine aliases, service IDs or another member's messages down the chain.
+pub(super) fn briefing(t: &Team, query: &str, at: u64) -> Result<Option<Value>> {
+    let b = &t.bus;
+    if b.devices.is_empty() && b.routes.is_empty() {
+        return Ok(None);
+    }
+    let mut computers = devices::inventory(t, at);
+    let hosted = computers.iter().filter(|r| r["kind"] == "hosted").count();
+    let mut summary = json!({
+        "unique_hosted_computers":hosted,
+        "distinct_connected_hosts":computers.len()-hosted,
+        "route_count":b.routes.len(),
+        "unconfirmed_deliveries":b.deliveries.values().filter(|d|d.delivered.is_none()).count(),
+        "reported_access_is_not_dispatch_capacity":true,
+        "routes":[],"computers":[]
+    });
+    let query = query.to_lowercase();
+    let mentioned = |name: &str| query.contains(&name.to_lowercase());
+    let mut routes: Vec<_> = b.routes.iter().collect();
+    routes.sort_by_key(|(id, r)| !(mentioned(id) || mentioned(&r.transport)));
+    computers.sort_by_key(|r| {
+        !(mentioned(r["agent"].as_str().unwrap())
+            || r["shared_by"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| mentioned(id.as_str().unwrap()))))
+    });
+    let mut left = 2048usize;
+    let mut push = |key: &str, row: Value| -> Result<()> {
+        let bytes = serde_json::to_vec(&row)?.len() + 1;
+        if let Some(next) = left.checked_sub(bytes) {
+            summary[key].as_array_mut().unwrap().push(row);
+            left = next;
+        }
+        Ok(())
+    };
+    // A route can be verified by a later inbound reply. Count delivery
+    // receipts independently so the leader can report actual send times.
+    let mut activity = Map::<(usize, u64, usize)>::new();
+    for d in b.deliveries.values() {
+        if let Some(when) = d.delivered {
+            let (sent, latest, replies) = activity.entry(d.agent.clone()).or_default();
+            *sent += 1;
+            *latest = (*latest).max(when);
+            *replies += d.reply_count();
+        }
+    }
+    for (agent, r) in routes.into_iter().take(8) {
+        let mut route = json!({"agent":agent,"channel":r.transport,"state":r.status(at)});
+        if let Some((sent, latest, replies)) = activity.get(agent) {
+            route["deliveries"] = json!(sent);
+            route["last_delivery_at"] = json!(latest);
+            route["replies"] = json!(replies);
+        }
+        push("routes", route)?;
+    }
+    for mut row in computers.into_iter().take(16) {
+        row.as_object_mut().unwrap().remove("host");
+        if let Some(ids) = row.get("shared_by").and_then(Value::as_array) {
+            // Never send a partial member list next to a total. A recipient
+            // could count the listed examples a second time.
+            let count = ids.len();
+            if count > 4 {
+                row.as_object_mut().unwrap().remove("shared_by");
+            }
+            row["other_agents_total"] = json!(count);
+        }
+        if row["state"] != "observed" {
+            for key in ["cpu_threads", "ram_total_bytes", "disk_free_bytes"] {
+                row.as_object_mut().unwrap().remove(key);
+            }
+        }
+        push("computers", row)?;
+    }
+    Ok(Some(summary))
+}

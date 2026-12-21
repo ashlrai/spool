@@ -1,20 +1,36 @@
+mod access;
+mod analytics;
 mod batch;
 mod browser;
+mod community;
+mod compute;
 mod engine;
 mod feedback;
+mod fleet;
 mod health;
 mod init;
+mod integrations;
 mod lab;
+mod lead;
+mod mcp;
 mod meter;
+mod models;
+mod offers;
 mod outcomes;
+mod overview;
 mod pace;
 mod patch;
+mod providers;
 mod queue;
 mod quota;
 mod report;
 mod spec;
+mod storage;
 mod store;
+mod team;
+mod topology;
 mod transport;
+mod upkeep;
 
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -66,6 +82,40 @@ struct Permissions {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect CPU, memory and swap pressure across approved machines.
+    Compute(compute::Options),
+    /// Preview or reclaim expired Spool caches on approved machines.
+    Storage(storage::Options),
+    /// Check which machines already have a signed-in CLI without transferring logins.
+    Access(access::Options),
+    /// Map provider workers, connectors, plugins, MCP servers, APIs and SDKs.
+    Integrations(integrations::Options),
+    /// Coordinate a private roster, versioned project context and local handoffs.
+    Team(team::Options),
+    /// Serve a private team member over MCP stdio or print a client configuration.
+    Mcp(mcp::Options),
+    /// Follow agent events, link hosted computers and track external delivery.
+    Bus(team::bus::Options),
+    /// Trace the relationships between agents, accounts, machines, models and tools.
+    Topology(topology::Options),
+    /// Inspect shared plans, account meters, provider models and access paths.
+    Providers(providers::Options),
+    /// Inspect observed offers and watch eligible free Claude resets.
+    Offers(offers::Options),
+    /// Inspect installed software and manage verified idle updates.
+    Upkeep {
+        #[command(subcommand)]
+        command: upkeep::Action,
+    },
+    /// Summarize verified outcomes, usage and latency by worker and model.
+    Analytics(analytics::Options),
+    /// Inspect provider catalogs and qualify new models with an isolated repair.
+    Models(models::Options),
+    /// Solve a public regression challenge or replay a contribution offline.
+    Community {
+        #[command(subcommand)]
+        command: community::Command,
+    },
     /// Emit a JSON Schema for agents and editors.
     Schema {
         #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser"])]
@@ -177,8 +227,12 @@ enum Command {
         #[arg(long)]
         id: String,
     },
-    /// Read one run's outcome.
-    Status { id: String },
+    /// Inspect pool capacity and queue activity, or read one run's outcome.
+    Status(overview::Options),
+    /// Ask a preferred worker about this fleet using a private JSON request on stdin.
+    Lead(lead::Options),
+    #[command(hide = true)]
+    CheckLead,
     /// Print metadata-only JSONL for one run.
     Trace { id: String },
     /// Abandon an uncertain run after independently confirming all workers stopped.
@@ -211,6 +265,12 @@ enum Command {
 
 fn app(cli: Cli) -> Result<Value> {
     let cmd = cli.command;
+    if let Command::Community { command } = cmd {
+        return community::run(command, &cli.pool);
+    }
+    if matches!(cmd, Command::CheckLead) {
+        return lead::check();
+    }
     if let Command::Schema { kind } = cmd {
         use schemars::schema_for;
         let schema = match kind.as_str() {
@@ -245,6 +305,15 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Browser { command } = cmd {
         return browser::run(command, &cli.pool);
     }
+    if let Command::Mcp(options) = cmd {
+        return mcp::run(&cli.pool, options);
+    }
+    if let Command::Upkeep {
+        command: upkeep::Action::SelfUpdate(opts),
+    } = cmd
+    {
+        return upkeep::standalone(opts, &cli.pool);
+    }
     let path = cli.pool.canonicalize()?;
     ensure!(path.is_file(), "expected a pool file");
     let state = &path.parent().unwrap().join(".spool");
@@ -253,7 +322,7 @@ fn app(cli: Cli) -> Result<Value> {
             patch::emit(state, mission, id)?;
             return Ok(Value::Null);
         }
-        Command::Status { id } | Command::Trace { id } => {
+        Command::Status(overview::Options { id: Some(id), .. }) | Command::Trace { id } => {
             let dir = run_dir(state, id)?;
             let rec: Record = read(&dir.join("record.json"))?;
             if matches!(cmd, Command::Trace { .. }) {
@@ -286,14 +355,76 @@ fn app(cli: Cli) -> Result<Value> {
         }
         _ => {}
     }
+    let uses_tools = match &cmd {
+        Command::Usage { refresh, .. } => *refresh,
+        Command::Queue { command } => matches!(
+            command,
+            queue::Command::Work(_)
+                | queue::Command::Advance(_)
+                | queue::Command::Discover(_)
+                | queue::Command::Repair(_)
+        ),
+        Command::Models(opts) => opts.online(),
+        Command::Access(opts) => opts.refresh,
+        Command::Integrations(opts) => opts.refresh,
+        Command::Providers(opts) => opts.refresh,
+        Command::Topology(opts) => opts.refresh,
+        Command::Offers(opts) => opts.refresh,
+        Command::Status(opts) => opts.online(),
+        Command::Lead(_)
+        | Command::Plan { .. }
+        | Command::Doctor { .. }
+        | Command::Run { .. }
+        | Command::Batch(_)
+        | Command::Experiment { .. }
+        | Command::Cycle { .. }
+        | Command::Resume { .. } => true,
+        _ => false,
+    };
+    // Previews and rejected admissions must leave a fresh checkout untouched.
+    // Execution also takes a lease at the dispatch boundary on a new pool.
+    let _lease = if uses_tools {
+        upkeep::existing_lease(state)?
+    } else {
+        None
+    };
     if let Command::Queue { command } = cmd {
         return queue::run(command, state, &path);
     }
-    let pool: Pool = read(&path)?;
+    let mut pool: Pool = read(&path)?;
     pool.validate()?;
+    if let Command::Bus(options) = cmd {
+        return team::bus::run(&pool, state, options, &path);
+    }
+    if let Command::Team(options) = cmd {
+        return team::run(&pool, state, options);
+    }
+    if let Command::Analytics(options) = cmd {
+        return analytics::run(&pool, state, options);
+    }
+    if let Command::Compute(options) = cmd {
+        return compute::run(&pool, state, options);
+    }
+    if let Command::Storage(options) = cmd {
+        return storage::run(&pool, state, options);
+    }
+    if let Command::Upkeep { command } = cmd {
+        return upkeep::run(&pool, state, command);
+    }
+    if let Command::Models(options) = cmd {
+        return models::run(&pool, state, options);
+    }
+    models::attach(&mut pool, state)?;
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });
     let (path, route, permissions, id) = match cmd {
+        Command::Access(options) => return access::run(&pool, state, options),
+        Command::Integrations(options) => return integrations::run(&pool, state, options),
+        Command::Topology(options) => return topology::run(&pool, state, options),
+        Command::Providers(options) => return providers::run(&pool, state, options),
+        Command::Offers(options) => return offers::run(&pool, state, options),
+        Command::Status(options) => return overview::run(&pool, state, options),
+        Command::Lead(options) => return lead::run(&pool, state, options),
         Command::Doctor { permissions } => {
             return health::doctor(&pool, state, &permissions);
         }
@@ -471,8 +602,16 @@ fn app(cli: Cli) -> Result<Value> {
         };
         let mut report = json!({"action":c.action,"all_in":permissions.all_in,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
             "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false});
+        models::annotate(
+            &pool,
+            action.readers.iter().chain([&action.writer]),
+            &mut report,
+        );
         if let Some(pace) = &c.pace {
             report["pace"] = json!(pace);
+        }
+        if let Some(load) = &c.compute {
+            report["compute"] = load.clone();
         }
         if let Some((ledger, at)) = snapshot {
             report["forecast"] = queue::forecast(&e, &c, &ledger, at)?;
@@ -484,24 +623,35 @@ fn app(cli: Cli) -> Result<Value> {
 fn main() -> std::process::ExitCode {
     // State includes private inputs and handoffs. New files belong to this user.
     // SAFETY: called once at startup before any worker threads.
+    #[cfg(unix)]
     unsafe {
         libc::umask(0o077);
     }
     let cli = Cli::parse();
+    let bus = matches!(cli.command, Command::Bus(_));
     let queue = matches!(cli.command, Command::Queue { .. });
     let table = matches!(cli.command, Command::Usage { table: true, .. });
+    let overview = matches!(
+        cli.command,
+        Command::Status(overview::Options { table: true, .. })
+    );
     match app(cli) {
         Ok(result) => {
-            if table {
+            if overview {
+                println!("{}", overview::table(&result));
+            } else if table {
                 println!("{}", report::table(&result));
             } else if !result.is_null() {
                 println!("{result}");
             }
-            if !queue
-                && matches!(
-                    result["status"].as_str(),
-                    Some("blocked" | "paused" | "failed" | "abandoned" | "uncertain")
-                )
+            if result["status"] == "error" {
+                2.into()
+            } else if (bus && result["check_local_receipt"] == true)
+                || !queue
+                    && matches!(
+                        result["status"].as_str(),
+                        Some("blocked" | "paused" | "failed" | "abandoned" | "uncertain")
+                    )
             {
                 1.into()
             } else {

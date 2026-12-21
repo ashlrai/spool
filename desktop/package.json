@@ -1,0 +1,37 @@
+{
+  "name": "spool-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "check": "tsc --noEmit",
+    "build": "npm run check && vite build",
+    "prepare:engine": "node scripts/engine.mjs",
+    "desktop": "tauri dev",
+    "package": "tauri build",
+    "test": "playwright test",
+    "preview": "vite preview --host 127.0.0.1 --port 1421 --strictPort",
+    "pretest": "cargo build --manifest-path src-tauri/Cargo.toml --locked --example desktop_test"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "lucide-react": "1.94.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@tauri-apps/cli": "2.13.1",
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.5"
+  }
+}

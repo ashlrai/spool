@@ -1,0 +1,1084 @@
+//! Offline inventory and machine-maintenance behavior through the public CLI.
+//! All state, configuration and account values live in a disposable home.
+//! Only the storage tests run an actual embedded reader. No update or SSH
+//! client, worker, provider adapter or machine sampler is ever launched.
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    env,
+    fs::{self, File},
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const DAY: u64 = 86_400;
+const PEER: &str = "peer.invalid";
+const DISABLED: &str = "disabled.invalid";
+
+fn private(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
+fn write(path: &Path, body: impl AsRef<[u8]>) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+    private(path, 0o600);
+}
+
+fn sha(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+struct Pool {
+    home: tempfile::TempDir,
+    config: Value,
+    now: u64,
+    revision: String,
+}
+
+impl Pool {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let config = json!({
+            "version":1, "default":"solo",
+            "groups":{
+                "cpu":{"billing":"local","slots":1,"limit":10},
+                "plan":{"billing":"subscription","slots":2,"limit":100,"windows":["week"]},
+                "credits":{"billing":"credit","slots":1,"limit":50}
+            },
+            "windows":{
+                "week":{"kind":"periodic","limit":100,"seconds":7*DAY},
+                "short":{"kind":"rolling","limit":30,"seconds":18000}
+            },
+            "resources":{
+                "local":{"group":"cpu","command":["PRIVATE_worker"],"units":1,"context_bytes":4096},
+                "cli":{"group":"plan","command":["python3","PRIVATE_path/worker.py","devin","--devin-included"],
+                    "env":["PRIVATE_NAME"],"units":1,"context_bytes":4096,"probe":true,"windows":["short"]},
+                "remote":{"group":"credits","host":PEER,
+                    "command":["python3","PRIVATE_path/worker.py","openai"],"units":2,"context_bytes":4096},
+                "off":{"group":"plan","host":DISABLED,"disabled":true,
+                    "command":["PRIVATE_worker"],"units":1,"context_bytes":4096}
+            },
+            "actions":{"solo":{"writer":"local"}}
+        });
+        let mut pool = Self {
+            home,
+            config,
+            now: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+            revision: String::new(),
+        };
+        fs::create_dir(pool.root().join("bin")).unwrap();
+        #[cfg(unix)]
+        for command in ["python3", "ssh", "PRIVATE_worker"] {
+            let bin = pool.root().join("bin").join(command);
+            write(
+                &bin,
+                "#!/bin/sh\nprintf 'unexpected\\n' >> \"$HOME/invoked\"\nexit 99\n",
+            );
+            private(&bin, 0o700);
+        }
+        pool.save();
+        pool.revision = pool.ok(&["compute"])["pool_sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(!pool.state().exists());
+        pool
+    }
+
+    fn root(&self) -> &Path {
+        self.home.path()
+    }
+
+    fn state(&self) -> PathBuf {
+        self.root().join(".spool")
+    }
+
+    fn save(&self) {
+        write(&self.root().join("pool.json"), self.config.to_string());
+    }
+
+    fn command(&self, args: &[&str], allow_storage: bool) -> Output {
+        let root = self.root();
+        // macOS commonly puts temporary homes beneath the /var symlink.
+        #[cfg(unix)]
+        let root = &root.canonicalize().unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(root)
+            .args(args)
+            .env_clear()
+            .env("OPENAI_API_KEY", "PRIVATE_API_KEY")
+            .env("ANTHROPIC_WORKSPACE_ID", "PRIVATE_ORGANIZATION")
+            .env("ZAI_CODING_PLAN_KEY", "PRIVATE_PLAN")
+            .env("PATH", root.join("bin"));
+        for name in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TMP",
+            "TEMP",
+            "TMPDIR",
+        ] {
+            cmd.env(name, root);
+        }
+        #[cfg(windows)]
+        cmd.env("SystemRoot", env::var_os("SystemRoot").unwrap());
+        if allow_storage {
+            assert!(args[0] == "storage" || args.starts_with(&["upkeep", "maintain"]));
+            let python = if cfg!(windows) {
+                "python.exe"
+            } else {
+                "python3"
+            };
+            let dir = env::split_paths(&env::var_os("PATH").unwrap())
+                .find(|path| path.is_absolute() && path.join(python).is_file())
+                .expect("the embedded storage adapter needs a Python interpreter");
+            cmd.env("PATH", dir);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            !root.join("invoked").exists(),
+            "unexpected host access for {args:?}"
+        );
+        for bytes in [&out.stdout, &out.stderr] {
+            assert!(
+                !String::from_utf8_lossy(bytes).contains("PRIVATE_"),
+                "sensitive output for {args:?}"
+            );
+        }
+        out
+    }
+
+    fn checked(&self, args: &[&str], storage: bool) -> Value {
+        let out = self.command(args, storage);
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{args:?} {out:?}"
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn ok(&self, args: &[&str]) -> Value {
+        self.checked(args, false)
+    }
+
+    fn reject(&self, args: &[&str], expected: &str) {
+        let out = self.command(args, false);
+        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+        assert!(out.stdout.is_empty(), "{args:?} {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(expected),
+            "{args:?} {out:?}"
+        );
+    }
+
+    fn cache(&self, kind: &str, host: &str) -> PathBuf {
+        let suffix = if kind == "compute" {
+            String::new()
+        } else {
+            format!("-{}", sha(host.as_bytes()))
+        };
+        self.state()
+            .join("inventory")
+            .join(format!("{kind}-{}{suffix}.json", self.revision))
+    }
+
+    fn ledger(&self) -> Value {
+        json!({"spent":{"plan":8},"pending":{"pending":{"role":"writer","step":1,
+            "total_units":1,"groups":["plan"]}}})
+    }
+
+    fn stale_inventory(&self) -> PathBuf {
+        let path = self.cache("providers", "local");
+        let old = self.now - 10 * DAY;
+        write(&path, providers(old).to_string());
+        write(&path.with_extension("lock"), []);
+        private(&self.state(), 0o700);
+        private(path.parent().unwrap(), 0o700);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(old))
+            .unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    fn stub(&self, command: &str, response: &Value) {
+        let bin = self.root().join("bin").join(command);
+        let body = response.to_string();
+        assert!(!body.contains('\''));
+        write(
+            &bin,
+            format!(
+                "#!/bin/sh\nwhile IFS= read -r line; do :; done\n\
+            printf '%s\\n' \"$*\" >> \"$HOME/calls\"\nprintf '%s\\n' '{body}'\n"
+            ),
+        );
+        private(&bin, 0o700);
+    }
+}
+
+fn providers(time: u64) -> Value {
+    json!({"version":1,"observed_at":time,
+        "devin":{"version":1,"observed_at":time,"plan":"pro","other":0,
+            "families":[{"id":"example","tiers":{"low":["example-small"],"high":["example-pro"]}}]},
+        "grok":{"version":1,"observed_at":time,"cli":"ok","cli_version":"1.2.3","usage":"offline",
+            "used_percent":null,"reset_at":null,"cloud_key":false,"billing":"unknown"},
+        "cloud":null})
+}
+
+fn software(time: u64) -> Value {
+    json!({"version":1,"platform":"linux","observed_at":time,"tools":{"codex":{
+        "state":"available","detail":"ready","manager":"npm","current":"1.0.0",
+        "available":"1.1.0","observed_at":time}}})
+}
+
+fn integrations(time: u64) -> Value {
+    let mut data = json!({"version":1,"observed_at":time,"refresh":true,"sources":{}});
+    for key in [
+        "codex_mcp",
+        "codex_apps",
+        "codex_plugins",
+        "claude_plugins",
+        "python_sdks",
+        "node_sdks",
+    ] {
+        data["sources"][key] = json!({"state":"ok","items":[],"other":0});
+    }
+    data["sources"]["python_sdks"]["items"] = json!([{"id":"openai","enabled":null,
+        "reachable":null,"callable":null,"auth":"unknown","tools":null}]);
+    data
+}
+
+fn sample(time: u64) -> Value {
+    json!({"version":1,"platform":"linux","observed_at":time,"sample_ms":100,
+        "cpu_threads":4,"cpu_busy_bps":10000,"load_1m":1.25,"ram_total_bytes":1024,
+        "ram_available_bytes":256,"swap_total_bytes":0,"swap_used_bytes":0,
+        "compressed_bytes":null,"commit_limit_bytes":null,"commit_used_bytes":null,
+        "swap_in_bytes_per_sec":0,"swap_out_bytes_per_sec":0,"pressure":"normal",
+        "memory_pressure":"normal","disk_total_bytes":10000,"disk_free_bytes":500,
+        "disk_pressure":"critical"})
+}
+
+#[test]
+fn reports_are_offline_and_redact_environment_command_and_disabled_routes() {
+    let p = Pool::new();
+    for command in [
+        &["providers"][..],
+        &["compute"],
+        &["integrations"],
+        &["upkeep", "status"],
+    ] {
+        let row = p.ok(command);
+        assert_eq!(row["version"], 1);
+        assert_eq!(row["pool_sha256"], p.revision);
+        assert_eq!(row["machines"].as_object().unwrap().len(), 1);
+        assert!(row["machines"].get("local").is_some());
+        let fleet = p.ok(&[command, &["--fleet"]].concat());
+        assert_eq!(fleet["machines"].as_object().unwrap().len(), 2);
+        assert!(fleet["machines"].get(PEER).is_some());
+        assert!(fleet["machines"].get(DISABLED).is_none());
+        let peer = p.ok(&[command, &["--host", PEER]].concat());
+        assert_eq!(peer["machines"].as_object().unwrap().len(), 1);
+        assert!(peer["machines"].get(PEER).is_some());
+    }
+    let routes = p.ok(&["integrations", "--fleet"]);
+    assert_eq!(routes["routes"]["cli"]["provider"], "devin");
+    assert_eq!(routes["routes"]["cli"]["kind"], "cli");
+    assert_eq!(routes["routes"]["cli"]["probe"], true);
+    assert_eq!(routes["routes"]["cli"]["windows"], json!(["short", "week"]));
+    assert_eq!(routes["routes"]["remote"]["kind"], "api");
+    assert_eq!(routes["routes"]["remote"]["provider"], "openai");
+    assert!(routes["routes"].get("off").is_none());
+    assert!(routes["machines"]["local"]["connectors"].is_null());
+    assert!(routes["machines"]["local"]["software"].is_null());
+    let machines = p.ok(&["compute", "--fleet"]);
+    assert_eq!(
+        machines["machines"]["local"]["workers"],
+        json!(["cli", "local"])
+    );
+    assert_eq!(machines["machines"][PEER]["workers"], json!(["remote"]));
+    assert_eq!(machines["machines"][PEER]["fresh"], false);
+    assert!(machines["machines"][PEER]["sample"].is_null());
+    assert!(!p.state().exists());
+    write(&p.state().join("capacity.json"), p.ledger().to_string());
+    let report = p.ok(&["providers"]);
+    assert_eq!(
+        report["settings"]["openai"],
+        json!({"configured":true,"scoped":false})
+    );
+    assert_eq!(
+        report["settings"]["anthropic"],
+        json!({"configured":false,"scoped":true})
+    );
+    assert_eq!(report["settings"]["glm"]["configured"], true);
+    assert!(report["machines"]["local"].is_null());
+    assert!(report["accounts"].get("cpu").is_none());
+    let account = &report["accounts"]["plan"];
+    assert_eq!(account["spent"], 8);
+    assert_eq!(account["active"], 1);
+    assert_eq!(account["workers"]["cli"]["included_only"], true);
+    assert_eq!(account["workers"]["off"]["enabled"], false);
+    assert_eq!(account["windows"].as_object().unwrap().len(), 2);
+}
+
+#[test]
+fn caches_are_exactly_scoped_to_pool_host_and_registry() {
+    let mut p = Pool::new();
+    for (kind, data) in [
+        ("providers", providers(p.now)),
+        ("software", software(p.now)),
+        ("integrations", integrations(p.now)),
+    ] {
+        write(&p.cache(kind, PEER), data.to_string());
+    }
+    let accounts = p.ok(&["providers", "--fleet"]);
+    assert_eq!(accounts["machines"][PEER], providers(p.now));
+    assert!(accounts["machines"]["local"].is_null());
+    let hosts = p.ok(&["integrations", "--fleet"]);
+    let remote = &hosts["machines"][PEER];
+    assert_eq!(remote["connectors"], integrations(p.now));
+    assert_eq!(remote["software"], software(p.now));
+    assert_eq!(remote["scan_failed"], false);
+    assert!(hosts["machines"]["local"]["software"].is_null());
+    assert_eq!(
+        p.ok(&["upkeep", "status", "--host", PEER])["machines"][PEER],
+        software(p.now)
+    );
+    p.config["groups"]["plan"]["limit"] = json!(12);
+    p.save();
+    let current = p.ok(&["providers", "--fleet"]);
+    assert_ne!(current["pool_sha256"], p.revision);
+    assert!(current["machines"][PEER].is_null());
+    let integrations = p.ok(&["integrations", "--host", PEER]);
+    assert!(integrations["machines"][PEER]["connectors"].is_null());
+    assert!(integrations["machines"][PEER]["software"].is_null());
+    assert!(p.cache("providers", PEER).is_file());
+}
+
+#[test]
+fn invalid_reports_never_supply_authority_or_return_private_cache_contents() {
+    let p = Pool::new();
+    let mut provider = providers(p.now);
+    provider["grok"]["used_percent"] = json!(100);
+    write(&p.cache("providers", "local"), provider.to_string());
+    assert_eq!(
+        p.ok(&["providers"])["machines"]["local"],
+        json!({"scan_failed":true})
+    );
+    let mut connector = integrations(p.now);
+    connector["sources"]["python_sdks"]["items"][0]["id"] = json!("PRIVATE_company_sdk");
+    write(&p.cache("integrations", "local"), connector.to_string());
+    let mut bad = software(p.now);
+    bad["tools"]["codex"]["detail"] = json!("PRIVATE_detail");
+    write(&p.cache("software", "local"), bad.to_string());
+    let view = p.ok(&["integrations"]);
+    let local = &view["machines"]["local"];
+    assert_eq!(local["scan_failed"], true);
+    assert!(local["connectors"].is_null());
+    assert_eq!(local["software"], json!({"scan_failed":true}));
+    assert_eq!(
+        p.ok(&["upkeep", "status"])["machines"]["local"],
+        json!({"scan_failed":true})
+    );
+    for kind in ["software", "providers", "integrations"] {
+        File::create(p.cache(kind, "local"))
+            .unwrap()
+            .set_len(1024 * 1024 + 1)
+            .unwrap();
+    }
+    assert_eq!(
+        p.ok(&["upkeep", "status"])["machines"]["local"]["scan_failed"],
+        true
+    );
+    assert_eq!(
+        p.ok(&["providers"])["machines"]["local"]["scan_failed"],
+        true
+    );
+    assert_eq!(
+        p.ok(&["integrations"])["machines"]["local"]["scan_failed"],
+        true
+    );
+}
+
+#[test]
+fn compute_rejects_impossible_uncapped_and_unfresh_machine_samples() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    let mut legacy = sample(p.now - 1000);
+    for field in ["disk_free_bytes", "disk_total_bytes", "disk_pressure"] {
+        legacy.as_object_mut().unwrap().remove(field);
+    }
+    let mut history = json!({"machines":{
+        "local":{"trend":[legacy],"scan_failed":false},
+        (PEER):{"trend":[sample(p.now)],"scan_failed":false},
+        (DISABLED):{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let machines = &p.ok(&["compute", "--fleet"])["machines"];
+    assert!(machines.get(DISABLED).is_none());
+    assert_eq!(machines["local"]["fresh"], false);
+    assert!(machines["local"]["sample"]["disk_total_bytes"].is_null());
+    assert_eq!(machines[PEER]["sample"]["disk_pressure"], "critical");
+    assert_eq!(machines[PEER]["fresh"], true);
+    history["machines"][PEER]["scan_failed"] = json!(true);
+    write(&path, history.to_string());
+    let remote = &p.ok(&["compute", "--host", PEER])["machines"][PEER];
+    assert_eq!(remote["fresh"], false);
+    assert_eq!(remote["sample"]["cpu_busy_bps"], 10000);
+    history["machines"]["local"]["trend"] = json!(vec![sample(p.now + 3600); 30]);
+    write(&path, history.to_string());
+    let local = &p.ok(&["compute"])["machines"]["local"];
+    assert_eq!(local["trend"].as_array().unwrap().len(), 30);
+    assert_eq!(local["fresh"], false);
+    history["machines"]["local"]["trend"] = json!(vec![sample(p.now); 31]);
+    write(&path, history.to_string());
+    p.reject(&["compute"], "invalid machine history");
+    for (field, bad) in [
+        ("sample_ms", json!(0)),
+        ("cpu_busy_bps", json!(10001)),
+        ("ram_available_bytes", json!(1025)),
+        ("disk_free_bytes", json!(10001)),
+        ("disk_total_bytes", Value::Null),
+        ("disk_total_bytes", json!(0)),
+    ] {
+        let mut row = sample(p.now);
+        row[field] = bad;
+        history["machines"]["local"]["trend"] = json!([row]);
+        write(&path, history.to_string());
+        p.reject(&["compute"], "invalid machine history");
+    }
+    write(
+        &path,
+        r#"{"machines":{"local":{"trend":[],"scan_failed":false},"local":{"trend":[],"scan_failed":true}}}"#,
+    );
+    p.reject(&["compute"], "duplicate");
+    File::create(&path)
+        .unwrap()
+        .set_len(4 * 1024 * 1024 + 1)
+        .unwrap();
+    p.reject(&["compute"], "invalid machine history");
+}
+
+#[test]
+fn only_enabled_peers_are_selectable_and_fleet_stays_bounded() {
+    let mut p = Pool::new();
+    for command in [
+        &["providers"][..],
+        &["compute"],
+        &["storage"],
+        &["integrations"],
+        &["upkeep", "status"],
+    ] {
+        for unknown in [DISABLED, "missing.invalid"] {
+            p.reject(
+                &[command, &["--host", unknown]].concat(),
+                "enabled SSH alias",
+            );
+        }
+        p.reject(
+            &[command, &["--host", "local", "--fleet"]].concat(),
+            "cannot be used",
+        );
+    }
+    p.reject(&["providers", "--cloud"], "--refresh");
+    p.reject(
+        &["providers", "--refresh", "--cloud", "--host", PEER],
+        "coordinator only",
+    );
+    for n in 1..=63 {
+        let mut row = p.config["resources"]["remote"].clone();
+        row["host"] = json!(format!("host-{n}.invalid"));
+        p.config["resources"][format!("worker-{n}")] = row;
+    }
+    p.save();
+    assert_eq!(
+        p.ok(&["compute", "--fleet"])["machines"]
+            .as_object()
+            .unwrap()
+            .len(),
+        65
+    );
+    p.config["resources"]["off"]["disabled"] = json!(false);
+    p.save();
+    for command in [
+        &["providers"][..],
+        &["compute"],
+        &["storage"],
+        &["integrations"],
+        &["upkeep", "status"],
+    ] {
+        p.reject(&[command, &["--fleet"]].concat(), "64 peers");
+    }
+    assert_eq!(
+        p.ok(&["compute", "--host", PEER])["machines"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn upkeep_is_disabled_until_an_exact_valid_policy_is_saved_and_can_be_revoked() {
+    let p = Pool::new();
+    let status = p.ok(&["upkeep", "status"]);
+    assert!(status["policy"].is_null() && status["last"].is_null());
+    assert_eq!(p.ok(&["upkeep", "maintain"])["status"], "disabled");
+    p.reject(&["upkeep", "configure"], "invalid or empty");
+    for hours in ["0", "25"] {
+        p.reject(
+            &[
+                "upkeep",
+                "configure",
+                "--cleanup",
+                "--interval-hours",
+                hours,
+            ],
+            "invalid value",
+        );
+    }
+    p.reject(
+        &["upkeep", "configure", "--tool", "foo"],
+        "unknown or repeated",
+    );
+    p.reject(
+        &["upkeep", "configure", "--tool", "codex,codex"],
+        "unknown or repeated",
+    );
+    p.reject(
+        &["upkeep", "configure", "--spool-cli", "--host", PEER],
+        "invalid or empty",
+    );
+    p.reject(&["upkeep", "configure", "--qualify"], "--models");
+    p.reject(&["upkeep", "configure", "--spool-desktop"], "--spool-cli");
+    p.reject(&["upkeep", "configure", "--source"], "--spool-desktop");
+    p.reject(
+        &["upkeep", "check", "--tool", "codex,codex"],
+        "unknown or repeated",
+    );
+    let first = p.ok(&[
+        "upkeep",
+        "configure",
+        "--cleanup",
+        "--fleet",
+        "--interval-hours",
+        "1",
+    ]);
+    assert_eq!(first["policy"]["hosts"], json!(["local", PEER]));
+    assert_eq!(first["policy"]["cleanup"], true);
+    let second = p.ok(&[
+        "upkeep",
+        "configure",
+        "--tool",
+        "codex",
+        "--interval-hours",
+        "24",
+    ]);
+    assert_eq!(second["policy"]["hosts"], json!(["local"]));
+    assert_eq!(second["policy"]["tools"], json!(["codex"]));
+    assert_ne!(second["policy_sha256"], first["policy_sha256"]);
+    p.reject(
+        &[
+            "upkeep",
+            "maintain",
+            "--expect-policy",
+            first["policy_sha256"].as_str().unwrap(),
+        ],
+        "permissions changed",
+    );
+    let saved = p.ok(&["upkeep", "status"]);
+    assert_eq!(saved["policy"], second["policy"]);
+    assert_eq!(saved["next_at"], 0);
+    assert!(saved["last"].is_null());
+    assert_eq!(p.ok(&["upkeep", "disable"])["status"], "disabled");
+    assert_eq!(
+        p.ok(&["upkeep", "maintain", "--if-due"])["status"],
+        "disabled"
+    );
+    assert!(!p.state().join("updates").exists());
+}
+
+#[test]
+fn invalid_tool_or_versions_never_start_an_update_attempt() {
+    let p = Pool::new();
+    for (tool, a, b, error) in [
+        ("unknown", "1.0.0", "2.0.0", "unknown or repeated"),
+        ("codex", "1.0.0", "1.0.0", "exact current"),
+        ("codex", "1.0", "latest", "exact current"),
+        ("codex", "1.0.0", "2.0.0/other", "exact current"),
+    ] {
+        p.reject(
+            &[
+                "upkeep",
+                "apply",
+                "--tool",
+                tool,
+                "--expect-current",
+                a,
+                "--expect-available",
+                b,
+            ],
+            error,
+        );
+    }
+    p.reject(
+        &[
+            "upkeep",
+            "apply",
+            "--host",
+            DISABLED,
+            "--tool",
+            "codex",
+            "--expect-current",
+            "1.0.0",
+            "--expect-available",
+            "2.0.0",
+        ],
+        "enabled SSH alias",
+    );
+    assert!(!p.state().join("updates").exists());
+}
+
+#[test]
+fn storage_requires_an_idle_selected_host_and_an_unchanged_preview() {
+    let p = Pool::new();
+    let path = p.stale_inventory();
+    let bytes = fs::metadata(&path).unwrap().len();
+    let protected = p.state().join("recovery.json");
+    write(&protected, "PRIVATE_recovery");
+    let preview = p.checked(&["storage"], true);
+    let row = &preview["machines"]["local"];
+    assert_eq!(row["state"], "preview", "{preview}");
+    assert_eq!(row["eligible_files"], 1);
+    assert_eq!(
+        row["categories"]["inventory"],
+        json!({"files":1,"bytes":bytes})
+    );
+    assert_eq!(row["reclaimed_files"], 0);
+    let digest = row["plan_sha256"].as_str().unwrap();
+    assert_eq!(digest.len(), 64);
+    assert!(path.exists());
+    p.reject(&["storage", "--host", "local", "--apply"], "--expect-plan");
+    p.reject(&["storage", "--expect-plan", digest], "--apply");
+    p.reject(&["storage", "--apply", "--expect-plan", digest], "--host");
+    p.reject(
+        &["storage", "--fleet", "--apply", "--expect-plan", digest],
+        "cannot be used",
+    );
+    for invalid in [
+        "a".repeat(63),
+        "a".repeat(65),
+        "A".repeat(64),
+        "z".repeat(64),
+    ] {
+        p.reject(
+            &[
+                "storage",
+                "--host",
+                "local",
+                "--apply",
+                "--expect-plan",
+                &invalid,
+            ],
+            "one host",
+        );
+    }
+    let args = [
+        "storage",
+        "--host",
+        "local",
+        "--apply",
+        "--expect-plan",
+        digest,
+    ];
+    let ledger = p.state().join("capacity.json");
+    write(&ledger, p.ledger().to_string());
+    p.reject(&args, "uncertain work");
+    write(&ledger, r#"{"spent":{"plan":8},"pending":{}}"#);
+    for lock in ["software.lock", "queue/worker.lock", "storage.lock"] {
+        let file = p.state().join(lock);
+        write(&file, []);
+        let handle = File::options().read(true).write(true).open(&file).unwrap();
+        handle.try_lock().unwrap();
+        p.reject(
+            &args,
+            if lock == "queue/worker.lock" {
+                "uncertain work"
+            } else {
+                "busy"
+            },
+        );
+        assert!(path.is_file());
+    }
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let held = p.checked(&args, true);
+    assert_eq!(held["machines"]["local"]["state"], "changed");
+    assert!(path.is_file());
+    drop(lock);
+    let result = p.checked(&args, true);
+    assert_eq!(result["machines"]["local"]["state"], "applied");
+    assert_eq!(result["machines"]["local"]["reclaimed_bytes"], bytes);
+    assert!(!path.exists());
+    assert!(path.with_extension("lock").is_file());
+    assert_eq!(fs::read_to_string(protected).unwrap(), "PRIVATE_recovery");
+    assert_eq!(
+        fs::read_to_string(ledger).unwrap(),
+        r#"{"spent":{"plan":8},"pending":{}}"#
+    );
+    assert_eq!(
+        p.checked(&args, true)["machines"]["local"]["state"],
+        "changed"
+    );
+}
+
+#[test]
+fn a_single_machine_fleet_is_still_not_an_explicit_apply_host() {
+    let mut p = Pool::new();
+    p.config["resources"]["remote"]["disabled"] = json!(true);
+    p.save();
+    p.reject(
+        &[
+            "storage",
+            "--fleet",
+            "--apply",
+            "--expect-plan",
+            &"0".repeat(64),
+        ],
+        "cannot be used",
+    );
+    assert!(!p.state().exists());
+}
+
+#[test]
+fn cleanup_only_policy_defers_while_busy_and_records_the_exact_automatic_pass() {
+    let p = Pool::new();
+    let path = p.stale_inventory();
+    let policy = p.ok(&[
+        "upkeep",
+        "configure",
+        "--cleanup",
+        "--host",
+        "local",
+        "--interval-hours",
+        "3",
+    ]);
+    let expected = policy["policy_sha256"].as_str().unwrap();
+    let args = [
+        "upkeep",
+        "maintain",
+        "--if-due",
+        "--expect-policy",
+        expected,
+    ];
+    let lock = File::create(p.state().join("software.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let held = p.ok(&args);
+    assert_eq!(held["status"], "deferred");
+    assert_eq!(held["reason"], "busy");
+    assert!(path.exists());
+    drop(lock);
+    let receipt = p.checked(&args, true);
+    assert_eq!(receipt["status"], "complete");
+    let row = &receipt["last"]["storage"]["local"];
+    assert_eq!(row["state"], "applied", "{receipt}");
+    assert_eq!(row["reclaimed_files"], 1);
+    assert_eq!(
+        receipt["next_at"],
+        receipt["last"]["at"].as_u64().unwrap() + 3 * 3600
+    );
+    assert!(!path.exists());
+    assert_eq!(p.ok(&["upkeep", "status"])["last"], receipt["last"]);
+    assert_eq!(p.ok(&args)["status"], "not_due");
+    let empty = p.checked(&["upkeep", "maintain"], true);
+    assert_eq!(empty["last"]["storage"]["local"]["state"], "preview");
+    assert_eq!(empty["last"]["storage"]["local"]["eligible_files"], 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn ssh_receipts_must_be_bounded_and_exactly_match_an_approved_apply() {
+    let p = Pool::new();
+    let digest = "a".repeat(64);
+    let preview = json!({"version":1,"platform":"linux","observed_at":p.now,"plan_sha256":digest,
+        "state":"preview","scanned_files":2,"eligible_files":1,"eligible_bytes":30,"skipped_files":1,
+        "reclaimed_bytes":0,"reclaimed_files":0,"truncated":false,
+        "categories":{"inventory":{"files":1,"bytes":30},"scratch":{"files":0,"bytes":0}}});
+    p.stub("ssh", &preview);
+    let peer = ["storage", "--host", PEER];
+    assert_eq!(p.ok(&peer)["machines"][PEER], preview);
+    let log = fs::read_to_string(p.root().join("calls")).unwrap();
+    for option in [
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        "-oForwardAgent=no",
+        PEER,
+        "python3 -I -S -",
+    ] {
+        assert!(log.contains(option));
+    }
+    assert!(!log.contains("--apply") && !log.contains("--pool-inventory"));
+    for (field, bad) in [
+        ("observed_at", json!(p.now - 600)),
+        ("platform", json!("unknown")),
+        ("state", json!("applied")),
+        ("state", json!("changed")),
+        ("scanned_files", json!(0)),
+        ("skipped_files", json!(u64::MAX)),
+        ("truncated", json!(true)),
+        ("reclaimed_bytes", json!(1)),
+        ("eligible_files", json!(2)),
+        ("eligible_bytes", json!(31)),
+        ("extra", json!("PRIVATE_path")),
+        ("plan_sha256", json!("B".repeat(64))),
+    ] {
+        let mut value = preview.clone();
+        value[field] = bad;
+        p.stub("ssh", &value);
+        assert_eq!(
+            p.ok(&peer)["machines"][PEER],
+            json!({"scan_failed":true}),
+            "{field}"
+        );
+    }
+    let mut value = preview.clone();
+    value["categories"]["scratch"]["bytes"] = json!(u64::MAX);
+    p.stub("ssh", &value);
+    assert_eq!(p.ok(&peer)["machines"][PEER]["scan_failed"], true);
+    for (files, bytes) in [
+        (129_u64, 129_u64),
+        (1, 0),
+        (0, 1),
+        (1, 32 * 1024 * 1024 + 1),
+    ] {
+        let mut invalid = preview.clone();
+        invalid["categories"]["inventory"] = json!({"files":files,"bytes":bytes});
+        invalid["eligible_files"] = json!(files);
+        invalid["eligible_bytes"] = json!(bytes);
+        invalid["scanned_files"] = json!(files + 1);
+        p.stub("ssh", &invalid);
+        assert_eq!(p.ok(&peer)["machines"][PEER]["scan_failed"], true);
+    }
+    let apply = [
+        "storage",
+        "--host",
+        PEER,
+        "--apply",
+        "--expect-plan",
+        &digest,
+    ];
+    let mut applied = preview.clone();
+    applied["state"] = json!("applied");
+    applied["reclaimed_files"] = json!(1);
+    applied["reclaimed_bytes"] = json!(30);
+    applied["plan_sha256"] = json!("b".repeat(64));
+    p.stub("ssh", &applied);
+    assert_eq!(p.ok(&apply)["machines"][PEER]["scan_failed"], true);
+    applied["plan_sha256"] = json!(digest);
+    p.stub("ssh", &applied);
+    assert_eq!(p.ok(&apply)["machines"][PEER], applied);
+    applied["reclaimed_bytes"] = json!(29);
+    p.stub("ssh", &applied);
+    assert_eq!(p.ok(&apply)["machines"][PEER]["scan_failed"], true);
+}
+
+#[cfg(unix)]
+#[test]
+fn ambiguous_tool_update_holds_until_observed_and_is_never_replayed() {
+    let p = Pool::new();
+    let attempt = [
+        "upkeep",
+        "apply",
+        "--host",
+        PEER,
+        "--tool",
+        "codex",
+        "--expect-current",
+        "1.0.0",
+        "--expect-available",
+        "1.1.0",
+    ];
+    let mut bad = software(p.now);
+    bad["tools"]["codex"]["state"] = json!("updated");
+    bad["tools"]["codex"]["available"] = json!("1.0.0");
+    p.stub("ssh", &bad);
+    p.reject(&attempt, "unexpected update result");
+    p.stub("ssh", &software(p.now));
+    assert_eq!(p.ok(&attempt)["status"], "held");
+    let mut installed = software(p.now);
+    installed["tools"]["codex"]["state"] = json!("current");
+    installed["tools"]["codex"]["current"] = json!("1.1.0");
+    p.stub("ssh", &installed);
+    assert_eq!(p.ok(&attempt)["status"], "observed");
+    assert_eq!(p.ok(&attempt)["status"], "already_attempted");
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 3);
+    assert_eq!(calls.matches("--apply").count(), 1);
+    assert_eq!(calls.matches("--check").count(), 2);
+    assert!(calls.contains("--expect-current 1.0.0 --expect-available 1.1.0 --tool codex"));
+    assert_eq!(
+        p.ok(&["upkeep", "status", "--host", PEER])["machines"][PEER],
+        installed
+    );
+}
+
+fn client_caps(time: u64) -> Value {
+    let absent = json!({"state":"missing","cli_version":null,"local":false,"cloud":false,"evidence":[],"active_local":null});
+    json!({"version":1,"observed_at":time,"computer_use":{"freefall":true,"noca":false,"chatgpt_desktop":true},
+        "providers":{"devin":absent,"grok":absent,
+        "codex":{"state":"ok","cli_version":"2.1.0","local":true,"cloud":true,"evidence":["codex_env","codex_exec","codex_exec_cloud"],"active_local":null},
+        "claude":{"state":"ok","cli_version":"2.2.0","local":true,"cloud":false,"evidence":["claude_agents_json","claude_print","claude_remote_control"],"active_local":3}
+    }})
+}
+fn node<'a>(report: &'a Value, id: &str) -> &'a Value {
+    report["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == id)
+        .unwrap_or(&Value::Null)
+}
+
+#[test]
+fn topology_is_an_offline_scoped_projection_not_an_authorization() {
+    let p = Pool::new();
+    let base = p.ok(&["topology"]);
+    assert_eq!(base["pool_sha256"], p.revision);
+    assert!(!p.state().exists());
+    assert_eq!(node(&base, "cloud:codex")["state"], "documented");
+    assert!(node(&base, "worker:remote").is_null());
+    p.reject(&["topology", "--focus", "missing"], "unknown topology node");
+    write(
+        &p.cache("integrations", "local"),
+        integrations(p.now).to_string(),
+    );
+    write(
+        &p.cache("cloud-inventory", "local"),
+        client_caps(p.now).to_string(),
+    );
+    write(&p.cache("providers", "local"), providers(p.now).to_string());
+    let mut ledger = p.ledger();
+    ledger["pending"] =
+        json!({"PRIVATE_ID":{"role":"writer","step":1,"total_units":1,"groups":["plan"]}});
+    write(&p.state().join("capacity.json"), ledger.to_string());
+    let map = p.ok(&["topology", "--fleet"]);
+    assert_eq!(node(&map, "cloud:codex")["state"], "detected");
+    assert_eq!(node(&map, "cloud:claude")["state"], "documented");
+    assert_eq!(node(&map, "tool:local:claude")["active"], 3);
+    assert_eq!(node(&map, "computer:local:skydive")["state"], "unverified");
+    assert_eq!(node(&map, "computer:local:freefall")["state"], "detected");
+    assert_eq!(
+        node(&map, "tool:local:python_sdks:openai")["state"],
+        "detected"
+    );
+    assert_eq!(node(&map, "worker:remote")["provider"], "openai");
+    assert_eq!(node(&map, "account:plan")["active"], 1);
+    for e in map["edges"].as_array().unwrap() {
+        assert!(node(&map, e["from"].as_str().unwrap()).is_object());
+        assert!(node(&map, e["to"].as_str().unwrap()).is_object());
+    }
+    let nearby = p.ok(&["topology", "--focus", "account:plan"]);
+    assert!(node(&nearby, "worker:cli").is_object());
+    assert!(node(&nearby, "worker:local").is_null());
+    assert!(
+        nearby["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["from"] == "account:plan" || r["to"] == "account:plan")
+    );
+    let path = p.cache("cloud-inventory", "local");
+    write(&path, client_caps(p.now - 2 * DAY).to_string());
+    let stale = p.ok(&["topology"]);
+    assert_eq!(node(&stale, "cloud:codex")["state"], "documented");
+    assert_eq!(node(&stale, "tool:local:claude")["state"], "stale");
+    assert!(node(&stale, "tool:local:claude")["active"].is_null());
+    let mut bad = client_caps(p.now);
+    bad["providers"]["codex"]["evidence"] = json!(["PRIVATE_DIAGNOSTIC"]);
+    write(&path, bad.to_string());
+    let invalid = p.ok(&["topology"]);
+    assert_eq!(node(&invalid, "cloud:codex")["state"], "documented");
+    assert!(node(&invalid, "tool:local:codex").is_null());
+}
+
+#[test]
+fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let mut data = json!({
+        "version":1,"observed_at":p.now,"platform":"linux",
+        "providers":{
+            "devin":{"state":"signed_in","evidence":"status"},
+            "claude":{"state":"signed_out","evidence":"status"},
+            "codex":{"state":"unknown","evidence":"unavailable"},
+            "grok":{"state":"missing","evidence":"missing"},
+            "gemini":{"state":"unknown","evidence":"unsupported"},
+            "agy":{"state":"unknown","evidence":"unsupported"}
+        }
+    });
+    let before = p.ok(&["access", "--fleet"]);
+    assert_eq!(before["machines"]["local"]["fresh"], false);
+    assert_eq!(
+        before["machines"][PEER]["providers"]["devin"]["state"],
+        "unknown"
+    );
+    assert!(before["machines"].get(DISABLED).is_none());
+    assert!(!p.state().exists());
+    write(&path, data.to_string());
+    let after = p.ok(&["access", "--fleet"]);
+    let home = &after["machines"]["local"];
+    assert_eq!(home["fresh"], true);
+    assert_eq!(
+        home["providers"]["devin"],
+        json!({"state":"signed_in","evidence":"status","workers":["cli"]})
+    );
+    assert_eq!(home["providers"]["claude"]["workers"], json!([]));
+    assert_eq!(
+        after["machines"][PEER]["providers"]["devin"]["workers"],
+        json!([])
+    );
+    assert!(home["providers"]["devin"].get("callable").is_none());
+    data["observed_at"] = json!(p.now - 900);
+    write(&path, data.to_string());
+    let out = p.ok(&["access"]);
+    assert_eq!(out["machines"]["local"]["fresh"], false);
+    assert_eq!(
+        out["machines"]["local"]["providers"]["devin"]["state"],
+        "signed_in"
+    );
+    data["observed_at"] = json!(p.now);
+    for corrupt in [
+        json!({"state":"signed_in","evidence":"status","email":"PRIVATE_email"}),
+        json!({"state":"signed_in","evidence":"missing"}),
+        json!({"state":"PRIVATE_output","evidence":"status"}),
+        Value::Null,
+    ] {
+        data["providers"]["devin"] = corrupt;
+        write(&path, data.to_string());
+        let bad = p.ok(&["access"]);
+        assert_eq!(bad["machines"]["local"]["scan_failed"], true);
+        assert_eq!(
+            bad["machines"]["local"]["providers"]["devin"]["state"],
+            "unknown"
+        );
+    }
+    assert!(!p.state().join("ledger.json").exists());
+}

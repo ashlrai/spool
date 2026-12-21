@@ -20,8 +20,10 @@ let settings = Promise.resolve(true);
 function inspect(state, tab) {
   if (owned.get(state.id) !== state) return false;
   const blank = !state.committed && (!tab.url || tab.url === "about:blank") && tab.pendingUrl === state.url;
-  const redirected = "https://claude.ai/new";
-  const allowRedirect = state.source === "claude" && !state.sampled && state.url === pages.claude;
+  const redirects = ["https://claude.ai/new", "https://claude.ai/new#settings/usage"];
+  const redirected = redirects.includes(tab.pendingUrl) ? tab.pendingUrl : tab.url;
+  const allowRedirect = state.source === "claude" && !state.sampled && redirects.includes(redirected) &&
+    (state.url === pages.claude || (state.url === redirects[0] && redirected === redirects[1]));
   const redirect = allowRedirect && (tab.url === redirected || tab.pendingUrl === redirected);
   if (tab.id !== state.id || tab.windowId !== state.windowId || tab.active !== false ||
       tab.highlighted || tab.discarded || tab.pinned || tab.frozen ||
@@ -64,7 +66,7 @@ async function bounded(promise, ms) {
   }
 }
 
-async function capture({ source, account, labels }, ticket, lease) {
+async function capture({ source, account, labels, offers }, ticket, lease) {
   if (!Object.hasOwn(pages, source)) return null;
   const url = pages[source];
   const origins = [new URL(url).origin + "/*"];
@@ -85,7 +87,7 @@ async function capture({ source, account, labels }, ticket, lease) {
       const target = documentId ? { tabId: tab.id, documentIds: [documentId] } :
         { tabId: tab.id, frameIds: [0] };
       const result = await bounded(chrome.scripting.executeScript({
-        target, func: readDashboard, args: [source, account, labels],
+        target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
       }), 2500);
       if (ticket !== generation || !await current(state) || !state.loaded) return null;
       const entry = result[0];
@@ -94,21 +96,22 @@ async function capture({ source, account, labels }, ticket, lease) {
         owned.delete(tab.id);
         return null;
       }
-      const rows = entry.result;
+      const offer = offers && source === 'claude' ? entry.result?.offer : undefined;
+      const rows = offers ? entry.result?.rows : entry.result;
       if (rows == null) {
         previous = undefined;
         continue;
       }
       const width = source === "anthropic" ? 5 : source === "openai" ? 4 : 3;
-      if (!Array.isArray(rows) || !rows.length || rows.length > 32 ||
+      if (!Array.isArray(rows) || (!rows.length && !offer) || rows.length > 32 ||
           !rows.every(row => Array.isArray(row) && row.length === width &&
             row.every(v => typeof v === "string" && v.length > 0 && v.length <= 256))) return null;
       state.sampled = true;
       documentId = entry.documentId;
-      const snapshot = JSON.stringify(rows);
+      const snapshot = JSON.stringify(offer ? {rows, offer} : rows);
       if (new TextEncoder().encode(snapshot).length > 8192) return null;
       if (previous === snapshot && Date.now() < deadline) {
-        return { rows, observed_at: Math.floor(Date.now() / 1000) };
+        return { rows, offer, observed_at: Math.floor(Date.now() / 1000) };
       }
       previous = snapshot;
     }
@@ -142,6 +145,7 @@ async function sample(profile, ticket) {
     observed_at: reading?.observed_at ?? Math.floor(Date.now() / 1000),
     rows: reading?.rows ?? null,
   };
+  if (reading?.offer && profile.offers && profile.source === "claude") payload.offer = reading.offer;
   try {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 10000);
     if (lease.open) return paused;

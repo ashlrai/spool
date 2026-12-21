@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+"""Pool- and actor-bound stdio bridge to Spool's local team commands.
+
+No shell, client-controlled CLI options, external transport or dispatch.
+See docs/team-mcp.md before sharing project context with an agent.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import stat
+import subprocess
+import sys
+import threading
+import time
+
+
+VERSION = "2026-07-28"
+LEGACY = ("2025-11-25", "2025-06-18")
+NAMESPACE = "io.modelcontextprotocol/"
+SERVER = {"name": "spool-team", "version": "1.0.0"}
+CAPABILITIES = {"tools": {}}
+FRAME_LIMIT = 64 * 1024
+OUTPUT_LIMIT = 2 * 1024 * 1024
+TIMEOUT = 6
+KEY = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+DIGEST = r"^[0-9a-f]{64}$"
+QUERY = r"^[A-Za-z0-9][A-Za-z0-9_-]*(?: [A-Za-z0-9][A-Za-z0-9_-]*){0,11}$"
+FIELDS = {
+    "offset": dict(type="integer", minimum=0, maximum=512),
+    "query": dict(type="string", maxLength=128, pattern=QUERY, description="Up to 12 public search terms."),
+    "id": dict(type="string", pattern=KEY),
+    "to": dict(type="string", pattern=KEY, description="Recipient's local team ID."),
+    "reply_to": dict(type="string", pattern=KEY),
+    "text": dict(type="string", minLength=1, maxLength=4096, description="Plain text up to 4096 UTF-8 bytes."),
+    "expect": dict(type="string", pattern=DIGEST, description="Required prior content SHA-256 for an edit."),
+}
+# The method-to-command map is closed. There is no "run" or arbitrary argv tool.
+TOOLS = {
+    "spool_team_brief": ("brief", "Read shared team members and a ranked page of active project notes.",
+                         (), ("offset", "query")),
+    "spool_team_inbox": ("inbox", "Read this agent's pending local handoffs without acknowledging them.",
+                         (), ()),
+    "spool_team_send": ("send", "Leave a local team handoff. Reuse the same ID only for identical retries.",
+                        ("id", "to", "text"), ("reply_to",)),
+    "spool_team_remember": ("remember", "Add a shared project note or revise your own note with its prior digest.",
+                            ("id", "text"), ("expect",)),
+    "spool_team_ack": ("ack", "Acknowledge a handoff addressed to this agent. It leaves the pending inbox.",
+                       ("id",), ()),
+}
+READS = {"brief", "inbox"}
+
+
+def require(ok):
+    if not ok:
+        raise ValueError()
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf8")
+
+
+def decode(raw):
+    def unique(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs))
+        return result
+
+    def invalid(_):
+        raise ValueError()
+
+    return json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_constant=invalid)
+
+
+def matches(value, pattern):
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def number(n, low=0, high=2**63 - 1):
+    return type(n) is int and low <= n <= high
+
+
+def plain(text):
+    return (isinstance(text, str) and 0 < len(text.encode("utf8")) <= 4096 and text.strip()
+            and all(c in "\t\r\n" or (ord(c) >= 32 and not 127 <= ord(c) <= 159) for c in text))
+
+
+def tools(contribute):
+    available = {}
+    for name, (op, description, required, optional) in TOOLS.items():
+        if op not in READS and not contribute:
+            continue
+        schema = dict(type="object", properties={k: FIELDS[k] for k in (*required, *optional)},
+                      additionalProperties=False, required=list(required))
+        hints = dict(readOnlyHint=op in READS, openWorldHint=False)
+        if op not in READS:
+            hints.update(idempotentHint=True, destructiveHint=op in ("remember", "ack"))
+        available[name] = dict(name=name, description=description, inputSchema=schema, annotations=hints)
+    return available
+
+
+def arguments(name, fields, actor):
+    op, _, required, optional = TOOLS[name]
+    require(set(required) <= fields.keys() <= set(required + optional))
+    for key, value in fields.items():
+        if key == "text":
+            require(plain(value))
+        elif key == "offset":
+            require(number(value, 0, 512))
+        else:
+            require(matches(value, FIELDS[key]["pattern"]))
+            if key == "query":
+                require(len(value) <= 128)
+    argv = [op, "--from" if op == "send" else "--agent", actor]
+    require(fields.get("to") != actor)
+    for key in ("id", "to", "reply_to", "expect", "offset", "query"):
+        if key in fields:
+            argv.extend(["--" + key.replace("_", "-"), str(fields[key])])
+    body = encode({"text": fields["text"]}) if "text" in fields else b""
+    return argv, body
+
+
+def profile(row):
+    require(matches(row["id"], KEY) and matches(row["provider"], r"[a-z0-9][a-z0-9_.-]{0,126}")
+            and matches(row["channel"], KEY) and matches(row["role"], KEY))
+    value = {key: row[key] for key in ("id", "provider", "channel", "role")}
+    if "reporting" in row:
+        require(row["reporting"] in ("root", "unknown", "configured"))
+        value["reporting"] = row["reporting"]
+    if "pending" in row:
+        require(number(row["pending"], 0, 2048))
+        value["pending"] = row["pending"]
+    for key, pattern in (("parent", KEY), ("worker", r"[A-Za-z0-9_-]{1,96}")):
+        if row.get(key) is not None:
+            require(matches(row[key], pattern))
+            value[key] = row[key]
+    return value
+
+
+def note(row, revision):
+    require(all(matches(row[key], KEY) for key in ("id", "author", "source"))
+            and number(row["revision"], 1, revision) and number(row["updated_at"], 1)
+            and plain(row["text"]) and row["sha256"] == hashlib.sha256(row["text"].encode()).hexdigest())
+    value = {key: row[key] for key in ("id", "author", "source", "revision", "updated_at", "text", "sha256")}
+    if "expires_at" in row:
+        require(number(row["expires_at"], row["updated_at"] + 1))
+        value["expires_at"] = row["expires_at"]
+    return value
+
+
+def message(row, actor):
+    require(matches(row["id"], KEY) and matches(row["from"], KEY)
+            and row["to"] == actor and row["from"] != actor
+            and row.get("acknowledged_at") is None and number(row["at"], 1) and plain(row["text"]))
+    value = {key: row[key] for key in ("id", "from", "to", "at", "text")}
+    if row.get("reply_to") is not None:
+        require(matches(row["reply_to"], KEY) and row["reply_to"] != row["id"])
+        value["reply_to"] = row["reply_to"]
+    return value
+
+
+def project(result, op, actor, scope, offset):
+    # Even an upgraded CLI must not expand what an agent can see. Select
+    # known fields only and fail the entire page on a binding mismatch.
+    require(number(result["version"], 1, 1) and result["pool_sha256"] == scope)
+    revision = result["revision"]
+    require(number(revision, 1))
+    if op not in READS:
+        require(result["enabled"] is True and result["share_all"] is True)
+        return {"ok": True, "revision": revision}
+    require(result["agent"] == actor)
+    total = result["total"]
+    page = dict(agent=actor, revision=revision, total=total)
+    if op == "inbox":
+        require(number(total, 0, 2048) and isinstance(result["messages"], list)
+                and len(result["messages"]) == min(total, 16))
+        page["messages"] = [message(m, actor) for m in result["messages"]]
+    else:
+        require(number(total, 0, 512) and isinstance(result["memories"], list)
+                and len(result["memories"]) == max(0, min(12, total - offset)))
+        require(isinstance(result["agents"], list) and 1 <= len(result["agents"]) <= 512)
+        members = [profile(a) for a in result["agents"]]
+        ids = {a["id"] for a in members}
+        require(len(ids) == len(members) and actor in ids)
+        memories = [note(m, revision) for m in result["memories"]]
+        require(all(m["author"] in ids for m in memories))
+        nxt = result["next_offset"]
+        require((nxt is None and offset + len(memories) >= total) or
+                (number(nxt, offset + 1, total - 1) and nxt == offset + len(memories)))
+        page.update(agents=members, memories=memories, next_offset=nxt)
+    return page
+
+
+def binary_id(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and os.access(path, os.X_OK))
+    if os.name == "nt":
+        require(path.suffix.lower() == ".exe")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+class Native:
+    def __init__(self, args):
+        require(matches(args.actor, KEY) and args.actor != "operator" and matches(args.expect_pool, DIGEST))
+        require(Path(args.spool).is_absolute() and Path(args.pool).is_absolute())
+        self.spool = Path(args.spool).resolve(strict=True)
+        self.pool = Path(args.pool).resolve(strict=True)
+        require(self.pool.is_file())
+        self.identity = binary_id(self.spool)
+        self.actor, self.scope, self.contribute = args.actor, args.expect_pool, args.contribute
+
+    def call(self, name, fields, cancelled):
+        require(name in TOOLS and (self.contribute or TOOLS[name][0] in READS))
+        command, body = arguments(name, fields, self.actor)
+        argv = [self.spool, "--pool", self.pool, "team", "--expect-pool", self.scope, *command]
+        require(binary_id(self.spool) == self.identity and self.pool.resolve(strict=True) == self.pool
+                and self.pool.is_file() and not cancelled.is_set())
+        env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
+        child = subprocess.Popen(argv, cwd=self.spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        # Drain with a hard byte cap. The reader owns both pipe objects so a
+        # stalled CLI cannot block the stdio loop from accepting cancellation.
+        output = []
+
+        def exchange():
+            try:
+                with child.stdout:
+                    with child.stdin:
+                        child.stdin.write(body)
+                    raw = child.stdout.read(OUTPUT_LIMIT + 1)
+                    if len(raw) <= OUTPUT_LIMIT and child.wait(timeout=1) == 0:
+                        output.append(raw)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+        thread = threading.Thread(target=exchange, daemon=True)
+        end = time.monotonic() + TIMEOUT
+        try:
+            thread.start()
+            while thread.is_alive():
+                require(not cancelled.is_set() and time.monotonic() < end)
+                thread.join(timeout=0.05)
+            require(output and not cancelled.is_set())
+            return project(decode(output[0]), command[0], self.actor, self.scope, fields.get("offset", 0))
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=1)
+
+def result(request_id, value, modern):
+    if modern:
+        value = dict(value, resultType="complete", _meta={NAMESPACE + "serverInfo": SERVER})
+    return dict(jsonrpc="2.0", id=request_id, result=value)
+
+
+def error(request_id, code, message, data=None):
+    item = dict(code=code, message=message)
+    if data is not None:
+        item["data"] = data
+    return dict(jsonrpc="2.0", id=request_id, error=item)
+
+
+def valid_id(value):
+    return number(value, -(2**53 - 1), 2**53 - 1) or (
+        isinstance(value, str) and value.isprintable() and 0 < len(value.encode("utf8")) <= 256)
+
+
+def tool_error(text):
+    return dict(isError=True, content=[dict(type="text", text=text)])
+
+
+class Server:
+    """One serial mailbox queue. Framing and cancellation stay responsive."""
+
+    def __init__(self, native, stream, structured=False):
+        self.native = native
+        self.stream = stream
+        self.structured = structured
+        self.catalog = tools(native.contribute)
+        self.legacy = None
+        self.lock = threading.Lock()
+        self.pending = {}
+        self.jobs = queue.Queue(maxsize=8)
+        self.disconnected = False
+
+    def write(self, packet):
+        try:
+            self.stream.write(encode(packet) + b"\n")
+            self.stream.flush()
+        except OSError:
+            self.disconnected = True
+            for event in self.pending.values():
+                event.set()
+
+    def serve_calls(self):
+        while True:
+            work = self.jobs.get()
+            if work is None:
+                return
+            request_id, modern, name, fields, cancelled = work
+            try:
+                if not cancelled.is_set() and not self.disconnected:
+                    view = self.native.call(name, fields, cancelled)
+                    value = dict(isError=False, content=[dict(type="text", text=encode(view).decode("utf8"))])
+                    if self.structured:
+                        value["structuredContent"] = view
+            except Exception:
+                # A killed process could have committed its local edit. Never
+                # auto-retry it or project a private panic/CLI diagnostic.
+                value = tool_error("Team operation unconfirmed. Check access, pool revision and the local record.")
+            with self.lock:
+                del self.pending[request_id]
+                if not cancelled.is_set() and not self.disconnected:
+                    self.write(result(request_id, value, modern))
+
+    def notify(self, method, params):
+        if method == "notifications/initialized" and self.legacy == "starting":
+            self.legacy = "ready"
+        elif method == "notifications/cancelled":
+            key = params.get("requestId")
+            if valid_id(key) and key in self.pending:
+                self.pending[key].set()
+
+    def handle(self, frame):
+        if (not isinstance(frame, dict) or frame.get("jsonrpc") != "2.0"
+                or not isinstance(frame.get("method"), str)
+                or frame.keys() - {"jsonrpc", "id", "method", "params"}):
+            return error(None, -32600, "Invalid request")
+        method = frame["method"]
+        params = frame.get("params", {})
+        if "id" not in frame:
+            if isinstance(params, dict):
+                self.notify(method, params)
+            return None
+        idx = frame["id"]
+        if not valid_id(idx) or idx in self.pending:
+            return error(None, -32600, "Invalid request ID")
+        invalid = error(idx, -32602, "Invalid parameters")
+        if not isinstance(params, dict):
+            return invalid
+        params = dict(params)
+        meta = params.pop("_meta", {})
+        if not isinstance(meta, dict):
+            return invalid
+        version = meta.get(NAMESPACE + "protocolVersion")
+        modern = NAMESPACE + "protocolVersion" in meta
+        if modern:
+            if not matches(version, r"\d{4}-\d{2}-\d{2}"):
+                return invalid
+            if version != VERSION:
+                return error(idx, -32022, "Unsupported protocol version",
+                             dict(supported=[VERSION, *LEGACY], requested=version))
+            if not isinstance(meta.get(NAMESPACE + "clientCapabilities"), dict):
+                return invalid
+        elif method == "initialize":
+            selected = params.get("protocolVersion")
+            if (self.legacy is not None or not isinstance(selected, str)
+                    or not isinstance(params.get("capabilities"), dict)
+                    or not isinstance(params.get("clientInfo"), dict)):
+                return invalid
+            self.legacy = "starting"
+            return result(idx, dict(protocolVersion=selected if selected in LEGACY else LEGACY[0],
+                                    serverInfo=SERVER, capabilities=CAPABILITIES), False)
+        elif method != "ping" and self.legacy != "ready":
+            return error(idx, -32002, "Protocol initialization required")
+        cache = dict(ttlMs=0, cacheScope="private") if modern else {}
+        if method == "ping":
+            return invalid if params else result(idx, {}, modern)
+        if method == "server/discover" and modern:
+            view = dict(supportedVersions=[VERSION, *LEGACY], capabilities=CAPABILITIES, **cache)
+            return invalid if params else result(idx, view, modern)
+        if method == "tools/list":
+            return invalid if params else result(idx, dict(tools=list(self.catalog.values()), **cache), modern)
+        if method != "tools/call":
+            return error(idx, -32601, "Method not found")
+        name = params.get("name")
+        fields = params.get("arguments", {})
+        if (params.keys() - {"name", "arguments"} or not isinstance(fields, dict)
+                or not isinstance(name, str) or name not in self.catalog):
+            return invalid
+        try:
+            arguments(name, fields, self.native.actor)
+        except (ValueError, UnicodeError):
+            return result(idx, tool_error("Invalid team arguments. Follow the tool schema and UTF-8 byte limits."), modern)
+        flag = threading.Event()
+        try:
+            self.jobs.put_nowait((idx, modern, name, fields, flag))
+        except queue.Full:
+            return result(idx, tool_error("Local team queue is full. No call started."), modern)
+        self.pending[idx] = flag
+        return None
+
+    def serve(self, source):
+        worker = threading.Thread(target=self.serve_calls, daemon=True)
+        worker.start()
+        try:
+            while not self.disconnected:
+                raw = source.readline(FRAME_LIMIT + 1)
+                if not raw:
+                    break
+                if len(raw) > FRAME_LIMIT or not raw.endswith(b"\n"):
+                    while raw and not raw.endswith(b"\n"):
+                        raw = source.readline(FRAME_LIMIT + 1)
+                    with self.lock:
+                        self.write(error(None, -32700, "Invalid message framing"))
+                    continue
+                with self.lock:
+                    if self.disconnected:
+                        break
+                    try:
+                        packet = self.handle(decode(raw))
+                    except (TypeError, ValueError, RecursionError, OverflowError):
+                        packet = error(None, -32700, "Parse error")
+                    if packet is not None:
+                        self.write(packet)
+        finally:
+            self.jobs.put(None)
+            worker.join()
+
+
+class Options(argparse.ArgumentParser):
+    def error(self, _):
+        raise ValueError()
+
+
+def main():
+    parser = Options(prog="team_mcp.py", allow_abbrev=False)
+    for flag in ("spool", "pool", "actor", "expect-pool"):
+        parser.add_argument("--" + flag, required=True)
+    parser.add_argument("--contribute", action="store_true", help="Enable local send, remember and ack")
+    parser.add_argument("--structured", action="store_true", help="Also include structuredContent in tool replies")
+    try:
+        args = parser.parse_args()
+        native = Native(args)
+    except (OSError, ValueError, RuntimeError):
+        print("Invalid Spool team configuration.", file=sys.stderr)
+        return 2
+    try:
+        Server(native, sys.stdout.buffer, args.structured).serve(sys.stdin.buffer)
+    except (BrokenPipeError, KeyboardInterrupt):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

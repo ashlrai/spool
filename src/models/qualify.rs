@@ -1,0 +1,163 @@
+//! A qualification spends through the same admission, ledger, timeout,
+//! grant and worker protocol as any user job. It has a single approved
+//! writer, one attempt, and only a bundled, non-executing fixture.
+use super::{
+    Active, Options,
+    catalog::{Attempt, Catalog},
+};
+use crate::{
+    engine::Engine,
+    init,
+    meter::QueueMeters,
+    spec::{Map, Mission, Pool, digest},
+    store::{Ledger, now},
+    transport::PYTHON,
+};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+fn fixture(id: &str, units: u32) -> Result<Mission> {
+    Ok(serde_json::from_value(json!({
+        "version":1,"family":"model-qualification","root":".",
+        "goal":"Fix free_slots in slots.py. Change total + busy to total - busy. Preserve all other text.",
+        "files":["slots.py"],"writable":["slots.py"],
+        "verify":[PYTHON,"-I","-S","-c",init::CHECK],"timeout_ms":150000,
+        "budget":units,"attempts":1,"allow_resources":[id],
+    }))?)
+}
+
+pub(super) fn run(
+    pool: &Pool,
+    state: &Path,
+    opts: &Options,
+    cache: &mut Catalog,
+) -> Result<Map<Value>> {
+    let mut results = Map::new();
+    let mut meters = QueueMeters::new(pool, &[], &[])?;
+    for (id, r) in &pool.resources {
+        let Some(track) = &r.follow else { continue };
+        if r.disabled || (!opts.resource.is_empty() && !opts.resource.contains(id)) {
+            continue;
+        }
+        let Some(model) = cache.candidate(track).map(str::to_owned) else {
+            results.insert(id.clone(), json!({"status":"no_candidate"}));
+            continue;
+        };
+        let prior = cache
+            .attempts
+            .get(id)
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|a| a.model == model);
+        if let Some(a) = prior {
+            let skip = match a.status.as_str() {
+                "verified" => Some("already_checked"),
+                "failed" if !opts.retry_failed => Some("failed"),
+                "started" | "uncertain" => Some("held"),
+                "paused" if opts.if_due && now().saturating_sub(a.at) < 900 => Some("paused"),
+                _ => None,
+            };
+            if let Some(status) = skip {
+                results.insert(
+                    id.clone(),
+                    json!({"status":status,"run":a.run,"model":model}),
+                );
+                continue;
+            }
+        }
+        if !Ledger::load(state)?.pending.is_empty() {
+            results.insert(id.clone(), json!({"status":"waiting_for_idle"}));
+            continue;
+        }
+        let mut check = pool.clone();
+        let target = check
+            .resources
+            .get_mut(id)
+            .unwrap()
+            .follow
+            .as_mut()
+            .unwrap();
+        target.active = Some(Active {
+            model: model.clone(),
+            run: String::new(),
+            valid_until: now() + 300,
+        });
+        if crate::health::authorize(&check, &opts.permissions, id).is_err() {
+            results.insert(id.clone(), json!({"status":"requires_permission"}));
+            continue;
+        }
+        let mission = fixture(id, r.units)?;
+        let engine = Engine {
+            pool: &check,
+            state,
+            permissions: &opts.permissions,
+            mission: &mission,
+            files: Map::from([("slots.py".into(), init::SOURCE.into())]),
+            verifier: Map::new(),
+        };
+        ensure!(
+            !engine.check(&engine.files)?
+                && engine.check(&Map::from([(
+                    "slots.py".into(),
+                    init::SOURCE.replace("total + busy", "total - busy")
+                )]))?,
+            "qualification verifier did not distinguish the control from the repair"
+        );
+        meters.refresh(
+            &check,
+            state,
+            &mut Ledger::load(state)?,
+            &BTreeSet::from([id]),
+        )?;
+        let Ok(choice) = engine.choose(None, None, false) else {
+            results.insert(id.clone(), json!({"status":"unavailable","model":model}));
+            continue;
+        };
+        let selected = &check.actions[&choice.action];
+        ensure!(
+            selected.writer == *id && selected.readers.is_empty(),
+            "invalid model qualification route"
+        );
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let run = format!(
+            "model-{}",
+            digest(format!("{stamp}-{id}-{model}").as_bytes())
+        );
+        // Persist before the reservation. Interrupted calls are held for
+        // inspection even if this process dies before it can save the result.
+        cache.attempts.entry(id.clone()).or_default().push(Attempt {
+            model: model.clone(),
+            run: run.clone(),
+            at: now(),
+            status: "started".into(),
+        });
+        cache.save(state)?;
+        let result = engine.execute(&run, Some(choice));
+        let status = match result.as_ref().map(|record| record.status.as_str()) {
+            Ok("verified") => "verified",
+            Ok("failed") => "failed",
+            Ok("paused") => "paused",
+            _ => "uncertain",
+        };
+        cache
+            .attempts
+            .get_mut(id)
+            .unwrap()
+            .last_mut()
+            .unwrap()
+            .status = status.into();
+        cache.save(state)?;
+        results.insert(
+            id.clone(),
+            json!({"run":run,"status":status,"model":model,
+            "units":result.ok().map(|record|record.units)}),
+        );
+    }
+    Ok(results)
+}

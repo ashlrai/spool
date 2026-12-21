@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collect, observation } from "./read.mjs";
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { collect, executable, observation } from "./read.mjs";
 
 const reset = "2099-04-13T09:00:00+00:00";
 const week = {
@@ -50,7 +56,62 @@ const events = () => [
 ];
 const builtin = { name: "usage", builtin: true, aliases: [] };
 
-function mock(commands, data, state) {
+test("resolve symlinked kits, including mixed argument failures, with a local SDK fixture", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool fixture "));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const kit = join(root, "kit");
+  const link = join(root, "accounts");
+  const sdk = join(kit, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(kit, "read.mjs"));
+  symlinkSync(kit, link, process.platform === "win32" ? "junction" : "dir");
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  writeFileSync(join(sdk, "read.mjs"), `
+    export function query({prompt, options}) {
+      if (options.persistSession || options.tools.length) throw new Error();
+      prompt.next().then(({done}) => { if (!done) process.exitCode = 2 });
+      return {
+        async supportedModels() { return [{value:"sonnet", resolvedModel:"claude-sonnet-5-6"}] },
+        close() {},
+      };
+    }
+  `);
+  const win = process.platform === "win32";
+  const env = { PATH: root, HOME: root };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  const run = (...flags) => spawnSync(process.execPath, [join(link, "read.mjs"), ...flags], {
+    cwd: root, env, timeout: 5000, encoding: "utf8",
+  });
+  const sample = run("--models");
+  assert.equal(sample.status, 0, sample.stderr);
+  assert.deepEqual(JSON.parse(sample.stdout).models, [
+    { id: "claude-sonnet-5-6", channels: ["sonnet"] },
+  ]);
+  const invalid = run("--models", "--dual");
+  assert.equal(invalid.status, 1);
+  assert.equal(invalid.stdout, "");
+});
+
+test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-bin-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const programs = join(root, "programs");
+  mkdirSync(programs);
+  for (const name of ["claude.cmd", "claude.bat", "claude"]) {
+    writeFileSync(join(root, name), "", { mode: 0o700 });
+  }
+  assert.equal(executable([root], true), undefined);
+  const shim = join(root, "claude.exe");
+  if (process.platform !== "win32") symlinkSync(join(root, "claude.cmd"), shim);
+  else mkdirSync(shim);
+  assert.equal(executable([root], true), undefined);
+  const native = join(programs, "claude.exe");
+  writeFileSync(native, "", { mode: 0o700 });
+  assert.equal(executable([root, programs], true), realpathSync.native(native));
+});
+
+function mock(commands, data, state, models) {
   return ({ prompt, options }) => {
     assert.deepEqual(options.tools, []);
     assert.equal(options.persistSession, false);
@@ -60,6 +121,10 @@ function mock(commands, data, state) {
       if (!r.done) state.sent = r.value.message.content;
     });
     return {
+      async supportedModels() {
+        state.models = true;
+        return models;
+      },
       async supportedCommands() {
         return commands;
       },
@@ -74,6 +139,55 @@ function mock(commands, data, state) {
   };
 }
 
+test("model inventory reads only picker identifiers and never submits input", async () => {
+  const state = {};
+  const rows = [
+    { value: "default", resolvedModel: "claude-opus-5-6", description: "PRIVATE" },
+    { value: "opus[1m]", resolvedModel: "claude-opus-5-6[1m]" },
+    { value: "opus", resolvedModel: "claude-opus-5-6" },
+    { value: "sonnet", resolvedModel: "claude-sonnet-5-6" },
+    { value: "fable", resolvedModel: "claude-fable-5-2" },
+    { value: "claude-haiku-5-5" },
+    { value: "haiku" },
+    { value: "opusplan", resolvedModel: "claude-opus-6-0" },
+    { value: "PRIVATE", resolvedModel: "claude-sonnet-9-8" },
+  ];
+  const sample = await collect(mock([builtin], events(), state, rows), { models: true }, {});
+  assert.deepEqual(state, { closed: true, models: true });
+  assert.deepEqual(sample, {
+    version: 1,
+    observed_at: sample.observed_at,
+    models: [
+      { id: "claude-opus-5-6", channels: ["opus", "default"] },
+      { id: "claude-sonnet-5-6", channels: ["sonnet"] },
+      { id: "claude-fable-5-2", channels: ["fable"] },
+      { id: "claude-haiku-5-5", channels: [] },
+    ],
+  });
+  assert.ok(Number.isSafeInteger(sample.observed_at) && sample.observed_at > 0);
+});
+
+test("ambiguous, unresolved and mismatched model entries do not trigger usage", async () => {
+  const opus = { value: "opus", resolvedModel: "claude-opus-5-6" };
+  for (const rows of [
+    [],
+    Array(257).fill(opus),
+    [{ value: "default" }],
+    [{ value: "opus", resolvedModel: "claude-opus-latest" }],
+    [{ value: "sonnet", resolvedModel: "claude-fable-5-2" }],
+    [{ value: "claude-haiku-5-5", resolvedModel: "claude-opus-5-6" }],
+    [opus, { value: "opus", resolvedModel: "claude-opus-5-7" }],
+    [{ value: "claude-opus-5-6\nPRIVATE" }],
+  ]) {
+    const state = {};
+    await assert.rejects(collect(mock([builtin], events(), state, rows), { models: true }, {}));
+    assert.deepEqual(state, { closed: true, models: true });
+  }
+  const state = {};
+  await assert.rejects(collect(mock([builtin], events(), state), { models: true, dual: true }, {}));
+  assert.deepEqual(state, { closed: true });
+});
+
 test("send only the negotiated built-in command and retain just mapped limits", async () => {
   const state = {};
   const sample = await collect(mock([builtin], events(), state), { fable: true }, {});
@@ -82,6 +196,17 @@ test("send only the negotiated built-in command and retain just mapped limits", 
   assert.equal(sample.windows.fable.remaining_bps, 9000);
   assert.equal(sample.windows.fable.reset_at, Date.parse(reset) / 1000);
   assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
+});
+
+test("2.1.354 adds two built-ins, both still require an exact builtin source", async () => {
+  const data = events();
+  for (const name of ["cc-plugin-flag-gate", "cc-plugin-flag"]) {
+    data[0].plugins.push({ name, source: name + "@builtin" });
+  }
+  const result = await collect(mock([builtin], data, {}), { fable: true }, {});
+  assert.equal(result.windows.fable.remaining_bps, 9000);
+  data[0].plugins[1].source = "cc-plugin-flag@other";
+  await assert.rejects(collect(mock([builtin], data, {}), { fable: true }, {}));
 });
 
 test("unsupported, custom and shadowed names close input without submitting a prompt", async () => {

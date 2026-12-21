@@ -1,0 +1,296 @@
+"""Synthetic, offline provider exports. No import from an actual account."""
+
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import warnings
+import zipfile
+
+import context_import as converter
+
+
+ENGINE = os.environ.get("SPOOL_BIN")
+CONVERSATION = "PRIVATE_CONVERSATION"
+PROJECT = "g-p-PRIVATE_PROJECT"
+MESSAGE = "PRIVATE_MESSAGE"
+ANS = "Only this decision should be selected."
+SCOPE = ["--conversation", CONVERSATION, "--project", PROJECT, "--message", MESSAGE]
+
+
+def node(key, parent, role, body):
+    return {
+        "id": key, "parent": parent, "children": [],
+        "message": dict(id=key, author=dict(role=role), content=dict(content_type="text", parts=[body]),
+                        metadata={}, recipient="all", status="finished_successfully"),
+    }
+
+
+def conversation():
+    rows = [
+        node("start", None, "system", "PRIVATE_SYSTEM"),
+        node("question", "start", "user", "PRIVATE_QUESTION"),
+        node("branch", "question", "assistant", "PRIVATE_OTHER"),
+        node(MESSAGE, "question", "assistant", ANS),
+    ]
+    return {
+        "id": CONVERSATION, "conversation_id": CONVERSATION, "gizmo_id": PROJECT,
+        "title": "PRIVATE_TITLE", "mapping": {entry["id"]: entry for entry in rows},
+        "current_node": MESSAGE,
+    }
+
+
+def archive(entries):
+    stream = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as target:
+            for name, value in entries:
+                target.writestr(name, value)
+    return stream.getvalue()
+
+
+class Import(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.output = self.root / "project-note.json"
+        self.note = self.root / "note.md"
+        self.note.write_text("# Summary\n" + ANS + "\n# Other\nPRIVATE_OTHER\n", encoding="utf-8")
+        self.chat = self.root / "conversations-001.json"
+        self.chat.write_bytes(converter.encode([conversation()]))
+        self.env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
+
+    def args(self, source, path, *extra):
+        return ["--source", source, "--input", str(path), "--topic", "weekly-plan", *extra]
+
+    def run_adapter(self, args, ok=True):
+        ret = subprocess.run([sys.executable, "-I", "-S", "-B", str(Path(converter.__file__).resolve()), *args],
+                             cwd=self.root, env=self.env, capture_output=True, timeout=5)
+        self.assertFalse(ret.stderr)
+        self.assertNotIn(b"PRIVATE", ret.stdout)
+        self.assertNotIn(ANS.encode(), ret.stdout)
+        self.assertNotIn(str(self.root).encode(), ret.stdout)
+        self.assertEqual(ret.returncode, 0 if ok else 2, ret.stdout)
+        return json.loads(ret.stdout)
+
+    def convert(self, *args):
+        return converter.convert(converter.parse(args))
+
+    def write(self, args):
+        preview = self.run_adapter(args)
+        self.assertEqual(preview["status"], "preview")
+        self.assertFalse(self.output.exists())
+        final = self.run_adapter([*args, "--expect", preview["preview_sha256"], "--out", str(self.output)])
+        self.assertEqual(final, dict(preview, status="written"))
+        packet = json.loads(self.output.read_bytes())
+        self.assertEqual(packet["agents"], [])
+        self.assertEqual(len(packet["memories"]), 1)
+        self.assertNotIn(b"PRIVATE", self.output.read_bytes())
+        if os.name != "nt":
+            self.assertEqual(self.output.stat().st_mode & 0o777, 0o600)
+        return packet["memories"][0]
+
+    def test_chatgpt_only_explicit_visible_turn_and_provenance(self):
+        row = self.write(self.args("chatgpt", self.chat, *SCOPE, "--author", "alice"))
+        self.assertEqual(row["author"], "alice")
+        self.assertEqual(row["source"], "chatgpt-assistant")
+        self.assertTrue(row["id"].startswith("ctx-chatgpt-assistant-weekly-plan-"))
+        self.assertEqual(row["text"], ANS)
+        other = self.convert(*self.args("chatgpt", self.chat, *SCOPE[:-1], "question"))
+        self.assertEqual(other["memories"][0]["source"], "chatgpt-user")
+        self.assertNotIn("PRIVATE", str(other))
+
+    def test_chatgpt_ambiguous_or_incomplete_selection_is_never_guessed(self):
+        for scope in ([], SCOPE[:2], SCOPE[:-1] + ["branch"], SCOPE[:-1] + ["start"],
+                      SCOPE[:2] + SCOPE[-2:], ["--conversation", "other", *SCOPE[2:]],
+                      ["--conversation", CONVERSATION, "--project", "other", *SCOPE[-2:]]):
+            with self.subTest(scope=scope), self.assertRaises(converter.Refused):
+                self.convert(*self.args("chatgpt", self.chat, *scope))
+        row = conversation()
+        for data in ([row, row], [dict(row, id="different")], [dict(row, current_node="missing")],
+                     [dict(row, project_id="different")], {"chats": [row]}):
+            self.chat.write_bytes(converter.encode(data))
+            with self.assertRaises(converter.Refused):
+                self.convert(*self.args("chatgpt", self.chat, *SCOPE))
+        row["mapping"][MESSAGE]["parent"] = MESSAGE
+        self.chat.write_bytes(converter.encode([row]))
+        with self.assertRaises(converter.Refused):
+            self.convert(*self.args("chatgpt", self.chat, *SCOPE))
+
+    def test_rejects_invisible_tool_and_nontext_messages(self):
+        for diff in (
+            dict(author=dict(role="tool")), dict(metadata={"is_visually_hidden_from_conversation": True}),
+            dict(metadata={"attachments": [{}]}), dict(channel="analysis"), dict(recipient="tool"),
+            dict(content=dict(content_type="multimodal_text", parts=[ANS])),
+            dict(content=dict(content_type="text", parts=[{"text": ANS}])),
+            dict(status="in_progress"), dict(id="alien"),
+        ):
+            row = conversation()
+            row["mapping"][MESSAGE]["message"].update(diff)
+            self.chat.write_bytes(converter.encode([row]))
+            with self.subTest(diff=diff), self.assertRaises(converter.Refused):
+                self.convert(*self.args("chatgpt", self.chat, *SCOPE))
+
+    def test_chatgpt_zip_reads_only_chosen_shard_without_extracting_it(self):
+        bundle = self.root / "data.zip"
+        bundle.write_bytes(archive([("history/conversations-001.json", self.chat.read_bytes()),
+                                    ("index.html", "<script>PRIVATE_HTML</script>"),
+                                    ("conversations-002.json", b"PRIVATE_OTHER")]))
+        note = self.write(self.args("chatgpt", bundle, *SCOPE, "--member", "history/conversations-001.json"))
+        self.assertEqual(note["text"], ANS)
+        self.assertFalse((self.root / "history").exists())
+        self.assertFalse((self.root / "index.html").exists())
+
+    def test_claude_memory_markdown_selector_ignores_fenced_headings(self):
+        bundle = self.root / "export.zip"
+        content = "~~~\n# Summary\nPRIVATE_CODE\n~~~\n# Summary\n" + ANS + "\n# Other\nPRIVATE_OTHER"
+        bundle.write_bytes(archive([("Work/summary.md", content), ("Other.md", "PRIVATE_SECOND")]))
+        note = self.write(self.args("claude-memory", bundle, "--member", "Work/summary.md", "--heading", "Summary"))
+        self.assertEqual(note, dict(id="ctx-claude-memory-weekly-plan", source="claude-memory",
+                                    author="operator", text="# Summary\n" + ANS))
+
+    def test_rejects_ambiguous_members_and_special_archive_files(self):
+        bundle = self.root / "export.zip"
+        link = zipfile.ZipInfo("link.md")
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        bundle.write_bytes(archive([("dup.md", ANS), ("dup.md", ANS), ("../bad.md", ANS),
+                                    ("long.md", "x" * (converter.TEXT_LIMIT + 1)), (link, "other")]))
+        for member in ("dup.md", "../bad.md", "long.md", "missing.md", "/bad.md", "link.md", "x\\y.md"):
+            with self.subTest(member=member), self.assertRaises(converter.Refused):
+                self.convert(*self.args("claude-memory", bundle, "--member", member))
+        with self.assertRaises(converter.Refused):
+            self.convert(*self.args("claude-memory", bundle))
+        self.assertFalse((self.root / "bad.md").exists())
+
+    def test_manual_answers_and_selected_project_files(self):
+        for source in ("grok-bot", "instinct", "markdown", "claude-memory"):
+            result = self.convert(*self.args(source, self.note, "--lines", "2-2"))
+            note = result["memories"][0]
+            self.assertEqual(note["bytes"], len(ANS.encode()))
+            self.assertEqual(note["source"], source)
+        for filename in converter.PROJECT:
+            path = self.root / filename
+            path.write_bytes(self.note.read_bytes())
+            result = self.convert(*self.args("project", path, "--heading", "Summary"))
+            self.assertEqual(result["memories"][0]["source"], "project-" + path.stem.lower())
+        with self.assertRaises(converter.Refused):
+            self.convert(*self.args("project", self.note))
+        text = self.root / "summary.txt"
+        text.write_bytes(b"\xef\xbb\xbf\r\n" + ANS.encode())
+        self.assertEqual(self.write(self.args("text", text))["text"], ANS)
+
+    def test_oversize_notes_and_control_characters_are_not_truncated(self):
+        for value in (" ", "a\0b", "a\u202eb", "é" * 2049, "\x1b[32mPRIVATE"):
+            self.note.write_bytes(value.encode())
+            with self.subTest(length=len(value)), self.assertRaises(converter.Refused):
+                self.convert(*self.args("markdown", self.note))
+        self.note.write_bytes(("é" * 2048).encode())
+        self.assertEqual(self.convert(*self.args("markdown", self.note))["memories"][0]["bytes"], 4096)
+
+    def test_manual_transcripts_require_a_single_selected_answer(self):
+        self.note.write_text("**User**: PRIVATE_QUESTION\n**Assistant**: " + ANS)
+        with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+            self.convert(*self.args("instinct", self.note))
+        chosen = self.convert(*self.args("instinct", self.note, "--lines", "2-2"))
+        self.assertEqual(chosen["memories"][0]["source"], "instinct")
+        self.assertNotIn("PRIVATE", str(chosen))
+
+    def test_no_implicit_secret_transfer_or_echo(self):
+        for secret in ("api_key = PRIVATE", "Authorization: Bearer PRIVATE_VALUE", "SESSION_ID=PRIVATE",
+                       "password: PRIVATE", "sk-proj-PRIVATE_abcdefghj01234", "-----BEGIN PRIVATE KEY-----",
+                       "https://user:PRIVATE@example.invalid", "GITHUB_TOKEN='PRIVATE'"):
+            self.note.write_text(secret)
+            with self.subTest(length=len(secret)), self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+                self.convert(*self.args("markdown", self.note))
+        status = self.run_adapter(self.args("markdown", self.note), ok=False)
+        self.assertEqual(status["reason"], "sensitive_content")
+        self.run_adapter(["--PRIVATE_INVALID"], ok=False)
+        self.assertFalse(self.output.exists())
+
+    def test_review_binds_source_selector_and_author_prevents_overwrite(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        save = ["--expect", key, "--out", str(self.output)]
+        for changed in (args + ["--author", "new"], args[:-1] + ["1-2"]):
+            with self.assertRaisesRegex(converter.Refused, "changed"):
+                self.convert(*changed, *save)
+        self.note.write_text("Changed\n" + ANS)
+        with self.assertRaisesRegex(converter.Refused, "changed"):
+            self.convert(*args, *save)
+        self.assertFalse(self.output.exists())
+        self.output.write_text("existing")
+        new = self.convert(*args)["preview_sha256"]
+        self.run_adapter([*args, "--expect", new, "--out", str(self.output)], ok=False)
+        self.assertEqual(self.output.read_text(), "existing")
+
+    def test_rejects_nonregular_sources_and_unknown_or_ambiguous_sections(self):
+        self.note.write_text("# Repeated\nfirst\n# Repeated\nsecond")
+        for flags in (["--heading", "Repeated"], ["--heading", "Missing"], ["--lines", "4-1"],
+                      ["--lines", "1-6"], ["--conversation", "x"], ["--out", str(self.output)]):
+            with self.assertRaises(converter.Refused):
+                self.convert(*self.args("markdown", self.note, *flags))
+        folder = self.root / "directory.md"
+        folder.mkdir()
+        with self.assertRaises(converter.Refused):
+            self.convert(*self.args("markdown", folder))
+        if os.name != "nt":
+            link = self.root / "linked.md"
+            link.symlink_to(self.note)
+            pipe = self.root / "pipe.md"
+            os.mkfifo(pipe)
+            for path in (pipe, link):
+                with self.assertRaises(converter.Refused):
+                    self.convert(*self.args("markdown", path))
+            os.link(self.note, self.root / "hardlink.md")
+            with self.assertRaises(converter.Refused):
+                self.convert(*self.args("markdown", self.note))
+
+    def test_unknown_json_and_duplicate_fields_never_print_raw_data(self):
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        self.chat.write_bytes(b'[{"id":"PRIVATE_A","id":"PRIVATE_B"}]')
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "duplicate_fields")
+        self.chat.write_bytes(b"\xffPRIVATE_DATA")
+        self.run_adapter(args, ok=False)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(ENGINE, "set SPOOL_BIN for native team import verification")
+    def test_real_spool_import_requires_second_review_and_keeps_local_only(self):
+        exe = Path(ENGINE).resolve(strict=True)
+        pool = self.root / "pool.json"
+        pool.write_bytes(converter.encode({
+            "version": 1, "default": "solo",
+            "groups": {"offline": {"billing": "local", "slots": 1, "limit": 1}},
+            "resources": {"worker": {"group": "offline", "command": ["never-run"], "units": 1,
+                                     "context_bytes": 8192}},
+            "actions": {"solo": {"writer": "worker"}},
+        }))
+
+        def team(*args):
+            result = subprocess.run([exe, "--pool", pool, "team", *args], cwd=self.root, env=self.env,
+                                    timeout=6, check=True, capture_output=True)
+            return json.loads(result.stdout)
+
+        team("init")
+        note = self.write(self.args("chatgpt", self.chat, *SCOPE))
+        self.assertEqual(team("status")["memories"], [])
+        preview = team("import", self.output)
+        self.assertFalse(preview["share_all"])
+        self.assertEqual(preview["memories"][0]["id"], note["id"])
+        self.assertNotIn(ANS, str(preview))
+        self.assertEqual(team("status")["memories"], [])
+        saved = team("import", self.output, "--expect", preview["preview_sha256"])
+        self.assertFalse(saved["share_all"])
+        self.assertNotIn(ANS, str(saved))
+        self.assertEqual(team("read", "--kind", "memory", "--id", note["id"])["text"], ANS)
+        self.assertFalse(team("import", self.output)["changes"])
+
+
+if __name__ == "__main__":
+    unittest.main()

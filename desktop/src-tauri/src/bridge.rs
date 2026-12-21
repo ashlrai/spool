@@ -1,0 +1,981 @@
+//! The webview never supplies a file path or arbitrary command. Native choices
+//! become pool-scoped handles. The engine owns all locks and job state.
+use crate::{
+    engine::{Engine, read_limited},
+    requests::{Artifact, Control, Request},
+    session::{Access, Draft, Workspace, identifier, names},
+};
+use anyhow::{Context, Result, bail, ensure};
+use rfd::FileDialog;
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, RwLock},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[path = "bridge/slack.rs"]
+mod slack;
+
+struct Current {
+    pool: Option<Workspace>,
+    draft: Option<Draft>,
+}
+pub struct Bridge {
+    pub engine: Engine,
+    data: PathBuf,
+    default_pool: PathBuf,
+    session: RwLock<()>,
+    current: Mutex<Current>,
+    worker: Mutex<()>,
+    leader: Mutex<()>,
+    refresh: Mutex<()>,
+    maintenance: Mutex<()>,
+    compute: Mutex<()>,
+    slack_pages: Mutex<slack::Pages>,
+}
+
+fn path_str(path: &Path) -> Result<&str> {
+    path.to_str().context("Expected a UTF-8 path")
+}
+fn stamp() -> Result<u128> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
+}
+
+impl Bridge {
+    pub fn new(engine: Engine, data: PathBuf, default_pool: PathBuf) -> Self {
+        Self {
+            engine,
+            data,
+            default_pool,
+            session: RwLock::new(()),
+            current: Mutex::new(Current {
+                pool: None,
+                draft: None,
+            }),
+            worker: Mutex::new(()),
+            leader: Mutex::new(()),
+            refresh: Mutex::new(()),
+            maintenance: Mutex::new(()),
+            compute: Mutex::new(()),
+            slack_pages: Mutex::default(),
+        }
+    }
+    fn current(&self) -> Result<MutexGuard<'_, Current>> {
+        self.current
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Reopen Spool to restore the session"))
+    }
+
+    fn select(&self, ws: Workspace) -> Result<Value> {
+        let status = self.engine.json(Some(&ws.file), &["status"], None)?;
+        ws.validate_rolling(&status)?;
+        ws.validate(&ws.token)?;
+        if ws.access.trusted
+            && ws
+                .file
+                .parent()
+                .is_some_and(|dir| dir.join(".spool/team").is_dir())
+        {
+            // Recovery reads settled engine receipts only. A provider may
+            // be offline when a desktop session is restored.
+            if self
+                .engine
+                .json(Some(&ws.file), &["team", "recover"], None)
+                .is_err()
+            {
+                eprintln!("Team recovery unavailable. Review the local inbox.");
+            }
+        }
+        let mut state = self.current()?;
+        ws.save(&self.data)?;
+        self.slack_pages
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Reopen Spool to restore reply checks"))?
+            .clear();
+        state.draft = None;
+        state.pool = Some(ws.clone());
+        Ok(json!(ws))
+    }
+
+    pub fn selected(&self) -> Result<Option<Workspace>> {
+        let selected = self.current()?.pool.clone();
+        if let Some(ws) = &selected {
+            ws.validate(&ws.token)?;
+        }
+        Ok(selected)
+    }
+
+    fn restore(&self) -> Result<Value> {
+        if let Some(ws) = self.selected()? {
+            return Ok(json!(ws));
+        }
+        let saved = self.data.join("workspace.json");
+        let ws = if saved.try_exists()? {
+            let prior: Workspace = serde_json::from_slice(&read_limited(&saved)?)?;
+            let mut fresh = Workspace::open(&prior.file)?;
+            if fresh.token == prior.token {
+                fresh.configure(prior.access)?;
+                if fresh.access.trusted {
+                    fresh.maintenance = prior
+                        .maintenance
+                        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+                }
+            }
+            fresh
+        } else if self.default_pool.is_file() {
+            Workspace::open(&self.default_pool)?
+        } else {
+            return Ok(Value::Null);
+        };
+        self.select(ws)
+    }
+
+    fn workspace(&self, token: &str) -> Result<Workspace> {
+        let ws = self.current()?.pool.clone().context("Open a pool first")?;
+        ws.validate(token)?;
+        Ok(ws)
+    }
+
+    fn draft(&self, ws: &Workspace, path: PathBuf, id: &str) -> Result<Value> {
+        ws.trusted()?;
+        let path = path.canonicalize()?;
+        let raw = read_limited(&path)?;
+        let identity = self.engine.json(
+            Some(&ws.file),
+            &["queue", "inspect", path_str(&path)?],
+            None,
+        )?;
+        let draft = Draft::from(path, &raw, identity, id)?;
+        let view = draft.preview.clone();
+        let mut state = self.current()?;
+        ensure!(
+            state.pool.as_ref().is_some_and(|p| p.token == ws.token),
+            "The pool changed"
+        );
+        state.draft = Some(draft);
+        Ok(view)
+    }
+
+    fn submit(&self, ws: &Workspace, draft: &str, id: &str, priority: u8) -> Result<Value> {
+        ws.trusted()?;
+        identifier(id)?;
+        ensure!(
+            id.len() <= 94 && id == id.to_lowercase(),
+            "Use a lowercase job ID up to 94 characters"
+        );
+        let mut state = self.current()?;
+        let d = state.draft.as_ref().context("Choose the mission again")?;
+        let hash = |key: &str| {
+            d.identity[key]
+                .as_str()
+                .context("Missing mission fingerprint")
+        };
+        ensure!(
+            draft == d.token && state.pool.as_ref().is_some_and(|p| p.token == ws.token),
+            "Preview expired. Reopen the mission."
+        );
+        let out = self.engine.json(
+            Some(&ws.file),
+            &[
+                "queue",
+                "add",
+                path_str(&d.path)?,
+                "--id",
+                id,
+                "--priority",
+                &priority.to_string(),
+                "--expect-input",
+                hash("input_sha256")?,
+                "--expect-definition",
+                hash("definition_sha256")?,
+                "--expect-pool",
+                hash("pool_sha256")?,
+            ],
+            None,
+        )?;
+        state.draft = None;
+        Ok(out)
+    }
+
+    fn practice(&self, challenge: &str) -> Result<Value> {
+        identifier(challenge)?;
+        let root = self
+            .data
+            .join("practice")
+            .join(format!("{challenge}-{}", stamp()?));
+        let prepared = self.engine.json(
+            None,
+            &[
+                "community",
+                "prepare",
+                challenge,
+                path_str(&root)?,
+                "--practice",
+            ],
+            None,
+        )?;
+        let mut ws = Workspace::open(&root.join("pool.json"))?;
+        ws.access.trusted = true;
+        let job = prepared["job"].as_str().context("Missing practice job")?;
+        self.engine.json(
+            Some(&ws.file),
+            &[
+                "queue",
+                "add",
+                path_str(&root.join("mission.json"))?,
+                "--id",
+                job,
+            ],
+            None,
+        )?;
+        let result = self.engine.json(
+            Some(&ws.file),
+            &["queue", "work", "--jobs", "1", "--live", "--learn"],
+            None,
+        )?;
+        ensure!(
+            result["counts"]["verified"] == 1,
+            "Practice worker did not verify the case"
+        );
+        self.engine
+            .json(Some(&ws.file), &["community", "export", job], None)?;
+        self.select(ws)
+    }
+
+    fn artifact(&self, ws: &Workspace, id: &str, kind: Artifact) -> Result<Value> {
+        identifier(id)?;
+        let (args, ext) = match kind {
+            Artifact::Patch => (vec!["queue", "patch", id], "patch"),
+            Artifact::Contribution => (vec!["community", "export", id], "json"),
+            Artifact::ContributionPatch => (vec!["community", "export", id, "--patch"], "patch"),
+        };
+        let bytes = self.engine.bytes(Some(&ws.file), &args, None)?;
+        let Some(path) = FileDialog::new()
+            .set_title("Save verified result to a new file")
+            .set_file_name(format!("{id}.{ext}"))
+            .save_file()
+        else {
+            return Ok(Value::Null);
+        };
+        let parent = path.parent().context("Missing destination")?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        tmp.write_all(&bytes)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist_noclobber(&path)
+            .context("Choose a new file. Existing files stay unchanged.")?;
+        Ok(json!({"file":path,"bytes":bytes.len()}))
+    }
+
+    pub fn handle(&self, token: &str, request: Request) -> Result<Value> {
+        // Pin the selected factory and its permissions *before* reading
+        // either. Work, controls and replies may run together. Changing
+        // factories also covers setup so a busy session creates no files.
+        match request {
+            Request::Bootstrap {}
+            | Request::Choose {}
+            | Request::Create { .. }
+            | Request::Practice { .. }
+            | Request::Maintenance { .. }
+            | Request::Settings { .. } => {
+                let _change = self.session.try_write().map_err(|_| {
+                    anyhow::anyhow!(
+                        "Finish the active operation before changing factories or access"
+                    )
+                })?;
+                self.dispatch(token, request)
+            }
+            // Polling a cached snapshot never launches a worker. Keep it
+            // available while a native folder choice is open.
+            Request::Snapshot { refresh: false }
+            | Request::Catalog {}
+            | Request::Demo { .. }
+            | Request::CheckCase {} => self.dispatch(token, request),
+            _ => {
+                let _active = self.session.try_read().map_err(|_| {
+                    anyhow::anyhow!("Wait for the factory or access change to finish")
+                })?;
+                self.dispatch(token, request)
+            }
+        }
+    }
+
+    fn dispatch(&self, token: &str, request: Request) -> Result<Value> {
+        // These operations are available before a workspace has been opened.
+        let op = match request {
+            Request::Bootstrap {} => return self.restore(),
+            Request::Catalog {} => return self.engine.json(None, &["community", "list"], None),
+            Request::Demo { challenge } => {
+                return self.engine.json(
+                    None,
+                    &["community", "demo", identifier(&challenge)?],
+                    None,
+                );
+            }
+            Request::CheckCase {} => {
+                let Some(path) = FileDialog::new()
+                    .add_filter("Contribution", &["json"])
+                    .pick_file()
+                else {
+                    return Ok(Value::Null);
+                };
+                return self
+                    .engine
+                    .json(None, &["community", "check", path_str(&path)?], None);
+            }
+            Request::Choose {} => {
+                let Some(path) = FileDialog::new()
+                    .set_title("Choose a trusted Spool pool")
+                    .add_filter("Pool", &["json"])
+                    .pick_file()
+                else {
+                    return Ok(Value::Null);
+                };
+                return self.select(Workspace::open(&path)?);
+            }
+            Request::Create { factory } => {
+                factory.validate_connections()?;
+                let Some(parent) = FileDialog::new()
+                    .set_title("Choose where to create your factory")
+                    .pick_folder()
+                else {
+                    return Ok(Value::Null);
+                };
+                // Keep this path native. Cancelling either picker leaves both
+                // the factory and the trusted workspace untouched.
+                let workspace = if factory.connects("devin") {
+                    let Some(path) = FileDialog::new()
+                        .set_title("Choose an empty folder already trusted by Devin")
+                        .pick_folder()
+                    else {
+                        return Ok(Value::Null);
+                    };
+                    Some(path)
+                } else {
+                    None
+                };
+                let all_in = factory.all_in;
+                let result = factory.create(&self.engine, &parent, workspace.as_deref())?;
+                let mut ws = Workspace::open(Path::new(
+                    result["pool"].as_str().context("Missing pool path")?,
+                ))?;
+                ws.configure(Access {
+                    trusted: true,
+                    all_in,
+                    ..Access::default()
+                })?;
+                return Ok(json!({"workspace":self.select(ws)?,"steps":result["steps"]}));
+            }
+            Request::Practice { challenge } => return self.practice(&challenge),
+            other => other,
+        };
+        let mut ws = self.workspace(token)?;
+        let pool = Some(ws.file.as_path());
+        let call = |args: &[&str]| self.engine.json(pool, args, None);
+        match op {
+            Request::Bus {} => {
+                ws.trusted()?;
+                call(&["bus", "status"])
+            }
+            Request::SlackReplies {
+                pool_sha256,
+                id,
+                next,
+            } => {
+                ws.trusted()?;
+                slack::replies(&self.slack_pages, &pool_sha256, &id, next, call)
+            }
+            Request::Team {} => {
+                ws.trusted()?;
+                call(&["team", "status"])
+            }
+            Request::TeamInit { share_all } => {
+                ws.trusted()?;
+                if share_all {
+                    call(&["team", "init", "--share-all"])
+                } else {
+                    call(&["team", "init"])
+                }
+            }
+            Request::TeamSharing {
+                share_all,
+                revision,
+            } => {
+                ws.trusted()?;
+                call(&[
+                    "team",
+                    "sharing",
+                    if share_all { "all" } else { "local" },
+                    "--revision",
+                    &revision.to_string(),
+                ])
+            }
+            Request::TeamSync {} => {
+                ws.trusted()?;
+                call(&["team", "sync", "--grok-bot"])
+            }
+            Request::TeamRemember {
+                id,
+                text,
+                expect,
+                share_all,
+            } => {
+                ws.trusted()?;
+                let mut args = vec![
+                    "team",
+                    "remember",
+                    "--agent",
+                    "operator",
+                    "--id",
+                    identifier(&id)?,
+                    "--audience",
+                    if share_all { "all" } else { "local" },
+                ];
+                if let Some(digest) = &expect {
+                    ensure!(
+                        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "Invalid memory revision"
+                    );
+                    args.extend(["--expect", digest]);
+                }
+                self.engine.json(pool, &args, Some(json!({"text":text})))
+            }
+            Request::TeamForget { id, expect } => {
+                ws.trusted()?;
+                ensure!(
+                    expect.len() == 64 && expect.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "Invalid memory revision"
+                );
+                call(&[
+                    "team",
+                    "forget",
+                    "--id",
+                    identifier(&id)?,
+                    "--expect",
+                    &expect,
+                ])
+            }
+            Request::TeamSend {
+                id,
+                to,
+                text,
+                reply_to,
+            } => {
+                ws.trusted()?;
+                let mut args = vec![
+                    "team",
+                    "send",
+                    "--from",
+                    "operator",
+                    "--id",
+                    identifier(&id)?,
+                    "--to",
+                    identifier(&to)?,
+                ];
+                if let Some(parent) = &reply_to {
+                    args.extend(["--reply-to", identifier(parent)?])
+                }
+                self.engine.json(pool, &args, Some(json!({"text":text})))
+            }
+            Request::TeamRespond { id } => {
+                ws.trusted()?;
+                let mut args = vec!["team", "respond", "--id", identifier(&id)?, "--live"];
+                ws.flags(&mut args);
+                ws.rolling(&mut args);
+                call(&args)
+            }
+            Request::TeamWork {
+                pool_sha256,
+                revision,
+                agents,
+                messages,
+            } => {
+                ws.trusted()?;
+                ensure!(
+                    pool_sha256.len() == 64 && pool_sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "Invalid team pool"
+                );
+                ensure!(
+                    revision > 0 && agents.len() <= messages.len(),
+                    "Select messages from this team revision"
+                );
+                let workers = names(&agents, 8)?;
+                let selected = names(&messages, 8)?;
+                let stamp = revision.to_string();
+                let limit = messages.len().to_string();
+                let jobs = messages.len().min(4).to_string();
+                let mut args = vec![
+                    "team",
+                    "--expect-pool",
+                    &pool_sha256,
+                    "work",
+                    "--revision",
+                    &stamp,
+                    "--agent",
+                    &workers,
+                    "--message",
+                    &selected,
+                    "--jobs",
+                    &jobs,
+                    "--limit",
+                    &limit,
+                    "--live",
+                ];
+                ws.flags(&mut args);
+                ws.rolling(&mut args);
+                call(&args)
+            }
+            Request::TeamAck { id } => {
+                ws.trusted()?;
+                call(&[
+                    "team",
+                    "ack",
+                    "--agent",
+                    "operator",
+                    "--id",
+                    identifier(&id)?,
+                ])
+            }
+            Request::TeamRead { id, kind } => {
+                ws.trusted()?;
+                ensure!(
+                    matches!(kind.as_str(), "memory" | "message"),
+                    "Invalid record type"
+                );
+                call(&["team", "read", "--kind", &kind, "--id", identifier(&id)?])
+            }
+            Request::Analytics { days } => {
+                ensure!((1..=365).contains(&days), "Choose 1–365 days");
+                call(&["analytics", "--days", &days.to_string()])
+            }
+            Request::Compute { refresh } => {
+                ws.trusted()?;
+                let mut args = vec!["compute"];
+                if ws.access.all_in {
+                    args.push("--fleet")
+                }
+                let _guard;
+                if refresh {
+                    _guard = self
+                        .compute
+                        .try_lock()
+                        .map_err(|_| anyhow::anyhow!("Sampling machines"))?;
+                    args.push("--refresh")
+                }
+                call(&args)
+            }
+            Request::Storage { host, expect_plan } => {
+                ws.trusted()?;
+                let mut args = vec!["storage"];
+                if let Some(h) = host.as_deref() {
+                    ensure!(
+                        ws.access.all_in || h == "local",
+                        "Remote cleanup needs all-in access"
+                    );
+                    // The engine checks membership in the current enabled SSH aliases.
+                    ensure!(
+                        !h.is_empty()
+                            && h.len() <= 255
+                            && !h.starts_with('-')
+                            && h.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+                        "Invalid host"
+                    );
+                    args.extend(["--host", h]);
+                } else if ws.access.all_in {
+                    args.push("--fleet");
+                }
+                if let Some(plan) = expect_plan.as_deref() {
+                    ensure!(
+                        host.is_some()
+                            && plan.len() == 64
+                            && plan.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "Preview cleanup and select one host first"
+                    );
+                    args.extend(["--apply", "--expect-plan", plan]);
+                }
+                call(&args)
+            }
+            ref request @ (Request::Integrations { refresh }
+            | Request::Topology { refresh }
+            | Request::AccessReport { refresh }) => {
+                ws.trusted()?;
+                let mut args = vec![match request {
+                    Request::Topology { .. } => "topology",
+                    Request::AccessReport { .. } => "access",
+                    _ => "integrations",
+                }];
+                if ws.access.all_in {
+                    args.push("--fleet")
+                }
+                if refresh {
+                    args.push("--refresh")
+                }
+                call(&args)
+            }
+            Request::Providers { refresh, cloud } => {
+                ws.trusted()?;
+                let mut args = vec!["providers"];
+                if ws.access.all_in {
+                    args.push("--fleet")
+                }
+                if refresh {
+                    args.push("--refresh")
+                }
+                if cloud {
+                    ensure!(
+                        refresh && ws.access.all_in,
+                        "Cloud catalog requires all-in access and refresh"
+                    );
+                    args.push("--cloud")
+                }
+                call(&args)
+            }
+            Request::Offers {
+                refresh,
+                open_usage,
+            } => {
+                ws.trusted()?;
+                let mut args = vec!["offers"];
+                if refresh {
+                    args.push("--refresh");
+                    if open_usage {
+                        args.push("--open-usage")
+                    }
+                    if ws.access.monitor_offers && ws.access.redeem_free && ws.access.all_in {
+                        args.extend(["--all-in", "--redeem-free"]);
+                    }
+                }
+                call(&args)
+            }
+            Request::Models {
+                refresh,
+                qualify,
+                resource,
+                expect_model,
+            } => {
+                let mut args = vec!["models"];
+                if refresh || qualify {
+                    ws.trusted()?;
+                }
+                if refresh {
+                    if !ws.access.all_in {
+                        args.push("--local-only")
+                    }
+                    args.extend(["--refresh", "--releases"])
+                }
+                if qualify {
+                    ensure!(
+                        ws.access.all_in && resource.is_some() && expect_model.is_some(),
+                        "Review one candidate in an all-in factory"
+                    );
+                    ws.flags(&mut args);
+                    args.extend(["--qualify", "--live"]);
+                }
+                if let Some(id) = resource.as_ref() {
+                    ensure!(qualify, "Choose a model check before selecting a worker");
+                    args.extend(["--resource", identifier(id)?]);
+                }
+                if let Some(model) = expect_model.as_deref() {
+                    ensure!(
+                        qualify && !model.starts_with('-') && model.len() <= 128,
+                        "Select a model candidate"
+                    );
+                    args.extend(["--expect-model", model]);
+                }
+                call(&args)
+            }
+            Request::Upkeep { refresh } => {
+                ws.trusted()?;
+                let mut args = vec!["upkeep", "status"];
+                if ws.access.all_in {
+                    args.push("--fleet")
+                }
+                let checked = if refresh {
+                    let mut check = vec!["upkeep", "check", "--spool"];
+                    if ws.access.all_in {
+                        check.push("--fleet")
+                    }
+                    Some(call(&check)?)
+                } else {
+                    None
+                };
+                let mut status = call(&args)?;
+                status["maintaining"] = json!(self.maintenance.try_lock().is_err());
+                status["authorized"] = json!(
+                    ws.maintenance.is_some()
+                        && status["policy_sha256"].as_str() == ws.maintenance.as_deref()
+                );
+                if let Some(check) = checked {
+                    status["checked"] = check;
+                }
+                Ok(status)
+            }
+            Request::Maintenance { policy } => {
+                ws.trusted()?;
+                if let Some(p) = policy {
+                    ensure!((1..=24).contains(&p.interval_hours), "Choose 1–24 hours");
+                    ensure!(
+                        ws.access.all_in || (!p.fleet && !p.qualify),
+                        "Remote updates and model qualification need all-in access"
+                    );
+                    let interval = p.interval_hours.to_string();
+                    let mut args = vec!["upkeep", "configure", "--interval-hours", &interval];
+                    let tools;
+                    if !p.tools.is_empty() {
+                        tools = names(&p.tools, 64)?;
+                        args.extend(["--tool", &tools]);
+                    }
+                    for (enabled, flag) in [
+                        (p.fleet, "--fleet"),
+                        (p.models, "--models"),
+                        (p.qualify, "--qualify"),
+                        (p.integrations, "--integrations"),
+                        (p.cleanup, "--cleanup"),
+                        (p.spool_cli, "--spool-cli"),
+                        (p.spool_desktop, "--spool-desktop"),
+                        (p.source, "--source"),
+                    ] {
+                        if enabled {
+                            args.push(flag);
+                        }
+                    }
+                    let receipt = call(&args)?;
+                    ws.maintenance = Some(
+                        receipt["policy_sha256"]
+                            .as_str()
+                            .context("Missing upkeep policy")?
+                            .to_owned(),
+                    );
+                } else {
+                    call(&["upkeep", "disable"])?;
+                    ws.maintenance = None;
+                }
+                self.select(ws)
+            }
+            Request::Maintain { if_due } => {
+                ws.trusted()?;
+                let approved = ws
+                    .maintenance
+                    .as_ref()
+                    .context("Review maintenance settings first")?;
+                let _guard = self
+                    .maintenance
+                    .try_lock()
+                    .map_err(|_| anyhow::anyhow!("Maintenance is already running"))?;
+                let mut args = vec![
+                    "upkeep",
+                    "maintain",
+                    "--expect-policy",
+                    identifier(approved)?,
+                    "--live",
+                ];
+                ws.flags(&mut args);
+                if if_due {
+                    args.push("--if-due")
+                }
+                call(&args)
+            }
+            Request::Settings { access } => {
+                ws.configure(access)?;
+                self.select(ws)
+            }
+            Request::Snapshot { refresh } => {
+                let mut args = vec!["status", "--jobs"];
+                ws.flags(&mut args);
+                let _lock;
+                if refresh {
+                    ws.trusted()?;
+                    _lock = self
+                        .refresh
+                        .try_lock()
+                        .map_err(|_| anyhow::anyhow!("Already checking usage"))?;
+                    args.extend(["--refresh", "--live"]);
+                    ws.rolling(&mut args);
+                }
+                call(&args)
+            }
+            Request::History {} => {
+                ws.trusted()?;
+                call(&["lead", "--history", "--include-text", "--limit", "40"])
+            }
+            Request::Lead {
+                id,
+                message,
+                history,
+                resources,
+            } => {
+                ws.trusted()?;
+                let _lock = self
+                    .leader
+                    .try_lock()
+                    .map_err(|_| anyhow::anyhow!("Already waiting for a reply"))?;
+                ensure!(
+                    id.starts_with("lead-") && history.len() <= 16,
+                    "Invalid leader request"
+                );
+                let writers = names(&resources, 16)?;
+                let mut args = vec![
+                    "lead",
+                    "--id",
+                    identifier(&id)?,
+                    "--resource",
+                    writers.as_str(),
+                    "--live",
+                ];
+                if ws.access.all_in {
+                    args.push("--all-in");
+                }
+                let history: Vec<_> = history
+                    .into_iter()
+                    .map(|h| json!({"role":h.role,"text":h.text}))
+                    .collect();
+                ws.rolling(&mut args);
+                self.engine.json(
+                    pool,
+                    &args,
+                    Some(json!({"version":1,"message":message,"history":history})),
+                )
+            }
+            Request::ResumeLead { id } => {
+                ws.trusted()?;
+                let _lock = self
+                    .leader
+                    .try_lock()
+                    .map_err(|_| anyhow::anyhow!("Already waiting for a reply"))?;
+                // The CLI checks the original pool, input, leader binding
+                // and grants, including turns created outside the desktop.
+                let mut args = vec!["lead", "--id", identifier(&id)?, "--resume", "--live"];
+                if ws.access.all_in {
+                    args.push("--all-in");
+                }
+                ws.rolling(&mut args);
+                call(&args)
+            }
+            Request::Work { jobs, seconds } => {
+                ws.trusted()?;
+                let _lock = self
+                    .worker
+                    .try_lock()
+                    .map_err(|_| anyhow::anyhow!("Queue is already running"))?;
+                ensure!(
+                    (1..=16).contains(&jobs) && seconds <= 86_400,
+                    "Invalid parallelism or duration"
+                );
+                let count = jobs.to_string();
+                let duration = seconds.to_string();
+                let mut args = vec![
+                    "queue",
+                    "work",
+                    "--jobs",
+                    &count,
+                    "--for-seconds",
+                    &duration,
+                    "--live",
+                    "--learn",
+                ];
+                if ws.access.all_in {
+                    args.push("--all-in");
+                }
+                ws.rolling(&mut args);
+                let report = call(&args)?;
+                Ok(json!({"counts":report["counts"],"finished":report["finished"]}))
+            }
+            Request::Control { action, id } => {
+                ws.trusted()?;
+                let job = || identifier(id.as_deref().context("Choose a job")?);
+                match action {
+                    Control::Pause => call(&["queue", "pause"]),
+                    Control::Resume => call(&["queue", "resume"]),
+                    Control::Checkpoint => call(&["queue", "stop", "--checkpoint"]),
+                    Control::Drain => call(&["queue", "stop"]),
+                    Control::Cancel => call(&["queue", "cancel", job()?]),
+                    Control::Retry => call(&["queue", "retry", job()?]),
+                }
+            }
+            Request::Trace { run } => {
+                ws.trusted()?;
+                self.engine.trace(&ws.file, identifier(&run)?)
+            }
+            Request::Describe { id } => {
+                ws.trusted()?;
+                call(&["queue", "describe", identifier(&id)?])
+            }
+            Request::Patch { id } => {
+                ws.trusted()?;
+                let bytes = self
+                    .engine
+                    .bytes(pool, &["queue", "patch", identifier(&id)?], None)?;
+                Ok(json!({"patch":String::from_utf8(bytes)?}))
+            }
+            Request::Save { id, kind } => {
+                ws.trusted()?;
+                self.artifact(&ws, &id, kind)
+            }
+            Request::Export { id } => {
+                ws.trusted()?;
+                call(&["community", "export", identifier(&id)?])
+            }
+            Request::ChooseMission {} => {
+                ws.trusted()?;
+                let Some(path) = FileDialog::new()
+                    .set_title("Choose a trusted mission")
+                    .add_filter("Mission", &["json"])
+                    .pick_file()
+                else {
+                    return Ok(Value::Null);
+                };
+                let id = format!("job-{}", stamp()?);
+                self.draft(&ws, path, &id)
+            }
+            Request::FirstMission {} => {
+                let path = ws
+                    .file
+                    .parent()
+                    .context("Missing pool folder")?
+                    .join("mission.json");
+                self.draft(&ws, path, "first-repair")
+            }
+            Request::Prepare {
+                challenge,
+                resources,
+                budget,
+            } => {
+                ws.trusted()?;
+                let writers = names(&resources, 64)?;
+                ensure!(budget > 0, "Choose a positive budget");
+                let path = self.data.join("challenges").join(format!(
+                    "{}-{}",
+                    identifier(&challenge)?,
+                    stamp()?
+                ));
+                let prepared = call(&[
+                    "community",
+                    "prepare",
+                    &challenge,
+                    path_str(&path)?,
+                    "--resource",
+                    &writers,
+                    "--budget",
+                    &budget.to_string(),
+                ])?;
+                self.draft(
+                    &ws,
+                    path.join("mission.json"),
+                    prepared["job"].as_str().context("Missing challenge ID")?,
+                )
+            }
+            Request::Submit {
+                draft,
+                id,
+                priority,
+            } => self.submit(&ws, &draft, &id, priority),
+            _ => bail!("Unknown operation"),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "bridge/tests.rs"]
+mod tests;

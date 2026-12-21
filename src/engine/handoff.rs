@@ -8,7 +8,7 @@ pub(super) fn writer_rejected(rec: &Record, key: &str, step: u8) -> bool {
     rec.events.iter().any(|e| {
         matches!(
             e["event"].as_str(),
-            Some("edit_rejected" | "proposal_rejected")
+            Some("edit_rejected" | "proposal_rejected" | "dispatch_declined")
         ) && e["detail"]["step"] == step
             && e["detail"]["worker"] == key
     })
@@ -119,8 +119,8 @@ impl Engine<'_> {
             .cloned()
             .collect();
         let cost = |id: &str| u64::from(pool.resources[id].units);
-        let team_cost = |rec: &Record| {
-            cost(&initial.writer)
+        let team_cost = |rec: &Record, writer: &str| {
+            cost(writer)
                 + missing
                     .iter()
                     .filter(|id| !rec.replies.contains_key(&reader_id(id)))
@@ -130,7 +130,7 @@ impl Engine<'_> {
         // A completed review is mandatory for this attempt. Even the shortest
         // outstanding review takes one byte plus JSON framing. These placeholder
         // strings are only used to calculate a lower bound, never dispatched.
-        let team_fits = |rec: &Record| {
+        let team_fits = |rec: &Record, writer: &str| {
             let minimum: Vec<_> = initial
                 .readers
                 .iter()
@@ -140,42 +140,100 @@ impl Engine<'_> {
                         .map_or_else(|| "?".into(), |r| r.brief.clone())
                 })
                 .collect();
-            self.writer_request(&initial.writer, &minimum, &feedback)
-                .is_ok()
+            self.writer_request(writer, &minimum, &feedback).is_ok()
         };
         // A rejection belongs to a writer for this attempt, across all its
         // actions. Check before paying for reviews on behalf of that writer.
         let rejected = |rec: &Record, key: &str| writer_rejected(rec, key, step);
-        let mut pending_team = false;
-        if !missing.is_empty()
-            && !rejected(rec, &initial.writer)
-            && rec.units + team_cost(rec) <= budget
-        {
+        // A live run pins the pool and cannot resume offline. An unavailable
+        // probe can recover, but a worker without probe support cannot.
+        let supports_mode = |key: &str| !self.permissions.live || pool.resources[key].probe;
+        // A fresh review can serve any authorized writer requiring this
+        // exact team. A solo successor cannot justify a reader charge.
+        let mut teams = Vec::new();
+        if !missing.is_empty() {
             let input = self.request("reader", &[], &feedback.reader)?;
-            if !flexible {
-                self.writer_request(&initial.writer, &[], &feedback)?;
-            }
             if !flexible
-                || (team_fits(rec)
-                    && missing
-                        .iter()
-                        .all(|id| input.len() <= pool.resources[id].input_limit()))
-            {
-                if self
-                    .dispatch(attempt, rec, Dispatch::Readers, &missing, input)?
-                    .is_none()
-                {
-                    return Ok(None);
-                }
-                // A quota stop can leave part of the original team unfinished.
-                // Wait for it only if the reviews we already have can still fit.
-                if missing
+                || missing
                     .iter()
-                    .any(|id| !rec.replies.contains_key(&reader_id(id)))
-                    && team_fits(rec)
-                {
-                    pending_team = true;
+                    .all(|id| supports_mode(id) && input.len() <= pool.resources[id].input_limit())
+            {
+                let alternatives = pool.actions.values().filter(|a| {
+                    flexible && a.readers == initial.readers && step <= a.attempts(self.mission)
+                });
+                let mut distinct = BTreeSet::new();
+                let mut ungranted = None;
+                for action in std::iter::once(initial).chain(alternatives) {
+                    let writer = &action.writer;
+                    if !distinct.insert(writer)
+                        || rejected(rec, writer)
+                        || rec.units + team_cost(rec, writer) > budget
+                    {
+                        continue;
+                    }
+                    if flexible {
+                        if !supports_mode(writer) {
+                            continue;
+                        }
+                        if self.allowed(writer).is_err() {
+                            // A direct resume can omit the original API grant.
+                            // Keep the team recoverable without funding a review.
+                            if writer == &initial.writer && team_fits(rec, writer) {
+                                ungranted = Some(writer);
+                            }
+                            continue;
+                        }
+                        if !team_fits(rec, writer) {
+                            continue;
+                        }
+                    } else {
+                        self.writer_request(writer, &[], &feedback)?;
+                    }
+                    teams.push(writer);
                 }
+                // Skip known unfunded alternatives before probing. The real
+                // reservation still checks the whole team at one fresh instant.
+                let mut projected = Ledger::load(self.state)?;
+                let at = now();
+                let readers_fit = !flexible || projected.stage_at(pool, &missing, at).is_ok();
+                let before = rec.units;
+                let mut checked = Map::new();
+                for &writer in &teams {
+                    if !readers_fit {
+                        break;
+                    }
+                    if flexible
+                        && projected
+                            .clone()
+                            .stage_at(pool, std::slice::from_ref(writer), at)
+                            .is_err()
+                    {
+                        continue;
+                    }
+                    if self
+                        .dispatch(
+                            attempt,
+                            rec,
+                            Dispatch::Readers {
+                                writer,
+                                checked: &mut checked,
+                            },
+                            &missing,
+                            &input,
+                        )?
+                        .is_none()
+                    {
+                        return Ok(None);
+                    }
+                    // No other writer can fix a declined shared reader. Never
+                    // replay a charged wave, even when every reader hit quota.
+                    if rec.units != before
+                        || health::require(&checked, self.permissions, missing.iter()).is_err()
+                    {
+                        break;
+                    }
+                }
+                teams.extend(ungranted);
             }
         }
         // A standalone successor may still benefit from a previous review
@@ -266,21 +324,25 @@ impl Engine<'_> {
         let mut pending: Vec<Vec<&str>> = Vec::new();
         let mut had_rejection = false;
         let mut seen = BTreeSet::new();
-        let mut cheapest = team_cost(rec);
+        let mut cheapest = teams
+            .iter()
+            .map(|key| team_cost(rec, key))
+            .min()
+            .unwrap_or_else(|| team_cost(rec, &initial.writer));
         for (name, action) in routes {
             let key = &action.writer;
             if rejected(rec, key) {
                 had_rejection = true;
                 continue;
             }
-            if seen.contains(key) {
+            if seen.contains(key) || (flexible && !supports_mode(key)) {
                 continue;
             }
             if let Err(error) = self.allowed(key) {
                 if flexible {
                     // Direct resume may be missing a previously granted API
                     // permission. Its absence is not evidence of context failure.
-                    if name == &rec.action && team_fits(rec) {
+                    if name == &rec.action && team_fits(rec, key) {
                         pending.push(vec![key]);
                     }
                     continue;
@@ -318,12 +380,13 @@ impl Engine<'_> {
             let handoff = (name != &rec.action).then(|| {
                 json!({
                     "step":step, "initial_action":rec.action, "action":name, "writer":key,
+                    "original_writer":pool.actions[&rec.action].writer,
                     "completed_readers":briefs.len(), "forwarded_readers":forwarded,
                     "input_sha256":rec.input_sha256,
                 })
             });
             let Some(mut replies) =
-                self.dispatch(attempt, rec, Dispatch::Writer { handoff }, keys, request)?
+                self.dispatch(attempt, rec, Dispatch::Writer { handoff }, keys, &request)?
             else {
                 return Ok(None);
             };
@@ -337,17 +400,22 @@ impl Engine<'_> {
                 pending.push(vec![key]);
             }
         }
-        // The team's writer may have just rejected a proposal as a solo
-        // successor. Recovering readers cannot revive it on this attempt.
-        if pending_team && !rejected(rec, &initial.writer) {
-            let mut team = vec![initial.writer.as_str()];
-            team.extend(
-                missing
-                    .iter()
-                    .filter(|key| !rec.replies.contains_key(&reader_id(key)))
-                    .map(String::as_str),
-            );
-            pending.push(team);
+        // A partial join changes both the remaining cost and minimum
+        // context. A rejected solo writer cannot revive its team on resume.
+        if !complete {
+            for key in teams {
+                if rejected(rec, key) || !team_fits(rec, key) {
+                    continue;
+                }
+                let mut team = vec![key.as_str()];
+                team.extend(
+                    missing
+                        .iter()
+                        .filter(|id| !rec.replies.contains_key(&reader_id(id)))
+                        .map(String::as_str),
+                );
+                pending.push(team);
+            }
         }
         // Re-read after this attempt's charges. A failed dispatch still
         // consumes its account's cumulative limit and any one-time grant.

@@ -1,0 +1,90 @@
+import { Brand, brandKey } from './brands'
+import { useEffect, useRef, type ReactNode } from 'react'
+import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, X, type LucideIcon } from 'lucide-react'
+import { absolute, agentColor, jobState, pretty, workerName, workerState } from './model'
+import type { Snapshot } from './types'
+import type { App } from './useSpool'
+
+export function IconButton({text,icon:Icon,run,active=false,busy=false,disabled=false}:{text:string;icon:LucideIcon;run:()=>void;active?:boolean;busy?:boolean;disabled?:boolean}){
+  return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} onClick={run} disabled={disabled||busy}>
+    {busy?<LoaderCircle className="spin" size={17}/>:<Icon size={17}/>}
+  </button>
+}
+export function WorkerMark({id,size=18}:{id:string;size?:number}){
+  return <Brand id={id} size={size}/>
+}
+export function ResourceName({id,children}:{id:string;children?:ReactNode}){
+  const key=id==='google'?'gemini':id
+  return <span className="inlineName">{brandKey(key)&&<Brand id={key} size={16}/>}{children??id}</span>
+}
+export function WorkerNames({ids}:{ids:string[]}){
+  return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
+}
+export function WorkerLabel({id}:{id:string|null|undefined}){
+  return id?<span className="inlineName"><WorkerMark id={id} size={15}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+}
+export function Dot({tone}:{tone:string}){return <i className={'dot '+tone} aria-hidden/>}
+export function Status({state}:{state:string}){
+  return <span className={'status '+jobState(state)}><Dot tone={jobState(state)}/>{pretty(state)}</span>
+}
+export function State({s,id}:{s:Snapshot;id:string}){
+  const w=s.workers[id]
+  const label=workerState(s,id,w)
+  return <span className={'status '+agentColor(label)} title={w.blocked||w.observation?.evidence||'Eligible before a live probe'}><Dot tone={agentColor(label)}/>{label}</span>
+}
+export function Mark({size=26}:{size?:number}){
+  return <img src="/spool.svg" alt="" width={size} height={size}/>
+}
+export function Spin({text}:{text:string}){
+  return <div className="loading" role="status"><LoaderCircle size={20} className="spin"/>{text}</div>
+}
+export function Empty({title,body,children,icon:Icon=CircleDot}:{title:string;body:string;children?:ReactNode;icon?:LucideIcon}){
+  return <div className="empty"><Icon size={27}/><strong>{title}</strong><p>{body}</p>{children}</div>
+}
+export function MetricBar({value}:{value:number|null}){
+  return <div className={'meterBar '+(value==null?'unknown':value>=97?'urgent':value>=80?'tight':'')} aria-hidden>
+    {value!=null&&<span style={{width:Math.min(100,value)+'%'}}/>}
+  </div>
+}
+export function Modal({app,title,children,wide=false}:{app:App;title:string;children:ReactNode;wide?:boolean}){
+  const dialog=useRef<HTMLDialogElement>(null)
+  useEffect(()=>{
+    const d=dialog.current!
+    d.showModal()
+    const target=d.querySelector<HTMLElement>('[data-focus]')
+    target?.focus()
+    return ()=>d.close()
+  },[])
+  return <dialog ref={dialog} aria-label={title} className={wide?'wide':''}
+    onClick={e=>{if(e.target===e.currentTarget)app.close()}} onCancel={e=>{e.preventDefault();app.close()}}>
+    <div className="modalContent">
+      <div className="modalTitle"><h2>{title}</h2><IconButton icon={X} text="Close" run={app.close}/></div>
+      {app.error&&<div className="errorBox" role="alert">{app.error}</div>}
+      {children}
+    </div>
+  </dialog>
+}
+export function CheckRow({title,detail,checked,disabled,onChange}:{title:ReactNode;detail?:string;checked:boolean;disabled?:boolean;onChange:(v:boolean)=>void}){
+  return <label className="checkRow"><input type="checkbox" checked={checked} disabled={disabled} onChange={e=>onChange(e.target.checked)}/>
+    <span><b>{title}</b>{detail&&<small>{detail}</small>}</span></label>
+}
+export function RadioItem({icon:Icon,title,description,onClick,disabled}:{icon:LucideIcon;title:string;description:string;onClick:()=>void;disabled?:boolean}){
+  return <button type="button" className="radioItem" disabled={disabled} onClick={onClick}>
+    <Icon size={21}/><span><strong>{title}</strong><small>{description}</small></span><ChevronRight size={16}/>
+  </button>
+}
+export function Detail({label,children}:{label:string;children:ReactNode}){
+  return <div className="detail"><span>{label}</span><div>{children}</div></div>
+}
+export function Kbd({command=false,children}:{command?:boolean;children:ReactNode}){
+  return <kbd>{command&&(navigator.platform.includes('Mac')?<Command size={11}/>:'Ctrl ')}{children}</kbd>
+}
+export function Host({name}:{name?:string|null}){
+  return name?<span className="inlineName"><Network size={14}/>{name}</span>:<span className="inlineName"><Monitor size={14}/>This computer</span>
+}
+export function Validator({passed}:{passed:boolean}){
+  return <span className={'status '+(passed?'good':'bad')}>{passed?<Check size={14}/>:<X size={14}/>}{passed?'Passed':'Failed'}</span>
+}
+export function Stamp({at}:{at:number}){
+  return <time dateTime={new Date(at*1000).toISOString()} title={absolute(at)}>{absolute(at)}</time>
+}

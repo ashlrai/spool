@@ -1,0 +1,210 @@
+# Connect a team across devices and channels
+
+The bus records local handoffs, external delivery receipts and computer
+observations for one [team](team.md). Receiving a message never runs a
+worker. The operator separately decides which work may spend capacity.
+Keep each pool under a trusted OS account.
+
+![Spool Network showing delivery events, route evidence and shared devices with synthetic data.](images/network.png)
+
+## Read the activity stream
+
+Run beside the trusted pool or add `--pool PATH` after `spool`.
+
+```sh
+spool team status
+spool bus status
+spool bus --expect-pool "$POOL_SHA" events --after 0 --limit 100 --wait 20
+```
+
+Take `POOL_SHA` from `pool_sha256`. Status returns the last 128 events and
+current devices, profiles, routes and delivery counts. It omits text,
+external message IDs and destinations. An agent or host alias may still
+identify a private project. The desktop **Agents → Network** view uses
+the same evidence.
+
+Subscribers keep a cursor for each pool. Process each page in order,
+save `next` after successful handling and continue while `more` is true.
+An empty page means no event arrived within the wait. The page limit is
+1–512 and the wait is 0–60 seconds. The bus retains 4,096 events. If a
+cursor falls outside that history, refresh the snapshot, identify the gap
+and resume at `head` or replay from `oldest - 1`. Use 0 for an empty bus.
+
+| Evidence | What happened |
+| --- | --- |
+| Queued | The local inbox holds a message. |
+| Submitted | A bridge claimed a single external attempt. A missing receipt must be reconciled. |
+| Delivered | The bridge recorded a matching service receipt. |
+| Received | A reply from the pinned external thread entered the operator inbox. |
+| Acknowledged | The local recipient acknowledged a message. |
+| Verified reply | An enabled worker returned an answer that passed the reply format check. |
+
+No delivery receipt proves that someone read a message or completed the work.
+
+## Count computers once
+
+A member can use a connected computer and a provider-hosted session.
+Record those relationships separately. Use only existing team IDs. A
+connected computer must be `local` or an approved SSH alias. These
+commands associate two people or agents with one computer of each kind.
+
+```sh
+spool bus device --agent qa,reviewer --host local
+spool bus device --agent qa --hosted linux
+spool bus share --owner qa --agent reviewer
+spool bus status
+```
+
+`share` replaces the additional member list. Use `--clear` to clear manual
+links. A [Grok Bot roster](grokbot.md) is linked automatically to a hosted
+computer registered under `grok-bot` with provider `grok`. Multiple bots
+on that account [share one computer](https://docs.grok.com/grok-bot/faq).
+A link never increases scheduling slots, establishes a remote login or
+proves that a particular GPU is available.
+
+A reported computer stays **Reported** until you have a timely measurement.
+Run `python3 -I -S adapters/compute.py` from the repository on the hosted
+computer itself. Return the single JSON result through an authorized
+channel and pass it promptly to the coordinator.
+
+```sh
+spool bus device --agent qa --measurement < sample.json
+```
+
+Spool checks the sample structure and time. The sender is responsible for
+its origin. The live reading becomes stale after 45 seconds. Use
+[Compute](compute.md) to monitor SSH peers, [Access](access.md) to check
+local sign-ins and [cloud inventory](cloud-inventory.md) to distinguish
+advertised features from an account's measured capacity. Sign in with
+the provider on each device. The bus does not transfer login material.
+
+## Connect one Slack thread
+
+Use a **shared** team with an external profile such as `room` in the
+[team example](team.md#add-contacts-and-reporting-lines). An enabled worker
+cannot be an external route. Bind the exact workspace and channel IDs via
+standard input. Keep bindings private. The sample IDs below are fictional.
+
+```sh
+printf '%s\n' '{"transport":"slack","workspace":"T0000000000","target":"C0000000000"}' |
+  spool bus --expect-pool "$POOL_SHA" bind --agent room
+printf '%s\n' '{"text":"Which verifier covers a failed handoff?"}' |
+  spool team send --from operator --to room --id qa-1
+spool bus --expect-pool "$POOL_SHA" preview --id qa-1
+```
+
+Preview returns the private destination, complete message body and
+`expect` digest. Inspect them before authorizing any send. A pinned
+destination cannot be silently changed. Use a new contact for another
+room. Everyone in the channel may see a post. Treat replies as statements
+from the channel unless you independently confirm who wrote them.
+
+### Check the sender
+
+Use Python 3.9+ and an authorized Slack app. Provide a dedicated
+`SPOOL_SLACK_TOKEN` through the process environment of the trusted
+client. Keep it out of the pool, source tree, shell history, messages and
+screenshots. Spool uses [auth.test](https://docs.slack.dev/reference/methods/auth.test/)
+and [conversations.info](https://docs.slack.dev/reference/methods/conversations.info/)
+to verify the workspace, sender and membership. This adapter accepts an
+active internal channel. It rejects DMs, group DMs and Slack Connect.
+
+```sh
+spool bus --expect-pool "$POOL_SHA" slack --id qa-1 check
+```
+
+A successful check returns the sender ID. It sends no message and claims
+no attempt. Use Slack's method pages to choose the minimum scopes for
+your channel and token type. Read-only access and posting are separate.
+
+### Post only after review
+
+The next command **sends one real message** using
+[chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage/).
+Set `SENDER` from the approved identity and `DIGEST` from the reviewed
+preview. Leave this step out when you only need local handoffs.
+
+```sh
+spool bus --expect-pool "$POOL_SHA" slack --id qa-1 post --sender "$SENDER" --expect "$DIGEST"
+```
+
+A claim is written before the request. A timeout, interrupted client or
+changed service response can leave it submitted. Do not post it a second
+time or assign another local ID to retry. If the service accepted it,
+identify the exact Slack timestamp and [read it back](https://docs.slack.dev/reference/methods/conversations.history/)
+with the same sender, channel, body and digest.
+
+```sh
+spool bus --expect-pool "$POOL_SHA" slack --id qa-1 reconcile \
+  --sender "$SENDER" --expect "$DIGEST" --timestamp "$SLACK_TS"
+```
+
+### Check replies
+
+In **Agents → Network → Deliveries**, use **Check replies** on a delivered
+Slack root. If another page is available, choose **Check next page**. Open
+the operator inbox to read local copies. Only the selected thread is queried.
+Launch the trusted app with the dedicated authorization in its environment.
+The UI offers no send action on a delivery.
+
+```sh
+spool bus --expect-pool "$POOL_SHA" slack --id qa-1 replies
+spool team inbox --agent operator
+```
+
+Only the original [conversation thread](https://docs.slack.dev/reference/methods/conversations.replies/)
+is requested. When `more` is true, pass the exact returned `after` string
+as `replies --after "$AFTER"`. Respect service rate limits. Each request
+asks for up to fifteen messages. `matched` counts thread replies checked on that page, including previously
+seen entries and your own confirmed responses. Repeat reads converge on one
+local message per service reply. Status reports the total recorded for a
+delivery. Edited messages, files, ambiguous ordering or a different
+destination stop import. Inspect the service privately when an item
+cannot be represented. A reply cannot acknowledge the request, launch
+jobs or authorize another post.
+
+### Prepare a reply in the original thread
+
+Use the local `inbound-…` identifier of a received reply. These commands
+prepare and inspect a draft. They never call Slack.
+
+```sh
+printf '%s\n' '{"text":"Thanks. I will check the recovery test."}' |
+  spool team send --from operator --to room --id qa-2 --reply-to "$INBOUND_ID"
+spool bus --expect-pool "$POOL_SHA" preview --id qa-2
+```
+
+Confirm the `thread_root` matches `qa-1` and the private `thread` value
+matches the original service timestamp. A message typed locally in the
+name of the room cannot select a thread. If separately authorized, repeat
+the sender check and single-post procedure with `qa-2` and the **new**
+preview digest. The bridge sets the original thread and disables broadcast.
+It refuses a receipt for a different thread or a top-level post. A held
+reply uses the same `reconcile` procedure against the original thread.
+
+Keep reading replies on `qa-1`. Spool recognizes its confirmed outgoing
+responses and keeps them out of the incoming mailbox. Reconcile an
+unresolved response before processing a matching echo. CLI success exits
+with 0, a bridge hold exits with 1 and invalid CLI input exits with 2.
+A hold is never permission to repeat a submission.
+
+## Use another authorized bridge
+
+For an installed Mac Shortcut with one fixed destination, see the
+[iMessage adapter](messages.md). Other transports need their own trusted
+bridge. The CLI provides a local protocol for recording evidence.
+
+1. Call `bus preview --id ID` and review the complete request. Pin the
+   pool on every command. Before the single authorized send, call
+   `bus claim --id ID --expect DIGEST`. A rejected claim forbids the send.
+2. After verifying the service response, pass `transport`, `workspace`,
+   `target`, `external_id` and the exact plain `text` as a JSON object to
+   `bus deliver --id ID --expect DIGEST` on stdin. Use `bus pending --id ID`
+   to inspect a held attempt. Reconcile it only with a real service receipt.
+3. Read `bus thread --id ID` to locate that one delivered root. For a
+   genuine reply, include its own `external_id`, the root ID as `thread`
+   and the matching destination and text on `bus receive --id ID --expect DIGEST`.
+
+The local protocol checks the pinned identity and content. It relies on the
+bridge for provider authentication. A process with direct access as the
+operator is trusted. Use [scoped MCP](team-mcp.md) for ordinary agent clients.

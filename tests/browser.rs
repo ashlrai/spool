@@ -281,6 +281,180 @@ fn private_prepare_and_reversible_registration_are_scoped_to_the_temp_home() {
 }
 
 #[test]
+fn status_is_a_private_read_only_check_and_never_guesses_extension_state() {
+    let f = Reader::new();
+    let status = || f.cli(&["browser", "status"], 0);
+    for browser in ["chrome", "chromium"] {
+        let report = f.cli(&["browser", "status", "--browser", browser], 0);
+        assert_eq!(
+            report,
+            json!({
+                "version":1, "browser":browser, "state":"not_registered", "registered":false,
+                "extension_installed":null, "enabled":null, "pool_matches":null, "sources":[], "activity":null
+            })
+        );
+        assert!(!f.registry(browser).parent().unwrap().exists());
+    }
+    f.cli(PREPARE, 0);
+    f.link("register", "chromium", ID, 0);
+    assert_eq!(status()["registered"], false);
+    assert_eq!(
+        f.cli(&["browser", "status", "--browser", "chromium"], 0)["state"],
+        "registered"
+    );
+    f.link("register", "chrome", ID, 0);
+    let before = fs::read(f.registry("chrome")).unwrap();
+    let fresh = status();
+    assert_eq!(fresh["state"], "registered");
+    assert_eq!(fresh["registered"], true);
+    assert_eq!(fresh["pool_matches"], true);
+    assert_eq!(
+        fresh["sources"],
+        json!(["anthropic", "claude", "grok", "openai"])
+    );
+    assert_eq!(fresh["activity"]["claude"]["mapped"], 2);
+    assert_eq!(fresh["activity"]["grok"]["fresh"], 0);
+    assert!(fresh["activity"]["grok"]["last_observed_at"].is_null());
+    assert!(!f.root.join(".spool").exists());
+
+    let at = now() - 3;
+    f.message(grok(at), true);
+    let ledger = fs::read(f.ledger()).unwrap();
+    let observed = status();
+    assert_eq!(observed["activity"]["grok"]["fresh"], 1);
+    assert_eq!(observed["activity"]["grok"]["last_observed_at"], at);
+    assert_eq!(fs::read(f.ledger()).unwrap(), ledger);
+    assert_eq!(fs::read(f.registry("chrome")).unwrap(), before);
+    f.message(report("grok", at + 1, json!([])), false);
+    let withdrawn = status();
+    assert_eq!(withdrawn["activity"]["grok"]["fresh"], 0);
+    assert_eq!(withdrawn["activity"]["grok"]["unavailable_at"], at + 1);
+    fs::write(f.ledger(), b"PRIVATE_MALFORMED_LEDGER").unwrap();
+    let unreadable = status();
+    assert_eq!(unreadable["state"], "registered");
+    assert!(unreadable["activity"].is_null());
+    assert_eq!(fs::read(f.ledger()).unwrap(), b"PRIVATE_MALFORMED_LEDGER");
+    for value in [fresh, observed, withdrawn] {
+        assert_eq!(value.get("enabled"), Some(&Value::Null));
+        assert_eq!(value.get("extension_installed"), Some(&Value::Null));
+        for private in [
+            READER,
+            "PRIVATE_",
+            "g-week",
+            ID,
+            "pool.json",
+            "remaining_bps",
+        ] {
+            assert!(!value.to_string().contains(private));
+        }
+    }
+}
+
+#[test]
+fn status_rejects_modified_native_manifests_without_following_redirects() {
+    let f = Reader::registered();
+    let path = f.registry("chrome");
+    let good = fs::read(&path).unwrap();
+    let before = read(&path);
+    let check = || {
+        let report = f.cli(&["browser", "status"], 0);
+        assert_eq!(report["state"], "invalid_registration");
+        assert!(report["registered"].is_null());
+        assert!(report["enabled"].is_null());
+        assert!(report["activity"].is_null());
+        assert_eq!(report["sources"], json!([]));
+    };
+    for (key, change) in [
+        ("type", json!("PRIVATE_PIPE")),
+        (
+            "allowed_origins",
+            json!([format!("chrome-extension://{ID}/"), "*"]),
+        ),
+        (
+            "allowed_origins",
+            json!([format!("chrome-extension://{OTHER}/")]),
+        ),
+        ("path", json!("relative/PRIVATE_SCRIPT")),
+        ("extra", json!(true)),
+    ] {
+        let mut changed = before.clone();
+        changed[key] = change;
+        fs::write(&path, serde_json::to_vec_pretty(&changed).unwrap()).unwrap();
+        check();
+    }
+    let duplicate =
+        String::from_utf8(good.clone())
+            .unwrap()
+            .replacen('{', "{\"path\":\"PRIVATE_SCRIPT\",", 1);
+    fs::write(&path, duplicate).unwrap();
+    check();
+    fs::write(&path, vec![b' '; 16 * 1024 + 1]).unwrap();
+    check();
+    fs::write(&path, good).unwrap();
+    let alias = path.with_extension("copy");
+    fs::hard_link(&path, &alias).unwrap();
+    check();
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&alias, &path).unwrap();
+    check();
+    assert!(path.is_symlink());
+}
+
+#[test]
+fn status_reports_stale_or_unusable_readers_without_running_them() {
+    let f = Reader::registered();
+    let status = || f.cli(&["browser", "status"], 0);
+    let reader = f.root.join(READER);
+    let path = f.root.join("pool.json");
+    let pool = read(&path);
+    let mut changed = pool.clone();
+    changed["groups"]["subscription"]["limit"] = json!(200);
+    save(&path, changed);
+    let mismatch = status();
+    assert_eq!(mismatch["registered"], true);
+    assert_eq!(mismatch["state"], "pool_mismatch");
+    assert_eq!(mismatch["pool_matches"], false);
+    assert!(mismatch["activity"].is_null());
+    fs::write(&path, "PRIVATE_MALFORMED_POOL").unwrap();
+    let broken = status();
+    assert_eq!(broken["state"], "pool_unavailable");
+    assert!(broken["pool_matches"].is_null());
+    save(&path, pool);
+    fs::copy(&path, f.root.join("second.json")).unwrap();
+    assert_eq!(
+        f.cli(&["browser", "status", "--pool", "second.json"], 0)["state"],
+        "pool_mismatch"
+    );
+    fs::rename(&path, f.root.join("moved.json")).unwrap();
+    assert_eq!(status()["state"], "pool_unavailable");
+    fs::rename(f.root.join("moved.json"), &path).unwrap();
+    assert_eq!(status()["state"], "registered");
+
+    let marker = f.root.join("unexpected");
+    for file in [
+        "host.py",
+        "binding.json",
+        "extension/config.js",
+        &format!("host-chrome-{ID}"),
+    ] {
+        let file = reader.join(file);
+        let expected = fs::read(&file).unwrap();
+        fs::write(&file, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        let report = status();
+        assert_eq!(report["state"], "invalid_reader");
+        assert_eq!(report["registered"], true);
+        assert!(report["activity"].is_null());
+        assert!(!marker.exists());
+        fs::write(&file, expected).unwrap();
+    }
+    fs::write(reader.join("extension/unrecognized"), "").unwrap();
+    assert_eq!(status()["state"], "invalid_reader");
+    fs::remove_dir_all(&reader).unwrap();
+    assert_eq!(status()["state"], "invalid_reader");
+    assert!(f.registry("chrome").exists());
+}
+
+#[test]
 fn deleted_reader_can_only_unregister_the_original_host() {
     let f = Reader::registered();
     fs::remove_dir_all(f.root.join(READER)).unwrap();

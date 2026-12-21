@@ -1,0 +1,477 @@
+"""Inventory-only probes against fake local CLIs and documented response shapes."""
+
+from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import integrations as scan
+
+
+PRIVATE = "PRIVATE_METADATA"
+ROOT = Path(__file__).resolve().parent
+SOURCES = {
+    "codex_apps",
+    "codex_mcp",
+    "codex_plugins",
+    "claude_plugins",
+    "python_sdks",
+    "node_sdks",
+}
+APP = dict(id=PRIVATE, runtimeName="Google Drive", enabled=True, callable=False, path=PRIVATE)
+SERVER = dict(
+    name="slack",
+    authStatus="oAuth",
+    runtimeStatus="connected",
+    httpUrl=PRIVATE,
+    tools={PRIVATE: {"description": PRIVATE}},
+    toolsError=None,
+)
+CODEX_PLUGIN = dict(
+    name="figma",
+    pluginId="figma@" + PRIVATE,
+    installed=True,
+    enabled=False,
+    version=PRIVATE,
+    marketplaceName=PRIVATE,
+    marketplaceSource={"value": PRIVATE},
+)
+
+
+def wire(*messages):
+    messages = [
+        {"id": 1, "result": {"userAgent": PRIVATE}},
+        {"method": "status", "params": {"message": PRIVATE}},
+        *messages,
+    ]
+    body = b"".join(json.dumps(frame).encode() + b"\n" for frame in messages)
+    return SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(body))
+
+
+def response(index, **result):
+    return {"id": index, "result": result}
+
+
+def page(index, *data, cursor=None):
+    return response(index, data=list(data), nextCursor=cursor)
+
+
+class Integrations(unittest.TestCase):
+    def test_public_aliases_resolve_to_fixed_unique_peer_labels(self):
+        names = set(scan.LABELS)
+        self.assertEqual(len(names), len(scan.LABELS))
+        self.assertLessEqual(len(names), scan.MAX_ITEMS)
+        self.assertLessEqual(set(scan.ALIASES.values()), names)
+        for key in names:
+            self.assertRegex(key, r"^[a-z0-9_-]{1,128}$")
+        for alias, expected in [
+            ("Locus", "locus"),
+            ("phantom_secrets_mcp", "phantom-secrets"),
+            ("Ashlr Lexicon", "lexicon"),
+            ("Frontend Design", "frontend-design"),
+        ]:
+            self.assertEqual(scan.label(alias), expected)
+
+    def safe(self, result):
+        self.assertNotIn(PRIVATE, json.dumps(result))
+        for src in result.values():
+            self.assertEqual(set(src), {"state", "items", "other"})
+            self.assertLessEqual(len(src["items"]), 128)
+            for entry in src["items"]:
+                self.assertEqual(
+                    set(entry), {"id", "enabled", "reachable", "callable", "tools", "auth"}
+                )
+                self.assertRegex(entry["id"], r"^[a-z0-9_-]{1,128}$")
+                self.assertIn(entry["auth"], ("signed_in", "signed_out", "unknown"))
+                for field in ["enabled", "reachable", "callable"]:
+                    self.assertTrue(entry[field] is None or type(entry[field]) is bool)
+
+    def test_offline_never_starts_a_process_even_with_executables(self):
+        with (
+            patch("integrations.executable", return_value="/bin/foo"),
+            patch("integrations.subprocess.Popen", side_effect=AssertionError) as spawn,
+        ):
+            result = scan.inventory(False)
+        self.assertFalse(result["refresh"])
+        self.assertEqual(result["version"], 1)
+        self.assertEqual(set(result["sources"]), SOURCES)
+        self.safe(result["sources"])
+        for name in SOURCES:
+            if not name.endswith("_sdks"):
+                self.assertEqual(result["sources"][name], scan.source("offline"))
+        spawn.assert_not_called()
+
+    def test_missing_tools_are_distinct_from_offline_or_empty(self):
+        with patch("integrations.executable", return_value=None):
+            result = scan.inventory(True)
+        for name in SOURCES - {"python_sdks"}:
+            self.assertEqual(result["sources"][name], scan.source("missing"))
+        self.assertTrue(result["refresh"])
+
+    def test_sdk_presence_never_imports_a_package_or_reads_project_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "openai-1.2.3.dist-info").mkdir()
+            (root / "openai_agents-1.dist-info").mkdir()
+            (root / "anthropic-0.8.dist-info").mkdir()
+            (root / "custom-1.dist-info").mkdir()
+            (root / "google_genai-0.dist-info").mkdir()
+            (root / "openai.py").write_text("raise AssertionError()")
+            (root / "secret.pth").write_text("import openai")
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("builtins.open", side_effect=AssertionError),
+            ):
+                self.assertEqual(
+                    scan.python_sdks(),
+                    scan.sdks(["openai", "openai-agents", "anthropic", "gemini"]),
+                )
+            binary = root / "bin" / "node"
+            modules = root / "lib" / "node_modules"
+            for package in (
+                "@openai/codex-sdk",
+                "@anthropic-ai/claude-agent-sdk",
+                "@modelcontextprotocol/sdk",
+                PRIVATE,
+            ):
+                directory = modules / package
+                directory.mkdir(parents=True)
+                (directory / "package.json").write_text(PRIVATE)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", False),
+                patch("builtins.open", side_effect=AssertionError),
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(["codex", "claude-agent", "mcp"]))
+
+    def test_codex_refresh_uses_only_installed_and_status_methods(self):
+        child = wire(
+            response(2, apps=[APP, dict(APP, runtimeName=PRIVATE)]),
+            response(3, marketplaces=[{"name": PRIVATE, "plugins": [CODEX_PLUGIN]}]),
+            page(4, SERVER, cursor=PRIVATE),
+            page(
+                5,
+                dict(
+                    SERVER,
+                    name="github",
+                    authStatus="notLoggedIn",
+                    runtimeStatus="failed",
+                    toolsError=PRIVATE,
+                ),
+                dict(SERVER, name=PRIVATE),
+            ),
+        )
+        found = {}
+        scan.server(child, found)
+        self.safe(found)
+        self.assertEqual(
+            found["codex_apps"],
+            {
+                "state": "ok",
+                "items": [scan.item("google-drive", enabled=True, callable=False)],
+                "other": 1,
+            },
+        )
+        self.assertEqual(
+            found["codex_mcp"],
+            {
+                "state": "ok",
+                "items": [
+                    scan.item("github", reachable=False, auth="signed_out"),
+                    scan.item("slack", reachable=True, tools=1),
+                ],
+                "other": 1,
+            },
+        )
+        requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
+        self.assertEqual(
+            [r["method"] for r in requests],
+            [
+                "initialize",
+                "initialized",
+                "app/installed",
+                "plugin/installed",
+                "mcpServerStatus/list",
+                "mcpServerStatus/list",
+            ],
+        )
+        self.assertEqual(set(requests[0]["params"]), {"clientInfo"})
+        self.assertEqual(requests[2]["params"], {"forceRefresh": True})
+        self.assertEqual(requests[3]["params"], {})
+        self.assertEqual(requests[4]["params"], {"detail": "toolsAndAuthOnly", "limit": 16})
+        self.assertEqual(requests[5]["params"], dict(requests[4]["params"], cursor=PRIVATE))
+
+    def test_unknown_and_ambiguous_labels_stay_anonymous(self):
+        for name in (
+            "Slack Personal",
+            "canva.example",
+            "figma@" + PRIVATE,
+            "posthog-" + PRIVATE,
+            "gıthub",
+            "gh",
+            "drive",
+            "slack\n",
+            "https://github.com",
+            PRIVATE,
+            None,
+        ):
+            self.assertIsNone(scan.label(name))
+        for name, key in [
+            ("Google_Drive", "google-drive"),
+            ("GitHub", "github"),
+            ("GMAIL", "gmail"),
+            ("Google Calendar", "google-calendar"),
+            ("PostHog", "posthog"),
+            ("Vercel", "vercel"),
+            ("codex_apps", "codex-apps"),
+        ]:
+            self.assertEqual(scan.label(name), key)
+        result = scan.collect(
+            [APP, dict(APP, id="github"), dict(APP, runtimeName="gdrive", callable=True)], scan.app
+        )
+        self.assertEqual(result["other"], 1)
+        self.assertEqual(result["items"], [scan.item("google-drive", enabled=True)])
+
+    def test_tool_counts_never_imply_authentication_reachability_or_callability(self):
+        for auth in ("bearerToken", "unknown", "unsupported", "oAuth", PRIVATE):
+            self.assertEqual(
+                scan.mcp(dict(SERVER, authStatus=auth, runtimeStatus=None)),
+                scan.item("slack", tools=1),
+            )
+        self.assertEqual(
+            scan.mcp(dict(SERVER, runtimeStatus="disabled", toolsError=PRIVATE)),
+            scan.item("slack", enabled=False),
+        )
+        self.assertEqual(
+            scan.mcp(dict(SERVER, tools={})), scan.item("slack", tools=0, reachable=True)
+        )
+
+    def test_mcp_repeated_cursor_bad_pages_and_failed_method_never_publish_partial_data(self):
+        for frames in [
+            [page(4, SERVER, cursor="same"), page(5, SERVER, cursor="same")],
+            [page(4, SERVER, cursor=PRIVATE)],
+            [page(4, SERVER, cursor="")],
+            [response(4, data=[SERVER])],
+            [page(4, *([SERVER] * 17))],
+            [page(4, dict(SERVER, tools=[]))],
+            [page(4, SERVER, cursor="z" * 4097)],
+            [page(5, SERVER)],
+            [dict(id=4, method="account/chatgptAuthTokens/refresh", params=PRIVATE)],
+            [page(i + 4, SERVER, cursor=str(i)) for i in range(scan.MAX_PAGES)],
+        ]:
+            child, found = wire(response(2, apps=[APP]), response(3, marketplaces=[]), *frames), {}
+            with self.assertRaises((ValueError, KeyError)):
+                scan.server(child, found)
+            self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
+            self.safe(found)
+
+    def test_apps_unsupported_preserves_a_working_mcp_probe(self):
+        child = wire(
+            dict(id=2, error=dict(code=-32601, message=PRIVATE)),
+            response(3, marketplaces=[]),
+            page(4, SERVER),
+        )
+        found = {}
+        scan.server(child, found)
+        self.safe(found)
+        self.assertEqual(found["codex_apps"], scan.source("unsupported"))
+        self.assertEqual(found["codex_mcp"]["state"], "ok")
+
+    def test_plugin_json_drops_unknown_labels_available_entries_versions_and_paths(self):
+        codex = dict(
+            marketplaces=[
+                {"name": PRIVATE, "plugins": [CODEX_PLUGIN, dict(CODEX_PLUGIN, name=PRIVATE)]}
+            ],
+            available=[dict(CODEX_PLUGIN, name="github")],
+        )
+        claude = [
+            dict(id="canva@" + PRIVATE, enabled=True, installPath=PRIVATE),
+            dict(id="canva@another", enabled=False, scope=PRIVATE),
+            dict(id=PRIVATE),
+        ]
+        result = {
+            "codex": scan.codex_plugins(codex),
+            "claude": scan.claude_plugins(json.dumps(claude).encode()),
+        }
+        self.safe(result)
+        self.assertEqual(result["codex"]["items"], [scan.item("figma", enabled=False)])
+        self.assertEqual(result["claude"]["items"], [scan.item("canva")])
+        self.assertEqual(result["codex"]["other"], 1)
+        self.assertEqual(result["claude"]["other"], 1)
+
+    def test_marketplace_failure_cannot_publish_partial_results(self):
+        for frame, expected in [
+            (
+                response(
+                    3, marketplaces=[{"plugins": [CODEX_PLUGIN]}], marketplaceLoadErrors=[PRIVATE]
+                ),
+                "failed",
+            ),
+            (dict(id=3, error=dict(code=-32601, message=PRIVATE)), "unsupported"),
+            (dict(id=3, error=dict(code=-32000, message=PRIVATE)), "failed"),
+        ]:
+            child, found = wire(response(2, apps=[APP]), frame, page(4, SERVER)), {}
+            scan.server(child, found)
+            self.safe(found)
+            self.assertEqual(found["codex_plugins"], scan.source(expected))
+            for key in ["codex_apps", "codex_mcp"]:
+                self.assertEqual(found[key]["state"], "ok")
+
+    def test_ambiguous_json_invalid_booleans_and_large_catalogs_fail(self):
+        for raw in [
+            b'[{"id":"github","id":"canva"}]',
+            b'[{"id":"github","enabled":1}]',
+            b'[{"id":"github","enabled":NaN}]',
+            b"{}",
+            b"\xff",
+            json.dumps([{"id": "github"}] * (scan.MAX_ROWS + 1)).encode(),
+        ]:
+            with self.assertRaises(ValueError):
+                scan.claude_plugins(raw)
+        with self.assertRaises(ValueError):
+            scan.codex_plugins(
+                {"marketplaces": [{"plugins": [dict(CODEX_PLUGIN, installed=False)]}]}
+            )
+        with patch("integrations.LIMIT", 8), self.assertRaises(ValueError):
+            scan.claude_plugins(b'[{"id":"github"}]')
+
+    def test_unknown_cli_and_failures_do_not_echo_errors_or_arguments(self):
+        with patch("integrations.run_cli", return_value=b"not a supported command") as cli:
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+            self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+            self.assertEqual(cli.call_count, 1)
+        with patch("integrations.run_cli", side_effect=RuntimeError(PRIVATE)):
+            result = scan.scan("codex", "/binary", ["codex_apps", "codex_mcp"], 1)
+            for value in result.values():
+                self.assertEqual(value, scan.source("failed"))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stderr(err), redirect_stdout(out):
+            self.assertEqual(scan.main([PRIVATE]), 1)
+        self.assertNotIn(PRIVATE, err.getvalue())
+        self.assertEqual(out.getvalue(), "")
+
+    @unittest.skipIf(os.name == "nt", "test executables use Unix shebangs")
+    def test_isolated_stdin_invocation_with_fake_clis(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for name in ("codex", "claude"):
+                file = root / name
+                file.write_text(FAKE, encoding="utf-8")
+                file.chmod(0o700)
+            synthetic_env = {
+                "PATH": str(root),
+                "HOME": str(root),
+                "OPENAI_API_KEY": PRIVATE,
+                "CLAUDE_CODE_OAUTH_TOKEN": PRIVATE,
+                "CLOAK": PRIVATE,
+                "MCP_AUTH": PRIVATE,
+                "CODEX_HOME": PRIVATE,
+                "NODE_OPTIONS": PRIVATE,
+                "PYTHONPATH": PRIVATE,
+            }
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", "-", "--refresh"],
+                input=(ROOT / "integrations.py").read_bytes(),
+                capture_output=True,
+                cwd=root,
+                env=synthetic_env,
+                check=True,
+                timeout=12,
+            )
+            self.assertEqual(result.stderr, b"")
+            self.assertNotIn(PRIVATE.encode(), result.stdout)
+            value = json.loads(result.stdout)
+            self.assertTrue(value["refresh"])
+            self.assertEqual(value["version"], 1)
+            self.assertEqual(set(value["sources"]), SOURCES)
+            self.safe(value["sources"])
+            for key, label in [
+                ("codex_mcp", "github"),
+                ("codex_plugins", "figma"),
+                ("codex_apps", "gmail"),
+                ("claude_plugins", "notion"),
+            ]:
+                row = value["sources"][key]
+                self.assertEqual(row["state"], "ok", key)
+                self.assertEqual([v["id"] for v in row["items"]], [label])
+            self.assertEqual(value["sources"]["node_sdks"]["state"], "missing")
+
+    def test_provider_wait_and_output_size_are_bounded(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as cwd:
+            command = [sys.executable, "-I", "-S", "-c"]
+            with patch("integrations.LIMIT", 64):
+                with self.assertRaises(ValueError):
+                    scan.run_cli([*command, "print('z'*1000)"], cwd, {}, time.monotonic() + 3)
+            with self.assertRaises(FutureTimeout):
+                scan.run_cli(
+                    [*command, "import time; time.sleep(30)"], cwd, {}, time.monotonic() + 0.2
+                )
+            with self.assertRaises(ValueError):
+                scan.run_cli(command, cwd, {}, time.monotonic() - 1)
+
+    def test_windows_only_allows_native_executables(self):
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.shutil.which", return_value=os.path.abspath("codex.exe")) as find,
+            patch("integrations.os.path.realpath", return_value=os.path.abspath("codex.cmd")),
+        ):
+            self.assertIsNone(scan.executable("codex"))
+            find.assert_called_once_with("codex.exe")
+
+
+FAKE = (
+    "#!"
+    + sys.executable
+    + """
+import os, sys, json
+assert os.environ["HOME"] != os.getcwd()
+assert not set(os.environ) & {"OPENAI_API_KEY","CLAUDE_CODE_OAUTH_TOKEN","CLOAK","MCP_AUTH",
+                              "CODEX_HOME","NODE_OPTIONS","PYTHONPATH"}
+print("PRIVATE_METADATA", file=sys.stderr)
+codex = sys.argv[0].endswith("/codex")
+args = sys.argv[1:]
+if args == ["--help"]:
+    if codex:
+        print("  app-server   Run app server")
+        print("  plugin   Manage")
+    else:
+        print("  plugin|plugins    Manage")
+elif args == ["plugin","list","--help"] and not codex:
+    print("  --json   Show installed")
+elif args == ["plugin","list","--json"] and not codex:
+    print(json.dumps([{"id":"notion@PRIVATE_METADATA","enabled":True}]))
+elif args == ["app-server"] and codex:
+    for method in ["initialize","initialized","app/installed","plugin/installed","mcpServerStatus/list"]:
+        request = json.loads(input())
+        assert request["method"] == method
+        if method == "initialized":
+            continue
+        result = {
+            "initialize":{"userAgent":"PRIVATE_METADATA"},
+            "app/installed":{"apps":[{"id":"PRIVATE_METADATA","runtimeName":"Gmail",
+                                      "enabled":True,"callable":True}]},
+            "plugin/installed":{"marketplaces":[{"name":"PRIVATE_METADATA","plugins":[
+                {"name":"figma","installed":True,"enabled":False}]}]},
+            "mcpServerStatus/list":{"data":[{"name":"github","tools":{},"authStatus":"unsupported"}],
+                                    "nextCursor":None},
+        }[method]
+        print(json.dumps({"id":request["id"], "result":result}), flush=True)
+else:
+    raise AssertionError()
+"""
+)
+
+
+if __name__ == "__main__":
+    unittest.main()

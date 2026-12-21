@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Review or release one pinned operator message to a trusted macOS Shortcut.
+
+Preview contains the private body. Submit consumes a durable bus claim before
+running the Shortcut. A successful run provides no delivery receipt.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+SHORTCUTS = "/usr/bin/shortcuts"
+ALIAS = r"[a-z][a-z0-9_-]{0,63}"
+KEY = r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}"
+DIGEST = r"[a-f0-9]{64}"
+FIELDS = {"version", "pool_sha256", "id", "agent", "transport", "workspace",
+          "target", "text", "expect"}
+
+
+class Hold(Exception):
+    """Fixed local reason codes only. Never print subprocess diagnostics."""
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse includes unrecognized arguments verbatim by default.
+        self.exit(2, "Invalid arguments. Use --help and a local alias only.\n")
+
+
+def check(condition, reason="invalid_packet"):
+    if not condition:
+        raise Hold(reason)
+
+
+def unique(items):
+    obj = dict(items)
+    check(len(obj) == len(items))
+    return obj
+
+
+def packet(args, action):
+    check(action in ("preview", "claim"))
+    cmd = [str(args.spool), "--pool", str(args.pool), "bus", "--expect-pool",
+           args.expect_pool, action, "--id", args.id]
+    if action == "claim":
+        cmd.extend(["--expect", args.expect])
+    completed = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, env={}, timeout=10, check=False)
+    check(completed.returncode == 0, "local_hold")
+    check(len(completed.stdout) <= 32 * 1024)
+    row = json.loads(completed.stdout.decode("utf-8"), object_pairs_hook=unique)
+    check(isinstance(row, dict) and row.keys() == FIELDS and type(row["version"]) is int
+          and row["version"] == 1)
+    check(row["pool_sha256"] == args.expect_pool and row["id"] == args.id
+          and row["transport"] == "imessage" and row["workspace"] == "local"
+          and row["target"] == args.target, "route_changed")
+    check(isinstance(row["agent"], str) and re.fullmatch(KEY, row["agent"])
+          and isinstance(row["expect"], str) and re.fullmatch(DIGEST, row["expect"]))
+    body = row["text"]
+    check(isinstance(body, str) and body.strip() and len(body.encode("utf-8")) <= 4096
+          and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", body))
+    return row
+
+
+def available():
+    return sys.platform == "darwin" and os.access(SHORTCUTS, os.X_OK)
+
+
+def bridge(args):
+    check(re.fullmatch(KEY, args.id) and re.fullmatch(DIGEST, args.expect_pool)
+          and re.fullmatch(ALIAS, args.target), "invalid_scope")
+    for path in (args.spool, args.pool):
+        check(path.is_absolute() and path.is_file() and not path.is_symlink(), "invalid_paths")
+    check(args.spool.name == "spool" and os.access(args.spool, os.X_OK), "invalid_engine")
+    name = "Spool iMessage - " + args.target
+    if args.action == "preview":
+        return 0, dict(packet(args, "preview"), state="preview", shortcut=name)
+
+    check(args.action == "submit" and args.confirm == args.target
+          and re.fullmatch(DIGEST, args.expect), "review_required")
+    check(available(), "shortcuts_unavailable")
+    reviewed = packet(args, "preview")
+    check(reviewed["expect"] == args.expect, "preview_changed")
+    # The engine writes the claim under its lock before returning the packet.
+    # An interrupted or mismatching claim must never reach Shortcuts.
+    try:
+        claimed = packet(args, "claim")
+        check(claimed == reviewed)
+    except (Exception, KeyboardInterrupt):
+        return 2, {"state": "claim_uncertain", "check_local_receipt": True}
+
+    result = {"state": "submitted", "id": args.id, "shortcut": "uncertain"}
+    try:
+        run = subprocess.run([SHORTCUTS, "run", name], input=claimed["text"].encode("utf-8"),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             cwd="/", env={"PATH": "/usr/bin:/bin"}, timeout=60, check=False)
+        if run.returncode == 0:
+            return 0, dict(result, shortcut="completed")
+    except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+        pass
+    return 2, dict(result, check_local_receipt=True)
+
+
+def main(argv=None):
+    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--spool", type=Path, required=True, help="absolute path to trusted spool")
+    parser.add_argument("--pool", type=Path, required=True, help="absolute path to pool.json")
+    parser.add_argument("--expect-pool", required=True, help="reviewed pool_sha256")
+    parser.add_argument("--id", required=True, help="queued operator message ID")
+    parser.add_argument("--target", required=True, help="pinned local alias, never a contact address")
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("preview", help="display private text and the exact Shortcut name locally")
+    submit = commands.add_parser("submit", allow_abbrev=False, help="release exactly one reviewed body")
+    submit.add_argument("--expect", required=True, help="digest from preview")
+    submit.add_argument("--confirm", required=True, help="repeat the exact reviewed local alias")
+    args = parser.parse_args(argv)
+    try:
+        code, result = bridge(args)
+    except Hold as reason:
+        code, result = 2, {"state": "held", "reason": str(reason), "check_local_receipt": True}
+    except (Exception, KeyboardInterrupt):
+        code, result = 2, {"state": "unavailable", "check_local_receipt": True}
+    print(json.dumps(result))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

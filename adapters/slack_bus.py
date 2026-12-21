@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Bridge a single pinned team thread using Slack's official Web API.
+
+The local engine owns the claim and receipt. This adapter neither polls an
+entire workspace nor turns service replies into model or command requests.
+"""
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from urllib.parse import urlencode
+
+ORIGIN = "slack.com"
+LIMIT = 512 * 1024
+STAMP = r"[0-9]{10,12}\.[0-9]{6}"
+SCOPE = r"[0-9a-f]{64}"
+NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
+
+
+class Hold(Exception):
+    """An operator-facing state from a closed vocabulary."""
+
+
+def check(ok, why="invalid_receipt"):
+    if not ok:
+        raise Hold(why)
+
+
+def decode(body):
+    def unique(items):
+        data = dict(items)
+        check(len(data) == len(items))
+        return data
+    check(len(body) <= LIMIT)
+    result = json.loads(body.decode("utf-8"), object_pairs_hook=unique)
+    check(isinstance(result, dict))
+    return result
+
+
+def api(token, method, params):
+    """The origin and method set are fixed. Redirects and retries are disabled."""
+    check(method in ("auth.test", "conversations.info", "chat.postMessage",
+                     "conversations.history", "conversations.replies"))
+    check(token and token.isascii() and token.isprintable() and len(token) < 2048, "missing_oauth")
+    conn = http.client.HTTPSConnection(ORIGIN, 443, timeout=15)
+    try:
+        headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
+        path = "/api/" + method
+        if method in {"chat.postMessage", "auth.test"}:
+            headers["Content-Type"] = "application/json; charset=utf-8"
+            conn.request("POST", path, json.dumps(params).encode("utf8"), headers)
+        else:
+            conn.request("GET", path + "?" + urlencode(params), headers=headers)
+        response = conn.getresponse()
+        check(response.status != 429, "rate_limited")
+        check(response.status == 200, "service_unavailable")
+        data = decode(response.read(LIMIT + 1))
+        if data.get("ok") is not True:
+            code = data.get("error")
+            raise Hold(code if code in ("not_in_channel", "channel_not_found", "missing_scope",
+                                        "invalid_auth", "token_revoked", "ratelimited") else "service_declined")
+        return data
+    finally:
+        conn.close()
+
+
+def identity(token, workspace):
+    auth = api(token, "auth.test", {})
+    check(auth.get("team_id") == workspace, "different_workspace")
+    user = auth.get("user_id")
+    check(isinstance(user, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", user), "unknown_sender")
+    return user
+
+
+def connected(token, workspace, target):
+    user = identity(token, workspace)
+    info = api(token, "conversations.info", {"channel": target}).get("channel")
+    check(isinstance(info, dict) and info.get("id") == target and info.get("is_member") is True
+          and info.get("is_archived") is False and info.get("is_ext_shared") is False
+          and not info.get("is_im") and not info.get("is_mpim"), "channel_not_approved")
+    return user
+
+
+class Local:
+    def __init__(self, args):
+        self.scope = args.expect_pool
+        check(re.fullmatch(SCOPE, self.scope), "pool_changed")
+        for path in (args.pool, args.spool):
+            check(path.is_absolute() and path.is_file() and not path.is_symlink(), "invalid_paths")
+        self.argv = [str(args.spool), "--pool", str(args.pool), "bus", "--expect-pool", self.scope]
+        self.environment = {name: os.environ[name] for name in ("SystemRoot", "TMP", "TEMP", "TMPDIR")
+                            if name in os.environ}
+
+    def call(self, action, msg, digest=None, data=None):
+        check(re.fullmatch(NAME, msg))
+        argv = [*self.argv, action, "--id", msg]
+        if digest:
+            check(re.fullmatch(SCOPE, digest))
+            argv.extend(["--expect", digest])
+        body = json.dumps(data).encode("utf-8") if data else b""
+        completed = subprocess.run(argv, input=body, env=self.environment, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, timeout=10, check=False)
+        check(completed.returncode == 0, "local_hold")
+        item = decode(completed.stdout)
+        check(item.get("version") == 1 and item.get("pool_sha256") == self.scope, "pool_changed")
+        if action in ("preview", "claim", "thread", "pending"):
+            check(item.get("id") == msg and item.get("transport") == "slack"
+                  and re.fullmatch(r"T[A-Z0-9]{7,23}", item["workspace"])
+                  and re.fullmatch(r"[CG][A-Z0-9]{7,23}", item["target"])
+                  and re.fullmatch(SCOPE, item["expect"]))
+        return item
+
+
+def proof(packet, row, reply=False):
+    check(isinstance(row, dict) and not row.get("edited")
+          and row.get("team", packet["workspace"]) == packet["workspace"]
+          and row.get("channel", packet["target"]) == packet["target"]
+          and row.get("subtype") in (None, "bot_message")
+          and not row.get("files") and not row.get("attachments"))
+    message = row.get("text")
+    check(isinstance(message, str) and message.strip() and len(message.encode("utf8")) <= 4096)
+    stamp = row["ts"]
+    check(re.fullmatch(STAMP, stamp))
+    thread = None
+    if reply:
+        thread = packet["external_id"]
+        check(row.get("thread_ts") == thread and stamp != thread)
+    else:
+        thread = packet.get("thread")
+        check(message == packet["text"], "changed_body")
+        if thread is None:
+            check(row.get("thread_ts") in (None, stamp))
+        else:
+            check(re.fullmatch(STAMP, thread) and row.get("thread_ts") == thread and thread != stamp)
+    return {"transport": "slack", "workspace": packet["workspace"], "target": packet["target"],
+            "external_id": stamp, "thread": thread, "text": message}
+
+
+def publish(local, token, msg, digest, sender):
+    preview = local.call("preview", msg)
+    check(preview["expect"] == digest, "preview_changed")
+    check(len(preview["text"]) <= 4000, "message_too_long")
+    user = connected(token, preview["workspace"], preview["target"])
+    check(user == sender, "different_sender")
+    # From here on no error permits a second post. Recovery uses a readback.
+    packet = local.call("claim", msg, digest)
+    check(packet == preview, "preview_changed")
+    body = {
+        "channel": packet["target"], "text": packet["text"], "mrkdwn": False,
+        "parse": "none", "unfurl_links": False, "unfurl_media": False,
+    }
+    if packet.get("thread") is not None:
+        check(re.fullmatch(STAMP, packet["thread"]))
+        body.update(thread_ts=packet["thread"], reply_broadcast=False)
+    response = api(token, "chat.postMessage", body)
+    sent = response.get("message")
+    check(response.get("channel") == packet["target"] and isinstance(sent, dict)
+          and sent.get("ts") == response.get("ts") and sent.get("user") == user)
+    return local.call("deliver", msg, digest, proof(packet, sent))
+
+
+def reconcile(local, token, msg, digest, stamp, sender):
+    check(re.fullmatch(STAMP, stamp))
+    packet = local.call("pending", msg)
+    check(packet["expect"] == digest, "preview_changed")
+    user = connected(token, packet["workspace"], packet["target"])
+    check(user == sender and int(stamp.split(".")[0]) >= packet["submitted"], "different_sender_or_time")
+    fields = {"channel": packet["target"], "latest": stamp,
+              "oldest": stamp, "inclusive": "true", "limit": 1}
+    root = packet.get("thread")
+    if root is None:
+        rows = api(token, "conversations.history", fields)["messages"]
+    else:
+        # Thread replies normally do not appear on a channel's timeline.
+        check(re.fullmatch(STAMP, root) and stamp != root)
+        fields.update(ts=root, limit=2)
+        rows = api(token, "conversations.replies", fields)["messages"]
+        check(isinstance(rows, list) and len(rows) <= 2)
+        rows = [row for row in rows if row.get("ts") != root]
+    check(isinstance(rows, list) and len(rows) == 1
+          and rows[0]["ts"] == stamp and rows[0].get("user") == user)
+    return local.call("deliver", msg, digest, proof(packet, rows[0]))
+
+
+def stamp(value):
+    # These are opaque Slack IDs with exact microseconds. Floats can collapse
+    # two distinct reply boundaries, especially for longer timestamps.
+    check(isinstance(value, str) and re.fullmatch(STAMP, value))
+    seconds, micros = value.split(".")
+    return int(seconds), int(micros)
+
+
+def receive(local, token, msg, after):
+    packet = local.call("thread", msg)
+    root = packet["external_id"]
+    boundary = stamp(root)
+    args = {"ts": root, "channel": packet["target"], "limit": 15}
+    if after is not None:
+        check(stamp(after) > boundary)
+        boundary = stamp(after)
+        args.update(oldest=after, inclusive="false")
+    connected(token, packet["workspace"], packet["target"])
+    data = api(token, "conversations.replies", args)
+    rows = data["messages"]
+    check(isinstance(rows, list) and len(rows) <= 16)
+    receipts = []
+    for index, row in enumerate(rows):
+        check(isinstance(row, dict))
+        if row.get("ts") == root:
+            check(index == 0 and not row.get("edited")
+                  and row.get("thread_ts") in (None, root))
+            continue
+        item = proof(packet, row, True)
+        current = stamp(item["external_id"])
+        check(current > boundary)
+        boundary = current
+        receipts.append(item)
+    metadata = data.get("response_metadata", {})
+    check(isinstance(metadata, dict) and isinstance(metadata.get("next_cursor", ""), str)
+          and isinstance(data.get("has_more", False), bool))
+    more = bool(data.get("has_more") or metadata.get("next_cursor"))
+    # Never advertise a next page that would just request this page again.
+    check(len(receipts) <= 15 and (not more or receipts))
+    for row in receipts:
+        local.call("receive", msg, packet["expect"], row)
+    return {"state": "checked", "matched": len(receipts), "more": more,
+            "after": receipts[-1]["external_id"] if receipts else after}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--spool", required=True, type=Path)
+    p.add_argument("--pool", required=True, type=Path)
+    p.add_argument("--expect-pool", required=True)
+    p.add_argument("--id", required=True)
+    actions = p.add_subparsers(dest="action", required=True)
+    actions.add_parser("check")
+    for action in ("post", "reconcile"):
+        cmd = actions.add_parser(action)
+        cmd.add_argument("--expect", required=True)
+        cmd.add_argument("--sender", required=True)
+        if action == "reconcile":
+            cmd.add_argument("--timestamp", required=True)
+    actions.add_parser("replies").add_argument("--after")
+    args = p.parse_args()
+    try:
+        local = Local(args)
+        token = os.getenv("SPOOL_SLACK_TOKEN")
+        if args.action == "check":
+            packet = local.call("preview", args.id)
+            result = {"state": "connected", "sender": connected(token, packet["workspace"], packet["target"])}
+        elif args.action == "post":
+            result = publish(local, token, args.id, args.expect, args.sender)
+        elif args.action == "reconcile":
+            result = reconcile(local, token, args.id, args.expect, args.timestamp, args.sender)
+        else:
+            result = receive(local, token, args.id, args.after)
+        print(json.dumps(result))
+        return 0
+    except Hold as err:
+        state = str(err)
+    except Exception:
+        state = "unavailable"
+    print(json.dumps({"state": state, "check_local_receipt": True}))
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

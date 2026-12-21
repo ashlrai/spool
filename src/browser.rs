@@ -8,13 +8,13 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    io::Write,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
+#[cfg(unix)]
 const NAME: &str = "ai.ashlr.spool";
-const ARTIFACTS: [(&str, &str); 4] = [
+const ARTIFACTS: [(&str, &str); 5] = [
+    ("offers.py", include_str!("../adapters/offers.py")),
     ("host.py", include_str!("../adapters/browser/host.py")),
     ("dashboard.py", include_str!("../adapters/dashboard.py")),
     (
@@ -29,6 +29,11 @@ const ARTIFACTS: [(&str, &str); 4] = [
 
 #[derive(clap::Subcommand)]
 pub enum Command {
+    /// Inspect the local Spool native registration and mapped meter activity.
+    Status {
+        #[arg(long,default_value="chrome",value_parser=["chrome","chromium"])]
+        browser: String,
+    },
     /// Generate private extension and host files. Leaves Chrome unchanged.
     Prepare {
         profile: PathBuf,
@@ -61,17 +66,24 @@ pub struct Profile {
     interval: u8,
     #[serde(deserialize_with = "unique_map")]
     #[schemars(with = "Map<Source>", extend("minProperties" = 1))]
+    #[schemars(extend("propertyNames" = {"enum":["anthropic","claude","grok","openai"]}))]
     sources: Map<Source>,
 }
 
 #[derive(schemars::JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Source {
+    /// Include expiry labels from the Claude Usage dialog, never chat content.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    offers: bool,
+    #[schemars(length(min = 1, max = 128))]
     account: Option<String>,
+    #[schemars(length(min = 1, max = 128))]
     grant: Option<String>,
     /// Exact display label to observed window ID.
     #[serde(deserialize_with = "unique_map")]
     #[schemars(with = "Map<String>", extend("minProperties" = 1))]
+    #[schemars(extend("additionalProperties" = {"type":"string","pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     windows: Map<String>,
 }
 
@@ -86,7 +98,8 @@ struct Binding {
 }
 
 fn python(zone: &str) -> Result<PathBuf> {
-    let output = std::process::Command::new("python3")
+    let output = std::process::Command::new(crate::transport::PYTHON)
+        .env_remove("SPOOL_SLACK_TOKEN")
         .args([
             "-I",
             "-S",
@@ -109,11 +122,14 @@ fn python(zone: &str) -> Result<PathBuf> {
 
 impl Binding {
     fn files(&self) -> Result<Map<Vec<u8>>> {
+        self.files_for(&read(&self.pool)?)
+    }
+
+    fn files_for(&self, pool: &Pool) -> Result<Map<Vec<u8>>> {
         let p = &self.profile;
-        let pool: Pool = read(&self.pool)?;
         pool.validate()?;
         ensure!(
-            hash(&pool)? == self.pool_sha256,
+            hash(pool)? == self.pool_sha256,
             "pool changed, prepare a fresh reader"
         );
         ensure!(
@@ -155,14 +171,23 @@ impl Binding {
                 );
             }
             ensure!(
-                !s.windows.is_empty(),
+                !s.windows.is_empty() || s.offers,
                 "missing window mappings for {source}"
+            );
+            ensure!(
+                !s.offers
+                    || (source == "claude"
+                        && pool.windows.contains_key("claude-week")
+                        && (meter::collected(pool, "claude-week")
+                            || s.windows.get("This week").map(String::as_str)
+                                == Some("claude-week"))),
+                "offers need a tracked Claude weekly meter"
             );
             for (label, id) in &s.windows {
                 ensure!(
                     labels.contains(&label.as_str())
                         && assigned.insert(id)
-                        && !meter::collected(&pool, id),
+                        && !meter::collected(pool, id),
                     "unsupported label or duplicate window source"
                 );
                 ensure!(
@@ -173,7 +198,11 @@ impl Binding {
             }
             let labels: Vec<_> = s.windows.keys().collect();
             origins.push(format!("https://{host}/*"));
-            profiles.push(json!({"source":source,"account":s.account,"labels":labels}));
+            let mut mapped = json!({"source":source,"account":s.account,"labels":labels});
+            if s.offers {
+                mapped["offers"] = json!(true);
+            }
+            profiles.push(mapped);
         }
         let manifest = json!({
             "manifest_version":3,"name":"Spool Usage","version":"0.1.0","minimum_chrome_version":"120",
@@ -230,6 +259,7 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
     )
 }
 
+#[cfg(unix)]
 fn registry(browser: &str) -> Result<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME").context("no home directory")?);
     ensure!(home.is_absolute(), "expected absolute home directory");
@@ -246,13 +276,16 @@ fn registry(browser: &str) -> Result<PathBuf> {
         .join(format!("{NAME}.json")))
 }
 
+#[cfg(unix)]
 fn word(path: &Path) -> Result<String> {
     let s = path.to_str().context("expected UTF-8 path")?;
     ensure!(!s.contains(char::is_control), "invalid host path");
     Ok(format!("'{}'", s.replace('\'', "'\"'\"'")))
 }
 
+#[cfg(unix)]
 fn install(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     tmp.write_all(bytes)?;
     tmp.as_file()
@@ -263,10 +296,36 @@ fn install(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn link(_: Link, _: bool) -> Result<Value> {
+    anyhow::bail!("browser registration currently requires macOS or Linux")
+}
+
+#[cfg(unix)]
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
+}
+
+#[cfg(unix)]
+fn manifest(host: &Path, origin: &str) -> Value {
+    json!({"name":NAME,"description":"Spool local quota observations",
+        "type":"stdio","path":host,"allowed_origins":[origin]})
+}
+
+#[cfg(unix)]
+fn launcher(binding: &Binding, dir: &Path, origin: &str) -> Result<String> {
+    Ok(format!(
+        "#!/bin/sh\nexec {} -I -S {} '{origin}' \"$@\"\n",
+        word(&binding.python)?,
+        word(&dir.join("host.py"))?
+    ))
+}
+
+#[cfg(unix)]
 fn link(opts: Link, register: bool) -> Result<Value> {
     let id = opts.extension_id;
     ensure!(
-        id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b)),
+        valid_id(&id),
         "expected Chrome extension ID from chrome://extensions"
     );
     let dir = match opts.directory.canonicalize() {
@@ -281,8 +340,7 @@ fn link(opts: Link, register: bool) -> Result<Value> {
     let host = dir.join(format!("host-{}-{id}", opts.browser));
     let path = registry(&opts.browser)?;
     let origin = format!("chrome-extension://{id}/");
-    let expected = json!({"name":NAME,"description":"Spool local quota observations",
-        "type":"stdio","path":host,"allowed_origins":[origin]});
+    let expected = manifest(&host, &origin);
     if register {
         let binding: Binding = read(&dir.join("binding.json"))?;
         ensure!(
@@ -303,11 +361,7 @@ fn link(opts: Link, register: bool) -> Result<Value> {
             extension.symlink_metadata()?.is_dir() && fs::read_dir(&extension)?.count() == 4,
             "unexpected extension files"
         );
-        let script = format!(
-            "#!/bin/sh\nexec {} -I -S {} '{origin}' \"$@\"\n",
-            word(&binding.python)?,
-            word(&dir.join("host.py"))?
-        );
+        let script = launcher(&binding, &dir, &origin)?;
         fs::create_dir_all(path.parent().unwrap())?;
         install(&host, script.as_bytes(), 0o700)?;
         if let Err(e) = install(&path, &serde_json::to_vec_pretty(&expected)?, 0o600) {
@@ -327,8 +381,159 @@ fn link(opts: Link, register: bool) -> Result<Value> {
     Ok(json!({"registered":register,"browser":opts.browser,"manifest":path}))
 }
 
+#[cfg(unix)]
+fn inspect_file(path: &Path, mode: Option<u32>, limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let parent = path.parent().context("missing parent")?;
+    ensure!(parent.canonicalize()?.as_os_str() == parent.as_os_str());
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let m = file.metadata()?;
+    ensure!(m.is_file() && m.nlink() == 1 && m.len() <= limit);
+    if let Some(mode) = mode {
+        // SAFETY: geteuid has no arguments or preconditions.
+        ensure!(m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o7777 == mode);
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 == m.len());
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn activity(binding: &Binding, pool: &Pool) -> Result<Value> {
+    use crate::store::{Ledger, now};
+    let path = binding.pool.with_file_name(".spool").join("capacity.json");
+    let ledger: Ledger = if path.try_exists()? {
+        serde_json::from_slice(&inspect_file(&path, Some(0o600), MAX as u64)?)?
+    } else {
+        Ledger::default()
+    };
+    let at = now();
+    let balances = ledger.balances(pool, at);
+    let mut activity = Map::new();
+    for (source, profile) in &binding.profile.sources {
+        let windows = profile.windows.values();
+        let latest = windows
+            .clone()
+            .filter_map(|id| ledger.usage.observed_at(id))
+            .max();
+        let failed = windows
+            .clone()
+            .filter_map(|id| ledger.failures.get(id).map(|f| f.at))
+            .max();
+        let fresh = windows
+            .clone()
+            .filter(|id| {
+                let row = &balances[*id];
+                row["error"].is_null()
+                    && row["observed_at"].as_u64().is_some_and(|t| t <= at)
+                    && row["valid_until"].as_u64().is_some_and(|t| t > at)
+            })
+            .count();
+        // Another authorized collector can observe these same meters.
+        // Never convert freshness into an extension-installed or enabled flag.
+        activity.insert(
+            source.clone(),
+            json!({"mapped": windows.len(), "fresh":fresh,
+            "last_observed_at":latest, "unavailable_at":failed, "offers":profile.offers}),
+        );
+    }
+    Ok(json!(activity))
+}
+
+#[cfg(unix)]
+fn inspect(browser: &str, pool: &Path, report: &mut Value) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let path = registry(browser)?;
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            report["state"] = json!("not_registered");
+            report["registered"] = json!(false);
+            return Ok(());
+        }
+        result => ensure!(result?.is_file()),
+    }
+    // Only accept a byte-for-byte Spool registration. Duplicate JSON keys,
+    // extra origins and arbitrary host names must not redirect this check.
+    let raw = inspect_file(&path, Some(0o600), 16 * 1024)?;
+    let value: Value = serde_json::from_slice(&raw)?;
+    let origin = value["allowed_origins"][0]
+        .as_str()
+        .context("missing origin")?;
+    let id = origin
+        .strip_prefix("chrome-extension://")
+        .and_then(|s| s.strip_suffix('/'))
+        .filter(|id| valid_id(id))
+        .context("invalid origin")?;
+    let host = Path::new(value["path"].as_str().context("missing host")?);
+    let dir = host.parent().context("missing directory")?;
+    ensure!(
+        host.is_absolute()
+            && dir.join(format!("host-{browser}-{id}")).as_os_str() == host.as_os_str()
+    );
+    ensure!(raw == serde_json::to_vec_pretty(&manifest(host, origin))?);
+    report["registered"] = json!(true);
+    report["state"] = json!("invalid_reader");
+    for folder in [dir, &dir.join("extension")] {
+        let m = folder.symlink_metadata()?;
+        // SAFETY: geteuid has no arguments or preconditions.
+        ensure!(m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o777 == 0o700);
+    }
+    let binding: Binding = serde_json::from_slice(&inspect_file(
+        &dir.join("binding.json"),
+        Some(0o600),
+        64 * 1024,
+    )?)?;
+    ensure!(binding.python.is_absolute() && binding.binary == std::env::current_exe()?);
+    ensure!(
+        inspect_file(host, Some(0o700), 32 * 1024)? == launcher(&binding, dir, origin)?.as_bytes()
+    );
+
+    // Read only the operator-selected pool, never a location from the binding.
+    report["state"] = json!("pool_unavailable");
+    let selected = pool.canonicalize()?;
+    let selected_pool: Pool = serde_json::from_slice(&inspect_file(&selected, None, MAX as u64)?)?;
+    if selected != binding.pool || hash(&selected_pool)? != binding.pool_sha256 {
+        report["state"] = json!("pool_mismatch");
+        report["pool_matches"] = json!(false);
+        return Ok(());
+    }
+    report["pool_matches"] = json!(true);
+    report["state"] = json!("invalid_reader");
+    for (name, bytes) in binding.files_for(&selected_pool)? {
+        ensure!(inspect_file(&dir.join(name), Some(0o600), MAX as u64)? == bytes);
+    }
+    ensure!(fs::read_dir(dir.join("extension"))?.take(5).count() == 4);
+    report["state"] = json!("registered");
+    report["sources"] = json!(binding.profile.sources.keys().collect::<Vec<_>>());
+    report["activity"] = activity(&binding, &selected_pool).unwrap_or(Value::Null);
+    Ok(())
+}
+
+fn status(browser: &str, pool: &Path) -> Value {
+    let report = json!({"version":1,"browser":browser,"state":"unsupported",
+        "registered":null,"extension_installed":null,"enabled":null,
+        "pool_matches":null,"sources":[],"activity":null});
+    #[cfg(unix)]
+    let mut report = report;
+    #[cfg(unix)]
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        report["state"] = json!("invalid_registration");
+        // Host errors may contain private paths, display names or file data.
+        let _ = inspect(browser, pool, &mut report);
+    }
+    #[cfg(windows)]
+    let _ = pool;
+    report
+}
+
 pub fn run(cmd: Command, pool: &Path) -> Result<Value> {
     match cmd {
+        Command::Status { browser } => Ok(status(&browser, pool)),
         Command::Prepare { profile, out } => prepare(&profile, &out, pool),
         Command::Register(opts) => link(opts, true),
         Command::Unregister(opts) => link(opts, false),

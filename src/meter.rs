@@ -1,7 +1,7 @@
 //! Read-only commands translate a provider's public usage signal to a small
 //! allowlisted envelope. They never receive the mission, ledger, or other meters.
 use crate::{
-    quota::{Window, recovery::Policy},
+    quota::{Reading, Window, recovery::Policy},
     spec::*,
     store::*,
     transport,
@@ -40,6 +40,7 @@ pub struct Sample {
     observed_at: u64,
     #[serde(deserialize_with = "unique_map")]
     #[schemars(with = "Map<Reading>", extend("minProperties" = 1))]
+    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     windows: Map<Reading>,
 }
 
@@ -59,22 +60,36 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
         bytes.trim_ascii_start().starts_with(b"{"),
         "invalid observation"
     );
-    serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!("invalid observation"))
+    let invalid = |_| anyhow::anyhow!("invalid observation");
+    let sample = serde_json::from_slice(bytes).map_err(invalid)?;
+    // Both passive and collected readings must be named objects too.
+    // Keep the typed parse above to reject duplicate field names.
+    if bytes.contains(&b'[') {
+        let wire: Value = serde_json::from_slice(bytes).map_err(invalid)?;
+        if let Some(windows) = wire["windows"].as_object() {
+            ensure!(
+                windows
+                    .values()
+                    .all(|row| row.is_object() && !row["grant"].is_array()),
+                "invalid observation"
+            );
+        }
+    }
+    Ok(sample)
 }
 
-#[derive(Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Reading {
-    #[schemars(range(max = 10000))]
-    remaining_bps: u16,
-    #[schemars(range(min = 1))]
-    reset_at: u64,
+pub(crate) fn collected_windows(pool: &Pool) -> impl Iterator<Item = &String> {
+    pool.collectors.values().flat_map(|c| &c.windows)
+}
+
+pub(crate) fn collected_by(pool: &Pool, source: &str, id: &str) -> bool {
+    pool.collectors
+        .get(source)
+        .is_some_and(|c| c.windows.iter().any(|k| k == id))
 }
 
 pub fn collected(pool: &Pool, id: &str) -> bool {
-    pool.collectors
-        .values()
-        .any(|c| c.windows.iter().any(|w| w == id))
+    collected_windows(pool).any(|w| w == id)
 }
 
 pub fn validate(pool: &Pool) -> Result<()> {
@@ -119,6 +134,10 @@ impl Sample {
         poll: Option<&Ledger>,
     ) -> Result<()> {
         let mut usage = ledger.usage.clone();
+        // A reservation can span a poll, or complete between its start
+        // and commit. Never open another grant across either case.
+        let settled = ledger.pending.is_empty()
+            && poll.is_none_or(|before| before.pending.is_empty() && before.spent == ledger.spent);
         for (id, value) in &self.windows {
             if let Some(failure) = ledger.failures.get(id) {
                 // Only a new poll started after a failed poll can prove
@@ -134,14 +153,12 @@ impl Sample {
                     "observation predates window failure"
                 );
             }
-            usage.observe(
-                pool,
-                id,
-                value.remaining_bps,
-                value.reset_at,
-                self.observed_at,
-                at,
-            )?;
+            let unchanged = settled
+                && poll.is_none_or(|before| {
+                    before.usage.revision(id) == ledger.usage.revision(id)
+                        && before.failures.get(id) == ledger.failures.get(id)
+                });
+            usage.apply_reading(pool, id, value, self.observed_at, at, unchanged)?;
         }
         ledger.usage = usage;
         for id in self.windows.keys() {
@@ -377,6 +394,44 @@ pub fn refresh(pool: &Pool, state: &Path) -> Result<Map<bool>> {
     refresh_with(pool, state, &Policy::default())
 }
 
+/// A reset uses an independent, authenticated CLI reading. An offer label
+/// itself can neither supply this balance nor approve additional spend.
+pub(crate) fn claude(pool: &Pool, state: &Path, rolling: bool) -> Result<bool> {
+    let Some(c) = pool
+        .collectors
+        .get("claude")
+        .filter(|c| c.windows.iter().any(|w| w == "claude-week"))
+    else {
+        return Ok(false);
+    };
+    let policy = if rolling {
+        Policy::configured(pool, &[], &c.windows)?
+    } else {
+        Policy::default()
+    };
+    Ok(poll(pool, state, c, &policy)?.is_some())
+}
+
+pub(crate) fn duet(
+    pool: &Pool,
+    ledger: &mut Ledger,
+    at: u64,
+    observed: u64,
+    rows: &Value,
+) -> Result<()> {
+    let sample = Sample::parse(&serde_json::to_vec(
+        &json!({"version":1,"observed_at":observed,"windows":rows}),
+    )?)?;
+    ensure!(
+        sample.windows.len() == 2
+            && ["duet-week", "duet-day"]
+                .iter()
+                .all(|id| sample.windows.contains_key(*id) && !collected(pool, id)),
+        "expected two dashboard Duet windows"
+    );
+    sample.apply(pool, ledger, at, None)
+}
+
 fn refresh_with(pool: &Pool, state: &Path, policy: &Policy) -> Result<Map<bool>> {
     Ok(
         collect(pool, state, pool.collectors.iter().collect(), policy)?
@@ -526,6 +581,20 @@ fn collect(
     Ok(outcomes)
 }
 
+pub(crate) fn collect_usage(
+    pool: &Pool,
+    state: &Path,
+    collect: bool,
+    recovery: &[String],
+    rolling: &[String],
+) -> Result<Map<bool>> {
+    if collect {
+        refresh_with(pool, state, &Policy::configured(pool, recovery, rolling)?)
+    } else {
+        Ok(Map::new())
+    }
+}
+
 pub fn usage(
     pool: &Pool,
     state: &Path,
@@ -533,13 +602,16 @@ pub fn usage(
     recovery: &[String],
     rolling: &[String],
 ) -> Result<Value> {
-    let collectors = if collect {
-        refresh_with(pool, state, &Policy::configured(pool, recovery, rolling)?)?
-    } else {
-        Map::new()
-    };
-    let ledger = Ledger::load(state)?;
-    let at = now();
+    let collectors = collect_usage(pool, state, collect, recovery, rolling)?;
+    snapshot(pool, &Ledger::load(state)?, now(), collectors)
+}
+
+pub(crate) fn snapshot(
+    pool: &Pool,
+    ledger: &Ledger,
+    at: u64,
+    collectors: Map<bool>,
+) -> Result<Value> {
     let accounts:Map<_>=pool.groups.iter().map(|(id,g)|{
         let used=ledger.spent.get(id).copied().unwrap_or(0);
         let active=ledger.pending.values().flat_map(|r|&r.groups).filter(|k|*k==id).count();
@@ -567,13 +639,14 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
         let provider = match source.as_str() {
             "codex-dual" => "codex",
             "claude-web" | "claude-cli" | "claude-cli-dual" => "claude",
+            "devin-pro" | "devin-max" => "devin",
             other => other,
         };
         ensure!(
             seen.insert(provider),
             "choose a single tracking profile per provider"
         );
-        let mut command = vec!["python3".into(), "-I".into()];
+        let mut command = vec![crate::transport::PYTHON.into(), "-I".into()];
         let mut env = vec!["HOME".into()];
         if provider == "glm" {
             command.push(
@@ -608,6 +681,7 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                     map("secondary", "codex-secondary");
                 }
                 command.extend(["--limit-id".into(), "codex".into()]);
+                command.push("--require-complete".into());
             }
             "agy" => {
                 map("5h", "google-short");
@@ -624,7 +698,14 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                 map("5h", "glm-short");
                 map("weekly", "glm-week");
             }
-            // Passive meters are fed by the dashboard bridge. Dedicated
+            // Plan-specific IDs prevent a weekly-only Max observation
+            // from partially refreshing a Pro account or vice versa.
+            "devin" if source == "devin-pro" => {
+                map("daily", "devin-pro-day");
+                map("weekly", "devin-pro-week");
+            }
+            "devin" if source == "devin-max" => map("weekly", "devin-max-week"),
+            // Other passive meters use the dashboard bridge. Dedicated
             // product quotas must not constrain unrelated general workers.
             "grok" => map("weekly", "grok-week"),
             "openai" => map("credit", "openai-grant"),
@@ -671,89 +752,4 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn disabled_windows_require_one_complete_unambiguous_zero_snapshot() -> Result<()> {
-        let collector = Collector {
-            command: vec![],
-            env: vec![],
-            windows: vec!["week".into(), "short".into()],
-        };
-        let snapshot = |remaining, disabled: Value| -> Result<()> {
-            let sample: Collected = serde_json::from_value(json!({
-                "version":1,"observed_at":100,"windows":{"week":{"remaining_bps":remaining,"reset_at":200}},
-                "disabled_windows":disabled
-            }))?;
-            sample.validate(&collector, 99)
-        };
-        snapshot(0, json!(["short"]))?;
-        for disabled in [
-            json!([]),
-            json!(["week"]),
-            json!(["short", "short"]),
-            json!(["other"]),
-        ] {
-            assert!(snapshot(0, disabled).is_err());
-        }
-        assert!(snapshot(5, json!(["short"])).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn same_second_recovery_requires_a_poll_started_after_a_collector_failure() -> Result<()> {
-        let pool: Pool = serde_json::from_value(json!({
-            "version":1,"groups":{},"resources":{},"actions":{},"default":"test",
-            "windows":{"one":{"kind":"observed","limit":10,"max_age_seconds":60}}
-        }))?;
-        let sample = Sample::parse(br#"{"version":1,"observed_at":100,"windows":{"one":{"remaining_bps":5000,"reset_at":200}}}"#)?;
-        let mut ledger = Ledger::default();
-        let before_failure = ledger.clone();
-        ledger.block_window(
-            "one",
-            MeterFailure {
-                at: 100,
-                passive: false,
-                disabled: false,
-            },
-        );
-        assert!(sample.apply(&pool, &mut ledger, 100, None).is_err());
-        assert!(
-            sample
-                .apply(&pool, &mut ledger, 100, Some(&before_failure))
-                .is_err()
-        );
-        let retry = ledger.clone();
-        sample.apply(&pool, &mut ledger, 100, Some(&retry))?;
-        // Success followed by another failure can recreate an identical
-        // timestamp. A poll started before that success cannot clear it.
-        ledger.block_window(
-            "one",
-            MeterFailure {
-                at: 100,
-                passive: false,
-                disabled: false,
-            },
-        );
-        assert!(sample.apply(&pool, &mut ledger, 100, Some(&retry)).is_err());
-        let latest = ledger.clone();
-        sample.apply(&pool, &mut ledger, 100, Some(&latest))?;
-        let unavailable = Unavailable {
-            version: 1,
-            observed_at: 100,
-            windows: vec!["one".into()],
-        };
-        assert!(unavailable.fresh(131).is_err());
-        unavailable.apply(&mut ledger, 130)?;
-        let after = ledger.clone();
-        assert!(sample.apply(&pool, &mut ledger, 130, Some(&after)).is_err());
-        assert!(ledger.unavailable.contains("one"));
-        Ok(())
-    }
-
-    #[test]
-    fn no_duplicate_window_can_override_a_zero_balance() {
-        let raw=br#"{"version":1,"observed_at":100,"windows":{"one":{"remaining_bps":0,"reset_at":110},"one":{"remaining_bps":10000,"reset_at":110}}}"#;
-        assert!(Sample::parse(raw).is_err());
-    }
-}
+mod tests;

@@ -1,0 +1,301 @@
+# Verify and prepare a Spool release
+
+[Draft release](../.github/workflows/release.yml) runs on manual dispatch only.
+It produces a private GitHub draft for maintainer review. Until a maintainer
+publishes it, build from a reviewed checkout with `cargo install --locked --path .`.
+Normal CI packages expire and have no release attestations.
+
+## Choose a download
+
+Replace `vX.Y.Z` with the stable tag. The standalone CLI is a single executable.
+The desktop package includes a separate sibling engine. Upgrade the entire
+desktop package together.
+
+| Native target | CLI | Desktop |
+| --- | --- | --- |
+| Apple silicon | `spool-vX.Y.Z-aarch64-apple-darwin` | `Spool-vX.Y.Z-aarch64-apple-darwin.app.zip` |
+| Ubuntu 24.04 x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
+| Windows x64 | `spool-vX.Y.Z-x86_64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-x86_64-pc-windows-msvc-setup.exe` |
+
+The release also includes a `Spool-vX.Y.Z-source.tar.gz` build archive,
+`SHA256SUMS` and a shared
+`spool-vX.Y.Z.intoto.jsonl` provenance bundle. An adjacent checksum alone
+cannot establish who built a download.
+
+## Verify a published file before running it
+
+Use [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) 2.88.1 or newer.
+Start from a trusted checkout and confirm the tag's full commit independently.
+The example assumes the tag exists locally and on the canonical release page.
+Select the exact filename above. Use a new directory for each download.
+
+```sh
+set -eu
+repo=ashlrai/spool
+tag=v0.1.0
+sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+file="spool-$tag-aarch64-apple-darwin"
+bundle="spool-$tag.intoto.jsonl"
+mkdir "downloads-$tag"
+cd "downloads-$tag"
+gh release download "$tag" --repo "$repo" --pattern "$file" --pattern "$bundle"
+gh attestation verify "$file" --repo "$repo" \
+  --signer-workflow "$repo/.github/workflows/release.yml" \
+  --source-ref refs/heads/main --source-digest "$sha" \
+  --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1 \
+  --bundle "$bundle"
+```
+
+For Windows PowerShell, run the same verification with the Windows filenames.
+
+```powershell
+$repo = 'ashlrai/spool'
+$tag = 'v0.1.0'
+$sha = git rev-parse --verify "refs/tags/$tag^{commit}"
+if ($LASTEXITCODE) { throw 'Check the release tag' }
+$file = "spool-$tag-x86_64-pc-windows-msvc.exe"
+$bundle = "spool-$tag.intoto.jsonl"
+New-Item -ItemType Directory -Path "downloads-$tag" -ErrorAction Stop | Out-Null
+Set-Location "downloads-$tag"
+gh release download $tag --repo $repo --pattern $file --pattern $bundle
+if ($LASTEXITCODE) { throw 'Download failed' }
+gh attestation verify $file --repo $repo --signer-workflow "$repo/.github/workflows/release.yml" --source-ref refs/heads/main --source-digest $sha --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1 --bundle $bundle
+if ($LASTEXITCODE) { throw 'Unverified download' }
+```
+
+The source ref is `refs/heads/main` because a maintainer dispatches the
+workflow on that branch. The source digest pins the exact tag commit.
+For an [immutable release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases),
+also run [`gh release verify-asset "$tag" "$file" --repo "$repo"`](https://cli.github.com/manual/gh_release_verify-asset).
+Stop if verification fails or if the expected file or bundle is missing.
+After verification succeeds, give a Unix CLI execute permission with `chmod u+x "$file"`.
+
+[GitHub build provenance](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
+identifies the producing repository, workflow and source. This workflow does
+not provision Apple Developer ID notarization, Windows Authenticode or
+[Tauri update signing](https://v2.tauri.app/plugin/updater/). Keep operating
+system protections enabled. If a package is blocked, build from a reviewed
+checkout instead.
+
+## Manage a user-local installation
+
+Start with an independently verified standalone CLI or a trusted source build.
+Install Python 3.9 or newer and GitHub CLI 2.88.1 or newer on your command
+search path. The [embedded installer](../release/install.py) uses the Python
+standard library. It never modifies your search path. A normal update leaves
+existing unmanaged apps and executables alone.
+
+```sh
+spool upkeep self status --kind cli
+spool upkeep self check --kind cli
+```
+
+`status` reads local receipts. `check` looks up the latest public stable
+release. Both leave your installation untouched. A `no_release` response
+means there is no published stable build. An `unsupported` response means
+there is no supported package for this host. Public API rate limits may
+temporarily delay a check.
+
+Choose the exact tag shown by `check`. For first-time setup, you can stage
+the same version as your running CLI. For an existing managed installation
+the next version must be newer. Set `pool` to the pool you use and stop
+all other active work before applying a change.
+
+```sh
+tag=v0.1.0
+pool=/absolute/path/to/pool.json
+spool upkeep self stage --kind cli --tag "$tag"
+spool --pool "$pool" upkeep self install --kind cli --tag "$tag"
+spool upkeep self status --kind cli
+```
+
+Spool checks the repository ID, release tag, commit, file length and digest.
+It runs [GitHub's verifier with a local bundle](https://github.com/cli/cli/blob/v2.88.1/pkg/cmd/attestation/verify/verify.go#L206-L207)
+in a temporary home without account credentials. The verified provenance
+must identify the exact asset, source commit, release workflow, main branch
+and GitHub-hosted runner. A local bundle can still need network access for
+public trust metadata. Installation verifies the staged bytes again.
+
+The CLI lives at `~/.local/share/spool/bin/spool` or
+`%USERPROFILE%\.local\share\spool\bin\spool.exe` on Windows. Invoke this
+path explicitly or add its directory to your search path. Windows can lock
+a running executable. Use your separate verified bootstrap copy to apply
+an update after the managed process exits.
+
+Use `--kind desktop` to select the desktop package. On Windows and Linux,
+`manual` returns the verified package path for the system installer.
+Spool checks package metadata and never elevates privileges or starts the
+installer. On Windows, absent Authenticode signing is reported by the
+release notes. An invalid existing OS signature stops staging.
+
+On Apple silicon, close the desktop before installing a packaged release into
+`~/Applications/Spool.app`. If it is running, the package stays staged.
+Spool checks the app identifier, version, launcher, sibling CLI,
+[code signature and OS approval](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
+An unsigned or rejected app cannot be activated by this helper. The
+current draft workflow alone cannot supply that OS approval. Managed
+updates require a filesystem supporting atomic app swaps.
+
+### Register a trusted local build
+
+To start from your own build, review the checkout, build it locally and
+run the exact CLI you trust. This opt-in command copies that executable to
+the managed location if empty. It can register an identical copy already
+there. It refuses to replace different bytes.
+
+```sh
+pool=/absolute/path/to/pool.json
+./target/release/spool --pool "$pool" upkeep self adopt --kind cli
+```
+
+For a locally built Mac app already installed in your home Applications
+folder, use its paired engine. Spool checks the bundle identifier, version,
+local signature integrity and both executable identities. It backs up the
+existing bundle for rollback without changing the installed copy.
+
+```sh
+"$HOME/Applications/Spool.app/Contents/MacOS/spool" --pool "$pool" upkeep self adopt --kind desktop
+```
+
+Adoption records `adopted: true` and `verified: false`. Your review is
+the trust decision for that initial copy. Every downloaded replacement
+still needs valid GitHub provenance.
+
+### Build a release locally on Apple silicon
+
+An explicit development route is available for operators with Xcode,
+Python 3.11 or newer, stable Rust 1.92 or newer, Node.js 22.13 or newer and npm.
+Use a trusted build environment. The build runs the project's npm scripts,
+Cargo build scripts and local smoke tests with your user privileges.
+The temporary profile isolates configuration and caches. It provides no
+operating system sandbox. Review the tag's source and lockfile changes
+before opting in.
+
+The new archive is the exact set of inputs used for all three release
+builds. GitHub's [automatic source archives](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives)
+are separate. Spool accepts only the explicit archive with its attested name,
+commit and digest. The [build helper](../release/source_build.py) checks
+the internal manifest and extracts only known regular files into a new
+temporary directory. It never runs a file from the source download until
+provenance and the manifest pass.
+
+Use already populated dependency caches from a reviewed local build.
+Spool copies only the lockfile-selected npm tarballs, crate archives and
+matching sparse Cargo index entries into an isolated profile, verifying
+archive digests. It runs
+[`npm ci --offline --ignore-scripts`](https://docs.npmjs.com/cli/v11/commands/npm-ci/)
+and validates both Cargo projects with
+[`--frozen`](https://doc.rust-lang.org/cargo/commands/cargo-build.html).
+`offline_npm_cache_required` or `offline_cargo_cache_required` means
+that the host could not resolve the pinned dependencies offline. Check
+the lockfiles and refresh missing caches from a trusted checkout before
+retrying. The installed copy and last successfully staged package stay in place.
+
+```sh
+tag=v0.1.0
+spool upkeep self build --kind desktop --tag "$tag"
+spool upkeep self status --kind desktop
+spool --pool "$pool" upkeep self install --kind desktop --tag "$tag" --source
+```
+
+`build` stages the tested local ZIP and records separate `source_sha256`
+and `local_sha256` values. GitHub vouches for the input source. Your local
+toolchain produces the ZIP. Installation verifies both again and requires
+`--source` for that route. The build requests [local signing](https://v2.tauri.app/distribute/sign/macos/)
+from Tauri only while compiling a fresh app. A local signature establishes
+integrity on this Mac without supplying Developer ID or notarization.
+Spool never re-signs a downloaded app or changes
+[Gatekeeper](https://support.apple.com/guide/security/gatekeeper-and-runtime-protection-sec5599b66df/web)
+settings. macOS controls launch. If a signature check fails, inspect the
+build and leave the previous installation active.
+
+### Update a paired CLI and desktop
+
+After both local installations are managed, you can opt in to paired
+maintenance in a trusted desktop workspace. Use Settings to review the
+scope on this device. A policy file alone cannot turn on desktop
+maintenance. To perform a manual pass from a factory directory, first
+inspect its current policy.
+
+```sh
+spool upkeep status
+```
+
+The next example replaces that policy with one for Spool releases only.
+Include `--source` on `configure` only if you authorize local compilation
+of future attested desktop releases on Apple silicon.
+
+```sh
+spool upkeep configure --spool-cli --spool-desktop
+spool upkeep maintain
+```
+
+An idle pass checks both targets before changing either one. Their version
+and source commit must agree. If the app is running, the pair stays staged.
+On a normal quit, an authorized Apple silicon desktop rechecks the selected
+pool, policy and installed executables. A separate copy of the matching
+engine can finish after the app exits. The CLI repeats the idle and
+provenance checks, activates the app first and then replaces the CLI.
+Each replacement is atomic. If the process stops between replacements,
+the next pass can finish the CLI against the installed app's exact revision.
+Use `spool upkeep disable` to remove this pool's maintenance policy.
+
+### Restore a previous version
+
+```sh
+spool --pool "$pool" upkeep self recover --kind cli
+spool --pool "$pool" upkeep self rollback --kind cli
+```
+
+Choose one operation. `recover` resolves an interrupted activation from
+its local journal. `rollback` explicitly selects the previous verified
+release after a successful upgrade. Both leave your pools, learned
+policies, usage ledger and pending reservations in place. If the destination
+has changed independently, Spool refuses to overwrite it. Review the
+reported path and receipts under `~/.local/share/spool/updates/` first.
+
+## Prepare a draft
+
+1. Review the release commit on `ashlrai/spool` main. Set the same stable
+   version in both Rust manifests and lockfiles, the desktop npm manifest
+   and lockfile, and `desktop/src-tauri/tauri.conf.json`. Run the offline
+   policy tests with Python 3.11 or newer.
+   ```sh
+   python3 -I -S -O -m unittest discover -s release -v
+   actionlint .github/workflows/release.yml
+   ```
+2. Wait for [Verify](../.github/workflows/ci.yml) to pass for the main
+   push. The workflow checks each required job on that SHA. Keep
+   `REQUIRED_CI` in [the release helper](../release/spool_release.py)
+   aligned when renaming checks.
+3. Verify that the tracked tree includes all desktop icons, source files
+   and both installer modules. The [archive rules](../release/source_build.py)
+   reject symlinks, submodules and missing build inputs.
+   Have the maintainer create a protected stable tag `vX.Y.Z` at that
+   commit. Either a lightweight tag or an annotated tag directly pointing
+   to the commit works. Select **Actions → Draft release → Run workflow**,
+   choose `main` and enter that tag. No push, tag creation or scheduled
+   event starts this workflow.
+4. Review all nine assets, CI run and tag in the draft. Replace release
+   notes as needed while retaining verification instructions and signing
+   status. Publish separately, preferably with immutable releases enabled.
+   Confirm the published downloads against the original tag commit.
+
+The gate exports allowlisted tracked files via
+[`git archive`](https://git-scm.com/docs/git-archive) at the exact commit.
+It emits a canonical archive with fixed metadata and per-file SHA-256 values.
+All three native build runners compile that same archive. They use
+[package extraction checks](../tests/desktop_bundle.py) and run
+[the offline smoke test](../tests/platform_smoke.py) against both the
+extracted engine and standalone CLI. Temporary workflow artifacts expire
+after one day. A separate GitHub-hosted job gets the short-lived OIDC
+permission needed to [attest](https://github.com/actions/attest) the
+six tested files, source archive and generated checksums together. It has no
+release-write permission. The final job compares the archived files with
+the selected Git commit, verifies each attestation, rechecks CI and
+the tag, creates a draft and compares the server's asset digests.
+
+If a tag moved, CI is incomplete, an attestation fails or an asset differs,
+keep the draft unpublished. Check the release page for an incomplete draft
+before retrying. The workflow never replaces an existing release or draft.
+Use a fresh dispatch after resolving the cause.

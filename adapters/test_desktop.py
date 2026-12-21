@@ -3,8 +3,12 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -160,12 +164,31 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.assert_called_with(timeout=15)
 
     def test_unsupported_inputs_never_launch(self):
-        for args in ([], ["Devin"], ["devin", PRIVATE], ["claude"], ["--url", PRIVATE]):
+        for args in (
+            [],
+            ["Devin"],
+            ["devin", PRIVATE],
+            ["claude"],
+            ["--url", PRIVATE],
+            ["devin", "--stdin"],
+            ["devin", "--plan", "teams"],
+            ["devin", "--plan", "pro", "--demo", "--stdin"],
+        ):
             self.display([WEEK], argv=args)
         self.mock("desktop.sys.platform", "linux")
         self.display([WEEK])
         self.tools.assert_not_called()
         self.launch.assert_not_called()
+
+    def test_explicit_plan_requires_complete_rows_and_stays_display_only(self):
+        weekly = {"remaining_bps": 6300, "reset_hint": "Resets in 4 days"}
+        daily = {"remaining_bps": 8765, "reset_hint": "Resets in 1 hour"}
+        pro, max_plan = ["devin", "--plan", "pro"], ["devin", "--plan", "max"]
+        self.display([WEEK, DAY], {"weekly": weekly, "daily": daily}, pro)
+        self.display([WEEK], {"weekly": weekly}, max_plan)
+        self.display([WEEK], argv=pro)
+        self.display([DAY], argv=pro)
+        self.display([DAY, WEEK], argv=max_plan)
 
     def test_reject_partial_ambiguous_or_unrelated_data(self):
         for rows in (
@@ -208,6 +231,127 @@ class DesktopTests(unittest.TestCase):
         self.display([WEEK])
         self.child.kill.assert_called_once()
         self.read.assert_not_called()
+
+
+class IncludedTests(unittest.TestCase):
+    def read(self, payload, plan="pro", valid=False):
+        raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(raw))),
+            patch("desktop.time.time", return_value=NOW),
+            patch("desktop.read_rows") as panel,
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            result = desktop.main(["devin", "--plan", plan, "--stdin"])
+        panel.assert_not_called()
+        self.assertNotIn(PRIVATE, out.getvalue() + err.getvalue())
+        self.assertEqual(result == 0, valid)
+        if valid:
+            self.assertEqual(err.getvalue(), "")
+            return json.loads(out.getvalue())
+        self.assertEqual(out.getvalue(), "")
+        self.assertTrue(err.getvalue().startswith("No reading."))
+
+    def test_exact_window_shape_and_freshness(self):
+        day = dict(remaining_bps=0, reset_at=NOW + 3600)
+        week = dict(remaining_bps=10000, reset_at=NOW + 7 * 86400)
+        obj = dict(version=1, plan="pro", observed_at=NOW, included=dict(daily=day, weekly=week))
+        result = self.read(obj, valid=True)
+        self.assertEqual(result["windows"], {"devin-pro-day": day, "devin-pro-week": week})
+        self.read(obj, "max")
+        self.read(dict(obj, plan="max"), "max")
+        for included in (
+            {"weekly": week},
+            {"daily": day},
+            {"on_demand": day, "weekly": week},
+            dict(obj["included"], extra_usage=PRIVATE),
+            [day, week],
+            None,
+        ):
+            self.read(dict(obj, included=included))
+        for bad in (
+            [],
+            dict(obj, version=True),
+            dict(obj, version=2),
+            dict(obj, account=PRIVATE),
+            dict(obj, observed_at=NOW + 1),
+            dict(obj, observed_at=NOW - 31),
+            dict(obj, plan="max"),
+            b"\xff",
+            b"[]\n{}",
+            b" " * 4096 + json.dumps(obj).encode(),
+            json.dumps(obj).replace('"version":', '"version":1,"version":').encode(),
+            json.dumps(obj).replace('"daily":', '"daily":{},"daily":').encode(),
+        ):
+            self.read(bad)
+        self.assertEqual(
+            self.read(dict(obj, observed_at=NOW - 30), valid=True)["observed_at"], NOW - 30
+        )
+        for patch_row in (
+            dict(remaining_bps=-1),
+            dict(remaining_bps=10001),
+            dict(remaining_bps=True),
+            dict(remaining_bps=0.5),
+            dict(remaining_bps="0"),
+            dict(remaining_bps=float("nan")),
+            dict(reset_at=True),
+            dict(reset_at=NOW),
+            dict(reset_at=NOW * 1000),
+            dict(reset_at=NOW + 25 * 3600 + 1),
+            dict(reset_hint="Resets in 1 hour"),
+            dict(on_demand=PRIVATE),
+        ):
+            self.read(dict(obj, included=dict(weekly=week, daily={**day, **patch_row})))
+        self.read(
+            dict(obj, included=dict(daily=day, weekly=dict(week, reset_at=NOW + 169 * 3600 + 1)))
+        )
+
+    @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for ledger integration")
+    def test_isolated_kit_demo_import_and_withdrawal(self):
+        spool = Path(os.environ["SPOOL_BIN"]).resolve(strict=True)
+        for plan in ("pro", "max"):
+            with self.subTest(plan=plan), tempfile.TemporaryDirectory() as tmp:
+                kit = Path(tmp) / "kit"
+
+                def call(*args, data=None, cwd=kit, valid=True):
+                    result = subprocess.run(
+                        args, cwd=cwd, input=data or b"", capture_output=True, timeout=10
+                    )
+                    self.assertEqual(result.returncode == 0, valid, result.stderr)
+                    return result.stdout
+
+                setup = json.loads(call(spool, "init", "kit", "--track", "devin-" + plan, cwd=tmp))
+                argv = setup["steps"][1]["argv"]
+                demo = call(*argv)
+                self.assertTrue(json.loads(demo)["demo"])
+                observe = [spool, "observe", "--pool-sha256", setup["pool_sha256"]]
+                call(*observe, data=demo, valid=False)
+                example = json.loads(demo)["input"]
+                call(*argv[:-1], "--stdin", data=json.dumps(example).encode(), valid=False)
+                self.assertFalse((kit / ".spool").exists())
+                now = int(time.time())
+                included = dict(weekly=dict(remaining_bps=6300, reset_at=now + 86400))
+                expected = {"devin-" + plan + "-week": included["weekly"]}
+                if plan == "pro":
+                    included["daily"] = dict(remaining_bps=0, reset_at=now + 3600)
+                    expected["devin-pro-day"] = included["daily"]
+                payload = dict(version=1, plan=plan, observed_at=now, included=included)
+                reading = call(*argv[:-1], "--stdin", data=json.dumps(payload).encode())
+                receipt = json.loads(call(*observe, "--withdraw-on-conflict", data=reading))
+                self.assertCountEqual(receipt["accepted"], expected)
+                rows = json.loads(call(spool, "usage"))["windows"]
+                for key, data in expected.items():
+                    self.assertEqual(rows[key]["observed_remaining_bps"], data["remaining_bps"])
+                    self.assertEqual(rows[key]["remaining"], data["remaining_bps"] // 100)
+                    self.assertEqual(rows[key]["reset_at"], data["reset_at"])
+                failure = call(*argv[:-1], "--unavailable")
+                call(*observe, "--unavailable", data=failure)
+                blocked = json.loads(call(spool, "usage"))["windows"]
+                for key in expected:
+                    self.assertEqual(blocked[key]["remaining"], 0)
+                    self.assertEqual(blocked[key]["error"], "collector unavailable")
 
 
 if __name__ == "__main__":

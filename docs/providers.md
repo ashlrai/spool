@@ -1,10 +1,37 @@
 # Connect a model or coding CLI
 
-Each machine runs [one Python file](../adapters/worker.py) with Python 3.9+
-on macOS or Linux. The worker receives a Spool request on stdin and returns a
+Each machine runs [the worker adapter](../adapters/worker.py) with Python 3.9+
+on macOS, Linux or Windows. The worker receives a Spool request on stdin and returns a
 brief and proposed edits on stdout. Spool checks the edits separately. The
 provider receives the goal, selected files, writable names, previous briefs and
 feedback. Choose files that the provider is allowed to see.
+
+## Inspect a factory
+
+From the directory containing `pool.json`, inspect the saved provider
+catalog, then refresh metadata on the coordinator and its enabled SSH peers.
+
+```sh
+spool providers
+spool providers --refresh --fleet
+spool integrations --fleet
+```
+
+Use `--host NAME` instead of `--fleet` to inspect one enabled machine.
+`providers --refresh` asks the installed Devin and Grok CLIs for account
+capabilities. It starts no model turn. Read each machine's own timestamp.
+Missing data can mean that a CLI is absent, signed out or unsupported.
+
+| Field | What to check |
+| --- | --- |
+| `machines` | Devin model IDs grouped by cost tier, Grok CLI usage capability and optional Build Cloud metadata |
+| `accounts` | Enabled and disabled workers, machine assignments, account groups, windows, local reservations and limits |
+| `settings` | Presence of relevant coordinator environment variables, with values omitted |
+
+Presence alone cannot establish authentication, included usage or remaining
+credit. `providers` displays existing usage observations. Use
+`spool usage --refresh --table` to update configured meters. See
+[integrations](integrations.md) for installed apps, plugins and tools.
 
 ## Try a local model
 
@@ -45,10 +72,39 @@ initiates an automatic retry with weaker output settings.
 
 ## Choose the command on each host
 
-In a pool, start each command array with `"python3", "-I", "/absolute/path/to/worker.py"`.
+In a Unix pool, start each command array with `"python3", "-I", "/absolute/path/to/worker.py"`.
 Append the arguments below as individual strings. Replace the uppercase
 placeholders. Worker commands run outside your project, so use absolute
 paths on the machine that runs the worker.
+
+### Windows
+
+Install Python on `PATH` as `python.exe`. Run these offline checks from
+PowerShell in the checkout. The second command checks for a Codex executable
+without starting it or contacting a provider.
+
+```powershell
+python --version
+python -I adapters/worker.py codex --allow-remote --probe
+```
+
+On Windows, `spool init` generates local commands starting with `"python"`.
+It keeps `python3` for SSH peers running macOS or Linux. If writing JSON by
+hand, use forward slashes for paths such as `"C:/Users/Pat/spool/worker.py"`.
+Use native `.exe` tools on `PATH`. The Windows worker and the Codex and
+Antigravity collectors skip shell launchers such as `.cmd` and `.bat`.
+An account offered only through a shell launcher needs a native installation
+or a supported peer.
+
+Choose a private parent folder for the starter kit. The directory inherits
+its Windows permissions. Spool passes `SystemRoot` and `PATH` to child
+commands. For a requested `HOME` it falls back to `USERPROFILE`, and the
+worker sets both to that directory for subscription CLIs. Commands run
+in a Windows job that stops local descendants when the command ends.
+If job assignment fails, the worker stays stopped. A timeout can still leave
+remote activity unconfirmed.
+
+### Arguments by provider
 
 | Provider | Arguments after the script | Environment names on that host |
 | --- | --- | --- |
@@ -58,7 +114,7 @@ paths on the machine that runs the worker.
 | [Codex CLI](https://developers.openai.com/codex/cli/reference) | `codex --allow-remote` | `HOME` |
 | [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude --allow-remote` | `HOME` |
 | [Grok Build](https://docs.grok.com/build/cli/reference) | `grok --allow-remote` | `HOME` |
-| [Devin CLI](https://docs.devin.ai/cli/reference/permissions) | `devin --allow-remote --devin-workspace /absolute/trusted-empty-dir` | `HOME` |
+| [Devin CLI](devin.md) | `devin --allow-remote --devin-workspace /absolute/trusted-empty-dir --devin-included --decline-events --model swe-2-1-high` | `HOME` |
 | [GLM Coding Plan through Claude Code](https://docs.z.ai/devpack/tool/claude) | `glm --allow-remote --model MODEL_ID` | `HOME`, `ZAI_CODING_PLAN_KEY` |
 | [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | `openai --allow-remote --model MODEL_ID` | `OPENAI_API_KEY` |
 | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | `anthropic --allow-remote --model MODEL_ID` | `ANTHROPIC_API_KEY` |
@@ -77,6 +133,34 @@ the matching `--allow` grant. SSH needs its own grant.
 [All-in mode](all-in.md) grants subscription, credit and SSH access together. Choose the group and
 command together. The runtime trusts the operator's billing and routing
 configuration and cannot inspect what an arbitrary command does.
+
+### Devin CLI
+
+Use the [Devin setup guide](devin.md) to choose a CLI model and a dedicated,
+empty directory you already trust. Put `devin_inventory.py` beside `worker.py`
+on each included-only worker. Immediately before a task, `--devin-included`
+checks the active plan and the **exact** UID's current `Free` tier.
+The check runs on that worker's machine. A cached catalog cannot authorize it.
+Use [a pinned preview](devin.md#pin-a-temporary-free-variant) to qualify
+one non-SWE UID while it appears as free on that machine.
+
+For a different model, use [metered Devin tracking](usage.md#track-devin-included-usage).
+Review [on-demand billing](https://docs.devin.ai/admin/billing/self-serve)
+before enabling that route. A local Spool budget cannot prevent an in-flight
+call from consuming additional credits.
+
+### Grok Build and Grok Bot
+
+The Grok worker uses the installed terminal CLI. To check Build Cloud model
+availability on the coordinator, set `GROK_BUILD_API_KEY` privately and run
+`spool providers --refresh --cloud`. Only the coordinator queries the model
+list. This is separate from xAI inference access and starts no agent.
+
+For an explicitly approved public analysis, use the [Grok Build guide](grok.md).
+The standalone adapter previews a fixed request and requires both
+`--launch` and the reviewed `--expect-plan` digest. It never attaches a
+repository. An uncertain dispatch is reconciled by status using the existing
+receipt. The same guide covers a direct public handoff to Grok Bot.
 
 ## Check one worker without sending a task
 
@@ -250,6 +334,10 @@ spool --pool glm-pool/pool.json usage --refresh --table
 ```
 
 For measurement alone use `spool init glm-pool --track glm`.
+On [Lite](https://docs.z.ai/devpack/overview), check the currently supported
+model in the plan before setting `PLAN_MODEL`. Use the coding subscription's
+limits even though the command runs through Claude Code. The Claude account
+and any standard Z.ai API balance are separate resources.
 
 ## Confirm writer completion
 
@@ -318,7 +406,8 @@ reservation held.
 
 ## Check the adapters offline
 
-With Rust dependencies already cached, run the full suite from the repo root.
+With Rust dependencies already cached, run the full suite from the repo root
+on macOS or Linux.
 
 ```sh
 cargo build --locked --offline
@@ -330,3 +419,11 @@ fixture and checks the handoff, verified candidate and trace. Without
 `SPOOL_BIN`, the suite runs the Python tests only. These use fake CLI
 executables, real loopback HTTP and mocked HTTPS. Sign-in, live model
 compatibility and provider billing require separate qualification on each host.
+
+On Windows, test the command supervisor and the adapters from PowerShell.
+The adapter suite below uses simulated CLI and HTTP responses.
+
+```powershell
+cargo test --locked --bin spool --test community --test lead --test overview --test schema
+python -m unittest discover -s adapters -p test_windows.py -v
+```

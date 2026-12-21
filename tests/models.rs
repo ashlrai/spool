@@ -1,0 +1,244 @@
+//! Model releases and inventory changes must never grant a new spending route.
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+const SOURCE: &str = r#"
+import json,pathlib,sys,time
+root=pathlib.Path(__file__).parent
+def note(s):
+    with (root/'events').open('a') as out: print(s,file=out)
+if sys.argv[1]=='catalog':
+    note('inventory')
+    rows=json.loads((root/'models').read_bytes())
+    if 'fail' in rows:
+        print('PRIVATE ERROR');sys.exit(1)
+    print(json.dumps(dict(version=1,models=rows,observed_at=int(time.time()))))
+else:
+    assert sys.argv.count('--model')==1
+    model=sys.argv[sys.argv.index('--model')+1]
+    if '--probe' in sys.argv:
+        note('probe '+model)
+        print(json.dumps(dict(version=1,state='available',evidence='worker_ready')))
+    else:
+        request=json.load(sys.stdin)
+        note('call '+model)
+        if (root/'lost').exists():
+            print('PRIVATE');sys.exit(70)
+        if (root/'stop').exists():
+            print('{"version":1,"status":"quota_paused"}');sys.exit(75)
+        text=request['files']['slots.py'].replace('total + busy','total - busy')
+        if (root/'fail').exists():text+='wrong'
+        print(json.dumps(dict(brief='PRIVATE ANSWER',edits={'slots.py':text})))
+"#;
+
+struct Setup(tempfile::TempDir, Value);
+impl Setup {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("source.py");
+        fs::write(&script, SOURCE).unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let setup = Self(
+            dir,
+            json!({
+                "version":1,"default":"solo",
+                "groups":{"shared":{"billing":"local","limit":6,"slots":1}},
+                "model_sources":{"lab":{"command":[python,"-I","-S",script,"catalog","PRIVATE_OPTION"]}},
+                "resources":{"worker":{"group":"shared","units":1,"context_bytes":16000,"probe":true,
+                    "command":[python,"-I","-S",script,"work","--model","legacy"],
+                    "follow":{"source":"lab","channel":"stable","prefix":"example-"}}},
+                "actions":{"solo":{"writer":"worker"}}
+            }),
+        );
+        setup.write(
+            "slots.py",
+            "def free_slots(total, busy):\n    return max(0, total + busy)\n",
+        );
+        setup.write("mission.json",&json!({"version":1,"root":".","family":"test","goal":"Repair free slots",
+            "files":["slots.py"],"writable":["slots.py"],"budget":1,"attempts":1,"timeout_ms":10000,
+            "verify":[python,"-I","-S","-c","import pathlib,sys;sys.exit('total - busy' not in pathlib.Path('slots.py').read_text())"]
+        }).to_string());
+        setup.inventory("example-1", false);
+        setup
+    }
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+    fn write(&self, name: &str, data: &str) {
+        fs::write(self.path().join(name), data).unwrap()
+    }
+    fn inventory(&self, id: &str, keep: bool) {
+        let mut items = vec![json!({"id":id,"channels":["stable"]})];
+        if keep {
+            items.push(json!({"id":"example-1","channels":[]}))
+        }
+        self.write("models", &json!(items).to_string())
+    }
+    fn events(&self) -> String {
+        fs::read_to_string(self.path().join("events"))
+            .unwrap_or_default()
+            .replace("\r\n", "\n")
+    }
+    fn command(&self, words: &str, code: i32) -> Value {
+        self.write("pool.json", &self.1.to_string());
+        let r = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.path())
+            .args(words.split_ascii_whitespace())
+            .output()
+            .unwrap();
+        let out = String::from_utf8(r.stdout).unwrap();
+        let err = String::from_utf8(r.stderr).unwrap();
+        assert_eq!(r.status.code(), Some(code), "{words} {err} {out}");
+        assert!(!out.contains("PRIVATE") && !err.contains("PRIVATE"));
+        if code == 2 {
+            return serde_json::from_str(&err).unwrap();
+        }
+        serde_json::from_str(&out).unwrap()
+    }
+    fn run(&self, words: &str) -> Value {
+        self.command(words, 0)
+    }
+}
+
+#[test]
+fn updates_require_verification_and_use_the_same_ledger_and_pool_fingerprint() {
+    let f = Setup::new();
+    let initial = f.run("models");
+    assert!(f.events().is_empty());
+    assert!(initial["tracks"]["worker"]["model"].is_null());
+    let first = f.run("models --refresh");
+    assert_eq!(first["tracks"]["worker"]["candidate"], "example-1");
+    f.command("plan mission.json --live", 2);
+    f.run("models --refresh --if-due");
+    assert_eq!(f.events(), "inventory\n");
+    let pass = f.run("models --qualify --live");
+    assert_eq!(pass["checks"]["worker"]["status"], "verified", "{pass}");
+    assert_eq!(pass["tracks"]["worker"]["model"], "example-1");
+    assert_eq!(pass["pool_sha256"], initial["pool_sha256"]);
+    assert_eq!(
+        f.run("models --live --qualify")["checks"]["worker"]["status"],
+        "already_checked"
+    );
+    let plan = f.run("plan mission.json --live");
+    assert_eq!(plan["pool_sha256"], initial["pool_sha256"]);
+    assert_eq!(plan["models"]["worker"], "example-1");
+    let output = f.run("run mission.json --live --id first");
+    assert_eq!(output["status"], "verified");
+    assert_eq!(f.run("status")["groups"]["shared"]["used"], 2);
+    assert_eq!(f.events().matches("call example-1").count(), 2);
+    f.inventory("example-2", true);
+    let update = f.run("models --refresh");
+    assert_eq!(update["tracks"]["worker"]["model"], "example-1");
+    assert_eq!(update["tracks"]["worker"]["candidate"], "example-2");
+    assert_eq!(update["tracks"]["worker"]["pending"], true);
+    f.write("fail", "");
+    assert_eq!(
+        f.run("models --live --qualify")["checks"]["worker"]["status"],
+        "failed"
+    );
+    assert_eq!(
+        f.run("models --live --qualify")["tracks"]["worker"]["model"],
+        "example-1"
+    );
+    assert_eq!(f.events().matches("call example-2").count(), 1);
+    fs::remove_file(f.path().join("fail")).unwrap();
+    let promoted = f.run("models --live --qualify --resource worker --retry-failed");
+    assert_eq!(promoted["tracks"]["worker"]["model"], "example-2");
+    assert_eq!(f.run("status")["groups"]["shared"]["used"], 4);
+    f.inventory("example-3", false);
+    assert!(f.run("models --refresh")["tracks"]["worker"]["model"].is_null());
+    f.command("plan mission.json", 2);
+}
+
+#[test]
+fn uncertain_qualifications_never_automatically_replay() {
+    let f = Setup::new();
+    f.write("lost", "");
+    let status = f.run("models --refresh --qualify --live");
+    let check = &status["checks"]["worker"];
+    assert_eq!(check["status"], "uncertain");
+    assert!(status["tracks"]["worker"]["model"].is_null());
+    let retry = f.run("models --refresh --qualify --live --resource worker --retry-failed");
+    assert_eq!(retry["checks"]["worker"]["status"], "held");
+    assert_eq!(f.events().matches("call ").count(), 1);
+    assert!(f.run("usage")["pending"][check["run"].as_str().unwrap()].is_object());
+}
+
+#[test]
+fn untrusted_rows_never_resolve_as_worker_arguments() {
+    let f = Setup::new();
+    for rows in [
+        json!(["fail"]),
+        json!([{"id":"--model","channels":["stable"]}]),
+        json!([{"id":"example-1","channels":["stable"]},{"id":"example-2","channels":["stable"]}]),
+        json!([{"id":"example-1","channels":["stable"]},{"id":"example-1","channels":[]}]),
+        json!([{"id":"example-1","channels":["stable"],"private":"PRIVATE"}]),
+        json!([["example-1", ["stable"]]]),
+    ] {
+        f.write("models", &rows.to_string());
+        let c = f.run("models --refresh --qualify --live");
+        assert_eq!(c["sources"]["lab"]["failed"], true, "{c}");
+        assert!(c["tracks"]["worker"]["model"].is_null());
+    }
+    f.inventory("other-1", false);
+    let c = f.run("models --refresh --qualify --live");
+    assert_eq!(c["sources"]["lab"]["fresh"], true);
+    assert!(c["tracks"]["worker"]["candidate"].is_null());
+    assert!(!f.events().contains("call"));
+}
+
+#[test]
+fn missing_evidence_and_changed_pool_revoke_access_without_new_spending() {
+    let mut f = Setup::new();
+    let status = f.run("models --refresh --qualify --live");
+    f.write("models", r#"["fail"]"#);
+    let report = f.run("models --refresh");
+    assert_eq!(report["sources"]["lab"]["failed"], true);
+    assert_eq!(report["tracks"]["worker"]["model"], "example-1");
+    let run = status["checks"]["worker"]["run"].as_str().unwrap();
+    fs::remove_file(f.path().join(".spool/runs").join(run).join("record.json")).unwrap();
+    assert!(f.run("models")["tracks"]["worker"]["model"].is_null());
+    f.command("plan mission.json", 2);
+    f.1["groups"]["shared"]["limit"] = json!(7);
+    assert!(f.run("models")["tracks"]["worker"]["candidate"].is_null());
+    assert_eq!(f.events().matches("call ").count(), 1);
+}
+
+#[test]
+fn subscription_checks_require_permission_and_do_not_expand_model_scope() {
+    let mut f = Setup::new();
+    f.1["groups"]["shared"]["billing"] = json!("subscription");
+    let r = f.run("models --refresh --qualify --live");
+    assert_eq!(r["checks"]["worker"]["status"], "requires_permission");
+    assert!(!f.events().contains("call"));
+    let promoted = f.run("models --qualify --all-in --live");
+    assert_eq!(promoted["tracks"]["worker"]["model"], "example-1");
+    f.1["resources"]["worker"]["host"] = json!("peer");
+    f.command("models", 2);
+    f.1["resources"]["worker"]["host"] = Value::Null;
+    f.1["groups"]["shared"]["billing"] = json!("api");
+    f.command("models", 2);
+    f.1["groups"]["shared"]["billing"] = json!("local");
+    f.1["resources"]["worker"]["follow"]["active"] = json!({"model":"example-1"});
+    f.command("models", 2);
+}
+
+#[test]
+fn generated_kit_is_offline_and_shares_claude_limits() {
+    let f = Setup::new();
+    let setup=f.run("init team --track claude-cli,fable,codex,agy --connect claude,opus,fable,codex,agy --all-in --follow-models --terminal-events");
+    assert_eq!(setup["contacted"], false);
+    assert!(f.path().join("team/models.py").exists());
+    let kit: Value =
+        serde_json::from_slice(&fs::read(f.path().join("team/pool.json")).unwrap()).unwrap();
+    assert_eq!(kit["resources"]["opus"]["group"], "claude");
+    assert_eq!(kit["resources"]["opus"]["follow"]["channel"], "opus");
+    assert_eq!(kit["resources"]["fable"]["windows"], json!(["fable"]));
+    assert_eq!(kit["resources"]["agy"]["follow"]["channel"], "neon-low");
+    assert_eq!(kit["model_sources"].as_object().unwrap().len(), 3);
+    f.command(
+        "init bad --track claude --connect opus --all-in --follow-models",
+        2,
+    );
+    assert!(!f.path().join("bad").exists());
+}

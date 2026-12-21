@@ -91,7 +91,7 @@ print(%r if '"replacements":' in prompt else %r)
 
 
 def claude_builtins():
-    names = ("agents-md", "telemetry", "privacy", "plugin-authoring", "verbs")
+    names = ("agents-md", "telemetry", "privacy", "plugin-authoring", "flag-gate", "flag", "verbs")
     return [
         dict(name="cc-plugin-" + n, source=f"cc-plugin-{n}@builtin", path=f"/fixture/builtin/{n}")
         for n in names
@@ -251,7 +251,7 @@ class AdapterTests(unittest.TestCase):
             ("claude", ["--tools", "", "--restricted", "--strict-mcp-config"]),
             ("glm", ["--tools", "", "--restricted", "--strict-mcp-config"]),
             ("grok", ["--tools=", "--deny", "MCPTool", "--no-memory", "--no-subagents"]),
-            ("devin", ["--print", "--permission-mode", "auto"]),
+            ("devin", ["--print", "--config"]),
         ]:
             with self.subTest(provider=name):
                 self.fake_cli("claude" if name == "glm" else name, FAKE_CLI)
@@ -865,6 +865,27 @@ sys.exit({code})
         self.expect_failure(
             self.invoke_claude_stream([init, limit, forged, dict(ok, result=spoof)], code=0)
         )
+
+    def test_claude_concrete_model_pin_matches_all_stream_evidence(self):
+        model = "claude-opus-5-6"
+        for part in ("match", "init", "assistant", "usage"):
+            init, message, result = claude_completed("done")
+            init["model"] = model if part != "init" else "other"
+            message["message"]["model"] = model if part != "assistant" else "other"
+            result["modelUsage"] = {(model if part != "usage" else "other"): {}}
+            raw = "".join(
+                json.dumps({"session_id": "private", **event}) + "\n"
+                for event in (init, message, result)
+            )
+            with self.subTest(part=part):
+                if part == "match":
+                    self.assertEqual(
+                        worker.claude_result(raw, 0, expected_model=model), ("done", None)
+                    )
+                else:
+                    with self.assertRaises(worker.Refusal):
+                        worker.claude_result(raw, 0, expected_model=model)
+            self.assertEqual(worker.claude_result(raw, 0, expected_model="opus"), ("done", None))
 
     def test_claude_stream_allows_only_known_builtin_metadata_without_tools(self):
         init, limit, assistant, result = claude_refusal()

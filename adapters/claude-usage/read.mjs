@@ -1,9 +1,9 @@
-// Opt-in collector for the local Claude Code /usage command. The SDK
-// negotiates command availability before the input stream is opened.
-import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
+// Opt-in reader for Claude Code. Inventory never opens the input gate.
+// Quota collection requires a negotiated built-in /usage command.
+import { accessSync, constants, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { delimiter, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 function check(value) {
   if (!value) throw new Error("No reliable Claude usage observation");
@@ -81,6 +81,39 @@ export function observation(report, options, now) {
   return { version: 1, observed_at: now, windows };
 }
 
+// Only supportedModels() picker values are evidence. Free-form descriptions,
+// deployment aliases and unresolved aliases never become model IDs.
+function inventory(rows, now) {
+  check(Array.isArray(rows) && rows.length <= 256);
+  const ids = new Set();
+  const aliases = new Map();
+  const order = ["opus", "sonnet", "fable", "haiku", "default"];
+  const exact = /^claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+){0,3}$/;
+  for (const { value, resolvedModel } of rows) {
+    check(typeof value === "string");
+    const key = value.replace(/\[1m\]$/, "");
+    const alias = order.includes(key);
+    if (!alias && !exact.test(key)) continue;
+    const id = (resolvedModel ?? key).replace(/\[1m\]$/, "");
+    const match = id.length <= 128 && exact.exec(id);
+    if (!match) continue;
+    if (alias) {
+      check(key === "default" || key === match[1]);
+      check(!aliases.has(key) || aliases.get(key) === id);
+      aliases.set(key, id);
+    } else {
+      check(key === id);
+    }
+    ids.add(id);
+  }
+  check(ids.size > 0);
+  const models = [...ids].map((id) => ({
+    id,
+    channels: order.filter((name) => aliases.get(name) === id),
+  }));
+  return { version: 1, observed_at: now, models };
+}
+
 export async function collect(query, options, config) {
   let approve;
   const gate = new Promise((done) => {
@@ -110,6 +143,11 @@ export async function collect(query, options, config) {
   });
   let timer;
   const run = async () => {
+    if (options.models) {
+      check(!options.dual && !options.fable);
+      const rows = await stream.supportedModels();
+      return inventory(rows, Math.floor(Date.now() / 1000));
+    }
     const commands = await stream.supportedCommands();
     const matches = commands.filter(
       (item) => item.name === "usage" || item.aliases?.includes("usage"),
@@ -121,6 +159,8 @@ export async function collect(query, options, config) {
       "cc-plugin-telemetry",
       "cc-plugin-privacy",
       "cc-plugin-plugin-authoring",
+      "cc-plugin-flag-gate",
+      "cc-plugin-flag",
       "cc-plugin-verbs",
     ]);
     let session;
@@ -181,34 +221,50 @@ export async function collect(query, options, config) {
   }
 }
 
+export function executable(directories, windows) {
+  // Never select a .cmd or .bat shim for direct native execution. Check
+  // the final target as well as the name supplied by the PATH directory.
+  for (const dir of directories) {
+    if (!isAbsolute(dir)) continue;
+    const candidate = join(dir, windows ? "claude.exe" : "claude");
+    try {
+      const path = windows ? realpathSync.native(candidate) : candidate;
+      if (windows && !path.toLowerCase().endsWith(".exe")) continue;
+      accessSync(path, constants.X_OK);
+      if (statSync(path).isFile()) return path;
+    } catch {
+      // Continue to the next directory.
+    }
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
+  const models = args.length === 1 && args[0] === "--models";
   check(
-    args.every((a) => a === "--dual" || a === "--fable") && new Set(args).size === args.length,
+    models ||
+      (args.every((a) => a === "--dual" || a === "--fable") && new Set(args).size === args.length),
   );
-  const { HOME, PATH } = process.env;
+  const windows = process.platform === "win32";
+  const { PATH, SYSTEMROOT } = process.env;
+  const HOME = process.env.HOME || (windows && process.env.USERPROFILE);
   check(HOME && PATH && isAbsolute(HOME));
-  const binary = PATH.split(delimiter)
-    .filter(isAbsolute)
-    .map((dir) => join(dir, "claude"))
-    .find((path) => {
-      try {
-        accessSync(path, constants.X_OK);
-        return true;
-      } catch {
-        return false;
-      }
-    });
+  const binary = executable(PATH.split(delimiter), windows);
   check(binary);
+  const env = { HOME, PATH, USER: userInfo().username };
+  if (windows) {
+    check(SYSTEMROOT && isAbsolute(SYSTEMROOT));
+    Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME });
+  }
   const { query } = await import("@anthropic-ai/claude-agent-sdk");
   const cwd = mkdtempSync(join(tmpdir(), "spool-claude-"));
   try {
     const sample = await collect(
       query,
-      { dual: args.includes("--dual"), fable: args.includes("--fable") },
+      { dual: args.includes("--dual"), fable: args.includes("--fable"), models },
       {
         cwd,
-        env: { HOME, PATH, USER: userInfo().username },
+        env,
         pathToClaudeCodeExecutable: binary,
       },
     );
@@ -218,10 +274,20 @@ async function main() {
   }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    // Node resolves symlinks in the module URL but can retain a link in argv.
+    return realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url));
+  } catch {
+    return import.meta.main === true;
+  }
+}
+
+if (isMain()) {
   main().catch(() => {
     process.stderr.write(
-      "No reliable Claude usage report. Check the CLI, SDK, account and window profile.\n",
+      "No reliable Claude report. Check the CLI, SDK, account and reader options.\n",
     );
     process.exitCode = 1;
   });

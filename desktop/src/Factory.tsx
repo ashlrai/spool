@@ -1,0 +1,279 @@
+import { useState } from 'react'
+import { ArrowDown, ArrowUp, Check, CircleCheck, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
+import { displayName, meterName, soloWriters, workerName } from './model'
+import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
+import type { App } from './useSpool'
+import type { Draft, Setup } from './types'
+
+function toggle<T>(list:T[],item:T){return list.includes(item)?list.filter(x=>x!==item):[...list,item]}
+
+export function Settings({app}:{app:App}){
+  const ws=app.session!
+  const s=app.snapshot
+  const [trusted,setTrust]=useState(ws.access.trusted)
+  const [allIn,setAllIn]=useState(ws.access.allIn)
+  const [autoRefresh,setAuto]=useState(ws.access.autoRefresh)
+  const [monitor,setMonitor]=useState(!!ws.access.monitorCompute)
+  const [offers,setOffers]=useState(!!ws.access.monitorOffers)
+  const [redeem,setRedeem]=useState(!!ws.access.redeemFree)
+  const [rolling,setRolling]=useState(ws.access.rolling)
+  const supported=s?.recovery_windows??[]
+  const disabled=app.pendingOp||app.working||app.sending||app.refreshing
+  return <Modal app={app} title="Factory access">
+    <div className="body">
+      <div className="miniHeader"><Layers3 size={19}/><b>{displayName(ws)}</b></div>
+      <code className="wrap">{ws.file}</code>
+      <p>Your pool defines executable commands. Only trust a file and the programs it points to if you control them. Changes to the pool reset access.</p>
+      <CheckRow title="Trust this pool" detail="Allow worker commands, checks, usage collectors and private job details." checked={trusted} onChange={setTrust}/>
+      <CheckRow title="All-in mode" checked={trusted&&allIn} disabled={!trusted} onChange={setAllIn}
+        detail="Use enabled subscriptions, promotional credits and SSH peers. Each job keeps its limits. Metered API workers stay excluded."/>
+      <CheckRow title="Monitor connected computers" checked={trusted&&monitor} disabled={!trusted} onChange={setMonitor}
+        detail="Sample CPU, memory, swap and free disk space every 20 seconds while Spool is open. Includes enabled SSH peers when using all resources."/>
+      {s?.windows['claude-week']&&navigator.platform.toLowerCase().includes('mac')&&<>
+        <CheckRow title="Watch Claude offers" checked={trusted&&offers} disabled={!trusted} onChange={setOffers}
+          detail="Read the Chrome Usage dialog on this Mac and compare it with Claude Code. Needs Accessibility access."/>
+        <CheckRow title="Use free weekly resets" checked={trusted&&allIn&&offers&&redeem} disabled={!trusted||!allIn||!offers} onChange={setRedeem}
+          detail="After two matching checks, use a free weekly reset when exhausted or in its final 30 minutes. Never buys credits."/>
+      </>}
+      <CheckRow title="Keep readings current" checked={trusted&&autoRefresh} disabled={!trusted} onChange={setAuto}
+        detail="Run configured read-only probes and collectors every minute while the desktop is visible."/>
+      {trusted&&allIn&&supported.length>0&&<section className="formSection">
+        <div className="between"><h3>Early resets</h3><button className="link" onClick={()=>setRolling(rolling.length===supported.length?[]:supported)}>
+          {rolling.length===supported.length?'Clear':'Select all'}</button></div>
+        <p>Restore capacity after two fresh checks confirm the same exhausted subscription has regained units before reset.</p>
+        <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<ResourceName id={id}>{meterName(id)}</ResourceName>} checked={rolling.includes(id)} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
+      </section>}
+      {app.working&&<p>Stop the active queue before switching its access.</p>}
+    </div>
+    <div className="modalActions"><button className="btn" onClick={app.choose} disabled={disabled}><FolderOpen size={15}/>Open another pool</button>
+      <button className="btn primary" disabled={disabled||(!s&&trusted)} onClick={()=>app.settings({trusted,allIn:trusted&&allIn,autoRefresh:trusted&&autoRefresh,monitorCompute:trusted&&monitor,monitorOffers:trusted&&offers,redeemFree:trusted&&allIn&&offers&&redeem,rolling:trusted&&allIn?rolling.filter(id=>supported.includes(id)):[]})}>Save access</button></div>
+  </Modal>
+}
+
+const options=[
+  ['codex','Codex','Weekly usage from the signed-in CLI'],
+  ['agy','Google Antigravity','Short and weekly Gemini limits'],
+  ['claude','Claude Code','Weekly usage through the Claude SDK'],
+  ['fable','Claude Fable','Shares the Claude account and adds a model limit'],
+  ['glm','GLM Coding Plan','Lite and other plans · Five-hour and weekly limits'],
+  ['grok','Grok','Weekly usage from a connected meter'],
+  ['devin','Devin CLI','Pro or Max · Included SWE or a metered model'],
+]
+const grants=[
+  ['openai','OpenAI credits','Organization and project scope'],
+  ['anthropic','Anthropic credits','Workspace scope'],
+]
+export function NewFactory({app}:{app:App}){
+  const [name,setName]=useState('my-factory')
+  const [model,setModel]=useState('')
+  const [port,setPort]=useState('')
+  const [peers,setPeers]=useState('')
+  const [allIn,setAllIn]=useState(false)
+  const [providers,setProviders]=useState<string[]>([])
+  const [dual,setDual]=useState(false)
+  const [claudeDual,setClaudeDual]=useState(false)
+  const [opus,setOpus]=useState(false)
+  const [follow,setFollow]=useState(false)
+  const [devinPlan,setDevinPlan]=useState('')
+  const [metered,setMetered]=useState(false)
+  const [pins,setPins]=useState<Record<string,string>>({})
+  const enabled=allIn&&providers.length>0
+  const has=(id:string)=>providers.includes(id)
+  const active=(id:string)=>enabled&&has(id)
+  const canFollow=active('codex')||active('agy')||active('claude')||(active('devin')&&!metered)
+  function select(id:string){
+    const next=toggle(providers,id)
+    if(id==='fable'&&next.includes('fable')&&!next.includes('claude'))next.push('claude')
+    const chosen=next.includes('claude')?next:next.filter(x=>x!=='fable')
+    setProviders(chosen)
+    if(!chosen.length)setAllIn(false)
+    if(!chosen.includes('claude'))setOpus(false)
+    if(!chosen.includes('devin'))setMetered(false)
+  }
+  function choices(rows:string[][]){
+    return <div className="choiceGrid">{rows.map(([id,title,detail])=>
+      <CheckRow key={id} title={<ResourceName id={id}>{title}</ResourceName>} detail={detail}
+        checked={has(id)} onChange={()=>select(id)}/>)}</div>
+  }
+  function pin(id:string,title:string,placeholder:string,pattern:string){
+    return <label className="field">{title}
+      <input autoComplete="off" spellCheck={false} required maxLength={id==='glm'?128:127}
+        value={pins[id]??''} pattern={pattern} placeholder={placeholder}
+        onChange={e=>setPins({...pins,[id]:e.currentTarget.value})}/>
+    </label>
+  }
+  function submit(){
+    const track=providers.map(id=>{
+      if(id==='devin')return devinPlan
+      if(id==='claude')return claudeDual?'claude-cli-dual':'claude-cli'
+      return id==='codex'&&dual?'codex-dual':id
+    })
+    const connect=enabled?[...providers]:[]
+    if(active('claude')&&opus)connect.push('opus')
+    const selected=(id:string)=>active(id)?pins[id]?.trim()??'':''
+    void app.create({name,model:model.trim(),port:model&&port?Number(port):null,peers:model?peers.trim().split(/\s+/).filter(Boolean):[],
+      track,connect,allIn:enabled,followModels:canFollow&&follow,glmModel:selected('glm'),
+      openaiModel:selected('openai'),anthropicModel:selected('anthropic'),devinModel:metered?selected('devin'):''})
+  }
+  return <Modal app={app} title={app.session?'Switch factory':'Create a factory'} wide>
+    <form onSubmit={e=>{e.preventDefault();submit()}}>
+      <div className="body">
+        <RadioItem icon={FolderOpen} title="Open an existing pool" description="Select a pool.json file to inspect the queue." onClick={app.choose}/>
+        <label className="field">New folder name<input required pattern="[a-zA-Z0-9_][a-zA-Z0-9_\-]{0,63}" value={name} onChange={e=>setName(e.target.value)}/></label>
+        <p>You’ll choose its parent folder next. Pool files, adapters and a first repair stay on this computer.</p>
+        <div className="formSection"><h3>Local compute</h3>
+          <div className="inputRow">
+            <label className="field">Model ID<input value={model} onChange={e=>setModel(e.target.value)} placeholder="Ollama or a local server"/></label>
+            <label className="field">Local port<input type="number" min={1} max={65535} disabled={!model} value={port} onChange={e=>setPort(e.target.value)} placeholder="Ollama"/></label>
+          </div>
+          {model&&<label className="field">SSH peers, one per line<textarea rows={2} value={peers} onChange={e=>setPeers(e.target.value)} placeholder="alias=model or alias@port=model"/></label>}
+        </div>
+        <div className="formSection"><h3>Track subscriptions</h3>
+          <p>Use existing CLI sign-ins. Tracking leaves workers off until you enable them.</p>
+          {choices(options)}
+          {has('devin')&&<label className="field">Devin plan
+            <select value={devinPlan} required onChange={e=>setDevinPlan(e.currentTarget.value)}>
+              <option value="" disabled>Choose the signed-in plan</option>
+              <option value="devin-pro">Pro · Daily and weekly usage</option>
+              <option value="devin-max">Max · Weekly usage</option>
+            </select>
+          </label>}
+          {has('codex')&&<CheckRow title="Codex also reports a secondary limit" checked={dual} onChange={setDual}/>}
+          {has('claude')&&<CheckRow title="Claude also reports a session limit" checked={claudeDual} onChange={setClaudeDual}/>}
+        </div>
+        <div className="formSection"><h3>Track API credits</h3>
+          {choices(grants)}
+          <p>Keep API keys in the host environment. Confirm the account scope, grant coverage and spending controls before connecting.</p>
+        </div>
+        {providers.length>0&&<div className="formSection">
+          <CheckRow title="Enable these workers in all-in mode"
+            detail="Send approved jobs to selected workers and use the available allowance down to the last local unit. Providers may charge overages."
+            checked={enabled} onChange={setAllIn}/>
+          {active('claude')&&<CheckRow title={<ResourceName id="opus">Include Claude Opus</ResourceName>}
+            detail="Adds a writer sharing the Claude Code allowance." checked={opus} onChange={setOpus}/>}
+          {active('devin')&&<>
+            <div className="hint">After choosing the factory location, select a separate empty folder already trusted by Devin. The included worker checks SWE High’s current free tier before each prompt.</div>
+            <CheckRow title="Use a metered Devin model" checked={metered} onChange={setMetered}
+              detail="Pin an exact UID and require current quota readings. Check on-demand billing first."/>
+            {metered&&pin('devin','Devin model UID','Copy a UID from the Devin catalog','[a-z0-9][a-z0-9._\\-]*')}
+          </>}
+          {active('glm')&&pin('glm','Included GLM model','Exact name on your Coding Plan','[gG][lL][mM]-[a-zA-Z0-9.\\-]+')}
+          {active('openai')&&pin('openai','OpenAI grant model','gpt-…','gpt-[a-z0-9][a-z0-9._\\-]*')}
+          {active('anthropic')&&pin('anthropic','Anthropic grant model','claude-…','claude-[a-z0-9][a-z0-9._\\-]*')}
+          {canFollow&&<CheckRow title="Follow qualified models" checked={follow} onChange={setFollow}
+            detail="Follow supported Claude, Codex, Antigravity and included Devin channels. Each new model must pass a live repair before it can run jobs."/>}
+        </div>}
+      </div>
+      <div className="modalActions"><span className="secondary">No provider calls during creation</span><button className="btn primary" disabled={app.pendingOp}><Plus size={15}/>Choose location</button></div>
+    </form>
+  </Modal>
+}
+
+export function SetupGuide({app,setup}:{app:App;setup:Setup}){
+  return <Modal app={app} title="Your factory is ready">
+    <div className="body">
+      <div className="miniHeader good"><CircleCheck size={18}/><strong>{setup.workspace.file}</strong></div>
+      <p>Use these commands with the Spool CLI. Complete any install step before refreshing a new collector.</p>
+      {setup.steps.map(step=><div key={step.id} className="codeBlock"><div className="between">
+        <b>{step.id.replaceAll('-',' ')}</b><IconButton text="Copy step" icon={Copy} run={()=>app.copy(step.command)}/></div>
+        <code>{step.command}</code><small>{step.contacts.length?'Contacts '+step.contacts.join(', '):'Runs locally'}</small></div>)}
+    </div>
+    <div className="modalActions"><button className="btn" onClick={app.close}>Open fleet</button>
+      <button className="btn primary" onClick={()=>app.preview({op:'firstMission'})}>Preview first job</button></div>
+  </Modal>
+}
+
+export function LeaderOrder({app}:{app:App}){
+  const s=app.snapshot!
+  const [order,setOrder]=useState(app.leaders)
+  const available=soloWriters(s)
+  const others=available.filter(id=>!order.includes(id))
+  function move(id:string,offset:number){
+    const i=order.indexOf(id),copy=[...order]
+    copy.splice(i,1);copy.splice(i+offset,0,id);setOrder(copy)
+  }
+  return <Modal app={app} title="Leader order">
+    <div className="body">
+      <p>Ask the first eligible solo writer. Only the workers you choose here may see your messages, selected history and fleet totals. Spool can hand off within this list in all-in mode.</p>
+      {order.map((id,index)=><div className="orderRow" key={id}>
+        <span className="index">{index+1}</span><WorkerLabel id={id}/><State s={s} id={id}/><span className="push"/>
+        <IconButton icon={ArrowUp} text={'Prioritize '+workerName(id)} disabled={index===0} run={()=>move(id,-1)}/>
+        <IconButton icon={ArrowDown} text={'Lower '+workerName(id)} disabled={index===order.length-1} run={()=>move(id,1)}/>
+        <IconButton icon={X} text={'Remove '+workerName(id)} run={()=>setOrder(order.filter(k=>k!==id))}/>
+      </div>)}
+      {!!others.length&&<h3>Available to add</h3>}
+      {others.map(id=><button className="orderRow clickable" key={id} disabled={order.length>=16} onClick={()=>setOrder([...order,id])}>
+        <Plus size={15}/><WorkerLabel id={id}/><State s={s} id={id}/></button>)}
+      {!available.length&&<div className="hint">A leader needs an enabled model with a solo route and a live probe. Subscription and SSH workers also need all-in access.</div>}
+    </div>
+    <div className="modalActions"><button className="btn" onClick={()=>app.open({type:'access'})}>Review access</button>
+      {available.length?<button className="btn primary" onClick={()=>app.saveRouting(order)}>Save order</button>:<button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect a model</button>}</div>
+  </Modal>
+}
+
+export function AddJob({app}:{app:App}){
+  return <Modal app={app} title="New job">
+    <div className="body">
+      <RadioItem icon={FileCode} title="Open mission" description="Preview a mission JSON, worker scope, verifier and spending limit." onClick={()=>app.preview({op:'chooseMission'})}/>
+      <RadioItem icon={ShieldCheck} title="Preview starter job" description="Use the mission.json beside this pool." onClick={()=>app.preview({op:'firstMission'})}/>
+      <RadioItem icon={Users} title="Take a public challenge" description="Contribute a regression test for Spool’s scheduler." onClick={()=>app.navigate('community')}/>
+      <p>For an existing repository, run <code>spool queue repair --help</code> to queue a failing check directly from your terminal.</p>
+    </div>
+  </Modal>
+}
+export function Review({app,draft:d}:{app:App;draft:Draft}){
+  const [id,setId]=useState(d.id), [priority,setPriority]=useState(0)
+  const [confirmed,setConfirmed]=useState(false)
+  return <Modal app={app} title="Review mission">
+    <form onSubmit={e=>{e.preventDefault();void app.submit(d,id,priority)}}>
+      <div className="body">
+        <p className="statement">{d.goal}</p>
+        <div className="inputRow"><label className="field">Job ID<input required pattern="[a-z0-9_][a-z0-9_\-]{0,93}" value={id} onChange={e=>setId(e.target.value)} data-focus/></label>
+          <label className="field">Priority<input type="number" min={0} max={255} required value={priority} onChange={e=>setPriority(Number(e.target.value))}/></label></div>
+        <Detail label="Family">{d.family}</Detail><Detail label="Ceiling">{d.budget} units · {d.attempts} attempts</Detail>
+        <Detail label="Workers">{d.resources?.length?<WorkerNames ids={d.resources}/>:'Any eligible worker'}</Detail>
+        <Detail label="Source folder"><code>{d.root}</code></Detail>
+        <Detail label="Shared files">{d.files.join(', ')}</Detail><Detail label="Writable">{d.writable.join(', ')}</Detail>
+        <Detail label="Verifier"><code>{JSON.stringify(d.verify)}</code></Detail>
+        {d.guardCommands.map((cmd,i)=><Detail key={i} label={'Guard '+(i+1)}><code>{JSON.stringify(cmd)}</code></Detail>)}
+        {!!d.verifyFiles.length&&<Detail label="Verifier files">{d.verifyFiles.join(', ')}</Detail>}
+        <Detail label="Input SHA-256"><code>{d.inputHash}</code></Detail>
+        <CheckRow title="I trust this mission and its checks" detail="Workers receive these files. Checks run with your OS permissions. An active consumer may start immediately." checked={confirmed} onChange={setConfirmed}/>
+      </div>
+      <div className="modalActions"><button type="button" className="btn" onClick={app.close}>Cancel</button>
+        <button className="btn primary" disabled={!confirmed||app.pendingOp}><Check size={15}/>Queue job</button></div>
+    </form>
+  </Modal>
+}
+
+export function WorkControls({app}:{app:App}){
+  const [jobs,setJobs]=useState(3), [seconds,setSeconds]=useState(0)
+  const s=app.snapshot!, q=s.queue, busy=app.working||q.consumer_active
+  if(busy)return <Modal app={app} title="Stop the queue">
+    <div className="body">
+      <RadioItem icon={Server} title="Checkpoint and stop" description="Let reserved calls return and save progress before any new call." onClick={()=>app.control('checkpoint')}/>
+      <RadioItem icon={Gauge} title="Finish current jobs" description="Finish claimed jobs and stop picking up new work." onClick={()=>app.control('drain')}/>
+      <p>New admissions are independent. Use Pause admissions in Work queue to stop new claims without ending the consumer.</p>
+    </div>
+  </Modal>
+  if(q.paused)return <Modal app={app} title="Reopen admissions">
+    <div className="body"><p>Allow the queue to claim jobs again. You can start a consumer after admissions reopen.</p></div>
+    <div className="modalActions"><button className="btn primary" onClick={()=>app.control('resume')}>Resume admissions</button></div>
+  </Modal>
+  return <Modal app={app} title="Run queue">
+    <form onSubmit={e=>{e.preventDefault();void app.work(jobs,seconds)}}>
+      <div className="body">
+        <p>The engine serves all eligible jobs in this pool, including interrupted work at confirmed checkpoints. Uncertain calls stay held.</p>
+        <Detail label="Access">{s.all_in?'All-in · subscriptions, credits, SSH and local':'Local workers only'}</Detail>
+        <Detail label="Backlog">{q.counts.queued??0} queued · {q.counts.paused??0} paused · {q.ready_plans} plans ready</Detail>
+        <div className="inputRow"><label className="field">Accept work<select value={seconds} onChange={e=>setSeconds(Number(e.target.value))}>
+          <option value={0}>Drain available jobs</option><option value={900}>15 minutes</option><option value={3600}>1 hour</option>
+          <option value={14400}>4 hours</option><option value={28800}>8 hours</option><option value={86400}>24 hours</option></select></label>
+          <label className="field">Parallel jobs<input type="number" required min={1} max={16} value={jobs} onChange={e=>setJobs(Number(e.target.value))}/></label></div>
+        <p>Checks live worker readiness and learns from verified outcomes. Each job keeps its own budget, files and checker. Starting this queue can use account allowances.</p>
+      </div>
+      <div className="modalActions"><button type="button" className="btn" onClick={()=>app.open({type:'access'})}>Review access</button>
+        <button className="btn primary" disabled={app.refreshing||!!app.readError}><Play size={14}/>Start queue</button></div>
+    </form>
+  </Modal>
+}

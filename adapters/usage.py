@@ -16,6 +16,7 @@ from fractions import Fraction
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import tempfile
 import time
 
 MAX_BYTES = 2 * 1024 * 1024
+WINDOWS = os.name == "nt"
 
 
 def require(condition):
@@ -131,6 +133,48 @@ def codex_window(window, now):
     return remaining_bps(window["usedPercent"]), reset, duration
 
 
+def codex_sources(limits, alias):
+    # Inventory and strict collection require the same shape in either order.
+    # A missing or null secondary means the bucket has just one window.
+    require(isinstance(limits.get("primary"), dict))
+    dual = limits.get("secondary") is not None
+    if alias is not None:
+        require(isinstance(alias.get("primary"), dict))
+        require((alias.get("secondary") is not None) == dual)
+    return ("primary", "secondary") if dual else ("primary",)
+
+
+def codex_reading(limits, alias, source, now):
+    remaining, reset, duration = codex_window(limits[source], now)
+    if alias is not None and source in alias:
+        other, deadline, minutes = codex_window(alias[source], now)
+        require(duration is None or minutes is None or duration == minutes)
+        # Tolerate minor drift without granting extra time or capacity.
+        remaining, reset = min(remaining, other), min(reset, deadline)
+        if duration is None:
+            duration = minutes
+    return remaining, reset, duration
+
+
+def codex_inventory(data, now):
+    # Starter profiles always select this exact bucket. No account fields or
+    # top-level windows are emitted, so this report cannot authorize work.
+    limits, alias = codex_limits(data, "codex")
+    sources = codex_sources(limits, alias)
+    report = {
+        "version": 1,
+        "source": "codex",
+        "observed_at": now,
+        "recommended_track": "codex-dual" if "secondary" in sources else "codex",
+    }
+    for source in sources:
+        remaining, reset, duration = codex_reading(limits, alias, source, now)
+        report[source] = {"remaining_bps": remaining, "reset_at": reset}
+        if duration is not None:
+            report[source]["duration_minutes"] = duration
+    return report
+
+
 def agy_groups(data):
     require(data["status"] == "SUCCESS" and "error" not in data)
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
@@ -218,10 +262,12 @@ def mappings_for(provider, mappings):
     return result
 
 
-def normalize(data, provider, mappings, limit_id, group, now):
+def normalize(data, provider, mappings, limit_id, group, now, *, require_complete=False):
     require(isinstance(data, dict))
     if provider == "codex":
         limits, alias = codex_limits(data, limit_id)
+        if require_complete:
+            require(all(source in mappings for source in codex_sources(limits, alias)))
     elif provider == "agy":
         limits = agy_limits(data, group)
     else:
@@ -243,13 +289,7 @@ def normalize(data, provider, mappings, limit_id, group, now):
             remaining = remaining_bps(window["used_percentage"])
             reset = window["resets_at"]
         elif provider == "codex":
-            remaining, reset, duration = codex_window(window, now)
-            if alias is not None and source in alias:
-                other, deadline, minutes = codex_window(alias[source], now)
-                require(duration is None or minutes is None or duration == minutes)
-                # A one-second difference should not block a healthy account.
-                # Neither view can grant more time or capacity than the other.
-                remaining, reset = min(remaining, other), min(reset, deadline)
+            remaining, reset, _ = codex_reading(limits, alias, source, now)
         else:
             # remaining_amount alone gives no denominator for a percentage.
             require(window.get("disabled", False) is False)
@@ -307,6 +347,13 @@ def stop(child):
         with suppress(BrokenPipeError):
             child.stdin.close()
     child.stdout.close()
+    if WINDOWS:
+        try:
+            child.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=1)
+        return
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             child.wait(timeout=0.5)
@@ -319,30 +366,57 @@ def stop(child):
 
 def fetch(provider, timeout):
     command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"]}[provider]
-    env = {key: os.environ[key] for key in ("HOME", "PATH")}
+    env = {"HOME": os.environ.get("HOME"), "PATH": os.environ["PATH"]}
+    if WINDOWS:
+        # Keep shell launchers out of the trusted native command path.
+        binary = shutil.which(command[0] + ".exe")
+        require(binary and binary.lower().endswith(".exe"))
+        command[0] = binary
+        env["HOME"] = env["HOME"] or os.environ["USERPROFILE"]
+        env.update(SYSTEMROOT=os.environ["SYSTEMROOT"], USERPROFILE=env["HOME"])
     require(all(env.values()))
     with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
         child = subprocess.Popen(
             command,
             env=env,
             cwd=cwd,
-            start_new_session=True,
+            start_new_session=not WINDOWS,
             stdin=subprocess.PIPE if provider == "codex" else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
-        try:
-            # One deadline for the entire exchange, including slow output.
+        # One deadline for the entire exchange, including slow output.
+        # Spool's Windows job also supervises the CLI's descendants.
+        if WINDOWS:
+            from threading import Event, Timer
+
+            expired = Event()
+
+            def expire():
+                expired.set()
+                with suppress(OSError):
+                    child.kill()
+
+            timer = Timer(timeout, expire)
+            timer.start()
+        else:
             signal.signal(signal.SIGALRM, deadline)
             signal.alarm(timeout)
+        try:
             if provider == "codex":
                 return read_codex(child)
             result = decode(child.stdout.read(MAX_BYTES + 1))
             require(child.wait() == 0)
             return result
         finally:
-            signal.alarm(0)
+            if WINDOWS:
+                timer.cancel()
+                timer.join()
+            else:
+                signal.alarm(0)
             stop(child)
+            if WINDOWS and expired.is_set():
+                deadline()
 
 
 class Parser(argparse.ArgumentParser):
@@ -356,14 +430,18 @@ def main():
     parser.add_argument("provider", choices=("claude", "codex", "antigravity", "agy"))
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--map", metavar="SOURCE=WINDOW", action="append")
-    mode.add_argument("--inventory", action="store_true", help="list agy model group quotas only")
+    mode.add_argument("--inventory", action="store_true", help="show Codex profile or agy group quotas")
     parser.add_argument("--limit-id", action="append", help="select a Codex rate limit bucket")
+    parser.add_argument("--require-complete", action="store_true",
+                        help="map all Codex windows and require same-bucket views to agree on them")
     parser.add_argument("--group", action="append", help="exact model group for agy usage")
     parser.add_argument("--fetch", action="store_true", help="contact Codex or agy for usage")
     parser.add_argument("--timeout", type=int, help="fetch deadline in seconds (1-15, default 10)")
     args = parser.parse_args()
     require(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
-    require(not args.inventory or args.provider == "agy")
+    require(not args.inventory or args.provider in ("codex", "agy"))
+    if args.inventory and args.provider == "codex":
+        require(args.limit_id is None or args.limit_id == ["codex"])
     require((args.group is not None) == (args.provider == "agy" and not args.inventory))
     require(not args.group or len(args.group) == 1)
     require(args.timeout is None or (args.fetch and 1 <= args.timeout <= 15))
@@ -371,15 +449,18 @@ def main():
     group = args.group[0] if args.group else None
     require(all(name and name.isprintable() for name in (selected, group) if name is not None))
     mappings = None if args.inventory else mappings_for(args.provider, args.map)
+    if args.require_complete:
+        require(args.provider == "codex" and mappings and "primary" in mappings)
     if args.fetch:
         data = fetch(args.provider, args.timeout or 10)
     else:
         data = decode(sys.stdin.buffer.read(MAX_BYTES + 1))
     now = int(time.time())
     if args.inventory:
-        result = agy_inventory(data, now)
+        result = codex_inventory(data, now) if args.provider == "codex" else agy_inventory(data, now)
     else:
-        result = normalize(data, args.provider, mappings, selected, group, now)
+        result = normalize(data, args.provider, mappings, selected, group, now,
+                           require_complete=args.require_complete)
     wire = json.dumps(result, separators=(",", ":"))
     require(len(wire) + 1 <= 65536)
     print(wire)

@@ -176,6 +176,14 @@ test("waits for complete and requires consecutive matching readings across dynam
   assert.deepEqual(w.closed, [1]);
 });
 
+test("accepts Claude's usage settings fragment and refuses unrelated redirects", async () => {
+  for (const path of ["#settings/usage", "#settings/profile", "#settings/usage?other", "#settings/usage/"]) {
+    const w = worker({open: tab => { tab.url = redirect + path; }});
+    await w.click();
+    assert.deepEqual(w.sent[0]?.payload.rows, path === "#settings/usage" ? rows : null);
+  }
+});
+
 test("initial about:blank is only provisional with an exact pending URL", async () => {
   const w = worker({
     open: tab => Object.assign(tab, { pendingUrl: start, url: "about:blank", status: "loading" }),

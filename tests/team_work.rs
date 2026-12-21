@@ -1,0 +1,783 @@
+//! Isolated CLI and fake workers. The only child commands are a synthetic
+//! Python adapter, the engine's private reply validator and the test binary.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const ADAPTER: &str = r#"
+from pathlib import Path
+import json,os,sys,time
+base = Path(__file__).parent
+name = sys.argv[1]
+def record(kind):
+    # One marker per process avoids racing appends from parallel Windows workers.
+    (base/f"{kind}.{name}.{os.getpid()}.{time.monotonic_ns()}").touch(exist_ok=False)
+if name=="meter":
+    record("polls")
+    print(json.dumps(dict(version=1,observed_at=int(time.time()),windows={
+        "week":dict(remaining_bps=8000,reset_at=int(Path(__file__).stat().st_mtime)+3600)})))
+    sys.exit()
+if "--probe" in sys.argv:
+    record("probes")
+    if (base/(name+".offline")).exists():
+        print('{"version":1,"state":"unavailable","evidence":"worker_unavailable"}')
+    else:
+        print('{"version":1,"state":"available","evidence":"worker_ready"}')
+    sys.exit()
+request = json.load(sys.stdin)
+message = json.loads(request["files"]["request.json"])["message"]
+assert request["role"]=="writer" and message.startswith("PRIVATE_REQUEST_")
+record("calls")
+(base/(name+".started")).touch()
+if (base/"barrier").exists() or (base/(name+".wait")).exists():
+    end=time.monotonic()+20
+    while not (base/"release").exists():
+        if time.monotonic() > end: sys.exit(77)
+        time.sleep(.01)
+if (base/(name+".lost")).exists():
+    print('{"version":1,"status":"uncertain","stage":"transport"}')
+    sys.exit(70)
+if (base/(name+".paused")).exists():
+    print('{"version":1,"status":"quota_paused"}')
+    sys.exit(75)
+body=dict(answer="PRIVATE_ANSWER_"+name,action="pause")
+if (base/(name+".bad")).exists(): body["shell"]="PRIVATE_COMMAND"
+print(json.dumps(dict(brief="PRIVATE_TRACE",edits={"answer.json":json.dumps(body)})))
+"#;
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    pool: Value,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("PRIVATE_SOURCE.py");
+        fs::write(&path, ADAPTER).unwrap();
+        let py = if cfg!(windows) { "python" } else { "python3" };
+        let command = |name: &str| json!([py, "-B", "-I", "-S", path, name]);
+        let worker = |name: &str, group: &str| json!({"group":group,"units":1,"context_bytes":65536,"probe":true,"command":command(name)});
+        let pool = json!({"version":1,"default":"a",
+            "groups":{"l":{"billing":"local","limit":20,"slots":1},
+                      "r":{"billing":"local","limit":20,"slots":1},
+                      "plan":{"billing":"subscription","limit":10,"slots":1,"windows":["week"]},
+                      "cash":{"billing":"api","limit":10,"slots":1}},
+            "windows":{"week":{"kind":"observed","limit":10,"max_age_seconds":120}},
+            "collectors":{"counter":{"command":command("meter"),"windows":["week"]}},
+            "resources":{"a":worker("a","l"),"b":worker("b","r"),"c":worker("c","l"),
+                         "plan":worker("plan","plan"),"cash":worker("cash","cash"),
+                         "off":worker("off","l"),"reader":worker("reader","r")},
+            "actions":{"a":{"writer":"a"},"b":{"writer":"b"},"c":{"writer":"c"},
+                       "plan":{"writer":"plan"},"cash":{"writer":"cash"},"off":{"writer":"off"},
+                       "combined":{"writer":"reader","readers":["b"]}}
+        });
+        Self { dir, pool }
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+    fn write(&self, name: &str, data: &str) {
+        fs::write(self.path(name), data).unwrap()
+    }
+    fn init(&self) {
+        self.write("pool.json", &self.pool.to_string());
+        self.ok(&["init", "--share-all"]);
+    }
+    fn events(&self, kind: &str) -> Vec<String> {
+        let prefix = format!("{kind}.");
+        let mut workers = fs::read_dir(self.dir.path())
+            .unwrap()
+            .filter_map(|entry| {
+                let name = entry.unwrap().file_name();
+                Some(
+                    name.to_str()?
+                        .strip_prefix(&prefix)?
+                        .split_once('.')?
+                        .0
+                        .to_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        workers.sort();
+        workers
+    }
+    fn child(&self, args: &[&str], input: Option<Value>) -> Child {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.dir.path())
+            .arg("team")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(data) = input {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(data.to_string().as_bytes())
+                .unwrap();
+        }
+        child
+    }
+    fn result(out: Output, success: bool) -> Value {
+        for bytes in [&out.stdout, &out.stderr] {
+            assert!(
+                !String::from_utf8_lossy(bytes).contains("PRIVATE"),
+                "private data leaked"
+            );
+        }
+        assert_eq!(out.status.success(), success, "{out:?}");
+        if success {
+            serde_json::from_slice(&out.stdout).unwrap()
+        } else {
+            Value::Null
+        }
+    }
+    fn ok(&self, args: &[&str]) -> Value {
+        Self::result(self.child(args, None).wait_with_output().unwrap(), true)
+    }
+    fn error(&self, args: &[&str]) {
+        Self::result(self.child(args, None).wait_with_output().unwrap(), false);
+    }
+    fn send(&self, id: &str, from: &str, to: &str, parent: Option<&str>) {
+        let mut args = vec!["send", "--id", id, "--from", from, "--to", to];
+        if let Some(reply) = parent {
+            args.extend(["--reply-to", reply]);
+        }
+        let body = json!({"text":format!("PRIVATE_REQUEST_{id}")});
+        Self::result(
+            self.child(&args, Some(body)).wait_with_output().unwrap(),
+            true,
+        );
+    }
+    fn wait_for(&self, file: &str) {
+        let start = Instant::now();
+        while !self.path(file).exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "timeout waiting for {file}"
+            );
+            thread::sleep(Duration::from_millis(15));
+        }
+    }
+    fn state(&self) -> PathBuf {
+        let status = self.ok(&["status"]);
+        self.path(".spool/team")
+            .join(status["pool_sha256"].as_str().unwrap())
+            .join("state.json")
+    }
+}
+
+const WORK: &[&str] = &[
+    "work", "--agent", "a,b", "--live", "--jobs", "2", "--limit", "2",
+];
+
+#[test]
+fn parallel_claims_exclude_other_passes_and_single_responses_without_duplicate_dispatch() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    f.send("two", "operator", "b", None);
+    f.write("barrier", "");
+    let pass = f.child(WORK, None);
+    f.wait_for("a.started");
+    f.wait_for("b.started");
+    assert_eq!(f.events("calls"), ["a", "b"]);
+    f.error(&["respond", "--id", "one", "--live"]);
+    let peer = f.ok(WORK);
+    assert_eq!(peer["verified"], 0);
+    assert_eq!(peer["held"], 2);
+    f.write("release", "");
+    let result = Fixture::result(pass.wait_with_output().unwrap(), true);
+    assert_eq!(result["attempted"], 2);
+    assert_eq!(result["verified"], 2);
+    assert_eq!(result["units"], 2);
+    assert_eq!(result["held"], 0);
+    assert_eq!(f.ok(WORK)["eligible"], 0);
+    assert_eq!(
+        f.ok(&["respond", "--id", "one", "--live"])["status"],
+        "verified"
+    );
+    assert_eq!(f.events("calls"), ["a", "b"]);
+    let status = f.ok(&["status"]);
+    assert_eq!(status["messages"].as_array().unwrap().len(), 4);
+    for id in ["one", "two"] {
+        let messages = status["messages"].as_array().unwrap();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["id"] == id && m["acknowledged_at"].is_u64())
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["reply_to"] == id && m["receipt"]["units"] == 1)
+        );
+    }
+}
+
+#[test]
+fn worker_authored_replies_imported_agents_and_acknowledged_requests_never_start_work() {
+    let mut f = Fixture::new();
+    f.pool["resources"]["off"]["disabled"] = json!(true);
+    f.init();
+    f.write("import.json",&json!({"version":1,"agents":[{"id":"outside","role":"agent","provider":"custom","channel":"external"}]}).to_string());
+    let preview = f.ok(&["import", "import.json"]);
+    f.ok(&[
+        "import",
+        "import.json",
+        "--expect",
+        preview["preview_sha256"].as_str().unwrap(),
+    ]);
+    f.send("outside", "operator", "outside", None);
+    f.send("leader", "operator", "leader", None);
+    f.send("thirdparty", "outside", "a", None);
+    f.send("worker", "b", "a", None);
+    f.send("inbound", "a", "operator", None);
+    f.send("thread", "operator", "a", Some("inbound"));
+    f.send("done", "operator", "b", None);
+    f.ok(&["ack", "--agent", "b", "--id", "done"]);
+    assert_eq!(f.ok(WORK)["eligible"], 0);
+    f.send("approved", "operator", "a", None);
+    for name in [
+        "a,off",
+        "a,leader",
+        "a,outside",
+        "a,operator",
+        "a,absent",
+        "a,a",
+    ] {
+        f.error(&["work", "--agent", name, "--live"]);
+    }
+    for args in [
+        vec!["work", "--agent", "a"],
+        vec!["work", "--live"],
+        vec!["work", "--live", "--agent", "a", "--jobs", "0"],
+        vec!["work", "--live", "--agent", "a", "--jobs", "9"],
+        vec!["work", "--live", "--agent", "a", "--limit", "0"],
+        vec!["work", "--live", "--agent", "a", "--limit", "33"],
+        vec!["work", "--live", "--agent", "a", "--rolling-return", "week"],
+        vec![
+            "work",
+            "--live",
+            "--agent",
+            "a",
+            "--all-in",
+            "--rolling-return",
+            "absent",
+        ],
+        vec!["--expect-pool", "stale", "work", "--live", "--agent", "a"],
+    ] {
+        f.error(&args);
+    }
+    let revision = f.ok(&["status"])["revision"].to_string();
+    f.ok(&["sharing", "local", "--revision", &revision]);
+    f.error(WORK);
+    assert!(
+        f.events("calls").is_empty()
+            && f.events("probes").is_empty()
+            && f.events("polls").is_empty()
+    );
+}
+
+#[test]
+fn access_and_meter_gates_apply_before_any_private_request_can_leave() {
+    let f = Fixture::new();
+    f.init();
+    for name in ["cash", "plan", "reader"] {
+        f.send(name, "operator", name, None);
+    }
+    let restricted = f.ok(&["work", "--agent", "cash,plan,reader", "--live"]);
+    assert_eq!(restricted["held"], 3);
+    assert_eq!(restricted["units"], 0);
+    assert!(
+        f.events("calls").is_empty()
+            && f.events("probes").is_empty()
+            && f.events("polls").is_empty()
+    );
+    let paid = f.ok(&[
+        "work",
+        "--agent",
+        "cash,plan",
+        "--live",
+        "--all-in",
+        "--rolling-return",
+        "week",
+    ]);
+    assert_eq!(paid["held"], 1);
+    assert_eq!(paid["verified"], 1);
+    assert_eq!(f.events("calls"), ["plan"]);
+    assert_eq!(f.events("polls"), ["meter"]);
+    assert!(f.events("probes").iter().all(|id| id == "plan"));
+    let explicit = f.ok(&["work", "--agent", "cash", "--live", "--allow", "api"]);
+    assert_eq!(explicit["verified"], 1);
+    assert_eq!(f.events("calls"), ["cash", "plan"]);
+}
+
+#[test]
+fn a_slow_worker_does_not_block_a_free_independent_slot() {
+    let f = Fixture::new();
+    f.init();
+    f.send("first", "operator", "a", None);
+    f.send("second", "operator", "b", None);
+    f.send("third", "operator", "b", None);
+    f.write("a.wait", "");
+    let pass = f.child(&["work", "--agent", "a,b", "--jobs", "2", "--live"], None);
+    f.wait_for("a.started");
+    let start = Instant::now();
+    while f.events("calls").len() < 3 && start.elapsed() < Duration::from_secs(8) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let overlap = f.events("calls");
+    f.write("release", "");
+    let out = Fixture::result(pass.wait_with_output().unwrap(), true);
+    assert_eq!(overlap, ["a", "b", "b"]);
+    assert_eq!(out["verified"], 3);
+    assert_eq!(out["units"], 3);
+}
+
+#[test]
+fn bounded_passes_use_an_open_group_while_respecting_a_shared_account_slot() {
+    let f = Fixture::new();
+    f.init();
+    f.send("aa", "operator", "a", None);
+    f.send("ab", "operator", "c", None);
+    f.send("zz", "operator", "b", None);
+    f.write("barrier", "");
+    let args = [
+        "work", "--agent", "a,b,c", "--live", "--jobs", "8", "--limit", "2",
+    ];
+    let pass = f.child(&args, None);
+    f.wait_for("a.started");
+    f.wait_for("b.started");
+    assert!(!f.path("c.started").exists());
+    f.write("release", "");
+    let out = Fixture::result(pass.wait_with_output().unwrap(), true);
+    assert_eq!(out["deferred"], 1);
+    assert_eq!(out["verified"], 2);
+    assert_eq!(f.ok(&args)["verified"], 1);
+    assert_eq!(f.events("calls"), ["a", "b", "c"]);
+}
+
+#[test]
+fn missing_local_deliveries_are_restored_only_from_intact_completed_turns() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    f.send("two", "operator", "b", None);
+    let state = f.state();
+    let before = fs::read(&state).unwrap();
+    let pass = f.ok(WORK);
+    let rows = pass["results"].as_array().unwrap();
+    let first = rows.iter().find(|row| row["message_id"] == "one").unwrap();
+    let dir = f.path(".spool/runs").join(first["id"].as_str().unwrap());
+    fs::write(dir.join("candidate/answer.json"), "PRIVATE_TAMPER").unwrap();
+    fs::write(state, before).unwrap();
+    let probes = f.events("probes");
+    let pending = f.ok(&["status"]);
+    f.error(&[
+        "work",
+        "--live",
+        "--agent",
+        "b",
+        "--message",
+        "two",
+        "--revision",
+        "1",
+    ]);
+    f.error(&["work", "--live", "--agent", "b", "--message", "two,missing"]);
+    assert_eq!(pending, f.ok(&["status"]));
+    let restored = f.ok(WORK);
+    assert_eq!(restored["restored"], 1);
+    assert_eq!(restored["held"], 1);
+    assert_eq!(restored["units"], 0);
+    assert_eq!(restored["attempted"], 0);
+    assert_eq!(f.ok(WORK)["attempted"], 0);
+    assert_eq!(f.ok(&["recover"])["restored"], 0);
+    assert_eq!(f.events("calls"), ["a", "b"]);
+    assert_eq!(f.events("probes"), probes);
+}
+
+#[test]
+fn uncertain_or_failed_attempts_are_never_replayed_or_promoted_to_verified() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    f.send("two", "operator", "b", None);
+    f.write("a.lost", "");
+    f.write("b.bad", "");
+    let pass = f.ok(WORK);
+    assert_eq!(pass["verified"], 0);
+    assert_eq!(pass["units"], 2);
+    assert_eq!(pass["held"], 2);
+    assert!(
+        pass["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["status"] == "uncertain")
+    );
+    let probes = f.events("probes");
+    let retry = f.ok(WORK);
+    assert_eq!(retry["attempted"], 0);
+    assert_eq!(retry["held"], 2);
+    assert_eq!(retry["units"], 0);
+    assert_eq!(f.events("probes"), probes);
+    let ledger: Value =
+        serde_json::from_slice(&fs::read(f.path(".spool/capacity.json")).unwrap()).unwrap();
+    assert_eq!(ledger["pending"].as_object().unwrap().len(), 1);
+    assert_eq!(f.events("calls"), ["a", "b"]);
+    assert_eq!(f.ok(&["status"])["messages"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn sharing_revocation_stops_later_admissions_and_new_messages_wait_for_another_pass() {
+    let f = Fixture::new();
+    f.init();
+    f.send("a", "operator", "a", None);
+    f.send("b", "operator", "b", None);
+    f.write("barrier", "");
+    let pass = f.child(&["work", "--jobs", "1", "--agent", "a,b", "--live"], None);
+    f.wait_for("a.started");
+    f.send("later", "operator", "b", None);
+    let revision = f.ok(&["status"])["revision"].to_string();
+    f.ok(&["sharing", "local", "--revision", &revision]);
+    f.write("release", "");
+    let result = Fixture::result(pass.wait_with_output().unwrap(), true);
+    assert_eq!(result["eligible"], 2);
+    assert_eq!(result["deferred"], 1);
+    assert_eq!(result["verified"], 1);
+    assert_eq!(f.events("calls"), ["a"]);
+    assert!(f.events("probes").iter().all(|name| name == "a"));
+    f.error(WORK);
+}
+
+#[test]
+fn an_interrupted_mailbox_commit_is_charged_once_and_recoverable_offline() {
+    let f = Fixture::new();
+    f.init();
+    f.send("first", "operator", "a", None);
+    f.write("barrier", "");
+    let path = f.state();
+    let pass = f.child(WORK, None);
+    f.wait_for("a.started");
+    let guard = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(path.with_file_name("team.lock"))
+        .unwrap();
+    guard.try_lock().unwrap();
+    f.write("release", "");
+    let result = Fixture::result(pass.wait_with_output().unwrap(), true);
+    drop(guard);
+    assert_eq!(result["verified"], 0);
+    assert_eq!(result["held"], 1);
+    assert_eq!(result["units"], 1);
+    assert_eq!(result["results"][0]["reason"], "delivery_pending");
+    assert_eq!(f.ok(&["recover"])["restored"], 1);
+    assert_eq!(f.ok(WORK)["eligible"], 0);
+    assert_eq!(f.events("calls"), ["a"]);
+}
+
+#[test]
+fn losing_a_run_directory_never_clears_the_durable_claim() {
+    let f = Fixture::new();
+    f.init();
+    f.send("first", "operator", "a", None);
+    f.write("a.bad", "");
+    let first = f.ok(WORK);
+    assert_eq!(first["held"], 1);
+    let run = first["results"][0]["id"].as_str().unwrap();
+    let marker = f.state().with_file_name(format!("{run}.claim.json"));
+    let receipt = fs::read_to_string(&marker).unwrap();
+    assert!(!receipt.contains("PRIVATE"));
+    fs::rename(f.path(".spool/runs").join(run), f.path("detached")).unwrap();
+    let probes = f.events("probes");
+    let retry = f.ok(WORK);
+    assert_eq!(retry["held"], 1);
+    assert_eq!(retry["results"][0]["reason"], "claimed");
+    f.error(&["respond", "--id", "first", "--live"]);
+    f.error(&["respond", "--id", "first", "--live", "--resume"]);
+    assert_eq!(f.events("calls"), ["a"]);
+    assert_eq!(f.events("probes"), probes);
+}
+
+#[test]
+fn independent_workers_cannot_overdraw_a_single_shared_window() {
+    let mut f = Fixture::new();
+    f.pool["windows"]["shared"] = json!({"kind":"expires","limit":1,"expires_at":u64::MAX});
+    f.pool["groups"]["l"]["windows"] = json!(["shared"]);
+    f.pool["resources"]["b"]["windows"] = json!(["shared"]);
+    f.init();
+    f.send("one", "operator", "a", None);
+    f.send("two", "operator", "b", None);
+    let result = f.ok(&[
+        "work", "--jobs", "2", "--live", "--all-in", "--agent", "a,b",
+    ]);
+    assert_eq!(result["units"], 1);
+    assert_eq!(result["verified"], 1);
+    assert_eq!(result["held"], 1);
+    assert_eq!(f.ok(WORK)["units"], 0);
+    assert_eq!(f.events("calls").len(), 1);
+    let ledger: Value =
+        serde_json::from_slice(&fs::read(f.path(".spool/capacity.json")).unwrap()).unwrap();
+    assert_eq!(ledger["usage"]["shared"]["used"], 1);
+    assert_eq!(ledger["pending"], json!({}));
+}
+
+#[test]
+fn a_changed_claim_blocks_both_recovery_paths_even_with_a_valid_candidate() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    let state = f.state();
+    let before = fs::read(&state).unwrap();
+    let first = f.ok(WORK);
+    let run = first["results"][0]["id"].as_str().unwrap();
+    fs::write(
+        state.with_file_name(format!("{run}.claim.json")),
+        r#"{"version":1,"binding":"PRIVATE_CHANGED"}"#,
+    )
+    .unwrap();
+    fs::write(state, before).unwrap();
+    let retry = f.ok(WORK);
+    assert_eq!(retry["held"], 1);
+    assert_eq!(retry["attempted"], 0);
+    assert_eq!(retry["restored"], 0);
+    assert_eq!(retry["results"][0]["reason"], "unverified_receipt");
+    assert_eq!(f.ok(&["recover"])["held"], 1);
+    assert_eq!(f.events("calls"), ["a"]);
+}
+
+#[test]
+fn a_quota_stop_never_substitutes_another_selected_worker() {
+    let f = Fixture::new();
+    f.init();
+    f.send("first", "operator", "a", None);
+    f.write("a.paused", "");
+    let result = f.ok(&["work", "--agent", "a,b", "--live", "--all-in"]);
+    assert_eq!(result["held"], 1);
+    assert_eq!(result["units"], 1);
+    assert_eq!(result["verified"], 0);
+    assert_eq!(f.ok(WORK)["attempted"], 0);
+    assert_eq!(f.events("calls"), ["a"]);
+    assert!(f.events("probes").iter().all(|name| name == "a"));
+}
+
+#[test]
+fn hold_details_are_bounded_and_do_not_consume_the_new_request_allowance() {
+    let mut f = Fixture::new();
+    f.pool["resources"]["cash"]["probe"] = json!(false);
+    f.init();
+    f.send("last", "operator", "a", None);
+    let path = f.state();
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for n in 0..40 {
+        state["messages"][format!("held{n}")] = json!({"from":"operator","to":"cash","at":1,
+            "acknowledged_at":null,"reply_to":null,"text":"PRIVATE_REQUEST_held"});
+    }
+    fs::write(path, state.to_string()).unwrap();
+    let report = f.ok(&[
+        "work", "--agent", "a,cash", "--live", "--allow", "api", "--limit", "1",
+    ]);
+    assert_eq!(report["eligible"], 41);
+    assert_eq!(report["verified"], 1);
+    assert_eq!(report["held"], 40);
+    assert_eq!(report["omitted"], 8);
+    assert_eq!(report["results"].as_array().unwrap().len(), 33);
+    assert_eq!(report["results"][0]["reason"], "probe_required");
+    assert_eq!(f.events("calls"), ["a"]);
+}
+
+#[test]
+fn a_reviewed_revision_and_exact_message_subset_exclude_other_pending_operator_messages() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    f.send("two", "operator", "a", None);
+    let stale = f.ok(&["status"])["revision"].to_string();
+    f.send("three", "operator", "b", None);
+    let status = f.ok(&["status"]);
+    let revision = status["revision"].to_string();
+    let pool = status["pool_sha256"].as_str().unwrap();
+    f.error(&[
+        "--expect-pool",
+        pool,
+        "work",
+        "--agent",
+        "a,b",
+        "--revision",
+        &stale,
+        "--message",
+        "one",
+        "--live",
+    ]);
+    assert!(f.events("probes").is_empty() && f.events("calls").is_empty());
+    let args = [
+        "--expect-pool",
+        pool,
+        "work",
+        "--agent",
+        "a,b",
+        "--revision",
+        &revision,
+        "--message",
+        "two",
+        "--live",
+    ];
+    let selected = f.ok(&args);
+    assert_eq!(selected["eligible"], 1);
+    assert_eq!(selected["verified"], 1);
+    assert_eq!(selected["revision"], status["revision"]);
+    assert_eq!(selected["results"][0]["message_id"], "two");
+    f.error(&args);
+    assert_eq!(f.events("calls"), ["a"]);
+    let latest = f.ok(&["status"])["revision"].to_string();
+    let rest = f.ok(&[
+        "work",
+        "--agent",
+        "a,b",
+        "--revision",
+        &latest,
+        "--message",
+        "one,three",
+        "--limit",
+        "2",
+        "--live",
+    ]);
+    assert_eq!(rest["eligible"], 2);
+    assert_eq!(rest["verified"], 2);
+    assert_eq!(f.events("calls"), ["a", "a", "b"]);
+}
+
+#[test]
+fn invalid_review_selections_cannot_release_an_eligible_sibling_or_touch_a_collector() {
+    let f = Fixture::new();
+    f.init();
+    f.send("good", "operator", "plan", None);
+    f.send("more", "operator", "plan", None);
+    f.send("other", "operator", "b", None);
+    f.send("acked", "operator", "plan", None);
+    f.ok(&["ack", "--agent", "plan", "--id", "acked"]);
+    f.send("worker", "b", "plan", None);
+    f.send("prior", "plan", "operator", None);
+    f.send("thread", "operator", "plan", Some("prior"));
+    let status = f.ok(&["status"]);
+    let revision = status["revision"].to_string();
+    let dir = f.state().parent().unwrap().to_owned();
+    let count = || fs::read_dir(&dir).unwrap().count();
+    let before = count();
+    for id in [
+        "good,absent",
+        "good,good",
+        "good,worker",
+        "good,thread",
+        "good,other",
+        "good,acked",
+        "good,",
+        "",
+    ] {
+        f.error(&[
+            "work",
+            "--agent",
+            "plan",
+            "--revision",
+            &revision,
+            "--message",
+            id,
+            "--live",
+            "--all-in",
+        ]);
+    }
+    f.error(&[
+        "work",
+        "--agent",
+        "plan",
+        "--message",
+        "good",
+        "--message",
+        "more",
+        "--limit",
+        "1",
+        "--live",
+        "--all-in",
+    ]);
+    f.error(&[
+        "work",
+        "--agent",
+        "plan",
+        "--message",
+        "good",
+        "--revision",
+        "0",
+        "--live",
+        "--all-in",
+    ]);
+    f.error(&[
+        "work",
+        "--agent",
+        "plan",
+        "--message",
+        "good",
+        "--revision",
+        "1",
+        "--live",
+        "--all-in",
+    ]);
+    assert_eq!(count(), before);
+    assert_eq!(f.ok(&["status"]), status);
+    assert!(!f.path(".spool/runs").exists());
+    assert!(
+        f.events("probes").is_empty()
+            && f.events("polls").is_empty()
+            && f.events("calls").is_empty()
+    );
+}
+
+#[test]
+fn a_damaged_prior_turn_does_not_disable_an_independent_unstarted_request() {
+    let f = Fixture::new();
+    f.init();
+    f.send("first", "operator", "a", None);
+    f.write("a.bad", "");
+    let first = f.ok(WORK);
+    let run = first["results"][0]["id"].as_str().unwrap();
+    let turn = f.path(".spool/runs").join(run);
+    fs::rename(&turn, f.path("detached")).unwrap();
+    fs::write(&turn, "PRIVATE_INVALID_TURN").unwrap();
+    f.send("second", "operator", "b", None);
+    let pass = f.ok(WORK);
+    assert_eq!(pass["verified"], 1);
+    assert_eq!(pass["held"], 1);
+    assert_eq!(pass["results"][0]["reason"], "invalid_state");
+    assert_eq!(f.ok(&["recover"])["held"], 1);
+    assert_eq!(f.events("calls"), ["a", "b"]);
+}
+
+#[test]
+fn a_declined_probe_is_retryable_and_an_older_hold_does_not_starve_other_requests() {
+    let f = Fixture::new();
+    f.init();
+    f.send("first", "operator", "a", None);
+    f.write("a.offline", "");
+    let out = f.ok(WORK);
+    assert_eq!(out["held"], 1);
+    assert!(f.events("calls").is_empty());
+    fs::remove_file(f.path("a.offline")).unwrap();
+    f.write("a.lost", "");
+    assert_eq!(f.ok(WORK)["held"], 1);
+    f.send("second", "operator", "b", None);
+    let pass = f.ok(&["work", "--live", "--agent", "a,b", "--limit", "1"]);
+    assert_eq!(pass["verified"], 1);
+    assert_eq!(pass["held"], 1);
+    assert_eq!(f.events("calls"), ["a", "b"]);
+}

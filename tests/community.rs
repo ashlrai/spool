@@ -1,0 +1,473 @@
+//! Exercise the same CLI as the desktop, with disposable offline accounts.
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+const CASES: &str = "examples/community/cases.json";
+const SEEDS: &str = include_str!("../examples/community/cases.json");
+
+fn invoke(root: &Path, args: &[&str], expected: i32) -> Vec<u8> {
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(expected), "{args:?} {out:?}");
+    if expected == 2 {
+        assert!(out.stdout.is_empty(), "partial export {args:?}");
+    }
+    out.stdout
+}
+
+fn cli(root: &Path, args: &[&str]) -> Value {
+    serde_json::from_slice(&invoke(root, args, 0)).unwrap()
+}
+
+fn first_open() -> Option<String> {
+    let seeds: Value = serde_json::from_str(SEEDS).unwrap();
+    seeds
+        .as_object()?
+        .iter()
+        .find(|(_, v)| v.is_null())
+        .map(|(k, _)| k.clone())
+}
+
+#[test]
+fn every_challenge_runs_offline_and_published_cases_replay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let seeds: Value = serde_json::from_str(SEEDS).unwrap();
+    let list = cli(root, &["community", "list"]);
+    let items = list["challenges"].as_array().unwrap();
+    assert_eq!(items.len(), seeds.as_object().unwrap().len());
+    assert!(items.len() >= 15);
+    let mut covered = 0;
+    for item in items {
+        let id = item["id"].as_str().unwrap();
+        let values = &seeds[id];
+        if values.is_null() {
+            assert_eq!(item["status"], "open");
+        } else {
+            assert_eq!(item["status"], "covered");
+            covered += 1;
+            fs::write(
+                root.join("case.json"),
+                json!({"version":1,"challenge":id,"values":values}).to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                cli(root, &["community", "check", "case.json"])["values"],
+                *values
+            );
+            invoke(root, &["community", "check", "case.json", "--patch"], 2);
+            invoke(root, &["community", "prepare", id, "work"], 2);
+            assert!(!root.join("work").exists());
+        }
+        // Even an explicit --pool cannot make demo call another worker.
+        let record = cli(root, &["--pool", "absent", "community", "demo", id]);
+        assert_eq!(record["challenge"], id);
+        assert_eq!(record["case_sha256"].as_str().unwrap().len(), 64);
+        assert_ne!(record["evidence"]["before"], record["evidence"]["after"]);
+        assert_eq!(record.as_object().unwrap().len(), 5);
+    }
+    assert!(covered >= 2);
+    assert_eq!(list["covered"], covered);
+    assert_eq!(list["open"], items.len() - covered);
+    assert!(!root.join(".spool").exists());
+}
+
+#[test]
+fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "alias-1"]);
+    fs::write(root.join("input"), record.to_string()).unwrap();
+    let check = ["community", "check", "input"];
+    assert_eq!(cli(root, &check), record);
+    for (key, bad) in [
+        ("case_sha256", json!("forged")),
+        (
+            "evidence",
+            json!({"before":[5,2],"after":[5,3],"change":"test","shared_units":[0,0]}),
+        ),
+        ("challenge", json!("../alias-1")),
+        ("verify", json!(["untrusted-program"])),
+        ("version", json!(2)),
+    ] {
+        let mut changed = record.clone();
+        changed[key] = bad;
+        fs::write(root.join("input"), changed.to_string()).unwrap();
+        invoke(root, &check, 2);
+    }
+    for data in [
+        r#"{"version":1,"challenge":"alias-1","values":[1,2,1,3]}"#,
+        r#"{"version":1,"challenge":"alias-1","values":[1,2,1,4],"values":[1,2,1,4]}"#,
+        r#"{"version":1,"challenge":"alias-1","values":[1.0,2,1,4]}"#,
+        r#"{"version":1,"challenge":"alias-1","values":[true,2,1,4]}"#,
+        r#"{"version":1,"challenge":"alias-1","values":[1,2,1,4,0]}"#,
+        r#"{"version":1,"challenge":"alias-1","values":[1,2,1,256]}"#,
+        r#"[1,"alias-1",[1,2,1,4]]"#,
+        &format!("{record}{}", " ".repeat(4096)),
+    ] {
+        fs::write(root.join("input"), data).unwrap();
+        invoke(root, &check, 2);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("input"), root.join("linked")).unwrap();
+        fs::write(root.join("input"), record.to_string()).unwrap();
+        invoke(root, &["community", "check", "linked"], 2);
+    }
+}
+
+#[test]
+fn offline_queue_to_replayable_one_line_git_patch() {
+    // A fully covered edition keeps demo and check, and has no job to publish.
+    let Some(id) = first_open() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let start = [
+        "community",
+        "prepare",
+        &id,
+        "private workspace",
+        "--budget",
+        "1",
+    ];
+    let prepared = cli(root, &start);
+    assert_eq!(prepared["offline"], true);
+    assert_eq!(prepared["budget"], 1);
+    assert_eq!(prepared["resources"], json!(["search"]));
+    invoke(root, &start, 2);
+    let pool = prepared["pool"].as_str().unwrap();
+    let mission = prepared["mission"].as_str().unwrap();
+    let job = prepared["job"].as_str().unwrap();
+    assert!(!root.join("private workspace/.spool").exists());
+    let inspection = cli(root, &["--pool", pool, "queue", "inspect", mission]);
+    let submit = [
+        "--pool",
+        pool,
+        "queue",
+        "add",
+        mission,
+        "--id",
+        job,
+        "--expect-input",
+        inspection["input_sha256"].as_str().unwrap(),
+        "--expect-definition",
+        inspection["definition_sha256"].as_str().unwrap(),
+        "--expect-pool",
+        inspection["pool_sha256"].as_str().unwrap(),
+    ];
+    assert_eq!(cli(root, &submit)["accepted"], true);
+    assert_eq!(cli(root, &submit)["duplicate"], true);
+    let export = ["--pool", pool, "community", "export", job];
+    invoke(root, &export, 2);
+    let work = ["--pool", pool, "queue", "work", "--live", "--learn"];
+    assert_eq!(cli(root, &work)["units"], 1);
+    assert_eq!(cli(root, &work)["finished"], 0);
+    let record = cli(root, &export);
+    assert_eq!(record, cli(root, &["community", "demo", &id]));
+    assert!(!record.to_string().contains("private"));
+    fs::write(root.join("case.json"), record.to_string()).unwrap();
+    let diff = invoke(
+        root,
+        &["--pool", pool, "community", "export", job, "--patch"],
+        0,
+    );
+    assert_eq!(
+        invoke(root, &["community", "check", "case.json", "--patch"], 0),
+        diff
+    );
+    assert!(!String::from_utf8_lossy(&diff).contains("private"));
+    fs::create_dir_all(root.join("examples/community")).unwrap();
+    fs::write(root.join(CASES), SEEDS.replace("\r\n", "\n")).unwrap();
+    fs::write(root.join("case.patch"), diff).unwrap();
+    let applied = Command::new("git")
+        .args([
+            "-c",
+            "core.autocrlf=false",
+            "apply",
+            "--no-index",
+            "case.patch",
+        ])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(applied.status.success(), "{applied:?}");
+    let mut expected: Value = serde_json::from_str(SEEDS).unwrap();
+    expected[&id] = record["values"].clone();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(root.join(CASES)).unwrap()).unwrap(),
+        expected
+    );
+    // A valid-looking replacement outside the original receipt is not exportable.
+    let file = root.join(format!(
+        "private workspace/.spool/runs/q-{job}/candidate/case-{id}.json"
+    ));
+    fs::write(file, "[]").unwrap();
+    invoke(root, &export, 2);
+}
+
+#[test]
+fn user_selected_workers_can_hand_off_and_leave_no_account_data_in_a_case() {
+    let Some(id) = first_open() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    // A local test double for a clean quota stop. The backup is the same
+    // real compiled search worker used by demo. No provider is contacted.
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let stop = r#"import json,sys
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1,state="available",evidence="worker_ready")))
+    sys.exit(0)
+r = json.load(sys.stdin)
+if len(r["files"])!=1 or list(r["files"].values())!=["[]\n"]:
+    sys.exit(2)
+print(json.dumps(dict(version=1,status="quota_paused")))
+sys.exit(75)"#;
+    let pool = json!({
+        "version":1,"default":"primary",
+        "groups":{
+            "priv-a":{"slots":1,"limit":2,"billing":"subscription","expires_at":4102444800_u64},
+            "priv-b":{"slots":1,"limit":2,"billing":"local"}
+        },
+        "resources":{
+            "priv-first":{"group":"priv-a","command":[python,"-I","-S","-c",stop],"probe":true,"units":1,"context_bytes":8192},
+            "priv-other":{"group":"priv-b","command":[env!("CARGO_BIN_EXE_spool"),"community","search",id],"probe":true,"units":1,"context_bytes":8192}
+        },
+        "actions":{"primary":{"writer":"priv-first"},"alternate":{"writer":"priv-other"}}
+    });
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    for bad in ["priv-first,priv-first", "missing", ""] {
+        invoke(
+            root,
+            &["community", "prepare", &id, "work", "--resource", bad],
+            2,
+        );
+        assert!(!root.join("work").exists());
+    }
+    let prepared = cli(
+        root,
+        &[
+            "community",
+            "prepare",
+            &id,
+            "work",
+            "--resource",
+            "priv-first,priv-other",
+            "--budget",
+            "2",
+        ],
+    );
+    assert_eq!(prepared["offline"], false);
+    assert!(!root.join("work/pool.json").exists());
+    assert!(!root.join(".spool").exists());
+    let job = "priv-contribution";
+    cli(root, &["queue", "add", "work/mission.json", "--id", job]);
+    let report = cli(root, &["queue", "work", "--all-in", "--live"]);
+    let job_report = &report["jobs"][0];
+    assert_eq!(job_report["status"], "verified", "{report}");
+    assert_eq!(job_report["handoffs"], 1, "{report}");
+    assert_eq!(job_report["units"], 2);
+    assert_eq!(job_report["writer"], "priv-other");
+    assert_eq!(cli(root, &["usage"])["pending"], json!({}));
+    let case = cli(root, &["community", "export", job]);
+    assert!(!case.to_string().contains("priv-"));
+    assert_eq!(case, cli(root, &["community", "demo", &id]));
+}
+
+#[test]
+fn one_direct_mission_leaves_an_unrelated_queue_job_alone_and_never_overwrites_an_export() {
+    let Some(id) = first_open() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let prepared = cli(
+        root,
+        &["community", "prepare", &id, "private", "--budget", "1"],
+    );
+    let pool = prepared["pool"].as_str().unwrap();
+    let mission = prepared["mission"].as_str().unwrap();
+    cli(
+        root,
+        &["--pool", pool, "queue", "add", mission, "--id", "other"],
+    );
+    let run = cli(
+        root,
+        &["--pool", pool, "run", mission, "--id", "once", "--live"],
+    );
+    assert_eq!(run["status"], "verified");
+    assert_eq!(
+        cli(root, &["--pool", pool, "queue", "status", "other"])["status"],
+        "queued"
+    );
+    let export = [
+        "--pool",
+        pool,
+        "community",
+        "export",
+        "once",
+        "--mission",
+        mission,
+        "--out",
+        "mine.json",
+    ];
+    let result = cli(root, &export);
+    assert_eq!(cli(root, &["community", "check", "mine.json"]), result);
+    assert_eq!(
+        cli(root, &["community", "demo", &id, "--out", "again.json"]),
+        result
+    );
+    assert_eq!(
+        fs::read(root.join("mine.json")).unwrap(),
+        fs::read(root.join("again.json")).unwrap()
+    );
+    let save = [
+        "community",
+        "check",
+        "mine.json",
+        "--patch",
+        "--out",
+        "change.patch",
+    ];
+    assert_eq!(cli(root, &save), result);
+    assert_eq!(
+        fs::read(root.join("change.patch")).unwrap(),
+        invoke(root, &["community", "check", "mine.json", "--patch"], 0)
+    );
+    fs::write(root.join("change.patch"), "reviewed\n").unwrap();
+    invoke(root, &save, 2);
+    assert_eq!(
+        fs::read_to_string(root.join("change.patch")).unwrap(),
+        "reviewed\n"
+    );
+    invoke(root, &export, 2);
+    fs::write(root.join(format!("private/case-{id}.json")), "[1,2,3,4]\n").unwrap();
+    invoke(
+        root,
+        &[
+            "--pool",
+            pool,
+            "community",
+            "export",
+            "once",
+            "--mission",
+            mission,
+        ],
+        2,
+    );
+}
+
+#[test]
+fn printable_prompts_contain_only_the_public_case_and_replay_without_a_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let listing = cli(root, &["community", "list"]);
+    let table = String::from_utf8(invoke(root, &["community", "list", "--table"], 0)).unwrap();
+    let seeds: Value = serde_json::from_str(SEEDS).unwrap();
+    for (id, before, after, units) in [
+        ("alias-2", [2, 1], [2, 2], [7, 10]),
+        ("grant-3", [1, 4], [2, 1], [14, 14]),
+    ] {
+        let row = listing["challenges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap();
+        assert!(table.contains(id));
+        assert_eq!(row["status"], "covered");
+        let raw = invoke(root, &["--pool", "unused", "community", "prompt", id], 0);
+        let prompt = String::from_utf8(raw).unwrap();
+        assert_eq!(prompt.trim(), row["prompt"].as_str().unwrap());
+        assert!(!prompt.contains("unused"));
+        let mut reply: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            reply,
+            json!({"version":1,"challenge":id,"values":[null,null,null,null]})
+        );
+        reply["values"] = seeds[id].clone();
+        fs::write(root.join("reply.json"), reply.to_string()).unwrap();
+        let record = cli(root, &["community", "check", "reply.json"]);
+        assert_eq!(record["evidence"]["before"], json!(before));
+        assert_eq!(record["evidence"]["after"], json!(after));
+        assert_eq!(record["evidence"]["shared_units"], json!(units));
+    }
+    invoke(root, &["community", "prompt", "unknown"], 2);
+}
+
+#[test]
+fn covered_challenges_allow_offline_practice_but_never_generate_a_duplicate_patch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(
+        root,
+        &[
+            "community",
+            "prepare",
+            "alias-2",
+            "run",
+            "--practice",
+            "--resource",
+            "search",
+        ],
+        2,
+    );
+    assert!(!root.join("run").exists());
+    let task = cli(
+        root,
+        &[
+            "--pool",
+            "unused",
+            "community",
+            "prepare",
+            "alias-2",
+            "run",
+            "--practice",
+        ],
+    );
+    assert_eq!(task["offline"], true);
+    assert_eq!(task["practice"], true);
+    assert_eq!(task["resources"], json!(["search"]));
+    let pool = task["pool"].as_str().unwrap();
+    let job = task["job"].as_str().unwrap();
+    cli(
+        root,
+        &[
+            "--pool",
+            pool,
+            "queue",
+            "add",
+            "run/mission.json",
+            "--id",
+            job,
+        ],
+    );
+    assert_eq!(
+        cli(root, &["--pool", pool, "queue", "work", "--live"])["units"],
+        1
+    );
+    let export = cli(root, &["--pool", pool, "community", "export", job]);
+    assert_eq!(export["challenge"], "alias-2");
+    invoke(
+        root,
+        &["--pool", pool, "community", "export", job, "--patch"],
+        2,
+    );
+}
+
+#[test]
+fn shared_hourly_budget_can_bind_before_the_writers_personal_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let check = ["community", "check", "input.json"];
+    for (values, code) in [([8, 1, 17, 20], 0), ([3, 1, 6, 10], 2)] {
+        let case = json!({"version":1,"challenge":"weekly-2","values":values});
+        fs::write(root.join("input.json"), case.to_string()).unwrap();
+        let data = invoke(root, &check, code);
+        if code == 0 {
+            let record: Value = serde_json::from_slice(&data).unwrap();
+            assert_eq!(record["evidence"]["before"], json!([1, 2]));
+            assert_eq!(record["evidence"]["after"], json!([1, 3]));
+        }
+    }
+}

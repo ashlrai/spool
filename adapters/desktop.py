@@ -1,9 +1,18 @@
 #!/usr/bin/env python3
-"""Display the included quota in Devin Desktop on macOS.
+"""Check Devin's included quota or normalize a trusted reading.
 
-Usage: python3 -I adapters/desktop.py devin
+Usage: python3 -I desktop.py devin [--plan pro|max [--demo|--stdin|--unavailable]]
 
-Keep desktop.swift beside this file. With Apple developer tools and
+With --demo, print a synthetic example and its conversion. With --stdin,
+read one complete included balance from a trusted source using the example
+input format. Supply integer remaining basis points and exact Unix reset
+seconds observed within the last 30 seconds. Pro requires daily and weekly
+limits. Max requires only weekly. Never include on-demand credits. With
+--unavailable, emit a failure report for spool observe --unavailable.
+These three modes work offline without a desktop app on any platform.
+
+Without a mode, read a visible macOS panel. Keep desktop.swift beside
+this file. With Apple developer tools and
 Accessibility already available, open Settings > Usage & limits, select
 Overview and keep the panel frontmost. Keep the English heading and rows
 through On-demand usage visible. Other app versions or layouts may fail.
@@ -23,6 +32,13 @@ import time
 
 HELPER = Path(__file__).resolve().with_suffix(".swift")
 LABELS = {"Weekly quota": "weekly", "Daily quota": "daily"}
+PLANS = {
+    "pro": {"daily": "devin-pro-day", "weekly": "devin-pro-week"},
+    "max": {"weekly": "devin-max-week"},
+}
+# Bound each interval to its calendar period plus one hour for a clock change.
+MAX_PERIOD = {"daily": 25 * 3600, "weekly": 169 * 3600}
+MAX_BYTES = 4096
 
 
 def require(ok):
@@ -61,7 +77,7 @@ def read_rows():
     return json.loads(raw.decode("utf-8"))
 
 
-def report(rows, now):
+def report(rows, now, plan=None):
     require(isinstance(rows, list) and 1 <= len(rows) <= 2)
     windows = {}
     for row in rows:
@@ -76,23 +92,84 @@ def report(rows, now):
         timing = re.fullmatch(r"Resets in ([1-9][0-9]{0,2}) (day|hour|minute)(s?)", hint)
         require(timing and bool(timing[3]) == (timing[1] != "1"))
         windows[key] = {"remaining_bps": int((100 - used) * 100), "reset_hint": hint}
+    if plan is not None:
+        require(windows.keys() == PLANS[plan].keys())
     return {"version": 1, "source": "devin-desktop", "observed_at": now, "windows": windows}
 
 
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs))
+    return obj
+
+
+def normalize(data, plan, now):
+    require(
+        isinstance(data, dict) and data.keys() == {"version", "plan", "observed_at", "included"}
+    )
+    require(type(data["version"]) is int and data["version"] == 1 and data["plan"] == plan)
+    observed = data["observed_at"]
+    require(type(observed) is int and 0 < observed <= now and now - observed <= 30)
+    included = data["included"]
+    require(isinstance(included, dict) and included.keys() == PLANS[plan].keys())
+    windows = {}
+    for period, name in PLANS[plan].items():
+        row = included[period]
+        require(isinstance(row, dict) and row.keys() == {"remaining_bps", "reset_at"})
+        remaining, reset = row["remaining_bps"], row["reset_at"]
+        require(type(remaining) is int and 0 <= remaining <= 10_000)
+        require(type(reset) is int and now < reset <= observed + MAX_PERIOD[period])
+        windows[name] = {"remaining_bps": remaining, "reset_at": reset}
+    return {"version": 1, "observed_at": observed, "windows": windows}
+
+
+def demo(plan):
+    # Use a fixed historical clock and an envelope rejected by spool observe.
+    now = 1_700_000_000
+    example = {
+        "version": 1,
+        "plan": plan,
+        "observed_at": now,
+        "included": {"weekly": {"remaining_bps": 6300, "reset_at": now + 4 * 86400}},
+    }
+    if plan == "pro":
+        example["included"]["daily"] = {"remaining_bps": 8750, "reset_at": now + 3600}
+    return {"demo": True, "input": example, "output": normalize(example, plan, now)}
+
+
 def main(argv):
-    if argv in (["--help"], ["-h"]):
+    if argv in (["--help"], ["-h"], ["devin", "--help"]):
         print(__doc__)
         return 0
+    message = "No display reading. Check Devin's focused Usage & limits panel and --help."
     try:
-        require(argv == ["devin"])
-        rows = read_rows()
-        print(json.dumps(report(rows, int(time.time())), separators=(",", ":")))
+        plan = None
+        if argv != ["devin"]:
+            require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"] and argv[2] in PLANS)
+            plan = argv[2]
+        if len(argv) == 4:
+            message = "No reading. Check the plan and fresh included limits against --demo."
+            if argv[3] == "--demo":
+                result = demo(plan)
+            elif argv[3] == "--stdin":
+                raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+                require(len(raw) <= MAX_BYTES)
+                data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+                result = normalize(data, plan, int(time.time()))
+            elif argv[3] == "--unavailable":
+                result = {
+                    "version": 1,
+                    "observed_at": int(time.time()),
+                    "windows": list(PLANS[plan].values()),
+                }
+            else:
+                raise ValueError()
+        else:
+            result = report(read_rows(), int(time.time()), plan)
+        print(json.dumps(result, separators=(",", ":")))
         return 0
     except Exception:
-        print(
-            "No display reading. Check Devin's focused Usage & limits panel and --help.",
-            file=sys.stderr,
-        )
+        print(message, file=sys.stderr)
         return 1
 
 

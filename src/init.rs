@@ -1,16 +1,27 @@
 //! Generate an offline starter kit. Enable only explicitly selected workers.
-use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest};
+use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, hash};
 use crate::store::save;
+use crate::transport::PYTHON;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
-const CONNECTABLE: [&str; 6] = ["codex", "claude", "fable", "grok", "agy", "glm"];
+const CONNECTABLE: [&str; 10] = [
+    "codex",
+    "claude",
+    "opus",
+    "fable",
+    "grok",
+    "agy",
+    "glm",
+    "devin",
+    "openai",
+    "anthropic",
+];
 
 #[derive(clap::Args, Default)]
 pub struct Options {
@@ -26,17 +37,35 @@ pub struct Options {
     #[arg(long = "peer", requires = "model", value_name = "ALIAS[@PORT]=MODEL")]
     peers: Vec<String>,
     /// Configure collectors or dashboard windows without contacting providers.
-    #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","glm","openai","anthropic"])]
+    #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","glm","devin-pro","devin-max","openai","anthropic"])]
     track: Vec<String>,
     /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
     #[arg(long, requires = "track")]
     all_in: bool,
-    /// Enable these tracked CLI workers. Verify sign-in and billing before running jobs.
+    /// Enable tracked workers. Verify the account, credit scope and spending controls first.
     #[arg(long,requires="all_in",value_delimiter=',',value_parser=CONNECTABLE)]
     connect: Vec<String>,
+    /// Follow signed-in Claude, Codex, Antigravity and included Devin channels after qualification.
+    #[arg(long, requires = "connect")]
+    follow_models: bool,
     /// Pin the model covered by your Z.ai Coding Plan. Required for --connect glm.
     #[arg(long, requires = "connect", value_name = "MODEL")]
     glm_model: Option<String>,
+    /// Pin an API model covered by the scoped OpenAI organization grant.
+    #[arg(long, requires = "connect", value_name = "MODEL")]
+    openai_model: Option<String>,
+    /// Pin an API model covered by the scoped Anthropic workspace grant.
+    #[arg(long, requires = "connect", value_name = "MODEL")]
+    anthropic_model: Option<String>,
+    /// Absolute, empty folder already trusted by Devin. Required for --connect devin.
+    #[arg(long, requires = "connect", value_name = "PATH")]
+    devin_workspace: Option<PathBuf>,
+    /// Use a metered Devin model instead of requiring included SWE High.
+    #[arg(long, requires = "devin_workspace", value_name = "UID")]
+    devin_model: Option<String>,
+    /// Qualify an exact non-SWE UID only while the signed-in CLI marks it Free.
+    #[arg(long, requires_all = ["devin_workspace","follow_models"], conflicts_with = "devin_model", value_name = "UID")]
+    devin_preview: Option<String>,
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
     replace: bool,
@@ -45,8 +74,16 @@ pub struct Options {
     terminal_events: bool,
 }
 
-const CLAUDE_INSTALL: &str =
-    "npm ci --prefix ./claude-usage --omit=optional --ignore-scripts --no-audit --no-fund";
+const CLAUDE_INSTALL: [&str; 8] = [
+    "npm",
+    "ci",
+    "--prefix",
+    "./claude-usage",
+    "--omit=optional",
+    "--ignore-scripts",
+    "--no-audit",
+    "--no-fund",
+];
 const CLAUDE_USAGE: [(&str, &str); 3] = [
     (
         "read.mjs",
@@ -62,9 +99,9 @@ const CLAUDE_USAGE: [(&str, &str); 3] = [
     ),
 ];
 const WORKER: &str = include_str!("../adapters/worker.py");
-const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
+pub(crate) const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
 // Compare bytes instead of importing a model's proposed Python program.
-const CHECK: &str = r#"from pathlib import Path
+pub(crate) const CHECK: &str = r#"from pathlib import Path
 
 expected = b"def free_slots(total, busy):\n    return max(0, total - busy)"
 try:
@@ -142,6 +179,7 @@ fn starter_pool(
     port: Option<u16>,
     peers: &[Peer<'_>],
     glm_model: Option<&str>,
+    devin_workspace: Option<&str>,
 ) -> Pool {
     let mut groups = Map::new();
     for (billing, names) in [
@@ -174,7 +212,8 @@ fn starter_pool(
         } else {
             worker
         };
-        let command = ["python3", "-I", path]
+        let python = if host.is_some() { "python3" } else { PYTHON };
+        let command = [python, "-I", path]
             .into_iter()
             .chain(args.iter().copied())
             .map(String::from)
@@ -182,6 +221,8 @@ fn starter_pool(
         resources.insert(
             id.into(),
             Resource {
+                target: None,
+                follow: None,
                 windows: vec![],
                 group: group.into(),
                 command,
@@ -243,7 +284,7 @@ fn starter_pool(
             "devin",
             "--allow-remote",
             "--devin-workspace",
-            "/REPLACE/trusted-empty-devin-directory",
+            devin_workspace.unwrap_or("/REPLACE/trusted-empty-devin-directory"),
         ],
         &["HOME"],
     );
@@ -350,6 +391,7 @@ fn starter_pool(
     }
     Pool {
         version: 1,
+        model_sources: Map::new(),
         windows: Map::new(),
         collectors: Map::new(),
         groups,
@@ -358,6 +400,170 @@ fn starter_pool(
         default: writer.into(),
         planner: vec![],
     }
+}
+
+#[derive(serde::Serialize)]
+struct Step<'a> {
+    id: &'static str,
+    cwd: &'a Path,
+    argv: Vec<&'a str>,
+    contacts: Vec<&'a str>,
+    command: String,
+}
+
+#[cfg(unix)]
+fn setup_command(root: &Path, argv: &[&str]) -> String {
+    let directory = root.to_string_lossy().replace('\'', "'\\''");
+    format!("(cd '{directory}' && {})", argv.join(" "))
+}
+
+#[cfg(windows)]
+fn setup_command(root: &Path, argv: &[&str]) -> String {
+    // PowerShell location changes can reject the verbatim prefix returned by
+    // canonicalize. Only use the shorter spelling if it resolves to this kit.
+    let original = root.to_string_lossy();
+    let standard = original.strip_prefix(r"\\?\").and_then(|suffix| {
+        if let Some(unc) = suffix.strip_prefix(r"UNC\") {
+            Some(format!(r"\\{unc}"))
+        } else if suffix.as_bytes().get(1) == Some(&b':') {
+            Some(suffix.to_owned())
+        } else {
+            None
+        }
+    });
+    let path = standard
+        .as_deref()
+        .filter(|s| Path::new(s).canonicalize().as_deref().ok() == Some(root))
+        .unwrap_or(&original);
+    // PowerShell also treats typographic apostrophes as quotes. Keep those
+    // outside the literal so even a pasted command preserves the actual path.
+    let mut directory = String::new();
+    for c in path.chars() {
+        match c {
+            '\'' => directory.push_str("''"),
+            '\u{2018}'..='\u{201b}' => directory.push_str(&format!("' + [char]{} + '", c as u32)),
+            _ => directory.push(c),
+        }
+    }
+    format!(
+        "& {{ Push-Location -LiteralPath ('{directory}') -ErrorAction Stop; try {{ {} }} finally {{ Pop-Location }} }}",
+        argv.join(" ")
+    )
+}
+
+fn create_private(dir: &Path) -> std::io::Result<()> {
+    let builder = &mut fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    // Windows inherits permissions from the operator-selected parent.
+    builder.create(dir)
+}
+
+fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<'a>> {
+    let mut steps = vec![];
+    // The directory is the only user input in a shell command. Keep every
+    // argv word fixed by the starter kit, including the local action name.
+    let mut add = |id, argv: Vec<&'a str>, contacts| {
+        let command = setup_command(root, &argv);
+        steps.push(Step {
+            id,
+            cwd: root,
+            argv,
+            contacts,
+            command,
+        });
+    };
+    let local = !pool.resources[&pool.default].disabled;
+    if !pool.windows.is_empty() {
+        add("usage", vec!["spool", "usage", "--table"], vec![]);
+    } else if !local {
+        add("pool", vec!["spool", "pool"], vec![]);
+    }
+    if !pool.groups["devin"].windows.is_empty() {
+        let plan = if pool.windows.contains_key("devin-pro-day") {
+            "pro"
+        } else {
+            "max"
+        };
+        add(
+            "devin-demo",
+            vec![
+                PYTHON,
+                "-I",
+                "desktop.py",
+                "devin",
+                "--plan",
+                plan,
+                "--demo",
+            ],
+            vec![],
+        );
+    }
+    if pool.collectors.contains_key("claude") {
+        add("install-claude", CLAUDE_INSTALL.to_vec(), vec!["npm"]);
+    }
+    if !pool.collectors.is_empty() {
+        add(
+            "refresh",
+            vec!["spool", "usage", "--table", "--refresh"],
+            pool.collectors.keys().map(String::as_str).collect(),
+        );
+    }
+    if !pool.model_sources.is_empty() {
+        let sources = || pool.model_sources.keys().map(String::as_str).collect();
+        add(
+            "discover-models",
+            vec!["spool", "models", "--refresh"],
+            sources(),
+        );
+        add(
+            "qualify-models",
+            vec!["spool", "models", "--qualify", "--all-in", "--live"],
+            sources(),
+        );
+    }
+    if connected {
+        // A forecast reads the ledger and never polls a provider or starts work.
+        add(
+            "forecast",
+            vec!["spool", "plan", "mission.json", "--all-in", "--forecast"],
+            vec![],
+        );
+    }
+    if local {
+        add(
+            "local-plan",
+            vec![
+                "spool",
+                "plan",
+                "mission.json",
+                "--action",
+                &pool.default,
+                "--live",
+            ],
+            vec!["loopback"],
+        );
+    }
+    if pool.actions.contains_key("team") {
+        add(
+            "team-plan",
+            vec![
+                "spool",
+                "plan",
+                "mission.json",
+                "--action",
+                "team",
+                "--live",
+                "--allow",
+                "ssh",
+            ],
+            vec!["loopback", "ssh"],
+        );
+    }
+    steps
 }
 
 pub fn init(options: Options) -> Result<Value> {
@@ -369,10 +575,58 @@ pub fn init(options: Options) -> Result<Value> {
         track,
         all_in,
         connect,
+        follow_models,
         glm_model,
+        openai_model,
+        anthropic_model,
+        devin_workspace,
+        devin_model,
+        devin_preview,
         replace,
         terminal_events,
     } = options;
+    ensure!(
+        connect.iter().any(|id| id == "devin") == devin_workspace.is_some()
+            && (devin_model.is_none() || devin_workspace.is_some()),
+        "use --connect devin and --devin-workspace PATH together"
+    );
+    if let Some(uid) = &devin_model {
+        // Same public UID grammar as the signed-in CLI inventory.
+        ensure!(
+            crate::providers::public_id(uid),
+            "expected a Devin model UID from the CLI catalog"
+        );
+    }
+    if let Some(uid) = &devin_preview {
+        let parts = || uid.split(['-', '_', '.']);
+        ensure!(
+            devin_workspace.is_some()
+                && devin_model.is_none()
+                && follow_models
+                && crate::providers::public_id(uid)
+                && parts().next() != Some("swe")
+                && !matches!(parts().next_back(), Some("auto" | "latest" | "default")),
+            "pin one non-SWE Devin preview UID with --follow-models"
+        );
+    }
+    let grants = [("openai", openai_model), ("anthropic", anthropic_model)];
+    for (id, model) in &grants {
+        ensure!(
+            connect.iter().any(|v| v == id) == model.is_some(),
+            "use --connect {id} and --{id}-model MODEL together"
+        );
+        if let Some(name) = model {
+            let prefix = if *id == "openai" { "gpt-" } else { "claude-" };
+            ensure!(
+                crate::providers::public_id(name)
+                    && name.strip_prefix(prefix).is_some_and(|s| s
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_alphanumeric)),
+                "expected a {prefix} model for {id}"
+            );
+        }
+    }
     ensure!(
         connect.iter().any(|id| id == "glm") == glm_model.is_some(),
         "use --connect glm and --glm-model MODEL together"
@@ -408,6 +662,19 @@ pub fn init(options: Options) -> Result<Value> {
     let root = parent
         .canonicalize()?
         .join(dir.file_name().context("choose a new directory")?);
+    let devin_workspace = if let Some(path) = &devin_workspace {
+        ensure!(
+            path.is_absolute()
+                && !path.is_symlink()
+                && path.is_dir()
+                && fs::read_dir(path)?.next().is_none()
+                && !root.starts_with(path.canonicalize()?),
+            "choose an absolute, empty, pre-trusted Devin directory outside the kit"
+        );
+        Some(path.to_str().context("expected a UTF-8 Devin workspace")?)
+    } else {
+        None
+    };
     let script = root.join("worker.py");
     let mut pool = starter_pool(
         script.to_str().context("expected a UTF-8 path")?,
@@ -415,25 +682,39 @@ pub fn init(options: Options) -> Result<Value> {
         port,
         &peers,
         glm_model.as_deref(),
+        devin_workspace,
     );
     crate::meter::configure(&mut pool, &root.join("usage.py"), &track)?;
     let claude_cli = pool.collectors.contains_key("claude");
-    if claude_cli {
-        // One subscription shares slots and general usage. Pin the model so
-        // a CLI default cannot spend Fable's allowance through another alias.
-        if pool.windows.contains_key("fable") {
-            let mut worker = pool.resources["claude"].clone();
-            worker.windows.push("fable".into());
-            worker.command.extend(["--model".into(), "fable".into()]);
-            pool.resources.insert("fable".into(), worker);
-            pool.actions.insert(
-                "fable".into(),
-                Action {
-                    writer: "fable".into(),
-                    ..pool.actions["claude"].clone()
-                },
-            );
-        }
+    let fable = pool.windows.contains_key("fable");
+    if claude_cli && connect.iter().any(|id| id == "opus") {
+        let mut worker = pool.resources["claude"].clone();
+        worker.command.extend(["--model".into(), "opus".into()]);
+        pool.resources.insert("opus".into(), worker);
+        pool.actions.insert(
+            "opus".into(),
+            Action {
+                writer: "opus".into(),
+                ..pool.actions["claude"].clone()
+            },
+        );
+    }
+    if claude_cli && fable {
+        let mut worker = pool.resources["claude"].clone();
+        worker.windows.push("fable".into());
+        worker.command.extend(["--model".into(), "fable".into()]);
+        pool.resources.insert("fable".into(), worker);
+        pool.actions.insert(
+            "fable".into(),
+            Action {
+                writer: "fable".into(),
+                ..pool.actions["claude"].clone()
+            },
+        );
+    }
+    if fable || !pool.groups["claude"].windows.is_empty() {
+        // A general worker must not select Fable through the CLI default,
+        // even when the operator tracks only the general allowance.
         for key in ["claude", "studio-claude"] {
             pool.resources
                 .get_mut(key)
@@ -446,7 +727,7 @@ pub fn init(options: Options) -> Result<Value> {
         // A group limit is cumulative across resets. Keep the small default
         // for untracked accounts. For monitored accounts let each fresh
         // window, including the final 0.01%, control placement.
-        for key in ["claude", "glm", "fable"] {
+        for key in ["claude", "opus", "glm", "fable"] {
             if let Some(worker) = pool.resources.get_mut(key) {
                 worker.command.push("--quota-events".into());
                 if terminal_events {
@@ -482,6 +763,45 @@ pub fn init(options: Options) -> Result<Value> {
         ensure!(r.disabled, "duplicate connected account");
         r.disabled = false;
     }
+    for (id, model) in grants {
+        if let Some(model) = model {
+            let r = pool
+                .resources
+                .get_mut(id)
+                .context("missing credit account")?;
+            let slot = r
+                .command
+                .iter_mut()
+                .find(|arg| arg.ends_with("_MODEL"))
+                .context("missing API model placeholder")?;
+            *slot = model;
+            r.command.push("--require-account".into());
+        }
+    }
+    if devin_workspace.is_some() {
+        let r = pool.resources.get_mut("devin").unwrap();
+        let uid = devin_model
+            .as_deref()
+            .or(devin_preview.as_deref())
+            .unwrap_or("swe-2-1-high");
+        r.command.extend(["--model".into(), uid.into()]);
+        if devin_model.is_none() {
+            // Keep observing the paid windows. Only the worker whose CLI rechecks
+            // the Free tier before each dispatch can run independently of them.
+            r.command
+                .extend(["--devin-included".into(), "--decline-events".into()]);
+            if let Some(uid) = devin_preview {
+                r.command.extend(["--devin-preview".into(), uid]);
+            }
+            r.group = "devin-included".into();
+            let mut group = pool.groups["devin"].clone();
+            group.windows.clear();
+            pool.groups.insert(r.group.clone(), group);
+        }
+    }
+    if follow_models {
+        crate::models::configure(&mut pool, &root)?;
+    }
     pool.validate()?;
     let team = pool.actions.get("team");
     let budget = team.map_or(3, |action| action.units(&pool));
@@ -489,17 +809,20 @@ pub fn init(options: Options) -> Result<Value> {
         "version": 1, "family": "capacity", "root": ".",
         "goal": "Fix free_slots in slots.py. Change total + busy to total - busy. Preserve all other text.",
         "files": ["slots.py"], "writable": ["slots.py"], "budget": budget,
-        "timeout_ms": 120000, "verify": ["python3", "-I", "-S", root.join("check.py")],
+        "timeout_ms": 120000, "verify": [PYTHON, "-I", "-S", root.join("check.py")],
         "verify_files": [root.join("check.py")]
     }))?;
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .context("choose a new directory under an existing parent")?;
+    create_private(&root).context("choose a new directory under an existing parent")?;
     fs::write(&script, WORKER)?;
+    if follow_models {
+        fs::write(
+            root.join("models.py"),
+            include_str!("../adapters/models.py"),
+        )?;
+    }
     if claude_cli {
         let dir = root.join("claude-usage");
-        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        create_private(&dir)?;
         for (name, content) in CLAUDE_USAGE {
             fs::write(dir.join(name), content)?;
         }
@@ -514,7 +837,12 @@ pub fn init(options: Options) -> Result<Value> {
         include_str!("../adapters/dashboard.py"),
     )?;
     for (name, content) in [
+        (
+            "devin_inventory.py",
+            include_str!("../adapters/devin_inventory.py"),
+        ),
         ("glm_usage.py", include_str!("../adapters/glm_usage.py")),
+        ("grok.py", include_str!("../adapters/grok.py")),
         ("desktop.py", include_str!("../adapters/desktop.py")),
         ("watch.py", include_str!("../adapters/watch.py")),
         ("desktop.swift", include_str!("../adapters/desktop.swift")),
@@ -542,12 +870,13 @@ pub fn init(options: Options) -> Result<Value> {
             })
         })
         .collect();
+    let steps = setup_steps(&root, &pool, !connect.is_empty());
     Ok(json!({
         "track":track,"all_in":all_in,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
         "enabled": pool.resources.iter().filter(|(_, r)| !r.disabled).map(|(id, _)| id).collect::<Vec<_>>(),
         "peers":peer_info, "worker": script, "worker_sha256":digest(WORKER.as_bytes()), "contacted":false,
-        "next": if claude_cli { CLAUDE_INSTALL.into() } else if !connect.is_empty() { "spool usage --table --refresh".to_string() } else if model.is_some() { format!("spool plan mission.json --action {} --live", pool.default) } else { "spool pool".into() },
-        "team_plan": team.map(|_| "spool plan mission.json --action team --live --allow ssh")
+        "pool_sha256": hash(&pool)?, "steps": steps, "next": steps[0].command,
+        "team_plan": steps.iter().find(|s| s.id == "team-plan").map(|s| &s.command)
     }))
 }
 
@@ -581,6 +910,18 @@ mod tests {
         let result = cli_init(&dir, &["--track", "codex-dual,agy,claude"])?;
         assert_eq!(result["contacted"], false);
         assert_eq!(result["enabled"], json!([]));
+        assert_eq!(result["steps"].as_array().unwrap().len(), 2);
+        assert_eq!(result["next"], result["steps"][0]["command"]);
+        assert_eq!(
+            result["steps"][0]["argv"],
+            json!(["spool", "usage", "--table"])
+        );
+        assert_eq!(result["steps"][0]["contacts"], json!([]));
+        assert_eq!(
+            result["steps"][1]["argv"],
+            json!(["spool", "usage", "--table", "--refresh"])
+        );
+        assert_eq!(result["steps"][1]["contacts"], json!(["agy", "codex"]));
         let pool: Pool = read(&dir.join("pool.json"))?;
         pool.validate()?;
         assert_eq!(pool.collectors.len(), 2);
@@ -598,6 +939,30 @@ mod tests {
         );
         assert!(dir.join("usage.py").is_file());
         assert!(!dir.join(".spool").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn codex_profiles_require_all_reported_windows() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for profile in ["codex", "codex-dual"] {
+            let dir = tmp.path().join(profile);
+            let kit = cli_init(
+                &dir,
+                &["--track", profile, "--all-in", "--connect", "codex"],
+            )?;
+            assert_eq!(kit["contacted"], false);
+            let pool: Pool = read(&dir.join("pool.json"))?;
+            let collector = json!(pool.collectors["codex"]);
+            let command = collector["command"].as_array().unwrap();
+            assert!(command.contains(&json!("--require-complete")));
+            assert!(command.contains(&json!("primary=codex-primary")));
+            assert_eq!(
+                command.contains(&json!("secondary=codex-secondary")),
+                profile == "codex-dual"
+            );
+            assert_eq!(collector["windows"], json!(pool.groups["codex"].windows));
+        }
         Ok(())
     }
 
@@ -669,6 +1034,74 @@ mod tests {
     }
 
     #[test]
+    fn devin_requires_one_explicit_plan_and_keeps_worker_disabled() -> Result<()> {
+        use crate::store::Ledger;
+
+        let temp = tempfile::tempdir()?;
+        let invalid = temp.path().join("invalid");
+        for names in [
+            "devin",
+            "devin-teams",
+            "devin-pro,devin-max",
+            "devin-max,devin-max",
+        ] {
+            assert!(cli_init(&invalid, &["--track", names]).is_err());
+        }
+        assert!(
+            cli_init(
+                &invalid,
+                &["--track", "devin-pro", "--all-in", "--connect", "devin"]
+            )
+            .is_err()
+        );
+        assert!(!invalid.exists());
+        for (plan, windows) in [
+            ("pro", vec!["devin-pro-day", "devin-pro-week"]),
+            ("max", vec!["devin-max-week"]),
+        ] {
+            let dir = temp.path().join(plan);
+            let kit = cli_init(&dir, &["--track", &format!("devin-{plan}"), "--all-in"])?;
+            let pool: Pool = read(&dir.join("pool.json"))?;
+            assert_eq!(kit["contacted"], false);
+            assert_eq!(kit["enabled"], json!([]));
+            assert!(pool.resources["devin"].disabled);
+            assert_eq!(pool.groups["devin"].windows, windows);
+            assert!(pool.collectors.is_empty());
+            assert_eq!(pool.windows.len(), windows.len());
+            assert_eq!(kit["steps"][0]["id"], "usage");
+            let demo = &kit["steps"][1];
+            assert_eq!(demo["id"], "devin-demo");
+            assert_eq!(demo["contacts"], json!([]));
+            assert_eq!(
+                demo["argv"],
+                json!([
+                    PYTHON,
+                    "-I",
+                    "desktop.py",
+                    "devin",
+                    "--plan",
+                    plan,
+                    "--demo"
+                ])
+            );
+
+            // Simulate a local reservation without starting or enabling the worker.
+            let keys = ["devin".to_owned()];
+            let mut ledger = Ledger::default();
+            for id in windows {
+                assert!(ledger.clone().stage_at(&pool, &keys, 100).is_err());
+                assert_eq!(pool.windows[id].limit(), 10_000);
+                ledger.usage.observe(&pool, id, 1, 200, 100, 100)?;
+            }
+            assert!(ledger.clone().stage_at(&pool, &keys, 200).is_err());
+            ledger.stage_at(&pool, &keys, 100)?;
+            assert!(ledger.stage_at(&pool, &keys, 100).is_err());
+            assert!(!dir.join(".spool").exists());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn passive_profiles_and_glm_are_scoped_to_independent_balances() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path().join("tracked");
@@ -686,7 +1119,7 @@ mod tests {
         assert!(!dir.join("claude-usage").exists());
         assert_eq!(
             &pool.resources["claude"].command[3..],
-            ["claude", "--allow-remote"]
+            ["claude", "--allow-remote", "--model", "sonnet"]
         );
         assert_eq!(pool.groups["openai"].windows, ["openai-grant"]);
         assert_eq!(pool.groups["anthropic"].windows, ["anthropic-grant"]);
@@ -709,6 +1142,128 @@ mod tests {
         crate::app(crate::Cli::try_parse_from(
             argv.into_iter().chain(args.iter().copied()),
         )?)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_commands_use_the_kit_even_with_a_different_parent_pool() -> Result<()> {
+        use clap::Parser;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir()?;
+        let parent = tmp.path().canonicalize()?;
+        fs::write(parent.join("pool.json"), "decoy")?;
+        let dir = parent.join("Pat's $(pwd) & local kit");
+        // Stub both executables to show the actual directory and argv. No
+        // installation, usage query, worker probe or dispatch can happen.
+        for name in ["spool", "npm"] {
+            let stub = parent.join(name);
+            fs::write(
+                &stub,
+                "#!/bin/sh\npwd -P\nprintf '%s\\n' \"${0##*/}\" \"$@\"\n",
+            )?;
+            fs::set_permissions(stub, fs::Permissions::from_mode(0o700))?;
+        }
+        let kit = cli_init(
+            &dir,
+            &[
+                "--track",
+                "claude-cli,fable,codex,grok",
+                "--all-in",
+                "--connect",
+                "codex",
+                "--model",
+                "writer",
+                "--peer",
+                "cedar=reader",
+            ],
+        )?;
+        let pool: Pool = read(&dir.join("pool.json"))?;
+        assert_eq!(kit["pool_sha256"], hash(&pool)?);
+        let steps = kit["steps"].as_array().unwrap();
+        let contacts: Vec<_> = steps
+            .iter()
+            .map(|s| json!([s["id"], s["contacts"]]))
+            .collect();
+        assert_eq!(
+            json!(contacts),
+            json!([
+                ["usage", []],
+                ["install-claude", ["npm"]],
+                ["refresh", ["claude", "codex"]],
+                ["forecast", []],
+                ["local-plan", ["loopback"]],
+                ["team-plan", ["loopback", "ssh"]]
+            ])
+        );
+        assert_eq!(kit["next"], steps[0]["command"]);
+        assert_eq!(kit["team_plan"], steps[5]["command"]);
+        for step in steps {
+            assert_eq!(step["cwd"], json!(dir));
+            let output = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(step["command"].as_str().unwrap())
+                .env_clear()
+                .env("PATH", &parent)
+                .current_dir(&parent)
+                .output()?;
+            assert!(output.status.success(), "{output:?}");
+            let stdout = String::from_utf8(output.stdout)?;
+            let mut args = stdout.lines();
+            assert_eq!(args.next(), dir.to_str());
+            let argv: Vec<_> = args.collect();
+            assert_eq!(json!(argv), step["argv"]);
+            if argv[0] == "spool" {
+                assert!(matches!(
+                    crate::Cli::try_parse_from(argv)?.command,
+                    crate::Command::Plan { .. } | crate::Command::Usage { .. }
+                ));
+            }
+        }
+        assert!(!dir.join(".spool").exists());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_setup_enters_the_literal_kit_directory_and_returns() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let parent = tmp.path().canonicalize()?;
+        let dir = parent.join("Pat's $(pwd) & [kit] ’");
+        let kit = cli_init(&dir, &["--track", "grok"])?;
+        let command = kit["next"].as_str().unwrap();
+        // Stub Spool to record its argv inside the actual selected directory.
+        let script = format!(
+            r#"$ErrorActionPreference = 'Stop'
+            $before = (Get-Location).Path
+            function spool {{ Set-Content -LiteralPath .\called.txt -Encoding ASCII -NoNewline -Value ($args -join ',') }}
+            {command}
+            if ((Get-Location).Path -ne $before) {{ exit 1 }}"#
+        );
+        let output = Command::new("pwsh")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .current_dir(&parent)
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read_to_string(dir.join("called.txt"))?, "usage,--table");
+        assert!(!parent.join("called.txt").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn passive_only_setup_does_not_suggest_a_refresh() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let kit = cli_init(
+            &temp.path().join("passive"),
+            &["--track", "grok,claude-web,duet"],
+        )?;
+        assert_eq!(kit["steps"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            kit["steps"][0]["argv"],
+            json!(["spool", "usage", "--table"])
+        );
+        assert_eq!(kit["steps"][0]["contacts"], json!([]));
+        Ok(())
     }
 
     #[test]
@@ -903,6 +1458,7 @@ mod tests {
 
     #[test]
     fn claude_cli_stages_only_the_selected_meter_offline() -> Result<()> {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir()?;
@@ -916,10 +1472,12 @@ mod tests {
             let kit = cli_init(&dir, &["--track", profile])?;
             assert_eq!(kit["contacted"], false);
             assert_eq!(kit["enabled"], json!([]));
-            assert_eq!(kit["next"], CLAUDE_INSTALL);
+            assert_eq!(kit["steps"][1]["argv"], json!(CLAUDE_INSTALL));
+            assert_eq!(kit["steps"][2]["contacts"], json!(["claude"]));
             let pool: Pool = read(&dir.join("pool.json"))?;
             pool.validate()?;
             let reader = dir.canonicalize()?.join("claude-usage");
+            #[cfg(unix)]
             assert_eq!(reader.metadata()?.permissions().mode() & 0o777, 0o700);
             for (name, content) in CLAUDE_USAGE {
                 assert_eq!(fs::read_to_string(reader.join(name))?, content);
@@ -956,6 +1514,46 @@ mod tests {
                     &pool.resources[id].command[3..],
                     ["claude", "--allow-remote", "--model", "sonnet"]
                 );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn passive_general_claude_never_selects_fable_by_default() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for profile in [
+            "claude",
+            "claude-web",
+            "claude,fable",
+            "fable,claude-web",
+            "claude-web,fable",
+        ] {
+            let dir = tmp.path().join(profile);
+            let kit = cli_init(
+                &dir,
+                &["--track", profile, "--all-in", "--connect", "claude"],
+            )?;
+            assert_eq!(kit["enabled"], json!(["claude"]));
+            assert_eq!(kit["contacted"], false);
+            let pool: Pool = read(&dir.join("pool.json"))?;
+            assert!(!pool.resources.contains_key("fable"));
+            assert!(!pool.actions.contains_key("fable"));
+            assert!(!pool.collectors.contains_key("claude"));
+            assert_eq!(
+                pool.windows.contains_key("fable"),
+                profile.contains("fable")
+            );
+            for id in ["claude", "studio-claude"] {
+                let worker = &pool.resources[id];
+                assert!(worker.windows.is_empty());
+                assert!(
+                    worker
+                        .command
+                        .windows(2)
+                        .any(|w| w == ["--model", "sonnet"])
+                );
+                assert_eq!(worker.disabled, id == "studio-claude");
             }
         }
         Ok(())
@@ -1082,6 +1680,7 @@ mod tests {
         let dir = tmp.path().join("my pool");
         let result = init(&dir, None, None, vec![])?;
         assert_eq!(result["enabled"], json!([]));
+        assert_eq!(result["steps"][0]["argv"], json!(["spool", "pool"]));
         let pool: Pool = read(&dir.join("pool.json"))?;
         pool.validate()?;
         assert_eq!(pool.resources.len(), 14);
@@ -1094,7 +1693,7 @@ mod tests {
                 assert_eq!(resource.command[2], "spool-home/worker.py");
             }
             // Parse each generated argv with the embedded adapter. Never invoke a provider.
-            let status = Command::new("python3")
+            let status = Command::new(PYTHON)
                 .args([
                     "-I",
                     "-S",
@@ -1125,9 +1724,17 @@ mod tests {
         let result = init(&dir, Some("org/model:7b".into()), None, vec![])?;
         assert_eq!(result["enabled"], json!(["ollama"]));
         assert_eq!(
-            result["next"],
-            "spool plan mission.json --action ollama --live"
+            result["steps"][0]["argv"],
+            json!([
+                "spool",
+                "plan",
+                "mission.json",
+                "--action",
+                "ollama",
+                "--live"
+            ])
         );
+        assert_eq!(result["next"], result["steps"][0]["command"]);
         assert_eq!(result["peers"], json!([]));
         assert!(result["team_plan"].is_null());
         let pool: Pool = read(&dir.join("pool.json"))?;
@@ -1188,9 +1795,19 @@ mod tests {
             ])
         );
         assert_eq!(
-            summary["team_plan"],
-            "spool plan mission.json --action team --live --allow ssh"
+            summary["steps"][1]["argv"],
+            json!([
+                "spool",
+                "plan",
+                "mission.json",
+                "--action",
+                "team",
+                "--live",
+                "--allow",
+                "ssh"
+            ])
         );
+        assert_eq!(summary["team_plan"], summary["steps"][1]["command"]);
         let pool: Pool = read(&dir.join("pool.json"))?;
         assert_eq!(pool.default, "local");
         assert_eq!(pool.actions["team"].writer, "local");

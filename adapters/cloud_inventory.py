@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""Discover advertised CLI capabilities without starting a session.
+
+This standalone reader is also shipped over stdin to an approved Spool host.
+Only normalized feature IDs, versions and an optional local count leave it.
+"""
+
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+from threading import Thread
+import time
+
+WINDOWS = os.name == "nt"
+MAC = sys.platform == "darwin"
+DEADLINE = 18
+MAX_HELP = 96 * 1024
+MAX_SESSIONS = 1024
+VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
+IDENTITIES = {
+    "codex": rf"codex-cli {VERSION}",
+    "claude": rf"{VERSION} \(Claude Code\)",
+    "devin": rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
+    "grok": rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
+}
+# Exclude relative and empty entries even on Windows, where which() can
+# otherwise resolve a file from the current checkout before PATH.
+SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
+               if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
+
+
+class Invalid(Exception):
+    """A command returned something outside the advertised protocol."""
+
+
+def require(ok):
+    if not ok:
+        raise Invalid()
+
+
+def executable(name):
+    file = name + (".exe" if WINDOWS else "")
+    for parent in SEARCH:
+        candidate = parent / file
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def computer_use():
+    # Presence checks only. Never start an app, query its windows or inspect
+    # a profile, model, integration, OS grant or screen for evidence.
+    freefall = executable("freefall") is not None
+    noca = executable("noca") is not None
+    chatgpt = False
+    if MAC:
+        def installed(name):
+            return any((parent / (name + ".app") / "Contents/Info.plist").is_file()
+                       for parent in (Path("/Applications"), Path.home() / "Applications"))
+        freefall |= installed("Freefall")
+        chatgpt = installed("ChatGPT")
+    elif WINDOWS:
+        local = Path(os.environ.get("LOCALAPPDATA", ""))
+        chatgpt = executable("ChatGPT") is not None or (local.is_absolute() and any(
+            (local / name).is_file() for name in
+            ("Microsoft/WindowsApps/ChatGPT.exe", "Programs/ChatGPT/ChatGPT.exe")))
+    return {"freefall": freefall, "noca": noca, "chatgpt_desktop": chatgpt}
+
+
+def background(fn, *args):
+    result = Future()
+
+    def work():
+        try:
+            result.set_result(fn(*args))
+        except Exception as exc:
+            result.set_exception(exc)
+
+    Thread(target=work, daemon=True).start()
+    return result
+
+
+def environment(folder):
+    clean = {key: str(folder) for key in (
+        "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "APPDATA", "LOCALAPPDATA",
+        "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+    )}
+    if WINDOWS and "SystemRoot" in os.environ:
+        clean["SystemRoot"] = os.environ["SystemRoot"]
+    clean.update(PATH=os.pathsep.join(map(str, SEARCH)), LANG="C", CI="true", NO_COLOR="1",
+                 DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
+                 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+    return clean
+
+
+def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None):
+    until = min(deadline, time.monotonic() + 4)
+    if until <= time.monotonic():
+        raise TimeoutError()
+    env = environment(cwd)
+    if profile is not None:
+        # Only the supported active-session metadata command needs the
+        # operator's default Claude directory. HOME and cwd stay disposable.
+        require(args == ["agents", "--json", "--setting-sources", ""])
+        env["CLAUDE_CONFIG_DIR"] = str(profile)
+    argv = [str(exe), *args]
+    if MAC and Path("/usr/bin/sandbox-exec").is_file():
+        rule = "(version 1) (allow default) (deny network*)"
+        options = []
+        if profile:
+            rule += ' (deny file-write* (subpath (param "PROFILE")))'
+            options = ["-D", "PROFILE=" + str(profile)]
+        argv = ["/usr/bin/sandbox-exec", *options, "-p", rule, *argv]
+    child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             start_new_session=not WINDOWS,
+                             creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+
+    def read():
+        with child.stdout as stream:
+            return stream.read(limit + 1)
+
+    try:
+        body = background(read).result(timeout=max(0, until - time.monotonic()))
+        require(len(body) <= limit)
+        if child.wait(timeout=max(0, until - time.monotonic())):
+            raise OSError()
+        require(body)
+        return body.decode("utf8")
+    except Exception:
+        if child.returncode is None:
+            try:
+                if WINDOWS:
+                    child.kill()
+                else:
+                    os.killpg(child.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                child.wait(timeout=0.3)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        raise
+
+
+def help_fields(text, usage):
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    require(re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", plain))
+    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[]|$)", plain))
+    headings = {"commands:", "subcommands:"}
+    if usage == "devin":
+        headings.add("sessions:")
+    commands, section = set(), False
+    for line in plain.splitlines():
+        if line and not line[0].isspace():
+            section = line.strip().lower() in headings
+        if section:
+            match = re.match(r"^[ \t]{1,4}([a-z][a-z0-9-]*)(?=,|\s{2,}|\s+\[options\]|$)", line, re.I)
+            if match:
+                commands.add(match[1])
+    return flags, commands
+
+
+def unique(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs))
+    return result
+
+
+def active_count(body):
+    rows = json.loads(body, object_pairs_hook=unique, parse_constant=lambda _: require(False))
+    require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
+    seen = set()
+    for row in rows:
+        require(isinstance(row, dict) and type(row.get("startedAt")) is int and row["startedAt"] > 0
+                and isinstance(row.get("cwd"), str) and row["cwd"]
+                and not any(key in row for key in ("cloud", "remote", "cloudSessionId")))
+        if row.get("kind") == "interactive":
+            require(type(row.get("pid")) is int and row["pid"] > 0
+                    and row.get("status") in ("busy", "waiting", "idle"))
+            key = row["pid"]
+        else:
+            require(row.get("kind") == "background" and row.get("state") in ("working", "blocked")
+                    and isinstance(row.get("id"), str) and row["id"])
+            key = row["id"]
+        require(key not in seen)
+        seen.add(key)
+    return len(rows)
+
+
+def empty(state):
+    return {"state": state, "cli_version": None, "local": False, "cloud": False,
+            "evidence": [], "active_local": None}
+
+
+def inspect(tool, exe, folder, deadline):
+    prefix = ["--no-auto-update"] if tool == "grok" else []
+    version = run(exe, [*prefix, "--version"], folder, deadline, limit=512).strip()
+    identity = re.fullmatch(IDENTITIES[tool], version)
+    require(identity)
+    version = identity[1]
+
+    def help_for(*commands):
+        args = [*prefix, *commands, "--help"]
+        return help_fields(run(exe, args, folder, deadline), " ".join((tool, *commands)))
+
+    def optional(*commands):
+        try:
+            return help_for(*commands)
+        except (Invalid, OSError, FutureTimeout, ValueError, subprocess.SubprocessError):
+            return set(), set()
+
+    flags, commands = help_for()
+    evidence = []
+    active = None
+
+    def record(found, feature):
+        if found:
+            evidence.append(feature)
+        return found
+
+    if tool == "codex":
+        command_flags, _ = optional("exec") if "exec" in commands else (set(), set())
+        local = record(bool(command_flags), "codex_exec")
+        cloud = record("cloud" in command_flags, "codex_exec_cloud")
+        record(cloud and "env" in command_flags, "codex_env")
+        record("json" in command_flags, "codex_json")
+        record("output-last-message" in command_flags, "codex_output_last_message")
+        if "agents" in commands:
+            cloud |= record("cloud" in optional("agents")[0], "codex_agents_cloud")
+        if "cloud" in commands:
+            cloud |= record("exec" in optional("cloud")[1], "codex_cloud_legacy")
+    elif tool == "claude":
+        local = record("print" in flags, "claude_print")
+        cloud = record("cloud" in flags, "claude_cloud")
+        record("environment" in flags, "claude_environment")
+        record("remote-control" in flags | commands, "claude_remote_control")
+        if "agents" in commands:
+            agent_flags, _ = optional("agents")
+            if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
+                try:
+                    profile = Path.home() / ".claude"
+                    if not profile.is_symlink() and profile.is_dir():
+                        body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
+                                   limit=256 * 1024, profile=profile)
+                        active = active_count(body)
+                except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
+                    pass
+    elif tool == "devin":
+        local = record("print" in flags, "devin_print")
+        cloud = record("cloud" in flags, "devin_cloud")
+        if "cloud" in commands and record("drs" in optional("cloud")[1], "devin_drs"):
+            record("blueprint-list" in optional("cloud", "drs")[1], "devin_blueprints")
+    else:
+        local = record("single" in flags, "grok_single")
+        # Older versions treat unrecognized words as prompt text. Only
+        # request nested help when the command table explicitly lists cloud.
+        cloud = record(int(version.split(".")[0]) >= 2 and "cloud" in commands
+                       and "send" in optional("cloud")[1], "grok_cloud")
+    return {"state": "ok", "cli_version": version, "local": local, "cloud": cloud,
+            "evidence": sorted(evidence), "active_local": active}
+
+
+def probe(tool, deadline):
+    try:
+        exe = executable(tool)
+        if exe is None:
+            return empty("missing")
+        with tempfile.TemporaryDirectory(prefix="spool-cloud-") as tmp:
+            return inspect(tool, exe, Path(tmp).resolve(), deadline)
+    except (Invalid, UnicodeError):
+        return empty("unrecognized")
+    except (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.SubprocessError):
+        return empty("failed")
+
+
+def report():
+    deadline = time.monotonic() + DEADLINE
+    work = {tool: background(probe, tool, deadline) for tool in IDENTITIES}
+    providers = {}
+    for tool, task in work.items():
+        try:
+            providers[tool] = task.result(timeout=max(0, deadline - time.monotonic()))
+        except Exception:
+            providers[tool] = empty("failed")
+    return {"version": 1, "observed_at": int(time.time()), "providers": providers,
+            "computer_use": computer_use()}
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        sys.exit("cloud inventory takes no arguments")
+    print(json.dumps(report(), separators=(",", ":")))

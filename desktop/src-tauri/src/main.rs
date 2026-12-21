@@ -1,0 +1,130 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod activation;
+mod bridge;
+mod engine;
+mod factory;
+mod requests;
+mod session;
+
+use bridge::Bridge;
+use requests::Request;
+use serde_json::Value;
+use std::sync::Arc;
+use tauri::Manager;
+
+// Native supervision continues while the WebView is minimized. Neither
+// listener starts from a pool file alone. The selected, unchanged workspace
+// has to carry this device's consent for the corresponding activity.
+#[derive(Clone, Copy)]
+enum Monitor {
+    Compute,
+    Offers,
+    Maintenance,
+}
+fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
+    let owner = Arc::downgrade(app);
+    let (name, delay) = match monitor {
+        Monitor::Compute => ("spool-compute", 20),
+        Monitor::Offers => ("spool-offers", 120),
+        Monitor::Maintenance => ("spool-upkeep", 60),
+    };
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            while let Some(app) = owner.upgrade() {
+                if let Ok(Some(ws)) = app.selected()
+                    && ws.access.trusted
+                {
+                    let op = match monitor {
+                        Monitor::Maintenance if ws.maintenance.is_some() => {
+                            Some(Request::Maintain { if_due: true })
+                        }
+                        Monitor::Compute if ws.access.monitor_compute => {
+                            Some(Request::Compute { refresh: true })
+                        }
+                        Monitor::Offers if ws.access.monitor_offers => Some(Request::Offers {
+                            refresh: true,
+                            open_usage: false,
+                        }),
+                        _ => None,
+                    };
+                    if let Some(op) = op {
+                        let _ = app.handle(&ws.token, op);
+                    }
+                }
+                drop(app);
+                std::thread::sleep(std::time::Duration::from_secs(delay));
+            }
+        })?;
+    Ok(())
+}
+
+fn finish(bridge: &Bridge) {
+    if let Ok(Some(ws)) = bridge.selected()
+        && ws.access.trusted
+        && ws.maintenance.is_some()
+        && let Ok(status) = bridge.handle(&ws.token, Request::Upkeep { refresh: false })
+        && status["authorized"] == true
+        && status["maintaining"] == false
+        && status["policy"]["spool_desktop"] == true
+        && let Some(hash) = status["pool_sha256"].as_str()
+        && ws.validate(&ws.token).is_ok()
+    {
+        activation::schedule(&ws.file, hash);
+    }
+}
+
+#[tauri::command]
+async fn dispatch(
+    webview: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<Bridge>>,
+    token: String,
+    request: Request,
+) -> Result<Value, String> {
+    let url = webview.url().map_err(|e| e.to_string())?;
+    let packaged = matches!(
+        (url.scheme(), url.host_str()),
+        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
+    );
+    let dev = cfg!(debug_assertions)
+        && url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+        && url.port() == Some(1420);
+    if webview.label() != "main" || !(packaged || dev) {
+        return Err("Only available in the local Spool window".into());
+    }
+    let bridge = bridge.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || bridge.handle(&token, request))
+        .await
+        .map_err(|_| "The desktop bridge stopped unexpectedly".to_string())?
+        .map_err(|e| e.to_string())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let paths = app.path();
+            let data = paths.app_data_dir()?;
+            let default_pool = paths
+                .data_dir()?
+                .join("Spool")
+                .join("pool")
+                .join("pool.json");
+            let bridge = Arc::new(Bridge::new(engine::Engine::bundled()?, data, default_pool));
+            observe(&bridge, Monitor::Compute)?;
+            observe(&bridge, Monitor::Maintenance)?;
+            observe(&bridge, Monitor::Offers)?;
+            app.manage(bridge);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![dispatch])
+        .build(tauri::generate_context!())
+        .expect("could not start Spool")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                finish(&app.state::<Arc<Bridge>>());
+            }
+        });
+}

@@ -2,7 +2,7 @@
 //! This cannot establish that a separately restored ledger has the same history.
 use super::*;
 use crate::{Permissions, engine::Engine, outcomes};
-use std::{collections::BTreeSet, os::unix::fs::MetadataExt};
+use std::{collections::BTreeSet, io::Read};
 
 #[derive(Serialize)]
 pub(super) struct Evidence {
@@ -18,9 +18,50 @@ pub(super) fn inspect(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result
 }
 
 fn stored<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
-    let meta = path.symlink_metadata()?;
+    // Check and read a single handle. A second open by path could consume a
+    // different receipt after checking its link count.
+    ensure!(path.symlink_metadata()?.is_file(), "aliased receipt");
+    let mut file = open_receipt(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[cfg(unix)]
+pub(crate) fn open_receipt(path: &Path) -> Result<File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
     ensure!(meta.is_file() && meta.nlink() == 1, "aliased receipt");
-    read(path)
+    Ok(file)
+}
+
+#[cfg(windows)]
+pub(crate) fn open_receipt(path: &Path) -> Result<File> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        GetFileInformationByHandle,
+    };
+    let file = File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file owns its open handle and info is a writable typed buffer.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    ensure!(
+        file.metadata()?.is_file()
+            && info.nNumberOfLinks == 1
+            && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        "aliased receipt"
+    );
+    Ok(file)
 }
 
 fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
@@ -150,9 +191,12 @@ fn aliased_receipts_cannot_supply_charge_evidence() -> Result<()> {
     let alias = dir.path().join("alias.json");
     fs::write(&receipt, b"{}")?;
     assert_eq!(stored::<Value>(&receipt)?, json!({}));
-    std::os::unix::fs::symlink(&receipt, &alias)?;
-    assert!(stored::<Value>(&alias).is_err());
-    fs::remove_file(&alias)?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&receipt, &alias)?;
+        assert!(stored::<Value>(&alias).is_err());
+        fs::remove_file(&alias)?;
+    }
     fs::hard_link(&receipt, &alias)?;
     assert!(stored::<Value>(&receipt).is_err());
     assert!(stored::<Value>(&alias).is_err());

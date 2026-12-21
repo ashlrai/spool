@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Read Devin CLI account capabilities and model cost tiers, never prompts.
+
+    python3 -I -S devin_inventory.py
+    python3 -I -S devin_inventory.py --channels
+    python3 -I -S devin_inventory.py --channels --devin-preview UID
+
+Only the current, signed-in CLI is consulted. Team names, memberships, email
+addresses, raw CLI output, and descriptions never enter the returned data.
+"""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+LIMIT = 8 * 1024 * 1024
+NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,126}")
+PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
+PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
+INCLUDED_PLANS = {"max", "pro", "team", "teams"}
+SWE = re.compile(r"swe-(\d{1,3})(?:-(\d{1,3}))?(-flash)?(?:-(low|medium|high|xhigh|max))?")
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Devin inventory unavailable")
+
+
+def unique(pairs):
+    data = dict(pairs)
+    require(len(data) == len(pairs))
+    return data
+
+
+def parse_plan(text):
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    # A cached plan name can remain in an expired or signed-out status.
+    # Count malformed and duplicate Plan lines as conflicting evidence too.
+    plans = [
+        line.strip()[5:].strip().lower()
+        for line in plain.splitlines()
+        if line.strip().lower().startswith("plan:")
+    ]
+    positive = re.search(r"^[ \t✓✔]*(?:status:[ \t]*)?(?:signed|logged) in\b", plain, re.I | re.M)
+    negative = re.search(
+        r"\b(?:not (?:currently )?(?:authenticated|(?:signed|logged) in)|unauthenticated|"
+        r"(?:signed|logged) out|(?:authentication|login) failed|session expired)\b",
+        plain,
+        re.I,
+    )
+    if len(plans) != 1 or plans[0] not in PLANS or not positive or negative:
+        return "unknown"
+    return plans[0]
+
+
+def included(plan, uid, tier):
+    # Paid priority and ultrafast variants can share the same family.
+    # Require the plan, literal UID and the CLI's *current* cost tier.
+    return plan in INCLUDED_PLANS and tier == "free" and bool(SWE.fullmatch(uid))
+
+
+def project(raw, plan):
+    families = json.loads(raw, object_pairs_hook=unique)["families"]
+    require(isinstance(families, list) and 0 < len(families) <= 256)
+    rows, seen, ids, hidden = [], set(), set(), 0
+    for f in families:
+        name, models = f["slug"], f["variants"]
+        require(isinstance(models, list) and len(models) <= 8192)
+        require(isinstance(name, str))
+        visible = NAME.fullmatch(name) and ".." not in name
+        require(name not in seen)
+        seen.add(name)
+        tiers = {}
+        for item in models:
+            uid = item["model_uid"]
+            require(isinstance(uid, str))
+            if not NAME.fullmatch(uid) or ".." in uid:
+                hidden += 1
+                continue
+            # Even a hidden family must not mask a conflicting paid variant.
+            require(uid not in ids and len(ids) < 8192)
+            ids.add(uid)
+            if not visible:
+                hidden += 1
+                continue
+            price = PRICE.get(item.get("cost_tier"), "unknown")
+            tiers.setdefault(price, []).append(uid)
+        if tiers:
+            rows.append({"id": name, "tiers": tiers})
+    require(rows and hidden <= 8192)
+    return dict(version=1, observed_at=int(time.time()), plan=plan, families=rows, other=hidden)
+
+
+def preview_uid(uid):
+    # Moving aliases and special SWE variants do not belong in this opt-in.
+    return bool(
+        NAME.fullmatch(uid)
+        and ".." not in uid
+        and not re.match(r"swe(?:$|[._-])", uid)
+        and not re.search(r"(?:^|[._-])(?:default|auto|latest)$", uid)
+    )
+
+
+def eligible(report, uid, preview):
+    matches = [
+        (family["id"], tier)
+        for family in report["families"]
+        for tier, names in family["tiers"].items()
+        if uid in names
+    ]
+    if len(matches) != 1 or matches[0][1] != "free":
+        return False
+    if preview is None:
+        return included(report["plan"], uid, "free")
+    return (
+        uid == preview
+        and preview_uid(uid)
+        and report["plan"] in INCLUDED_PLANS
+        and not re.match(r"swe(?:$|[._-])", matches[0][0])
+    )
+
+
+def channels(data, preview=None):
+    if preview is not None:
+        require(eligible(data, preview, preview))
+        return dict(
+            version=1,
+            observed_at=data["observed_at"],
+            models=[{"id": preview, "channels": ["preview"]}],
+        )
+    best = {}
+    for family in data["families"]:
+        for uid in family["tiers"].get("free", []):
+            if not included(data["plan"], uid, "free"):
+                continue
+            major, minor, flash, level = SWE.fullmatch(uid).groups()
+            channel = ("flash-" if flash else "swe-") + (level or "default")
+            value = (int(major), int(minor or 0), uid)
+            best[channel] = max(best.get(channel, value), value)
+    require(best)
+    return dict(
+        version=1,
+        observed_at=data["observed_at"],
+        models=[{"id": v[2], "channels": [k]} for k, v in sorted(best.items())],
+    )
+
+
+def inventory():
+    home = os.getenv("HOME") or os.getenv("USERPROFILE")
+    path = os.getenv("PATH", os.defpath)
+    require(home and Path(home).is_absolute())
+    if os.name != "nt":
+        path = os.pathsep.join(
+            (str(Path(home) / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", path)
+        )
+    env = {"HOME": home, "PATH": path, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
+    if os.name == "nt":
+        env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
+    name = "devin.exe" if os.name == "nt" else "devin"
+    binary = shutil.which(name, path=path)
+    require(binary and Path(binary).is_absolute())
+    if os.name == "nt":
+        require(binary.lower().endswith(".exe"))
+    deadline = time.monotonic() + 20
+    with tempfile.TemporaryDirectory(prefix="spool-devin-") as tmp:
+
+        def call(*args, stderr=False):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Devin inventory deadline exceeded")
+            with tempfile.TemporaryFile(dir=tmp) as f:
+                result = subprocess.run(
+                    [binary, *args],
+                    cwd=tmp,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=f,
+                    stderr=subprocess.STDOUT if stderr else subprocess.DEVNULL,
+                    timeout=remaining,
+                )
+                require(result.returncode == 0)
+                f.seek(0)
+                raw = f.read(LIMIT + 1)
+                require(0 < len(raw) <= LIMIT)
+                return raw.decode("utf-8")
+
+        modern = "--process-model" in call("--help")
+        mode = ["--process-model", "in-process"] if modern else []
+        plan = parse_plan(call("auth", "status", *mode, stderr=True))
+        report = project(call("models", "list", "--format", "json", *mode), plan)
+        return report, modern
+
+
+def permit(uid, preview=None):
+    report, modern = inventory()
+    require(eligible(report, uid, preview))
+    return modern
+
+
+if __name__ == "__main__":
+    try:
+        args = sys.argv[1:]
+        preview = None
+        if len(args) == 3 and args[:2] == ["--channels", "--devin-preview"]:
+            preview = args[2]
+            require(preview_uid(preview))
+        else:
+            require(args in ([], ["--channels"]))
+        report, _ = inventory()
+        print(json.dumps(channels(report, preview) if args else report, separators=(",", ":")))
+    except Exception:
+        sys.exit("Devin inventory unavailable")

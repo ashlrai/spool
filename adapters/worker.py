@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""One Spool v1 request in, one proposed change out. Uses Python 3.9+ on POSIX."""
+"""One Spool v1 request in, one proposed change out. Uses Python 3.9+."""
 
 import argparse
+from contextlib import suppress
 import errno
 import http.client
 import json
@@ -22,6 +23,7 @@ MAX_REPLACEMENTS = 32
 LOCAL = {"local": 8000, "ollama": 11434}
 API = {"openai": "api.openai.com", "anthropic": "api.anthropic.com", "xai": "api.grok.com"}
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin")
+WINDOWS = os.name == "nt"
 
 
 def instructions(role, replace=False):
@@ -71,6 +73,10 @@ class EditRejected(Refusal):
 
 class ProposalRejected(Exception):
     """A confirmed single turn completed without a usable writer proposal."""
+
+
+class DispatchDeclined(Refusal):
+    """The included Devin writer stopped before invoking --print."""
 
 
 class TerminalEvents:
@@ -240,8 +246,55 @@ def validate_proposal(request, result, tokens, replace):
 
 def key(name):
     value = os.environ.get(name)
+    if WINDOWS and name == "HOME" and not value:
+        value = os.environ.get("USERPROFILE")
     require(value and value.isprintable(), f"missing or invalid {name}")
     return value
+
+
+def cli_binary(name):
+    # An npm .cmd launcher can invoke a shell even for a literal argv. A probe
+    # must check the same native executable that a dispatch would use.
+    binary = shutil.which(name + ".exe" if WINDOWS else name)
+    if not binary or not Path(binary).is_file():
+        return None
+    if WINDOWS and not binary.lower().endswith(".exe"):
+        return None
+    return binary
+
+
+def cli_argv(argv):
+    if WINDOWS:
+        binary = cli_binary(argv[0])
+        require(binary, "need a native CLI executable")
+        return [binary, *argv[1:]]
+    return argv
+
+
+def windows_request(timeout, operation, *args):
+    # A socket timeout restarts after every byte. In this one-shot adapter,
+    # bound the entire HTTP operation even without POSIX interval timers.
+    from concurrent.futures import Future, TimeoutError as FutureTimeout
+    from threading import Thread
+
+    result = Future()
+
+    def request():
+        try:
+            result.set_result(operation(*args))
+        except Exception as error:
+            result.set_exception(error)
+
+    Thread(target=request, daemon=True).start()
+    try:
+        return result.result(timeout=timeout)
+    except FutureTimeout:
+        deadline()
+
+
+def alarm(seconds):
+    if not WINDOWS:
+        signal.alarm(seconds)
 
 
 def response_schema(role, writable, replace=False):
@@ -278,9 +331,16 @@ def response_schema(role, writable, replace=False):
     return record({"brief": text, "edits": edits})
 
 
+def require_scope(args):
+    if getattr(args, "require_account", False):
+        name = {"openai": "OPENAI_ORGANIZATION_ID", "anthropic": "ANTHROPIC_WORKSPACE_ID"}[args.provider]
+        require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{1,127}", key(name)), "invalid account scope")
+
+
 def api_request(args, task, role):
     """Use fixed origins and direct connections. Never follow a redirect."""
     provider = args.provider
+    require_scope(args)
     headers = {"Content-Type": "application/json"}
     path = "/v1/chat/completions"
     payload = {
@@ -387,7 +447,53 @@ def api_result(provider, data, *, strict=False):
 
 
 def empty_workspace(path):
-    return path.is_absolute() and path.is_dir() and not any(path.iterdir())
+    return path.is_absolute() and not path.is_symlink() and path.is_dir() and not any(path.iterdir())
+
+
+def devin_options(args):
+    # The included route deliberately checks again on the worker just
+    # before launch. A past catalog cannot promise today's CLI cost tier.
+    if not args.devin_included:
+        return []
+    import importlib.util
+
+    script = Path(__file__).resolve().with_name("devin_inventory.py")
+    require(script.is_file() and not script.is_symlink(), "missing Devin inventory adapter")
+    spec = importlib.util.spec_from_file_location("spool_devin_inventory", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        modern = (
+            module.permit(args.model)
+            if args.devin_preview is None
+            else module.permit(args.model, preview=args.devin_preview)
+        )
+    except (TimeoutError, subprocess.TimeoutExpired):
+        raise
+    except Exception:
+        raise Refusal("Devin model or included plan could not be verified") from None
+    # Recent CLI versions renamed auto to normal. The read and write deny
+    # list applies to both versions. Never disable workspace trust.
+    if modern:
+        return ["--process-model", "in-process", "--permission-mode", "normal"]
+    return ["--permission-mode", "auto"]
+
+
+def devin_preflight(args, role):
+    # Keep this boundary strictly before launching the prompt-bearing CLI.
+    # A provider error, timeout or malformed reply cannot certify non-dispatch.
+    try:
+        require(
+            empty_workspace(args.devin_workspace),
+            "Devin requires an empty pre-trusted directory with an absolute path",
+        )
+        options = devin_options(args)
+        require(empty_workspace(args.devin_workspace), "Devin workspace changed during plan check")
+        return options
+    except Refusal:
+        if args.decline_events and args.devin_included and role == "writer":
+            raise DispatchDeclined from None
+        raise
 
 
 def require_zero_usage(usage):
@@ -414,6 +520,8 @@ def require_claude_builtins(plugins):
         "cc-plugin-telemetry",
         "cc-plugin-privacy",
         "cc-plugin-plugin-authoring",
+        "cc-plugin-flag-gate",
+        "cc-plugin-flag",
         "cc-plugin-verbs",
     }
     require(isinstance(plugins, list) and len(plugins) <= len(allowed))
@@ -467,7 +575,7 @@ def require_completed_usage(result, assistants):
         require(type(searches) is int and searches == 0)
 
 
-def claude_result(text, code, *, strict=False, terminal=None):
+def claude_result(text, code, *, strict=False, terminal=None, expected_model=None):
     """Validate one complete Claude Code stream. Never search generated text for errors."""
     terminal = terminal or TerminalEvents()
     terminal.stage = "transport"
@@ -586,6 +694,15 @@ def claude_result(text, code, *, strict=False, terminal=None):
     require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
     require(result.get("terminal_reason", "completed") == "completed")
     require(assistants and all(a.get("error") is None for a in assistants))
+    # A concrete channel pin must match both the answer and its usage.
+    # CLI aliases resolve on the provider side and are intentionally distinct.
+    if expected_model and expected_model.startswith("claude-"):
+        terminal.stage = "event_message_shape"
+        require(init.get("model") == expected_model)
+        require(all(a["message"].get("model") == expected_model for a in assistants))
+        terminal.stage = "usage"
+        usage = result.get("modelUsage")
+        require(isinstance(usage, dict) and expected_model in usage)
     # Progress is acceptable only alongside a complete, independently checked
     # reply. It cannot opt a quota-only caller into proposal rejection receipts.
     check_completion = terminal.enabled or bool(progress_ids)
@@ -706,9 +823,18 @@ def agy_request(args, tmp, env, prompt, *, strict=False):
     # Wait for configuration acknowledgement before handing over any code.
     # The outer worker alarm covers the handshake, streaming and exit.
     with subprocess.Popen(
-        agy_command(args.model), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        cli_argv(agy_command(args.model)), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, cwd=tmp, env=env,
     ) as cli:
+        if WINDOWS:
+            from threading import Timer
+
+            def expire():
+                with suppress(OSError):
+                    cli.kill()
+
+            timer = Timer(args.timeout, expire)
+            timer.start()
         try:
             line = cli.stdout.readline(LIMIT + 1)
             require(len(line) <= LIMIT)
@@ -720,6 +846,8 @@ def agy_request(args, tmp, env, prompt, *, strict=False):
             require(cli.wait(timeout=args.timeout) == 0)
             return reply
         finally:
+            if WINDOWS:
+                timer.cancel()
             if cli.poll() is None:
                 cli.kill()
 
@@ -729,6 +857,8 @@ def cli_request(args, task, role, tmp, *, terminal=None):
     # Dedicated local sign-ins only. Do not pass ambient API credentials or
     # provider URL overrides to a subscription command.
     env = {"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"}
+    if WINDOWS:
+        env.update(SYSTEMROOT=key("SYSTEMROOT"), USERPROFILE=env["HOME"])
     cwd = tmp
     model = ["--model", args.model] if args.model else []
     prompt = (instructions(role, args.replace) + "\n\n" + task).encode()
@@ -826,10 +956,6 @@ def cli_request(args, task, role, tmp, *, terminal=None):
                 argv.extend(["--deny", tool])
         else:
             cwd = args.devin_workspace
-            require(
-                empty_workspace(cwd),
-                "Devin requires an empty pre-trusted directory with an absolute path",
-            )
             config = {
                 "permissions": {
                     "deny": [
@@ -853,13 +979,13 @@ def cli_request(args, task, role, tmp, *, terminal=None):
             }
             policy = tmp / "devin.json"
             policy.write_text(json.dumps(config), encoding="utf-8")
+            options = devin_preflight(args, role)
             argv = [
                 "devin",
                 "--print",
                 "--verbosity",
                 "0",
-                "--permission-mode",
-                "auto",
+                *options,
                 "--prompt-file",
                 str(path),
                 "--config",
@@ -873,9 +999,9 @@ def cli_request(args, task, role, tmp, *, terminal=None):
         # during its timeout cleanup can interrupt the kill/wait sequence
         # and leave the caller waiting for the original child to exit.
         started = time.monotonic()
-        remaining, _ = signal.setitimer(signal.ITIMER_REAL, 0)
+        remaining = 0 if WINDOWS else signal.setitimer(signal.ITIMER_REAL, 0)[0]
         completed = subprocess.run(
-            argv,
+            cli_argv(argv),
             input=prompt,
             stdout=output,
             stderr=subprocess.DEVNULL,
@@ -900,7 +1026,10 @@ def cli_request(args, task, role, tmp, *, terminal=None):
             terminal.stage = "stream_decode"
         text = raw.decode()
         if args.quota_events:
-            return claude_result(text, completed.returncode, strict=strict, terminal=terminal)
+            return claude_result(
+                text, completed.returncode, strict=strict, terminal=terminal,
+                expected_model=args.model if provider == "claude" else None,
+            )
         return text, None
 
 
@@ -914,6 +1043,7 @@ def options():
     parser = WorkerParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("provider", choices=(*LOCAL, *API, *CLI))
     parser.add_argument("--model", help="model ID (required for HTTP providers)")
+    parser.add_argument("--require-account", action="store_true", help="require a scoped API grant")
     parser.add_argument("--port", type=int, help="loopback port only")
     parser.add_argument("--no-think", action="store_true", help="ask Ollama for think=false")
     parser.add_argument(
@@ -933,18 +1063,37 @@ def options():
         "--probe", action="store_true", help="check prerequisites without inference"
     )
     parser.add_argument("--devin-workspace", type=Path, help="empty, pre-trusted directory")
+    parser.add_argument("--devin-home-workspace", action="store_true", help="use a pre-trusted empty ~/spool-home/devin on this machine")
+    parser.add_argument(
+        "--devin-included", action="store_true", help="require a live Free tier for the exact Devin model UID"
+    )
+    parser.add_argument(
+        "--devin-preview", metavar="UID", help="opt in to one exact non-SWE Free variant"
+    )
+    parser.add_argument(
+        "--decline-events", action="store_true", help="confirm an included Devin writer stopped before launch"
+    )
     parser.add_argument(
         "--allow-remote", action="store_true", help="allow off-host inference and possible charges"
     )
     parser.add_argument("--timeout", type=int, default=90, help="seconds, 1 to 900")
     parser.add_argument("--max-tokens", type=int, help="HTTP output token cap, default 4096")
     args = parser.parse_args()
+    if args.devin_home_workspace:
+        require(args.provider == "devin" and args.devin_workspace is None, "choose one Devin workspace")
+        args.devin_workspace = Path(key("HOME")) / "spool-home" / "devin"
+    if args.provider == "devin" and args.devin_included and not WINDOWS:
+        os.environ["PATH"] = os.pathsep.join((
+            str(Path(key("HOME")) / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", key("PATH"),
+        ))
     require(
         args.provider == "ollama" or not (args.no_think or args.response_schema),
         "--no-think and --response-schema require Ollama",
     )
+    require(not args.require_account or args.provider in ("openai", "anthropic"), "invalid grant scope")
     require(not args.quota_events or args.provider in ("claude", "glm"), "invalid quota mode")
     require(not args.terminal_events or args.quota_events, "--terminal-events needs --quota-events")
+    require(not args.decline_events or args.devin_included, "--decline-events needs --devin-included")
     require(args.provider in LOCAL or args.allow_remote, "remote inference needs --allow-remote")
     require(1 <= args.timeout <= 900, "invalid timeout")
     require(
@@ -956,6 +1105,22 @@ def options():
         "only devin requires --devin-workspace",
     )
     require(args.model or args.provider in CLI, "HTTP workers need --model")
+    if args.devin_preview is not None:
+        require(
+            args.devin_included and args.provider == "devin" and args.model == args.devin_preview
+            and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,126}", args.model) and ".." not in args.model
+            and not re.match(r"swe(?:$|[._-])", args.model)
+            and not re.search(r"(?:^|[._-])(?:default|auto|latest)$", args.model),
+            "pin one non-SWE Devin preview UID",
+        )
+    else:
+        require(
+            not args.devin_included or (
+                args.provider == "devin" and args.model
+                and re.fullmatch(r"swe-[0-9]{1,3}(?:-[0-9]{1,3})?(?:-flash)?(?:-(?:low|medium|high|xhigh|max))?", args.model)
+            ),
+            "choose an included SWE variant for Devin CLI",
+        )
     if args.provider == "agy":
         require(
             re.fullmatch(r"gemini-[a-z0-9-]{1,80}", args.model or "")
@@ -1048,6 +1213,7 @@ def prerequisites(args):
     try:
         if args.provider in API:
             key(args.provider.upper() + "_API_KEY")
+            require_scope(args)
             return "available", "settings_present"
         key("HOME")
         key("PATH")
@@ -1060,8 +1226,7 @@ def prerequisites(args):
             require(empty_workspace(args.devin_workspace))
         except (Refusal, OSError):
             return "unavailable", "workspace_invalid"
-    binary = shutil.which("claude" if args.provider == "glm" else args.provider)
-    if not binary or not Path(binary).is_file():
+    if not cli_binary("claude" if args.provider == "glm" else args.provider):
         return "unavailable", "cli_missing"
     return "available", "cli_present"
 
@@ -1069,11 +1234,15 @@ def prerequisites(args):
 def probe(args):
     # A socket timeout alone would restart with each byte of a slow response.
     try:
-        signal.setitimer(signal.ITIMER_REAL, min(args.timeout, 2))
-        try:
-            state, evidence = prerequisites(args)
-        finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
+        timeout = min(args.timeout, 2)
+        if WINDOWS:
+            state, evidence = windows_request(timeout, prerequisites, args)
+        else:
+            signal.setitimer(signal.ITIMER_REAL, timeout)
+            try:
+                state, evidence = prerequisites(args)
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
     except (TimeoutError, socket.timeout):
         if args.provider in LOCAL:
             state, evidence = "unavailable", "server_unreachable"
@@ -1093,14 +1262,21 @@ def deadline(*_):
 
 
 def dispatch(args, terminal):
-    signal.alarm(args.timeout)
+    started = time.monotonic()
+    alarm(args.timeout)
     raw = sys.stdin.buffer.read(LIMIT + 1)
     require(len(raw) <= LIMIT, "request too large")
     request = decode(raw.decode())
     task = task_text(request)
+    if WINDOWS:
+        args.timeout -= time.monotonic() - started
+        if args.timeout <= 0:
+            deadline()
     if args.provider in CLI:
         with tempfile.TemporaryDirectory(prefix="spool-") as tmp:
             result = cli_request(args, task, request["role"], Path(tmp), terminal=terminal)
+    elif WINDOWS:
+        result = windows_request(args.timeout, api_request, args, task, request["role"])
     else:
         result = api_request(args, task, request["role"])
     reply = proposal(request, *result, replace=args.replace, terminal=terminal)
@@ -1113,18 +1289,19 @@ def dispatch(args, terminal):
 
 def main():
     args = options()
-    signal.signal(signal.SIGALRM, deadline)
+    if not WINDOWS:
+        signal.signal(signal.SIGALRM, deadline)
     if args.probe:
         return probe(args)
     terminal = TerminalEvents(args.terminal_events)
     try:
         dispatch(args, terminal)
-    except (QuotaPaused, EditRejected, ProposalRejected):
+    except (QuotaPaused, EditRejected, ProposalRejected, DispatchDeclined):
         raise
     except Exception as error:
         if not terminal.enabled:
             raise
-        signal.alarm(0)
+        alarm(0)
         if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
             terminal.stage = "deadline"
         diagnostic = dict(version=1, status="uncertain", stage=terminal.stage)
@@ -1136,17 +1313,21 @@ if __name__ == "__main__":
     try:
         main()
     except QuotaPaused:
-        signal.alarm(0)
+        alarm(0)
         sys.stdout.buffer.write(b'{"version":1,"status":"quota_paused"}')
         sys.exit(75)
     except EditRejected:
-        signal.alarm(0)
+        alarm(0)
         sys.stdout.buffer.write(b'{"version":1,"status":"edit_rejected"}')
         sys.exit(65)
     except ProposalRejected:
-        signal.alarm(0)
+        alarm(0)
         sys.stdout.buffer.write(b'{"version":1,"status":"proposal_rejected"}')
         sys.exit(66)
+    except DispatchDeclined:
+        alarm(0)
+        sys.stdout.buffer.write(b'{"version":1,"status":"dispatch_declined"}')
+        sys.exit(67)
     except Refusal as error:
         sys.exit(str(error))
     except (TimeoutError, subprocess.TimeoutExpired):

@@ -1,0 +1,120 @@
+import { test as base, expect, type Page } from '@playwright/test'
+import { spawn, execFileSync } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { join, resolve } from 'node:path'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import type { Operation, Workspace } from '../src/types'
+
+const manifest = 'src-tauri/Cargo.toml'
+const metadata = JSON.parse(execFileSync('cargo',['metadata','--format-version','1','--locked','--no-deps','--manifest-path',manifest],{encoding:'utf8'}))
+const ext = process.platform==='win32'?'.exe':''
+const host = /^host: (\S+)/m.exec(execFileSync('rustc',['-vV'],{encoding:'utf8'}))![1]
+const bridge = join(metadata.target_directory,'debug','examples','desktop_test'+ext)
+const engine = resolve('src-tauri','binaries','spool-'+host+ext)
+
+type Frame = {token:string;request:Operation}
+type Ticket = {resolve:(data:unknown)=>void; reject:(error:Error)=>void}
+
+export function nativeBridge(root:string) {
+  const child=spawn(bridge,[],{cwd:root,env:{...process.env,SPOOL_TEST_ENGINE:engine},stdio:['pipe','pipe','inherit']})
+  const pending=new Map<number,Ticket>()
+  let seq=0
+  function rejectAll(err:Error){
+    for(const ticket of pending.values())ticket.reject(err)
+    pending.clear()
+  }
+  const closed=new Promise<void>(resolve=>{
+    child.once('error',rejectAll)
+    child.once('close',code=>{rejectAll(new Error('Native bridge exited '+code));resolve()})
+  })
+  child.stdin.on('error',rejectAll)
+  createInterface({input:child.stdout}).on('line',line=>{
+    const {seq,data,error}=JSON.parse(line)
+    const ticket=pending.get(seq)
+    if(!ticket)throw new Error('Unknown bridge reply')
+    pending.delete(seq)
+    if(error)ticket.reject(new Error(error))
+    else ticket.resolve(data)
+  })
+  function invoke<T>({token,request}:Frame){
+    return new Promise<unknown>((resolve,reject)=>{
+      if(!child.stdin.writable)return reject(new Error('Native bridge unavailable'))
+      pending.set(++seq,{resolve,reject})
+      child.stdin.write(JSON.stringify({seq,token,request})+'\n')
+    }) as Promise<T>
+  }
+  async function load(page:Page){
+    await page.exposeFunction('spoolDispatch',invoke)
+    // The deployed build has no browser fallback and no network command port.
+    await page.addInitScript(()=>{
+      const target=window as unknown as {spoolDispatch:(input:Frame)=>Promise<unknown>}
+      Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{invoke:(command:string,frame:Frame)=>{
+        if(command!=='dispatch')throw Error('Unknown invocation')
+        return target.spoolDispatch(frame)
+      }}})
+    })
+    await page.goto('/')
+  }
+  async function trust(allIn=false) {
+    const ws=await invoke<Workspace>({token:'',request:{op:'bootstrap'}})
+    return invoke<Workspace>({token:ws.token,request:{op:'settings',access:{trusted:true,allIn,autoRefresh:false,rolling:[]}}})
+  }
+  return {
+    root,load,invoke,trust,
+    cli:(...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,encoding:'utf8'})),
+    async close(){child.stdin.end();await closed},
+  }
+}
+
+export const test=base.extend<{native:ReturnType<typeof nativeBridge>}>({
+  native:async({page},use)=>{
+    // Exercise paths containing spaces while displaying a stable project name.
+    const sandbox=mkdtempSync(join(tmpdir(),'spool desktop '))
+    const root=join(sandbox,'Atlas')
+    mkdirSync(root)
+    const native=nativeBridge(root)
+    const errors:string[]=[]
+    page.on('pageerror',e=>errors.push(String(e)))
+    // Fail even if an unintended network request was blocked by the test profile.
+    const external:string[]=[]
+    await page.route(/^https?:\/\//,route=>{
+      const url=new URL(route.request().url())
+      if(url.origin==='http://127.0.0.1:1421')return route.continue()
+      external.push(url.origin)
+      return route.abort()
+    })
+    try {await use(native)} finally {
+      try {await native.close()} finally {rmSync(sandbox,{force:true,recursive:true,maxRetries:3})}
+      expect(errors).toEqual([])
+      expect(external).toEqual([])
+    }
+  }
+})
+
+export function createFleet(root:string) {
+  const python=process.platform==='win32'?'python':'python3'
+  const helper=resolve('tests','worker.py')
+  const cmd=(name:string)=>[python,'-I','-S',helper,root,name]
+  const worker=(group:string,name:string)=>({group,command:cmd(name),probe:true,units:1,context_bytes:32768,capabilities:['code','review']})
+  const observed={kind:'observed',limit:10000,max_age_seconds:300}
+  const windows={'claude-week':observed,'google-week':observed,'codex-primary':observed,'fable':observed}
+  const resources={codex:worker('openai','codex'),claude:worker('anthropic','claude'),fable:{...worker('anthropic','fable'),windows:['fable']},agy:worker('google','agy'),local:worker('workstation','local')}
+  const group=(...windows:string[])=>({billing:'subscription',limit:10000,slots:2,windows})
+  const solo=Object.fromEntries(Object.keys(resources).map(writer=>[writer,{writer}]))
+  writeFileSync(join(root,'pool.json'),JSON.stringify({
+    version:1,default:'local',resources,windows,
+    collectors:{test:{command:cmd('meter'),windows:Object.keys(windows)}},
+    groups:{
+      workstation:{billing:'local',limit:100,slots:2}, openai:group('codex-primary'),
+      anthropic:group('claude-week'),google:group('google-week'),
+    },
+    actions:{...solo,team:{writer:'local',readers:['codex','claude']}},
+  }))
+  writeFileSync(join(root,'value.txt'),'before\n')
+  writeFileSync(join(root,'mission.json'),JSON.stringify({
+    version:1,family:'repair',goal:'Replace the placeholder value and pass both checks.',
+    root:'.',files:['value.txt'],writable:['value.txt'],verify:cmd('verify'),
+    guards:[{verify:cmd('guard'),timeout_ms:5000}],verify_files:[],allow_resources:['local'],budget:2,attempts:2,timeout_ms:12000,
+  }))
+}

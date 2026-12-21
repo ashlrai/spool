@@ -1,0 +1,9 @@
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+
+export default defineConfig({
+  plugins: [react()],
+  clearScreen: false,
+  build: { target: ['es2022', 'safari15.4', 'chrome105'] },
+  server: { watch: { ignored: ['**/src-tauri/**'] } },
+})

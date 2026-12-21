@@ -58,13 +58,13 @@ function run(source, children, opts = {}) {
     getComputedStyle: node => ({
       visibility: "visible", display: "block", opacity: "1", ...node.css,
     }),
-    source,
+    source, offers: opts.offers === true,
     account: "account" in opts ? opts.account : source === "claude" ? null : org,
     labels: "labels" in opts ? opts.labels : source === "claude" ? [week[0]] : ["credit"],
   };
   // Chrome injects a copy of the function with only its serialized arguments.
   return structuredClone(vm.runInNewContext(
-    "(" + readDashboard.toString() + ")(source, account, labels)", context));
+    "(" + readDashboard.toString() + ")(source, account, labels, offers)", context));
 }
 
 function button(name = org) { return element("button", {}, [], name); }
@@ -149,6 +149,25 @@ test("reject duplicate grants, invalid balances and unbounded output", () => {
   assert.equal(run("anthropic", [button(), table(large, true)]), null);
 });
 
+test("retain complete overlapping credit rows without adding balances or inferring dates", () => {
+  const later = ["Jan 8, 2031", "Active", "$40 / $60", "Feb 8, 2031"];
+  const exhausted = ["Jan 1, 2031", "Active", "$0 / $20", "Feb 1, 2031"];
+  const extra = [promo[0], "$2.10 of $5", "API", "Jan 20, 2031", "Jan 3, 2031"];
+  for (const rows of [[later, credit], [credit, later], [exhausted, later]]) {
+    assert.deepEqual(run("openai", [button(), table(rows)]), rows);
+  }
+  assert.deepEqual(run("anthropic", [button(), table([promo, extra], true)]), [promo, extra]);
+  assert.equal(run("openai", [button(), table([exhausted])]), null);
+  for (const bad of [[credit, exhausted], [later, [...exhausted.slice(0, 3), "Unknown"]],
+                     [later, exhausted, ["Jan 2, 2031", ...exhausted.slice(1)]]]) {
+    assert.equal(run("openai", [button(), table(bad)]), null);
+  }
+  assert.equal(run("openai", [button("Other org"), table([credit, later])]), null);
+  assert.equal(run("openai", [button(), table([credit, ["Pending", ...later.slice(1)]])]), null);
+  assert.equal(run("anthropic", [button(), table([promo, [...extra.slice(0, 4), "Unknown"]], true)]), null);
+  assert.equal(run("anthropic", [button(), table([promo, [...extra.slice(0, 3), promo[3], extra[4]]], true)]), null);
+});
+
 test("both Claude URLs read only requested meters in one open Usage dialog", () => {
   const unrequested = ["Fable", "17% used", "Resets Wed 4:45 PM"];
   for (const href of [urls.claude, "https://claude.ai/settings/usage"]) {
@@ -159,6 +178,26 @@ test("both Claude URLs read only requested meters in one open Usage dialog", () 
     assert.equal(run("claude", [chat], options), null);
     assert.equal(run("claude", [panel([daily, week], "Billing")], options), null);
   }
+});
+
+test("reads the banked weekly item and boost once, and only on an opted-in usage panel", () => {
+  const p = panel([week, daily]);
+  const group = element("div", {role: "group", "aria-label": "Weekly reset"},
+    [button("Reset for free")], "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+  const promo = element("div", {role: "group", "aria-label": "2x usage and a free reset"},
+    [], "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST. Hidden unrelated strings");
+  for (const item of [group, promo]) { item.parentElement = p; p.children.push(item); }
+  const opts = {labels: [daily[0]], location: {href:"https://claude.ai/new#settings/usage"}};
+  assert.deepEqual(run("claude", [p], opts), [daily]);
+  opts.offers = true;
+  const result = run("claude", [p], opts);
+  assert.deepEqual(result, {rows:[daily], offer:{
+    rows: [daily, week], weekly_reset: "Dec 25, 2:59 AM EST", boost_until: "Jan 3, 4 PM PT", claim_by:"Dec 25, 2:59 AM EST"
+  }});
+  group.children[0].disabled = true;
+  assert.equal(run("claude", [p], opts).offer.weekly_reset, "");
+  p.children.push(group);
+  assert.equal(run("claude", [p], opts), null);
 });
 
 test("Grok reads a single matching weekly meter and ignores plan and API values", () => {

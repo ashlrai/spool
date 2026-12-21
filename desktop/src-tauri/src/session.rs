@@ -1,0 +1,239 @@
+use crate::engine::read_limited;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+
+pub fn identifier(id: &str) -> Result<&str> {
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 96
+            && !id.starts_with('-')
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+        "Use a name with letters, numbers, underscores or hyphens"
+    );
+    Ok(id)
+}
+
+pub fn names(ids: &[String], max: usize) -> Result<String> {
+    ensure!(
+        !ids.is_empty() && ids.len() <= max,
+        "Choose between 1 and {max} workers"
+    );
+    for (i, name) in ids.iter().enumerate() {
+        identifier(name)?;
+        ensure!(!ids[..i].contains(name), "Repeated worker");
+    }
+    Ok(ids.join(","))
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Access {
+    pub trusted: bool,
+    pub all_in: bool,
+    pub auto_refresh: bool,
+    #[serde(default)]
+    pub monitor_compute: bool,
+    #[serde(default)]
+    pub monitor_offers: bool,
+    #[serde(default)]
+    pub redeem_free: bool,
+    pub rolling: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Workspace {
+    pub file: PathBuf,
+    pub token: String,
+    pub name: String,
+    pub access: Access,
+    /// Local consent for exactly one policy. An opened pool and the
+    /// webview's settings payload cannot supply this value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance: Option<String>,
+}
+
+impl Workspace {
+    pub fn open(path: &Path) -> Result<Self> {
+        let file = path
+            .canonicalize()
+            .context("Could not open this pool. Choose its pool.json again.")?;
+        let dir = file.parent().context("Missing pool directory")?;
+        let name = if file.file_name().is_some_and(|f| f == "pool.json") {
+            dir.file_name()
+        } else {
+            file.file_stem()
+        }
+        .and_then(|n| n.to_str())
+        .unwrap_or("Spool")
+        .to_string();
+        let token = Self::fingerprint(&file)?;
+        Ok(Self {
+            file,
+            name,
+            token,
+            access: Access::default(),
+            maintenance: None,
+        })
+    }
+
+    fn fingerprint(file: &Path) -> Result<String> {
+        let mut hash = Sha256::new();
+        hash.update(file.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(read_limited(file)?);
+        Ok(format!("{:x}", hash.finalize()))
+    }
+
+    pub fn validate(&self, token: &str) -> Result<()> {
+        ensure!(
+            token == self.token
+                && self.file.canonicalize()? == self.file
+                && Self::fingerprint(&self.file)? == self.token,
+            "The pool changed. Reopen the file to review permissions."
+        );
+        Ok(())
+    }
+
+    pub fn trusted(&self) -> Result<()> {
+        ensure!(
+            self.access.trusted,
+            "Review this pool in Settings before running its commands"
+        );
+        Ok(())
+    }
+
+    pub fn flags(&self, args: &mut Vec<&str>) {
+        if self.access.all_in {
+            args.push("--all-in");
+        }
+    }
+
+    pub fn rolling<'a>(&'a self, args: &mut Vec<&'a str>) {
+        for id in &self.access.rolling {
+            args.extend(["--rolling-return", id.as_str()]);
+        }
+    }
+
+    pub fn configure(&mut self, access: Access) -> Result<()> {
+        ensure!(
+            access.trusted
+                || (!access.auto_refresh
+                    && !access.monitor_compute
+                    && !access.monitor_offers
+                    && !access.redeem_free
+                    && !access.all_in
+                    && access.rolling.is_empty()),
+            "Trust the pool before enabling workers or polling"
+        );
+        ensure!(
+            access.all_in || access.rolling.is_empty(),
+            "Rolling returns require all-in mode"
+        );
+        ensure!(
+            !access.redeem_free || access.monitor_offers && access.all_in,
+            "Free resets require offer monitoring and all-in access"
+        );
+        ensure!(
+            !access.monitor_offers || cfg!(target_os = "macos"),
+            "Use the browser reader for offers on this platform"
+        );
+        ensure!(access.rolling.len() <= 128, "Too many windows");
+        for (i, window) in access.rolling.iter().enumerate() {
+            identifier(window)?;
+            ensure!(
+                !access.rolling[..i].contains(window),
+                "Repeated recovery window"
+            );
+        }
+        if !access.trusted || (self.access.all_in && !access.all_in) {
+            self.maintenance = None;
+        }
+        self.access = access;
+        Ok(())
+    }
+
+    pub fn validate_rolling(&self, status: &Value) -> Result<()> {
+        for window in &self.access.rolling {
+            ensure!(
+                status["recovery_windows"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(window.as_str()))),
+                "Choose an eligible subscription window for early resets"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        fs::create_dir_all(dir)?;
+        let mut tmp = NamedTempFile::new_in(dir)?;
+        tmp.write_all(&serde_json::to_vec(self)?)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(dir.join("workspace.json"))?;
+        Ok(())
+    }
+}
+
+// A draft only authorizes publication of the exact snapshot inspected by the
+// engine. Both the native file choice and all three digests stay on this side.
+pub struct Draft {
+    pub path: PathBuf,
+    pub identity: Value,
+    pub token: String,
+    pub preview: Value,
+}
+
+impl Draft {
+    pub fn from(path: PathBuf, raw: &[u8], identity: Value, suggested: &str) -> Result<Self> {
+        let mission: Value = serde_json::from_slice(raw)?;
+        ensure!(
+            read_limited(&path)? == raw,
+            "Mission changed while inspecting it"
+        );
+        let input = identity["input_sha256"]
+            .as_str()
+            .context("Missing input fingerprint")?;
+        // The input digest normalizes the root to 'source'. Two checkouts
+        // with identical files may still be different choices in the picker.
+        let mut hash = Sha256::new();
+        hash.update(path.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(serde_json::to_vec(&identity)?);
+        let token = format!("{:x}", hash.finalize());
+        let root = path
+            .parent()
+            .context("Missing mission directory")?
+            .join(mission["root"].as_str().context("Missing mission root")?)
+            .canonicalize()?;
+        let guards = mission["guards"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let commands: Vec<_> = guards.iter().map(|guard| &guard["verify"]).collect();
+        let preview = json!({
+            "token":token, "inputHash":input, "root":root, "id":suggested, "file":path, "family":mission["family"],
+            "goal":mission["goal"], "budget":mission["budget"], "attempts":mission["attempts"].as_u64().unwrap_or(1),
+            "files":mission["files"], "writable":mission["writable"], "resources":mission["allow_resources"],
+            "verify":mission["verify"], "guards":guards.len(), "guardCommands":commands,
+            "verifyFiles":mission["verify_files"].as_array().map(Vec::as_slice).unwrap_or_default(),
+            "poolHash":identity["pool_sha256"]
+        });
+        Ok(Self {
+            path,
+            identity,
+            token,
+            preview,
+        })
+    }
+}

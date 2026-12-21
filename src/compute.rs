@@ -1,0 +1,265 @@
+//! Live host pressure is a short-lived routing hint, never budget authority.
+//! Cached status is offline and never starts an SSH connection.
+use crate::{
+    fleet::{self, LOCAL, Scope},
+    spec::{Map, Pool, hash, read, unique_map},
+    store::{lock, now, save},
+};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const SAMPLE: &[u8] = include_bytes!("../adapters/compute.py");
+const HISTORY: usize = 30;
+const FRESH: u64 = 45;
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Take a new bounded machine sample. Without this flag the report is offline.
+    #[arg(long)]
+    refresh: bool,
+    #[command(flatten)]
+    scope: Scope,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "snake_case")]
+enum Pressure {
+    Normal,
+    Elevated,
+    Critical,
+    Unknown,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Sample {
+    version: u8,
+    pub(crate) platform: String,
+    pub(crate) observed_at: u64,
+    sample_ms: u32,
+    pub(crate) cpu_threads: u32,
+    cpu_busy_bps: Option<u16>,
+    load_1m: Option<f64>,
+    pub(crate) ram_total_bytes: u64,
+    ram_available_bytes: Option<u64>,
+    swap_total_bytes: Option<u64>,
+    swap_used_bytes: Option<u64>,
+    compressed_bytes: Option<u64>,
+    commit_limit_bytes: Option<u64>,
+    commit_used_bytes: Option<u64>,
+    swap_in_bytes_per_sec: Option<u64>,
+    swap_out_bytes_per_sec: Option<u64>,
+    pressure: Pressure,
+    memory_pressure: Pressure,
+    disk_total_bytes: Option<u64>,
+    pub(crate) disk_free_bytes: Option<u64>,
+    disk_pressure: Option<Pressure>,
+}
+impl Sample {
+    pub(crate) fn valid(&self) -> bool {
+        let pair = |used: Option<u64>, total: Option<u64>| {
+            used.is_none_or(|n| total.is_some_and(|t| n <= t))
+        };
+        self.version == 1
+            && matches!(self.platform.as_str(), "macos" | "linux" | "windows")
+            && self.observed_at > 0
+            && (1..=30_000).contains(&self.sample_ms)
+            && (1..=1_048_576).contains(&self.cpu_threads)
+            && self.cpu_busy_bps.is_none_or(|n| n <= 10_000)
+            && self
+                .load_1m
+                .is_none_or(|n| n.is_finite() && (0.0..=1e9).contains(&n))
+            && self.ram_total_bytes > 0
+            && pair(self.ram_available_bytes, Some(self.ram_total_bytes))
+            && pair(self.disk_free_bytes, self.disk_total_bytes)
+            && self.disk_total_bytes != Some(0)
+            && self.disk_free_bytes.is_some() == self.disk_total_bytes.is_some()
+            && pair(self.swap_used_bytes, self.swap_total_bytes)
+            && pair(self.commit_used_bytes, self.commit_limit_bytes)
+    }
+    pub(crate) fn live_metrics(&self, at: u64) -> Option<serde_json::Map<String, Value>> {
+        if !self.fresh(at) {
+            return None;
+        }
+        let mut v = json!({"cpu_busy_bps":self.cpu_busy_bps,"ram_available_bytes":self.ram_available_bytes,
+            "memory_pressure":self.memory_pressure,"swap_total_bytes":self.swap_total_bytes,"swap_used_bytes":self.swap_used_bytes});
+        let values = v.as_object_mut()?;
+        values.retain(|_, x| !x.is_null());
+        Some(std::mem::take(values))
+    }
+    pub(crate) fn fresh(&self, at: u64) -> bool {
+        at.checked_sub(self.observed_at)
+            .is_some_and(|age| age <= FRESH)
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Machine {
+    scan_failed: bool,
+    trend: Vec<Sample>,
+}
+impl Machine {
+    fn current(&self, at: u64) -> Option<&Sample> {
+        self.trend
+            .last()
+            .filter(|s| !self.scan_failed && s.fresh(at))
+    }
+    fn receive(&mut self, reading: Option<Sample>, at: u64) {
+        self.scan_failed = true;
+        let Some(mut sample) = reading.filter(|s| s.valid() && s.observed_at.abs_diff(at) <= 15)
+        else {
+            return;
+        };
+        sample.observed_at = sample.observed_at.min(at);
+        if let Some(prev) = self.trend.last() {
+            if prev.platform != sample.platform
+                || prev.observed_at > at
+                || at - prev.observed_at > 900
+            {
+                self.trend.clear()
+            } else if prev.observed_at > sample.observed_at {
+                return;
+            } else if prev.observed_at == sample.observed_at {
+                self.trend.pop();
+            }
+        }
+        self.scan_failed = false;
+        self.trend.push(sample);
+        if self.trend.len() > HISTORY {
+            self.trend.remove(0);
+        }
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct History {
+    #[serde(deserialize_with = "unique_map")]
+    machines: Map<Machine>,
+}
+impl History {
+    fn path(state: &Path, pool: &Pool) -> Result<PathBuf> {
+        Ok(state
+            .join("inventory")
+            .join(format!("compute-{}.json", hash(pool)?)))
+    }
+    fn load(file: &Path) -> Result<Self> {
+        if !file.try_exists()? {
+            return Ok(Self::default());
+        }
+        ensure!(
+            fs::metadata(file)?.len() <= 4 * 1024 * 1024,
+            "invalid machine history"
+        );
+        let data: Self = read(file)?;
+        ensure!(
+            data.machines.len() <= 65
+                && data
+                    .machines
+                    .values()
+                    .all(|m| m.trend.len() <= HISTORY && m.trend.iter().all(Sample::valid)),
+            "invalid machine history"
+        );
+        Ok(data)
+    }
+    /// Resolve the history once for the decision. Sampling can never block
+    /// dispatch or run inside the queue's planning lock.
+    pub fn for_route(state: &Path, pool: &Pool) -> Option<Self> {
+        if !state.join("inventory").is_dir() {
+            return None;
+        }
+        Self::load(&Self::path(state, pool).ok()?).ok()
+    }
+    fn metric(&self, host: &str, at: u64) -> Option<(Pressure, u16)> {
+        let s = self.machines.get(host)?.current(at)?;
+        let cpu = s.cpu_busy_bps?;
+        if s.pressure == Pressure::Unknown || s.memory_pressure == Pressure::Unknown {
+            return None;
+        }
+        let disk = s
+            .disk_pressure
+            .filter(|p| *p != Pressure::Unknown)
+            .unwrap_or(Pressure::Normal);
+        Some((s.pressure.max(s.memory_pressure).max(disk), cpu))
+    }
+    // Require a material difference before moving an otherwise equivalent
+    // action away from its default. No speculative moves to unknown hosts.
+    pub fn prefer<'a>(
+        &self,
+        default: &'a String,
+        peers: impl Iterator<Item = &'a String>,
+        pool: &Pool,
+        at: u64,
+    ) -> Option<(&'a String, Value)> {
+        let host = |id: &String| {
+            let r = &pool.resources[&pool.actions[id].writer];
+            // A remote job consumes the target's compute, not the CLI host's.
+            r.target
+                .is_none()
+                .then_some(r.host.as_deref().unwrap_or(LOCAL))
+        };
+        let from = host(default)?;
+        let first = self.metric(from, at)?;
+        let (score, id) = peers
+            .filter_map(|id| Some((self.metric(host(id)?, at)?, id)))
+            .min()?;
+        if score.0 >= first.0 && (score.0 != first.0 || first.1.saturating_sub(score.1) < 1500) {
+            return None;
+        }
+        let to = host(id)?;
+        Some((
+            id,
+            json!({"default_action":default,"preferred":id,"from":from,"to":to,
+            "from_pressure":first.0,"to_pressure":score.0,"from_cpu_bps":first.1,"to_cpu_bps":score.1,
+            "from_at":self.machines[from].current(at)?.observed_at,"to_at":self.machines[to].current(at)?.observed_at}),
+        ))
+    }
+}
+
+pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
+    report(pool, state, opts.scope.select(pool)?, opts.refresh)
+}
+pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> Result<Value> {
+    let file = History::path(state, pool)?;
+    let mut history = if refresh {
+        let dir = file.parent().unwrap();
+        fs::create_dir_all(dir)?;
+        let _guard = lock(&file.with_extension("lock"))?;
+        let mut h = History::load(&file).unwrap_or_default();
+        let readings = fleet::parallel(&hosts, |host| {
+            let s = fleet::invoke_script::<Sample>(pool, host, SAMPLE, &[], 12_000).ok();
+            (s, now())
+        });
+        for (host, (sample, at)) in readings {
+            h.machines.entry(host).or_default().receive(sample, at);
+        }
+        ensure!(h.machines.len() <= 65, "too many hosts for one report");
+        save(&file, &h)?;
+        h
+    } else {
+        History::load(&file)?
+    };
+    let at = now();
+    let mut machines = Map::new();
+    for host in hosts {
+        let m = history.machines.remove(&host).unwrap_or_default();
+        let workers: Vec<_> = pool
+            .resources
+            .iter()
+            .filter(|(_, r)| {
+                !r.disabled && r.target.is_none() && r.host.as_deref().unwrap_or(LOCAL) == host
+            })
+            .map(|(id, _)| id)
+            .collect();
+        machines.insert(host,json!({"sample":m.trend.last(),"trend":m.trend,"fresh":m.current(at).is_some(),"workers":workers,"scan_failed":m.scan_failed}));
+    }
+    Ok(json!({"version":1,"as_of":at,"pool_sha256":hash(pool)?,"machines":machines}))
+}
+
+#[cfg(test)]
+mod tests;

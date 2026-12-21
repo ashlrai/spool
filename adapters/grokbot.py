@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Read the visible macOS Grok Bot roster without opening or controlling it.
+
+Keep grokbot.swift adjacent. No arguments, profile access or arbitrary input.
+The public packet has only scoped opaque member IDs and explicit relationships.
+"""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+SWIFT = Path(__file__).resolve().with_suffix(".swift")
+ID = re.compile("gb-[0-9a-f]{32}")
+STATES = {"ok", "partial", "not_running", "permission_unavailable", "not_visible", "unsupported", "failed"}
+MAX_PACKET = 65536
+
+
+class Invalid(ValueError):
+    pass
+
+
+def require(ok):
+    if not ok:
+        raise Invalid()
+
+
+def empty(state):
+    return {"version": 1, "observed_at": int(time.time()), "source": "accessibility",
+            "state": state, "hierarchy": "unknown", "members": [], "links": [], "truncated": False}
+
+
+def unique(pairs):
+    item = dict(pairs)
+    require(len(item) == len(pairs))
+    return item
+
+
+def validate(raw, now):
+    require(len(raw) <= MAX_PACKET)
+    data = json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_constant=lambda _: require(False))
+    require(isinstance(data, dict) and data.keys() == empty("failed").keys())
+    require(type(data["version"]) is int and data["version"] == 1
+            and type(data["observed_at"]) is int and abs(now - data["observed_at"]) <= 30
+            and data["source"] == "accessibility" and isinstance(data["state"], str) and data["state"] in STATES
+            and type(data["truncated"]) is bool and (data["state"] != "ok" or not data["truncated"]))
+    # This sidebar format exposes individual agents only. A primary badge,
+    # a shared Bot or visual grouping never creates a reporting relationship.
+    require(data["links"] == [] and data["hierarchy"] == "unknown")
+    members = data["members"]
+    require(isinstance(members, list) and len(members) <= 256
+            and bool(members) == (data["state"] in ("ok", "partial")))
+    previous = ""
+    for item in members:
+        require(isinstance(item, dict) and item.keys() == {"kind", "id"} and item["kind"] == "agent"
+                and isinstance(item["id"], str) and ID.fullmatch(item["id"]) and item["id"] > previous)
+        previous = item["id"]
+    return data
+
+
+def observe():
+    if sys.platform != "darwin":
+        return empty("unsupported")
+    # Check the selected developer tools first. Running an unconfigured
+    # Swift launcher can otherwise show an installation prompt.
+    options = dict(env={"PATH": "/usr/bin:/bin"}, cwd="/", stderr=subprocess.DEVNULL)
+    try:
+        if not SWIFT.is_file() or SWIFT.is_symlink():
+            return empty("unsupported")
+        tools = subprocess.run(["/usr/bin/xcode-select", "--print-path"], **options,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=2, check=False)
+        if tools.returncode:
+            return empty("unsupported")
+        with SWIFT.open("rb") as helper:
+            result = subprocess.run(["/usr/bin/swift", "-"], stdin=helper, stdout=subprocess.PIPE,
+                                    timeout=25, check=True, **options)
+        return validate(result.stdout, int(time.time()))
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        return empty("failed")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        sys.exit("roster reader takes no arguments")
+    print(json.dumps(observe(), separators=(",", ":")))

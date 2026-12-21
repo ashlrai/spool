@@ -1,0 +1,44 @@
+.panelBackdrop{display:none}
+.leader{display:flex;flex-direction:column;min-height:0;overflow:hidden;background:var(--paper);border-left:1px solid var(--rule)}
+.leader .leaderTitle{padding:0 14px 0 20px;gap:3px}
+.leaderTitle h2{margin-left:6px}
+.leaderTitle>svg{color:var(--brand)}
+.leaderTitle .iconButton{width:28px}
+.thread{display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;gap:21px;min-height:80px;flex:1;padding:20px 19px 8px;overflow-wrap:anywhere}
+.digest,.turn{display:flex;flex-direction:column;align-items:flex-start;gap:9px;line-height:1.55}
+.digest>strong{margin-top:4px;font-size:15px;font-weight:580}
+.digest p{font-size:13px;line-height:1.5;color:var(--text)}
+.digest p+p{margin-top:-3px}
+.speaker,.thinking,.turnMeta{display:flex;align-items:center;gap:7px;color:var(--soft);font-size:12px}
+.speaker b{font-size:12.5px}
+.speaker small{font-size:11px}
+.question,.answer{white-space:pre-wrap;color:var(--text);font-size:13.5px;line-height:1.61;max-width:100%;overflow-wrap:anywhere}
+.thread .question{border-radius:14px 14px 3px 14px;background:var(--haze);padding:10px 14px;max-width:94%;align-self:flex-end;margin-bottom:9px;color:var(--ink)}
+.turnMeta{gap:5px;font-size:11.5px;color:var(--soft)}
+.turnMeta svg{color:var(--good)}
+.suggestedAction,.suggestions button{background:var(--paper);border:1px solid var(--edge);box-shadow:var(--shadow);border-radius:8px;padding:6px 10px;color:var(--text);font-size:12px;font-weight:490}
+.suggestedAction:hover,.suggestions button:hover{border-color:var(--tint-edge);background:var(--haze)}
+.suggestedAction{color:var(--brand);margin-top:4px}
+.thinking .spin{color:var(--brand)}
+.held{display:flex;gap:8px;padding:12px;background:var(--warn-bg);color:var(--warn);border-radius:10px}
+.held .link{margin-top:6px}
+.held p{font-size:12px}
+.composeArea{flex-shrink:0;padding:10px 15px 14px;display:flex;flex-direction:column;align-items:stretch;gap:10px}
+.composeArea .inlineCheck{font-size:11.5px;margin-left:2px}
+.suggestions{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px}
+.suggestions button{text-align:left;border-radius:9px;min-height:27px;padding:5px 10px}
+.composer{display:flex;flex-direction:column;gap:4px;background:var(--paper);border:1px solid var(--edge);border-radius:14px;
+  padding:5px 9px 8px;box-shadow:0 1px 6px #27345509,0 2px 2px #12234705}
+.composer textarea,.composer textarea:focus{background:transparent;display:block;width:100%;padding:8px 4px 4px;resize:vertical;min-height:67px;max-height:22vh;
+  font-size:13px;line-height:1.5;box-shadow:none;outline:none;border:none}
+.composer .routeButton{font-size:12px;gap:6px;min-width:0;max-width:75%;padding:6px}
+.routeButton b{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.routeButton:hover{background:var(--hover)}
+.routeButton span:not(.workerMark){color:var(--soft);font-size:11px}
+.composer .send{width:30px;height:30px;border-radius:9px}
+.composer .send:disabled{opacity:1;color:var(--quiet);background:var(--hover);border-color:transparent;box-shadow:none}
+.disclosure{display:flex;align-items:baseline;gap:7px;line-height:1.45;padding:0 3px;font-size:11px}
+.disclosure .dot{width:5px;height:5px;position:relative;top:-1px}
+@media(max-width:1139px){.shell .leader{position:fixed;right:0;top:0;bottom:0;width:min(362px,96vw);box-shadow:-12px 0 30px #15192912;z-index:6}
+ .shell .panelBackdrop{display:block;position:fixed;inset:0;background:#16223d38;border-radius:0;z-index:5}}
+@media(max-height:690px){.composeArea .suggestions{display:none}}

@@ -1,0 +1,508 @@
+import { expect, test, type Page } from '@playwright/test'
+import type { TeamReport } from '../src/Team'
+import type { Operation, Snapshot } from '../src/types'
+
+async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{billing:string; allIn?:boolean; peer?:string}){
+  const token='a'.repeat(64)
+  const hash='b'.repeat(64)
+  const now=Math.floor(Date.now()/1000)
+  const snapshot:Snapshot={
+    pool_sha256:hash,as_of:now,all_in:false,live:false,status:'ok',message:'',next:'',pending_reservations:0,
+    model_sources:[],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
+    workers:{},actions:{},eligible_actions:{},groups:{},
+    queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
+      other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},
+  }
+  const report:TeamReport={
+    version:1,pool_sha256:hash,enabled:mode!=='off',share_all:mode==='team',revision:7,
+    agents:[
+      {id:'operator',role:'human',provider:'spool',channel:'desktop',pending:1},
+      {id:'leader',role:'leader',provider:'spool',channel:'leader',pending:0},
+      {id:'devin',role:'worker',provider:'devin',channel:'cli',worker:'devin',parent:'leader',pending:1},
+    ],
+    memories:[
+      {id:'handoff',author:'leader',source:'agent',revision:6,updated_at:now-50,bytes:13,sha256:'1'.repeat(64)},
+      {id:'obsolete',author:'operator',source:'operator',revision:3,updated_at:now-98,expires_at:now-20,bytes:3,sha256:'2'.repeat(64)},
+    ],
+    messages:[
+      {id:'agent-update',from:'leader',to:'devin',at:now-1},
+      {id:'incoming',from:'leader',to:'operator',at:now-62},
+    ],
+  }
+  if(worker){
+    const funding={free_slots:1,funded:5,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]}
+    snapshot.all_in=worker.allIn??false
+    snapshot.actions.answer={readers:[],writer:'devin'}
+    snapshot.workers.devin={billing:worker.billing,remote:!!worker.peer,group:'test',windows:[],state:'ready',
+      peer:worker.peer??null,blocked:null,probe:true,model:null,channel:null,capabilities:[],units:3,
+      context_bytes:16_384,slot_limit:1,observation:null,funding}
+    report.messages.push({id:'request',from:'operator',to:'devin',at:now})
+  }
+  const calls:Operation[]=[]
+  const errors:string[]=[]
+  const copies:string[]=[]
+  const sender={loseResponse:false,outcome:'verified',snapshots:0}
+  const batch:{respond?:(op:Extract<Operation,{op:'teamWork'}>)=>unknown}={}
+  const read={body:'Private draft',hash,sha256:'1'.repeat(64)}
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.exposeFunction('copyFixture',(value:string)=>copies.push(value))
+  await page.exposeFunction('teamFixture',(frame:{token:string;request:Operation})=>{
+    const r=frame.request
+    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted:true,allIn:!!worker?.allIn,autoRefresh:false,rolling:[]}}
+    if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(frame.token!==token)errors.push('Wrong factory')
+    if(r.op==='history')return {turns:[],unreadable:0}
+    if(r.op==='snapshot'){sender.snapshots++;return snapshot}
+    if(r.op==='team')return report
+    calls.push(r)
+    switch(r.op){
+      case 'teamInit':report.enabled=true;report.share_all=r.shareAll;break
+      case 'teamSharing':report.share_all=r.shareAll;break
+      case 'teamRead':return {pool_sha256:read.hash,id:r.id,text:read.body,sha256:read.sha256}
+      case 'teamAck':report.messages.find(m=>m.id===r.id)!.acknowledged_at=now;break
+      case 'teamRemember':{
+        const existing=report.memories.find(m=>m.id===r.id)
+        if(existing&&existing.sha256!==r.expect)throw Error('Version mismatch')
+        report.memories=report.memories.filter(m=>m.id!==r.id)
+        report.memories.push({id:r.id,author:'operator',source:'operator',revision:report.revision+1,
+          bytes:Buffer.byteLength(r.text),sha256:'3'.repeat(64),updated_at:now})
+        break
+      }
+      case 'teamSend':report.messages.push({id:r.id,from:'operator',to:r.to,at:now,reply_to:r.replyTo});break
+      case 'teamWork':
+        if(!batch.respond)throw Error('Unconfirmed result')
+        return batch.respond(r)
+      case 'teamRespond':{
+        if(sender.loseResponse)throw Error('Interrupted')
+        const receipt={run:'answer-123',writer:'devin',units:3,handoffs:0}
+        if(sender.outcome!=='verified')return {id:receipt.run,status:sender.outcome,units:3}
+        report.messages.find(m=>m.id===r.id)!.acknowledged_at=now
+        report.messages.push({id:'reply-123',from:'devin',to:'operator',at:now,reply_to:r.id,receipt})
+        report.revision++
+        return {status:'verified',id:receipt.run,reply_id:'reply-123',...receipt}
+      }
+      case 'teamForget':report.memories=report.memories.filter(m=>m.id!==r.id||m.sha256!==r.expect);break
+      case 'teamSync':report.roster={state:'partial',members:7,links:0,hierarchy:'unknown',truncated:true,observed_at:now};break
+      default:errors.push(r.op);return null
+    }
+    report.revision++
+    if(r.op==='teamSend'&&sender.loseResponse)throw Error('Response interrupted')
+    return report
+  })
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'platform',{value:'MacIntel'})
+    const shell=window as unknown as {teamFixture:(frame:unknown)=>Promise<unknown>;copyFixture:(value:string)=>Promise<number>}
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:(value:string)=>shell.copyFixture(value)}})
+    Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{invoke:(command:string,frame:unknown)=>{
+      if(command!=='dispatch')throw Error('Unexpected command')
+      return shell.teamFixture(frame)
+    }}})
+  })
+  await page.goto('/')
+  await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
+  await page.getByRole('button',{name:'Shared memory',exact:true}).click()
+  const team=page.getByRole('region',{name:'Team workspace'})
+  await expect(team).toBeVisible()
+  expect(calls).toEqual([])
+  const button=(name:string)=>team.getByRole('button',{name,exact:true})
+  const dialog=team.getByRole('dialog')
+  return {team,button,dialog,report,calls,errors,read,copies,sender,batch,snapshot}
+}
+
+test('initialize local-only, bind sharing to a current revision, and check a local roster explicitly',async({page})=>{
+  const {team,button,calls,errors,report}=await workspace(page,'off')
+  await expect(team.getByRole('radio',{name:/Local only/})).toBeChecked()
+  await button('Initialize team').click()
+  await expect(team.getByText('Local memories',{exact:true})).toBeVisible()
+  expect(calls).toEqual([{op:'teamInit',shareAll:false}])
+  await button('Local mailbox 2').click()
+  await expect(button('New message')).toBeDisabled()
+  await button('Members 3').click()
+  await expect(button('Write to devin')).toBeDisabled()
+  await button('Sharing').click()
+  await expect(team.getByText(/There are 2 saved/)).toBeVisible()
+  report.revision++
+  await button('Refresh team metadata').click()
+  await expect(button('Share with all workers')).toBeDisabled()
+  await expect(team.getByRole('alert')).toContainText('The team changed')
+  await button('Cancel').click()
+  await button('Sharing').click()
+  await button('Share with all workers').click()
+  await expect(button('Write to devin')).toBeEnabled()
+  expect(calls.at(-1)).toEqual({op:'teamSharing',shareAll:true,revision:9})
+  await button('Read Grok Bot roster').click()
+  await expect(team.getByText(/Partial roster/)).toBeVisible()
+  expect(calls.at(-1)).toEqual({op:'teamSync'})
+  expect(errors).toEqual([])
+})
+
+test('private memory edits use the revealed digest and enforce UTF-8 limits',async({page})=>{
+  const {team,button,dialog,calls,errors}=await workspace(page)
+  await expect(team).not.toContainText('Private draft')
+  await button('Read memory handoff').click()
+  await expect(dialog).toContainText('Private draft')
+  expect(calls.at(-1)).toEqual({op:'teamRead',kind:'memory',id:'handoff'})
+  await button('Edit memory').click()
+  await expect(dialog.getByLabel('Memory ID')).toBeDisabled()
+  await expect(button('Save memory')).toBeDisabled()
+  const input=dialog.getByLabel('Memory text')
+  await input.fill('🍀'.repeat(1025))
+  await expect(dialog).toContainText('4,100 / 4,096 bytes')
+  await expect(button('Save memory')).toBeDisabled()
+  await input.fill('Edited note')
+  await button('Save memory').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(team).not.toContainText('Edited note')
+  expect(calls.at(-1)).toEqual({op:'teamRemember',id:'handoff',shareAll:true,expect:'1'.repeat(64),text:'Edited note'})
+  await button('New memory').click()
+  await dialog.getByLabel('Memory ID').fill('-bad')
+  await dialog.getByLabel('Memory text').fill('One line\nNext line')
+  await expect(button('Save memory')).toBeDisabled()
+  await dialog.getByLabel('Memory ID').fill('handoff')
+  await expect(button('Save memory')).toBeDisabled()
+  await dialog.getByLabel('Memory ID').fill('new-id')
+  await button('Save memory').click()
+  await expect(button('Read memory new-id')).toBeVisible()
+  expect(calls.at(-1)).toEqual({op:'teamRemember',id:'new-id',shareAll:true,text:'One line\nNext line'})
+  expect(errors).toEqual([])
+})
+
+test('stale or mismatched detail stays hidden and removal never reads an expired body',async({page})=>{
+  const {team,button,dialog,calls,errors,read}=await workspace(page)
+  const secret='This text belongs to an unrelated pool'
+  read.body=secret
+  read.hash='z'.repeat(64)
+  await button('Read memory handoff').click()
+  await expect(team.getByRole('alert')).toContainText('This entry changed')
+  await expect(team).not.toContainText(secret)
+  await expect(dialog).toHaveCount(0)
+  read.hash='b'.repeat(64)
+  read.sha256='f'.repeat(64)
+  await button('Read memory handoff').click()
+  await expect(team.getByRole('alert')).toContainText('This entry changed')
+  await expect(team).not.toContainText(secret)
+  const count=calls.length
+  await button('Review expired memory obsolete').click()
+  await expect(dialog).toContainText('Previously dispatched work')
+  expect(calls.length).toBe(count)
+  await button('Confirm removal').click()
+  await expect(button('Review expired memory obsolete')).toHaveCount(0)
+  expect(calls.at(-1)).toEqual({op:'teamForget',id:'obsolete',expect:'2'.repeat(64)})
+  expect(errors).toEqual([])
+})
+
+test('mail remains local and only the operator’s incoming messages offer reply or acknowledgement',async({page})=>{
+  await page.setViewportSize({width:810,height:685})
+  const {team,button,dialog,calls,errors}=await workspace(page)
+  await button('Local mailbox 2').click()
+  await button('Read message agent-update').click()
+  await expect(dialog).toContainText('Private draft')
+  await expect(button('Reply')).toHaveCount(0)
+  await expect(button('Acknowledge')).toHaveCount(0)
+  await dialog.press('Escape')
+  await expect(team).not.toContainText('Private draft')
+  await button('1 for you').click()
+  await expect(button('Read message agent-update')).toHaveCount(0)
+  await button('Read message incoming').click()
+  await button('Reply').click()
+  const recipient=dialog.getByLabel('Recipient')
+  await expect(recipient).toHaveValue('leader')
+  await expect(recipient).toBeDisabled()
+  await expect(dialog.getByLabel('Message text')).toHaveValue('')
+  await dialog.getByLabel('Message text').fill('Local reply')
+  await button('Send locally').click()
+  await expect(team).toContainText('Delivered to Leader in the local mailbox.')
+  expect(calls.at(-1)).toEqual({op:'teamSend',to:'leader',id:expect.stringMatching(/^mail-[a-f0-9-]+$/),replyTo:'incoming',text:'Local reply'})
+  await button('1 for you').click()
+  await button('Read message incoming').click()
+  await button('Acknowledge').click()
+  await expect(team).toContainText('Message acknowledged.')
+  expect(calls.at(-1)).toEqual({op:'teamAck',id:'incoming'})
+  await button('Members 3').click()
+  await button('Write to devin').click()
+  await expect(dialog.getByLabel('Recipient')).toHaveValue('devin')
+  await dialog.getByLabel('Message text').fill('Check the tests')
+  await button('Send locally').click()
+  await expect(team).toContainText('Delivered to Devin in the local mailbox.')
+  expect(calls.at(-1)).toEqual({op:'teamSend',to:'devin',id:expect.any(String),text:'Check the tests'})
+  await expect.poll(()=>page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+  expect(errors).toEqual([])
+})
+
+test('copy a reviewed draft without disclosing the original message or changing a local receipt',async({page})=>{
+  const {button,dialog,calls,errors,copies}=await workspace(page)
+  await button('Local mailbox 2').click()
+  await button('Read message incoming').click()
+  await button('Prepare draft').click()
+  await expect(button('Copy draft')).toBeDisabled()
+  const target=dialog.getByLabel('Draft for')
+  await target.selectOption('instinct')
+  const review=dialog.getByRole('checkbox')
+  await review.check()
+  await dialog.getByLabel('Draft text').fill('Approved handoff')
+  await expect(review).not.toBeChecked()
+  await expect(button('Copy draft')).toBeDisabled()
+  await review.check()
+  await button('Copy draft').click()
+  await expect(dialog.getByRole('status')).toContainText('Nothing was sent.')
+  expect(copies).toEqual(['Spool handoff for Instinct\n\nApproved handoff'])
+  await target.selectOption('grok')
+  await expect(review).not.toBeChecked()
+  await expect(button('Copy draft')).toBeDisabled()
+  await review.check()
+  await button('Copy draft').click()
+  await expect(dialog.getByRole('status')).toContainText('Nothing was sent.')
+  expect(copies.at(-1)).toBe('Spool handoff for Grok Bot\n\nApproved handoff')
+  await button('View local receipt · incoming').click()
+  await expect(dialog).toContainText('Private draft')
+  await expect(button('Acknowledge')).toBeVisible()
+  expect(calls).toEqual([{op:'teamRead',kind:'message',id:'incoming'}])
+  expect(errors).toEqual([])
+})
+
+test('lost local mailbox response checks the original ID before allowing another send',async({page})=>{
+  const {button,dialog,sender,calls,errors}=await workspace(page)
+  sender.loseResponse=true
+  await button('Members 3').click()
+  await button('Write to devin').click()
+  await dialog.getByLabel('Message text').fill('A unique instruction')
+  await button('Send locally').click()
+  await expect(dialog).toContainText('is already in the local mailbox')
+  await expect(button('Send locally')).toBeDisabled()
+  expect(calls.filter(r=>r.op==='teamSend')).toHaveLength(1)
+  expect(errors).toEqual([])
+})
+
+test('one explicit local reply refreshes the ledger and retains a linked receipt',async({page})=>{
+  const {team,button,dialog,calls,errors,sender,read}=await workspace(page,'team',{billing:'local'})
+  await button('Local mailbox 3').click()
+  await button('Read message request').click()
+  await expect(dialog).toContainText('1 funded call · 3 units')
+  expect(calls).toEqual([{op:'teamRead',id:'request',kind:'message'}])
+  const before=sender.snapshots
+  await button('Run with Devin').click()
+  await expect(dialog).toContainText('Verified reply · Devin')
+  await expect(dialog).toContainText('1 call · 3 units')
+  await expect.poll(()=>sender.snapshots).toBeGreaterThan(before)
+  expect(calls.at(-1)).toEqual({op:'teamRespond',id:'request'})
+  await expect(button('Run with Devin')).toHaveCount(0)
+  read.body='X'.repeat(5000)
+  await button('Open verified reply').click()
+  await expect(dialog).toContainText(read.body)
+  await expect(dialog).toContainText('Verified reply · Devin')
+  await expect(button('Acknowledge')).toBeVisible()
+  await button('Close').click()
+  await expect(team).not.toContainText(read.body)
+  read.body='Private draft'
+  await button('Read message request').click()
+  await expect(button('Open verified reply')).toBeVisible()
+  await expect(button('Run with Devin')).toHaveCount(0)
+  expect(calls.filter(r=>r.op==='teamRespond')).toHaveLength(1)
+  expect(errors).toEqual([])
+})
+
+for(const worker of [{billing:'local',peer:'remote'},{billing:'subscription'},{billing:'api',allIn:true}]){
+  test('an out-of-scope '+worker.billing+' handoff cannot run from shared memory',async({page})=>{
+    const {button,dialog,errors,calls}=await workspace(page,'team',worker)
+    await button('Local mailbox 3').click()
+    await expect(button('Review worker replies')).toHaveCount(0)
+    await button('Read message request').click()
+    await expect(dialog).toContainText(worker.billing==='api'?'API workers are unavailable':'needs all-in access')
+    await expect(button('Run with Devin')).toHaveCount(0)
+    expect(calls).toEqual([{op:'teamRead',kind:'message',id:'request'}])
+    expect(errors).toEqual([])
+  })
+}
+
+for(const outcome of ['uncertain','interrupted']){
+  test('an '+outcome+' handoff is held across tab changes',async({page})=>{
+    const {button,dialog,sender,calls,errors}=await workspace(page,'team',{billing:'subscription',allIn:true})
+    sender.outcome=outcome
+    sender.loseResponse=outcome==='interrupted'
+    await button('Local mailbox 3').click()
+    await button('Read message request').click()
+    await button('Run with Devin').click()
+    await expect(dialog).toContainText('Response unconfirmed.')
+    await button('Close').click()
+    await page.getByRole('button',{name:'Workers',exact:true}).click()
+    await page.getByRole('button',{name:'Shared memory',exact:true}).click()
+    await button('Local mailbox 3').click()
+    await button('Read message request').click()
+    await expect(dialog).toContainText('Response unconfirmed.')
+    await expect(button('Run with Devin')).toHaveCount(0)
+    expect(calls.filter(r=>r.op==='teamRespond')).toHaveLength(1)
+    expect(errors).toEqual([])
+  })
+}
+
+test('review a batch of exact operator IDs and inspect independent replies, holds and deferrals',async({page})=>{
+  await page.setViewportSize({width:780,height:670})
+  const {report,team,dialog,button,calls,errors,sender,read,batch}=await workspace(page,'team',{billing:'subscription',allIn:true})
+  const now=report.messages.at(-1)!.at
+  report.agents.push({id:'quality',role:'agent',provider:'devin',channel:'worker',worker:'devin',pending:1})
+  report.messages.push(
+    {id:'held',from:'operator',to:'quality',at:now+1},
+    {id:'prior',from:'operator',to:'devin',at:now+2},
+    {id:'later',from:'operator',to:'devin',at:now+3},
+    {id:'answered',from:'operator',to:'quality',at:now,acknowledged_at:now},
+    {id:'thread',from:'operator',to:'devin',at:now,reply_to:'agent-update'},
+    {id:'unbound',from:'operator',to:'leader',at:now},
+    {id:'skip',from:'operator',to:'devin',at:now+4},
+  )
+  batch.respond=r=>{
+    const results=[
+      {agent:'devin',message_id:'request',status:'verified',reply_id:'reply-fresh'},
+      {agent:'quality',message_id:'held',status:'held',reason:'unsettled'},
+      {agent:'devin',message_id:'prior',status:'restored',reply_id:'reply-restored'},
+    ]
+    for(const row of results){
+      if(!row.reply_id)continue
+      report.messages.find(m=>m.id===row.message_id)!.acknowledged_at=now+6
+      report.messages.push({id:row.reply_id,from:'devin',to:'operator',at:now+6,reply_to:row.message_id,
+        receipt:{run:'answer-'+row.message_id,writer:'devin',units:3,handoffs:0}})
+    }
+    report.revision++
+    return {pool_sha256:report.pool_sha256,revision:r.revision,eligible:4,omitted:0,attempted:1,
+      verified:1,held:1,restored:1,deferred:1,units:3,results}
+  }
+  await button('Refresh team metadata').click()
+  await button('Local mailbox 10').click()
+  await button('Review worker replies').click()
+  await expect(dialog).toContainText('All-in access')
+  await expect(dialog).toContainText('Revision 7')
+  await expect(dialog.getByRole('checkbox')).toHaveCount(5)
+  await expect(dialog.getByRole('checkbox',{checked:true})).toHaveCount(0)
+  await expect(button('Review selected')).toBeDisabled()
+  await expect(dialog).not.toContainText(read.body)
+  expect(calls).toEqual([])
+  await button('Inspect message request').click()
+  await expect(dialog).toContainText(read.body)
+  await button('Hide message request').click()
+  for(const id of ['later','prior','held','request'])await dialog.getByRole('checkbox',{name:new RegExp('^Select '+id+' for ')}).check()
+  await expect(dialog).toContainText('4 of 8 selected · Up to 12 units')
+  await button('Review selected').click()
+  await expect(dialog).toContainText('via devin')
+  await expect(dialog).not.toContainText('skip')
+  await expect(dialog).not.toContainText(read.body)
+  await expect(dialog).toContainText('Up to 4 calls')
+  await expect.poll(()=>dialog.evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+  expect(calls).toEqual([{op:'teamRead',kind:'message',id:'request'}])
+  const before=sender.snapshots
+  await button('Run 4 replies').click()
+  await expect(dialog).toContainText('1 verified · 1 restored · 1 held · 1 deferred')
+  await expect(dialog).toContainText('Held · Unsettled reservation')
+  await expect(dialog).toContainText('Deferred · No call started')
+  await expect.poll(()=>sender.snapshots).toBeGreaterThan(before)
+  expect(calls.at(-1)).toEqual({op:'teamWork',poolSha256:report.pool_sha256,revision:7,
+    agents:['devin','quality'],messages:['request','held','prior','later']})
+  read.body='Synthetic answer'
+  await button('Open reply to request').click()
+  await expect(dialog).toContainText('Synthetic answer')
+  await button('Close').click()
+  await button('Review worker replies').click()
+  await expect(dialog.getByRole('checkbox')).toHaveCount(2)
+  await expect(dialog.getByRole('checkbox',{checked:true})).toHaveCount(0)
+  await expect(dialog).not.toContainText('quality')
+  await button('Cancel').click()
+  await button('Read message held').click()
+  await expect(dialog).toContainText('Response unconfirmed.')
+  await expect(team.getByRole('button',{name:'Run with Devin'})).toHaveCount(0)
+  expect(calls.filter(r=>r.op==='teamWork')).toHaveLength(1)
+  expect(errors).toEqual([])
+})
+
+test('batch selection is explicit, bounded and invalidated by a team revision change',async({page})=>{
+  await page.clock.install()
+  const {report,dialog,button,calls,errors}=await workspace(page,'team',{billing:'local'})
+  const at=report.messages.at(-1)!.at
+  for(let i=0;i<10;i++)report.messages.push({id:'task-'+i,from:'operator',to:'devin',at})
+  await button('Refresh team metadata').click()
+  await button('Local mailbox 13').click()
+  await button('Review worker replies').click()
+  await expect(dialog).toContainText('Local compute only')
+  for(let i=0;i<8;i++)await dialog.getByRole('checkbox',{name:'Select task-'+i+' for devin'}).check()
+  await expect(dialog.getByRole('checkbox',{name:'Select task-8 for devin'})).toBeDisabled()
+  await expect(dialog).toContainText('8 of 8 selected')
+  await dialog.getByLabel('Find eligible messages').fill('task-8')
+  await expect(dialog.getByRole('checkbox')).toHaveCount(1)
+  await button('Review selected').click()
+  await expect(dialog).not.toContainText('task-8')
+  await expect(dialog).toContainText('task-0')
+  await expect(dialog).toContainText('task-7')
+  await expect(button('Run 8 replies')).toBeEnabled()
+  report.revision++
+  await page.clock.fastForward(11000)
+  await expect(dialog.getByRole('alert')).toContainText('The team or worker availability changed')
+  await expect(button('Run 8 replies')).toHaveCount(0)
+  await button('Close').click()
+  await button('Review worker replies').click()
+  await expect(dialog.getByRole('checkbox',{checked:true})).toHaveCount(0)
+  expect(calls).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('batch review clears a private body and choices when the project changes',async({page})=>{
+  await page.clock.install()
+  const {snapshot,report,dialog,button,calls,errors,read,team}=await workspace(page,'team',{billing:'local'})
+  await button('Local mailbox 3').click()
+  await button('Review worker replies').click()
+  await dialog.getByRole('checkbox').check()
+  await button('Inspect message request').click()
+  await expect(dialog).toContainText(read.body)
+  report.pool_sha256=snapshot.pool_sha256='c'.repeat(64)
+  await page.clock.fastForward(4000)
+  await expect(dialog).toHaveCount(0)
+  await expect(team).not.toContainText(read.body)
+  await button('Local mailbox 3').click()
+  await button('Review worker replies').click()
+  await expect(dialog.getByRole('checkbox')).not.toBeChecked()
+  await expect(dialog).toContainText('Pool cccccccc')
+  expect(calls).toEqual([{op:'teamRead',id:'request',kind:'message'}])
+  expect(errors).toEqual([])
+})
+
+for(const issue of ['interrupted','wrong-agent','omitted']){
+  test('an unconfirmed '+issue+' batch blocks replay from the mailbox',async({page})=>{
+    const {report,batch,button,dialog,calls,errors}=await workspace(page,'team',{billing:'local'})
+    if(issue!=='interrupted')batch.respond=r=>({
+      pool_sha256:report.pool_sha256,revision:r.revision,eligible:1,omitted:issue==='omitted'?1:0,
+      attempted:0,verified:0,restored:0,held:1,deferred:0,units:0,
+      results:[{message_id:'request',agent:issue==='wrong-agent'?'leader':'devin',status:'held',reason:'capacity'}],
+    })
+    await button('Local mailbox 3').click()
+    await button('Review worker replies').click()
+    await dialog.getByRole('checkbox').check()
+    await button('Review selected').click()
+    await button('Run 1 reply').click()
+    await expect(dialog).toContainText('Results unconfirmed')
+    await button('Close').click()
+    await expect(button('Review worker replies')).toHaveCount(0)
+    await button('Read message request').click()
+    await expect(dialog).toContainText('Response unconfirmed.')
+    await expect(button('Run with Devin')).toHaveCount(0)
+    expect(calls.filter(r=>r.op==='teamWork')).toHaveLength(1)
+    expect(calls.filter(r=>r.op==='teamRespond')).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
+test('a checked capacity hold requires a new selection and never auto-runs',async({page})=>{
+  const {report,batch,button,dialog,calls,errors}=await workspace(page,'team',{billing:'local'})
+  batch.respond=r=>({
+    pool_sha256:report.pool_sha256,revision:r.revision,eligible:1,omitted:0,
+    attempted:0,verified:0,restored:0,held:1,deferred:0,units:0,
+    results:[{message_id:'request',agent:'devin',status:'held',reason:'capacity'}],
+  })
+  await button('Local mailbox 3').click()
+  await button('Review worker replies').click()
+  await dialog.getByRole('checkbox').check()
+  await button('Review selected').click()
+  await button('Run 1 reply').click()
+  await expect(dialog).toContainText('Held · Waiting for account capacity')
+  await button('Close').click()
+  await button('Review worker replies').click()
+  await expect(dialog.getByRole('checkbox')).not.toBeChecked()
+  await expect(button('Review selected')).toBeDisabled()
+  expect(calls.filter(r=>r.op==='teamWork')).toHaveLength(1)
+  expect(errors).toEqual([])
+})

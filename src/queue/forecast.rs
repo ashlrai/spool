@@ -100,10 +100,7 @@ pub(crate) fn forecast(
     ledger: &Ledger,
     at: u64,
 ) -> Result<Value> {
-    let queue = Queue {
-        state: engine.state,
-        dir: engine.state.join("queue"),
-    };
+    let queue = Queue::new(engine.state);
     let pool_hash = hash(engine.pool)?;
     let mut samples: Map<Samples> = engine
         .pool

@@ -583,3 +583,103 @@ fn positional_worker_reply_stays_charged_and_held() {
     p.out(&["resume", "m.json", "--id", "test"], 2);
     assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
 }
+
+#[test]
+fn managed_environments_require_exact_fresh_probe_and_explicit_billing() {
+    for kind in ["hosted_session", "vm", "serverless", "computer"] {
+        let mut p = Project::new();
+        let target = json!({"kind":kind,"provider":"example","accelerator":"test-gpu"});
+        p.pool["groups"]["shared"]["billing"] = json!("subscription");
+        p.pool["resources"]["a"] = probe_worker(&p, "a", READY);
+        p.pool["resources"]["a"]["target"] = target.clone();
+        p.pool["resources"]["a"]["capabilities"] = json!(["test-gpu"]);
+        p.mission["requires"] = json!(["test-gpu"]);
+        let run = ["run", "m.json", "--id", "remote", "--live", "--all-in"];
+        p.out(&["plan", "m.json", "--all-in"], 2);
+        p.out(&["plan", "m.json", "--live"], 2);
+        assert!(!p.root().join("a.events").exists());
+        p.out(&run, 2);
+        let mut ready = json!({"version":1,"state":"available","target":target,"evidence":"worker_ready","billing_class":"subscription"});
+        for invalid in [
+            json!(null),
+            json!([kind, "example", "test-gpu"]),
+            json!({"kind":kind,"provider":"example"}),
+            json!({"kind":kind,"provider":"other","accelerator":"test-gpu"}),
+        ] {
+            ready["target"] = invalid;
+            p.write("a.reply", &ready);
+            p.out(&run, 2);
+        }
+        ready["target"] = target;
+        ready["evidence"] = json!("cli_present");
+        p.write("a.reply", &ready);
+        p.out(&run, 2);
+        ready["evidence"] = json!("worker_ready");
+        ready["billing_class"] = Value::Null;
+        p.write("a.reply", &ready);
+        p.out(&run, 2);
+        assert!(!p.root().join(".spool").exists());
+        ready["billing_class"] = json!("subscription");
+        p.write("a.reply", &ready);
+        let success = parse(&p.out(&run, 0).stdout);
+        assert_eq!(success["status"], "verified");
+        assert_eq!(success["units"], 1);
+        assert_eq!(
+            fs::read_to_string(p.root().join("a.events"))
+                .unwrap()
+                .matches("dispatch")
+                .count(),
+            1
+        )
+    }
+}
+
+#[test]
+fn a_disappearing_allocation_can_resume_without_billing_the_lost_slot() {
+    let mut p = Project::new();
+    let target = json!({"kind":"vm","provider":"example","accelerator":"test-gpu"});
+    let ready = json!({"version":1,"state":"available","target":target,"evidence":"worker_ready","billing_class":"subscription"});
+    p.pool["groups"]["shared"]["billing"] = json!("subscription");
+    p.pool["resources"]["a"] = probe_worker(&p, "a", &ready.to_string());
+    p.pool["resources"]["a"]["target"] = target;
+    p.pool["resources"]["a"]["capabilities"] = json!(["test-gpu"]);
+    p.mission["verify"] = json!([
+        "sh",
+        "-c",
+        r#"printf '%s' "$2" > "$1"; grep -qx new code"#,
+        "check",
+        p.root().join("a.reply"),
+        READY
+    ]);
+    p.out(
+        &[
+            "run",
+            "m.json",
+            "--id",
+            "leased",
+            "--live",
+            "--allow",
+            "subscription",
+        ],
+        2,
+    );
+    assert!(!p.root().join(".spool/capacity.json").exists());
+    p.write("a.reply", &ready);
+    let receipt = parse(
+        &p.out(
+            &[
+                "resume",
+                "m.json",
+                "--id",
+                "leased",
+                "--live",
+                "--allow",
+                "subscription",
+            ],
+            0,
+        )
+        .stdout,
+    );
+    assert_eq!(receipt["status"], "verified");
+    assert_eq!(receipt["units"], 1);
+}

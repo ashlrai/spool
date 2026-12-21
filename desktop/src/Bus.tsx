@@ -1,0 +1,419 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  Activity, ArrowRight, BookOpen, Bot, Check, CheckCheck, Cloud, Cpu, HardDrive, Inbox, Link2, LockKeyhole,
+  Mail, MemoryStick, MessageSquare, Monitor, Network, Pause, Play, RefreshCw, Send, UserRound,
+  ChevronDown, Users, X, type LucideIcon,
+} from 'lucide-react'
+import { Brand, brandKey, identityMark } from './brands'
+import { absolute, elapsed, formatNum, pretty, workerName } from './model'
+import { bytes } from './Storage'
+import type { ComputeSample } from './Compute'
+import { Dot, Empty, IconButton, Spin } from './ui'
+import type { App } from './useSpool'
+import { useReport } from './useReport'
+import './bus.css'
+
+export type BusReport={
+  version:1; enabled:boolean; share_all:boolean; pool_sha256:string; as_of:number; head:number; oldest:number
+  events:{seq:number; at:number; kind:string; from?:string; to?:string; id?:string}[]
+  agents:{id:string; provider:string; channel:string; role:string; parent?:string; worker?:string; pending:number}[]
+  routes:{agent:string; transport:string; state:string; checked_at?:number}[]
+  devices:Device[]
+  deliveries:{id:string; agent:string; transport:string; state:string; at:number; replies?:number; thread_root?:string}[]
+}
+
+type Entry=BusReport['events'][number]
+type Agent=BusReport['agents'][number]
+type Receipt=BusReport['deliveries'][number]
+type Device={
+  agent:string; shared_by?:string[]; kind:string; host?:string; state:string; observed_at:number; platform?:string
+} & Partial<Pick<ComputeSample,'cpu_threads'|'ram_total_bytes'|'disk_free_bytes'|'cpu_busy_bps'|
+  'ram_available_bytes'|'memory_pressure'|'swap_used_bytes'|'swap_total_bytes'>>
+type People={agents:Map<string,Agent>; selected:string; choose:(agent:string)=>void}
+type Kind={label:string; icon:LucideIcon; tone:string; detail?:string}
+
+const kinds=new Map<string,Kind>([
+  ['queued',{label:'Queued',icon:Inbox,tone:'dim',detail:'Waiting in the local mailbox.'}],
+  ['submitted',{label:'Submitted',icon:Send,tone:'warn',detail:'Released to the bridge. Service acceptance is unconfirmed and retry is held.'}],
+  ['delivered',{label:'Delivered',icon:Check,tone:'teal',detail:'A matching service receipt was verified. The recipient may not have read it.'}],
+  ['acknowledged',{label:'Acknowledged',icon:CheckCheck,tone:'good',detail:'The named recipient acknowledged the message locally.'}],
+  ['received',{label:'Received',icon:Mail,tone:'blue'}],
+  ['reply_verified',{label:'Verified reply',icon:CheckCheck,tone:'good'}],
+  ['route_bound',{label:'Route bound',icon:Link2,tone:'teal'}],
+  ['device_observed',{label:'Device observed',icon:Monitor,tone:'good'}],
+  ['device_reported',{label:'Device reported',icon:Monitor,tone:'dim'}],
+  ['joined',{label:'Joined',icon:Users,tone:'blue'}],
+  ['profile_changed',{label:'Profile updated',icon:UserRound,tone:'dim'}],
+  ['memory_saved',{label:'Memory saved',icon:BookOpen,tone:'blue'}],
+  ['memory_forgotten',{label:'Memory removed',icon:BookOpen,tone:'dim'}],
+  ['sharing_enabled',{label:'Sharing enabled',icon:Users,tone:'teal'}],
+  ['sharing_disabled',{label:'Sharing disabled',icon:LockKeyhole,tone:'dim'}],
+  ['roster_observed',{label:'Roster observed',icon:Users,tone:'blue'}],
+])
+const transports=new Map([
+  ['slack','Slack'],['imessage','iMessage'],['grok-bot','Grok Bot'],
+  ['dot','OpenAI Dot'],['duet','Claude Duet'],['mcp','MCP'],
+])
+const platforms=new Map([['linux','Linux'],['macos','macOS'],['windows','Windows']])
+const clock=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'})
+const time=(at:number)=>clock.format(at*1000)
+const labels=new Map([
+  ['reported','Reported'],['observed','Observed'],['stale','Stale'],['verified','Verified'],['configured','Configured'],
+])
+
+function name(id:string){
+  if(id==='operator')return 'You'
+  if(id==='leader')return 'Leader'
+  if(/^gb-[a-f0-9]{32}$/.test(id))return 'Grok Bot · '+id.slice(3,9)
+  const title=workerName(id)
+  return typeof title==='string'?title:id
+}
+function Transport({id}:{id:string}){
+  const label=transports.get(id)
+  return <span className="bsTransport">{label&&brandKey(id)?<Brand id={id} size={15}/>:<MessageSquare size={14}/>}
+    {label??'External route'}</span>
+}
+function Person({id,people}:{id:string; people:People}){
+  const agent=people.agents.get(id)
+  if(!agent)return <span className="secondary">Unknown member</span>
+  const brand=identityMark(agent.provider,agent.worker)
+  return <button className="bsPerson" aria-label={'Focus '+name(id)} aria-pressed={id===people.selected}
+    title={'Focus '+name(id)} onClick={()=>people.choose(id)}>
+    {id==='operator'?<UserRound size={15}/>:brand?<Brand id={brand} size={15}/>:<Bot size={15}/>}
+    <span>{name(id)}</span>
+  </button>
+}
+function State({state}:{state:string}){
+  const tone=state==='observed'||state==='verified'?'good':state==='stale'?'warn':'dim'
+  return <span className={'status '+tone}><Dot tone={tone}/>{labels.get(state)??'Unknown'}</span>
+}
+
+function EventRow({event,people,delivery}:{event:Entry; people:People; delivery?:Receipt}){
+  const kind=kinds.get(event.kind)??{label:'Team change',icon:Activity,tone:'dim'}
+  // Changing a route later must never relabel a historical delivery.
+  const routed=delivery&&((event.kind==='acknowledged'&&delivery.agent===event.from)||
+    (['submitted','delivered'].includes(event.kind)&&delivery.agent===event.to))
+  return <div className="bsEvent">
+    <span className={'bsSymbol '+kind.tone}><kind.icon size={15}/></span>
+    <div className="bsItem">
+      <div className="bsMain">
+        <b title={kind.detail}>{kind.label}</b>
+        {routed&&<Transport id={delivery.transport}/>}
+        {event.kind==='roster_observed'&&<Transport id="grok-bot"/>}
+      </div>
+      <div className="bsActors">
+        {event.from&&<Person id={event.from} people={people}/>}
+        {event.to&&event.from&&(['joined','profile_changed'].includes(event.kind)?<small>reports to</small>:<ArrowRight size={13} aria-label="to"/>)}
+        {event.to&&<Person id={event.to} people={people}/>}
+        {!event.from&&!event.to&&<span className="secondary">Team</span>}
+      </div>
+    </div>
+    <div className="bsWhen" title={absolute(event.at)}><time>{time(event.at)}</time><small>#{event.seq}</small></div>
+  </div>
+}
+
+type CheckResult={state:string; matched?:number; more?:boolean}
+type PageCheck={page:number; at:number; matched:number; more:boolean}
+type ReplyState={last?:PageCheck; error?:string}
+type ReplyControls={
+  shared:boolean; stale:boolean; now:number; active:string; results:Map<string,ReplyState>
+  read:(id:string,next:boolean)=>void; openInbox:()=>void
+}
+const slackThread=(d:Receipt)=>d.transport==='slack'&&d.thread_root==null&&(d.state==='delivered'||d.state==='acknowledged')
+function failureMessage(code:string){
+  switch(code){
+    case 'missing_oauth':return 'Set SPOOL_SLACK_TOKEN in the environment that launches Spool, then restart the desktop app. Keep the token out of your pool and mailbox.'
+    case 'token_revoked':case 'invalid_auth':return 'Slack rejected the grant. Update SPOOL_SLACK_TOKEN outside Spool and restart the app.'
+    case 'rate_limited':case 'ratelimited':return 'Slack rate limit reached. Check again later.'
+    case 'missing_scope':return 'This Slack grant cannot read the approved thread. Review its access in Slack.'
+    case 'channel_not_approved':case 'channel_not_found':case 'not_in_channel':case 'different_workspace':
+    case 'unknown_sender':return 'Slack could not confirm access to the pinned destination.'
+    case 'invalid_receipt':return 'The response could not be verified. Some replies may be missing.'
+    case 'restart_page':return 'The previous page expired. Start a new check.'
+    case 'pool_changed':case 'local_hold':return 'Refresh the network and confirm sharing and delivery are still active.'
+    case 'busy':return 'Another reply check is in progress.'
+    default:return 'Could not check this thread. Local replies may be incomplete.'
+  }
+}
+
+function SlackReplies({row,controls:c}:{row:Receipt;controls:ReplyControls}){
+  const result=c.results.get(row.id)
+  const last=result?.last
+  const loading=c.active===row.id
+  const next=!!last?.more
+  return <div className="bsReplies">
+    <div className="bsLine">
+      <span>{row.replies==null?'Local replies unknown':formatNum(row.replies)+' local '+(row.replies===1?'reply':'replies')}</span>
+      {!!row.replies&&<button className="link" onClick={c.openInbox}><Inbox size={13}/>Open local inbox</button>}
+    </div>
+    {c.shared?<div className="bsReplyAction">
+      <button className="btn" disabled={c.stale||!!c.active} onClick={()=>c.read(row.id,next)}>
+        <RefreshCw size={13} className={loading?'spin':''}/>{loading?'Checking…':next?'Check next page':'Check replies'}
+      </button>
+      <span className="caption">{c.stale?'Resume a current network view to check Slack.':'Reads this Slack thread into the local inbox.'}</span>
+    </div>:<span className="caption">Reply checks require team sharing.</span>}
+    {c.shared&&last&&<p role="status" className="caption">
+      {(c.stale||c.now-last.at>300)&&<b className="warn">Stale · </b>}
+      Page {last.page} · {last.matched} matched · <time title={absolute(last.at)}>{elapsed(last.at,c.now)}</time>
+      {last.more&&<b className="warn"> · More replies available</b>}
+    </p>}
+    {c.shared&&result?.error&&!loading&&<p role="alert" className="caption warn">{result.error}</p>}
+  </div>
+}
+
+function Delivery({row,people,controls}:{row:Receipt; people:People; controls:ReplyControls}){
+  const kind=kinds.get(row.state)
+  const agent=people.agents.has(row.agent)?name(row.agent):'unknown member'
+  return <div className="bsDelivery" role="group" aria-label={'Delivery for '+agent+' · '+absolute(row.at)}>
+    <div className="bsMain">
+      <span className={'status '+(kind?.tone??'dim')}><Dot tone={kind?.tone??'dim'}/>{kind?.label??'Unknown'}</span>
+      <Transport id={row.transport}/><span className="push"/><time title={absolute(row.at)}>{time(row.at)}</time>
+    </div>
+    <Person id={row.agent} people={people}/>
+    <p className="caption">{kind?.detail}</p>
+    {slackThread(row)&&<SlackReplies row={row} controls={controls}/>}
+    {row.transport==='slack'&&row.thread_root!=null&&
+      <p className="caption">Reply in an existing Slack thread. Check replies on the original delivery.</p>}
+  </div>
+}
+
+const percent=new Intl.NumberFormat(undefined,{style:'percent',maximumFractionDigits:2})
+const pressureTones={normal:'good',elevated:'warn',critical:'bad',unknown:'dim'}
+const pageSize=6
+
+function Gauge({label,value,ratio}:{label:string; value:string; ratio?:number}){
+  return <div className="bsMetric">
+    <dt>{label}</dt><dd>{ratio!=null&&<span aria-hidden><i style={{width:ratio*100+'%'}}/></span>}<b>{value}</b></dd>
+  </div>
+}
+
+function Measurements({row}:{row:Device}){
+  const {cpu_busy_bps:cpu,ram_available_bytes:ram,ram_total_bytes:total,memory_pressure:pressure,
+    swap_total_bytes:swap,swap_used_bytes:used}=row
+  return <>
+    <div className="bsSpecs">
+      {row.cpu_threads!=null&&<span><Cpu size={13}/>{formatNum(row.cpu_threads)} {row.cpu_threads===1?'thread':'threads'}</span>}
+      {total!=null&&<span><MemoryStick size={13}/>{bytes(total)} RAM</span>}
+      {row.disk_free_bytes!=null&&<span title="Disk space available"><HardDrive size={13}/>{bytes(row.disk_free_bytes)} free</span>}
+    </div>
+    <dl className="bsReadings">
+      {cpu!=null&&<Gauge label="CPU busy" value={percent.format(cpu/10000)} ratio={cpu/10000}/>}
+      {ram!=null&&<Gauge label="RAM available" value={bytes(ram)} ratio={total?ram/total:undefined}/>}
+      {pressure&&<div><dt>Memory pressure</dt><dd className={pressureTones[pressure]}>{pretty(pressure)}</dd></div>}
+      {swap!=null&&<div><dt>{swap&&used!=null?'Swap used':'Swap capacity'}</dt>
+        <dd>{swap&&used!=null?bytes(used)+' / '+bytes(swap):bytes(swap)}</dd></div>}
+    </dl>
+  </>
+}
+
+function DeviceMembers({row,people,label}:{row:Device; people:People; label:string}){
+  const [open,setOpen]=useState(false)
+  const [page,setPage]=useState(0)
+  const members=row.shared_by??[]
+  const sharing=members.length>0
+  const end=Math.max(0,Math.ceil(members.length/pageSize)-1)
+  const index=Math.min(page,end)
+  const offset=index*pageSize
+  return <>
+    <div className="bsLine bsOwner">
+      {sharing&&<small>{row.kind==='hosted'?'Owner':'Agent'}</small>}<Person id={row.agent} people={people}/>
+      {sharing&&<button className="bsCount" aria-expanded={open}
+        aria-label={formatNum(members.length+1)+' agents on '+label+' including '+name(row.agent)}
+        onClick={()=>{setOpen(!open);setPage(0)}}>
+        <Users size={13}/>{formatNum(members.length+1)} agents<ChevronDown size={13}/>
+      </button>}
+    </div>
+    {open&&sharing&&<div className="bsShared" role="group" aria-label={'Sharing '+label}>
+      <div className="bsLine"><small>Shared with</small>
+        {end>0&&<small aria-live="polite">{offset+1}–{Math.min(offset+pageSize,members.length)} of {formatNum(members.length)}</small>}
+      </div>
+      {members.slice(offset,offset+pageSize).map(id=><Person key={id} id={id} people={people}/>)}
+      {end>0&&<div className="bsLine">
+        <button className="link" disabled={index===0} onClick={()=>setPage(index-1)}>Previous</button>
+        <button className="link" disabled={index===end} onClick={()=>setPage(index+1)}>Next</button>
+      </div>}
+    </div>}
+  </>
+}
+
+function DeviceRow({row,people,now}:{row:Device; people:People; now:number}){
+  const hosted=row.kind==='hosted'
+  const Icon=hosted?Cloud:Monitor
+  const platform=row.platform&&platforms.get(row.platform)
+  const label=hosted?'Hosted session':row.host==='local'?'This computer':row.host??'Connected host'
+  // Match the engine's sample lifetime even while polling is paused or offline.
+  const age=now-row.observed_at
+  const state=row.state==='observed'&&(age<0||age>45)?'stale':row.state
+  const focused=people.selected&&people.selected!==row.agent
+  return <div className="bsDevice" role="group" aria-label={label+' · '+name(row.agent)}>
+    <div className="bsLine">
+      <div className="bsMain"><Icon size={15}/><b>{label}</b>{platform&&<span>· {platform}</span>}</div>
+      <State state={state}/>
+    </div>
+    <DeviceMembers row={row} people={people} label={label}/>
+    {state==='observed'&&<Measurements row={row}/>}
+    <small title={absolute(row.observed_at)}>{focused?'Shared access · ':''}
+      {state==='reported'?'Reported access':state==='stale'?'Last sample':'Sampled'} · {elapsed(row.observed_at,now)}
+    </small>
+  </div>
+}
+
+function Slice<T>({rows,step,render,empty}:{rows:T[]; step:number; render:(row:T)=>ReactNode; empty:string}){
+  const [limit,setLimit]=useState(step)
+  if(!rows.length)return <p className="caption bsNone">{empty}</p>
+  return <>
+    {rows.slice(0,limit).map(render)}
+    {rows.length>limit&&<button className="link bsMore" onClick={()=>setLimit(n=>n+step)}>
+      Show {Math.min(step,rows.length-limit)} more</button>}
+  </>
+}
+
+type NetworkProps={app:App; openInbox:()=>void}
+export function Bus({app,openInbox}:NetworkProps){
+  if(!app.session?.access.trusted)return <Empty title="Inspect a trusted pool" body="Review this factory to inspect its agent network."/>
+  return <NetworkView key={JSON.stringify([app.session.token,app.snapshot?.pool_sha256])} app={app} openInbox={openInbox}/>
+}
+
+function NetworkView({app,openInbox}:NetworkProps){
+  const {data,busy,error,load}=useReport<BusReport>(app,{op:'bus'},5000)
+  const [paused,setPaused]=useState<BusReport|null>(null)
+  const [person,setPerson]=useState('')
+  const [kind,setKind]=useState('')
+  const [receipts,setReceipts]=useState(false)
+  const [checks,setChecks]=useState(()=>new Map<string,ReplyState>())
+  const [checking,setChecking]=useState('')
+  const lock=useRef(false)
+  const report=data?.enabled&&paused&&data.head>=paused.head?paused:data
+  // A restored project can restart its cursor. Never revive the old pause
+  // when the new activity stream eventually catches up with that sequence.
+  useEffect(()=>{
+    if(paused&&data&&(!data.enabled||data.head<paused.head))setPaused(null)
+  },[paused,data])
+  const agents=useMemo(()=>new Map((report?.agents??[]).map(a=>[a.id,a])),[report])
+  const ledger=useMemo(()=>new Map((report?.deliveries??[]).map(d=>[d.id,d])),[report])
+  const check=()=>void load({op:'bus'})
+  if(!data||!report)return error?<Empty icon={Network} title="Network unavailable" body="Could not read activity from this factory.">
+    <button className="btn" disabled={busy} onClick={check}>Retry network</button></Empty>:<Spin text="Reading agent activity…"/>
+  if(!report.enabled)return <Empty icon={Network} title="No team network yet"
+    body="Open Shared memory and initialize a team to begin recording local activity.">
+    <button className="btn" disabled={busy} onClick={check}>Refresh network</button></Empty>
+
+  const frozen=paused===report
+  const now=frozen?report.as_of:app.now
+  const selected=agents.has(person)?person:''
+  const agent=agents.get(selected)
+  const people={agents,selected,choose:setPerson}
+  const visible=(row:{agent:string})=>!selected||row.agent===selected
+  const entries=report.events.filter(e=>!selected||e.from===selected||e.to===selected)
+  const counts=new Map<string,number>()
+  for(const entry of entries)counts.set(entry.kind,(counts.get(entry.kind)??0)+1)
+  const events=entries.filter(e=>!kind||kind===e.kind).reverse()
+  const deliveries=report.deliveries.filter(visible).sort((a,b)=>b.at-a.at)
+  const routes=report.routes.filter(visible)
+  const devices=report.devices.filter(d=>visible(d)||d.shared_by?.includes(selected))
+  const delta=Math.max(0,data.head-report.head)
+  const missed=frozen&&(delta>data.events.length||data.oldest>report.head+1)
+  const delayed=app.now-data.as_of>15
+  const active=frozen?'Paused':error?'Disconnected':delayed?'Delayed':'Live'
+  const tone=frozen||error||delayed?'warn':'good'
+  const title=receipts?'Delivery receipts':'Network events'
+  const stale=frozen||!!error||delayed
+  const shared=report.share_all===true&&data.share_all===true
+  async function read(id:string,next:boolean){
+    const row=ledger.get(id)
+    const last=checks.get(id)?.last
+    if(!row||!slackThread(row)||!shared||stale||!app.session?.access.trusted||!report||
+      lock.current||next!==!!last?.more)return
+    lock.current=true;setChecking(id)
+    let result:ReplyState
+    try{
+      const value=await app.call<CheckResult>({op:'slackReplies',poolSha256:report.pool_sha256,id,...(next?{next:true}:{})})
+      const matched=value.matched
+      if(value.state==='checked'&&matched!=null&&Number.isSafeInteger(matched)&&matched>=0&&matched<=15&&
+        typeof value.more==='boolean'&&(!value.more||matched>0)){
+        result={last:{page:next&&last?last.page+1:1,matched,more:value.more,at:Math.floor(Date.now()/1000)}}
+      }else{
+        result={last:['restart_page','pool_changed'].includes(value.state)?undefined:last,error:failureMessage(value.state)}
+      }
+    }catch{result={last,error:failureMessage('unavailable')}}
+    setChecks(prev=>new Map(prev).set(id,result))
+    // Receipt counts come from local state. A repeated page can match
+    // previously imported replies, and a failed check may have saved some.
+    try{await load({op:'bus'})}finally{lock.current=false;setChecking('')}
+  }
+  const controls={shared,stale,now:app.now,active:checking,results:checks,read,openInbox}
+  return <section className="bs" aria-label="Agent network">
+    <div className="bsHeader">
+      <div className="bsHeading">
+        <h2>Agent activity</h2>
+        <span className={'status '+tone}><Dot tone={tone}/>{active}</span>
+        <span className="secondary" title={absolute(report.as_of)}>{time(report.as_of)}</span>
+      </div>
+      <div className="push"/>
+      <select aria-label="Focus agent" value={selected} onChange={e=>setPerson(e.target.value)}>
+        <option value="">All agents ({agents.size})</option>
+        {report.agents.map(a=><option value={a.id} key={a.id}>{name(a.id)} · {pretty(a.role)}</option>)}
+      </select>
+      <button className="btn" title={frozen?'Show latest activity. Count includes all new network events.':'Freeze this view while agents continue working'}
+        onClick={()=>setPaused(frozen?null:report)}>
+        {frozen?<><Play size={14}/>Resume{delta>0?' · '+formatNum(delta)+' new':''}</>:<><Pause size={14}/>Pause view</>}
+      </button>
+      <IconButton icon={RefreshCw} text="Refresh network" busy={busy} run={check}/>
+    </div>
+    {error&&<p className="errorBox" role="alert">Network refresh failed. Last available snapshot shown.</p>}
+    {!error&&delayed&&!frozen&&<p className="hint" role="status">Last network update {elapsed(data.as_of,app.now)}. Counts reflect that snapshot.</p>}
+    {missed&&<p className="hint" role="status">More events arrived than fit in the latest page. Resume to view the newest {data.events.length} events.</p>}
+    {agent&&<div className="bsFocus">
+      <Person people={people} id={agent.id}/>
+      <span>{pretty(agent.role)}</span>
+      {agent.parent&&<span className="bsMain">Reports to <Person people={people} id={agent.parent}/></span>}
+      <span>{formatNum(agent.pending)} pending locally</span>
+      <span className="push"/>
+      <IconButton icon={X} text="Clear agent focus" run={()=>setPerson('')}/>
+    </div>}
+    <div className="bsGrid">
+      <div className="bsStream">
+        <div className="bsBar">
+          <div className="segmented" aria-label="Activity type">
+            <button aria-pressed={!receipts} onClick={()=>setReceipts(false)}>Events <span>{events.length}</span></button>
+            <button aria-pressed={receipts} onClick={()=>setReceipts(true)}>Deliveries <span>{deliveries.length}</span></button>
+          </div>
+          {!receipts&&<select aria-label="Event kind" value={kind} onChange={e=>setKind(e.target.value)}>
+            <option value="">All event kinds</option>
+            {[...kinds].filter(([id])=>counts.has(id)||kind===id).map(([id,item])=>
+              <option key={id} value={id}>{item.label} ({counts.get(id)??0})</option>)}
+          </select>}
+        </div>
+        {receipts&&<p className="caption bsExplanation">Queued items wait in the local mailbox. A submission holds retries until a service receipt is checked.</p>}
+        <div className="bsRows" role="region" aria-label={title} tabIndex={0} key={JSON.stringify([receipts,selected,kind])}>
+          {receipts?<Slice rows={deliveries} step={18} empty="No external delivery receipts."
+            render={d=><Delivery row={d} people={people} controls={controls} key={d.id}/>}/>:
+            <Slice rows={events} step={24} empty="No matching events in this snapshot."
+              render={e=><EventRow key={e.seq} event={e} people={people} delivery={e.id?ledger.get(e.id):undefined}/>}/>}
+        </div>
+        <div className="bsStreamFoot">
+          <span>Metadata only</span>
+          <span>{receipts?deliveries.filter(d=>d.state==='submitted').length+' awaiting a service receipt':
+            report.events.length?'Latest events #'+report.events[0].seq+'–'+report.head:'No events recorded'}</span>
+        </div>
+      </div>
+      <aside className="bsDirectory" aria-label="Network directory" key={selected}>
+        <section>
+          <div className="bsSection"><Link2 size={16}/><h3>Routes</h3><span>{routes.length}</span></div>
+          <Slice rows={routes} step={5} empty="No messaging routes bound."
+            render={r=><div className="bsRoute" key={r.agent}>
+              <div className="bsLine"><Person people={people} id={r.agent}/><State state={r.state}/></div>
+              <div className="bsLine"><Transport id={r.transport}/>{r.checked_at!=null&&
+                <small title={absolute(r.checked_at)}>Checked {elapsed(r.checked_at,now).toLowerCase()}</small>}</div>
+            </div>}/>
+        </section>
+        <section>
+          <div className="bsSection"><Monitor size={16}/><h3>Devices</h3><span>{devices.length}</span></div>
+          <Slice rows={devices} step={5} empty="No device claims or measurements."
+            render={d=><DeviceRow row={d} people={people} now={Math.max(app.now,data.as_of)} key={JSON.stringify([d.agent,d.kind,d.host])}/>}/>
+          {devices.length>0&&<p className="caption bsExplanation">Reported access is a team claim. Measurements appear for 45 seconds and apply to the whole device.</p>}
+        </section>
+      </aside>
+    </div>
+  </section>
+}

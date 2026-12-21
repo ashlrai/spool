@@ -1,0 +1,196 @@
+"""Offline sign-in fixtures. No real provider, profile or credential access."""
+
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+import access
+
+
+VERSIONS = {
+    "codex": "codex-cli 0.179.0",
+    "claude": "2.1.354 (Claude Code)",
+    "devin": "devin 3000.17.27 (42de450d5a72)",
+}
+IN = {"state": "signed_in", "evidence": "status"}
+OUT = {"state": "signed_out", "evidence": "status"}
+UNKNOWN = {"state": "unknown", "evidence": "unavailable"}
+UNSUPPORTED = {"state": "unknown", "evidence": "unsupported"}
+MISSING = {"state": "missing", "evidence": "missing"}
+
+
+class Readiness(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        for item in (patch.object(access, "SEARCH", (self.root,)),
+                     patch.dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root))):
+            item.start()
+            self.addCleanup(item.stop)
+
+    def stub(self, tool):
+        exe = self.root / (tool + ".exe" if access.WINDOWS else tool)
+        exe.touch()
+        exe.chmod(0o700)
+        return exe
+
+    def test_exact_status_signals_and_private_fields(self):
+        for tool, code, text, expected in [
+            ("codex", 0, "Logged in using ChatGPT", IN),
+            ("codex", 0, "WARNING: proceeding, could not create PATH PRIVATE\nLogged in using an API key - PRIVATE", IN),
+            ("codex", 1, "Not logged in", OUT),
+            ("claude", 0, '{"loggedIn":true,"email":"PRIVATE_MAIL","orgName":"PRIVATE"}', IN),
+            ("claude", 1, '{"loggedIn":false,"authMethod":"none","configDirectory":"PRIVATE"}', OUT),
+            ("devin", 0, "Logged in as PRIVATE_ACCOUNT\n  Organization: PRIVATE", IN),
+            ("devin", 0, "Logged in (via Devin).\n  Credentials file: PRIVATE", IN),
+            ("devin", 0, "Logged in (via Devin).\n  Failed to fetch from server: Connection failed", IN),
+            ("devin", 0, "Warning: could not open log file PRIVATE: Operation not permitted (os error 1)."
+             "\nLogged in (via Devin).", IN),
+            ("devin", 0, "Not logged in.\n  Credentials path: PRIVATE\nRun an interactive login.", OUT),
+            ("devin", 1, "Not logged in", OUT),
+        ]:
+            self.assertEqual(access.classify(tool, code, text), expected)
+
+    def test_ambiguous_malformed_or_unsuccessful_status_never_claims_a_sign_in(self):
+        for tool, code, text in [
+            ("codex", 0, "Not logged in"), ("codex", 1, "Logged in using ChatGPT"),
+            ("codex", 1, "Not logged in\nLogged in using ChatGPT"),
+            ("codex", 1, "WARNING: keychain locked\nNot logged in"),
+            ("codex", 0, "Logged in using ChatGPT\nNot logged in"),
+            ("claude", 0, '{"loggedIn":1}'), ("claude", 1, '{"loggedIn":true}'),
+            ("claude", 0, '{"loggedIn":true,"loggedIn":false}'),
+            ("claude", 0, '{"loggedIn":true,"authMethod":"none"}'),
+            ("claude", 0, '{"loggedIn":true,"extra":NaN}'), ("claude", 1, "PRIVATE"),
+            ("devin", 0, "Not logged in.\nLogged in as PRIVATE"),
+            ("devin", 0, "Logged in as PRIVATE\nNot logged in."),
+            ("devin", 0, "Not logged in.\nNetwork unavailable"),
+            ("devin", 0, "Not logged in.\nFailed to read keychain"),
+            ("devin", 0, "Not logged in.\nFailed to fetch from server: Connection failed"),
+            ("devin", 0, "Logged in (via Devin).\nToken expired"),
+            ("devin", 0, "Logged in (via Devin).\nFailed to fetch from server: Invalid token"),
+            ("devin", 0, "Authentication failed"), ("devin", 1, "Logged in"),
+            ("devin", 2, "Not logged in."), ("devin", 0, ""),
+        ]:
+            with self.assertRaises((access.Unavailable, ValueError)):
+                access.classify(tool, code, text)
+
+    def test_probe_checks_both_help_levels_before_the_only_permitted_status_command(self):
+        for tool, (group, _) in access.COMMANDS.items():
+            exe = self.stub(tool)
+            heading = "Setup" if tool == "devin" else "Commands"
+            help_text = f"Usage: {tool} [OPTIONS]\n{heading}:\n  {group}  Sign in"
+            sub_help = f"Usage: {tool} {group} [OPTIONS]\nCommands:\n  status [options]  Show status"
+            status = {"codex": "Logged in using ChatGPT", "claude": '{"loggedIn":true}',
+                      "devin": "Logged in as PRIVATE"}[tool]
+            results = [(0, value) for value in (VERSIONS[tool], help_text, sub_help, status)]
+            for stop in range(4):
+                responses = results.copy()
+                if stop < 3:
+                    responses[stop] = (0, "Usage: unknown\nExamples:\n  status  Private")
+                with patch.object(access, "run", side_effect=responses) as run:
+                    if stop == 0:
+                        with self.assertRaises(access.Unavailable):
+                            access.inspect(tool, 100)
+                    else:
+                        self.assertEqual(access.inspect(tool, 100), IN if stop == 3 else UNSUPPORTED)
+                    self.assertEqual([call.args[2] for call in run.call_args_list],
+                                     [("--version",), ("--help",), (group, "--help"), (group, "status")][:stop+1])
+                    self.assertTrue(all(call.args[0] == exe for call in run.call_args_list))
+
+    def test_missing_and_unverified_providers_never_start_a_prompt(self):
+        with patch.object(access, "run") as run:
+            self.assertEqual(access.observe()["providers"], {tool: MISSING for tool in access.PROVIDERS})
+            for name in ("agy", "gemini", "grok"):
+                self.stub(name)
+            report = access.observe()
+            self.assertEqual(set(report), {"version", "platform", "observed_at", "providers"})
+            self.assertEqual(report["version"], 1)
+            self.assertIn(report["platform"], ("windows", "macos", "linux"))
+            for name, row in report["providers"].items():
+                self.assertEqual(row, MISSING if name in VERSIONS else UNSUPPORTED)
+            run.assert_not_called()
+
+    def test_evidence_is_isolated_per_provider_and_exceptions_are_not_forwarded(self):
+        def fake(tool, deadline):
+            if tool == "codex":
+                return IN
+            raise OSError("PRIVATE_HOST_OR_ACCOUNT")
+
+        with patch.object(access, "inspect", side_effect=fake):
+            report = access.observe()
+        self.assertNotIn("PRIVATE", json.dumps(report))
+        self.assertEqual(set(report["providers"]), set(access.PROVIDERS))
+        for name, row in report["providers"].items():
+            self.assertEqual(row, IN if name == "codex" else UNKNOWN)
+
+    def test_clean_environment_and_blocked_arbitrary_commands(self):
+        sensitive = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "DEVIN_API_KEY",
+                     "NODE_OPTIONS", "SSH_AUTH_SOCK", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PYTHONPATH")
+        folder = self.root / "temporary"
+        with patch.dict(os.environ, {key: "PRIVATE" for key in sensitive}):
+            for status in (True, False):
+                env = access.environment(folder, status)
+                self.assertTrue(set(sensitive).isdisjoint(env))
+                self.assertEqual(env["HOME"], str(self.root if status else folder))
+                if status and not access.WINDOWS:
+                    self.assertEqual(env["USER"], env["LOGNAME"])
+        with patch.object(access.subprocess, "Popen") as start:
+            for args in (("login",), ("auth", "login"), ("status", "--token"), ("exec",), ()):
+                with self.assertRaises(access.Unavailable):
+                    access.run(self.root, "codex", args, folder, time.monotonic()+2)
+            start.assert_not_called()
+
+    def test_windows_checks_native_executables_only(self):
+        with patch.object(access, "WINDOWS", True):
+            (self.root / "codex.cmd").touch()
+            with self.assertRaises(access.Unavailable):
+                access.executable("codex")
+            native = self.stub("codex")
+            self.assertEqual(access.executable("codex"), native)
+            self.assertEqual(access.environment(self.root, True)["USERPROFILE"], str(self.root))
+
+    def test_bounded_output_and_deadline_before_launch(self):
+        fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
+        with patch.object(access.subprocess, "Popen", return_value=fake) as start:
+            with self.assertRaises(access.Unavailable):
+                access.run(self.root, "claude", ("auth", "status"), self.root, time.monotonic()-1)
+            start.assert_not_called()
+            with self.assertRaises(access.Unavailable):
+                access.run(self.root, "claude", ("auth", "status"), self.root, time.monotonic()+2)
+            self.assertEqual(start.call_args.kwargs["stdin"], subprocess.DEVNULL)
+            self.assertEqual(start.call_args.kwargs["stderr"], subprocess.STDOUT)
+
+    @unittest.skipIf(access.WINDOWS, "POSIX fake executable")
+    def test_stdin_reader_runs_synthetic_commands_and_never_forwards_identity_or_rows(self):
+        for tool, version in VERSIONS.items():
+            group = access.COMMANDS[tool][0]
+            script = f"""#!/bin/sh
+if [ "$1" = --version ]; then echo '{version}'
+elif [ "$1" = --help ]; then printf 'Usage: {tool}\\nCommands:\\n  {group}  command\\n'
+elif [ "$1" = {group} ] && [ "$2" = --help ]; then printf 'Usage: {tool} {group}\\nCommands:\\n  status  report\\n'
+elif [ "$1" = {group} ] && [ "$2" = status ] && [ "$#" = 2 ]; then
+"""
+            script += {
+                "codex": "  echo 'Logged in using PRIVATE_ACCOUNT' >&2\n",
+                "claude": "  echo '{\"loggedIn\":true,\"email\":\"PRIVATE_EMAIL\"}'\n",
+                "devin": "  echo 'Not logged in.'\n",
+            }[tool]
+            self.stub(tool).write_text(script + "else exit 5; fi\n")
+        proc = subprocess.run([sys.executable, "-I", "-S", "-"], cwd=self.root,
+                              input=Path(access.__file__).read_bytes(), capture_output=True,
+                              env={"HOME": str(self.root), "PATH": str(self.root)}, timeout=16)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stderr, b"")
+        self.assertNotIn(b"PRIVATE", proc.stdout)
+        self.assertLess(len(proc.stdout), 1024)
+        self.assertEqual(json.loads(proc.stdout)["providers"], {
+            "codex": IN, "claude": IN, "devin": OUT, "grok": MISSING, "agy": MISSING, "gemini": MISSING
+        })

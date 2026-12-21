@@ -1,0 +1,83 @@
+export type TopologyNode = {
+  id:string; kind:string; label:string; provider?:string; state:string; evidence:string[]
+  observed_at?:number; remaining_bps?:number; reset_at?:number; active?:number
+}
+export type TopologyEdge = {from:string; to:string; relation:string}
+export type TopologyReport = {version:1; as_of:number; pool_sha256:string; nodes:TopologyNode[]; edges:TopologyEdge[]}
+
+export type Page = 'overview'|'queue'|'agents'|'usage'|'changes'|'analytics'|'compute'|'models'|'integrations'|'updates'|'community'
+export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean; rolling:string[]}
+export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null}
+export type Maintenance = {fleet:boolean; tools:string[]; models:boolean; qualify:boolean; integrations:boolean; cleanup?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
+export type Grant = {free_slots:number; funded:number; paused:boolean; spend_by:number|null; next_hour:number|null;limiting_windows:string[]; limiting_groups:string[]}
+export type Reading = {kind:string; limit:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null}
+export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:string[]}
+export type Worker = WorkerInfo & {
+  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; probe:boolean; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
+  observation: null | {state:string; evidence:string; checked_at:number}; funding:Grant
+}
+export type Job = {
+  id:string; run:string; priority:number; status:string; action:string|null; writer:string|null; handoffs:number; units:number; submitted_ns:number; updated_at:number; pending:boolean;
+  binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; recovery_recorded?:boolean; reason:string|null; pool_sha256:string
+}
+export type Counts = Record<string,number|undefined>
+export type Snapshot = {
+  as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number;
+  model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
+  workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
+  actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
+  mix:{calls:Record<string,number>};
+  queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]}
+}
+export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>}
+export type Details = {goal:string;family:string; files:string[]; writable:string[]; guards:number; resources:string[]|null; attempts:number;budget:number}
+export type Draft = Details & {id:string;token:string;file:string;poolHash:string;verify:string[];root:string;verifyFiles:string[];guardCommands:string[][];inputHash:string}
+export type Challenge = {id:string;title:string;description:string;goal:string;status:'open'|'covered';prompt?:string}
+export type Catalog = {open:number;covered:number;challenges:Challenge[]}
+export type Case = {challenge:string; values:number[]; case_sha256:string;evidence:{before:[number,number];after:[number,number];change:string;shared_units:[number,number]}}
+export type Control = 'pause'|'resume'|'drain'|'checkpoint'|'retry'|'cancel'
+export type Action = 'status'|'queue'|'agents'|'usage'|'changes'|'refresh'|'none'|'pause'|'resume'|'checkpoint'|'drain'
+export type Turn = {id:string;message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
+export type History = {turns:Turn[];unreadable:number}
+export type Setup = {workspace:Workspace;steps:{id:string;command:string;contacts:string[]}[]}
+export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean;followModels?:boolean}
+export type Sheet =
+  | {type:'access'|'factory'|'work'|'add'|'command'|'route'}
+  | {type:'agent'; id:string}
+  | {type:'job'; id:string; diff?:boolean}
+  | {type:'draft'; draft:Draft}
+  | {type:'challenge'; challenge:Challenge}
+  | {type:'case'; item:Case; job?:string}
+  | {type:'setup'; setup:Setup}
+export type Operation =
+  | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'}
+  | {op:'snapshot';refresh:boolean}
+  | {op:'analytics';days:number}
+  | {op:'compute'|'integrations'|'upkeep'|'topology'|'accessReport';refresh:boolean}
+  | {op:'team'|'teamSync'|'bus'}
+  | {op:'slackReplies';poolSha256:string;id:string;next?:boolean}
+  | {op:'teamInit';shareAll:boolean}
+  | {op:'teamSharing';shareAll:boolean;revision:number}
+  | {op:'teamRemember';id:string;text:string;expect?:string;shareAll:boolean}
+  | {op:'teamForget';id:string;expect:string}
+  | {op:'teamSend';id:string;to:string;text:string;replyTo?:string}
+  | {op:'teamRead';id:string;kind:'message'|'memory'}
+  | {op:'teamAck'|'teamRespond';id:string}
+  | {op:'teamWork';poolSha256:string;revision:number;agents:string[];messages:string[]}
+  | {op:'providers';refresh:boolean;cloud?:boolean}
+  | {op:'offers';refresh:boolean;openUsage?:boolean}
+  | {op:'storage';host?:string;expectPlan?:string}
+  | {op:'models';refresh:boolean;qualify:boolean;resource?:string;expectModel?:string}
+  | {op:'maintenance';policy:Maintenance|null}
+  | {op:'maintain';ifDue:boolean}
+  | {op:'create';factory:Factory}
+  | {op:'settings';access:Access}
+  | {op:'practice'|'demo';challenge:string}
+  | {op:'prepare';challenge:string;resources:string[];budget:number}
+  | {op:'submit';draft:string;id:string;priority:number}
+  | {op:'control';action:Control;id?:string}
+  | {op:'work';jobs:number;seconds:number}
+  | {op:'trace';run:string}
+  | {op:'describe'|'export'|'patch'|'resumeLead';id:string}
+  | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
+  | {op:'lead';id:string;message:string;resources:string[];history:{role:string;text:string}[]}

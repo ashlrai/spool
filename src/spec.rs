@@ -23,7 +23,51 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
         .with_context(|| format!("parse {}", path.display()))
 }
 
+// Windows also recognizes reserved basenames with extensions or trailing
+// spaces. Verbatim paths and ordinary applications must agree on each file.
+#[cfg(any(windows, test))]
+fn windows_component(name: &str) -> bool {
+    if name.is_empty()
+        || name.ends_with([' ', '.'])
+        || name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+        || name.chars().any(|c| c < ' ')
+    {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "AUX" | "CON" | "NUL" | "PRN" | "CONIN$" | "CONOUT$"
+    ) && !["COM", "LPT"].into_iter().any(|prefix| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|suffix| suffix.chars().count() == 1 && "123456789¹²³".contains(suffix))
+    })
+}
+
+pub(crate) fn source_path(name: &str) -> bool {
+    #[cfg(windows)]
+    if !name.split('/').all(windows_component) {
+        return false;
+    }
+    Path::new(name)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        && name
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
+}
+
 pub fn identifier(id: &str) -> Result<()> {
+    #[cfg(windows)]
+    ensure!(
+        windows_component(id),
+        "reserved or invalid Windows identifier"
+    );
     ensure!(
         !id.is_empty()
             && id.len() <= 96
@@ -42,16 +86,32 @@ pub struct Pool {
     pub version: u8,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     #[serde(deserialize_with = "unique_map")]
+    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     pub windows: Map<crate::quota::Window>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     #[serde(deserialize_with = "unique_map")]
+    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     pub collectors: Map<crate::meter::Collector>,
+    #[serde(
+        default,
+        skip_serializing_if = "Map::is_empty",
+        deserialize_with = "unique_map"
+    )]
+    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
+    pub model_sources: Map<crate::models::Source>,
     #[serde(deserialize_with = "unique_map")]
+    #[schemars(extend("minProperties" = 1))]
+    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     pub groups: Map<Group>,
     #[serde(deserialize_with = "unique_map")]
+    #[schemars(extend("minProperties" = 1))]
+    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     pub resources: Map<Resource>,
     #[serde(deserialize_with = "unique_map")]
+    #[schemars(extend("minProperties" = 1))]
+    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     pub actions: Map<Action>,
+    #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,96}$"))]
     pub default: String,
     #[serde(default)]
     pub planner: Vec<String>,
@@ -74,18 +134,32 @@ pub struct Group {
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Resource {
+    /// An external execution environment asserted by a trusted readiness probe.
+    #[schemars(with = "Option<crate::topology::Target>")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::topology::optional_target"
+    )]
+    pub target: Option<crate::topology::Target>,
+    /// Optional channel in an operator-controlled, read-only model inventory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<crate::models::Track>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
+    #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,96}$"))]
     pub group: String,
     #[schemars(length(min = 1))]
     pub command: Vec<String>,
     #[serde(default)]
+    #[schemars(extend("items" = {"type":"string","pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     pub env: Vec<String>,
     #[schemars(range(min = 1))]
     pub units: u32,
     #[schemars(range(min = 1))]
     pub context_bytes: usize,
     #[serde(default)]
+    #[schemars(regex(pattern = "^[A-Za-z0-9._][A-Za-z0-9._-]*$"))]
     pub host: Option<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
@@ -115,7 +189,9 @@ pub struct Action {
     #[serde(default)]
     #[schemars(length(max = 16))]
     #[schemars(extend("uniqueItems" = true))]
+    #[schemars(extend("items" = {"type":"string","pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     pub readers: Vec<String>,
+    #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,96}$"))]
     pub writer: String,
     /// Optional ceiling, always further limited by the mission and its budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,6 +204,7 @@ pub struct Action {
 pub struct Policy {
     #[schemars(range(min = 1, max = 1))]
     pub version: u8,
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub pool_sha256: String,
     #[serde(deserialize_with = "unique_map")]
     pub routes: Map<String>,
@@ -148,7 +225,9 @@ pub struct Guard {
 pub struct Mission {
     #[schemars(range(min = 1, max = 1))]
     pub version: u8,
+    #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,96}$"))]
     pub family: String,
+    #[schemars(length(min = 1, max = 65536))]
     pub goal: String,
     pub root: PathBuf,
     #[schemars(length(min = 1, max = 512))]
@@ -167,7 +246,13 @@ pub struct Mission {
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     #[serde(deserialize_with = "unique_map")]
     #[schemars(extend("maxProperties" = 32))]
+    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
+    #[schemars(extend("additionalProperties" = {"type":"string","minLength":1,"maxLength":448}))]
     pub verify_hints: Map<String>,
+    /// On exit 1, require this exact stdout line to select a single fixed hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 512))]
+    pub verify_failure_line: Option<String>,
     #[schemars(range(min = 1))]
     pub budget: u32,
     #[schemars(range(min = 1, max = 3600000))]
@@ -184,7 +269,7 @@ fn once() -> u8 {
     1
 }
 
-fn command_ok(cmd: &[String]) -> bool {
+pub(crate) fn command_ok(cmd: &[String]) -> bool {
     cmd.first().is_some_and(|s| !s.trim().is_empty()) && cmd.iter().all(|s| !s.contains('\0'))
 }
 
@@ -245,6 +330,9 @@ impl Pool {
                     && command_ok(&r.command),
                 "invalid resource {name}"
             );
+            if let Some(target) = &r.target {
+                target.validate(r, &self.groups[&r.group])?;
+            }
             for key in &r.env {
                 identifier(key)?;
             }
@@ -269,6 +357,7 @@ impl Pool {
         }
         crate::quota::validate(self)?;
         crate::meter::validate(self)?;
+        crate::models::validate(self)?;
         for (id, a) in &self.actions {
             ensure!(
                 a.max_attempts.is_none_or(|n| (1..=8).contains(&n)),
@@ -324,6 +413,15 @@ impl Mission {
             "invalid regression guards"
         );
         ensure!(self.verify_hints.len() <= 32, "too many verifier hints");
+        if let Some(line) = &self.verify_failure_line {
+            ensure!(
+                self.verify_hints.len() == 1
+                    && !line.trim().is_empty()
+                    && line.chars().count() <= 512
+                    && !line.chars().any(char::is_control),
+                "verify_failure_line requires a single hint and a printable line of 1–512 characters"
+            );
+        }
         for (id, hint) in &self.verify_hints {
             identifier(id)?;
             ensure!(
@@ -350,12 +448,7 @@ impl Mission {
         for name in &self.files {
             let rel = Path::new(name);
             ensure!(
-                !name.is_empty()
-                    && rel.components().all(|c| matches!(c, Component::Normal(_)))
-                    && name
-                        .split('/')
-                        .all(|n| !n.is_empty() && n != "." && !n.eq_ignore_ascii_case(".git"))
-                    && names.insert(name.to_lowercase()),
+                source_path(name) && names.insert(name.to_lowercase()),
                 "invalid or duplicate input path {name}"
             );
             let path = root.join(rel);
@@ -392,6 +485,7 @@ pub fn compact(mut brief: String) -> String {
 
 pub fn materialize(dir: &Path, files: &Map<String>) -> Result<()> {
     for (name, body) in files {
+        ensure!(source_path(name), "invalid relative source path");
         let path = dir.join(name);
         fs::create_dir_all(path.parent().unwrap())?;
         // Never overwrite a local path, including a case-insensitive alias.
@@ -412,6 +506,46 @@ pub struct Request<'a> {
     pub writable: &'a [String],
     pub briefs: &'a [String],
     pub feedback: &'a str,
+}
+
+impl<'a> Request<'a> {
+    pub fn new(
+        m: &'a Mission,
+        files: &'a Map<String>,
+        role: &'a str,
+        briefs: &'a [String],
+        feedback: &'a str,
+    ) -> Self {
+        Self {
+            version: 1,
+            role,
+            goal: &m.goal,
+            files,
+            writable: if role == "writer" { &m.writable } else { &[] },
+            briefs,
+            feedback,
+        }
+    }
+}
+
+/// The minimum wire sizes depend only on the snapshot. Calculate them once
+/// per placement. A real handoff still checks the full request with feedback.
+#[derive(Clone, Copy)]
+pub(crate) struct InputSizes {
+    pub reader: usize,
+    pub writer: usize,
+}
+
+impl InputSizes {
+    pub fn minimum(m: &Mission, files: &Map<String>) -> Result<Self> {
+        let size = |role| {
+            serde_json::to_vec(&Request::new(m, files, role, &[], "")).map(|encoded| encoded.len())
+        };
+        Ok(Self {
+            reader: size("reader")?,
+            writer: size("writer")?,
+        })
+    }
 }
 
 // Keep duplicate labels from silently replacing stricter limits or source bindings.
@@ -438,4 +572,51 @@ pub fn unique_map<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
         }
     }
     d.deserialize_map(Unique(std::marker::PhantomData))
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn consistent_snapshot_and_export_paths() {
+        for path in [
+            "",
+            "/root",
+            "./name",
+            "x//y",
+            "x/",
+            "a/../b",
+            "a/./b",
+            "a/.GIT/data",
+        ] {
+            assert!(!source_path(path), "{path}");
+        }
+        assert!(source_path("a directory/日本語.rs"));
+    }
+
+    #[test]
+    fn no_windows_devices_streams_or_ambiguous_names() {
+        for name in [
+            "aux",
+            "CON.txt",
+            "NuL .file",
+            "COM1",
+            "lpt¹.txt",
+            "PRN",
+            "COM3.",
+            "CONOUT$",
+            "file:alt",
+            "a\\..\\b",
+            "name ",
+            "name.",
+            "quote\"",
+            "a\tb",
+        ] {
+            assert!(!windows_component(name), "{name}");
+        }
+        for name in [".gitignore", "COM10.rs", "side-by-side", "nulled", "z ü.rs"] {
+            assert!(windows_component(name), "{name}");
+        }
+    }
 }

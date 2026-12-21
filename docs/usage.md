@@ -8,7 +8,8 @@ different ledger.
 ## Get a live report
 
 With signed-in Codex and Antigravity CLIs on the coordinator, try a new
-directory. Remove a provider from `--track` if you don't use it.
+directory. Remove a provider from `--track` if you don't use it. If Codex
+reports two limits, [choose `codex-dual`](#choose-a-codex-profile) here.
 
 ```sh
 spool init my-pool --track codex,agy
@@ -21,6 +22,51 @@ The last command emits a JSON line every two minutes plus collection time
 until you stop it. Initialization is offline. These commands start no model
 tasks and enable no workers. Without `--refresh`, reports use local state
 only. A watcher reads its pool file at startup. Restart it after edits.
+
+### Follow the setup steps
+
+`spool init` returns JSON. Copy the decoded `next` or a later
+`steps[].command` into a POSIX shell on macOS or Linux, or PowerShell on
+Windows. Keep Spool on your path. Each command enters the kit directory
+and returns to the previous directory when it finishes. `team_plan`
+contains the peer check when you configured a team.
+
+On Unix, pipe the initialization output to `jq -r '.steps[].command'`
+to print the commands with JSON escapes removed. On Windows, inspect the
+steps in PowerShell before running them.
+
+```powershell
+$kit = spool init my-pool --track codex,agy | ConvertFrom-Json
+$kit.steps | Select-Object id, contacts, command | Format-List
+```
+
+The [Windows worker and collectors](providers.md#windows) use native
+executables. The browser reader registers on macOS and Linux. The
+Accessibility reader requires macOS. An observed window without a
+fresh reading stays blocked on every platform.
+
+Agents can run a selected step with its absolute `cwd` and `argv` array
+directly. Keep the arguments separate and use a trusted executable.
+The top-level `pool_sha256` matches the value from `spool pool` in that
+directory. If you saved steps for later, compare the two first. An edited
+pool can change which commands run and who they contact.
+
+| Step ID | Possible `contacts` | What it does |
+| --- | --- | --- |
+| `pool` | `[]` | Inspect a starter with all workers disabled and no usage tracking. |
+| `usage` | `[]` | Read local balances. A new tracked kit starts here with no observations. |
+| `devin-demo` | `[]` | Show a historical example and its conversion for the selected Devin plan. Leaves the ledger untouched. |
+| `install-claude` | `["npm"]` | Install the Claude reader's dependencies before its first refresh. |
+| `refresh` | Collector IDs such as `["agy","codex"]` | Poll the configured providers for usage and update the ledger. Passive meters require a separate reader. |
+| `forecast` | `[]` | Preview all-in routing from the ledger after connecting a worker. A route needs available capacity. |
+| `local-plan` | `["loopback"]` | Probe the local model inventory. |
+| `team-plan` | `["loopback","ssh"]` | Probe the writer and the configured readers after [peer setup](three-macs.md). |
+
+The list contains only steps relevant to the new kit. None submits a job
+or requests model inference. `contacted: false` describes initialization
+itself. Running a listed step is a separate action.
+
+### Read the report
 
 Look at each window's `observed_remaining_bps` and `reset_at`. A reading
 of 3750 means 37.50% remaining. Timestamps are Unix seconds. `remaining`
@@ -41,12 +87,106 @@ units and reports any account pause. A dash means no usable reading.
 | [Claude Code status line](https://code.claude.com/docs/en/statusline) | `--track claude` | Configures two passive windows. Pipe fresh status-line events into the command below. The available fields depend on the plan and session. |
 | [Antigravity status line](https://antigravity.google/docs/cli/statusline/) | `usage.py antigravity` | Maps a named quota bucket with a remaining fraction and absolute reset. Counts without a denominator are refused. |
 | [Claude limits](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) | `--track claude-web,duet,fable` | Dashboard windows for the general week, both Duet allowances and a separate Fable meter. Select the subset you can measure. Choose one general Claude profile. Attach product-specific limits only to the applicable workers. |
-| [Grok included usage](https://grok.com/help/models-and-usage/usage-limits) | `--track grok` | The [background reader](browser.md) tracks the weekly included plan. The interactive [Grok Build /usage command](https://docs.grok.com/build/modes-and-commands) is another way to inspect the account. Spool never submits a slash command as a model prompt. |
-| [Z.ai Coding Plan](https://github.com/zai-org/ZCode/blob/main/docs/bigmodel-coding-plan-usage-quota.md) | `--track glm` | The quota collector reads personal five-hour and weekly limits using `ZAI_CODING_PLAN_KEY`. Both need a future reset. Use `python3 -I glm_usage.py --fetch` to inspect partial reports. |
-| [Devin Desktop](https://docs.devin.ai/desktop/accounts/usage) | `python3 -I desktop.py devin` | Display-only macOS Accessibility reader. Keep Usage & Limits → Overview in front with the included quota and On-demand heading visible. Rounded dates cannot authorize dispatch. Requires Apple developer tools and existing access. |
+| [Grok included usage](https://docs.grok.com/build/agents-window/help/models-and-usage/usage-limits) | `--track grok` | The [background reader](browser.md) tracks the weekly included plan. The interactive [Grok Build /usage command](https://docs.grok.com/build/modes-and-commands) is another way to inspect the account. Spool never submits a slash command as a model prompt. |
+| [Z.ai Coding Plan and Lite](https://docs.z.ai/devpack/overview) | `--track glm` | The [quota collector](https://github.com/zai-org/ZCode/blob/main/docs/bigmodel-coding-plan-usage-quota.md) reads personal five-hour and weekly limits using `ZAI_CODING_PLAN_KEY`. Both need a future reset. Use `python3 -I glm_usage.py --fetch` to inspect partial reports. |
+| [Devin Pro or Max](#track-devin-included-usage) | `--track devin-pro` or `--track devin-max` | Import exact included limits on any platform. The macOS Desktop reader shows rounded resets for inspection only. |
 | OpenAI and Anthropic API grants | `--track openai,anthropic` | Configure the [background reader](browser.md) with exact organization and grant labels. No grant is assumed to renew monthly. |
 | Supported visible dashboards | `dashboard.py` | Reads a focused macOS usage page with the browser's permission. See below. |
 | Other plans and credits | Custom collector or configured window | Keep an account disabled until its source and overage rules are understood. A CLI on PATH establishes no balance. |
+
+## Track Devin included usage
+
+[Devin Pro and Max](https://docs.devin.ai/admin/billing/self-serve) share
+included usage across their CLI, desktop and cloud work. Choose one profile
+per account. Pro needs both `devin-pro-day` and `devin-pro-week`. Max needs
+only `devin-max-week`. Teams draws from a shared credit balance. Neither
+profile includes on-demand credits, which can fund work after a limit.
+Tracking alone leaves the [Devin worker](providers.md#devin-cli) disabled.
+
+**Choose the funding rule before enabling a worker.** A [Devin CLI model
+marked Free for the active plan](https://docs.devin.ai/desktop/accounts/quota)
+can run without consuming that plan's quota. The [included-only route](devin.md)
+checks both plan and variant at dispatch. For quota-funded models, supply
+exact daily and weekly observations as required by the selected profile.
+The model catalog contains no reset or remaining percentage.
+
+Try the offline demo below. For Max use `devin-max` and `--plan max`.
+Use `python` on Windows. The demo prints a historical example in `input`
+and the corresponding Spool observation in `output`. It creates no allowance.
+
+```sh
+spool init my-devin --track devin-pro
+cd my-devin
+python3 -I desktop.py devin --plan pro --demo
+spool usage --table
+```
+
+For a visual check, open [Usage & limits](https://app.devin.ai/settings/usage)
+or inspect the [CLI usage panel](https://docs.devin.ai/cli/changelog/stable)
+with `/usage` when available. Session totals and rounded countdowns cannot
+establish an exact reset. On macOS with Apple developer tools and existing
+Accessibility access, keep [Devin Desktop](https://docs.devin.ai/desktop/accounts/usage)
+on **Usage & limits → Overview** with the included rows through the
+On-demand heading visible. Run `python3 -I desktop.py devin --plan pro`
+to check the row set. The reader cannot verify the account or screen
+freshness. Its output is display only.
+
+The typed import accepts a single UTF-8 JSON object up to 4096 bytes in the
+demo's `input` format. This is Spool's format. It requires a trusted source
+of **exact** included limits. The Devin account check reads plan and model
+metadata only. It never derives a balance from a transcript. Send only fresh
+numbers, without account details. Supply
+`observed_at` from the last 30 seconds, integer `remaining_bps` from 0 to
+10000 and future `reset_at` values in Unix seconds. Allowing an hour for
+clock changes, Spool checks for resets within 25 hours or 169 hours of
+observation. It never estimates them from a countdown.
+
+Pipe that object to the first command, replacing `POOL_SHA256` with the
+kit's reviewed `pool_sha256`. Keep the same pool and plan for both steps.
+
+```sh
+python3 -I desktop.py devin --plan pro --stdin |
+  spool observe --pool-sha256 POOL_SHA256 --withdraw-on-conflict
+spool usage --table
+```
+
+Malformed, incomplete or stale input emits no observation. An earlier
+reading can remain usable for five minutes or until its reset, whichever
+comes first. To withdraw the entire plan immediately when the source fails,
+use the same fingerprint.
+
+```sh
+python3 -I desktop.py devin --plan pro --unavailable |
+  spool observe --pool-sha256 POOL_SHA256 --unavailable
+```
+
+## Choose a Codex profile
+
+From the Spool checkout, read the signed-in CLI's `codex` bucket before
+creating a pool. In a newly generated kit, use `usage.py` in the kit directory.
+
+```sh
+python3 -I adapters/usage.py codex --inventory --limit-id codex --fetch
+```
+
+The command makes a usage query and starts no model task. Without
+`--fetch`, pipe a fresh app-server reply directly into stdin. A saved
+reply with a future reset can look current. Use
+`recommended_track` in `spool init --track`. A single primary returns
+`codex`, even for a weekly plan. A primary and secondary return
+`codex-dual`, including when one has zero remaining. Each window reports
+`remaining_bps`, `reset_at` and `duration_minutes` when known. A blocked
+account, expired reset or invalid reading gives no recommendation.
+Inventory cannot fund dispatch or feed `spool observe`.
+
+Generated Codex collectors use `--require-complete`. A new secondary window
+blocks a primary-only refresh. A dual profile requires both windows. When
+the default and named views identify the same bucket, inventory and strict
+collection require a primary in both and agreement on whether a secondary
+exists. An omitted or null secondary means there is no second window.
+Custom mappings retain their existing selection unless you add the flag.
+
+## Other account settings
 
 For Grok, check `grok usage --help` on the coordinator. If the installed
 version advertises `--json`, try `grok usage --json` without a session ID.
@@ -54,6 +194,18 @@ The command can be unavailable even when it appears in help. A team
 billing message, session totals or an API balance cannot establish the
 included plan's weekly allowance. Use the dashboard reader for scheduling
 and verify that the CLI uses the same subscription before enabling it.
+On [current X subscriptions](https://docs.grok.com/build/agents-window/models-and-pricing),
+Grok Bot, CLI and Cloud Agents can share one weekly pool. Count that allowance
+once. Legacy monthly pools and prepaid credits require separate evidence.
+[Grok Build Cloud](grok.md) reports token counts for a known run only when
+requested. Those counts cannot establish a weekly balance.
+
+Use `spool providers --refresh --fleet` to inspect account relationships
+and current catalog information across enabled machines. Use the
+[provider guide](providers.md#inspect-a-factory) to distinguish a configured
+key, a visible model and a usable meter. For organization grants keep the
+observed expiration and remaining credit tied to that exact organization.
+The next month's promotional grant must be observed before it can fund work.
 
 For passive Claude telemetry, pass the status-line JSON directly to this
 pipeline in your existing handler. Use absolute paths outside this directory.
@@ -64,6 +216,19 @@ Never archive or replay complete status-line payloads.
 python3 -I usage.py claude --map five_hour=claude-short --map seven_day=claude-week |
   spool observe --pool pool.json
 ```
+
+Tracking a general Claude profile or `fable` pins `claude` and
+`studio-claude` to Sonnet so a CLI default cannot spend Fable's separate
+allowance. Passive profiles can display the Fable balance. Use the
+[Claude CLI reader](providers.md#claude-code-with-a-weekly-plan) and
+explicitly connect Fable to run that model.
+
+Existing kits keep their copied scripts and commands. To upgrade, finish
+or settle any outstanding work before changing the pool. Compare a fresh
+offline kit with your existing configuration. Update the copied `usage.py`,
+the Codex collector and its mapped windows together, and check both Claude
+model pins. Keep your ledger. Command changes alter the pool fingerprint,
+so review [queued work](queue.md) and any browser binding before resuming.
 
 Each mapping is required. Configure the windows your account actually
 reports. To select another Codex bucket, use `usage.py codex --fetch
@@ -234,10 +399,14 @@ python3 -I dashboard.py openai --browser safari --timezone America/New_York \
   labels. Select only the meters you can see. Bind Duet allowances only
   to work that actually uses Duet.
 * [Anthropic billing](https://platform.claude.com/spending/billing) must
-  show a matching promotional grant for API use with a positive balance.
+  show the exact configured grant name with API scope.
   [OpenAI credit grants](https://platform.openai.com/settings/organization/billing/credit-grants)
-  must show one positive active grant and its expiry. Inactive rows never
-  supply capacity. The total at the top of the page is ignored.
+  must show an active grant in the selected organization. The four visible
+  columns cannot establish whether a grant is promotional or purchased.
+  With several eligible positive grants, the reader uses the one with
+  the earliest distinct expiry and its own original amount. It never sums
+  grants or uses the total at the top of the page. See
+  [overlapping API grants](promotions.md) for handoff and coverage limits.
 * Grant rows need a readable issue date at or before the observation,
   and a future expiry. The parsers target English labels and US currency.
   Date-only grants stop at the start of the displayed expiry date.
@@ -370,7 +539,7 @@ This example uses the `measured` window above.
 {
   "collectors": {
     "account": {
-      "command":["python3","-I","/opt/spool/usage.py","codex","--fetch","--limit-id","codex","--map","primary=measured"],
+      "command":["python3","-I","/opt/spool/usage.py","codex","--fetch","--limit-id","codex","--require-complete","--map","primary=measured"],
       "env":["HOME"],
       "windows":["measured"]
     }

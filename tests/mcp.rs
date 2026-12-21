@@ -1,0 +1,439 @@
+//! Exercise an installed copy with no source checkout, Python packages,
+//! provider credentials, worker tools, network connection or open listener.
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, Command, Output, Stdio},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, Instant},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_spool");
+const TIMEOUT: Duration = Duration::from_secs(15);
+const MODERN: &str = "2026-07-28";
+
+struct Fixture {
+    root: tempfile::TempDir,
+    exe: PathBuf,
+    pool: PathBuf,
+    scope: String,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("team π with spaces");
+        fs::create_dir(&folder).unwrap();
+        let pool = folder.join("pool file.json");
+        let worker = |enabled: bool| {
+            json!({"command":["PRIVATE_NEVER_RUN"],"group":"test","disabled":!enabled,
+            "units":1,"context_bytes":8192,"probe":true})
+        };
+        let data = json!({"version":1,"default":"demo",
+            "groups":{"test":{"billing":"local","limit":5,"slots":1}},
+            "resources":{"alice":worker(true),"bob":worker(true),"disabled":worker(false)},
+            "actions":{"demo":{"writer":"alice"}}});
+        fs::write(&pool, data.to_string()).unwrap();
+        Self {
+            root,
+            exe: PathBuf::from(BIN),
+            pool,
+            scope: String::new(),
+        }
+    }
+    fn install(&mut self) {
+        let dir = self.root.path().join("standalone CLI");
+        fs::create_dir(&dir).unwrap();
+        self.exe = dir.join(format!("spool fixture{}", env::consts::EXE_SUFFIX));
+        fs::copy(BIN, &self.exe).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+    fn cli(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(&self.exe);
+        cmd.current_dir(self.pool.parent().unwrap())
+            .arg("--pool")
+            .arg(self.pool.file_name().unwrap())
+            .args(args);
+        cmd
+    }
+    fn get(&self, args: &[&str]) -> Value {
+        let out = self.cli(args).output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    fn init(&mut self, shared: bool) {
+        let mut args = vec!["team", "init"];
+        if shared {
+            args.push("--share-all")
+        }
+        self.scope = self.get(&args)["pool_sha256"].as_str().unwrap().to_owned();
+    }
+    fn config(&self, extra: &[&str]) -> Value {
+        let mut args = vec!["mcp", "--agent", "alice", "--config"];
+        args.extend(extra);
+        let out = self.cli(&args).env("PATH", "").output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        let text = std::str::from_utf8(&out.stdout).unwrap();
+        assert!(!text.contains("PRIVATE") && !text.contains("team_mcp.py"));
+        let value: Value = serde_json::from_str(text).unwrap();
+        let pinned = self.pool.canonicalize().unwrap();
+        let mut expected = vec![
+            "--pool",
+            pinned.to_str().unwrap(),
+            "mcp",
+            "--agent",
+            "alice",
+            "--expect-pool",
+            &self.scope,
+        ];
+        expected.extend(extra);
+        assert_eq!(
+            value,
+            json!({"mcpServers":{"spool-team":{
+                "command":self.exe.canonicalize().unwrap(),"args":expected
+            }}})
+        );
+        value
+    }
+    fn server(&self, extra: &[&str]) -> Server {
+        let config = self.config(extra);
+        let entry = &config["mcpServers"]["spool-team"];
+        let mut cmd = Command::new(entry["command"].as_str().unwrap());
+        cmd.args(
+            entry["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap()),
+        )
+        .current_dir(self.root.path())
+        .env("PYTHONPATH", self.root.path())
+        .env("PYTHONHOME", self.root.path());
+        Server::start(cmd)
+    }
+    fn refused(&self, args: &[&str]) {
+        denied(self.cli(args).output().unwrap())
+    }
+}
+
+fn denied(out: Output) {
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    let msg = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        !msg.is_empty() && !msg.contains("PRIVATE") && !msg.contains("Traceback"),
+        "{msg}"
+    );
+}
+
+// Use a persistent client with bounded reads. A startup banner, duplicate
+// reply, reply to a notification or final CLI JSON would fail these checks.
+struct Server {
+    child: Child,
+    frames: Receiver<String>,
+    reader: Option<thread::JoinHandle<()>>,
+}
+impl Server {
+    fn start(mut cmd: Command) -> Self {
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (send, frames) = mpsc::channel();
+        let output = child.stdout.take().unwrap();
+        let reader = thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                if send.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            frames,
+            reader: Some(reader),
+        }
+    }
+    fn write(&mut self, packet: Value) {
+        let input = self.child.stdin.as_mut().unwrap();
+        writeln!(input, "{packet}").unwrap();
+        input.flush().unwrap();
+    }
+    fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
+        self.write(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
+        let raw = self
+            .frames
+            .recv_timeout(TIMEOUT)
+            .expect("missing stdio response");
+        let value: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(value["id"], id, "{value}");
+        assert_eq!(value["jsonrpc"], "2.0");
+        value
+    }
+    fn modern(&mut self, id: u64, method: &str, mut params: Value) -> Value {
+        params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":MODERN,
+            "io.modelcontextprotocol/clientCapabilities":{}});
+        self.request(id, method, params)
+    }
+    fn call(&mut self, id: u64, op: &str, args: Value) -> Value {
+        self.modern(
+            id,
+            "tools/call",
+            json!({"name":format!("spool_team_{op}"),"arguments":args}),
+        )
+    }
+    fn finish(mut self) {
+        drop(self.child.stdin.take());
+        let start = Instant::now();
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < TIMEOUT, "server did not close after EOF");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(self.child.wait().unwrap().success());
+        self.reader.take().unwrap().join().unwrap();
+        assert!(
+            self.frames.try_recv().is_err(),
+            "unexpected trailing stdout"
+        );
+        assert!(
+            std::io::read_to_string(self.child.stderr.take().unwrap())
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn standalone_client_config_starts_a_read_only_server_and_preserves_legacy_framing() {
+    let mut f = Fixture::new();
+    f.install();
+    f.init(true);
+    // These modules must never be imported through cwd or a caller's Python environment.
+    for filename in ["sitecustomize.py", "json.py", "team_mcp.py"] {
+        fs::write(
+            f.root.path().join(filename),
+            "raise RuntimeError('PRIVATE_IMPORT')",
+        )
+        .unwrap();
+    }
+    let mut s = f.server(&[]);
+    let hello = s.request(
+        1,
+        "initialize",
+        json!({"protocolVersion":"2025-11-25",
+        "capabilities":{},"clientInfo":{"name":"test","version":"1"}}),
+    );
+    assert_eq!(hello["result"]["protocolVersion"], "2025-11-25");
+    s.write(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let listing = s.request(2, "tools/list", json!({}));
+    let names = listing["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["spool_team_brief", "spool_team_inbox"]);
+    let response = s.request(
+        3,
+        "tools/call",
+        json!({"name":"spool_team_brief","arguments":{}}),
+    );
+    assert_eq!(response["result"]["isError"], false);
+    assert!(response["result"].get("structuredContent").is_none());
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!text.contains("PRIVATE") && !text.contains(&f.scope));
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap()["agent"],
+        "alice"
+    );
+    let forbidden = s.request(
+        4,
+        "tools/call",
+        json!({"name":"spool_team_send",
+        "arguments":{"to":"bob","id":"bad","text":"PRIVATE_INPUT"}}),
+    );
+    assert_eq!(forbidden["error"]["code"], -32602);
+    assert!(!forbidden.to_string().contains("PRIVATE"));
+    s.finish();
+    assert_eq!(f.get(&["team", "status"])["revision"], 1);
+}
+
+#[test]
+fn modern_contributions_use_bound_sender_and_survive_only_while_the_team_is_shared() {
+    let mut f = Fixture::new();
+    f.init(true);
+    let mut s = f.server(&["--contribute", "--structured"]);
+    let discovery = s.modern(1, "server/discover", json!({}));
+    assert_eq!(discovery["result"]["supportedVersions"][0], MODERN);
+    assert_eq!(discovery["result"]["cacheScope"], "private");
+    assert_eq!(
+        s.modern(2, "tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    let note = s.call(
+        3,
+        "remember",
+        json!({"id":"note","text":"Rehearse café\nSecond line."}),
+    );
+    assert_eq!(
+        note["result"]["structuredContent"],
+        json!({"ok":true,"revision":2})
+    );
+    let send = s.call(
+        4,
+        "send",
+        json!({"id":"local","to":"bob","text":"Review the note."}),
+    );
+    assert_eq!(
+        send["result"]["structuredContent"],
+        json!({"ok":true,"revision":3})
+    );
+    let view = f.get(&["team", "inbox", "--agent", "bob"]);
+    assert_eq!(view["messages"][0]["from"], "alice");
+    let bad = s.call(
+        5,
+        "send",
+        json!({"from":"operator","id":"spoof","to":"bob","text":"PRIVATE_INPUT"}),
+    );
+    assert_eq!(bad["result"]["isError"], true);
+    assert!(!bad.to_string().contains("PRIVATE"));
+    for (n, op) in ["work", "respond", "recover", "import", "read"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(s.call(n as u64 + 6, op, json!({}))["error"]["code"], -32602)
+    }
+    f.get(&["team", "sharing", "local", "--revision", "3"]);
+    let refused = s.call(12, "brief", json!({}));
+    assert_eq!(refused["result"]["isError"], true);
+    assert!(refused["result"].get("structuredContent").is_none());
+    assert_eq!(
+        s.call(13, "ack", json!({"id":"local"}))["result"]["isError"],
+        true
+    );
+    s.finish();
+    assert_eq!(f.get(&["team", "status"])["revision"], 4);
+    assert!(
+        !f.pool
+            .parent()
+            .unwrap()
+            .join(".spool/capacity.json")
+            .exists()
+    );
+}
+
+#[test]
+fn serving_requires_a_live_sharing_decision_a_real_member_and_an_exact_pool_pin() {
+    let mut f = Fixture::new();
+    f.refused(&["mcp", "--agent", "alice", "--config"]);
+    assert!(!f.pool.parent().unwrap().join(".spool").exists());
+    f.init(false);
+    for mode in [vec!["--config"], vec!["--expect-pool", &f.scope]] {
+        f.refused(&[&["mcp", "--agent", "alice"][..], &mode].concat());
+    }
+    f.get(&["team", "sharing", "all", "--revision", "1"]);
+    f.refused(&["mcp", "--agent", "alice"]);
+    f.refused(&["mcp", "--agent", "alice", "--expect-pool", &"a".repeat(64)]);
+    f.refused(&[
+        "mcp",
+        "--agent",
+        "alice",
+        "--expect-pool",
+        "bad",
+        "--config",
+    ]);
+    for actor in ["operator", "unknown", "disabled", "../alice", ""] {
+        f.refused(&["mcp", "--agent", actor, "--config"]);
+        f.refused(&["mcp", "--agent", actor, "--expect-pool", &f.scope]);
+    }
+    for flag in ["--listen", "--spool", "--allow", "--live", "--actor"] {
+        f.refused(&["mcp", "--agent", "alice", flag]);
+    }
+    denied(
+        f.cli(&["mcp", "--agent", "alice", "--expect-pool", &f.scope])
+            .env("PATH", ".")
+            .output()
+            .unwrap(),
+    );
+    assert!(f.get(&["mcp", "--agent", "leader", "--config"])["mcpServers"].is_object());
+}
+
+#[test]
+fn malformed_frames_are_bounded_and_the_next_ping_is_still_delivered() {
+    let mut f = Fixture::new();
+    f.init(true);
+    let mut s = f.server(&[]);
+    for frame in [
+        vec![b' '; 65537],
+        br#"{"id":1,"id":2,"method":"ping","jsonrpc":"2.0"}"#.to_vec(),
+    ] {
+        let input = s.child.stdin.as_mut().unwrap();
+        input.write_all(&frame).unwrap();
+        input.write_all(b"\n").unwrap();
+        input.flush().unwrap();
+        let raw = s.frames.recv_timeout(TIMEOUT).unwrap();
+        let response: Value = serde_json::from_str(&raw).unwrap();
+        assert!(response["id"].is_null());
+        assert_eq!(response["error"]["code"], -32700);
+    }
+    assert_eq!(s.request(44, "ping", json!({}))["result"], json!({}));
+    s.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn canonical_paths_survive_alias_changes_but_a_replaced_binary_stops_the_session() {
+    use std::os::unix::fs::symlink;
+    let mut f = Fixture::new();
+    f.install();
+    f.init(true);
+    let exe = f.exe.clone();
+    let alias = f.root.path().join("pool-link.json");
+    symlink(&f.pool, &alias).unwrap();
+    f.pool = alias;
+    f.exe = f.root.path().join("spool-link");
+    symlink(&exe, &f.exe).unwrap();
+    let mut s = f.server(&["--contribute"]);
+    fs::remove_file(&f.pool).unwrap();
+    fs::remove_file(&f.exe).unwrap();
+    assert_eq!(s.call(1, "brief", json!({}))["result"]["isError"], false);
+    fs::rename(&exe, exe.with_extension("previous")).unwrap();
+    fs::copy(BIN, &exe).unwrap();
+    let refused = s.call(2, "remember", json!({"id":"denied","text":"PRIVATE_INPUT"}));
+    assert_eq!(refused["result"]["isError"], true);
+    assert!(!refused.to_string().contains("PRIVATE"));
+    s.finish();
+}
+
+#[test]
+fn a_running_server_and_a_previous_config_cannot_follow_a_replaced_pool() {
+    let mut f = Fixture::new();
+    f.init(true);
+    let mut s = f.server(&["--structured"]);
+    assert_eq!(
+        s.call(1, "inbox", json!({}))["result"]["structuredContent"]["total"],
+        0
+    );
+    let mut changed: Value = serde_json::from_slice(&fs::read(&f.pool).unwrap()).unwrap();
+    changed["groups"]["test"]["limit"] = json!(9);
+    fs::write(&f.pool, changed.to_string()).unwrap();
+    let denied = s.call(2, "brief", json!({}));
+    assert_eq!(denied["result"]["isError"], true);
+    assert!(!denied.to_string().contains(&f.scope));
+    s.finish();
+    f.refused(&["mcp", "--agent", "alice", "--expect-pool", &f.scope]);
+}

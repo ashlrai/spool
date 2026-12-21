@@ -25,6 +25,7 @@ import sys
 import time
 
 MAX_BYTES = 256 * 1024
+WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 
 
@@ -35,6 +36,24 @@ def require(ok):
 
 def deadline(*_):
     raise TimeoutError()
+
+
+def windows_fetch(timeout):
+    # Windows has no SIGALRM. Keep the one-shot process bounded even if the
+    # server keeps sending just enough bytes to reset the socket timeout.
+    from concurrent.futures import Future
+    from threading import Thread
+
+    result = Future()
+
+    def request():
+        try:
+            result.set_result(fetch())
+        except Exception as error:
+            result.set_exception(error)
+
+    Thread(target=request, daemon=True).start()
+    return result.result(timeout=timeout)
 
 
 def fetch():
@@ -152,7 +171,9 @@ def observe(argv):
         require(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", target) and target not in mappings.values())
         mappings[period] = target
 
-    if args.fetch:
+    if args.fetch and WINDOWS:
+        raw = windows_fetch(10)
+    elif args.fetch:
         # A socket timeout alone would restart on every incoming byte.
         previous = signal.signal(signal.SIGALRM, deadline)
         try:

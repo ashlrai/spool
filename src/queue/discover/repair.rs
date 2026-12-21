@@ -1,0 +1,203 @@
+//! One explicit repair, with the same verification, publication and lifetime
+//! spending rules as a complete discovery mission. No generated files in the repo.
+use super::*;
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Source directory. All source and pin paths resolve here.
+    #[arg(long, default_value = ".")]
+    root: PathBuf,
+    /// File the writer may replace. Repeat for a multi-file fix.
+    #[arg(long, required = true, value_name = "FILE")]
+    write: Vec<String>,
+    /// Read-only file shared with all selected workers. Repeat as needed.
+    #[arg(long, value_name = "FILE")]
+    context: Vec<String>,
+    /// Trusted checker or data file. Matching command arguments become absolute paths.
+    #[arg(long, required = true, value_name = "FILE")]
+    pin: Vec<String>,
+    /// Allowed worker IDs, including readers. Repeat or separate with commas.
+    #[arg(long, required = true, value_delimiter = ',', value_name = "ID")]
+    resource: Vec<String>,
+    /// Instructions the workers will receive.
+    #[arg(long)]
+    goal: String,
+    /// Task family for routing evidence.
+    #[arg(long, default_value = "repair")]
+    family: String,
+    /// Total dispatch units for all attempts and handoffs.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    budget: u32,
+    /// Maximum number of proposals, subject to the budget.
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=8))]
+    attempts: u8,
+    /// Time limit per check or worker call.
+    #[arg(long, default_value_t = 120000, value_parser = clap::value_parser!(u64).range(1..=3600000))]
+    timeout_ms: u64,
+    /// Exact stdout line indicating the known failure on exit 1.
+    #[arg(long, required_unless_present = "hint")]
+    failure_line: Option<String>,
+    /// Approved diagnostic for a JSON check. With --failure-line, supply at most one.
+    #[arg(long, value_name = "ID=TEXT")]
+    hint: Vec<String>,
+    /// Queue only the exact job returned by a previous preview.
+    #[arg(long, value_name = "JOB")]
+    submit: Option<String>,
+    /// Trusted local verifier argv. Runs even in preview, in a temporary directory.
+    #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
+    verify: Vec<String>,
+}
+
+impl Options {
+    fn mission(mut self, pool: &Pool) -> Result<Mission> {
+        let root = self.root.canonicalize().context("invalid repair root")?;
+        let mut resources = BTreeSet::new();
+        for key in &self.resource {
+            ensure!(resources.insert(key), "duplicate repair resource");
+            let r = pool.resources.get(key).context("unknown repair resource")?;
+            ensure!(!r.disabled, "disabled repair resource");
+        }
+        ensure!(
+            pool.actions.values().any(|a| {
+                a.units(pool) <= u64::from(self.budget)
+                    && a.readers
+                        .iter()
+                        .chain([&a.writer])
+                        .all(|k| resources.contains(k))
+            }),
+            "no complete action within the resource list and budget"
+        );
+        let mut hints = Map::new();
+        for hint in self.hint {
+            let (id, text) = hint.split_once('=').context("expected --hint ID=TEXT")?;
+            ensure!(
+                hints.insert(id.into(), text.into()).is_none(),
+                "duplicate repair hint"
+            );
+        }
+        if hints.is_empty() && self.failure_line.is_some() {
+            hints.insert(
+                "check".into(),
+                "The selected check failed. Address the stated goal.".into(),
+            );
+        }
+        let mut files = self.write.clone();
+        files.extend(self.context);
+        let mut pins = BTreeSet::new();
+        for name in &self.pin {
+            let file = root
+                .join(name)
+                .canonicalize()
+                .context("invalid repair pin")?;
+            ensure!(
+                !files.iter().any(|p| root.join(p) == file),
+                "keep checker pins separate from worker files"
+            );
+            let path = file.to_str().context("expected a UTF-8 checker path")?;
+            for arg in self.verify.iter_mut().filter(|arg| *arg == name) {
+                *arg = path.into();
+            }
+            ensure!(pins.insert(file), "duplicate repair pin");
+        }
+        Ok(Mission {
+            version: 1,
+            family: self.family,
+            goal: self.goal,
+            root,
+            files,
+            writable: self.write,
+            verify: self.verify,
+            verify_files: pins.into_iter().collect(),
+            guards: vec![],
+            verify_hints: hints,
+            verify_failure_line: self.failure_line,
+            budget: self.budget,
+            timeout_ms: self.timeout_ms,
+            attempts: self.attempts,
+            requires: vec![],
+            allow_resources: self.resource,
+        })
+    }
+}
+
+impl Campaign {
+    pub(super) fn repair(m: &Mission, pool: &Pool) -> Result<Self> {
+        let t = Template::from_mission(&m.root, &m.root, m.clone())?;
+        let paths = m
+            .writable
+            .iter()
+            .map(|p| hash(&m.root.join(p)))
+            .collect::<Result<_>>()?;
+        let pool_sha256 = hash(pool)?;
+        let pin = hash(&("repair-v1", &t.mission, &t.verifier, &pool_sha256))?;
+        Ok(Self {
+            profile: Discovery {
+                version: 1,
+                mission: None,
+                missions: Some(vec![m.root.clone()]),
+                max_jobs: 1,
+                budget: m.budget,
+                backlog: 64,
+                priority: 0,
+            },
+            templates: vec![t],
+            targets: vec![Target::Mission { index: 0, paths }],
+            pool_sha256,
+            pin,
+        })
+    }
+
+    pub(super) fn repair_job(&self) -> Result<String> {
+        Ok(format!("find-{}", hash(&self.snapshot(0)?.identity)?))
+    }
+}
+
+pub(in crate::queue) fn run(
+    q: &Queue,
+    pool: &Pool,
+    pool_path: &Path,
+    mut opts: Options,
+) -> Result<Value> {
+    let submit = opts.submit.take();
+    let mission = opts.mission(pool)?;
+    let campaign = Campaign::repair(&mission, pool)?;
+    let job = campaign.repair_job()?;
+    ensure!(
+        submit.as_ref().is_none_or(|id| id == &job),
+        "repair inputs changed since preview"
+    );
+    let mut report = json!({
+        "version":1, "preview":submit.is_none(), "files":mission.files,
+        "writable":mission.writable, "resources":mission.allow_resources,
+        "budget":mission.budget, "attempts":mission.attempts,
+        "pinned_files":mission.verify_files.len(), "pool_sha256":campaign.pool_sha256,
+    });
+    let scan = super::run(
+        q,
+        pool,
+        pool_path,
+        super::Options {
+            id: format!("repair-{}", &job[5..]),
+            profile: Source::Repair {
+                mission: Box::new(mission),
+                expected: job,
+            },
+            plan: submit.is_none(),
+            for_seconds: 0,
+            interval_seconds: 30,
+        },
+    )?;
+    let item = &scan["items"][0];
+    report["state"] = if item.is_null() {
+        scan["status"].clone()
+    } else {
+        item["state"].clone()
+    };
+    for key in ["job", "diagnostics", "status", "campaign"] {
+        if let Some(value) = item.get(key) {
+            report[key] = value.clone();
+        }
+    }
+    report["granted_units"] = scan["granted_units"].clone();
+    Ok(report)
+}

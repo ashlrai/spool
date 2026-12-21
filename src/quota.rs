@@ -165,6 +165,104 @@ pub fn validate(pool: &Pool) -> Result<()> {
     Ok(())
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reading {
+    #[schemars(range(max = 10000))]
+    pub(crate) remaining_bps: u16,
+    #[schemars(range(min = 1))]
+    reset_at: u64,
+    #[serde(default)]
+    grant: Option<GrantProof>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GrantProof {
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+    scope_sha256: String,
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+    row_sha256: String,
+    #[schemars(length(max = 31))]
+    #[schemars(extend("uniqueItems" = true, "items" = {"type":"string", "pattern":"^[0-9a-f]{64}$"}))]
+    depleted: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrantAnchor {
+    binding: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rollover: Option<GrantRollover>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrantRollover {
+    depleted_reset_at: u64,
+    observed_at: u64,
+}
+
+fn valid_digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+impl GrantProof {
+    // The window may be attached directly, via the group or both.
+    // Unbound meters are usable for display but cannot switch early.
+    fn billing(pool: &Pool, id: &str) -> (bool, bool) {
+        let linked = |windows: &[String]| windows.iter().any(|name| name == id);
+        let aliases = pool.groups.values().filter(|g| linked(&g.windows)).chain(
+            pool.resources
+                .values()
+                .filter(|r| linked(&r.windows))
+                .map(|r| &pool.groups[&r.group]),
+        );
+        let (mut credit, mut other) = (false, false);
+        for group in aliases {
+            if group.billing == "credit" {
+                credit = true;
+            } else {
+                other = true;
+            }
+        }
+        (credit, other)
+    }
+
+    fn bind(&self, pool: &Pool, id: &str) -> Result<(GrantAnchor, BTreeSet<String>)> {
+        use crate::spec::hash;
+        ensure!(
+            valid_digest(&self.scope_sha256)
+                && valid_digest(&self.row_sha256)
+                && self.depleted.len() <= 31
+                && self
+                    .depleted
+                    .iter()
+                    .all(|v| valid_digest(v) && *v != self.row_sha256),
+            "invalid grant evidence"
+        );
+        // Persist one opaque binding. No organization label, dollar amount,
+        // raw row or list of inactive grants is needed in the ledger.
+        let scope = hash(&("grant-v1", hash(pool)?, id, &self.scope_sha256))?;
+        let binding = hash(&(&scope, &self.row_sha256))?;
+        let old = self
+            .depleted
+            .iter()
+            .map(|row| hash(&(&scope, row)))
+            .collect::<Result<BTreeSet<_>>>()?;
+        ensure!(old.len() == self.depleted.len(), "duplicate grant evidence");
+        Ok((
+            GrantAnchor {
+                binding,
+                rollover: None,
+            },
+            old,
+        ))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Counter {
@@ -175,6 +273,8 @@ struct Counter {
     events: VecDeque<(u64, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observation: Option<Observation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant: Option<GrantAnchor>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -264,8 +364,7 @@ impl Usage {
         Ok(prior)
     }
 
-    /// Applying a sample alone can only lower the same period's balance.
-    /// Opted-in collectors may separately confirm a return under the lock.
+    #[cfg(test)]
     pub fn observe(
         &mut self,
         pool: &Pool,
@@ -275,6 +374,37 @@ impl Usage {
         observed_at: u64,
         at: u64,
     ) -> Result<()> {
+        self.apply_reading(
+            pool,
+            id,
+            &Reading {
+                remaining_bps,
+                reset_at,
+                grant: None,
+            },
+            observed_at,
+            at,
+            false,
+        )
+    }
+
+    /// Observations cannot refund usage in a period. A different grant can
+    /// start a distinct period early only with an exact zero in the same
+    /// scoped reading. Cumulative group charges are outside this counter.
+    pub(crate) fn apply_reading(
+        &mut self,
+        pool: &Pool,
+        id: &str,
+        value: &Reading,
+        observed_at: u64,
+        at: u64,
+        settled: bool,
+    ) -> Result<()> {
+        let Reading {
+            remaining_bps,
+            reset_at,
+            ..
+        } = *value;
         let window = *pool.windows.get(id).context("unknown quota window")?;
         let Window::Observed {
             limit,
@@ -289,6 +419,25 @@ impl Usage {
             at - observed_at < max_age_seconds && at < reset_at,
             "stale observation for {id}"
         );
+        let prior = self.prior(id, window, at)?;
+        let changing = prior
+            .and_then(|c| c.observation)
+            .is_some_and(|o| observed_at < o.reset_at && reset_at != o.reset_at);
+        let (credit, other) = if value.grant.is_some() || changing {
+            GrantProof::billing(pool, id)
+        } else {
+            (false, false)
+        };
+        let (mut grant, depleted) = if let Some(proof) = &value.grant {
+            ensure!(
+                !other && remaining_bps > 0 && at - observed_at <= 30,
+                "invalid grant scope"
+            );
+            let (anchor, prior) = proof.bind(pool, id)?;
+            (Some(anchor), prior)
+        } else {
+            (None, BTreeSet::new())
+        };
         let remaining = (u128::from(limit) * u128::from(remaining_bps) / 10_000) as u64;
         let mut used = limit - remaining;
         let mut observation = Observation {
@@ -302,7 +451,7 @@ impl Usage {
             recovery: None,
             rolling: None,
         };
-        if let Some(counter) = self.prior(id, window, at)? {
+        if let Some(counter) = prior {
             let old = counter.observation.context("missing observation")?;
             observation.revision = old
                 .revision
@@ -312,12 +461,40 @@ impl Usage {
                 observed_at >= old.observed_at,
                 "observation moved backwards for {id}"
             );
-            if observed_at < old.reset_at {
+            if changing && let Some(next) = &mut grant {
+                ensure!(
+                    credit
+                        && settled
+                        && at < old.reset_at
+                        && reset_at > old.reset_at
+                        && observed_at > old.observed_at
+                        && old.last_charge_at.is_none_or(|t| observed_at > t)
+                        && counter
+                            .grant
+                            .as_ref()
+                            .is_some_and(|p| depleted.contains(&p.binding)),
+                    "unconfirmed grant change for {id}"
+                );
+                next.rollover = Some(GrantRollover {
+                    depleted_reset_at: old.reset_at,
+                    observed_at,
+                });
+            } else if observed_at < old.reset_at {
+                if let Some(prev) = &counter.grant {
+                    let current = grant.as_mut().context("missing scoped grant evidence")?;
+                    ensure!(
+                        current.binding == prev.binding,
+                        "conflicting grant for {id}"
+                    );
+                    current.rollover = prev.rollover;
+                }
                 // Some providers report now + duration while idle, then fix
                 // the deadline on the first provider-visible use. Never extend
                 // a full reading over local debits or after the old deadline.
                 let idle = counter.used == 0 && old.last_charge_at.is_none();
-                let sliding = old.full_since_reset
+                let sliding = !credit
+                    && grant.is_none()
+                    && old.full_since_reset
                     && at < old.reset_at
                     && reset_at > old.reset_at
                     && (idle || remaining_bps < 10_000);
@@ -351,6 +528,7 @@ impl Usage {
                 used,
                 events: VecDeque::new(),
                 observation: Some(observation),
+                grant,
             },
         );
         Ok(())
@@ -466,6 +644,7 @@ impl Usage {
                 used: 0,
                 events: VecDeque::new(),
                 observation: None,
+                grant: None,
             });
             counter.window = window;
             counter.last_at = at;
@@ -540,6 +719,14 @@ impl Usage {
             } = window
             {
                 row["observed_at"] = json!(observation.map(|o| o.observed_at));
+                if let Some(receipt) = self
+                    .0
+                    .get(id)
+                    .and_then(|c| c.grant.as_ref())
+                    .and_then(|g| g.rollover)
+                {
+                    row["grant_rollover"] = json!(receipt);
+                }
                 if let Some(receipt) = observation.and_then(|o| o.recovery) {
                     row["recovery"] = receipt.report();
                 }

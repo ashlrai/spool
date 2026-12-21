@@ -1,0 +1,163 @@
+Third-party marks in Spool
+
+These marks identify the services, tools and models named in the interface.
+They belong to their respective owners. Spool is independent. Inclusion
+does not imply endorsement, sponsorship or a partnership. The software
+licenses below cover the source collections. Respect each owner's
+trademarks and usage guidelines when redistributing or reusing marks.
+
+Project icons
+
+  spool.svg               Spool's own mark, identical to ../spool.svg
+  freefall.svg            Freefall, original docs/favicon.svg
+
+Freefall is licensed under MIT, Copyright (c) 2026 Freefall contributors.
+See LICENSE-Freefall.txt. The unmodified icon and license are from
+https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71
+
+Lobe Icons
+
+Source package  @lobehub/icons-static-svg 1.107.0
+Project         https://github.com/lobehub/lobe-icons
+License         MIT, Copyright (c) 2023 LobeHub. See LICENSE-LobeHub.txt.
+
+These SVG files are copies of the listed package assets. Monochrome
+icons display in black or white according to the application theme.
+
+  Spool file              Source file
+  anthropic.svg           icons/anthropic.svg
+  antigravity.svg         icons/antigravity-color.svg
+  aws.svg                 icons/aws.svg
+  azure.svg               icons/azure-color.svg
+  claude-code.svg         icons/claudecode-color.svg
+  claude.svg              icons/claude-color.svg
+  cline.svg               icons/cline.svg
+  cloudflare.svg          icons/cloudflare-color.svg
+  codex.svg               icons/codex-color.svg
+  cursor.svg              icons/cursor.svg
+  deepseek.svg            icons/deepseek-color.svg
+  devin.svg               icons/devin-color.svg
+  exa.svg                 icons/exa-color.svg
+  figma.svg               icons/figma-color.svg
+  firecrawl.svg           icons/firecrawl-color.svg
+  gemini-cli.svg          icons/geminicli-color.svg
+  gemini.svg              icons/gemini-color.svg
+  gemma.svg               icons/gemma.svg
+  github-copilot.svg      icons/githubcopilot.svg
+  github.svg              icons/github.svg
+  google-services.svg     icons/google-color.svg
+  googlecloud.svg         icons/googlecloud-color.svg
+  grok.svg                icons/grok.svg
+  grokbot.svg             icons/grokbot.svg
+  huggingface.svg         icons/huggingface-color.svg
+  kilocode.svg            icons/kilocode.svg
+  kimi.svg                icons/kimi.svg
+  kiro.svg                icons/kiro-color.svg
+  lmstudio.svg            icons/lmstudio.svg
+  mcp.svg                 icons/mcp.svg
+  meta.svg                icons/meta-color.svg
+  microsoft.svg           icons/microsoft-color.svg
+  minimax.svg             icons/minimax-color.svg
+  mistral.svg             icons/mistral-color.svg
+  notion.svg              icons/notion.svg
+  ollama.svg              icons/ollama.svg
+  openai.svg              icons/openai.svg
+  opencode.svg            icons/opencode.svg
+  openrouter.svg          icons/openrouter.svg
+  perplexity.svg          icons/perplexity-color.svg
+  qwen.svg                icons/qwen.svg
+  tavily.svg              icons/tavily-color.svg
+  vercel.svg              icons/vercel.svg
+  vllm.svg                icons/vllm-color.svg
+  windsurf.svg            icons/windsurf.svg
+  xai.svg                 icons/xai.svg
+  zai.svg                 icons/zai.svg
+
+Logos
+
+These marks use the original geometry and view boxes from Gil Barbara's
+Logos collection, distributed through @iconify-json/logos 1.2.21. Each
+entry from icons.json is wrapped in a standalone SVG container. The
+desktop displays dark single-color marks in white on dark backgrounds.
+
+  Spool file              Source key
+  airtable.svg            airtable
+  asana.svg               asana-icon
+  atlassian.svg           atlassian
+  chrome.svg              chrome
+  coderabbit.svg          coderabbit-icon
+  confluence.svg          confluence
+  docker.svg              docker-icon
+  dropbox.svg             dropbox
+  git.svg                 git-icon
+  gitlab.svg              gitlab-icon
+  gmail.svg               google-gmail-2020
+  google-calendar.svg     google-calendar-2020
+  google-drive.svg        google-drive-2020
+  google-maps.svg         google-maps
+  higgsfield.svg          higgsfield-icon
+  jira.svg                jira
+  linear.svg              linear-icon
+  linkedin.svg            linkedin-icon
+  miro.svg                miro-icon
+  mongodb.svg             mongodb-icon
+  neon.svg                neon-icon
+  netlify.svg             netlify-icon
+  nodejs.svg              nodejs-icon
+  playwright.svg          playwright
+  postgres.svg            postgresql
+  posthog.svg             posthog-icon
+  prisma.svg              prisma
+  python.svg              python
+  redis.svg               redis
+  rust.svg                rust
+  sentry.svg              sentry-icon
+  shopify.svg             shopify
+  slack.svg               slack-icon
+  snowflake.svg           snowflake-icon
+  supabase.svg            supabase-icon
+  terraform.svg           terraform-icon
+  todoist.svg             todoist-icon
+  trello.svg              trello
+  twilio.svg              twilio-icon
+  typescript.svg          typescript-icon
+  zapier.svg              zapier-icon
+  zoom.svg                zoom-icon
+
+Project         https://github.com/gilbarbara/logos
+License         CC0 1.0 Universal
+                https://creativecommons.org/publicdomain/zero/1.0/
+                https://github.com/gilbarbara/logos/blob/main/LICENSE.txt
+
+Brand references
+
+OpenAI and Codex are marks of OpenAI. Google Chrome, Gemini and
+Antigravity are Google product marks. See the applicable guidance.
+https://openai.com/brand/
+https://about.google/brand-resource-center/guidance/
+https://brand.github.com/foundations/logo
+https://cursor.com/brand
+
+https://slack.com/media-kit
+https://www.figma.com/using-the-figma-brand/
+https://vercel.com/geist/brands
+
+Product associations
+
+Some labels use the parent service mark. Examples include ChatGPT,
+Skydive and dots (OpenAI), Duet (Claude), Grok Build (Grok), SWE
+models (Devin) and the Google AI Ultra usage group (Gemini). The
+Antigravity and Grok Bot clients use their separate marks.
+https://openai.com/index/meet-skydive/
+https://openai.com/index/introducing-dots/
+https://claude.com/changelog/claude-duet-out-of-research-preview
+https://docs.grok.com/build/agents-window/api
+https://docs.devin.ai/desktop/models
+https://one.google.com/about/google-ai-plans/
+https://codelabs.developers.google.com/getting-started-google-antigravity
+
+NVIDIA NOCA and Instinct use generic interface symbols. This bundle
+does not redistribute NVIDIA or Instinct artwork.
+https://docs.nvidia.com/noca/docs/overview
+https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/
+https://instinct.com/terms

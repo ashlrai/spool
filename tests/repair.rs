@@ -1,0 +1,301 @@
+//! Exercise the public repair command across a real producer/consumer boundary.
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf, process::Command};
+
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
+struct Repo(tempfile::TempDir);
+
+impl Repo {
+    fn new() -> Self {
+        let r = Self(tempfile::tempdir().unwrap());
+        assert!(
+            Command::new(PYTHON)
+                .args(["-I", "-S", "examples/discover/prepare.py"])
+                .arg(r.root())
+                .status()
+                .unwrap()
+                .success()
+        );
+        #[cfg(windows)]
+        {
+            // The discovery example generates a Unix Python command and
+            // its line-oriented worker expects LF in the source bytes.
+            let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
+            pool["resources"]["rule"]["command"][0] = json!(PYTHON);
+            r.write("pool.json", &pool.to_string());
+            r.write(
+                "src/quota.py",
+                &r.read("src/quota.py").replace("\r\n", "\n"),
+            );
+        }
+        r.write(
+            "check script.py",
+            r#"
+import pathlib, sys
+root = pathlib.Path(__file__).parent
+with (root / "count").open("a") as log:
+    print("check", file=log)
+print("PRIVATE_DIAGNOSTICS")
+print("PRIVATE_STDERR", file=sys.stderr)
+if sys.argv[1:] != ["two words", "--no-shell", "$HOME"]:
+    sys.exit(2)
+if not pathlib.Path("src/quota.py").read_bytes() == (root / "expected.txt").read_bytes():
+    sys.stdout.buffer.write(b"PRIVATE_FAILURE\r\n")
+    sys.exit(1)
+"#,
+        );
+        r.write("expected.txt", "def check_budget(spent, limit):\n    assert spent <= limit, \"dispatch exceeded its budget\"\n");
+        r.write("private.txt", "PRIVATE_CONTEXT");
+        r
+    }
+    fn root(&self) -> PathBuf {
+        self.0.path().join("repo in space")
+    }
+    fn write(&self, path: &str, text: &str) {
+        fs::write(self.root().join(path), text).unwrap()
+    }
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.root().join(path)).unwrap()
+    }
+    fn call(&self, argv: &[&str], code: i32) -> Value {
+        // The command runs from the parent. No ambient pool or shell expansion.
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(&self.0)
+            .args(["--pool", "repo in space/pool.json", "queue"])
+            .args(argv)
+            .output()
+            .unwrap();
+        for b in [&out.stderr, &out.stdout] {
+            assert!(!String::from_utf8_lossy(b).contains("PRIVATE_"), "{argv:?}");
+        }
+        assert_eq!(out.status.code(), Some(code), "{argv:?} {out:?}");
+        let raw = if code == 0 { out.stdout } else { out.stderr };
+        serde_json::from_slice(&raw).unwrap()
+    }
+    fn repair(&self, more: &[&str], code: i32) -> Value {
+        let mut args = vec![
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--context",
+            "private.txt",
+            "--pin",
+            "check script.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "PRIVATE_FAILURE",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "PRIVATE_GOAL",
+        ];
+        args.extend(more);
+        args.extend([
+            "--",
+            PYTHON,
+            "-I",
+            "-S",
+            "check script.py",
+            "two words",
+            "--no-shell",
+            "$HOME",
+        ]);
+        self.call(&args, code)
+    }
+}
+
+#[test]
+fn repeated_check_and_submit_export_one_verified_patch_without_leaking_pin_or_logs() {
+    let r = Repo::new();
+    let before = r.read("src/quota.py");
+    let preview = r.repair(&[], 0);
+    assert_eq!(preview["state"], "finding");
+    assert_eq!(preview["preview"], true);
+    assert_eq!(preview["diagnostics"], json!(["check"]));
+    assert_eq!(preview["pinned_files"], 2);
+    assert_eq!(preview["files"], json!(["src/quota.py", "private.txt"]));
+    assert_eq!(preview["writable"], json!(["src/quota.py"]));
+    assert_eq!(preview["resources"], json!(["rule"]));
+    assert_eq!(preview["granted_units"], 0);
+    assert_eq!(r.read("count").lines().count(), 2);
+    assert!(!r.root().join(".spool").exists());
+    let job = preview["job"].as_str().unwrap();
+    let enqueue = ["--submit", job];
+    let admitted = r.repair(&enqueue, 0);
+    assert_eq!(admitted["state"], "queued");
+    assert_eq!(admitted["granted_units"], 2);
+    assert_eq!(admitted["job"], job);
+    assert_eq!(r.repair(&enqueue, 0)["state"], "duplicate");
+    assert_eq!(r.read("count").lines().count(), 4);
+    let report = r.call(&["work", "--live", "--learn"], 0);
+    assert_eq!(report["counts"], json!({"verified":1}));
+    assert_eq!(report["units"], 1);
+    assert_eq!(r.read("count").lines().count(), 6);
+    assert_eq!(r.read("src/quota.py"), before);
+    let patch = r.call(&["patch", job, "--json"], 0);
+    assert_eq!(
+        patch["edits"],
+        json!({"src/quota.py":r.read("expected.txt")})
+    );
+    let duplicate = r.repair(&[], 0);
+    assert_eq!(duplicate["state"], "duplicate");
+    assert_eq!(duplicate["status"], "verified");
+    let trace = r.read(&format!(".spool/runs/q-{job}/record.json"));
+    for s in ["PRIVATE_DIAGNOSTICS", "PRIVATE_STDERR", "PRIVATE_FAILURE"] {
+        assert!(!trace.contains(s));
+    }
+}
+
+#[test]
+fn preview_locks_inputs_pins_pool_goal_permissions_and_argv_before_invoking_checker() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    let submit = ["--submit", job];
+    for path in [
+        "private.txt",
+        "src/quota.py",
+        "check script.py",
+        "expected.txt",
+        "pool.json",
+    ] {
+        let original = r.read(path);
+        let mut changed = format!("{original}\n");
+        if path == "pool.json" {
+            let mut pool: Value = serde_json::from_str(&original).unwrap();
+            pool["groups"]["cpu"]["limit"] = json!(3);
+            changed = pool.to_string();
+        }
+        r.write(path, &changed);
+        assert!(
+            r.repair(&submit, 2)["error"]
+                .as_str()
+                .unwrap()
+                .contains("changed since preview")
+        );
+        r.write(path, &original);
+    }
+    for change in [
+        ["--family", "new-family"],
+        ["--attempts", "1"],
+        ["--write", "src/handoff.py"],
+        ["--hint", "more=Do another thing"],
+    ] {
+        r.repair(&[submit[0], submit[1], change[0], change[1]], 2);
+    }
+    r.repair(&["--submit", "find-no"], 2);
+    assert_eq!(r.read("count").lines().count(), 2);
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn normal_exit_one_must_have_the_complete_approved_line_on_both_runs() {
+    let r = Repo::new();
+    for wrong in [
+        "print('PRIVATE_FAILURE extra'); exit_code=1",
+        "print('PRIVATE_FAILURE'); exit_code=2",
+        "print('PRIVATE_FAILURE', file=sys.stderr); exit_code=1",
+        "print('PRIVATE_FAILURE'); exit_code=int(not mark.exists()); mark.touch()",
+        "print('PRIVATE_FAILURE'); pathlib.Path('src/quota.py').write_text('broken'); exit_code=1",
+    ] {
+        r.write("check script.py", &format!("import sys, pathlib\nmark=pathlib.Path(__file__).parent/'mark'\n{wrong}\nsys.exit(exit_code)\n"));
+        let got = r.repair(&[], 0);
+        assert_eq!(got["state"], "check_error");
+        assert!(got.get("job").is_none());
+    }
+    r.write("check script.py", "print('PRIVATE_FAILURE')\n");
+    assert_eq!(r.repair(&[], 0)["state"], "clean");
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn pristine_json_verifier_uses_approved_feedback_and_stale_sources_are_held() {
+    let r = Repo::new();
+    let original = r.root().join("src/quota.py");
+    let mut args = vec![
+        "repair",
+        "--root",
+        "repo in space",
+        "--write",
+        "src/quota.py",
+        "--resource",
+        "rule",
+        "--budget",
+        "1",
+        "--goal",
+        "Fix the tuple assertion.",
+        "--hint",
+        "tuple-assert=Separate the assertion message.",
+        "--pin",
+        "check.py",
+        "--",
+        PYTHON,
+        "-I",
+        "-S",
+        "check.py",
+        "src/quota.py",
+        original.to_str().unwrap(),
+    ];
+    let plan = r.call(&args, 0);
+    assert_eq!(plan["diagnostics"], json!(["tuple-assert"]));
+    args.splice(1..1, ["--submit", plan["job"].as_str().unwrap()]);
+    assert_eq!(r.call(&args, 0)["state"], "queued");
+    r.write("src/quota.py", "changed\n");
+    let summary = r.call(&["work", "--live"], 0);
+    assert_eq!(summary["counts"], json!({"held":1}));
+    assert_eq!(summary["units"], 0);
+}
+
+#[test]
+fn refuses_unknown_or_incomplete_authority_before_checking() {
+    let r = Repo::new();
+    for extra in [
+        vec!["--pin", "private.txt"],
+        vec!["--resource", "other"],
+        vec!["--write", "../other"],
+        vec!["--resource", "rule"],
+        vec!["--hint", "one=foo", "--hint", "two=bar"],
+        vec!["--hint", "one=foo", "--hint", "one=bar"],
+        vec!["--context", "src/quota.py"],
+    ] {
+        r.repair(&extra, 2);
+    }
+    let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
+    pool["resources"]["rule"]["units"] = json!(3);
+    r.write("pool.json", &pool.to_string());
+    r.repair(&[], 2);
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn paused_and_overlapping_work_do_not_issue_a_new_grant() {
+    let r = Repo::new();
+    let a = r.repair(&[], 0);
+    let b = r.repair(&["--family", "alternate", "--write", "src/handoff.py"], 0);
+    let submit = ["--submit", a["job"].as_str().unwrap()];
+    r.call(&["pause"], 0);
+    assert_eq!(r.repair(&submit, 0)["state"], "paused");
+    r.call(&["resume"], 0);
+    assert_eq!(r.repair(&submit, 0)["state"], "queued");
+    let blocked = r.repair(
+        &[
+            "--family",
+            "alternate",
+            "--write",
+            "src/handoff.py",
+            "--submit",
+            b["job"].as_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(blocked["state"], "active");
+    assert_eq!(blocked["granted_units"], 0);
+    assert_eq!(r.call(&["status"], 0)["counts"], json!({"queued":1}));
+}

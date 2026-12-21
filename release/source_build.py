@@ -1,0 +1,350 @@
+"""Shared archive policy and isolated, opt-in developer build for Spool.
+
+Rust embeds this module before install.py. No build or file access on import.
+"""
+
+import base64
+from contextlib import contextmanager, ExitStack
+from contextvars import ContextVar
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+
+_BUILD_LEASE = ContextVar("spool_source_build_lease", default=None)
+
+
+class SourceError(Exception):
+    """Fixed errors safe to return from the installer."""
+
+
+class SourceBuild:
+    # Positive list. Never archive an entire worktree, local state, git
+    # metadata, user settings, generated code, node_modules or build outputs.
+    REQUIRED = frozenset({
+        "Cargo.lock", "Cargo.toml", "LICENSE", "src/main.rs",
+        "desktop/package.json", "desktop/package-lock.json", "desktop/index.html",
+        "desktop/scripts/engine.mjs", "desktop/tsconfig.json", "desktop/vite.config.ts",
+        "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock",
+        "desktop/src-tauri/tauri.conf.json", "desktop/src-tauri/build.rs",
+        "desktop/src-tauri/src/main.rs", "desktop/src-tauri/icons/32x32.png",
+        "desktop/src-tauri/icons/128x128.png", "desktop/src-tauri/icons/128x128@2x.png",
+        "desktop/src-tauri/icons/icon.icns", "desktop/src-tauri/icons/icon.ico",
+        "release/install.py", "release/source_build.py",
+        "tests/platform_smoke.py", "tests/desktop_bundle.py",
+    })
+    ALLOWED = re.compile(
+        r"(?:src/.*\.rs|adapters/.*\.(?:py|swift|mjs|js)|"
+        r"adapters/claude-usage/package(?:-lock)?\.json|bench/[^/]+\.py|bench/tasks/[^/]+\.json|"
+        r"examples/(?:community/cases|discover/returns)\.json|"
+        r"desktop/src/.*\.(?:ts|tsx|css|mjs)|desktop/public/.*\.(?:svg|txt)|"
+        r"desktop/src-tauri/(?:src|examples)/.*\.rs)"
+    )
+    MAX = 32 * 1024 * 1024
+
+    @staticmethod
+    def check(ok, reason="invalid_source"):
+        if not ok:
+            raise SourceError(reason)
+
+    @classmethod
+    def allowed(cls, path):
+        parts = path.split("/")
+        return (len(path) <= 210 and len(parts) <= 12
+                and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_@.+-]*", p)
+                        and p not in {"target", "node_modules", "gen", "dist", "__pycache__"}
+                        for p in parts)
+                and bool(path in cls.REQUIRED or cls.ALLOWED.fullmatch(path)))
+
+    @classmethod
+    def tar(cls, files, tag, sha):
+        cls.check(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and len(tag) <= 64
+                  and re.fullmatch("[0-9a-f]{40}", sha))
+        cls.check(cls.REQUIRED <= files.keys() and len(files) <= 2048
+                  and len({p.casefold() for p in files}) == len(files)
+                  and all(cls.allowed(p) and len(b) <= cls.MAX // 8 for p, b in files.items())
+                  and sum(map(len, files.values())) <= cls.MAX // 2)
+        hashes = {p: hashlib.sha256(b).hexdigest() for p, b in files.items()}
+        receipt = {"version": 1, "tag": tag, "sha": sha, "files": hashes}
+        metadata = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("ascii")
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+            for path, body in [("SOURCE.json", metadata), *sorted(files.items())]:
+                entry = tarfile.TarInfo(f"Spool-{tag}/{path}")
+                entry.size = len(body)
+                entry.mode = 0o644
+                archive.addfile(entry, io.BytesIO(body))
+        return payload.getvalue()
+
+    @classmethod
+    def pack(cls, files, tag, sha):
+        payload = cls.tar(files, tag, sha)
+        result = io.BytesIO()
+        with gzip.GzipFile(fileobj=result, mode="wb", filename="", mtime=0) as archive:
+            archive.write(payload)
+        return result.getvalue()
+
+    @classmethod
+    def unpack(cls, path, tag, sha, output=None):
+        # Canonical headers reject links, duplicate paths, hidden records,
+        # unexpected metadata or a manifest for a different tag or commit.
+        try:
+            with gzip.open(path, "rb") as compressed:
+                data = compressed.read(cls.MAX + 1)
+            cls.check(len(data) <= cls.MAX)
+            files = {}
+            prefix = f"Spool-{tag}/"
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+                for entry in archive:
+                    name = entry.name.removeprefix(prefix)
+                    cls.check(entry.name.startswith(prefix) and entry.type == tarfile.REGTYPE
+                              and not entry.pax_headers and not entry.sparse and not entry.linkname
+                              and 0 <= entry.size <= cls.MAX // 8 and len(files) <= 2048
+                              and name not in files and (name == "SOURCE.json" or cls.allowed(name)))
+                    files[name] = archive.extractfile(entry).read()
+            cls.check(files.pop("SOURCE.json", None) and data == cls.tar(files, tag, sha))
+        except (tarfile.TarError, EOFError, OSError, ValueError) as error:
+            raise SourceError("invalid_source") from error
+        if output is None:
+            return files
+        # Never ask a tar reader to materialize arbitrary filesystem objects.
+        output.mkdir(mode=0o700)
+        for name, body in files.items():
+            file = output / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            with file.open("xb") as stream:
+                stream.write(body)
+
+    @classmethod
+    def copy_cache(cls, source, dest, checksum=None, algorithm="sha256"):
+        # Missing cross-platform optional dependencies are fine. npm ci and
+        # cargo metadata must resolve the actual host with networking disabled.
+        if not source.exists():
+            return
+        cls.check(source.resolve() == source and source.is_file()
+                  and source.stat().st_size <= 128 * 1024 * 1024, "unsafe_dependency_cache")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+        if checksum:
+            digest = hashlib.new(algorithm)
+            with dest.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(128 * 1024), b""):
+                    digest.update(chunk)
+            cls.check(digest.hexdigest() == checksum, "dependency_digest_mismatch")
+
+    @classmethod
+    def npm_cache(cls, lock, home, fresh):
+        packages = json.loads(lock.read_bytes())["packages"]
+        cls.check(len(packages) < 4096, "unsupported_lockfile")
+        for key, package in packages.items():
+            if not key:
+                continue
+            integrity = package.get("integrity", "")
+            cls.check(package.get("resolved", "").startswith("https://registry.npmjs.org/")
+                      and re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", integrity), "unsupported_lockfile")
+            checksum = base64.b64decode(integrity[7:], validate=True).hex()
+            path = Path(".npm/_cacache/content-v2/sha512") / checksum[:2] / checksum[2:4] / checksum[4:]
+            cls.copy_cache(home / path, fresh / path, checksum, "sha512")
+
+    @classmethod
+    def rust_cache(cls, root, home, fresh):
+        cls.check(sys.version_info >= (3, 11), "source_python_required")
+        import tomllib
+        crates = {}
+        for tree in (root, root / "desktop/src-tauri"):
+            with (tree / "Cargo.lock").open("rb") as stream:
+                lock = tomllib.load(stream)
+            cls.check(lock["version"] == 4 and len(lock["package"]) < 4096, "unsupported_lockfile")
+            for package in lock["package"]:
+                if "source" not in package:
+                    continue
+                name, version = package["name"], package["version"]
+                checksum = package.get("checksum", "")
+                cls.check(package["source"] == "registry+https://github.com/rust-lang/crates.io-index"
+                          and re.fullmatch("[a-zA-Z0-9_-]+", name)
+                          and re.fullmatch(r"[0-9][a-zA-Z0-9.+-]*", version)
+                          and re.fullmatch("[0-9a-f]{64}", checksum)
+                          and crates.setdefault((name, version), checksum) == checksum,
+                          "unsupported_lockfile")
+        registry = Path(".cargo/registry")
+        index = "index.crates.io-1949cf8c6b5b557f"
+        settings = fresh / registry / "index" / index / "config.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text('{"dl":"https://static.crates.io/crates","api":"https://crates.io"}')
+        for (name, version), checksum in crates.items():
+            file = registry / "cache" / index / f"{name}-{version}.crate"
+            cls.copy_cache(home / file, fresh / file, checksum)
+            key = name.lower()
+            prefix = (str(len(key)) if len(key) <= 2 else f"3/{key[0]}" if len(key) == 3
+                      else f"{key[:2]}/{key[2:4]}")
+            meta = registry / "index" / index / ".cache" / prefix / key
+            if not (fresh / meta).exists():
+                cls.copy_cache(home / meta, fresh / meta)
+
+    @staticmethod
+    def run(root, env, args, reason, timeout=120):
+        lease = _BUILD_LEASE.get()
+        try:
+            with subprocess.Popen(args, cwd=root, env=env, start_new_session=True,
+                                  pass_fds=() if lease is None else (lease,),
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL) as child:
+                try:
+                    if child.wait(timeout=timeout):
+                        raise SourceError(reason)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    raise SourceError("source_build_timeout")
+        except OSError as error:
+            raise SourceError(reason) from error
+
+    @classmethod
+    def env(cls, home, fresh):
+        tools = home / ".rustup/toolchains/stable-aarch64-apple-darwin/bin"
+        paths = [str(tools), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        return {
+            "HOME": str(fresh), "TMPDIR": str(fresh), "PATH": os.pathsep.join(paths),
+            "LANG": "en_US.UTF-8", "CI": "true", "CARGO_HOME": str(fresh / ".cargo"),
+            "CARGO_NET_OFFLINE": "true", "CARGO_INCREMENTAL": "0", "CARGO_BUILD_JOBS": "4",
+            "NPM_CONFIG_USERCONFIG": str(fresh / "user.npmrc"),
+            "NPM_CONFIG_GLOBALCONFIG": str(fresh / "global.npmrc"),
+            "NPM_CONFIG_OFFLINE": "true", "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+            "NPM_CONFIG_AUDIT": "false", "NPM_CONFIG_FUND": "false",
+        }
+
+    @classmethod
+    def preflight(cls, root, home, fresh, env):
+        desktop = root / "desktop"
+        cls.run(root, env, ["/usr/bin/xcodebuild", "-version"], "xcode_required")
+        node_check = ("const [major,minor]=process.versions.node.split('.').map(Number);"
+                      "process.exit(major>22||(major===22&&minor>=13)?0:1)")
+        cls.run(root, env, ["node", "-e", node_check], "node_required")
+        cls.run(root, env, ["npm", "--version"], "npm_required")
+        cls.run(root, env, ["cargo", "--version"], "rust_required")
+        cls.npm_cache(desktop / "package-lock.json", home, fresh)
+        cls.rust_cache(root, home, fresh)
+        cls.run(desktop, env, ["npm", "ci", "--offline", "--ignore-scripts", "--no-fund", "--no-audit"],
+                "offline_npm_cache_required")
+        for tree in (root, desktop / "src-tauri"):
+            cls.run(tree, env, ["cargo", "metadata", "--format-version", "1", "--frozen",
+                                "--filter-platform", "aarch64-apple-darwin"], "offline_cargo_cache_required")
+
+    @classmethod
+    @contextmanager
+    def targets(cls, home, root, row):
+        # Only direct compiler targets into a private, disposable tree.
+        # Keep Cargo discovery, the unpacked checkout, profiles, package
+        # verification and the final archive inside the isolated workspace.
+        if (os.name != "posix" or not shutil.rmtree.avoids_symlink_attacks
+                or b"SPOOL_ENGINE_TARGET_DIR" not in (root / "desktop/scripts/engine.mjs").read_bytes()
+                or b"--release" not in (root / "tests/desktop_bundle.py").read_bytes()):
+            yield None
+            return
+        import fcntl
+        with ExitStack() as stack:
+            def directory(parent, part):
+                fd = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent)
+                stack.callback(os.close, fd)
+                return fd
+
+            # Preserve the original temporary build on hosts without a
+            # suitable private cache, or for releases predating the flags.
+            try:
+                if not home.is_absolute() or ".." in home.parts:
+                    raise OSError()
+                parent = directory(None, home.anchor)
+                for part in home.parts[1:]:
+                    parent = directory(parent, part)
+                base = home
+                for part in ("", "Library", "Application Support", "Spool", "build-cache", "v1"):
+                    if part:
+                        try:
+                            os.mkdir(part, 0o700, dir_fd=parent)
+                        except FileExistsError:
+                            pass
+                        parent = directory(parent, part)
+                        base /= part
+                    info = os.fstat(parent)
+                    mask = 0o077 if part in {"build-cache", "v1"} else 0o022
+                    if info.st_uid != os.geteuid() or info.st_mode & mask:
+                        raise OSError()
+                name = "build-" + secrets.token_hex(16)
+                os.mkdir(name, 0o700, dir_fd=parent)
+            except OSError:
+                yield None
+                return
+
+            build = directory(parent, name)
+            target = base / name
+            info = os.fstat(build)
+            cls.check(os.path.samestat(info, target.lstat()), "unsafe_dependency_cache")
+            lease = os.open(".spool-build.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                            0o600, dir_fd=build)
+            stack.callback(os.close, lease)
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            receipt = {"version": 1, "kind": "source-build-targets", "id": name,
+                       "created_at": int(time.time()), "tag": row["tag"], "sha": row["sha"],
+                       "platform": "macos", "dev": info.st_dev, "ino": info.st_ino}
+            with os.fdopen(lease, "w", closefd=False) as out:
+                json.dump(receipt, out)
+                out.flush()
+                os.fsync(lease)
+            token = _BUILD_LEASE.set(lease)
+            try:
+                yield target
+            finally:
+                _BUILD_LEASE.reset(token)
+                # Retain the lease through normal success and failure cleanup.
+                if os.path.samestat(info, os.stat(name, dir_fd=parent, follow_symlinks=False)):
+                    shutil.rmtree(name, dir_fd=parent)
+
+    @classmethod
+    def build(cls, home, source, row, destination):
+        cls.check(sys.platform == "darwin", "unsupported_platform")
+        cls.check(sys.version_info >= (3, 11), "source_python_required")
+        with tempfile.TemporaryDirectory(prefix="spool-local-") as tmp:
+            work = Path(tmp).resolve()
+            fresh, root, checked = work / "profile", work / "checkout", work / "tested"
+            fresh.mkdir(mode=0o700)
+            cls.unpack(source, row["tag"], row["sha"], root)
+            env = cls.env(home, fresh)
+            cls.preflight(root, home, fresh, env)
+            # Ask Tauri to sign ONLY the new local build for local use. No
+            # downloaded executable or previously installed app is re-signed.
+            with cls.targets(home, root, row) as targets:
+                local = dict(env, APPLE_SIGNING_IDENTITY="-")
+                extra = []
+                engine = "target/desktop-engine/release/spool"
+                if targets is not None:
+                    local.update(CARGO_TARGET_DIR=str(targets / "desktop"),
+                                 SPOOL_ENGINE_TARGET_DIR=str(targets / "engine"))
+                    extra = ["--release", targets / "desktop/release"]
+                    engine = targets / "engine/release/spool"
+                cls.run(root / "desktop", local, ["npm", "run", "package", "--", "--ci",
+                        "--bundles", "app", "--", "--frozen"], "source_build_failed", 1800)
+                python = [sys.executable, "-I", "-S", "-O"]
+                cls.run(root, env, [*python, "tests/desktop_bundle.py", "app", *extra, "--out", checked],
+                        "source_smoke_failed", 480)
+                cls.run(root, env, [*python, "tests/platform_smoke.py", engine],
+                        "source_smoke_failed", 300)
+            package = checked / "Spool.app.zip"
+            cls.check(package.is_file() and not package.is_symlink()
+                      and package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
+            with package.open("rb") as stream:
+                checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+            cls.check((checked / "SHA256SUMS").read_text() == f"{checksum}  Spool.app.zip\n",
+                      "digest_mismatch")
+            shutil.copyfile(package, destination)
+            return checksum

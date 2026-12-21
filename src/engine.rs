@@ -27,9 +27,14 @@ struct Diagnostic {
     stage: String,
 }
 
-enum Dispatch {
-    Readers,
-    Writer { handoff: Option<serde_json::Value> },
+enum Dispatch<'a> {
+    Readers {
+        writer: &'a String,
+        checked: &'a mut Map<health::Observation>,
+    },
+    Writer {
+        handoff: Option<serde_json::Value>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -71,6 +76,20 @@ fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> bool {
     code == Some(75) && terminal(raw, "quota_paused")
 }
 
+fn accepts_decline(worker: &Resource, account: &Group) -> bool {
+    // Only the enrolled subscription launcher implements this preflight.
+    let flags = [
+        "devin",
+        "--allow-remote",
+        "--devin-included",
+        "--decline-events",
+    ];
+    account.billing == "subscription"
+        && flags
+            .iter()
+            .all(|flag| worker.command.iter().any(|arg| arg == flag))
+}
+
 fn receipt<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Option<T> {
     if raw.len() > 256 {
         return None;
@@ -100,6 +119,7 @@ pub struct Engine<'a> {
 }
 
 pub struct Choice {
+    pub compute: Option<serde_json::Value>,
     pub learning: Option<serde_json::Value>,
     pub placement: Option<serde_json::Value>,
     pub learn_retries: bool,
@@ -146,17 +166,13 @@ impl Engine<'_> {
     }
 
     fn request(&self, role: &str, briefs: &[String], feedback: &str) -> Result<Vec<u8>> {
-        let m = self.mission;
-        let writable: &[String] = if role == "writer" { &m.writable } else { &[] };
-        Ok(serde_json::to_vec(&Request {
-            version: 1,
+        Ok(serde_json::to_vec(&Request::new(
+            self.mission,
+            &self.files,
             role,
-            goal: &m.goal,
-            files: &self.files,
-            writable,
             briefs,
             feedback,
-        })?)
+        ))?)
     }
 
     fn writer_request(
@@ -179,13 +195,12 @@ impl Engine<'_> {
         Ok(request)
     }
 
-    fn eligible(&self, name: &str, mut ledger: Ledger, at: u64) -> Result<()> {
+    fn eligible(&self, name: &str, mut ledger: Ledger, at: u64, sizes: InputSizes) -> Result<()> {
         let action = self.pool.actions.get(name).context("unknown action")?;
-        for (role, keys) in [
-            ("reader", action.readers.as_slice()),
-            ("writer", std::slice::from_ref(&action.writer)),
+        for (bytes, keys) in [
+            (sizes.reader, action.readers.as_slice()),
+            (sizes.writer, std::slice::from_ref(&action.writer)),
         ] {
-            let bytes = self.request(role, &[], "")?.len();
             for key in keys {
                 let r = &self.pool.resources[key];
                 self.allowed(key)?;
@@ -364,8 +379,9 @@ impl Engine<'_> {
             "--all-in needs automatic routing"
         );
         let mut excluded = Map::new();
+        let sizes = InputSizes::minimum(self.mission, &self.files)?;
         for name in pool.actions.keys() {
-            if let Err(err) = self.eligible(name, ledger.clone(), at) {
+            if let Err(err) = self.eligible(name, ledger.clone(), at, sizes) {
                 excluded.insert(name.clone(), err.to_string());
             }
         }
@@ -434,6 +450,7 @@ impl Engine<'_> {
                 excluded.insert(id.clone(), err.to_string());
             }
         }
+        let mut compute = None;
         let (name, revision) = if let Some(selection) = pinned {
             selection
         } else {
@@ -450,7 +467,36 @@ impl Engine<'_> {
                     )
                 })
                 .unwrap_or(&pool.default);
-            let id = self.pace_tie(id, &excluded, ledger, at);
+            let mut id = self.pace_tie(id, &excluded, ledger, at);
+            // Prefer a less loaded machine only for otherwise equivalent
+            // solo local routes. Explicit pins, expiring plans, learned
+            // preferences, job scope and peer scarcity all take precedence.
+            let selected = &pool.actions[id];
+            let local = |a: &Action| {
+                a.readers.is_empty()
+                    && pool.groups[&pool.resources[&a.writer].group].billing == "local"
+            };
+            if !excluded.contains_key(id)
+                && local(selected)
+                && let Some(h) = crate::compute::History::for_route(self.state, pool)
+            {
+                let deadline = self.priority(selected, ledger, at);
+                let peers = pool
+                    .actions
+                    .iter()
+                    .filter(|(name, a)| {
+                        !excluded.contains_key(*name)
+                            && local(a)
+                            && a.units(pool) == selected.units(pool)
+                            && a.attempts(self.mission) == selected.attempts(self.mission)
+                            && self.priority(a, ledger, at) == deadline
+                    })
+                    .map(|(name, _)| name);
+                if let Some((preferred, trace)) = h.prefer(id, peers, pool, at) {
+                    id = preferred;
+                    compute = Some(trace);
+                }
+            }
             (
                 id.clone(),
                 hash(&if self.permissions.all_in {
@@ -468,6 +514,12 @@ impl Engine<'_> {
             );
         }
         Ok(Choice {
+            policy: if let Some(evidence) = &compute {
+                hash(&("compute-v1", &revision, evidence))?
+            } else {
+                revision
+            },
+            compute,
             placement: None,
             learning: None,
             learn_retries: false,
@@ -477,7 +529,6 @@ impl Engine<'_> {
                 .all_in
                 .then(|| pace::action(pool, ledger, at, &pool.actions[&name])),
             action: name,
-            policy: revision,
             excluded,
             observations,
         })
@@ -496,6 +547,9 @@ impl Engine<'_> {
             let rejection = match out.code {
                 Some(65) => Some("edit_rejected"),
                 Some(66) => Some("proposal_rejected"),
+                Some(67) if accepts_decline(r, &self.pool.groups[&r.group]) => {
+                    Some("dispatch_declined")
+                }
                 _ => None,
             };
             if let Some(kind) = rejection
@@ -535,14 +589,15 @@ impl Engine<'_> {
         &self,
         attempt: Attempt,
         rec: &mut Record,
-        dispatch: Dispatch,
+        dispatch: Dispatch<'_>,
         keys: &[String],
-        input: Vec<u8>,
+        input: &[u8],
     ) -> Result<Option<Vec<Reply>>> {
         let Attempt { dir, step, queue } = attempt;
-        let (role, transfer) = match dispatch {
-            Dispatch::Readers => ("reader", None),
-            Dispatch::Writer { handoff } => ("writer", handoff),
+        let mut fresh = Map::new();
+        let (role, projected_writer, transfer, checked) = match dispatch {
+            Dispatch::Readers { writer, checked } => ("reader", Some(writer), None, checked),
+            Dispatch::Writer { handoff } => ("writer", None, handoff, &mut fresh),
         };
         if keys.is_empty() {
             return Ok(Some(vec![]));
@@ -571,12 +626,15 @@ impl Engine<'_> {
         );
         // Recheck the writer before paying for readers and again at handoff.
         // Never wait for a process while holding the shared capacity lock.
-        let writer = &self.pool.actions[&rec.action].writer;
-        if role == "reader" {
+        if let Some(writer) = projected_writer {
             self.allowed(writer)?;
         }
-        let required = || keys.iter().chain((role == "reader").then_some(writer));
-        let observations = health::inspect(self.pool, self.permissions, required());
+        let required = || keys.iter().chain(projected_writer);
+        let observations = health::inspect(
+            self.pool,
+            self.permissions,
+            required().filter(|id| !checked.contains_key(*id)),
+        );
         if self.permissions.live {
             rec.event(
                 dir,
@@ -584,6 +642,7 @@ impl Engine<'_> {
                 json!({"role":role,"step":step,"observations":observations}),
             )?;
         }
+        checked.extend(observations);
         // A stop might have arrived during a probe. Order the final check
         // and reservation with stop publication. No subprocess holds this lock.
         let admission = queue.map(Queue::edit).transpose()?;
@@ -596,12 +655,11 @@ impl Engine<'_> {
                 !l.pending.contains_key(&rec.id),
                 "dispatch outcome unknown, do not replay"
             );
-            let handoff = (role == "reader").then_some(writer);
             // Stage against a clone so a declined handoff cannot commit
             // half a reader group or bill a worker that never started.
             let mut trial = l.clone();
-            let admission = health::require(&observations, self.permissions, required())
-                .and_then(|_| stage_dispatch(&mut trial, self.pool, keys, handoff, now()));
+            let admission = health::require(checked, self.permissions, required())
+                .and_then(|_| stage_dispatch(&mut trial, self.pool, keys, projected_writer, now()));
             let groups = match admission {
                 Ok(groups) => groups,
                 Err(_) if self.permissions.all_in => {
@@ -622,6 +680,9 @@ impl Engine<'_> {
             );
             Ok(())
         })?;
+        if !blocked && let (Some(queue), Some(writer)) = (queue, projected_writer) {
+            queue.project_writer(&rec.id, writer);
+        }
         drop(admission);
         if blocked {
             rec.event(
@@ -637,7 +698,21 @@ impl Engine<'_> {
         if let Some(detail) = transfer {
             rec.event(dir, "handoff", detail)?;
         }
-        rec.event(dir,"dispatch",json!({"step":step,"role":role,"workers":keys,"units":units,"input_bytes":input.len(),"request_sha256":digest(&input)}))?;
+        let mut detail = json!({"step":step,"role":role,"workers":keys,"units":units,"input_bytes":input.len(),"request_sha256":digest(input)});
+        // Keep attribution intact when a later pool changes a worker's account or cost.
+        detail["family"] = json!(self.mission.family);
+        detail["groups"] = json!(
+            keys.iter()
+                .map(|key| (key.clone(), &self.pool.resources[key].group))
+                .collect::<Map<_>>()
+        );
+        detail["worker_units"] = json!(
+            keys.iter()
+                .map(|key| (key.clone(), self.pool.resources[key].units))
+                .collect::<Map<_>>()
+        );
+        crate::models::annotate(self.pool, keys.iter(), &mut detail);
+        rec.event(dir, "dispatch", detail)?;
         let start = Instant::now();
         let results = thread::scope(|scope| {
             let jobs: Vec<_> = keys
@@ -646,7 +721,7 @@ impl Engine<'_> {
                     scope.spawn(|| {
                         // Time each call separately, including parallel readers.
                         let started = Instant::now();
-                        let result = self.call(key, &input, role);
+                        let result = self.call(key, input, role);
                         (result, started.elapsed().as_millis())
                     })
                 })
@@ -659,8 +734,8 @@ impl Engine<'_> {
         for ((id, key), (result, elapsed_ms)) in ids.iter().zip(keys).zip(results) {
             let (err, stage) = match result {
                 Ok(Outcome::Rejected(kind)) => {
-                    // The adapter finished without a usable proposal.
-                    // Keep the charge without pausing an entire account.
+                    // No usable proposal, including a confirmed preflight stop.
+                    // Keep the local attempt charge without pausing an account.
                     rec.event(dir, kind, json!({"worker":key,"step":step,"role":role}))?;
                     continue;
                 }
@@ -679,7 +754,7 @@ impl Engine<'_> {
                     continue;
                 }
                 Ok(Outcome::Reply(reply)) => {
-                    let detail = json!({"worker":key,"step":step,"role":role,"tokens":reply.tokens,"brief_bytes":reply.brief.len(),"reply_sha256":hash(&reply)?});
+                    let detail = json!({"worker":key,"step":step,"role":role,"tokens":reply.tokens,"elapsed_ms":elapsed_ms,"brief_bytes":reply.brief.len(),"reply_sha256":hash(&reply)?});
                     rec.replies.insert(id.clone(), reply);
                     rec.event(dir, "reply", detail)?;
                     continue;
@@ -742,6 +817,17 @@ impl Engine<'_> {
     pub(crate) fn assess(&self, files: &Map<String>) -> Result<(bool, Vec<String>)> {
         let out = self.test_command(files, &self.mission.verify, self.mission.timeout_ms)?;
         if !out.success {
+            if let Some(expected) = &self.mission.verify_failure_line {
+                // A different failure can indicate a broken test environment.
+                // Never treat arbitrary exit-1 output as an approved finding.
+                ensure!(
+                    out.stdout.split(|byte| *byte == b'\n').any(|line| {
+                        line.strip_suffix(b"\r").unwrap_or(line) == expected.as_bytes()
+                    }),
+                    "expected failure line missing"
+                );
+                return Ok((false, self.mission.verify_hints.keys().cloned().collect()));
+            }
             return Ok((
                 false,
                 feedback::select(&self.mission.verify_hints, &out.stdout),
@@ -828,6 +914,9 @@ impl Engine<'_> {
         if let Some(placement) = c.placement {
             plan["placement"] = placement;
         }
+        if let Some(hint) = c.compute {
+            plan["compute"] = hint;
+        }
         if c.learn_retries {
             plan["learn_retries"] = json!(true);
         }
@@ -862,6 +951,7 @@ impl Engine<'_> {
     ) -> Result<Record> {
         let dir = run_dir(self.state, id)?;
         let path = dir.join("record.json");
+        let _lease = crate::upkeep::using_tools(self.state)?;
         if choice.is_some() {
             fs::create_dir_all(dir.parent().unwrap())?;
             fs::create_dir(&dir).context("run directory exists, inspect status or resume")?;

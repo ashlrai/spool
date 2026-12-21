@@ -1,0 +1,306 @@
+"""Offline archive, dependency isolation and local development build tests."""
+
+import base64
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import source_build as source
+import spool_release as release
+
+TAG = "v1.2.3"
+SHA = "a" * 40
+Builder = source.SourceBuild
+Stop = source.SourceError
+
+
+class SourceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.source = self.root / "source.tar.gz"
+        self.output = self.root / "output"
+        self.files = {path: path.encode("ascii") for path in Builder.REQUIRED}
+        self.files["src/lead.rs"] = b"module"
+        self.files["adapters/browser/read.js"] = b"reader"
+
+    def test_git_source_reads_only_the_selected_commit_and_regular_inputs(self):
+        source = {**self.files, ".spool/private.json": b"private", "desktop/dist/app.js": b"compiled"}
+        records = b"".join(f"100644 blob {SHA} {len(body)}\t{path}\0".encode()
+                           for path, body in source.items())
+        contents = io.BytesIO()
+        with tarfile.open(fileobj=contents, mode="w", pax_headers={"comment": SHA}) as archive:
+            for path, body in self.files.items():
+                entry = tarfile.TarInfo(path)
+                entry.size = len(body)
+                archive.addfile(entry, io.BytesIO(body))
+        with patch.object(release, "git_bytes", side_effect=[records, contents.getvalue()]) as git:
+            self.assertEqual(release.source_files(SHA), self.files)
+            self.assertEqual(git.call_args_list[0].args, ("ls-tree", "-r", "-l", "-z", SHA))
+            self.assertEqual(git.call_args_list[1].args,
+                             ("archive", "--format=tar", SHA, "--", *sorted(self.files)))
+        for kind in (b"120000 blob", b"160000 commit"):
+            with patch.object(release, "git_bytes", return_value=records.replace(b"100644 blob", kind, 1)):
+                with self.assertRaisesRegex(release.ReleaseError, "symlinks"):
+                    release.source_files(SHA)
+        with patch.object(release, "git_bytes", return_value=records.replace(b"icon.ico", b"ignored.ico")):
+            with self.assertRaisesRegex(release.ReleaseError, "Missing tracked build inputs"):
+                release.source_files(SHA)
+
+    def test_deterministic_archive_and_canonical_manifest(self):
+        blob = Builder.pack(self.files, TAG, SHA)
+        self.assertEqual(blob, Builder.pack(dict(reversed(list(self.files.items()))), TAG, SHA))
+        self.source.write_bytes(blob)
+        with tarfile.open(self.source) as archive:
+            manifest = json.loads(archive.extractfile(f"Spool-{TAG}/SOURCE.json").read())
+            self.assertEqual(manifest["sha"], SHA)
+            self.assertEqual(manifest["tag"], TAG)
+            self.assertEqual(manifest["files"], {name: hashlib.sha256(data).hexdigest()
+                                                for name, data in self.files.items()})
+            self.assertTrue(all(i.isreg() and i.mtime == 0 and i.mode == 0o644 for i in archive))
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        result = {p.relative_to(self.output).as_posix(): p.read_bytes()
+                  for p in self.output.rglob("*") if p.is_file()}
+        self.assertEqual(result, self.files)
+
+    def test_mismatched_source_commit_manifest_or_member_never_writes_a_checkout(self):
+        blob = Builder.pack(self.files, TAG, SHA)
+        self.source.write_bytes(blob)
+        for tag, sha in ((TAG, "b"*40), ("v2.0.0", SHA)):
+            with self.assertRaises(Stop):
+                Builder.unpack(self.source, tag, sha, self.output)
+        changed = gzip.decompress(blob).replace(b"module", b"writer")
+        self.source.write_bytes(gzip.compress(changed))
+        with self.assertRaises(Stop):
+            Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_path_traversal_links_hidden_files_and_case_collisions_are_refused(self):
+        excluded = ["src/../attack.rs", "/src/a.rs", "desktop/src/.env", "src/.git/config",
+                    "src/other\\a.rs", "desktop/node_modules/demo.ts", "src/target/a.rs",
+                    "desktop/src/../../private.ts", "src/Lead.rs", "desktop/.npmrc",
+                    "adapters/.spool/probe.py", "desktop/src-tauri/binaries/spool"]
+        for name in excluded:
+            with self.subTest(name=name), self.assertRaises(Stop):
+                Builder.pack({**self.files, name:b"unexpected"}, TAG, SHA)
+        for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.CHRTYPE, tarfile.FIFOTYPE):
+            with tarfile.open(self.source, "w:gz") as archive:
+                entry = tarfile.TarInfo(f"Spool-{TAG}/src/lead.rs")
+                entry.type = kind
+                entry.linkname = "../../file"
+                archive.addfile(entry)
+            with self.assertRaises(Stop):
+                Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_only_pinned_integrity_matched_npm_content_moves_into_the_fresh_profile(self):
+        home = self.root / "operator"
+        data = b"pinned"
+        checksum = hashlib.sha512(data).digest()
+        key = checksum.hex()
+        path = Path(".npm/_cacache/content-v2/sha512") / key[:2] / key[2:4] / key[4:]
+        (home / path).parent.mkdir(parents=True)
+        (home / path).write_bytes(data)
+        (home / ".npmrc").write_bytes(b"private")
+        spec = {"resolved":"https://registry.npmjs.org/x/-/x.tgz",
+                "integrity":"sha512-" + base64.b64encode(checksum).decode()}
+        lock = self.root / "package-lock.json"
+        lock.write_text(json.dumps({"packages":{"node_modules/x":spec}}))
+        Builder.npm_cache(lock, home, self.output)
+        self.assertEqual((self.output / path).read_bytes(), data)
+        self.assertEqual(len([p for p in self.output.rglob("*") if p.is_file()]), 1)
+        (home / path).write_bytes(b"changed")
+        with self.assertRaisesRegex(Stop, "dependency_digest_mismatch"):
+            Builder.npm_cache(lock, home, self.output)
+        spec["resolved"] = "file:../x"
+        lock.write_text(json.dumps({"packages":{"node_modules/x":spec}}))
+        with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.npm_cache(lock, home, self.output)
+
+    def test_offline_preflight_uses_no_operator_config_or_unverified_scripts(self):
+        home, fresh = self.root / "operator", self.root / "fresh"
+        with patch.dict(os.environ, {"TOKEN":"private", "CARGO_HOME":"external", "NPM_TOKEN":"hidden"}):
+            env = Builder.env(home, fresh)
+        self.assertEqual(env["HOME"], str(fresh))
+        self.assertEqual(env["CARGO_HOME"], str(fresh / ".cargo"))
+        self.assertTrue(env["NPM_CONFIG_OFFLINE"] == env["CARGO_NET_OFFLINE"] == "true")
+        self.assertNotIn("TOKEN", env)
+        self.assertNotIn("NPM_TOKEN", env)
+        with patch.object(Builder, "npm_cache"), patch.object(Builder, "rust_cache"), \
+                patch.object(Builder, "run") as command:
+            Builder.preflight(self.root, home, fresh, env)
+        commands = [c.args[2] for c in command.call_args_list]
+        self.assertIn(["npm", "ci", "--offline", "--ignore-scripts", "--no-fund", "--no-audit"], commands)
+        self.assertEqual(sum("--frozen" in argv for argv in commands), 2)
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for desktop")
+    def test_preflight_matches_the_desktop_node_floor(self):
+        with patch.object(Builder, "npm_cache"), patch.object(Builder, "rust_cache"), \
+                patch.object(Builder, "run") as command:
+            Builder.preflight(self.root, self.root, self.root, {})
+        check = next(c.args[2][2] for c in command.call_args_list if c.args[2][:2] == ["node", "-e"])
+        for version, code in [("21.15.0", 1), ("22.12.9", 1), ("22.13.0", 0), ("24.0.0", 0)]:
+            script = check.replace("process.versions.node", json.dumps(version))
+            self.assertEqual(subprocess.run(["node", "-e", script], timeout=10).returncode, code)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_source_build_checks_both_local_engines_and_only_signs_at_compile_time(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        calls = []
+        package = b"fixture-local-zip"
+        digest = hashlib.sha256(package).hexdigest()
+        def fake_run(root, env, argv, reason, timeout):
+            calls.append((argv, env))
+            if "tests/desktop_bundle.py" in argv:
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(package)
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n")
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=fake_run):
+            result = Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(result, digest)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0][0], ["npm", "run", "package", "--", "--ci", "--bundles", "app", "--", "--frozen"])
+        self.assertEqual(calls[0][1]["APPLE_SIGNING_IDENTITY"], "-")
+        self.assertIn("tests/desktop_bundle.py", calls[1][0])
+        self.assertIn("tests/platform_smoke.py", calls[2][0])
+        self.assertFalse(any("APPLE_SIGNING_IDENTITY" in env for _, env in calls[1:]))
+        self.assertEqual(self.output.read_bytes(), package)
+
+    def prepare_targets(self):
+        self.files["desktop/scripts/engine.mjs"] = b"process.env.SPOOL_ENGINE_TARGET_DIR"
+        self.files["tests/desktop_bundle.py"] = b"parser.add_argument('--release')"
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_targets_hold_a_private_lease_and_leave_sources_profiles_and_final_packages_isolated(self):
+        import fcntl
+        self.prepare_targets()
+        packages = []
+        targets = []
+        runner = Builder.run
+
+        def simulate(root, env, argv, reason, timeout):
+            self.assertNotEqual(Path(env["HOME"]), self.root)
+            self.assertEqual(env["HOME"], env["TMPDIR"])
+            lease = source._BUILD_LEASE.get()
+            self.assertIsNotNone(lease)
+            if "package" in argv:
+                target = Path(env["CARGO_TARGET_DIR"]).parent
+                targets.append(target)
+                self.assertEqual(target.parent, self.root / "Library/Application Support/Spool/build-cache/v1")
+                self.assertEqual(Path(env["SPOOL_ENGINE_TARGET_DIR"]), target / "engine")
+                self.assertEqual(Path(env["CARGO_TARGET_DIR"]), target / "desktop")
+                self.assertFalse(root.is_relative_to(target))
+                marker = target / ".spool-build.json"
+                self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+                receipt = json.loads(marker.read_bytes())
+                self.assertEqual(receipt["tag"], TAG)
+                self.assertEqual(receipt["sha"], SHA)
+                self.assertEqual((receipt["dev"], receipt["ino"]), (target.stat().st_dev, target.stat().st_ino))
+                with marker.open("rb") as guard, self.assertRaises(BlockingIOError):
+                    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # The immediate child retains the lease even if its parent exits.
+                runner(root, env, [sys.executable, "-I", "-S", "-c",
+                                  f"import os,sys;sys.exit(os.fstat({lease}).st_ino!={marker.stat().st_ino})"],
+                       "lease_missing")
+            elif "tests/desktop_bundle.py" in argv:
+                self.assertEqual(Path(argv[argv.index("--release") + 1]), targets[0] / "desktop/release")
+                folder = Path(argv[-1])
+                self.assertFalse(folder.is_relative_to(targets[0]))
+                folder.mkdir()
+                packages.append(folder)
+                package = b"tested-release"
+                (folder / "Spool.app.zip").write_bytes(package)
+                (folder / "SHA256SUMS").write_text(hashlib.sha256(package).hexdigest() + "  Spool.app.zip\n")
+            elif "tests/platform_smoke.py" in argv:
+                self.assertEqual(Path(argv[-1]), targets[0] / "engine/release/spool")
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertIsNone(source._BUILD_LEASE.get())
+        self.assertFalse(targets[0].exists() or packages[0].exists())
+        self.assertEqual(self.output.read_bytes(), b"tested-release")
+        self.assertTrue(self.source.is_file())
+
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_targets_cleanup_on_failure_and_never_follow_linked_parents(self):
+        self.prepare_targets()
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        row = {"sha": SHA, "tag": TAG}
+        with self.assertRaisesRegex(Stop, "build_failed"):
+            with Builder.targets(self.root, self.output, row) as targets:
+                (targets / "engine").mkdir()
+                (targets / "engine/artifact").write_bytes(b"intermediate")
+                raise Stop("build_failed")
+        self.assertIsNone(source._BUILD_LEASE.get())
+        self.assertFalse(targets.exists())
+        self.assertTrue((self.output / "Cargo.toml").exists())
+        home = self.root / "other"
+        home.mkdir(mode=0o700)
+        outside = self.root / "external"
+        outside.mkdir(mode=0o700)
+        (home / "Library").symlink_to(outside, target_is_directory=True)
+        with Builder.targets(home, self.output, row) as targets:
+            self.assertIsNone(targets)
+        self.assertFalse(list(outside.iterdir()))
+
+    @unittest.skipUnless(sys.platform == "darwin" and sys.version_info >= (3, 11), "macOS source build")
+    def test_killed_offline_build_is_recognized_only_after_expiry(self):
+        import subprocess
+        import time
+        self.prepare_targets()
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        reader = Path(__file__).resolve().parents[1] / "adapters/storage.py"
+        env = {"HOME": str(self.root), "PATH": os.defpath}
+        # Go through a real interrupted subprocess. Never run a compiler or
+        # select the developer's real home directory as a cleanup target.
+        program = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from source_build import SourceBuild
+home = Path.home()
+with SourceBuild.targets(home, home/"output", {"tag":"v1.2.3","sha":"a"*40}) as root:
+    folder = root / "desktop/release/deps"
+    folder.mkdir(parents=True)
+    (folder / "libexample-0123456789abcdef.rlib").write_bytes(b"!<arch>\\ncompiled")
+    (root / "desktop/release/bundle.zip").write_bytes(b"keep")
+    os._exit(0)
+"""
+        subprocess.run([sys.executable, "-I", "-S", "-c", program, str(Path(__file__).resolve().parent)],
+                       env=env, cwd=self.root, check=True, timeout=10)
+
+        def read():
+            result = subprocess.run([sys.executable, "-I", "-S", reader], cwd=self.root, env=env,
+                                    capture_output=True, timeout=10, check=True)
+            return json.loads(result.stdout)
+
+        self.assertEqual(read()["eligible_files"], 0)
+        folder, = (self.root / "Library/Application Support/Spool/build-cache/v1").glob("build-*")
+        marker = folder / ".spool-build.json"
+        old = int(time.time()) - 14 * 86400
+        data = json.loads(marker.read_bytes())
+        marker.write_text(json.dumps({**data, "created_at": old}))
+        os.utime(marker, (old, old))
+        self.assertEqual(read()["eligible_files"], 0)
+        file, = folder.rglob("*.rlib")
+        os.utime(file, (old, old))
+        report = read()
+        self.assertEqual(report["categories"]["scratch"], {"files": 1, "bytes": file.stat().st_size})
+        self.assertEqual(report["state"], "preview")
+        self.assertTrue(file.exists())
+        self.assertTrue((folder / "desktop/release/bundle.zip").exists())

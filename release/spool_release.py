@@ -1,0 +1,366 @@
+"""Build and verify Spool release assets. Only 'draft' can create a GitHub draft."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+# Python -I omits the script's own directory. Only import the checked-out
+# sibling, never a module from the runner working directory or user profile.
+sys.path.insert(0, str(ROOT / "release"))
+from source_build import SourceBuild, SourceError  # noqa: E402
+
+TARGET = ROOT / "target"
+REPO = "ashlrai/spool"
+REPO_ID = 1505198232
+WORKFLOW = f"{REPO}/.github/workflows/release.yml"
+BRANCH = "refs/heads/main"
+PREDICATE = "https://slsa.dev/provenance/v1"
+PLATFORMS = {
+    "aarch64-apple-darwin": ("app", ".app.zip"),
+    "x86_64-unknown-linux-gnu": ("deb", ".deb"),
+    "x86_64-pc-windows-msvc": ("nsis", "-setup.exe"),
+}
+# Keep these names aligned with ci.yml. A successful workflow may contain skipped jobs.
+REQUIRED_CI = {
+    "check (ubuntu-latest)", "check (macos-latest)", "Windows CLI",
+    "Desktop / ubuntu-24.04", "Desktop / macos-latest", "Desktop / windows-latest",
+}
+
+
+class ReleaseError(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise ReleaseError(message)
+
+
+def run(*argv, timeout=60):
+    try:
+        return subprocess.run(
+            argv, cwd=ROOT, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            encoding="utf-8", timeout=timeout,
+        ).stdout.strip()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        # Avoid printing arbitrary API bodies, command lines or workflow environment.
+        raise ReleaseError(f"{Path(argv[0]).name} {argv[1]} did not complete successfully") from error
+
+
+def api(route=""):
+    return json.loads(run("gh", "api", f"repos/{REPO}{route}"))
+
+
+def version_for(tag):
+    number = r"(?:0|[1-9][0-9]*)"
+    require(len(tag) <= 64 and re.fullmatch(rf"v{number}\.{number}\.{number}", tag),
+            "Expected an existing stable tag such as v0.1.0.")
+    return tag[1:]
+
+
+def check_versions(tag, root):
+    version = version_for(tag)
+    desktop = root / "desktop"
+    for folder, crate in [(root, "ashlr-spool"), (desktop / "src-tauri", "spool-desktop")]:
+        manifest = tomllib.loads((folder / "Cargo.toml").read_text(encoding="utf-8"))
+        lock = tomllib.loads((folder / "Cargo.lock").read_text(encoding="utf-8"))
+        pinned = [p["version"] for p in lock["package"] if p["name"] == crate and "source" not in p]
+        require(manifest["package"]["name"] == crate and manifest["package"]["version"] == version
+                and pinned == [version], f"{crate} manifest or lockfile does not match {tag}.")
+    config = json.loads((desktop / "src-tauri/tauri.conf.json").read_bytes())
+    package = json.loads((desktop / "package.json").read_bytes())
+    lock = json.loads((desktop / "package-lock.json").read_bytes())
+    require(all(p["version"] == version for p in (config, package, lock, lock["packages"][""])),
+            f"Desktop Tauri, npm or lockfile version does not match {tag}.")
+
+
+def check_context(env, head):
+    sha = env["GITHUB_SHA"]
+    require(env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REPOSITORY_ID"] == str(REPO_ID)
+            and env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_REF"] == BRANCH
+            and env["GITHUB_WORKFLOW_REF"] == f"{WORKFLOW}@{BRANCH}",
+            "Dispatch release.yml from the canonical main branch.")
+    require(re.fullmatch("[a-f0-9]{40}", sha) and head == sha == env["GITHUB_WORKFLOW_SHA"],
+            "Workflow, checkout and source commit must match.")
+    return sha
+
+
+def check_tag(tag, sha):
+    version_for(tag)
+    try:
+        ref = api(f"/git/ref/tags/{tag}")
+    except ReleaseError as error:
+        raise ReleaseError(f"Cannot read {tag}. Push the exact release tag before dispatch.") from error
+    require(ref["ref"] == f"refs/tags/{tag}", "Expected the exact tag ref.")
+    obj = ref["object"]
+    if obj["type"] == "tag":
+        require(re.fullmatch("[a-f0-9]{40}", obj["sha"]), "Invalid annotated tag object.")
+        annotated = api("/git/tags/" + obj["sha"])
+        require(annotated["tag"] == tag, "Annotated tag has the wrong name.")
+        obj = annotated["object"]
+    require(obj["type"] == "commit" and obj["sha"] == sha,
+            f"{tag} does not point to dispatch commit {sha}. Check the tag before retrying.")
+
+
+def check_ci(sha):
+    runs = api(f"/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={sha}&per_page=1")
+    require(runs["workflow_runs"], f"No main push verification found for {sha}.")
+    latest = runs["workflow_runs"][0]
+    paths = {".github/workflows/ci.yml" + ref for ref in ("", "@main", f"@{BRANCH}", f"@{sha}")}
+    require(latest["name"] == "Verify" and latest["event"] == "push"
+            and latest["path"] in paths
+            and latest["head_repository"]["id"] == REPO_ID and latest["head_branch"] == "main"
+            and latest["head_sha"] == sha and latest["status"] == "completed"
+            and latest["conclusion"] == "success",
+            f"Wait for the latest Verify main push run to pass on {sha}.")
+    jobs = api(f"/actions/runs/{int(latest['id'])}/jobs?filter=latest&per_page=100")
+    passed = {j["name"] for j in jobs["jobs"]
+              if j["head_sha"] == sha and j["status"] == "completed" and j["conclusion"] == "success"}
+    missing = REQUIRED_CI - passed
+    require(not missing, "Missing successful checks: " + ", ".join(sorted(missing)))
+    print(f"Verified CI run {latest['id']} for {sha}")
+
+
+def release_ids(tag):
+    # Draft releases are not reliably returned by the public release-by-tag endpoint.
+    version_for(tag)
+    ids = run("gh", "api", f"repos/{REPO}/releases?per_page=100", "--paginate",
+              "--jq", f'.[] | select(.tag_name == "{tag}") | .id')
+    return [int(value) for value in ids.split()]
+
+
+def gate(tag, sha):
+    repo = api()
+    require(repo["id"] == REPO_ID and repo["full_name"] == REPO and not repo["private"]
+            and repo["default_branch"] == "main", "Unexpected repository or default branch.")
+    check_ci(sha)
+    check_tag(tag, sha)
+    require(not release_ids(tag), f"A release or draft already exists for {tag}. Review it in GitHub.")
+
+
+def names(tag, target):
+    version_for(tag)
+    kind, suffix = PLATFORMS[target]
+    exe = ".exe" if kind == "nsis" else ""
+    return f"spool-{tag}-{target}{exe}", f"Spool-{tag}-{target}{suffix}"
+
+
+def source_name(tag):
+    version_for(tag)
+    return f"Spool-{tag}-source.tar.gz"
+
+
+def git_bytes(*args):
+    try:
+        return subprocess.run(
+            ["git", "-c", "core.autocrlf=false", *args], cwd=ROOT, timeout=60,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True,
+        ).stdout
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        raise ReleaseError("Failed to read the release source tree.") from error
+
+
+def source_files(sha):
+    require(re.fullmatch("[a-f0-9]{40}", sha), "Invalid source revision.")
+    selected = {}
+    for record in git_bytes("ls-tree", "-r", "-l", "-z", sha).split(b"\0"):
+        if not record:
+            continue
+        entry, path = record.split(b"\t", 1)
+        mode, kind, _, size = entry.split()
+        require(mode in (b"100644", b"100755") and kind == b"blob",
+                "Release sources cannot contain symlinks or submodules.")
+        name = path.decode("utf-8")
+        if SourceBuild.allowed(name):
+            selected[name] = int(size)
+    missing = sorted(SourceBuild.REQUIRED - selected.keys())
+    require(not missing, "Missing tracked build inputs: " + ", ".join(missing))
+    require(len(selected) <= 2048 and sum(selected.values()) <= SourceBuild.MAX // 2,
+            "Source archive exceeds the release size budget.")
+    data = git_bytes("archive", "--format=tar", sha, "--", *sorted(selected))
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+        require(archive.pax_headers.get("comment") == sha, "Archive source commit changed.")
+        for member in archive:
+            if member.isdir():
+                continue
+            require(member.isreg() and member.name not in files
+                    and selected.get(member.name) == member.size, "Unexpected git archive entry.")
+            files[member.name] = archive.extractfile(member).read()
+    require(files.keys() == selected.keys(), "Incomplete git archive.")
+    return files
+
+
+def source(tag, sha, folder):
+    archive = folder / source_name(tag)
+    files = source_files(sha)
+    folder.mkdir(parents=True, exist_ok=False)
+    archive.write_bytes(SourceBuild.pack(files, tag, sha))
+    require(SourceBuild.unpack(archive, tag, sha) == files, "Archive round trip failed.")
+    print(f"Archived {len(files)} tracked source files at {sha}.")
+
+
+def digest(path):
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size > 0,
+            f"Expected a regular, nonempty file named {path.name}.")
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def stage(tag, target, native, engine, output):
+    require(f"host: {target}" in run("rustc", "-vV").splitlines(), f"Expected Rust host {target}.")
+    cli, desktop = names(tag, target)
+    kind, suffix = PLATFORMS[target]
+    output.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory(prefix="Spool package ") as temp:
+        package = Path(temp) / "checked"
+        run(sys.executable, "-I", "-S", "-O", ROOT / "tests/desktop_bundle.py", kind,
+            "--release", native, "--out", package, timeout=480)
+        (installer,) = [p for p in package.iterdir() if p.name.endswith(suffix)]
+        checksum = digest(installer)
+        require((package / "SHA256SUMS").read_text(encoding="utf-8") == f"{checksum}  {installer.name}\n",
+                "Package changed after the bundled engine smoke test.")
+        shutil.copyfile(installer, output / desktop)
+        require(digest(output / desktop) == checksum, "Staged installer digest changed.")
+    # The native build may sign the bundled engine. Test the standalone bytes independently.
+    binary = output / cli
+    shutil.copy2(engine, binary)
+    original = digest(binary)
+    require(run(binary, "--version") == f"spool {version_for(tag)}", "Standalone CLI version mismatch.")
+    run(sys.executable, "-I", "-S", "-O", ROOT / "tests/platform_smoke.py", binary, timeout=300)
+    require(digest(binary) == original, "Standalone CLI changed during the smoke test.")
+    print(f"Checked {cli} and {desktop}")
+
+
+def assemble(tag, sha, platforms, output):
+    expected_dirs = {f"spool-release-{t}" for t in [*PLATFORMS, "source"]}
+    require({p.name for p in platforms.iterdir()} == expected_dirs,
+            "Expected one artifact directory for every release target.")
+    output.mkdir(parents=True, exist_ok=False)
+    checks = {}
+    for target in [*PLATFORMS, "source"]:
+        folder = platforms / f"spool-release-{target}"
+        expected = (source_name(tag),) if target == "source" else names(tag, target)
+        require(folder.is_dir() and not folder.is_symlink()
+                and {p.name for p in folder.iterdir()} == set(expected),
+                f"Unexpected or missing {target} assets.")
+        for name in expected:
+            checks[name] = digest(folder / name)
+            shutil.copyfile(folder / name, output / name)
+            require(digest(output / name) == checks[name], f"Asset changed while staging {name}.")
+    require(SourceBuild.unpack(output / source_name(tag), tag, sha) == source_files(sha),
+            "The staged source differs from the selected git commit.")
+    report = "".join(f"{checks[name]}  {name}\n" for name in sorted(checks))
+    (output / "SHA256SUMS").write_bytes(report.encode("ascii"))
+    print(report, end="")
+
+
+def verify_asset(path, bundle, sha, checksum):
+    try:
+        result = json.loads(run(
+            "gh", "attestation", "verify", path, "--repo", REPO, "--signer-workflow", WORKFLOW,
+            "--source-ref", BRANCH, "--source-digest", sha, "--deny-self-hosted-runners",
+            "--predicate-type", PREDICATE, "--bundle", bundle, "--format", "json",
+        ))
+        matched = any(
+            item["verificationResult"]["statement"]["predicateType"] == PREDICATE
+            and subject["name"] == path.name and subject["digest"]["sha256"] == checksum
+            for item in result for subject in item["verificationResult"]["statement"]["subject"]
+        )
+    except (ReleaseError, KeyError, ValueError, TypeError) as error:
+        raise ReleaseError(f"Could not verify the release workflow attestation for {path.name}.") from error
+    require(matched, f"Attestation missing the exact name and digest of {path.name}.")
+
+
+def check_draft(tag, expected):
+    ids = release_ids(tag)
+    require(len(ids) == 1, f"Expected one draft for {tag}. Inspect GitHub Releases.")
+    release = api(f"/releases/{ids[0]}")
+    require(release["draft"] is True and release["tag_name"] == tag,
+            f"Expected an unpublished draft of {tag}.")
+    assets = release["assets"]
+    require(len(assets) == len(expected) and {a["name"] for a in assets} == expected.keys()
+            and all(a["state"] == "uploaded" and a["digest"] == "sha256:" + expected[a["name"]]
+                    for a in assets),
+            "Uploaded asset digests differ. Leave the draft unpublished and inspect it.")
+
+
+def draft(tag, sha, target):
+    output = target / "release-assets"
+    assemble(tag, sha, target / "platforms", output)
+    assets = sorted(output.iterdir())
+    provenance = target / "provenance"
+    require(provenance.is_dir() and not provenance.is_symlink(), "Missing provenance artifact.")
+    sources = list(provenance.iterdir())
+    require(len(sources) == 1, "Expected one provenance bundle from the signing job.")
+    digest(sources[0])
+    bundle = output / f"spool-{tag}.intoto.jsonl"
+    shutil.copyfile(sources[0], bundle)
+    expected = {p.name: digest(p) for p in [*assets, bundle]}
+    # Use only the current run's bundle. No indexing delay or fallback to older attestations.
+    for asset in assets:
+        verify_asset(asset, bundle, sha, expected[asset.name])
+    gate(tag, sha)
+    require(all(digest(output / name) == checksum for name, checksum in expected.items()),
+            "Staged bytes changed after verification.")
+    notes = (
+        f"Built from {REPO}@{sha}.\n\n"
+        f"[Verify the downloads](https://github.com/{REPO}/blob/{sha}/docs/releases.md) "
+        "before installing. This build has GitHub provenance. "
+        "It has no Developer ID notarization, Authenticode signature or in-app update channel."
+    )
+    run("gh", "release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
+        "--target", sha, "--title", f"Spool {tag}", "--notes", notes, *assets, bundle, timeout=300)
+    check_tag(tag, sha)
+    check_draft(tag, expected)
+    print(f"Verified {len(expected)} assets in the unpublished {tag} draft.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="op", required=True)
+    commands.add_parser("gate")
+    commands.add_parser("extract")
+    commands.add_parser("stage").add_argument("target", choices=PLATFORMS)
+    commands.add_parser("assemble")
+    commands.add_parser("draft")
+    args = parser.parse_args()
+    tag = os.environ["SPOOL_RELEASE_TAG"]
+    check_versions(tag, ROOT)
+    sha = check_context(os.environ, run("git", "rev-parse", "HEAD"))
+    checkout = TARGET / "release-checkout"
+    archive = TARGET / "release-source"
+    if args.op == "gate":
+        gate(tag, sha)
+        source(tag, sha, archive)
+    elif args.op == "extract":
+        SourceBuild.unpack(archive / source_name(tag), tag, sha, checkout)
+        check_versions(tag, checkout)
+    elif args.op == "stage":
+        exe = "spool.exe" if PLATFORMS[args.target][0] == "nsis" else "spool"
+        stage(tag, args.target, checkout / "desktop/src-tauri/target/release",
+              checkout / "target/desktop-engine/release" / exe, TARGET / "release-assets")
+    elif args.op == "assemble":
+        assemble(tag, sha, TARGET / "platforms", TARGET / "release-assets")
+    elif args.op == "draft":
+        draft(tag, sha, TARGET)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ReleaseError, SourceError) as error:
+        sys.exit(f"Release stopped. {error}")
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+        sys.exit(f"Release stopped. Missing or malformed release inputs ({type(error).__name__}).")

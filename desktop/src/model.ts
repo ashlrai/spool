@@ -1,0 +1,101 @@
+import type { Job, Reading, Snapshot, Worker, Workspace } from './types'
+
+const providers: Record<string,string> = {
+  codex:'Codex',claude:'Claude',opus:'Claude Opus',fable:'Claude Fable',agy:'Antigravity',grok:'Grok',glm:'GLM',openai:'OpenAI',anthropic:'Anthropic',devin:'Devin',
+  local:'Local model',ollama:'Ollama',search:'Search worker',
+}
+const labels: Record<string,string> = {
+  'google-week':'Google · weekly','google-short':'Google · short window','claude-week':'Claude · weekly','claude-session':'Claude · session',
+  'claude-short':'Claude · 5 hours','devin-pro-day':'Devin Pro · daily','devin-pro-week':'Devin Pro · weekly',
+  'devin-max-week':'Devin Max · weekly','glm-short':'GLM · short window','glm-week':'GLM · weekly',
+  'duet-day':'Claude Duet · daily','duet-week':'Claude Duet · weekly','fable':'Claude Fable','codex-primary':'Codex · primary',
+  'codex-secondary':'Codex · secondary','grok-week':'Grok · weekly','openai-grant':'OpenAI credits','anthropic-grant':'Anthropic credits',
+}
+export function pretty(id:string){return id.replace(/[_-]/g,' ').replace(/^./,s=>s.toUpperCase())}
+export function workerName(id:string){
+  if(Object.hasOwn(providers,id))return providers[id]
+  if(id.startsWith('devin-')&&id.length>6)return 'Devin · '+pretty(id.slice(6))
+  if(id.endsWith('-qwen')&&id.length>5)return 'Qwen · '+pretty(id.slice(0,-5))
+  return id
+}
+export function meterName(id:string){return Object.hasOwn(labels,id)?labels[id]:id}
+export function displayName(ws:Workspace){return ws.name==='pool'?'My factory': /-\d{16,}$/.test(ws.name)?'Practice factory':ws.name}
+export function shortId(id:string){return id.replace(/([a-f0-9]{8})[a-f0-9]{25,}/g,'$1…')}
+export function jobName(id:string){return id.startsWith('find-')?'Repair '+id.slice(5,13):id.startsWith('community-')?'Community · '+id.slice(10):shortId(id)}
+export function formatNum(n:number){return n.toLocaleString('en-US')}
+export function duration(seconds:number):string{
+  const n=Math.max(0,Math.floor(seconds))
+  if(n>=86400)return Math.floor(n/86400)+'d '+Math.floor(n%86400/3600)+'h'
+  if(n>=3600)return Math.floor(n/3600)+'h '+Math.floor(n%3600/60)+'m'
+  if(n>=60)return Math.floor(n/60)+'m'
+  return n+'s'
+}
+export function elapsed(at:number,now:number){return now-at<5?'Just now':duration(now-at)+' ago'}
+export function absolute(at:number|null){return at ? new Date(at*1000).toLocaleString():'Unknown'}
+export function time(at:number){return new Date(at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
+export function until(at:number|null,now:number){return at==null?'—':at<=now?'Due':duration(at-now)}
+export function readingValid(r:Reading,now:number){
+  return !r.error&&!r.expired&&[r.valid_until,r.reset_at,r.expires_at].every(t=>t==null || t>now)
+}
+export function usedPercent(r:Reading,now:number):number|null{
+  if(!readingValid(r,now))return null
+  if(r.observed_remaining_bps!=null)return (10000-r.observed_remaining_bps)/100
+  if(r.kind!=='observed' && r.used!=null && r.limit>0)return Math.min(100,r.used*100/r.limit)
+  return null
+}
+export function percent(value:number|null){
+  if(value===null)return '—'
+  if(value>0 && value<0.01)return '<0.01%'
+  if(value<100 && value>99.99)return '>99.99%'
+  return value.toLocaleString('en-US',{maximumFractionDigits:2})+'%'
+}
+export function readingNote(r:Reading,now:number){
+  if(r.error)return r.error.replace(/ for [\w-]+$/,'').replace(/_/g,' ')
+  if(r.expired)return 'Expired'
+  if(!readingValid(r,now))return 'Refresh needed'
+  if(r.remaining===0)return 'No units left'
+  return r.observed_at?elapsed(r.observed_at,now):'Local ledger'
+}
+export function sortedWindows(s:Snapshot,now:number){
+  return Object.entries(s.windows).sort(([a,x],[b,y])=>Number(usedPercent(x,now)===null)-Number(usedPercent(y,now)===null)||
+    (x.reset_at??x.expires_at??Infinity)-(y.reset_at??y.expires_at??Infinity)||a.localeCompare(b))
+}
+export function currentJobs(s:Snapshot){
+  return s.queue.jobs.filter(j=>j.pool_sha256===s.pool_sha256)
+}
+export function recent(rows:Job[]){return [...rows].sort((a,b)=>b.updated_at-a.updated_at||b.submitted_ns-a.submitted_ns)}
+export function jobState(state:string){
+  if(state==='verified')return 'good'
+  if(['paused','held','uncertain','blocked','interrupted'].includes(state))return 'warn'
+  if(['failed','abandoned'].includes(state))return 'bad'
+  if(state==='running'||state==='queued')return 'blue'
+  return 'dim'
+}
+export function workerState(s:Snapshot,id:string,w:Worker){
+  const active=currentJobs(s).find(j=>j.status==='running'&&(j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id)))
+  if(active)return 'Working'
+  if(w.blocked?.includes('no free slots'))return 'Busy'
+  if(w.blocked?.includes('requires --allow'))return 'Restricted'
+  if(w.observation?.state==='unavailable')return 'Offline'
+  if(w.observation?.state==='unknown')return 'Unknown'
+  if(w.blocked)return 'Blocked'
+  return w.observation?.state==='available'?'Ready':'Eligible'
+}
+export function agentColor(state:string){return state==='Working'||state==='Busy'?'blue':state==='Ready'?'good':state==='Eligible'?'teal':state==='Blocked'?'warn':'dim'}
+export function soloWriters(s:Snapshot){
+  const candidates=new Set(Object.values(s.actions).filter(a=>!a.readers.length).map(a=>a.writer))
+  const order=['codex','opus','fable','claude','agy','grok','glm','local']
+  const score=(id:string)=>order.includes(id)?order.indexOf(id):100
+  return Object.keys(s.workers).filter(id=>candidates.has(id)&&s.workers[id].probe&&s.workers[id].billing!=='api'
+    &&(s.all_in||(!s.workers[id].remote&&s.workers[id].billing==='local'))&&id!=='search')
+    .sort((a,b)=>score(a)-score(b)||a.localeCompare(b))
+}
+export function leaderRouting(s:Snapshot,chosen:string[]|null){
+  const available=soloWriters(s)
+  return chosen===null?available.slice(0,4):chosen.filter(id=>available.includes(id))
+}
+export function nextStatus(s:Snapshot){
+  const q=s.queue
+  return q.stopping?'Draining':q.paused?'Paused':q.consumer_active?(q.counts.running?'Working':'Listening'):'Idle'
+}
+export const views = { overview:'Overview', queue:'Work queue', agents:'Agents', usage:'Usage', changes:'Changes', analytics:'Analytics', compute:'Compute', models:'Models', integrations:'Connections', updates:'Updates', community:'Contribute' } as const

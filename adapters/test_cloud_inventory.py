@@ -1,0 +1,211 @@
+"""Offline probes for version-gated, non-interactive CLI capability discovery."""
+
+from concurrent.futures import TimeoutError as FutureTimeout
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import cloud_inventory as cloud
+
+VERSION = {
+    "codex": "codex-cli 0.179.0", "claude": "2.1.354 (Claude Code)",
+    "devin": "devin 3000.17.27 (42de450d5a72)", "grok": "grok 1.0.116 (d45bc0d81417)",
+}
+ACTIVE = ("agents", "--json", "--setting-sources", "")
+AGENT = {"kind": "interactive", "startedAt": 42, "cwd": "PRIVATE_path", "pid": 123, "status": "busy",
+         "sessionId": "PRIVATE_id", "name": "PRIVATE_name"}
+BACKGROUND = {"kind": "background", "startedAt": 43, "cwd": "PRIVATE_path",
+              "id": "PRIVATE_id2", "state": "blocked"}
+
+
+class InventoryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        (self.root / ".claude").mkdir()
+        self.calls = []
+        for item in (patch.object(cloud, "SEARCH", (self.root,)),
+                     patch.dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root))):
+            item.start()
+            self.addCleanup(item.stop)
+
+    def inspect(self, tool, top, additional=None, version=None):
+        self.calls = []
+        commands = {("--version",): version or VERSION[tool], ("--help",): f"Usage: {tool} [OPTIONS]\n{top}"}
+        commands.update(additional or {})
+
+        def run(binary, argv, cwd, deadline, **kw):
+            self.assertEqual(binary, self.root / tool)
+            self.assertNotEqual(cwd, self.root)
+            if tool == "grok":
+                self.assertEqual(argv[0], "--no-auto-update")
+                argv = argv[1:]
+            self.calls.append(tuple(argv))
+            self.assertIn(tuple(argv), commands, "unexpected command")
+            self.assertTrue(argv[-1] in ("--help", "--version") or tuple(argv) == ACTIVE)
+            if tuple(argv) == ACTIVE:
+                self.assertEqual(kw["profile"], self.root / ".claude")
+            else:
+                self.assertNotIn("profile", kw)
+            result = commands[tuple(argv)]
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        with patch.object(cloud, "executable", return_value=self.root / tool), \
+                patch.object(cloud, "run", side_effect=run):
+            row = cloud.probe(tool, time.monotonic() + 5)
+        self.assertNotIn("PRIVATE", json.dumps(row))
+        self.assertEqual(row["evidence"], sorted(set(row["evidence"])))
+        return row
+
+    def test_modern_codex_exec_and_agents_have_independent_cloud_flags(self):
+        top = "Commands:\n  agents   Command center\n  exec   Run non-interactively\nOptions:\n      --cloud"
+        row = self.inspect("codex", top, {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --cloud\n      --env <ID>\n"
+                               "      --json\n  -o, --output-last-message <FILE>",
+            ("agents", "--help"): "Usage: codex agents [OPTIONS]\n      --cloud",
+        })
+        self.assertEqual(row, {"state":"ok", "cli_version":"0.179.0", "local":True, "cloud":True,
+                               "active_local":None, "evidence":["codex_agents_cloud", "codex_env",
+                               "codex_exec", "codex_exec_cloud", "codex_json", "codex_output_last_message"]})
+        self.assertNotIn(("cloud", "--help"), self.calls)
+        row = self.inspect("codex", top, {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
+            ("agents", "--help"): "Usage: codex agents [OPTIONS]\n      --no-daemon",
+        })
+        self.assertTrue(row["local"])
+        self.assertFalse(row["cloud"])
+
+    def test_legacy_cloud_requires_exact_command_and_exec_subcommand(self):
+        for subcmd, available in (("list", False), ("exec", True)):
+            row = self.inspect("codex", "Commands:\n  cloud    Legacy cloud", {
+                ("cloud", "--help"): f"Usage: codex cloud [OPTIONS]\nCommands:\n  {subcmd}  Task",
+            })
+            self.assertEqual(row["cloud"], available)
+            self.assertFalse(row["local"])
+        self.assertFalse(self.inspect("codex", "Options:\n      --remote <ADDR>")["cloud"])
+
+    def test_claude_remote_control_does_not_assert_remote_compute(self):
+        row = self.inspect("claude", "  -p, --print <input>\n  --remote-control [name]\n  --environment <id>")
+        self.assertEqual(row["evidence"], ["claude_environment", "claude_print", "claude_remote_control"])
+        self.assertFalse(row["cloud"])
+        self.assertTrue(row["local"])
+        self.assertIsNone(row["active_local"])
+
+    def test_claude_json_exposes_only_a_count_of_recognized_active_local_sessions(self):
+        top = "Options:\n  --cloud [description]\n  -p, --print\nCommands:\n  agents [options]  Agents"
+        help_text = "Usage: claude agents [options]\n  --json   Print active sessions\n  --setting-sources <list>"
+        for value, expected in [(json.dumps([AGENT, BACKGROUND]), 2), ("[]", 0),
+                                ('{"sessions":[]}', None), (json.dumps([AGENT, AGENT]), None),
+                                (json.dumps([{**AGENT, "kind":"cloud"}]), None),
+                                (json.dumps([{**BACKGROUND, "state":"done"}]), None),
+                                (json.dumps([{**AGENT, "cloud":True}]), None),
+                                (json.dumps([{**AGENT, "pid":True}]), None),
+                                ('[{"kind":1,"kind":2}]', None), ("[NaN]", None),
+                                (json.dumps([AGENT] * (cloud.MAX_SESSIONS+1)), None), (FutureTimeout(), None)]:
+            row = self.inspect("claude", top, {("agents","--help"):help_text, ACTIVE:value})
+            self.assertEqual(row["active_local"], expected)
+            self.assertTrue(row["cloud"])
+            self.assertIn("claude_agents_json", row["evidence"])
+            self.assertEqual(self.calls.count(ACTIVE), 1)
+
+    def test_missing_count_protocol_or_profile_never_falls_back_to_history(self):
+        top = "Commands:\n  agents [options]"
+        for flags in ("  --all", "  --json", "  --json-schema <spec>\n  --setting-sources <sources>"):
+            row=self.inspect("claude", top, {("agents","--help"):f"Usage: claude agents\n{flags}"})
+            self.assertIsNone(row["active_local"])
+            self.assertNotIn(ACTIVE,self.calls)
+        (self.root / ".claude").rmdir()
+        row = self.inspect("claude", top, {
+            ("agents","--help"):"Usage: claude agents\n  --json\n  --setting-sources <list>",
+        })
+        self.assertIn("claude_agents_json", row["evidence"])
+        self.assertIsNone(row["active_local"])
+        self.assertNotIn(ACTIVE,self.calls)
+
+    def test_devin_checks_help_hierarchy_without_listing_any_blueprints(self):
+        top = "Sessions:\n  cloud    Cloud VM\nOptions:\n      --cloud\n  -p, --print [prompt]"
+        row = self.inspect("devin", top, {
+            ("cloud","--help"):"Usage: devin cloud [OPTIONS]\nCommands:\n  drs   Manage environment setup",
+            ("cloud","drs","--help"):"Usage: devin cloud drs [OPTIONS]\nCommands:\n"
+                                    "  blueprint-list  List blueprints\n  sandbox-create  Start sandbox",
+        })
+        self.assertEqual(row["evidence"],["devin_blueprints","devin_cloud","devin_drs","devin_print"])
+        self.assertIsNone(row["active_local"])
+        self.assertTrue(row["local"] and row["cloud"])
+        row = self.inspect("devin", top, {("cloud","--help"):OSError("PRIVATE_detail")})
+        self.assertEqual(row["evidence"], ["devin_cloud","devin_print"])
+
+    def test_grok_never_probes_unsupported_words_as_prompts(self):
+        top = "Commands:\n  sessions  List sessions\nOptions:\n  -p, --single [prompt]\n"
+        for version, text in [(VERSION["grok"], top + "Commands:\n  cloud  Cloud"),
+                              ("grok 2.0.0", top + "          cloud send is available elsewhere"),
+                              ("grok 2.0.0", "Commands:\n  cloud-beta  Other\nOptions:\n  -p, --single")]:
+            row = self.inspect("grok", text, version=version)
+            self.assertTrue(row["local"])
+            self.assertFalse(row["cloud"])
+            self.assertEqual(self.calls,[("--version",),("--help",)])
+        top += "Commands:\n  cloud  Management"
+        for subcommand, supported in (("list",False), ("send",True)):
+            row=self.inspect("grok", top, {("cloud","--help"):
+                f"Usage: grok cloud [OPTIONS]\nCommands:\n  {subcommand}  Cloud"}, "grok 2.0.0")
+            self.assertEqual(row["cloud"],supported)
+            self.assertNotIn(("cloud","send","--help"),self.calls)
+
+    def test_identity_errors_and_missing_binaries_produce_no_invented_capabilities(self):
+        row = self.inspect("devin","  --cloud",version="PRIVATE_vendor 1.0.0")
+        self.assertEqual(row,cloud.empty("unrecognized"))
+        self.assertEqual(self.calls,[("--version",)])
+        row = self.inspect("claude","",additional={("--help",):"Usage: other\n  --cloud"})
+        self.assertEqual(row,cloud.empty("unrecognized"))
+        row = self.inspect("grok","",version=OSError("PRIVATE_details"))
+        self.assertEqual(row,cloud.empty("failed"))
+        with patch.object(cloud,"MAC",False), patch.object(cloud,"WINDOWS",False):
+            report=cloud.report()
+        self.assertEqual(set(report["providers"]),set(VERSION))
+        self.assertTrue(all(row==cloud.empty("missing") for row in report["providers"].values()))
+
+    def test_computer_use_detection_never_starts_clients(self):
+        for name in ("freefall","noca"):
+            path = self.root / name
+            path.write_bytes(b"never execute")
+            path.chmod(0o700)
+        with patch.object(cloud,"WINDOWS",False), patch.object(cloud,"MAC",True), \
+                patch.object(subprocess,"Popen",side_effect=AssertionError("launched")), \
+                patch.object(Path,"is_file",lambda file: file.parent == self.root
+                    or file==self.root/"Applications/ChatGPT.app/Contents/Info.plist"):
+            self.assertEqual(cloud.computer_use(),{"noca":True,"freefall":True,"chatgpt_desktop":True})
+
+    def test_isolation_omits_provider_keys_and_custom_configuration(self):
+        with patch.dict(os.environ,OPENAI_API_KEY="PRIVATE_key",CLAUDE_CONFIG_DIR="PRIVATE_dir",
+                        ANTHROPIC_API_KEY="PRIVATE_auth",NODE_OPTIONS="PRIVATE_plugin"):
+            env=cloud.environment(self.root)
+        self.assertNotIn("PRIVATE",json.dumps(env))
+        self.assertEqual(env["HOME"],str(self.root))
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"],str(self.root))
+        self.assertEqual(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],"1")
+        with self.assertRaises(cloud.Invalid):
+            cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
+
+    def test_bounded_subprocess_reader_and_invalid_arguments(self):
+        for code, errors in [("print('x'*10000)",cloud.Invalid), ("import sys;sys.exit(4)",OSError),
+                             ("import time;time.sleep(10)",(TimeoutError,FutureTimeout,subprocess.TimeoutExpired))]:
+            with self.assertRaises(errors):
+                cloud.run(sys.executable,["-I","-S","-c",code],self.root,time.monotonic()+1,limit=512)
+        r = subprocess.run([sys.executable,"-I","-S",cloud.__file__,"PRIVATE_prompt"], cwd=self.root,
+                           env=cloud.environment(self.root),capture_output=True, timeout=5, check=False)
+        self.assertNotEqual(r.returncode,0)
+        self.assertFalse(r.stdout)
+        self.assertNotIn(b"PRIVATE",r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

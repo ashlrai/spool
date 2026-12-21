@@ -1,0 +1,238 @@
+"""Use a temporary local bus and a simulated Shortcut. Never contact Messages."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import messages_bus as bus
+
+
+BIN = Path(os.getenv("SPOOL_BIN", "target/debug/spool")).absolute()
+ROUTE = dict(transport="imessage", workspace="local", target="instinct")
+BODY = "PRIVATE_HANDOFF\n\t$HOME 👋 «résumé»\r\n"
+REAL_RUN = subprocess.run
+
+
+class PacketTests(unittest.TestCase):
+    def setUp(self):
+        self.args = SimpleNamespace(id="task", target="instinct", expect_pool="a" * 64,
+                                    expect="b" * 64, spool="/trusted/spool", pool="/trusted/pool.json")
+        self.row = dict(ROUTE, id="task", pool_sha256=self.args.expect_pool, expect=self.args.expect,
+                        version=1, agent="reviewer", text=BODY)
+
+    def test_strict_local_packet(self):
+        invalid = [
+            {"version": True}, {"workspace": "other"}, {"transport": "slack"},
+            {"pool_sha256": "f" * 64}, {"id": "other"}, {"target": "other"},
+            {"agent": "-agent"}, {"expect": "x" * 64}, {"text": "\t \r\n"},
+            {"text": "💡" * 1025}, {"text": "a\x1b"}, {"text": "a\x80"},
+            {"text": []}, {"address": "private"}, {"command": "private"},
+        ]
+        raw = [json.dumps(dict(self.row, **entry)).encode() for entry in invalid]
+        raw.extend([b'{"id":"task",' + json.dumps(self.row).encode()[1:],
+                    b'\xff', b" " * 32768 + json.dumps(self.row).encode()])
+        for data in raw:
+            with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)):
+                with self.assertRaises((bus.Hold, ValueError)):
+                    bus.packet(self.args, "preview")
+
+    def test_no_contact_or_shell_targets(self):
+        for alias in ["-arg", "user@example.invalid", "+15550000", "1234", "A", "  name",
+                      "", "../name", "name;", "a\n", "a/b", "x" * 65]:
+            self.args.target = alias
+            with self.assertRaisesRegex(bus.Hold, "invalid_scope"):
+                bus.bridge(self.args)
+
+    def test_confirmation_cannot_be_omitted_or_abbreviated(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "submit"]
+        with patch.object(bus.subprocess, "run") as runner, redirect_stderr(io.StringIO()) as errors:
+            for flags in [[], ["--confirm", "instinct"], ["--expect", "b" * 64],
+                          ["--expect", "b" * 64, "--con", "instinct"],
+                          ["--expect", "b" * 64, "--confirm", "instinct", "PRIVATE"]]:
+                with self.assertRaises(SystemExit):
+                    bus.main(cmd + flags)
+            runner.assert_not_called()
+            self.assertNotIn("PRIVATE", errors.getvalue())
+
+
+@unittest.skipUnless(BIN.is_file(), "build spool for the offline iMessage bus tests")
+class BridgeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.pool = root / "pool.json"
+        self.pool.write_text(json.dumps(dict(
+            version=1, default="one", groups={"lab": dict(slots=1, limit=8, billing="local")},
+            resources={"test": dict(group="lab", units=1, context_bytes=8096, command=["DO_NOT_RUN"])},
+            actions={"one": dict(writer="test")})))
+        self.scope = self.spool("team init --share-all")["pool_sha256"]
+        packet = root / "members.json"
+        packet.write_text(json.dumps(dict(version=1, agents=[
+            dict(id="reviewer", channel="imessage", role="agent", provider="instinct")])))
+        cmd = ["team", "import", str(packet)]
+        digest = self.spool(cmd)["preview_sha256"]
+        self.spool([*cmd, "--expect", digest])
+        self.spool("bus bind --agent reviewer", ROUTE)
+        self.spool("team send --from operator --to reviewer --id issue", {"text": BODY})
+        self.prefix = ["--spool", str(BIN), "--pool", str(self.pool), "--expect-pool", self.scope,
+                       "--id", "issue", "--target", "instinct"]
+        self.digest = self.spool("bus preview --id issue")["expect"]
+        self.submit = [*self.prefix, "submit", "--expect", self.digest, "--confirm", "instinct"]
+        self.calls = []
+        self.mode = "ok"
+        # Only the test engine may reach the operating system.
+        runner = patch.object(bus.subprocess, "run", side_effect=self.fake)
+        runner.start()
+        self.addCleanup(runner.stop)
+        available = patch.object(bus, "available", return_value=True)
+        available.start()
+        self.addCleanup(available.stop)
+
+    def spool(self, cmd, data=None):
+        args = cmd.split() if isinstance(cmd, str) else cmd
+        process = REAL_RUN([str(BIN), "--pool", str(self.pool), *args], env={}, timeout=10,
+                           input=json.dumps(data) if data else "", capture_output=True, text=True, check=True)
+        return json.loads(process.stdout)
+
+    def fake(self, argv, **opts):
+        if argv[0] == str(BIN):
+            if argv[6] not in ("preview", "claim"):
+                raise AssertionError("unexpected engine operation")
+            out = REAL_RUN(argv, **opts)
+            if self.mode == "lost_claim" and argv[6] == "claim":
+                raise subprocess.TimeoutExpired(argv, 10)
+            if self.mode == "changed_claim" and argv[6] == "claim":
+                out.stdout = json.dumps(dict(json.loads(out.stdout), text="changed")).encode()
+            return out
+        # Read the independent durable state at the simulated OS boundary.
+        self.calls.append((argv, opts, self.spool("bus pending --id issue")))
+        if self.mode == "timeout":
+            raise subprocess.TimeoutExpired(argv, 60, output=b"PRIVATE")
+        if self.mode == "offline":
+            raise FileNotFoundError("PRIVATE")
+        return SimpleNamespace(returncode=int(self.mode == "error"), stdout=b"PRIVATE", stderr=b"PRIVATE")
+
+    def invoke(self, argv, expected_code=0):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = bus.main(argv)
+        self.assertEqual(code, expected_code)
+        self.assertEqual(stderr.getvalue(), "")
+        if argv[-1] != "preview":
+            self.assertNotIn("PRIVATE", stdout.getvalue())
+        return json.loads(stdout.getvalue())
+
+    def test_preview_is_private_and_submit_pipes_only_exact_body_once(self):
+        preview = self.invoke([*self.prefix, "preview"])
+        self.assertEqual(preview["expect"], self.digest)
+        self.assertEqual(preview["text"], BODY)
+        self.assertEqual(preview["shortcut"], "Spool iMessage - instinct")
+        self.assertEqual(self.spool("bus status")["deliveries"], [])
+        self.assertEqual(self.calls, [])
+        with patch.dict(os.environ, {"SPOOL_PRIVATE_TEST": "PRIVATE"}):
+            self.assertEqual(self.invoke(self.submit),
+                             {"state": "submitted", "id": "issue", "shortcut": "completed"})
+        self.assertEqual(len(self.calls), 1)
+        argv, opts, pending = self.calls[0]
+        self.assertEqual(argv, ["/usr/bin/shortcuts", "run", "Spool iMessage - instinct"])
+        self.assertEqual(pending["expect"], self.digest)
+        self.assertEqual(pending["text"], BODY)
+        self.assertEqual(opts["input"], BODY.encode("utf-8"))
+        self.assertEqual(opts["env"], {"PATH": "/usr/bin:/bin"})
+        self.assertEqual(opts["cwd"], "/")
+        self.assertFalse(opts.get("shell"))
+        self.assertEqual(opts["stdout"], subprocess.DEVNULL)
+        self.assertEqual(opts["stderr"], subprocess.DEVNULL)
+        self.assertEqual(opts["timeout"], 60)
+        self.verify_hold()
+
+    def test_mismatches_and_unsupported_os_leave_original_unclaimed(self):
+        for index, change in [(5, "0" * 64), (9, "different"), (12, "f" * 64), (14, "other")]:
+            argv = self.submit.copy()
+            argv[index] = change
+            if index == 9:
+                argv[14] = change
+            self.assertEqual(self.invoke(argv, 2)["state"], "held")
+        with patch.object(bus, "available", return_value=False):
+            self.assertEqual(self.invoke(self.submit, 2)["reason"], "shortcuts_unavailable")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.spool("bus status")["deliveries"], [])
+        self.assertEqual(self.spool("bus preview --id issue")["expect"], self.digest)
+
+    def test_duplicate_operators_racing_cannot_release_twice(self):
+        args = SimpleNamespace(action="submit", id="issue", pool=self.pool, spool=BIN,
+                               expect_pool=self.scope, expect=self.digest, target="instinct", confirm="instinct")
+
+        def submit(_):
+            try:
+                return bus.bridge(args)[0]
+            except bus.Hold:
+                return 2
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            self.assertEqual(sorted(executor.map(submit, range(2))), [0, 2])
+        self.verify_hold()
+
+    def test_withdrawn_sharing_after_review_leaves_no_claim(self):
+        revision = self.spool("team status")["revision"]
+        self.spool(f"team sharing local --revision {revision}")
+        self.assertEqual(self.invoke(self.submit, 2)["reason"], "local_hold")
+        self.assertEqual(self.spool("bus status")["deliveries"], [])
+        self.assertEqual(self.calls, [])
+
+    def test_changed_pool_after_review_leaves_no_claim(self):
+        original = self.pool.read_text()
+        changed = json.loads(original)
+        changed["groups"]["lab"]["limit"] += 1
+        self.pool.write_text(json.dumps(changed))
+        self.assertEqual(self.invoke(self.submit, 2)["reason"], "local_hold")
+        self.pool.write_text(original)
+        self.assertEqual(self.spool("bus status")["deliveries"], [])
+        self.assertEqual(self.calls, [])
+
+    def verify_hold(self, attempts=1):
+        self.assertTrue(self.invoke(self.submit, 2)["check_local_receipt"])
+        self.assertEqual(len(self.calls), attempts)
+        state = self.spool("bus status")
+        self.assertEqual([d["state"] for d in state["deliveries"]], ["submitted"])
+        self.assertNotIn("PRIVATE", json.dumps(state))
+        self.assertEqual(state["routes"][0]["state"], "configured")
+
+    def uncertain(self, mode):
+        self.mode = mode
+        result = self.invoke(self.submit, 2)
+        self.assertEqual(result["state"], "submitted")
+        self.assertEqual(result["shortcut"], "uncertain")
+        self.verify_hold()
+
+    def test_timeout_cannot_replay(self):
+        self.uncertain("timeout")
+
+    def test_spawn_failure_cannot_replay(self):
+        self.uncertain("offline")
+
+    def test_shortcut_failure_cannot_replay(self):
+        self.uncertain("error")
+
+    def test_interrupted_claim_prevents_execution_and_replay(self):
+        self.mode = "lost_claim"
+        self.assertEqual(self.invoke(self.submit, 2)["state"], "claim_uncertain")
+        self.verify_hold(0)
+
+    def test_changed_claim_prevents_execution_and_replay(self):
+        self.mode = "changed_claim"
+        self.assertEqual(self.invoke(self.submit, 2)["state"], "claim_uncertain")
+        self.verify_hold(0)
+
+
+if __name__ == "__main__":
+    unittest.main()

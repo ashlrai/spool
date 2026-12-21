@@ -1,0 +1,506 @@
+//! No real Slack credentials or network. The only Slack interpreter available
+//! to the CLI in these fixtures is an in-process, synthetic service backend.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    process::{Command, Stdio},
+};
+
+const TOKEN: &str = "SPOOL_SLACK_TOKEN";
+const FAKE: &str = "PRIVATE_SYNTHETIC_SLACK_TOKEN";
+const SENDER: &str = "U0000000000";
+const PROBE: &str = r#"
+import os,sys
+assert sys.argv[1:] == ["--probe"]
+assert os.environ["TEST_APPROVED"] == "yes"
+assert not any(k.upper() == "SPOOL_SLACK_TOKEN" for k in os.environ)
+print('{"version":1,"state":"available","evidence":"worker_ready"}')
+"#;
+
+struct Fixture {
+    root: tempfile::TempDir,
+    pool: String,
+    digest: String,
+}
+
+impl Fixture {
+    fn setup() -> Self {
+        let mut f = Self {
+            root: tempfile::tempdir().unwrap(),
+            pool: String::new(),
+            digest: String::new(),
+        };
+        // A concurrent cargo build may relink the original while the adapter
+        // is making a second local CLI call. Exercise a stable installation.
+        fs::copy(env!("CARGO_BIN_EXE_spool"), f.executable()).unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let pool = json!({"version":1,"default":"demo",
+            "groups":{"lab":{"billing":"local","slots":1,"limit":10}},
+            "resources":{"worker":{"group":"lab","command":[python,"-I","-S","-c",PROBE],
+                "probe":true,"units":1,"context_bytes":8192,"env":[TOKEN,"TEST_APPROVED"]}},
+            "actions":{"demo":{"writer":"worker"}}});
+        fs::write(f.root.path().join("pool π.json"), pool.to_string()).unwrap();
+        let scope = f.get("team init --share-all");
+        f.pool = scope["pool_sha256"].as_str().unwrap().to_owned();
+        let packet = json!({"version":1,"agents":[
+            {"id":"room","role":"agent","channel":"slack","provider":"slack"}]});
+        fs::write(f.root.path().join("members.json"), packet.to_string()).unwrap();
+        let preview = f.get("team import members.json");
+        f.get(&format!(
+            "team import members.json --expect {}",
+            preview["preview_sha256"].as_str().unwrap()
+        ));
+        f.write(
+            "bus bind --agent room",
+            json!({"transport":"slack","workspace":"T0000000000","target":"C0000000000"}),
+        );
+        f.write(
+            "team send --from operator --to room --id handoff",
+            json!({"text":"HANDOFF_BODY"}),
+        );
+        f.digest = f.get("bus preview --id handoff")["expect"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        f
+    }
+
+    fn executable(&self) -> std::path::PathBuf {
+        self.root
+            .path()
+            .join(format!("Spool fixture{}", std::env::consts::EXE_SUFFIX))
+    }
+    fn command(&self, args: &str) -> Command {
+        let mut cmd = Command::new(self.executable());
+        cmd.current_dir(self.root.path())
+            .env_remove(TOKEN)
+            .args(["--pool", "pool π.json"])
+            .args(args.split_ascii_whitespace());
+        cmd
+    }
+    fn write(&self, args: &str, data: Value) {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(data.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    fn get(&self, args: &str) -> Value {
+        receipt(self.command(args), 0)
+    }
+    fn slack(&self, action: &str) -> Command {
+        self.slack_for("handoff", action)
+    }
+    fn slack_for(&self, id: &str, action: &str) -> Command {
+        let mut cmd = self.command(&format!(
+            "bus --expect-pool {} slack --id {id} {action}",
+            self.pool
+        ));
+        cmd.env("PATH", self.root.path().join("runtime"))
+            .env("PYTHONPATH", "PRIVATE_OTHER")
+            .env("TEST_APPROVED", "PRIVATE_OTHER")
+            .env("SLACK_BOT_TOKEN", "PRIVATE_OTHER");
+        cmd
+    }
+    fn post(&self) -> String {
+        format!("post --sender {SENDER} --expect {}", self.digest)
+    }
+    fn unclaimed(&self) {
+        assert_eq!(self.get("bus status")["deliveries"], json!([]));
+        assert_eq!(self.get("bus preview --id handoff")["expect"], self.digest);
+    }
+}
+
+fn receipt(mut cmd: Command, code: i32) -> Value {
+    let output = cmd.output().unwrap();
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("PRIVATE"));
+    }
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    if code == 2 {
+        assert!(output.stdout.is_empty());
+        return Value::Null;
+    }
+    assert!(output.stderr.is_empty());
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+fn hold(state: &str) -> Value {
+    json!({"state":state,"check_local_receipt":true})
+}
+
+#[test]
+fn command_and_review_must_be_exact_even_before_a_token_is_present() {
+    let f = Fixture::setup();
+    for action in [
+        "",
+        "post",
+        "post --sender U0000000000",
+        "post --expect digest",
+        "post --sender U0000000000 --expect invalid",
+        "replies --after 123",
+        "replies --after 1800000000.1000000",
+        "check --sender U0000000000",
+        "replies --after 0000000000.000000",
+        "post --sender U0000000000 --expect ABC",
+    ] {
+        receipt(f.slack(action), 2);
+    }
+    for (sender, digest) in [("C0000000000", f.digest.clone()), (SENDER, "A".repeat(64))] {
+        receipt(
+            f.slack(&format!("post --sender {sender} --expect {digest}")),
+            2,
+        );
+    }
+    receipt(
+        f.slack(&format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp 1800000000.1",
+            f.digest
+        )),
+        2,
+    );
+    receipt(f.command("bus slack --id handoff check"), 2);
+    receipt(
+        f.command(&format!(
+            "bus --expect-pool {} slack --id handoff check",
+            "0".repeat(64)
+        )),
+        2,
+    );
+    receipt(
+        f.command(&format!(
+            "bus --expect-pool {} slack --id invalid/id check",
+            f.pool
+        )),
+        2,
+    );
+    f.unclaimed();
+}
+
+#[test]
+fn no_dedicated_authorization_never_starts_python_or_claims_a_message() {
+    let f = Fixture::setup();
+    for action in [
+        "check",
+        &f.post(),
+        "replies",
+        &format!(
+            "reconcile --expect {} --sender {SENDER} --timestamp 1800000000.000100",
+            f.digest
+        ),
+    ] {
+        assert_eq!(receipt(f.slack(action), 1), hold("missing_oauth"));
+    }
+    for token in ["", " ", "invalid token", "a\nb", &"x".repeat(2048)] {
+        let mut cmd = f.slack(&f.post());
+        cmd.env(TOKEN, token);
+        assert_eq!(receipt(cmd, 1), hold("missing_oauth"));
+    }
+    let mut missing_runtime = f.slack(&f.post());
+    missing_runtime.env(TOKEN, FAKE);
+    assert_eq!(receipt(missing_runtime, 1), hold("unavailable"));
+    f.unclaimed();
+}
+
+#[test]
+fn idle_maintenance_and_external_submission_are_mutually_exclusive() {
+    let f = Fixture::setup();
+    let path = f.root.path().join(".spool/software.lock");
+    let writer = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    writer.try_lock().unwrap();
+    let mut cmd = f.slack(&f.post());
+    cmd.env(TOKEN, FAKE);
+    assert_eq!(receipt(cmd, 1), hold("local_hold"));
+    drop(writer);
+    f.unclaimed();
+}
+
+#[test]
+fn an_explicit_worker_environment_cannot_receive_slack_authorization() {
+    let f = Fixture::setup();
+    let mut cmd = f.command("doctor --live");
+    cmd.env(TOKEN, FAKE).env("TEST_APPROVED", "yes");
+    let out = receipt(cmd, 0);
+    assert_eq!(
+        out["resources"]["worker"]["observation"]["evidence"],
+        "worker_ready"
+    );
+    f.unclaimed();
+}
+
+#[cfg(unix)]
+mod simulated {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    // Exercise the exact embedded adapter. Disable network in this interpreter
+    // and replace only the API function with a tiny synthetic Slack workspace.
+    const RUNTIME: &str = r#"
+import json, os, subprocess, sys, time
+from pathlib import Path
+def audit(event, args):
+    if event.startswith('socket.'):
+        raise AssertionError('network disabled')
+sys.addaudithook(audit)
+base = Path(__file__).parent
+mode = (base/'mode').read_text()
+assert sys.argv[1:7] == ['-I','-S','-B','-X','utf8','-c']
+assert all(k not in os.environ for k in ('PYTHONPATH','SLACK_BOT_TOKEN','TEST_APPROVED'))
+assert sys.stdin.buffer.read() == b''
+token = os.environ['SPOOL_SLACK_TOKEN']
+assert token == 'PRIVATE_SYNTHETIC_SLACK_TOKEN' and not any(token in a for a in sys.argv)
+assert not any('HANDOFF_BODY' in a for a in sys.argv)
+script = sys.argv[7]
+sys.argv = ['-c'] + sys.argv[8:]
+assert sys.argv[1::2][:4] == ['--spool','--pool','--expect-pool','--id']
+assert all(Path(sys.argv[i]).is_absolute() for i in (2,4))
+if mode == 'malformed':
+    print(token, file=sys.stderr)
+    print(json.dumps(dict(state='connected', sender='U0000000000', extra=token)))
+    sys.exit()
+if mode == 'unknown':
+    print(json.dumps(dict(state=token, check_local_receipt=True)))
+    sys.exit(2)
+if mode == 'large':
+    print(token*1024)
+    sys.exit()
+if mode == 'stale':
+    print(json.dumps(dict(state='checked', matched=1, more=True, after='1800000000.000003')))
+    sys.exit()
+old_run = subprocess.run
+def local(argv, **kw):
+    assert argv[:6] == [sys.argv[2], '--pool', sys.argv[4], 'bus', '--expect-pool', sys.argv[6]]
+    assert argv[6] in ('preview','claim','pending','thread','deliver','receive')
+    assert 'SPOOL_SLACK_TOKEN' not in kw['env']
+    assert token not in str(argv) and token.encode() not in kw['input']
+    return old_run(argv, **kw)
+subprocess.run = local
+fixture = {'__name__':'offline_fixture'}
+exec(compile(script,'<embedded>','exec'), fixture)
+def api(auth, method, params):
+    assert token == auth
+    with (base/'methods').open('a') as log:
+        log.write(method+'\n')
+    user, channel = 'U0000000000', 'C0000000000'
+    if method == 'auth.test':
+        return dict(team_id='T0000000000', user_id=user)
+    assert params['channel'] == channel
+    if method == 'conversations.info':
+        return dict(channel=dict(id=channel,is_member=True,is_archived=False,is_ext_shared=False))
+    if method == 'chat.postMessage':
+        if sys.argv[8] == 'next':
+            assert params['text']=='FOLLOWUP_BODY' and params['thread_ts']==(base/'submitted').read_text()
+            assert params['reply_broadcast'] is False
+            stamp=f'{int(time.time())}.100002'
+            with (base/'outgoing').open('x') as f:
+                f.write(stamp)
+            if mode=='lost':
+                raise TimeoutError(token)
+            return dict(channel=channel,ts=stamp,message=dict(user=user,text=params['text'],
+                        ts=stamp,thread_ts=params['thread_ts']))
+        assert params['text']=='HANDOFF_BODY'
+        stamp=f'{int(time.time())}.100000'
+        with (base/'submitted').open('x') as f:
+            f.write(stamp)
+        if mode=='lost':
+            raise TimeoutError(token)
+        return dict(channel=channel,ts=stamp,message=dict(user=user,text=params['text'],ts=stamp))
+    stamp=(base/'submitted').read_text()
+    if method == 'conversations.history':
+        assert params['latest']==stamp==params['oldest']
+        return dict(messages=[dict(user=user,text='HANDOFF_BODY',ts=stamp)])
+    assert method == 'conversations.replies' and params['ts']==stamp
+    reply = stamp[:-6]+'100001'
+    if (base/'outgoing').exists():
+        sent = dict(ts=(base/'outgoing').read_text(), thread_ts=stamp, text='FOLLOWUP_BODY', user=user)
+        if 'latest' in params:
+            assert params['latest']==params['oldest']==sent['ts'] and params['inclusive']=='true'
+            return dict(messages=[sent])
+        assert params['oldest']==reply
+        return dict(messages=[sent])
+    if 'oldest' in params:
+        assert params['oldest']==reply and params['inclusive']=='false'
+        return dict(messages=[])
+    return dict(messages=[dict(ts=stamp),dict(ts=reply,thread_ts=stamp,text='HANDOFF_REPLY')],has_more=True)
+fixture['api'] = api
+sys.exit(fixture['main']())
+"#;
+    impl Fixture {
+        fn simulated() -> Self {
+            let f = Self::setup();
+            let dir = f.root.path().join("runtime");
+            fs::create_dir(&dir).unwrap();
+            let python = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .filter(|d| d.is_absolute())
+                .find_map(|d| d.join("python3").canonicalize().ok())
+                .unwrap();
+            symlink(python, dir.join("python3.real")).unwrap();
+            let shim = dir.join("python3");
+            fs::write(
+                &shim,
+                "#!/bin/sh\nexec \"$0.real\" -I -S -B -X utf8 \"$0.py\" \"$@\"\n",
+            )
+            .unwrap();
+            fs::set_permissions(shim, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(dir.join("python3.py"), RUNTIME).unwrap();
+            f
+        }
+        fn call(&self, action: &str, mode: &str, code: i32) -> Value {
+            self.call_for("handoff", action, mode, code)
+        }
+        fn call_for(&self, id: &str, action: &str, mode: &str, code: i32) -> Value {
+            fs::write(self.root.path().join("runtime/mode"), mode).unwrap();
+            let input = self.root.path().join("untrusted-stdin");
+            fs::write(&input, r#"{"text":"PRIVATE_OTHER"}"#).unwrap();
+            let mut cmd = self.slack_for(id, action);
+            cmd.env(TOKEN, FAKE).stdin(fs::File::open(input).unwrap());
+            receipt(cmd, code)
+        }
+        fn attempts(&self) -> usize {
+            fs::read_to_string(self.root.path().join("runtime/methods"))
+                .unwrap()
+                .lines()
+                .filter(|s| *s == "chat.postMessage")
+                .count()
+        }
+    }
+
+    #[test]
+    fn checked_sender_digest_and_pagination_keep_reply_text_local() {
+        let f = Fixture::simulated();
+        assert_eq!(
+            f.call("check", "ok", 0),
+            json!({"state":"connected","sender":SENDER})
+        );
+        assert_eq!(
+            f.call(&f.post().replace(&f.digest, &"0".repeat(64)), "ok", 1),
+            hold("preview_changed")
+        );
+        assert_eq!(
+            f.call(&f.post().replace(SENDER, "U1111111111"), "ok", 1),
+            hold("different_sender")
+        );
+        assert_eq!(f.attempts(), 0);
+        f.unclaimed();
+        let delivered =
+            json!({"version":1,"pool_sha256":f.pool,"id":"handoff","state":"delivered"});
+        assert_eq!(f.call(&f.post(), "ok", 0), delivered);
+        assert_eq!(f.call(&f.post(), "ok", 1), hold("local_hold"));
+        let first = f.call("replies", "ok", 0);
+        let after = first["after"].as_str().unwrap();
+        assert!(after.ends_with(".100001"));
+        assert_eq!(
+            first,
+            json!({"state":"checked","matched":1,"more":true,"after":after})
+        );
+        assert_eq!(f.call("replies", "ok", 0), first);
+        assert_eq!(
+            f.call(&format!("replies --after {after}"), "ok", 0),
+            json!({"state":"checked","matched":0,"more":false,"after":after})
+        );
+        assert_eq!(f.get("bus status")["deliveries"][0]["replies"], 1);
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
+    fn lost_post_can_only_reconcile_using_the_exact_receipt() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        assert_eq!(f.get("bus status")["deliveries"][0]["state"], "submitted");
+        assert_eq!(f.call(&f.post(), "ok", 1), hold("local_hold"));
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            f.digest
+        );
+        assert_eq!(f.call(&reconcile, "ok", 0)["state"], "delivered");
+        assert_eq!(f.get("bus status")["deliveries"][0]["state"], "delivered");
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
+    fn outbound_reply_is_reviewed_separately_and_its_echo_is_not_inbound_mail() {
+        for interrupted in [false, true] {
+            let f = Fixture::simulated();
+            f.call(&f.post(), "ok", 0);
+            let scan = f.call("replies", "ok", 0);
+            let inbound = f.get("team inbox --agent operator");
+            let incoming = inbound["messages"][0]["id"].as_str().unwrap();
+            f.write(
+                &format!("team send --from operator --to room --id next --reply-to {incoming}"),
+                json!({"text":"FOLLOWUP_BODY"}),
+            );
+            let preview = f.get("bus preview --id next");
+            let digest = preview["expect"].as_str().unwrap();
+            assert_eq!(
+                preview["thread"],
+                fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap()
+            );
+            assert_eq!(
+                f.call_for("next", &f.post(), "ok", 1),
+                hold("preview_changed")
+            );
+            let action = format!("post --sender {SENDER} --expect {digest}");
+            let check = format!("replies --after {}", scan["after"].as_str().unwrap());
+            let delivered = if interrupted {
+                assert_eq!(f.call_for("next", &action, "lost", 1), hold("unavailable"));
+                assert_eq!(f.call_for("next", &action, "ok", 1), hold("local_hold"));
+                assert_eq!(f.call(&check, "ok", 1), hold("local_hold"));
+                assert_eq!(
+                    f.get("team inbox --agent operator")["messages"],
+                    inbound["messages"]
+                );
+                let ts = fs::read_to_string(f.root.path().join("runtime/outgoing")).unwrap();
+                let reconcile =
+                    format!("reconcile --sender {SENDER} --expect {digest} --timestamp {ts}");
+                f.call_for("next", &reconcile, "ok", 0)
+            } else {
+                f.call_for("next", &action, "ok", 0)
+            };
+            assert_eq!(
+                delivered,
+                json!({"version":1,"pool_sha256":f.pool,"id":"next","state":"delivered"})
+            );
+            let echo = f.call(&check, "ok", 0);
+            assert_eq!(echo["matched"], 1);
+            assert_eq!(
+                echo["after"],
+                fs::read_to_string(f.root.path().join("runtime/outgoing")).unwrap()
+            );
+            assert_eq!(
+                f.get("team inbox --agent operator")["messages"],
+                inbound["messages"]
+            );
+            assert_eq!(f.attempts(), 2);
+        }
+    }
+
+    #[test]
+    fn arbitrary_output_and_nonadvancing_cursors_are_never_forwarded() {
+        let f = Fixture::simulated();
+        for m in ["unknown", "malformed", "large"] {
+            assert_eq!(f.call("check", m, 1), hold("unavailable"));
+        }
+        assert_eq!(
+            f.call("replies --after 1800000000.000003", "stale", 1),
+            hold("unavailable")
+        );
+        f.unclaimed();
+    }
+}

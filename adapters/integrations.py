@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""Inventory public integration labels, without invoking a model or tool.
+
+  python3 -I -S integrations.py                # standard SDK locations only
+  python3 -I -S integrations.py --refresh      # also ask local CLIs for metadata
+
+Single file so the Rust binary can supply it over stdin. Never echo provider
+diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
+"""
+
+from concurrent.futures import Future, wait
+from contextlib import suppress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import site
+import subprocess
+import sys
+import sysconfig
+import tempfile
+from threading import Thread
+import time
+
+
+WINDOWS = os.name == "nt"
+LIMIT = 16 * 1024 * 1024
+MAX_ITEMS = 128
+MAX_ROWS = 1024
+MAX_PAGES = 16
+LIVE_TIMEOUT = 72
+LOCAL_TIMEOUT = 18
+
+# Only these literal labels may cross the boundary. Match complete public
+# names (including common runtime spellings), never substrings or free text.
+LABELS = """
+adobe-for-creativity agent-sdk-dev airtable apple-music asana ashlr-ao ashlr-stack
+atlassian atlassian-rovo aws azure browser-use canva chrome-devtools claude-code-setup
+claude-md-management cloudflare cloudflare-docs code-review code-simplifier coderabbit
+codex-apps codspeed confluence context7 datadog docker dropbox exa feature-dev figma
+filesystem firecrawl freefall noca skydive frontend-design fullstory game-studio git github gitlab gmail
+google-calendar google-contacts google-docs google-drive google-maps google-sheets
+google-slides google-workspace higgsfield hookify hubspot huggingface jira lexicon linear
+linkedin locus measurably microsoft-sharepoint microsoft-teams miro mongodb neon netlify
+nextjs-devtools notion openai-docs outlook outlook-calendar outlook-email pagerduty
+phantom phantom-review phantom-secrets playwright plugin-dev postgres posthog
+pr-review-toolkit prisma puppeteer pyright-lsp ralph-loop redis rust-analyzer-lsp
+salesforce security-guidance sentry sequential-thinking shopify skill-creator slack
+snowflake-cortex-code sqlite stripe supabase superpowers tavily terraform todoist trello
+twilio typescript-lsp vercel vscode webflow zapier zoom
+""".split()
+ALIASES = {label: label for label in LABELS}
+ALIASES.update(
+    {
+        "googlecalendar": "google-calendar",
+        "gcal": "google-calendar",
+        "googlecontacts": "google-contacts",
+        "googlemail": "gmail",
+        "google-mail": "gmail",
+        "googledocs": "google-docs",
+        "googledrive": "google-drive",
+        "gdrive": "google-drive",
+        "googlesheets": "google-sheets",
+        "googleslides": "google-slides",
+        "googleworkspace": "google-workspace",
+        "hugging-face": "huggingface",
+        "postgresql": "postgres",
+        "openai-developer-docs": "openai-docs",
+        "openaideveloperdocs": "openai-docs",
+        "post-hog": "posthog",
+        "microsoftteams": "microsoft-teams",
+        "chrome-dev-tools": "chrome-devtools",
+        "teams": "microsoft-teams",
+        "sharepoint": "microsoft-sharepoint",
+        "ashlr-locus": "locus",
+        "ashlr-lexicon": "lexicon",
+        "ashlr-phantom": "phantom",
+        "locus-mcp": "locus",
+        "phantom-secrets-mcp": "phantom-secrets",
+        "lexicon-mcp": "lexicon",
+    }
+)
+PYTHON = {
+    "anthropic": "anthropic",
+    "claude_agent_sdk": "claude-agent",
+    "google_genai": "gemini",
+    "mcp": "mcp",
+    "ollama": "ollama",
+    "openai": "openai",
+    "openai_agents": "openai-agents",
+    "xai_sdk": "xai",
+}
+NODE = {
+    "@anthropic-ai/sdk": "anthropic",
+    "@anthropic-ai/claude-agent-sdk": "claude-agent",
+    "@google/genai": "gemini",
+    "@modelcontextprotocol/sdk": "mcp",
+    "ollama": "ollama",
+    "openai": "openai",
+    "@openai/agents": "openai-agents",
+    "@openai/codex-sdk": "codex",
+    "ai": "vercel-ai",
+}
+
+
+class Unsupported(Exception):
+    pass
+
+
+class MethodFailed(Exception):
+    pass
+
+
+def require(value):
+    if not value:
+        raise ValueError()
+
+
+def unique(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs))
+    return result
+
+
+def invalid(_):
+    raise ValueError()
+
+
+def decode(raw):
+    def integer(value):
+        require(len(value) <= 32)
+        return int(value)
+
+    require(len(raw) <= LIMIT)
+    return json.loads(
+        raw.decode("utf-8"), object_pairs_hook=unique, parse_int=integer, parse_constant=invalid
+    )
+
+
+def label(name):
+    if not isinstance(name, str) or not name.isascii() or len(name) > 128:
+        return None
+    return ALIASES.get(re.sub("[ _]", "-", name.lower()))
+
+
+def item(key, *, enabled=None, reachable=None, callable=None, auth="unknown", tools=None):
+    require(all(v is None or type(v) is bool for v in (enabled, reachable, callable)))
+    require(tools is None or type(tools) is int and 0 <= tools <= 65535)
+    return dict(
+        id=key, enabled=enabled, reachable=reachable, callable=callable, auth=auth, tools=tools
+    )
+
+
+def source(state):
+    return dict(state=state, items=[], other=0)
+
+
+def collect(rows, project):
+    require(isinstance(rows, list) and len(rows) <= MAX_ROWS)
+    known, other = {}, 0
+    for row in rows:
+        require(isinstance(row, dict))
+        record = project(row)
+        key = record["id"]
+        if not key:
+            other += 1
+        elif key not in known:
+            known[key] = record
+        else:
+            # Multiple scopes may disagree. Never mix positive evidence from
+            # distinct installations to invent a single working connection.
+            for field, value in record.items():
+                if known[key][field] != value:
+                    known[key][field] = "unknown" if field == "auth" else None
+    require(len(known) <= MAX_ITEMS)
+    return dict(state="ok", items=[known[key] for key in sorted(known)], other=other)
+
+
+def app(row):
+    require(isinstance(row["id"], str))
+    key, name = label(row["id"]), label(row.get("runtimeName"))
+    if name and key and key != name:
+        return item(None)
+    require(type(row["enabled"]) is bool and type(row["callable"]) is bool)
+    require(row["enabled"] or not row["callable"])
+    return item(key or name, enabled=row["enabled"], callable=row["callable"])
+
+
+def mcp(row):
+    require(isinstance(row["name"], str) and isinstance(row["tools"], dict))
+    state = row.get("runtimeStatus")
+    # OAuth or bearer-token presence alone does not attest to a valid login.
+    auth = "signed_out" if row.get("authStatus") == "notLoggedIn" else "unknown"
+    reachable = {"connected": True, "failed": False}.get(state)
+    # The tool list may be cached, including while offline.
+    tools = len(row["tools"]) if row.get("toolsError") is None else None
+    return item(
+        label(row["name"]),
+        enabled=False if state == "disabled" else None,
+        reachable=reachable,
+        auth=auth,
+        tools=tools,
+    )
+
+
+def claude_plugins(raw):
+    def project(row):
+        require(isinstance(row["id"], str))
+        name, _, _market = row["id"].partition("@")
+        return item(label(name), enabled=row.get("enabled"))
+
+    return collect(decode(raw), project)
+
+
+def codex_plugins(result):
+    require(result.get("marketplaceLoadErrors", []) == [])
+    require(isinstance(result["marketplaces"], list) and len(result["marketplaces"]) <= MAX_ROWS)
+    rows = []
+    for market in result["marketplaces"]:
+        require(isinstance(market["plugins"], list))
+        rows.extend(market["plugins"])
+        require(len(rows) <= MAX_ROWS)
+
+    def project(row):
+        require(row["installed"] is True)
+        require(isinstance(row["name"], str) and type(row["enabled"]) is bool)
+        return item(label(row["name"]), enabled=row["enabled"])
+
+    return collect(rows, project)
+
+
+def sdks(labels):
+    return dict(state="ok", items=[item(name) for name in sorted(set(labels))], other=0)
+
+
+def python_sdks():
+    # -S skips site initialization. Resolve the interpreter's own standard
+    # locations without adding them to sys.path, processing .pth or importing SDKs.
+    roots = {
+        sysconfig.get_path("purelib"),
+        sysconfig.get_path("platlib"),
+        site.getusersitepackages(),
+    }
+    return sdks(
+        label
+        for root in roots
+        if root and os.path.isabs(root)
+        for package, label in PYTHON.items()
+        if any(path.is_dir() for path in Path(root).glob(package + "-[0-9]*.dist-info"))
+    )
+
+
+def executable(name):
+    path = shutil.which(name + (".exe" if WINDOWS else ""))
+    if path and os.path.isabs(path):
+        if WINDOWS:
+            path = os.path.realpath(path)
+            if not path.lower().endswith(".exe"):
+                return None
+        return path
+    return None
+
+
+def node_sdks():
+    binary = executable("node")
+    if not binary:
+        return source("missing")
+    # Never run npm, evaluate package.json or crawl a project tree.
+    roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
+    prefix = "node_modules" if WINDOWS else "lib/node_modules"
+    return sdks(
+        label
+        for root in roots
+        for package, label in NODE.items()
+        if ((root if WINDOWS else root.parent) / prefix / package / "package.json").is_file()
+    )
+
+
+def server(child, found):
+    budget = LIMIT
+
+    def send(method, **extra):
+        child.stdin.write(json.dumps(dict(method=method, **extra)).encode() + b"\n")
+        child.stdin.flush()
+
+    def request(method, index, params):
+        nonlocal budget
+        send(method, id=index, params=params)
+        for _ in range(128):
+            raw = child.stdout.readline(budget + 1)
+            budget -= len(raw)
+            require(budget >= 0 and raw.endswith(b"\n"))
+            frame = decode(raw)
+            require(isinstance(frame, dict))
+            if "id" not in frame and isinstance(frame.get("method"), str):
+                continue
+            require(type(frame.get("id")) is int and frame["id"] == index)
+            require("method" not in frame)
+            if "error" in frame:
+                require("result" not in frame and isinstance(frame["error"], dict))
+                if frame["error"].get("code") == -32601:
+                    raise Unsupported()
+                raise MethodFailed()
+            require(isinstance(frame["result"], dict))
+            return frame["result"]
+        raise ValueError()
+
+    client = dict(name="spool", title="Spool", version="1")
+    request("initialize", 1, {"clientInfo": client})
+    send("initialized")
+    # Request only installed snapshots. The marketplace listing command can
+    # scan remote catalogs even without its option to display available entries.
+    for index, (key, method, params, project) in enumerate(
+        (
+            (
+                "codex_apps",
+                "app/installed",
+                {"forceRefresh": True},
+                lambda r: collect(r["apps"], app),
+            ),
+            ("codex_plugins", "plugin/installed", {}, codex_plugins),
+        ),
+        2,
+    ):
+        try:
+            result = request(method, index, params)
+        except Unsupported:
+            found[key] = source("unsupported")
+        except MethodFailed:
+            found[key] = source("failed")
+        else:
+            try:
+                found[key] = project(result)
+            except (KeyError, TypeError, ValueError):
+                found[key] = source("failed")
+
+    params = dict(detail="toolsAndAuthOnly", limit=16)
+    rows, seen = [], set()
+    for index in range(4, 4 + MAX_PAGES):
+        page = request("mcpServerStatus/list", index, params)
+        require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
+        rows.extend(page["data"])
+        cursor = page["nextCursor"]
+        if cursor is None:
+            found["codex_mcp"] = collect(rows, mcp)
+            return
+        require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
+        seen.add(cursor)
+        params["cursor"] = cursor
+    raise ValueError()
+
+
+def task(fn, *args):
+    future = Future()
+
+    def run():
+        try:
+            future.set_result(fn(*args))
+        except Exception as exc:
+            future.set_exception(exc)
+
+    Thread(target=run, daemon=True).start()
+    return future
+
+
+def run_cli(command, cwd, env, deadline, found=None):
+    require(time.monotonic() < deadline)
+    child = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        start_new_session=not WINDOWS,
+        stdin=subprocess.PIPE if found is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+
+    def read():
+        # The reader closes the pipes. Closing from another thread can hang
+        # behind an inherited descriptor even when the direct child exits.
+        with child.stdout:
+            if found is not None:
+                with child.stdin:
+                    return server(child, found)
+            raw = child.stdout.read(LIMIT + 1)
+            require(len(raw) <= LIMIT and child.wait(timeout=1) == 0)
+            return raw
+
+    job = task(read)
+    try:
+        return job.result(timeout=max(0, deadline - time.monotonic()))
+    finally:
+        if child.poll() is None:
+            with suppress(subprocess.TimeoutExpired):
+                child.wait(timeout=0.5)
+        if not WINDOWS and (child.poll() is None or not job.done()):
+            with suppress(OSError):
+                os.killpg(child.pid, signal.SIGKILL)
+        elif child.poll() is None:
+            with suppress(OSError):
+                child.kill()
+        child.wait(timeout=1)
+        wait([job], timeout=0.25)
+
+
+def scan(cli, binary, keys, deadline):
+    rpc = cli == "codex"
+    found = {}
+    try:
+        home = os.environ.get("HOME") or (os.environ.get("USERPROFILE") if WINDOWS else None)
+        require(home and os.path.isabs(home))
+        env = {"HOME": home, "PATH": os.environ["PATH"]}
+        if WINDOWS:
+            env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
+        with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
+            # Older CLIs can mistake an unknown subcommand for a prompt.
+            help_text = run_cli([binary, "--help"], cwd, env, deadline)
+            command = rb"app-server" if rpc else rb"plugin(?:\|plugins)?"
+            if not re.search(rb"(?m)^[ \t]+" + command + rb"[ \t]+\S", help_text):
+                raise Unsupported()
+            if rpc:
+                run_cli([binary, "app-server"], cwd, env, deadline, found)
+            else:
+                cmd = [binary, "plugin", "list"]
+                help_text = run_cli([*cmd, "--help"], cwd, env, deadline)
+                if not re.search(rb"(?m)^[ \t]+--json(?:[ \t]|\r?$)", help_text):
+                    raise Unsupported()
+                found[keys[0]] = claude_plugins(run_cli([*cmd, "--json"], cwd, env, deadline))
+    except Unsupported:
+        for key in keys:
+            found.setdefault(key, source("unsupported"))
+    except Exception:
+        # Never send a provider's error, stderr or paths across this boundary.
+        pass
+    return {key: found.get(key, source("failed")) for key in keys}
+
+
+def inventory(refresh):
+    deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
+    sources = {}
+    jobs = {}
+    for key, probe in (("python_sdks", python_sdks), ("node_sdks", node_sdks)):
+        jobs[(key,)] = task(probe)
+    for cli, keys in (
+        ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
+        ("claude", ("claude_plugins",)),
+    ):
+        binary = executable(cli)
+        if refresh and binary:
+            jobs[keys] = task(scan, cli, binary, keys, deadline)
+        else:
+            for key in keys:
+                sources[key] = source("offline" if binary else "missing")
+
+    wait(jobs.values(), timeout=max(0, deadline - time.monotonic()) + 2)
+    for keys, job in jobs.items():
+        try:
+            result = job.result(timeout=0)
+            if keys[0].endswith("_sdks"):
+                sources[keys[0]] = result
+            else:
+                sources.update(result)
+        except Exception:
+            sources.update({key: source("failed") for key in keys})
+    return dict(version=1, observed_at=int(time.time()), refresh=refresh, sources=sources)
+
+
+def main(args):
+    if args not in ([], ["--refresh"]):
+        print("usage: integrations.py [--refresh]", file=sys.stderr)
+        return 1
+    try:
+        print(json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True))
+        return 0
+    except Exception:
+        print("Integration inventory unavailable.", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

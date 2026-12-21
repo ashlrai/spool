@@ -1,17 +1,37 @@
 # Spool
 
-**Give coding agents a pool of machines, a test to pass, and a budget. Learn which team to send next time.**
+**Give your coding agents a shared queue, a budget and a test to pass.**
 
-Spool is a Rust CLI for macOS and Linux. A single writer can tackle a small
-fix. For harder work, readers on other machines can investigate in parallel
-and hand short findings to the writer. A separate command checks the proposed
-files in a fresh directory. Your checkout stays unchanged.
+Spool coordinates work across local models, subscriptions, promotional
+credits and other computers. Start with one writer or ask several readers
+to investigate in parallel. Spool checks the proposed files in a fresh
+directory and returns a patch. Your checkout stays unchanged.
 
-[First run](#try-it-offline) · [Queue](docs/queue.md) · [Discovery](docs/discovery.md) · [Dependent repairs](docs/advance.md) · [Three Macs](docs/three-macs.md) · [Usage](docs/usage.md) · [All-in](docs/all-in.md) · [Providers](docs/providers.md) · [Agent API](docs/protocol.md) · [Train a planner](training/README.md) · [Design](docs/design.md)
+Use the Rust CLI, the desktop app or an agent over stdio. The same pool
+defines who can work, what each call costs and which limits overlap.
+
+[Try it offline](#try-it-offline) · [Open the desktop app](desktop/README.md) · [Connect an agent](docs/team-mcp.md) · [Start a factory](examples/community/README.md#start-your-own-factory) · [Contribute a test](CONTRIBUTING.md)
+
+![Spool's Agents view shows how one worker connects to its model, computer, account and allowance. A leader conversation is open alongside.](docs/images/topology.png)
+
+*The desktop examples use synthetic accounts and readings.*
+
+## Choose a starting point
+
+| Goal | Where to start |
+| --- | --- |
+| Run locally on macOS, Linux or Windows | [Desktop setup](desktop/README.md) · [Windows CLI](docs/windows.md) · [Verified downloads](docs/releases.md) |
+| Connect a provider or another machine | [Workers](docs/providers.md) · [Local sign-ins](docs/access.md) · [SSH peers](docs/three-macs.md) · [Cloud inventory](docs/cloud-inventory.md) |
+| Share project knowledge and hand work to a teammate | [Team and memory](docs/team.md) · [Agent network](docs/bus.md) · [Leader](docs/lead.md) · [Parallel replies](docs/team-work.md) |
+| Use capacity before it expires | [Usage](docs/usage.md) · [All-in mode](docs/all-in.md) · [Promotional grants](docs/promotions.md) · [Free resets](docs/offers.md) |
+| Keep a queue moving | [Queue](docs/queue.md) · [Discovery](docs/discovery.md) · [Dependent repairs](docs/advance.md) · [Recovery](docs/protocol.md#recover-a-run) |
+| Understand and improve routing | [Analytics](docs/analytics.md) · [Train a planner](training/README.md) · [Evaluate a change](docs/evaluation.md) |
+| Maintain a fleet | [Compute](docs/compute.md) · [Storage](docs/storage.md) · [Provider updates](docs/provider-updates.md) · [Model sources](docs/model-sources.md) |
+| Build an integration | [Assistant skill](docs/agents.md) · [Agent API](docs/protocol.md) · [Integrations](docs/integrations.md) · [Design](docs/design.md) |
 
 ## Try it offline
 
-Use Rust 1.89+ and Python 3.9+. The build downloads Rust dependencies.
+Use Rust 1.89+, Git and Python 3.9+. The build downloads Rust dependencies.
 The demo needs no model, account, daemon or network connection.
 
 ```sh
@@ -50,6 +70,24 @@ These are repeatable examples with rule-based Python workers. The extra
 repairs cost four more calls. The sample is too small to predict live model
 performance. Inspect `spool-demo/trial/report.json` for every pair and
 `spool-demo/trial/active.json` for the selected routes.
+
+## Get a team working together
+
+Run these commands with a trusted pool. The first creates a local team.
+The next two show who can participate and preview eligible project files.
+None of these commands sends a message or starts a model.
+
+```sh
+spool --pool spool-demo/pool.json team init
+spool --pool spool-demo/pool.json team status
+spool --pool spool-demo/pool.json team project .
+```
+
+For your own project, [review and share the context](docs/team.md), then
+connect each assistant with [its own MCP configuration](docs/team-mcp.md).
+The desktop **Agents** view shows the relationships, mailbox and delivery
+receipts. A contact can receive a handoff without gaining permission to run
+a job. When an approved worker answers, check its claims against the evidence.
 
 ## Put expiring capacity to work
 
@@ -277,9 +315,9 @@ final bill or prevent provider-side overage fees.
 Remote and subscription routes can cost money. Uncertain dispatches stay
 reserved until reconciled. See [recovery](docs/protocol.md#recover-a-run).
 
-The current loop improves routing and returns checked candidates. It does
-not merge changes, publish releases, administer accounts or run a public
-multi-tenant cluster.
+The repair loop improves routing and returns checked candidates. You control
+what gets merged or released. Run each pool under a trusted OS account.
+Separate people with different access rights into separate environments.
 
 ## Contribute
 

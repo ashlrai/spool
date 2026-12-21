@@ -1,0 +1,883 @@
+"""Offline fixtures only. No package manager, updater, account or user installation."""
+
+import contextlib
+from concurrent.futures import TimeoutError as FutureTimeout
+import io
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import upkeep as u
+
+
+class UpkeepTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.home = self.root / "home"
+        self.bin = self.home / ".local/bin"
+        self.bin.mkdir(parents=True)
+        self.brew = self.root / "brew"
+        self.paths = patch.multiple(
+            u,
+            PLATFORM="macos",
+            HOME=self.home,
+            MAC_APPS=self.root / "Applications",
+            BREW_ROOTS=(self.brew,),
+        )
+        self.paths.start()
+        self.addCleanup(self.paths.stop)
+        env = patch.dict(os.environ, {"PATH": str(self.bin), "HOME": str(self.home)}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        self.claude = u.Install("claude", "2.1.345", "native", self.bin / "claude")
+        self.grok = u.Install("grok", "1.0.112", "native", self.bin / "grok")
+
+    def cli(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            u.main(list(args))
+        text = out.getvalue()
+        self.assertLess(len(text), 16384)
+        self.assertNotIn("PRIVATE", text)
+        data = json.loads(text)
+        self.assertEqual(set(data), {"version", "platform", "observed_at", "tools"})
+        self.assertEqual(data["version"], 1)
+        for row in data["tools"].values():
+            self.assertEqual(set(row), {"manager", "current", "available", "state", "detail"})
+        return data["tools"]
+
+    def test_invalid_apply_requests_do_nothing_and_never_echo_input(self):
+        for args in (
+            ["--apply"],
+            ["--apply", "--tool", "claude", "--tool", "grok"],
+            ["--tool", "PRIVATE"],
+            ["--tool", "grok", "--expect-current", "1.0.116", "--expect-available", "1.0.117"],
+            ["--apply", "--tool", "grok", "--expect-current", "1.0.116"],
+            ["--apply", "--tool", "grok", "--expect-current", "1.0.116", "--expect-available", "--PRIVATE"],
+            ["--apply", "--tool", "codex", "--expect-current", "0.1.0", "--expect-available", "1;PRIVATE"],
+            ["--app", "--tool", "claude"],
+        ):
+            err = io.StringIO()
+            with (
+                self.subTest(args=args),
+                patch.object(u, "discover") as load,
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as exc,
+            ):
+                u.main(args)
+            self.assertEqual(exc.exception.code, 2)
+            self.assertNotIn("PRIVATE", err.getvalue())
+            load.assert_not_called()
+
+    def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
+        def lookup(tool, _):
+            if tool == "grok":
+                raise OSError("PRIVATE_PATH")
+            return self.claude if tool == "claude" else None
+
+        with (
+            patch.object(u, "discover", side_effect=lookup),
+            patch.object(u, "public") as fetch,
+            patch.object(u, "command") as invoke,
+        ):
+            rows = self.cli()
+        self.assertEqual(tuple(rows), u.NAMES)
+        self.assertEqual(rows["claude"]["state"], "installed")
+        self.assertEqual(rows["grok"]["state"], "unknown")
+        self.assertEqual(rows["codex"]["state"], "missing")
+        fetch.assert_not_called()
+        invoke.assert_not_called()
+
+    def test_cli_expectations_are_checked_before_any_mutation(self):
+        for before, after in [("2.1.344", "2.1.346"), ("2.1.345", "2.1.347")]:
+            with (
+                patch.object(u, "discover", return_value=self.claude),
+                patch.object(u, "release", return_value="2.1.346"),
+                patch.object(u, "apply") as update,
+            ):
+                r = self.cli(
+                    "--tool", "claude", "--apply", "--expect-current", before, "--expect-available", after
+                )
+            self.assertEqual(r["claude"]["detail"], "plan_changed")
+            update.assert_not_called()
+
+    def test_latest_stable_pins_and_inherited_disable(self):
+        with patch.object(u, "public", return_value=b"2.1.352") as release:
+            target = u.release(self.claude, "stable", self.root)
+        release.assert_called_once_with("downloads.claude.ai", "/claude-code-releases/stable")
+        cmd, env = u.prepare(self.claude, target, self.root)
+        self.assertEqual(cmd, [self.claude.path, "install", "2.1.352"])
+        self.assertEqual(env, {"HOME": str(self.home)})
+        with patch.dict(os.environ, {"DISABLE_UPDATES": "1"}), self.assertRaises(u.Refusal):
+            u.prepare(self.claude, target, self.root)
+        for target in ("2.1.345", "2.1.1", "3.0.1"):
+            with self.assertRaises(u.Refusal):
+                u.prepare(self.claude, target, self.root)
+
+    def test_grok_validates_local_identity_channel_and_native_version(self):
+        row = {
+            "installer": "internal",
+            "channel": "stable",
+            "currentVersion": "1.0.112",
+            "latestVersion": "1.0.116",
+            "updateAvailable": True,
+            "error": None,
+        }
+        with patch.object(u, "command", return_value=json.dumps(row).encode()) as probe:
+            target = u.release(self.grok, "latest", self.root)
+        self.assertEqual(probe.call_args.args[0][1:], ["--no-auto-update", "update", "--check", "--json"])
+        cmd, _ = u.prepare(self.grok, target, self.root)
+        self.assertEqual(cmd[1:], ["--no-auto-update", "update", "--version", "1.0.116"])
+        for changes in (
+            {"installer": "brew"},
+            {"channel": "alpha"},
+            {"error": "PRIVATE"},
+            {"currentVersion": "1.0.99"},
+            {"updateAvailable": 1},
+            {"latestVersion": "2.0.1"},
+            {"latestVersion": "../../../PRIVATE"},
+        ):
+            with (
+                patch.object(u, "command", return_value=json.dumps(dict(row, **changes)).encode()),
+                self.assertRaises(u.Refusal),
+            ):
+                u.prepare(self.grok, u.release(self.grok, "latest", self.root), self.root)
+
+    @unittest.skipIf(os.name == "nt", "POSIX native symlinks")
+    def test_grok_downloads_before_and_after_a_native_update(self):
+        folder = self.home / ".grok/downloads"
+        folder.mkdir(parents=True)
+        alias = self.home / ".grok/bin/grok"
+        alias.parent.mkdir()
+        self.grok.path.symlink_to(alias)
+        for name in ("grok-macos-aarch64", "grok-1.0.116-macos-aarch64"):
+            binary = folder / name
+            binary.touch()
+            alias.symlink_to(Path("../downloads") / name)
+            with patch.object(u, "signed"), patch.object(u, "probed", return_value="1.0.116"):
+                self.assertEqual(u.discover("grok", self.root).current, "1.0.116")
+            if name.startswith("grok-1"):
+                with (
+                    patch.object(u, "signed"),
+                    patch.object(u, "probed", return_value="1.0.112"),
+                    self.assertRaises(u.Refusal),
+                ):
+                    u.discover("grok", self.root)
+            alias.unlink()
+
+    def test_nonzero_install_requires_a_verified_postcondition_and_never_replays(self):
+        newer = u.Install("grok", "1.0.116", "native", self.grok.path)
+        with (
+            patch.object(u, "process_images", return_value=["/bin/sh"]),
+            patch.object(u, "discover", side_effect=[self.grok, newer]),
+            patch.object(u, "release", return_value=newer.current) as check,
+            patch.object(u, "command", side_effect=u.Refusal("command_failed")) as launch,
+        ):
+            result = u.apply(self.grok, newer.current)
+        self.assertEqual(
+            (result["state"], result["current"], result["detail"]),
+            ("updated", "1.0.116", "verified_after_nonzero"),
+        )
+        check.assert_called_once()
+        launch.assert_called_once()
+        with (
+            patch.object(u, "discover", return_value=newer),
+            patch.object(u, "release", return_value=newer.current),
+            patch.object(u, "apply") as update,
+        ):
+            row = self.cli(
+                "--apply", "--tool", "grok", "--expect-current", "1.0.112", "--expect-available", "1.0.116"
+            )["grok"]
+        self.assertEqual(row["state"], "current")
+        update.assert_not_called()
+
+    def test_applied_version_is_observed_and_failure_never_retries(self):
+        newer = u.Install("claude", "2.1.354", "native", self.claude.path)
+        for final, error, state in (
+            (newer, None, "updated"),
+            (self.claude, None, "failed"),
+            (None, None, "failed"),
+            (newer, TimeoutError("PRIVATE"), "failed"),
+        ):
+            with (
+                patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+                patch.object(u, "discover", side_effect=[self.claude, final]),
+                patch.object(u, "command", side_effect=error) as launch,
+            ):
+                receipt = u.apply(self.claude, "2.1.354")
+            self.assertEqual(receipt["state"], state)
+            self.assertNotIn("PRIVATE", json.dumps(receipt))
+            self.assertEqual(launch.call_count, 1)
+            self.assertTrue(launch.call_args.kwargs["mutate"])
+        with (
+            patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+            patch.object(u, "discover", return_value=newer),
+            patch.object(u, "command") as launch,
+        ):
+            self.assertEqual(u.apply(self.claude, "2.1.354")["detail"], "plan_changed")
+        launch.assert_not_called()
+
+    def test_unrecognized_cli_location_is_never_run(self):
+        with (
+            patch("shutil.which", return_value=str(self.root / "PRIVATE/bin/claude")),
+            patch.object(u, "command") as launch,
+        ):
+            row = self.cli("--apply", "--tool", "claude")["claude"]
+        self.assertEqual(row["state"], "blocked")
+        launch.assert_not_called()
+
+    def test_older_native_versions_block_update_even_inside_a_signed_bundle(self):
+        versions = self.home / ".local/share/claude/versions"
+        for running in (
+            "claude",
+            self.claude.path,
+            versions / "2.1.126",
+            versions / "bundles/2.1.126@abcdef123456.7834fe12/claude.app/Contents/MacOS/claude",
+        ):
+            with (
+                patch.object(u, "process_images", return_value=[str(running)]),
+                patch.object(u, "discover", return_value=self.claude),
+                patch.object(u, "release", return_value="2.1.354"),
+                patch.object(u, "apply") as apply,
+            ):
+                row = self.cli("--tool", "claude", "--apply")["claude"]
+            self.assertEqual(row["state"], "running")
+            self.assertEqual(row["available"], "2.1.354")
+            apply.assert_not_called()
+
+    def test_desktop_helpers_do_not_block_independent_cli_updates(self):
+        helpers = [
+            str(u.MAC_APPS / "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+            str(u.MAC_APPS / "Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin"),
+        ]
+        for tool, manager, running in (
+            (
+                "codex",
+                "npm",
+                "lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/codex",
+            ),
+            ("devin", "homebrew-cask", "Caskroom/devin-cli/3000.12.32/bin/devin"),
+        ):
+            install = u.Install(tool, "0.172.0", manager, self.brew / "bin" / tool, self.brew)
+            with patch.object(u, "process_images", return_value=helpers):
+                u.ensure_stopped(install, self.root)
+            with (
+                patch.object(u, "process_images", return_value=[*helpers, str(self.brew / running)]),
+                self.assertRaises(u.Refusal),
+            ):
+                u.ensure_stopped(install, self.root)
+
+    def test_process_starting_during_preflight_blocks_the_update(self):
+        with (
+            patch.object(u, "process_images", side_effect=[["/usr/bin/python3"], ["claude"]]),
+            patch.object(u, "discover", return_value=self.claude),
+            patch.object(u, "command") as launch,
+        ):
+            receipt = u.apply(self.claude, "2.1.354")
+        self.assertEqual(receipt["state"], "running")
+        launch.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "macOS app and native symlink layouts")
+    def test_claude_single_binary_and_new_signed_bundle_layout(self):
+        versions = self.home / ".local/share/claude/versions"
+        versions.mkdir(parents=True)
+        for v in ("2.1.346", "2.1.354"):
+            source = versions / v
+            if v == "2.1.354":
+                binary = versions / "bundles/2.1.354@aabbccddeeff.aabbccdd/claude.app/Contents/MacOS/claude"
+                binary.parent.mkdir(parents=True)
+                binary.touch()
+                source.symlink_to(binary)
+            else:
+                source.touch()
+            self.claude.path.symlink_to(source)
+            with patch.object(u, "signed") as sign, patch.object(u, "probed", return_value=v):
+                actual = u.discover("claude", self.root)
+            self.assertEqual(actual.current, v)
+            sign.assert_called_once_with(source.resolve(), *u.SIGNED["claude"], self.root)
+            self.claude.path.unlink()
+        self.claude.path.symlink_to(self.root / "unrelated")
+        (self.root / "unrelated").touch()
+        with patch.object(u, "command") as launch, self.assertRaises(u.Refusal):
+            u.discover("claude", self.root)
+        launch.assert_not_called()
+
+    def test_bundles_require_known_identifiers_and_matching_cask_receipt(self):
+        app = u.MAC_APPS / "Claude Duet.app"
+        folder = app / "Contents"
+        folder.mkdir(parents=True)
+        plist = folder / "Info.plist"
+        raw = {"CFBundleIdentifier": "PRIVATE", "CFBundleShortVersionString": "1.261214"}
+        plist.write_bytes(plistlib.dumps(raw))
+        with self.assertRaises(u.Refusal):
+            u.mac_app("claude-duet")
+        raw["CFBundleIdentifier"] = u.APPS["claude-duet"][1]
+        plist.write_bytes(plistlib.dumps(raw))
+        self.assertEqual(u.mac_app("claude-duet").manager, "app")
+        (self.brew / "Caskroom/claude-duet/1.261210,12345").mkdir(parents=True)
+        receipt = u.mac_app("claude-duet")
+        self.assertEqual(receipt.manager, "homebrew-cask")
+        with self.assertRaises(u.Refusal):
+            u.validate_pair(receipt, "1.261220")
+
+    def test_only_stopped_app_and_exact_cask_can_pass_preflight(self):
+        app = u.Install(
+            "claude-duet",
+            "1.261214",
+            "homebrew-cask",
+            u.MAC_APPS / "Claude Duet.app",
+            self.brew,
+            "1.261214,123",
+        )
+        image = str(app.path / "Contents/MacOS/Aibo").encode()
+        with patch.object(u, "command", return_value=image) as launch:
+            self.assertEqual(u.apply(app, "1.261220")["state"], "running")
+        self.assertEqual(launch.call_count, 1)
+        cask = {
+            "token": "claude-duet",
+            "version": "1.261220,456",
+            "tap": "homebrew/cask",
+            "installed": app.receipt,
+            "sha256": "a" * 64,
+            "artifacts": [
+                {"app": ["Aibo.app"], "target": str(app.path)},
+                {"uninstall": [{"quit": "com.anthropic.aibo.macOS"}]},
+            ],
+        }
+        u.validate_cask(app, cask, "1.261220")
+        for extra in (
+            {"uninstall": [{"quit": "other.app"}]},
+            {"uninstall": [{"delete": "/PRIVATE"}]},
+            {"pkg": "other.pkg"},
+            {"installer": "manual"},
+            {"postflight": None},
+        ):
+            with self.assertRaises(u.Refusal):
+                u.validate_cask(app, dict(cask, artifacts=[*cask["artifacts"], extra]), "1.261220")
+        for changed in (
+            {"tap": "another/cask"},
+            {"version": "1.261211"},
+            {"sha256": "no_check"},
+            {"depends_on": {"formula": ["unapproved"]}},
+        ):
+            with self.assertRaises(u.Refusal):
+                u.validate_cask(app, dict(cask, **changed), "1.261220")
+
+    def test_brew_dry_run_rejects_dependencies_removals_and_changed_versions(self):
+        row = "==> Would upgrade 1 requested outdated package:\ndevin-cli 3000.12.32 -> 3000.17.27"
+        expected = ("devin-cli", "3000.12.32", "3000.17.27")
+        u.validate_brew_plan(row, *expected)
+        for bad in (
+            row + "\nWould uninstall another",
+            row + "\nnode 23 -> 25",
+            row.replace("3000.17.27", "3000.17.22"),
+            row.replace("devin-cli", "claude"),
+        ):
+            with self.assertRaises(u.Refusal):
+                u.validate_brew_plan(bad, *expected)
+
+    def test_cask_manager_must_describe_the_exact_binary(self):
+        path = self.brew / "bin/devin"
+        path.parent.mkdir(parents=True)
+        (self.brew / "bin/brew").touch()
+        install = u.Install("devin", "3000.12.32", "homebrew-cask", path, self.brew, "3000.12.32")
+        info = {
+            "token": "devin-cli",
+            "installed": install.current,
+            "version": "3000.17.27",
+            "tap": "homebrew/cask",
+            "sha256": "a" * 64,
+            "artifacts": [{"binary": ["bin/devin"], "target": str(path)}],
+        }
+        plan = b"==> Would upgrade 1 requested outdated package:\ndevin-cli 3000.12.32 -> 3000.17.27"
+        for valid, overlay in [
+            (True, {}),
+            (False, {"installed": "3000.10.21"}),
+            (False, {"pinned": True}),
+            (False, {"artifacts": [{"binary": ["bin/devin"], "target": "other/devin"}]}),
+        ]:
+            listing = json.dumps({"casks": [dict(info, **overlay)], "formulae": []}).encode()
+            with patch.object(u, "command", side_effect=[b"Homebrew 7.0.1", listing, plan]) as cli:
+                if valid:
+                    argv, env = u.prepare(install, "3000.17.27", self.root)
+                    self.assertEqual(argv, [self.brew / "bin/brew", "upgrade", "--cask", "devin-cli"])
+                    self.assertEqual(env["HOMEBREW_NO_INSTALL_CLEANUP"], "1")
+                    self.assertEqual(env["HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK"], "1")
+                    self.assertIn("--dry-run", cli.call_args.args[0])
+                else:
+                    with self.assertRaises(u.Refusal):
+                        u.prepare(install, "3000.17.27", self.root)
+
+    def test_npm_json_plan_rejects_removals_of_siblings_and_missing_detail(self):
+        root = self.root / "lib/node_modules/@openai/codex"
+        old = {"name": "@openai/codex", "path": str(root), "version": "0.172.0"}
+        new = dict(old, version="0.179.0")
+        nested = {"path": str(root / "node_modules/platform"), "name": "platform", "version": "1.2.3"}
+        plan = {
+            "changed": 1,
+            "change": [{"from": old, "to": new}],
+            "added": 1,
+            "add": [nested],
+            "removed": 0,
+            "remove": [],
+        }
+        args = (root, old["name"], old["version"], new["version"])
+        u.validate_npm_plan(plan, *args)
+        for overlay in (
+            {"removed": 1},
+            {"changed": 0},
+            {"change": []},
+            {"remove": [dict(nested, path=str(root.parent / "other"))], "removed": 1},
+            {"add": [dict(nested, path=str(root / "node_modules/../../other"))]},
+            {"change": [{"from": old, "to": dict(new, version="0.178.0")}]},
+            {"change": [{"from": old, "to": dict(new, name="another")}]},
+            {"remove": [old], "removed": 1},
+        ):
+            with self.assertRaises(u.Refusal):
+                u.validate_npm_plan(dict(plan, **overlay), *args)
+
+    @unittest.skipIf(os.name == "nt", "POSIX npm layout")
+    def test_npm_is_bound_to_the_owning_node_prefix_and_uses_exact_versions(self):
+        npm = self.brew / "lib/node_modules/npm"
+        (npm / "bin").mkdir(parents=True)
+        (npm / "bin/npm-cli.js").touch()
+        (self.brew / "bin").mkdir()
+        (self.brew / "bin/npm").symlink_to(npm / "bin/npm-cli.js")
+        (self.brew / "bin/node").touch()
+        root = self.brew / "lib/node_modules/@openai/codex"
+        install = u.Install("codex", "0.172.0", "npm", self.brew / "bin/codex", self.brew)
+        old = {"name": "@openai/codex", "path": str(root), "version": "0.172.0"}
+        new = dict(old, version="0.179.0")
+        plan = {
+            "changed": 1,
+            "change": [{"from": old, "to": new}],
+            "added": 0,
+            "add": [],
+            "removed": 0,
+            "remove": [],
+        }
+        for rev in ("11.19.1", "10.1.0"):
+            (npm / "package.json").write_text(
+                json.dumps({"name": "npm", "version": rev, "bin": {"npm": "bin/npm-cli.js"}})
+            )
+            preview = b"change @openai/codex 0.172.0 => 0.179.0\n"
+            with patch.object(u, "command", return_value=preview + json.dumps(plan).encode()) as cli:
+                if rev == "11.19.1":
+                    argv, _ = u.prepare(install, "0.179.0", self.root)
+                    self.assertEqual(argv[:2], [self.brew / "bin/node", npm / "bin/npm-cli.js"])
+                    self.assertIn("--ignore-scripts", argv)
+                    self.assertIn("@openai/codex@0.179.0", argv)
+                    self.assertEqual(cli.call_args.args[0], [*argv, "--dry-run"])
+                else:
+                    with self.assertRaises(u.Refusal):
+                        u.prepare(install, "0.179.0", self.root)
+                    cli.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "POSIX umask")
+    def test_shared_npm_umask_changes_only_the_child(self):
+        old = os.umask(0o077)
+        try:
+            args = [sys.executable, "-I", "-S", "-c", "import os;print(oct(os.umask(0)))"]
+            self.assertEqual(u.command(args, self.root, package_files=True), b"0o22")
+            self.assertEqual(u.command(args, self.root), b"0o77")
+        finally:
+            os.umask(old)
+
+    def test_windows_npm_shim_is_only_metadata_and_not_executed(self):
+        prefix = self.home / "AppData/Roaming/npm"
+        package = prefix / "node_modules/@openai/codex"
+        (package / "bin").mkdir(parents=True)
+        (package / "bin/codex.js").touch()
+        (package / "package.json").write_text(
+            json.dumps({"name": "@openai/codex", "bin": {"codex": "bin/codex.js"}, "version": "0.172.0"})
+        )
+        shim = prefix / "codex.cmd"
+        shim.write_text(r'"%dp0%\node_modules\@openai\codex\bin\codex.js"')
+        with (
+            patch.object(u, "PLATFORM", "windows"),
+            patch("shutil.which", return_value=str(shim)),
+            patch.object(u, "command") as execute,
+        ):
+            self.assertEqual(u.discover("codex", self.root).manager, "npm")
+            shim.write_text("unexpected")
+            with self.assertRaises(u.Refusal):
+                u.discover("codex", self.root)
+        execute.assert_not_called()
+
+    def test_system_desktop_versions_do_not_compare_against_macos_casks(self):
+        app = u.Install("chrome", "159.0.8154.113", "system", Path("Google Chrome"))
+        for host in ("windows", "linux"):
+            with (
+                patch.object(u, "PLATFORM", host),
+                patch.object(u, "discover", return_value=app),
+                patch.object(u, "public") as fetch,
+                patch.object(u, "command") as launch,
+            ):
+                row = self.cli("--apply", "--tool", "chrome")["chrome"]
+            self.assertEqual(row["state"], "manual")
+            self.assertIsNone(row["available"])
+            fetch.assert_not_called()
+            launch.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "POSIX child environment")
+    def test_commands_isolate_home_environment_stdin_and_stdout(self):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "PRIVATE", "NODE_OPTIONS": "PRIVATE"}):
+            data = u.command(
+                [
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-c",
+                    "import os,sys;print(os.getenv('HOME'),os.getenv('OPENAI_API_KEY'),os.getenv('NODE_OPTIONS'),len(sys.stdin.read()))",
+                ],
+                self.root,
+            )
+        self.assertEqual(data, f"{self.root} None None 0".encode())
+        with self.assertRaises(u.Refusal):
+            u.command([sys.executable, "-I", "-S", "-c", "print('x' * 2000000)"], self.root)
+        with self.assertRaises((FutureTimeout, subprocess.TimeoutExpired)):
+            u.command(
+                [sys.executable, "-I", "-S", "-c", "import time;time.sleep(15)"], self.root, timeout=0.1
+            )
+
+    def test_malformed_metadata_fails_closed(self):
+        for data in (b'{"a":1,"a":2}', b'{"error":"PRIVATE"}', b"[]", b"x" * (u.LIMIT + 1)):
+            with self.assertRaises(u.Refusal):
+                u.decode(data)
+        tool = u.Install("codex", "0.172.0", "npm", self.bin / "codex")
+        with (
+            patch.object(u, "public", return_value=b'{"name":"@fake/codex","version":"0.177.0"}'),
+            self.assertRaises(u.Refusal),
+        ):
+            u.release(tool, "latest", self.root)
+
+    def test_disabled_or_deprecated_packages_are_manual_before_apply(self):
+        gemini = u.Install("gemini", "0.73.0", "homebrew-formula", self.bin / "gemini", self.brew, "0.73.0")
+        for flag in ("disabled", "deprecated"):
+            meta = {
+                "name": "gemini-cli",
+                "tap": "homebrew/core",
+                "versions": {"stable": "0.74.0"},
+                flag: True,
+            }
+            with (
+                self.subTest(flag=flag),
+                patch.object(u, "discover", return_value=gemini),
+                patch.object(u, "public", return_value=json.dumps(meta).encode()),
+                patch.object(u, "apply") as apply,
+            ):
+                for mode in ("--check", "--apply"):
+                    result = self.cli(mode, "--tool", "gemini")["gemini"]
+                    self.assertEqual((result["state"], result["detail"]), ("manual", "unsupported_package"))
+                apply.assert_not_called()
+
+    def test_native_catalog_requires_exact_architecture_url_and_checksum(self):
+        app = u.Install("grok-bot", "1.13.0", "app", u.MAC_APPS / "Grok Bot.app")
+        meta = {
+            "version": "1.14.0",
+            "url": "https://downloads.cursor.com/sand/stable/darwin-arm64/1.14.0/Grok_Bot_1.14.0.dmg",
+            "sha256": "e" * 64,
+        }
+        with patch.object(u.platform, "machine", return_value="arm64"):
+            self.assertEqual(u.package_source(app, "1.14.0", meta)[0], "downloads.cursor.com")
+            for edit in [
+                {"version": "1.14.1"},
+                {"url": meta["url"].replace("cursor.com", "cursor.com.example")},
+                {"url": meta["url"].replace("stable", "beta")},
+                {"url": meta["url"].replace("arm64", "x64")},
+                {"sha256": "no_check"},
+                {"variations": {"older": dict(meta, sha256="f" * 64)}},
+                {"depends_on": {"formula": ["other"]}},
+            ]:
+                with self.subTest(edit=edit), self.assertRaises(u.Refusal):
+                    u.package_source(app, "1.14.0", dict(meta, **edit))
+        with patch.object(u.platform, "machine", return_value="x86_64"), self.assertRaises(u.Refusal):
+            u.package_source(app, "1.14.0", meta)
+
+    def test_fetch_rejects_wrong_digest_redirect_or_unbounded_length(self):
+        source = ("downloads.claude.ai", "/fake.zip", "d" * 64)
+        for i, (code, size) in enumerate([(200, 3), (302, 3), (200, u.MAX_ARCHIVE + 1), (200, 0)]):
+            with patch.object(u.http.client, "HTTPSConnection") as http:
+                response = http.return_value.getresponse.return_value
+                response.status = code
+                response.getheader.return_value = str(size)
+                response.read.return_value = b"bad"
+                with self.assertRaises(u.Refusal):
+                    u.fetch_package(source, self.root / f"target-{i}", u.time.monotonic() + 10)
+                if code != 200 or size != 3:
+                    response.read.assert_not_called()
+                http.return_value.close.assert_called_once()
+
+    def test_rejects_archive_escape_or_writes_through_links(self):
+        import zipfile
+
+        archive = self.root / "payload"
+        for member in ("dist-package/../out", "dist-package/x/../../out", "/tmp/out", "another/bin"):
+            with self.subTest(member=member):
+                with u.tarfile.open(archive, "w:gz") as tar:
+                    tar.addfile(u.tarfile.TarInfo(member))
+                with self.assertRaises(u.Refusal):
+                    u.extract_cursor(archive, self.root / "stage")
+        for target in ("../outside", "inside"):
+            link = zipfile.ZipInfo("Claude.app/link")
+            link.external_attr = 0o120777 << 16
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr(link, target)
+                z.writestr("Claude.app/link/payload", b"bad")
+            with self.assertRaises(u.Refusal):
+                u.validate_zip(archive, "Claude.app")
+
+    def test_grok_dmg_reads_only_its_private_mount_and_always_detaches(self):
+        stage = self.root / "stage"
+        stage.mkdir()
+        mount = stage / "volume"
+        install = u.Install("grok-bot", "1.13.0", "app", u.MAC_APPS / "Grok Bot.app")
+
+        def command(argv, *args, **kwargs):
+            if argv[1] == "attach":
+                self.assertTrue({"-readonly", "-nobrowse", "-noautoopen"} <= set(argv))
+                (mount / "Grok Bot.app").mkdir()
+                return plistlib.dumps({"system-entities": [{"mount-point": str(mount)}]})
+            if argv[0] == "/usr/bin/ditto":
+                raise u.Refusal("copy_failed")
+            self.assertEqual(argv, ["/usr/bin/hdiutil", "detach", mount])
+
+        with (
+            patch.object(u, "command", side_effect=command) as call,
+            patch.object(Path, "is_mount", return_value=True),
+        ):
+            with self.assertRaisesRegex(u.Refusal, "copy_failed"):
+                u.stage_app(install, self.root / "image", stage, self.root)
+            self.assertEqual(call.call_count, 3)
+
+    @staticmethod
+    def rename_fixture(src, dst, *, swap):
+        if sys.platform == "darwin":
+            return u.rename_macos(src, dst, swap=swap)
+        if swap:
+            tmp = src.with_name("exchange")
+            dst.rename(tmp)
+            src.rename(dst)
+            tmp.rename(src)
+        else:
+            if os.path.lexists(dst):
+                raise u.Refusal("rename_failed")
+            src.rename(dst)
+
+    @contextlib.contextmanager
+    def package_fixture(self, fetch):
+        with (
+            patch.object(u, "catalog", return_value={}),
+            patch.object(u, "package_source", return_value=("example.com", "/never", "c" * 64)),
+            patch.object(u, "fetch_package", side_effect=fetch),
+            patch.object(u, "process_images", return_value=["/bin/unrelated"]) as images,
+            patch.object(u, "command", return_value=b"Enrolled via DEP: No\nMDM enrollment: No"),
+            patch.object(
+                u, "rename_macos", u.rename_macos if sys.platform == "darwin" else self.rename_fixture
+            ),
+        ):
+            yield images
+
+    def cursor_fixture(self):
+        current = "2026.11.05-86047df"
+        target = "2026.12.15-99da7c2"
+        versions = self.home / ".local/share/cursor-agent/versions"
+        folder = versions / current
+        folder.mkdir(parents=True)
+        for name in ("index.js", "node", "cursor-agent", "package.json"):
+            file = folder / name
+            file.write_text(
+                '{"name":"@anysphere/agent-cli-runtime"}' if name == "package.json" else "fixture"
+            )
+            file.chmod(0o755)
+        for name in ("agent", "cursor-agent"):
+            (self.bin / name).symlink_to(folder / "cursor-agent")
+
+        def fetch(source, archive, deadline):
+            with u.tarfile.open(archive, "w:gz") as tar:
+                tar.add(folder, arcname="dist-package")
+
+        return u.discover("cursor-cli", self.root), target, fetch
+
+    @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
+    def test_cursor_replaces_only_owned_matching_launchers_and_keeps_old_package(self):
+        install, target, fetch = self.cursor_fixture()
+        old = install.path.resolve()
+        with self.package_fixture(fetch), patch.object(u, "probed", return_value=target):
+            result = u.apply(install, target)
+        self.assertEqual((result["state"], result["current"]), ("updated", target), result)
+        self.assertTrue(old.exists())
+        self.assertEqual(install.path.resolve().parent.name, target)
+        self.assertEqual((self.bin / "agent").resolve(), install.path.resolve())
+        self.assertFalse((self.bin / ".spool-recovery-cursor-cli").exists())
+
+    @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
+    def test_cursor_verification_failure_restores_both_links_without_touching_other_files(self):
+        install, target, fetch = self.cursor_fixture()
+        old = install.path.resolve()
+        with self.package_fixture(fetch), patch.object(u, "probed", return_value="wrong"):
+            result = u.apply(install, target)
+        self.assertEqual((result["state"], result["detail"]), ("failed", "restored_previous"), result)
+        self.assertEqual(install.path.resolve(), old)
+        self.assertEqual((self.bin / "agent").resolve(), old)
+        self.assertFalse((old.parent.parent / target).exists())
+
+    @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
+    def test_cursor_does_not_repoint_a_different_agent_or_managed_device(self):
+        install, target, fetch = self.cursor_fixture()
+        with patch.object(u, "command", return_value=b"Enrolled via DEP: No\nMDM enrollment: Yes"):
+            with self.assertRaisesRegex(u.Refusal, "managed_installation"):
+                u.mac_policy(install, self.root)
+        alias = self.bin / "agent"
+        alias.unlink()
+        alias.symlink_to(self.root)
+        with self.package_fixture(fetch), patch.object(u, "fetch_package") as download:
+            result = u.apply(install, target)
+            download.assert_not_called()
+        self.assertEqual(result["detail"], "launcher_mismatch")
+        self.assertEqual(alias.resolve(), self.root)
+        self.assertEqual(install.path.resolve().parent.name, install.current)
+
+    @unittest.skipIf(os.name == "nt", "macOS app layouts")
+    def test_staged_app_rechecks_running_processes_before_exchange(self):
+        app = u.MAC_APPS / "Claude.app"
+        tool = "claude-desktop"
+        target = "19.2.0"
+
+        def bundle(folder, v):
+            (folder / "Contents").mkdir(parents=True)
+            meta = {"CFBundleIdentifier": u.APPS[tool][1], "CFBundleShortVersionString": v}
+            (folder / "Contents/Info.plist").write_bytes(plistlib.dumps(meta))
+            return folder
+
+        bundle(app, "19.1.0")
+        install = u.discover(tool, self.root)
+        for running in (True, False):
+            with (
+                self.subTest(running=running),
+                self.package_fixture(lambda *_: None) as images,
+                patch.object(
+                    u, "stage_app", side_effect=lambda i, a, s, c: bundle(s / "Claude.app", target)
+                ),
+                patch.object(u, "check_bundle") as validate,
+            ):
+                if running:
+                    images.side_effect = [["/bin/other"], [str(app / "Contents/MacOS/Claude")]]
+                result = u.apply(install, target)
+                self.assertEqual(result["state"], "running" if running else "updated", result)
+                self.assertEqual(validate.call_count, 1 if running else 2)
+                self.assertEqual(
+                    u.discover(tool, self.root).current, install.current if running else target
+                )
+
+    @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
+    def test_uncertain_replacement_keeps_old_links_and_blocks_replay(self):
+        install, target, fetch = self.cursor_fixture()
+        old = install.path.resolve()
+        with self.package_fixture(fetch) as images, patch.object(u, "probed", return_value="wrong"):
+            images.side_effect = [["/bin/other"], ["/bin/other"], [str(install.path)]]
+            result = u.apply(install, target)
+        self.assertEqual(result["detail"], "recovery_required", result)
+        marker = self.bin / ".spool-recovery-cursor-cli"
+        self.assertEqual((marker / "cursor-agent").resolve(), old)
+        self.assertEqual((marker / "agent").resolve(), old)
+        with patch.object(u, "public") as public, patch.object(u, "apply") as update:
+            result = self.cli("--apply", "--tool", "cursor-cli")["cursor-cli"]
+            self.assertEqual((result["state"], result["detail"]), ("blocked", "recovery_required"))
+            update.assert_not_called()
+            public.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "macOS app and symlink ownership")
+    def test_native_ownership_permissions_and_operator_controls(self):
+        install, _, _ = self.cursor_fixture()
+        with (
+            patch.object(u.os, "getuid", return_value=os.getuid() + 1),
+            self.assertRaisesRegex(u.Refusal, "permissions_mismatch"),
+        ):
+            u.cursor_links(install)
+        with (
+            patch.dict(os.environ, {"DISABLE_UPDATES": "1"}),
+            self.assertRaisesRegex(u.Refusal, "updates_disabled"),
+        ):
+            u.mac_policy(install, self.root)
+        install.path.resolve().chmod(0o775)
+        with self.assertRaisesRegex(u.Refusal, "permissions_mismatch"):
+            u.cursor_links(install)
+        app = u.Install("claude-desktop", "19.1.0", "app", u.MAC_APPS / "Claude.app")
+        for image in ("Claude Helper (Renderer)", "/Caches/com.anthropic.claudefordesktop.ShipIt/ShipIt"):
+            with (
+                patch.object(u, "process_images", return_value=[image]),
+                self.assertRaisesRegex(u.Refusal, "process_running"),
+            ):
+                u.ensure_stopped(app, self.root)
+
+    @unittest.skipIf(os.name == "nt", "macOS app layout")
+    def test_bundle_gatekeeper_and_exact_version_are_required(self):
+        app = u.MAC_APPS / "Claude.app"
+        executable = app / "Contents/MacOS/Claude"
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b"fixture")
+        (app / "Contents/Info.plist").write_bytes(
+            plistlib.dumps(
+                {
+                    "CFBundleExecutable": "Claude",
+                    "CFBundleShortVersionString": "19.1.0",
+                    "CFBundleIdentifier": u.APPS["claude-desktop"][1],
+                }
+            )
+        )
+        with patch.object(u, "command", side_effect=[b"", b"", u.Refusal("gatekeeper_failed")]) as command:
+            with self.assertRaisesRegex(u.Refusal, "gatekeeper_failed"):
+                u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
+            self.assertEqual(command.call_args.args[0][0], "/usr/sbin/spctl")
+            self.assertIn("Q6L2SF6YDW", " ".join(map(str, command.call_args_list[0].args[0])))
+        with patch.object(u, "command") as command, self.assertRaises(u.Refusal):
+            u.check_bundle(app, "claude-desktop", "20.0.0", self.root)
+        command.assert_not_called()
+        with patch.object(u, "command", side_effect=[b"", b"", FutureTimeout()]) as command:
+            with self.assertRaisesRegex(u.Refusal, "preflight_timeout"):
+                u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
+            self.assertEqual(command.call_args.args[0][0], "/usr/sbin/spctl")
+            self.assertEqual(command.call_args.kwargs["timeout"], 75)
+
+    @unittest.skipIf(os.name == "nt", "POSIX directory permissions")
+    def test_private_stage_inherits_only_installed_group_and_rechecks_identity(self):
+        stage = self.root / "stage"
+        stage.mkdir(mode=0o700)
+        marker = u.fingerprint(stage)
+        group = max(os.getgroups() + [os.getgid(), marker[3]]) + 1
+        with patch.object(os, "fchown") as change:
+            u.prepare_directory_group(stage, marker, marker[3])
+            with self.assertRaisesRegex(u.Refusal, "permissions_mismatch"):
+                u.prepare_directory_group(stage, marker, group)
+            change.assert_not_called()
+        with patch.object(os, "getgroups", return_value=[group]), patch.object(os, "fchown") as change:
+            with self.assertRaisesRegex(u.Refusal, "permissions_mismatch"):
+                u.prepare_directory_group(stage, marker, group)
+            self.assertEqual(change.call_args.args[1:], (-1, group))
+            change.reset_mock()
+            expected = (*marker[:3], group, marker[4])
+            with patch.object(u, "fingerprint", return_value=expected):
+                u.prepare_directory_group(stage, marker, group)
+            self.assertEqual(change.call_count, 1)
+            change.reset_mock()
+            stage.chmod(0o755)
+            with self.assertRaisesRegex(u.Refusal, "plan_changed"):
+                u.prepare_directory_group(stage, u.fingerprint(stage), group)
+            stage.rename(stage.with_name("prior"))
+            stage.mkdir(mode=0o700)
+            with self.assertRaisesRegex(u.Refusal, "plan_changed"):
+                u.prepare_directory_group(stage, marker, group)
+            change.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
