@@ -205,6 +205,7 @@ impl Unavailable {
                 MeterFailure {
                     at: self.observed_at,
                     passive: true,
+                    disabled: false,
                 },
             );
         }
@@ -228,18 +229,78 @@ pub fn unavailable(pool: &Pool, state: &Path) -> Result<Value> {
     Ok(json!({"version":1,"observed_at":report.observed_at,"unavailable":report.windows}))
 }
 
-fn fetch(c: &Collector) -> Result<Sample> {
+// A CLI may explicitly disable a sibling without giving it a reset
+// when another limit is exhausted. This form is collector-only. The
+// passive observation protocol still requires a complete set of readings.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Collected {
+    version: u8,
+    observed_at: u64,
+    #[serde(deserialize_with = "unique_map")]
+    windows: Map<Reading>,
+    #[serde(default)]
+    disabled_windows: Vec<String>,
+}
+
+impl Collected {
+    fn validate(&self, c: &Collector, start: u64) -> Result<()> {
+        let all: BTreeSet<_> = self.windows.keys().chain(&self.disabled_windows).collect();
+        ensure!(
+            self.version == 1
+                && self.observed_at >= start
+                && self.windows.len() + self.disabled_windows.len() == c.windows.len()
+                && c.windows.iter().all(|id| all.contains(id))
+                && (self.disabled_windows.is_empty()
+                    || self.windows.values().any(|r| r.remaining_bps == 0)),
+            "collector snapshot mismatch"
+        );
+        Ok(())
+    }
+
+    fn apply(self, pool: &Pool, ledger: &mut Ledger, at: u64, before: &Ledger) -> Result<()> {
+        for id in &self.disabled_windows {
+            ensure!(
+                before.usage.revision(id) == ledger.usage.revision(id)
+                    && before.failures.get(id) == ledger.failures.get(id)
+                    && ledger
+                        .usage
+                        .observed_at(id)
+                        .is_none_or(|t| t <= self.observed_at)
+                    && ledger
+                        .failures
+                        .get(id)
+                        .is_none_or(|f| f.at <= self.observed_at && !f.passive),
+                "disabled window changed during collection"
+            );
+        }
+        Sample {
+            version: self.version,
+            observed_at: self.observed_at,
+            windows: self.windows,
+        }
+        .apply(pool, ledger, at, Some(before))?;
+        for id in self.disabled_windows {
+            ledger.block_window(
+                &id,
+                MeterFailure {
+                    at,
+                    passive: false,
+                    disabled: true,
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+fn fetch(c: &Collector) -> Result<Collected> {
     let wd = tempfile::tempdir()?;
     let start = now();
     let result = transport::invoke(&c.command, wd.path(), &[], 20_000, MAX_BYTES, &c.env)?;
     ensure!(result.success, "collector unavailable");
-    let sample = Sample::parse(&result.stdout)?;
-    ensure!(
-        sample.observed_at >= start
-            && sample.windows.len() == c.windows.len()
-            && c.windows.iter().all(|id| sample.windows.contains_key(id)),
-        "collector snapshot mismatch"
-    );
+    let sample: Collected = parse(&result.stdout)?;
+    sample.validate(c, start)?;
     Ok(sample)
 }
 
@@ -253,7 +314,7 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector) -> Result<bool> {
     let mut applied = false;
     change(state, |ledger| {
         let at = now();
-        applied = sample.is_some_and(|s| s.apply(pool, ledger, at, Some(&before)).is_ok());
+        applied = sample.is_some_and(|s| s.apply(pool, ledger, at, &before).is_ok());
         if !applied {
             for key in &collector.windows {
                 // Preserve any result committed while this poll was running.
@@ -262,7 +323,14 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector) -> Result<bool> {
                     && before.failures.get(key) == ledger.failures.get(key)
                     && ledger.failures.get(key).is_none_or(|f| f.at < at)
                 {
-                    ledger.block_window(key, MeterFailure { at, passive: false });
+                    ledger.block_window(
+                        key,
+                        MeterFailure {
+                            at,
+                            passive: false,
+                            disabled: false,
+                        },
+                    );
                 }
             }
         }
@@ -274,12 +342,55 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector) -> Result<bool> {
 /// Poll up to four sources concurrently. Each source commits all its windows
 /// together, and the capacity lock never spans a command or a thread join.
 pub fn refresh(pool: &Pool, state: &Path) -> Result<Map<bool>> {
+    collect(pool, state, pool.collectors.iter().collect())
+}
+
+/// Reconcile measured balances before planning more work. A call can use
+/// much more than its dispatch estimate. Defer recording an active group's
+/// counter until the provider has had a chance to finish the call.
+pub fn refresh_queue(
+    pool: &Pool,
+    state: &Path,
+    ledger: &Ledger,
+    observed: &mut Map<u64>,
+    full: bool,
+) -> Result<bool> {
+    let busy: BTreeSet<_> = ledger.pending.values().flat_map(|r| &r.groups).collect();
+    let mut changed = BTreeSet::new();
+    for (group, spent) in &ledger.spent {
+        if busy.contains(group) || observed.get(group) == Some(spent) {
+            continue;
+        }
+        observed.insert(group.clone(), *spent);
+        changed.insert(group);
+    }
+    if full {
+        return Ok(!refresh(pool, state)?.is_empty());
+    }
+    if changed.is_empty() {
+        return Ok(false);
+    }
+    let mut windows = BTreeSet::new();
+    for (key, worker) in &pool.resources {
+        if changed.contains(&worker.group) {
+            windows.extend(ledger.usage.windows(pool, key)?);
+        }
+    }
+    let sources = pool
+        .collectors
+        .iter()
+        .filter(|(_, c)| c.windows.iter().any(|id| windows.contains(id)))
+        .collect();
+    Ok(!collect(pool, state, sources)?.is_empty())
+}
+
+fn collect(pool: &Pool, state: &Path, sources: Vec<(&String, &Collector)>) -> Result<Map<bool>> {
     let mut outcomes = Map::new();
-    if pool.collectors.is_empty() {
+    if sources.is_empty() {
         return Ok(outcomes);
     }
     fs::create_dir_all(state)?;
-    for chunk in pool.collectors.iter().collect::<Vec<_>>().chunks(4) {
+    for chunk in sources.chunks(4) {
         thread::scope(|scope| -> Result<()> {
             let threads: Vec<_> = chunk
                 .iter()
@@ -423,6 +534,33 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
 mod tests {
     use super::*;
     #[test]
+    fn disabled_windows_require_one_complete_unambiguous_zero_snapshot() -> Result<()> {
+        let collector = Collector {
+            command: vec![],
+            env: vec![],
+            windows: vec!["week".into(), "short".into()],
+        };
+        let snapshot = |remaining, disabled: Value| -> Result<()> {
+            let sample: Collected = serde_json::from_value(json!({
+                "version":1,"observed_at":100,"windows":{"week":{"remaining_bps":remaining,"reset_at":200}},
+                "disabled_windows":disabled
+            }))?;
+            sample.validate(&collector, 99)
+        };
+        snapshot(0, json!(["short"]))?;
+        for disabled in [
+            json!([]),
+            json!(["week"]),
+            json!(["short", "short"]),
+            json!(["other"]),
+        ] {
+            assert!(snapshot(0, disabled).is_err());
+        }
+        assert!(snapshot(5, json!(["short"])).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn same_second_recovery_requires_a_poll_started_after_a_collector_failure() -> Result<()> {
         let pool: Pool = serde_json::from_value(json!({
             "version":1,"groups":{},"resources":{},"actions":{},"default":"test",
@@ -436,6 +574,7 @@ mod tests {
             MeterFailure {
                 at: 100,
                 passive: false,
+                disabled: false,
             },
         );
         assert!(sample.apply(&pool, &mut ledger, 100, None).is_err());
@@ -453,6 +592,7 @@ mod tests {
             MeterFailure {
                 at: 100,
                 passive: false,
+                disabled: false,
             },
         );
         assert!(sample.apply(&pool, &mut ledger, 100, Some(&retry)).is_err());

@@ -70,8 +70,10 @@ disk. Never run a public, unauthenticated bridge into the queue.
 * A listening consumer checks for arrivals about twice a second when
   slots are free. It reconsiders blocked work on ledger changes, known
   deadlines and a periodic retry. `--all-in` or `--refresh` runs the pool's
-  collectors before scheduling pending work and at most once a minute
-  thereafter. An empty queue makes no model or usage calls.
+  collectors before scheduling pending work and once a minute thereafter.
+  Between full updates, Spool rechecks sources for accounts whose charged
+  units changed once their reservations clear and more jobs need placement.
+  Concurrent calls and attempts within one mission can precede that update. An empty queue makes no model or usage calls.
 * Each job pins the pool and selected source. Declare verifier dependencies
   in `verify_files`. They remain in place and are checked for drift.
   Keep tools and any undeclared dependencies trusted and stable. If a

@@ -63,6 +63,8 @@ spool usage --table --refresh --pool my-pool/pool.json
 
 The table shows provider percentages, time to reset and remaining local
 units. Omit `--table` for JSON. No model work is started.
+To enable Gemini for engineering tasks, [connect Antigravity](docs/providers.md#google-antigravity-cli).
+Both short and weekly balances constrain dispatch.
 
 [Read usage in background tabs](docs/browser.md) for Grok, Claude, Duet
 and organization grants. [Usage tracking](docs/usage.md) also supports GLM

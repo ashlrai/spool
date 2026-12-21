@@ -36,6 +36,7 @@ paths on the machine that runs the worker.
 | --- | --- | --- |
 | OpenAI-compatible loopback | `local --model MODEL_ID --port 8000` | None |
 | Ollama | `ollama --model MODEL_ID` | None |
+| [Google Antigravity CLI](#google-antigravity-cli) | `agy --allow-remote --model gemini-4-neon-low` | `HOME` |
 | [Codex CLI](https://developers.openai.com/codex/cli/reference) | `codex --allow-remote` | `HOME` |
 | [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude --allow-remote` | `HOME` |
 | [Grok Build](https://docs.grok.com/build/cli/reference) | `grok --allow-remote` | `HOME` |
@@ -98,6 +99,41 @@ APIs you intend to fund with credits. A successful check leaves sign-in,
 model compatibility, provider permissions, workspace trust, actual charges
 and available credit unverified. Invalid command arguments exit nonzero.
 
+## Google Antigravity CLI
+
+Use a dedicated, trusted CLI profile signed into your subscription. Check
+the [Google credit settings](https://antigravity.google/docs/cli/credits/)
+and review [installed hooks](https://antigravity.google/docs/hooks/?tab=cli).
+Run `agy models` to check the model slug and `agy usage --json` to verify
+the **Gemini Models** bucket. The starter pins `gemini-4-neon-low`. If needed,
+edit its command in the generated pool to select a Gemini model charged to
+that same bucket. Spool cannot infer the funding account from a model name.
+
+```sh
+spool init google-pool --all-in --track agy --connect agy
+cd google-pool
+spool usage --refresh --table
+spool plan mission.json --all-in --live
+```
+
+These commands collect usage and preview placement without a model task.
+Both the weekly and five-hour windows must have fresh capacity. Omit
+`--connect agy` to collect readings with the worker disabled.
+
+The worker uses [one JSON stream](https://antigravity.google/docs/cli/headless/)
+and [per-session settings](https://antigravity.google/schemas/v1/settings.json).
+It requests strict permissions, disables credit fallback for the session
+and denies command, file, URL and MCP actions. It waits for the CLI to
+confirm the model, working directory and strict mode before sending any
+source. The response must be a successful single turn in the same
+conversation with no tool or subagent steps. CLI hooks, account settings
+and billing remain under the operator's control. Run only on a trusted host.
+
+An error or a string resembling a quota refusal cannot certify that no
+work ran. Spool keeps ambiguous calls reserved. A depleted usage reading
+excludes that account during placement, letting another eligible worker
+handle new jobs.
+
 ## Select the right account
 
 * Sign in on each host with the vendor's own CLI. For subscription routes the
@@ -141,7 +177,8 @@ measure dispatch allowances. They do not track dollars or live balances.
 * HTTP providers accept `--max-tokens` from 1 to 65,536, default 4,096. Model
   limits still apply. The worker caps its JSON input, provider response and
   wire reply at 2 MiB each. Briefs are truncated to 4,096 UTF-8 bytes.
-  Generated token counts are rejected. CLI usage stays unknown. API usage
+  Generated token counts are rejected. Antigravity can report total tokens
+  in its terminal envelope. Other CLI token counts remain unknown. API usage
   comes from the response and can omit cached tokens or other billing details.
 * The worker rejects malformed JSON, incomplete HTTP responses, reader edits
   and writes outside the supplied list. It suppresses CLI diagnostics and

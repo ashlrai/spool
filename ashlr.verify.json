@@ -5,7 +5,7 @@
     "Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml",
     "bench/check.py", "adapters/test_worker.py", "tests/lab.rs", "tests/runtime.rs", "tests/patch.rs",
     "tests/feedback.rs", "examples/cycle-repair/check.py", "examples/cycle-repair/test_cycle_repair.py",
-    "tests/queue.rs", "tests/handoff.rs", "tests/browser.rs", "tests/batch.rs", "tests/meter.rs",
+    "tests/agy.rs", "tests/queue.rs", "tests/handoff.rs", "tests/browser.rs", "tests/batch.rs", "tests/meter.rs",
     "adapters/test_watch.py", "adapters/browser/read.test.js", "adapters/browser/worker.test.js"
   ],
   "commands": [

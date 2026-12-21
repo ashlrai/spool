@@ -148,9 +148,15 @@ def normalize(data, provider, mappings, limit_id, group, now):
     require(isinstance(limits, dict))
 
     windows = {}
+    disabled = []
     for source, target in mappings.items():
         window = limits[source]
         require(isinstance(window, dict))
+        if provider == "agy" and window.get("disabled") is True:
+            # When weekly quota is gone the CLI can omit the shorter
+            # reset and still show a positive, unusable fraction.
+            disabled.append(target)
+            continue
         if provider == "claude":
             remaining = remaining_bps(window["used_percentage"])
             reset = window["resets_at"]
@@ -165,7 +171,13 @@ def normalize(data, provider, mappings, limit_id, group, now):
             reset = reset_seconds(window["reset_time"])
         require(type(reset) is int and now < reset <= 253402300799)  # through year 9999
         windows[target] = {"remaining_bps": remaining, "reset_at": reset}
-    return {"version": 1, "observed_at": now, "windows": windows}
+    result = {"version": 1, "observed_at": now, "windows": windows}
+    if disabled:
+        # Only a simultaneous explicit zero in the same group justifies
+        # this form. Never synthesize a reset for the disabled sibling.
+        require(any(w["remaining_bps"] == 0 for w in windows.values()))
+        result["disabled_windows"] = disabled
+    return result
 
 
 def read_codex(child):

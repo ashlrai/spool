@@ -299,6 +299,21 @@ time.sleep(10)
         data["command"]["name"] = "chat"
         self.reject(data, *AGY)
 
+    def test_agy_disabled_short_is_never_extrapolated_from_a_positive_fraction(self):
+        data = agy()
+        week, short = data["command"]["data"]["groups"][-1]["buckets"]
+        short["disabled"] = True
+        del short["reset_time"]
+        args = (*AGY, "--map", "weekly=week")
+        self.reject(data, *args)
+        week["remaining_fraction"] = 0
+        result = self.invoke(data, *args)
+        self.assertEqual(result.returncode, 0)
+        output = json.loads(result.stdout)
+        self.assertEqual(output["disabled_windows"], ["short"])
+        self.assertEqual(output["windows"], {"week": {"remaining_bps": 0, "reset_at": RESET}})
+        self.reject(data, *AGY)
+
     def test_agy_ambiguous_and_disabled_quota(self):
         data = agy()
         groups = data["command"]["data"]["groups"]

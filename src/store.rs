@@ -64,6 +64,8 @@ pub struct Ledger {
 pub struct MeterFailure {
     pub at: u64,
     pub passive: bool,
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -131,7 +133,11 @@ impl Ledger {
         for key in &self.unavailable {
             if pool.windows.contains_key(key) {
                 rows[key]["remaining"] = json!(0);
-                rows[key]["error"] = json!("collector unavailable");
+                rows[key]["error"] = json!(if self.failures.get(key).is_some_and(|f| f.disabled) {
+                    "disabled by provider"
+                } else {
+                    "collector unavailable"
+                });
                 rows[key]["unavailable_at"] = json!(self.failures.get(key).map(|f| f.at));
             }
         }
@@ -373,6 +379,7 @@ mod tests {
             MeterFailure {
                 at: 110,
                 passive: true,
+                disabled: false,
             },
         );
         l.pause_group(&p, "primary", 110);

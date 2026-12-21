@@ -51,7 +51,9 @@ pub fn table(report: &Value) -> String {
         } else {
             None
         };
-        let status = if row["unavailable_at"].is_u64() {
+        let status = if error == Some("disabled by provider") {
+            "disabled by provider".to_owned()
+        } else if row["unavailable_at"].is_u64() {
             "unavailable".to_owned()
         } else if expired {
             "ended".to_owned()
@@ -59,6 +61,12 @@ pub fn table(report: &Value) -> String {
             e.strip_suffix(&format!(" for {id}"))
                 .unwrap_or(e)
                 .to_owned()
+        } else if row["remaining"] == 0
+            && row["observed_remaining_bps"]
+                .as_u64()
+                .is_some_and(|v| v > 0)
+        {
+            "no units until reset".to_owned()
         } else if let Some(at) = row["observed_at"].as_u64() {
             format!("{}s ago", now.saturating_sub(at))
         } else {

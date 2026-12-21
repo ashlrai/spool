@@ -303,6 +303,18 @@ impl Queue<'_> {
             "units":units,"jobs":jobs,"unreadable":unreadable}),
         )
     }
+    fn duplicate(&self, id: &str, identity: &Identity, priority: u8) -> Result<Value> {
+        let existing = self.get(id)?;
+        ensure!(
+            &existing.identity == identity && existing.priority == priority,
+            "ID belongs to a different submission"
+        );
+        let mut v = serde_json::to_value(existing)?;
+        v["duplicate"] = json!(true);
+        v["accepted"] = json!(true);
+        Ok(v)
+    }
+
     fn add(&self, submission: Submission, pool: &Pool) -> Result<Value> {
         let Submission {
             mission,
@@ -325,6 +337,9 @@ impl Queue<'_> {
                 "submission changed after inspection"
             );
         }
+        if self.path(&id).try_exists()? {
+            return self.duplicate(&id, &identity, priority);
+        }
         fs::create_dir_all(self.dir.join("jobs"))?;
         let stage = tempfile::tempdir_in(&self.dir)?;
         materialize(&stage.path().join("source"), &snapshot.files)?;
@@ -340,51 +355,43 @@ impl Queue<'_> {
             }
         }
         save(&stage.path().join("mission.json"), &snapshot.mission)?;
+        // A concurrent producer can win publication while we stage.
         let _lock = self.edit()?;
-        let mut result = if self.path(&id).try_exists()? {
-            let existing = self.get(&id)?;
-            ensure!(
-                existing.identity == identity && existing.priority == priority,
-                "ID belongs to a different submission"
-            );
-            let mut v = serde_json::to_value(existing)?;
-            v["duplicate"] = json!(true);
-            v
-        } else {
-            let run = format!("q-{id}");
-            ensure!(
-                !run_dir(self.state, &run)?.try_exists()?
-                    && !Ledger::load(self.state)?.pending.contains_key(&run),
-                "run ID already in use"
-            );
-            let e = Entry {
-                id: id.clone(),
-                identity,
-                priority,
-                run,
-                submitted_ns: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)?
-                    .as_nanos()
-                    .try_into()?,
-                updated_at: now(),
-                status: Status::Queued,
-                units: 0,
-                action: None,
-                writer: None,
-                handoffs: 0,
-                binding: None,
-                reason: None,
-                candidate_sha256: None,
-                learned: false,
-                evidence_recorded: false,
-            };
-            save(&stage.path().join("receipt.json"), &e)?;
-            fs::rename(stage.path(), self.path(&id))?;
-            File::open(self.dir.join("jobs"))?.sync_all()?;
-            let mut v = serde_json::to_value(e)?;
-            v["duplicate"] = json!(false);
-            v
+        if self.path(&id).try_exists()? {
+            return self.duplicate(&id, &identity, priority);
+        }
+        let run = format!("q-{id}");
+        ensure!(
+            !run_dir(self.state, &run)?.try_exists()?
+                && !Ledger::load(self.state)?.pending.contains_key(&run),
+            "run ID already in use"
+        );
+        let e = Entry {
+            id: id.clone(),
+            identity,
+            priority,
+            run,
+            submitted_ns: SystemTime::now()
+                .duration_since(UNIX_EPOCH)?
+                .as_nanos()
+                .try_into()?,
+            updated_at: now(),
+            status: Status::Queued,
+            units: 0,
+            action: None,
+            writer: None,
+            handoffs: 0,
+            binding: None,
+            reason: None,
+            candidate_sha256: None,
+            learned: false,
+            evidence_recorded: false,
         };
+        save(&stage.path().join("receipt.json"), &e)?;
+        fs::rename(stage.path(), self.path(&id))?;
+        File::open(self.dir.join("jobs"))?.sync_all()?;
+        let mut result = serde_json::to_value(e)?;
+        result["duplicate"] = json!(false);
         result["accepted"] = json!(true);
         Ok(result)
     }

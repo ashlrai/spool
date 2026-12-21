@@ -36,7 +36,7 @@ units and reports any account pause. A dash means no usable reading.
 | Source | Setup | Evidence and limits |
 | --- | --- | --- |
 | [Codex app server](https://learn.chatgpt.com/docs/app-server) | `--track codex` | Fetches the `codex` bucket's primary window through `account/rateLimits/read`. Use `codex-dual` instead for accounts with a secondary window. An absent required window blocks the route. |
-| [Google Antigravity CLI](https://antigravity.google/docs/cli/commands/usage/) | `--track agy` | Reads the Gemini Models five-hour and weekly buckets from `agy usage --json`. Adds telemetry only. To use it for scheduling, attach both windows to your trusted Gemini worker. |
+| [Google Antigravity CLI](https://antigravity.google/docs/cli/commands/usage/) | `--track agy` | Reads the Gemini Models five-hour and weekly buckets from `agy usage --json`. Both constrain the [optional Google worker](providers.md#google-antigravity-cli). |
 | [Claude Code status line](https://code.claude.com/docs/en/statusline) | `--track claude` | Configures two passive windows. Pipe fresh status-line events into the command below. The available fields depend on the plan and session. |
 | [Antigravity status line](https://antigravity.google/docs/cli/statusline/) | `usage.py antigravity` | Maps a named quota bucket with a remaining fraction and absolute reset. Counts without a denominator are refused. |
 | [Claude limits](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) | `--track claude-web,duet,fable` | Dashboard windows for the general week, both Duet allowances and a separate Fable meter. Select the subset you can measure. Choose one general Claude profile. Attach product-specific limits only to the applicable workers. |
@@ -67,7 +67,15 @@ The [background extension](browser.md) runs on a schedule. Use the focused
 reader below for a one-time check. Keep site labels and the display time
 zone consistent. An account can have more restrictions than its selected
 meters. In particular, check [Google's overage settings](https://antigravity.google/docs/plans)
-when configuring a custom Gemini worker.
+before enabling a Gemini worker.
+
+An exhausted weekly bucket can disable the short bucket and omit its reset.
+The CLI collector can include `disabled_windows` alongside an explicit zero
+with a valid reset. The two lists must account for all expected windows
+exactly once. A disabled window contributes no capacity. Its old observation,
+if any, is historical. Spool does not infer a deadline from the other window.
+A later positive reading for an exhausted period can change the displayed
+percentage. Local units stay at zero until a new period is confirmed.
 
 ## Read a visible dashboard
 

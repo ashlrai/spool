@@ -95,7 +95,7 @@ enum Command {
         #[arg(long, requires = "track")]
         all_in: bool,
         /// Enable these tracked CLI workers. Verify sign-in and billing before running jobs.
-        #[arg(long,requires="all_in",value_delimiter=',',value_parser=["codex","claude","grok"])]
+        #[arg(long,requires="all_in",value_delimiter=',',value_parser=init::CONNECTABLE)]
         connect: Vec<String>,
     },
     /// Compare routes and run a follow-up repair. Offline unless --model is set.

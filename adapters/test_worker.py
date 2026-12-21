@@ -184,6 +184,60 @@ class AdapterTests(unittest.TestCase):
                 self.assertNotIn("--cloud", argv)
                 self.assertNotIn("--respect-workspace-trust", argv)
 
+    def test_agy_requires_a_gemini_pin_and_strict_handshake(self):
+        self.fake_cli("agy", """
+import json, os, sys
+from pathlib import Path
+opts = sys.argv[1:]
+assert "--no-server" in opts and "--disable-slash-commands" in opts
+cfg = json.loads(opts[opts.index("--settings") + 1])
+assert not cfg["useG1Credits"] and cfg["toolPermission"] == "strict"
+assert "command(*)" in cfg["permissions"]["deny"]
+assert "GEMINI_API_KEY" not in os.environ
+Path.home().joinpath("init").touch()
+print(json.dumps(dict(event="init",conversation_id="c",init=dict(
+    cwd=os.getcwd(), model="gemini-test", permission_mode="auto"))), flush=True)
+if sys.stdin.readline():
+    Path.home().joinpath("leaked").touch()
+""")
+        self.env["GEMINI_API_KEY"] = "KEY_STUB"
+        for flag in [[], ["--model", "other"], ["--model", "gemini-pro-orchestrator"]]:
+            self.expect_failure(self.invoke("agy", "--allow-remote", *flag))
+        self.assertFalse((self.home / "init").exists())
+        self.observe("subscription", "available", "cli_present",
+                     "agy", "--allow-remote", "--model", "gemini-test")
+        self.assertFalse((self.home / "init").exists())
+        self.expect_failure(self.invoke("agy", "--allow-remote", "--model", "gemini-test"))
+        self.assertTrue((self.home / "init").exists())
+        self.assertFalse((self.home / "leaked").exists())
+
+    def test_agy_accepts_only_one_clean_turn_for_the_acknowledged_session(self):
+        import io
+        def step(kind, **extra):
+            return dict(event="step_update", step_update=dict(
+                state="DONE", step_type=kind, conversation_id="c", **extra))
+        def parse(events):
+            stream = io.BytesIO(b"".join((json.dumps(e) + "\n").encode() for e in events))
+            return worker.agy_result(stream, "c")
+        user, done = step("user_input"), step("agent_response")
+        data = dict(status="SUCCESS", conversation_id="c", num_turns=1,
+                    response=json.dumps(ANSWER), usage=dict(total_tokens=123))
+        final = dict(event="result", result=data)
+        self.assertEqual(parse([user, done, final]), (data["response"], 123))
+        for bad in (
+            [user, done], [user, final], [done, final], [user, user, done, final],
+            [user, done, final, final], [user, done, final, done],
+            [user, step("tool"), done, final], [user, step("agent_response", tool_info={}), final],
+            [user, step("agent_response", subagent_info={}), final],
+            [user, dict(event="error"), done, final],
+        ):
+            with self.assertRaises(worker.Refusal):
+                parse(bad)
+        for replacement in (dict(status="ERROR"), dict(error="429"), dict(num_turns=True),
+                            dict(num_turns=2), dict(conversation_id="other")):
+            with self.assertRaises(worker.Refusal):
+                parse([user, done, dict(event="result", result={**data, **replacement})])
+
     def test_remote_opt_in(self):
         self.fake_cli("codex", FAKE_CLI)
         for name in (*worker.CLI, *worker.API):

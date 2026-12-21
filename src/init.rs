@@ -5,6 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, os::unix::fs::DirBuilderExt, path::Path};
 
+pub const CONNECTABLE: [&str; 4] = ["codex", "claude", "grok", "agy"];
 const WORKER: &str = include_str!("../adapters/worker.py");
 const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
 // Compare bytes instead of importing a model's proposed Python program.
@@ -86,7 +87,7 @@ fn starter_pool(worker: &str, model: Option<&str>, port: Option<u16>, peers: &[P
         ("local", &["here", "mini", "studio"][..]),
         (
             "subscription",
-            &["codex", "claude", "grok", "devin", "glm"][..],
+            &["codex", "claude", "grok", "agy", "devin", "glm"][..],
         ),
         ("credit", &["openai", "anthropic"][..]),
     ] {
@@ -165,6 +166,14 @@ fn starter_pool(worker: &str, model: Option<&str>, port: Option<u16>, peers: &[P
     for cli in ["codex", "claude", "grok"] {
         add(cli, cli, None, &[cli, "--allow-remote"], &["HOME"]);
     }
+    // Keep the worker in the Gemini Models bucket tracked by the agy collector.
+    add(
+        "agy",
+        "agy",
+        None,
+        &["agy", "--allow-remote", "--model", "gemini-4-neon-low"],
+        &["HOME"],
+    );
     add(
         "devin",
         "devin",
@@ -340,9 +349,7 @@ pub fn init(
     }
     for id in connect {
         ensure!(
-            all_in
-                && matches!(id.as_str(), "codex" | "claude" | "grok")
-                && !pool.groups[id].windows.is_empty(),
+            all_in && CONNECTABLE.contains(&id.as_str()) && !pool.groups[id].windows.is_empty(),
             "--connect requires a tracked CLI account"
         );
         let r = pool.resources.get_mut(id).context("missing CLI template")?;
@@ -459,6 +466,9 @@ mod tests {
         pool.validate()?;
         assert_eq!(pool.collectors.len(), 2);
         assert_eq!(pool.windows.len(), 6);
+        assert!(pool.resources["agy"].disabled);
+        assert_eq!(pool.groups["agy"].windows, ["google-short", "google-week"]);
+        assert_eq!(pool.groups["agy"].limit, 5);
         assert_eq!(
             pool.groups["codex"].windows,
             ["codex-primary", "codex-secondary"]
@@ -468,6 +478,73 @@ mod tests {
             ["claude-short", "claude-week"]
         );
         assert!(dir.join("usage.py").is_file());
+        assert!(!dir.join(".spool").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn agy_connection_requires_tracking_and_both_fresh_windows() -> Result<()> {
+        use crate::store::Ledger;
+        use clap::Parser;
+
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("kit");
+        let connect = |tracked: &str, workers: &str| {
+            crate::app(crate::Cli::try_parse_from([
+                "spool",
+                "init",
+                dir.to_str().unwrap(),
+                "--all-in",
+                "--track",
+                tracked,
+                "--connect",
+                workers,
+            ])?)
+        };
+        assert!(connect("codex", "agy").is_err());
+        assert!(connect("agy", "agy,agy").is_err());
+        assert!(!dir.exists());
+        let kit = connect("agy,codex", "agy")?;
+        assert_eq!(kit["contacted"], false);
+        assert_eq!(kit["enabled"], json!(["agy"]));
+        let pool: Pool = read(&dir.join("pool.json"))?;
+        pool.validate()?;
+        let r = &pool.resources["agy"];
+        assert_eq!(r.group, "agy");
+        assert_eq!(r.env, ["HOME"]);
+        assert_eq!(
+            &r.command[3..],
+            ["agy", "--allow-remote", "--model", "gemini-4-neon-low"]
+        );
+        assert!(r.probe && !r.disabled && r.host.is_none());
+        assert_eq!(pool.actions["agy"].writer, "agy");
+        let group = &pool.groups["agy"];
+        assert_eq!(group.billing, "subscription");
+        assert_eq!(group.limit, u64::from(u32::MAX));
+        assert_eq!(group.windows, ["google-short", "google-week"]);
+        assert_eq!(
+            json!(pool.collectors["agy"])["windows"],
+            json!(group.windows)
+        );
+        assert_eq!(pool.groups["claude"].limit, 5);
+        assert_eq!(pool.default, "ollama");
+
+        let keys = ["agy".to_owned()];
+        let mut ledger = Ledger::default();
+        for id in &group.windows {
+            assert_eq!(pool.windows[id].limit(), 10_000);
+            let mut partial = Ledger::default();
+            partial.usage.observe(&pool, id, 1, 200, 100, 100)?;
+            assert!(partial.stage_at(&pool, &keys, 100).is_err());
+            ledger.usage.observe(&pool, id, 1, 200, 100, 100)?;
+        }
+        assert!(ledger.clone().stage_at(&pool, &keys, 200).is_err());
+        ledger.stage_at(&pool, &keys, 100)?;
+        let balances = ledger.balances(&pool, 100);
+        for id in &group.windows {
+            assert_eq!(balances[id]["remaining"], 0);
+        }
+        assert!(ledger.stage_at(&pool, &keys, 100).is_err());
         assert!(!dir.join(".spool").exists());
         Ok(())
     }
@@ -528,7 +605,7 @@ mod tests {
         assert_eq!(result["enabled"], json!([]));
         let pool: Pool = read(&dir.join("pool.json"))?;
         pool.validate()?;
-        assert_eq!(pool.resources.len(), 13);
+        assert_eq!(pool.resources.len(), 14);
         for (id, resource) in &pool.resources {
             assert!(resource.disabled);
             assert!(resource.probe);

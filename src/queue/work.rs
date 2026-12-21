@@ -20,7 +20,7 @@ pub struct Options {
     /// Accept arrivals and reconsider blocked work for this long, then drain in-flight jobs.
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800))]
     for_seconds: u64,
-    /// Collect account readings before placement and every minute while there is work.
+    /// Refresh meters on initial placement, after spending and every minute with work.
     #[arg(long)]
     refresh: bool,
     /// Learn from terminal queue outcomes and break ties when all routes have enough evidence.
@@ -320,6 +320,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
+    let mut observed = Map::new();
     let mut refreshed: Option<Instant> = None;
     let mut checked = Map::<Wait>::new();
     let mut paused = BTreeSet::new();
@@ -385,13 +386,16 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                         hash(&read::<Pool>(pool_path)?)? == digest,
                         "pool changed, restart the queue"
                     );
-                    if (opts.refresh || opts.permissions.all_in)
-                        && refreshed.is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
-                    {
-                        meter::refresh(pool, queue.state)?;
-                        refreshed = Some(Instant::now());
-                    }
                     let mut ledger = Ledger::load(queue.state)?;
+                    if (opts.refresh || opts.permissions.all_in) && !pool.collectors.is_empty() {
+                        let full = refreshed.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+                        if meter::refresh_queue(pool, queue.state, &ledger, &mut observed, full)? {
+                            ledger = Ledger::load(queue.state)?;
+                        }
+                        if full {
+                            refreshed = Some(Instant::now());
+                        }
+                    }
                     let actual = hash(&ledger)?;
                     for slot in &active {
                         reserve_projection(&mut ledger, pool, &slot.entry);
