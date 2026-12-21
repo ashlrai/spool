@@ -114,6 +114,7 @@ fn is_false(value: &bool) -> bool {
 pub struct Action {
     #[serde(default)]
     #[schemars(length(max = 16))]
+    #[schemars(extend("uniqueItems" = true))]
     pub readers: Vec<String>,
     pub writer: String,
     /// Optional ceiling, always further limited by the mission and its budget.
@@ -151,6 +152,7 @@ pub struct Mission {
     pub goal: String,
     pub root: PathBuf,
     #[schemars(length(min = 1, max = 512))]
+    #[schemars(extend("uniqueItems" = true))]
     pub files: Vec<String>,
     #[schemars(length(min = 1))]
     pub writable: Vec<String>,
@@ -164,6 +166,7 @@ pub struct Mission {
     /// Only these operator-approved explanations may leave the verifier.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     #[serde(deserialize_with = "unique_map")]
+    #[schemars(extend("maxProperties" = 32))]
     pub verify_hints: Map<String>,
     #[schemars(range(min = 1))]
     pub budget: u32,

@@ -87,20 +87,24 @@ impl Options {
         );
         Ok(profiles)
     }
+}
 
-    fn binding(&self, e: &Entry) -> Result<String> {
-        let p = &self.permissions;
-        let grants: BTreeSet<_> = p.allow.iter().collect();
-        hash(&(
-            "queue-v1",
-            &e.identity,
-            &e.id,
-            e.priority,
-            p.all_in,
-            p.live,
-            grants,
-            self.learn,
-        ))
+pub(super) fn job_binding(e: &Entry, p: &Permissions, learn: bool) -> Result<String> {
+    let grants: BTreeSet<_> = p.allow.iter().collect();
+    let binding = hash(&(
+        "queue-v1",
+        &e.identity,
+        &e.id,
+        e.priority,
+        p.all_in,
+        p.live,
+        grants,
+        learn,
+    ))?;
+    // Preserve the binding of non-discovery and pre-upgrade jobs.
+    match &e.grant_sha256 {
+        Some(grant) => hash(&("queue-grant-v1", binding, grant)),
+        None => Ok(binding),
     }
 }
 
@@ -123,6 +127,7 @@ impl Task {
             hash(&(&mission, &files, &verifier))? == entry.identity.input_sha256,
             "changed frozen input"
         );
+        discover::Grant::bound(queue, &entry, mission.budget)?;
         Ok(Self {
             mission,
             files,
@@ -320,6 +325,7 @@ impl Queue<'_> {
         let current = self.get(&old.id)?;
         if current.status != old.status
             || current.binding != old.binding
+            || current.grant_sha256 != old.grant_sha256
             || current.identity != old.identity
         {
             return Ok(false);
@@ -425,7 +431,7 @@ fn prepare(
     cache: &mut Map<health::Observation>,
     peers: placement::Lookahead,
 ) -> Result<Option<Task>> {
-    let binding = opts.binding(e)?;
+    let binding = job_binding(e, &opts.permissions, opts.learn)?;
     if e.binding.as_ref().is_some_and(|v| v != &binding) {
         return Ok(None);
     }
@@ -770,7 +776,7 @@ fn consume(
                     if e.identity.pool_sha256 != digest {
                         skipped.insert(e.id, "pool_changed".into());
                     } else if let Some(binding) = &e.binding
-                        && *binding != opts.binding(&e)?
+                        && *binding != job_binding(&e, &opts.permissions, opts.learn)?
                     {
                         skipped.insert(e.id, "requires_original_mode".into());
                     } else {

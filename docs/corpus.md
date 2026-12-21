@@ -4,10 +4,11 @@ A worker proposes one short array of integers for a missing case. A local
 checker must reproduce the expected result and a nearby control. The
 worker never supplies a command, a program or a test verdict.
 
-Two contracts ship with Spool.
+Three contracts ship with Spool.
 
 | Contract | What the tests exercise |
 | --- | --- |
+| [Edges](../examples/discover/edges.py) | Nine reset and rounding boundaries derived from reviewed comparisons and constants in three adapters. Each case checks the boundary and adjacent values. |
 | [Usage](../examples/discover/usage_cases.py) | Six Google and Codex cases, including disabled windows, conflicting durations and reset timestamps. The checker calls the real reader on synthetic snapshots. |
 | [Teams](../examples/discover/team_cases.py) | Five scheduling boundaries, including concurrent readers, slot reuse, weighted grants and repeated windows. An independent enumeration checks proposals. A Rust test replays the accepted arrays and controls through real CLI jobs and checks the ledger. |
 
@@ -21,6 +22,7 @@ for suite in usage team; do
   python3 -I -S "$d/corpus.py" audit "$d/${suite}_cases.py" \
     --seed "$d/${suite}_cases.json"
 done
+python3 -I -S "$d/corpus.py" audit "$d/edges.py" --seed "$d/edges.json"
 cargo test --locked --test team_cases --test corpus --test feeds
 ```
 
@@ -101,6 +103,72 @@ to be verified or failed and have no pending reservation. A wrong campaign,
 an unsubmitted target or uncertain work stops recovery. The new grant
 defaults to one unit per missing target. Previous charges remain in the
 ledger. Reuse the existing child directory and ID to continue that pass.
+
+## Run a bounded recovery pass
+
+`drive` follows a prepared profile while a separate queue consumer runs.
+It can refill a small backlog, collect verified cases and submit one
+recovery pass. The original mission already handles quota pauses and
+in-flight [handoffs](all-in.md#what-a-handoff-preserves). A backup pass
+begins once the original batch has no outstanding submissions, active
+jobs, blocked jobs or paused jobs. Each failed target must have a matching
+receipt and no pending reservation. Held, uncertain, abandoned, cancelled
+and already-passing jobs get no new grants. Their names appear under
+`isolated`, and the backup receives no file for any unresolved case.
+Spool keeps prior charges and outstanding reservations. Recovery of a
+sibling cannot settle a held job or turn partial coverage into success.
+
+For example, the edges contract reads approved Python source with
+`ast` and recognizes selected clock and balance rules. It checks a
+weekly reset at midnight and on either side of the last valid second.
+Other cases test leap days, millisecond truncation and fractional credit.
+A changed rule shape or disagreement with the reference calculation
+requires review. The miner neither scans arbitrary functions nor reads
+accounts.
+
+Use the reviewed seeds for routine checks. For a new contract, supply
+your current partial seed list. Choose disjoint resources from the same
+pool. A backup must be enabled and have a solo action costing one unit.
+
+```sh
+d=examples/discover
+out=$(mktemp -d)
+pool="$PWD/pool.json"
+python3 -I -S "$d/corpus.py" prepare "$d/edges.py" "$out/jobs" \
+  --seed "$d/edges.json" --resource local --units 2
+python3 -I -S "$d/corpus.py" drive "$d/edges.py" "$out/jobs" \
+  --pool "$pool" --id edges-v1 --backup next
+```
+
+The preview shows `max_units`. With all nine seeds it is zero. With
+three uncovered targets, the maximum is nine units, six for the first
+pass and up to three for recovery. The following command authorizes that
+ceiling. A smaller ceiling than the worst case stops before submission.
+Use a unique campaign ID of up to 85 lowercase letters, digits, hyphens
+or underscores. Reserve the same ID with the suffix `-recovery` too.
+
+```sh
+python3 -I -S "$d/corpus.py" drive "$d/edges.py" "$out/jobs" \
+  --pool "$pool" --id edges-v1 --backup next \
+  --submit --budget 9 --wait-seconds 600
+```
+
+The driver does not start a consumer. Existing consumers may start jobs
+immediately. Without a wait it submits at most one batch. The timer
+bounds polling and new scans. A scan in progress can finish after it
+expires. Repeat the same command with the same directory, ID, workers
+and pool to resume. The first authorization writes `drive.json` and
+binds the inputs. An interrupted run reuses the same grants.
+
+* Exit 0 means `preview` or `complete`. A complete submission saves
+  `verified.json` beside `drive.json` without overwriting different data.
+  Review it before updating your seed file.
+* Exit 1 means work remains. Inspect `status`, `campaign`, `receipts`
+  and `prior`. Unresolved jobs end at `held`. A second failure without
+  isolated jobs ends at `exhausted`. Use `collect`
+  with `--partial` on the active stage to save a partial result.
+* Exit 2 means a configuration or verification error, a concurrent
+  driver or a changed input. Resolve that locally before resuming.
 
 ## Define a contract
 

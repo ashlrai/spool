@@ -447,7 +447,8 @@ impl Producer<'_> {
                 priority,
                 job,
                 opts.enqueue.then(|| opts.id.clone()),
-                |_| {
+                None,
+                || {
                     if !self.admission(deadline)? {
                         return Ok(false);
                     }

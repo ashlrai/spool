@@ -144,8 +144,10 @@ Run [several campaigns together](docs/discovery.md#share-a-queue-across-campaign
 with `--feed meters=meters/profile.json --feed teams=teams/profile.json`.
 Workers can [grow a regression suite](docs/corpus.md) by submitting small
 integer arrays. Trusted checks exercise real usage readers and team scheduling.
-If a team falls short, carry its verified cases to another team and fund
-only the missing ones.
+Use [automatic recovery](docs/corpus.md#run-a-bounded-recovery-pass)
+to save verified cases and give a second team only the remaining failures.
+The [usage boundary example](examples/discover/edges.py) derives targets
+from the adapter source and tests real parsers on either side of each limit.
 
 With queue history, [preview expected completion times](docs/queue.md#estimate-which-routes-can-finish-before-a-reset)
 using `spool plan mission.json --forecast --all-in --live`.

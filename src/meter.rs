@@ -28,6 +28,7 @@ pub struct Collector {
     #[serde(default)]
     env: Vec<String>,
     #[schemars(length(min = 1))]
+    #[schemars(extend("uniqueItems" = true))]
     windows: Vec<String>,
 }
 

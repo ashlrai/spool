@@ -9,7 +9,10 @@ import json, sys
 from pathlib import Path
 root, role = Path(__file__).parent, sys.argv[1]
 if role == 'check':
-    body = Path('code').read_text()
+    name = sys.argv[2] if len(sys.argv) > 2 else 'code'
+    if len(sys.argv) > 3:
+        assert Path(sys.argv[3]) == (root/name).resolve()
+    body = Path(name).read_text()
     if body == 'fixed':
         sys.exit(0)
     hint = Path('case').read_text() if body == 'PRIVATE_wrong' else 'repair'
@@ -22,6 +25,7 @@ if '--probe' in sys.argv:
     sys.exit(0)
 request = json.load(sys.stdin)
 assert request['role'] == 'writer'
+name, = request['writable']
 with (root/'calls').open('a') as log:
     log.write(role)
 if role == 'a':
@@ -31,10 +35,10 @@ if role == 'a':
 else:
     feedback = json.loads(request['feedback'])
     assert feedback['stage'] == 'retry'
-    assert feedback['previous_edits']['code'] == 'PRIVATE_wrong'
+    assert feedback['previous_edits'][name] == 'PRIVATE_wrong'
     assert feedback['hints'] == ['PRIVATE_hint']
     edit = 'PRIVATE_worse' if 'counter' in request['goal'] else 'fixed'
-print(json.dumps(dict(brief='PRIVATE_brief',edits={'code':edit})))
+print(json.dumps(dict(brief='PRIVATE_brief',edits={name:edit})))
 "#;
 
 struct Fixture {
@@ -147,6 +151,176 @@ impl Fixture {
         self.job("one", "one", 3, LEARN, "aab");
         self.job("two", "two", 3, LEARN, "aab");
     }
+
+    fn discovery() -> Self {
+        let mut f = Self::new();
+        let root = f.root.path();
+        let files = ["alpha", "bravo", "charlie"];
+        for name in files {
+            fs::write(root.join(name), format!("PRIVATE_{name}")).unwrap();
+        }
+        fs::write(root.join("context"), "PRIVATE_context").unwrap();
+        f.mission["files"] = json!(["alpha", "bravo", "charlie", "case", "context"]);
+        f.mission["writable"] = json!(files);
+        f.mission["verify"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!("{file}"), json!("{original}")]);
+        f.prepare("discovery", 3);
+        let profile =
+            json!({"version":1,"mission":"mission.json","max_jobs":8,"budget":24,"backlog":3});
+        fs::write(root.join("profile.json"), profile.to_string()).unwrap();
+        f
+    }
+
+    fn feed(&self, id: &str) -> Value {
+        let mut args = vec![
+            "queue",
+            "work",
+            "--jobs",
+            "1",
+            "--discover",
+            "profile.json",
+            "--campaign",
+            id,
+        ];
+        args.extend_from_slice(LEARN);
+        self.cli(&args, 0)
+    }
+}
+
+#[test]
+fn discovery_learns_across_files_without_rechecking_or_replaying_finished_jobs() {
+    let f = Fixture::discovery();
+    let result = f.feed("scan");
+    assert_eq!(result["counts"], json!({"verified":3}), "{result}");
+    assert_eq!(f.calls(), "aabaabab");
+    assert_eq!(result["units"], 8);
+    let jobs = result["discovery"]["added"].as_array().unwrap();
+    assert_eq!(jobs.len(), 3);
+    for (n, job) in jobs.iter().enumerate() {
+        let id = job.as_str().unwrap();
+        let row = f.cli(&["queue", "status", id], 0);
+        assert_eq!(row["recovery_recorded"] == true, n < 2);
+        let first = f.first_check(id);
+        if n < 2 {
+            assert!(first.get("retry").is_none());
+        } else {
+            assert_eq!(first["retry"]["action"], "b");
+            assert_eq!(first["retry"]["recoveries"], 2);
+        }
+    }
+    assert_eq!(f.feed("scan")["finished"], 0);
+    let history = fs::read_to_string(f.root.path().join(".spool/recovery/outcomes.json")).unwrap();
+    for private in ["PRIVATE_", "scan", "charlie", "profile.json"] {
+        assert!(!history.contains(private));
+    }
+}
+
+#[test]
+fn discovery_separates_campaigns_permissions_and_read_only_context() {
+    let f = Fixture::discovery();
+    let root = f.root.path();
+    fs::write(root.join("charlie"), "fixed").unwrap();
+    assert_eq!(f.feed("scan")["finished"], 2);
+    assert_eq!(f.calls(), "aabaab");
+    for name in ["alpha", "bravo"] {
+        fs::write(root.join(name), "fixed").unwrap();
+    }
+    // The two campaigns have the very same template and profile digest.
+    for (id, revision, expected) in [
+        ("other", "foreign", "aab"),
+        ("scan", "permission", "aab"),
+        ("scan", "context", "aab"),
+        ("scan", "matching", "ab"),
+    ] {
+        f.prepare("discovery", 3);
+        fs::write(root.join("charlie"), revision).unwrap();
+        fs::write(
+            root.join("context"),
+            if revision == "context" {
+                "new"
+            } else {
+                "PRIVATE_context"
+            },
+        )
+        .unwrap();
+        let mut args = vec!["queue", "work", "--feed"];
+        let profile = format!("{id}=profile.json");
+        args.push(&profile);
+        args.extend_from_slice(LEARN);
+        if revision == "permission" {
+            args.extend(["--allow", "ssh"]);
+        }
+        assert_eq!(f.cli(&args, 0)["finished"], 1);
+        assert_eq!(f.calls(), expected, "{revision}");
+    }
+    fs::write(
+        root.join("worker.py"),
+        format!("{SCRIPT}\n# checker changed\n"),
+    )
+    .unwrap();
+    f.output(&["queue", "discover", "profile.json", "--id", "scan"], 2);
+}
+
+#[test]
+fn distinct_whole_templates_with_the_same_hint_cannot_pool_recoveries() {
+    let f = Fixture::new();
+    f.prepare("same", 3);
+    let root = f.root.path();
+    let names = ["alpha", "bravo", "charlie"];
+    let paths = names.map(|name| {
+        fs::write(root.join(name), name).unwrap();
+        let mut m: Value =
+            serde_json::from_slice(&fs::read(root.join("mission.json")).unwrap()).unwrap();
+        m["files"] = json!([name, "case"]);
+        m["writable"] = json!([name]);
+        m["verify"].as_array_mut().unwrap().push(json!(name));
+        let path = format!("{name}.json");
+        fs::write(root.join(&path), m.to_string()).unwrap();
+        path
+    });
+    let profile = json!({"version":1,"missions":paths,"max_jobs":3,"budget":9,"backlog":3});
+    fs::write(root.join("profile.json"), profile.to_string()).unwrap();
+    assert_eq!(f.feed("scan")["counts"], json!({"verified":3}));
+    assert_eq!(f.calls(), "aabaabaab");
+}
+
+#[test]
+fn changed_grants_and_sources_cannot_spend_or_supply_evidence() {
+    let f = Fixture::discovery();
+    let root = f.root.path();
+    let result = f.cli(&["queue", "discover", "profile.json", "--id", "scan"], 0);
+    let jobs = result["added"].as_array().unwrap();
+    let dir = |i: usize| {
+        root.join(".spool/queue/jobs")
+            .join(jobs[i].as_str().unwrap())
+    };
+    let path = dir(0).join("grant.json");
+    let mut grant: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    grant["target"] = json!("0".repeat(64));
+    fs::write(path, grant.to_string()).unwrap();
+    fs::write(root.join("bravo"), "stale").unwrap();
+    // Pre-upgrade receipts have no grant digest and retain their original binding.
+    let legacy = dir(2).join("receipt.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&legacy).unwrap()).unwrap();
+    assert!(
+        receipt
+            .as_object_mut()
+            .unwrap()
+            .remove("grant_sha256")
+            .is_some()
+    );
+    fs::write(legacy, receipt.to_string()).unwrap();
+    let result = f.cli(
+        &[
+            "queue", "work", "--jobs", "1", "--live", "--learn", "--all-in",
+        ],
+        0,
+    );
+    assert_eq!(result["counts"], json!({"held":2,"verified":1}));
+    assert_eq!(f.calls(), "aab");
+    f.output(&["queue", "discover", "profile.json", "--id", "scan"], 2);
 }
 
 #[test]

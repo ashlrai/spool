@@ -1,12 +1,16 @@
 """Turn missing regression cases into data-only jobs. Trust the contract, never the proposal."""
 import argparse
+import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import runpy
 import subprocess
 import sys
+import tempfile
+import time
 
 
 HINTS = {
@@ -96,15 +100,25 @@ class Contract:
         return 1
 
 
-def layout(contract, resources, cases, units=3, backlog=3):
+# These jobs may require operator attention. They have no path to an
+# automatically funded retry, even if a sibling needs another writer.
+ISOLATED = {"uncertain", "held", "abandoned", "cancelled", "already_passing"}
+
+
+def layout(contract, resources, cases, units=3, backlog=3, *, exclude=()):
     require(isinstance(resources, list) and resources and len(set(resources)) == len(resources))
     require(all(re.fullmatch(r"[a-zA-Z0-9_-]{1,96}", key) for key in resources))
     require(type(units) is int and 1 <= units <= 1000)
     require(type(backlog) is int and 1 <= backlog <= 64)
     seeds = contract.examples(cases)
+    require(len(set(exclude)) == len(exclude)
+            and set(exclude) <= contract.targets.keys() - seeds.keys()
+            and len(exclude) < len(contract.targets), "invalid excluded targets")
     files = {}
     missions = []
     for name, goal in sorted(contract.targets.items()):
+        if name in exclude:
+            continue
         target = f"case-{name}.json"
         # Every worker sees just its own seed (or the empty placeholder).
         files[target] = (json.dumps(seeds.get(name, [])) + "\n").encode("ascii")
@@ -128,13 +142,14 @@ def layout(contract, resources, cases, units=3, backlog=3):
     ))
     files["inputs.json"] = encode(dict(
         resources=resources, cases=cases, units=units, backlog=backlog,
+        **({"exclude": sorted(exclude)} if exclude else {}),
         pins={str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in contract.pins},
     ))
     return files, set(seeds)
 
 
-def prepare(root, contract, resources, cases, units=3, backlog=3):
-    files, covered = layout(contract, resources, cases, units, backlog)
+def prepare(root, contract, resources, cases, units=3, backlog=3, *, exclude=()):
+    files, covered = layout(contract, resources, cases, units, backlog, exclude=exclude)
     root.mkdir(mode=0o700, parents=True)
     # Publish the profile last. Concurrent readers cannot start an incomplete layout.
     for path in sorted(files, key=lambda p: p == "profile.json"):
@@ -161,13 +176,14 @@ def recover(root, contract, queue, resources, units=1, backlog=3):
     return result
 
 
-def collect(root, contract, queue, *, settled=False):
+def collect(root, contract, queue, *, settled=False, isolate=False):
     # Reconstruct the exact executable profile before asking Spool to
     # preview it. A changed dependency needs a new reviewed run.
     config = json.loads((root / "inputs.json").read_bytes())
     cases = config["cases"]
+    exclude = config.get("exclude", [])
     files, before = layout(contract, config["resources"], cases,
-                           config["units"], config["backlog"])
+                           config["units"], config["backlog"], exclude=exclude)
 
     def unchanged():
         for name, data in files.items():
@@ -178,7 +194,7 @@ def collect(root, contract, queue, *, settled=False):
 
     unchanged()
     scan = queue("discover", str(root / "profile.json"), "--plan")
-    names = sorted(contract.targets)
+    names = sorted(contract.targets.keys() - set(exclude))
     require(scan["status"] == "plan" and len(scan["items"]) == len(names), "incomplete scan")
     if settled:
         count = len(names) - len(before)
@@ -186,7 +202,7 @@ def collect(root, contract, queue, *, settled=False):
                 "missing original grants")
         status = queue("status")
         require(not status["unreadable"], "unreadable queue")
-        confirmed = {j["id"]: j["status"] for j in status["jobs"] if j["pending"] is False}
+        confirmed = {j["id"]: j for j in status["jobs"]}
     rows = {}
     results = list(cases)
     for index, (name, item) in enumerate(zip(names, scan["items"]), 1):
@@ -203,8 +219,12 @@ def collect(root, contract, queue, *, settled=False):
         require(item["campaign"] == scan["id"], "receipt belongs to another campaign")
         rows[name] = item["status"]
         if settled:
+            entry = confirmed.get(job)
+            require(entry and entry["status"] == item["status"], "changed job")
+            if isolate and item["status"] in ISOLATED:
+                continue
             require(item["status"] in ("failed", "verified")
-                    and confirmed.get(job) == item["status"], "unsettled job")
+                    and entry["pending"] is False, "unsettled job")
         if item["status"] != "verified":
             continue
         exported = queue("patch", job, "--json")
@@ -221,23 +241,161 @@ def collect(root, contract, queue, *, settled=False):
     return dict(summary(contract, after), receipts=rows, added=len(results) - len(cases)), results
 
 
+def publish(path, data):
+    """An identical receipt is safe on restart. Never replace a different one."""
+    with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
+        tmp.write(data)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        try:
+            os.link(tmp.name, path)
+        except FileExistsError:
+            require(not path.is_symlink() and path.read_bytes() == data, "changed receipt")
+
+
+def drive(root, contract, invoke, args):
+    """Follow one prepared campaign through at most one disjoint recovery pass."""
+    require(re.fullmatch(r"[a-z0-9_-]{1,85}", args.id))
+    require(0 <= args.wait_seconds <= 604800 and (args.submit or not args.wait_seconds))
+    config = json.loads((root / "inputs.json").read_bytes())
+    original, covered = layout(contract, config["resources"], config["cases"],
+                               config["units"], config["backlog"])
+    backup = args.backup or []
+    if backup:
+        require(set(backup).isdisjoint(config["resources"]), "use a different backup")
+        layout(contract, backup, [], 1, config["backlog"])
+    count = len(contract.targets) - len(covered)
+    maximum = count * (config["units"] + int(bool(backup)))
+    require(not args.submit or args.budget is not None and args.budget >= maximum,
+            "insufficient authorization for both passes")
+    pool = args.pool.resolve(strict=True)
+    pool_bytes = pool.read_bytes()
+    pool_hash = hashlib.sha256(pool_bytes).hexdigest()
+    if backup:
+        spec = json.loads(pool_bytes)
+        for name in backup:
+            resource = spec["resources"][name]
+            require(resource["units"] == 1 and not resource.get("disabled")
+                    and any(a["writer"] == name and not a.get("readers")
+                            for a in spec["actions"].values()), "expected a one-unit solo backup")
+    binding = encode(dict(version=1, root=str(root), id=args.id, backup=backup,
+                          max_units=maximum, pool=str(pool), pool_sha256=pool_hash,
+                          inputs_sha256=hashlib.sha256(original["inputs.json"]).hexdigest()))
+    stamp = root / "drive.json"
+    result_path = root / "verified.json"
+    deadline = time.monotonic() + args.wait_seconds
+
+    def unchanged():
+        require(not stamp.is_symlink() and stamp.read_bytes() == binding, "changed drive")
+        require(hashlib.sha256(pool.read_bytes()).hexdigest() == pool_hash, "changed pool")
+        for filename, data in expected.items():
+            path = stage / filename
+            require(not path.is_symlink() and path.read_bytes() == data, "changed stage")
+        for path, digest in config["pins"].items():
+            require(hashlib.sha256(Path(path).read_bytes()).hexdigest() == digest, "changed pin")
+
+    def queue(command, *options):
+        return invoke(command, *options, campaign=campaign)
+
+    def finish(status):
+        isolated = {k: v for k, v in {**prior, **report["receipts"]}.items() if v in ISOLATED}
+        return dict(report, status=status, campaign=campaign, max_units=maximum,
+                    prior=prior, isolated=isolated, authorized=args.submit)
+
+    stage, expected, campaign, prior = root, original, args.id, {}
+    bound = stamp.exists()
+    if args.submit and not bound:
+        require(not (root / "recovery").exists() and not result_path.exists())
+    while True:
+        if bound:
+            unchanged()
+        report, cases = collect(stage, contract, queue)
+        if args.submit and not bound:
+            # Bind only after a valid preview, before the first submission.
+            publish(stamp, binding)
+            bound = True
+            unchanged()
+        states = set(report["receipts"].values())
+        if not args.submit and (stage != root or not bound or not (root / "recovery").exists()):
+            return finish("preview")
+        terminal = {"verified", "failed"} | ISOLATED
+        require(states <= terminal | {"unsubmitted", "queued", "running", "blocked", "paused"})
+        if states <= terminal:
+            # Only a failed job with no pending claim can get another grant.
+            # Isolate uncertain siblings, including their entire writable paths.
+            report, cases = collect(stage, contract, queue, settled=True, isolate=True)
+            unchanged()
+            rows = report["receipts"]
+            isolated = ISOLATED & (set(rows.values()) | set(prior.values()))
+            if not report["missing"]:
+                if isolated:
+                    return finish("held")
+                if args.submit:
+                    publish(result_path, encode(cases))
+                return finish("complete")
+            failed = {name for name in report["missing"] if rows.get(name) == "failed"}
+            if not backup or stage != root or not failed:
+                return finish("held" if isolated else "exhausted")
+            exclude = set(report["missing"]) - failed
+            require(all(rows[k] in ISOLATED for k in exclude))
+            prior = rows
+            stage, campaign = root / "recovery", args.id + "-recovery"
+            expected, _ = layout(contract, backup, cases, 1, config["backlog"], exclude=exclude)
+            if not stage.exists():
+                require(args.submit)
+                # Publish a complete directory, or leave no visible campaign.
+                with tempfile.TemporaryDirectory(dir=root) as tmp:
+                    child = Path(tmp) / "stage"
+                    prepare(child, contract, backup, cases, 1, config["backlog"], exclude=exclude)
+                    child.rename(stage)
+            require(not stage.is_symlink())
+            continue
+        if not args.submit:
+            return finish("preview")
+        status = queue("status")
+        require(not status["unreadable"])
+        if status["paused"] or status["stopping"]:
+            return finish("paused")
+        if args.wait_seconds and time.monotonic() >= deadline:
+            return finish("waiting")
+        if "unsubmitted" in states:
+            unchanged()
+            result = queue("discover", str(stage / "profile.json"))
+            if result["status"] in ("paused", "stopping", "stopped", "check_error"):
+                return finish(result["status"])
+            if result["added"]:
+                if not args.wait_seconds:
+                    report, _ = collect(stage, contract, queue)
+                    return finish("waiting")
+                continue
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return finish("waiting")
+        time.sleep(min(2, left))
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
-    for name in ("prepare", "collect", "recover", "audit", "check"):
+    for name in ("prepare", "collect", "recover", "drive", "audit", "check"):
         cmd = modes.add_parser(name)
         cmd.add_argument("contract", type=Path, help="trusted local Python contract")
-        if name in ("prepare", "collect", "recover"):
+        if name in ("prepare", "collect", "recover", "drive"):
             cmd.add_argument("directory", type=Path)
         if name == "check":
             cmd.add_argument("name")
-        elif name in ("collect", "recover"):
+        elif name in ("collect", "recover", "drive"):
             cmd.add_argument("--pool", required=True, type=Path)
             cmd.add_argument("--id", required=True)
             cmd.add_argument("--spool", default="spool")
             if name == "collect":
                 cmd.add_argument("--out", type=Path, required=True)
                 cmd.add_argument("--partial", action="store_true")
+            if name == "drive":
+                cmd.add_argument("--backup", action="append", help="one extra unit per failed target")
+                cmd.add_argument("--wait-seconds", type=int, default=0)
+                cmd.add_argument("--budget", type=int, help="ceiling across both passes")
+                cmd.add_argument("--submit", action="store_true", help="authorize queue submissions")
         else:
             cmd.add_argument("--seed", type=Path, required=name == "audit")
         if name in ("prepare", "recover"):
@@ -248,9 +406,9 @@ def main(argv):
     contract = Contract(args.contract)
     if args.mode == "check":
         return contract.check(args.name)
-    if args.mode in ("collect", "recover"):
-        def queue(command, *options):
-            more = ["--id", args.id] if command == "discover" else []
+    if args.mode in ("collect", "recover", "drive"):
+        def queue(command, *options, campaign=args.id):
+            more = ["--id", campaign] if command == "discover" else []
             data = subprocess.check_output(
                 [args.spool, "--pool", args.pool, "queue", command, *options, *more],
                 stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
@@ -258,6 +416,15 @@ def main(argv):
             return json.loads(data)
 
         root = args.directory.resolve(strict=True)
+        if args.mode == "drive":
+            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                result = drive(root, contract, queue, args)
+                print(json.dumps(result, sort_keys=True))
+                return int(result["status"] not in ("preview", "complete"))
+            finally:
+                os.close(fd)
         if args.mode == "recover":
             result = recover(root, contract, queue, args.resource, args.units, args.backlog)
             print(json.dumps(result, sort_keys=True))

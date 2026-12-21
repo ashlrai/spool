@@ -47,6 +47,7 @@ pub struct Discovery {
         deserialize_with = "present"
     )]
     #[schemars(with = "Vec<PathBuf>", length(min = 1, max = 32))]
+    #[schemars(extend("uniqueItems" = true))]
     missions: Option<Vec<PathBuf>>,
     #[schemars(range(min = 1, max = 4096))]
     max_jobs: u32,
@@ -275,12 +276,92 @@ impl Campaign {
 // A crash cannot leave an accepted job outside its lifetime spending cap.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Grant {
+pub(super) struct Grant {
     id: String,
     pin: String,
     job: String,
     target: Target,
     units: u32,
+}
+
+impl Grant {
+    fn load(path: &Path, entry: &Entry) -> Result<Self> {
+        ensure!(
+            path.symlink_metadata()?.is_file(),
+            "invalid discovery grant"
+        );
+        let grant: Self = read(path)?;
+        ensure!(
+            grant.job == entry.id && reserved(&entry.id) && !grant.target.paths().is_empty(),
+            "invalid discovery grant"
+        );
+        if let Some(bound) = &entry.grant_sha256 {
+            ensure!(hash(&grant)? == *bound, "discovery grant changed");
+        }
+        Ok(grant)
+    }
+
+    pub(super) fn bound(queue: &Queue, entry: &Entry, budget: u32) -> Result<Option<Self>> {
+        if entry.grant_sha256.is_none() {
+            return Ok(None);
+        }
+        let grant = Self::load(&queue.path(&entry.id).join("grant.json"), entry)?;
+        validate_id(&grant.id)?;
+        let path = queue
+            .dir
+            .join("discovery")
+            .join(format!("{}.json", grant.id));
+        ensure!(
+            entry.id == format!("find-{}", hash(&entry.identity)?)
+                && path.symlink_metadata()?.is_file()
+                && read::<String>(&path)? == grant.pin
+                && grant.units == budget,
+            "discovery pin changed"
+        );
+        Ok(Some(grant))
+    }
+}
+
+// Only a grant bound to this exact queue run can identify the unexpanded
+// template. Keep older jobs on their original, input-specific retry scope.
+pub(crate) fn retry_scope(engine: &Engine<'_>, rec: &Record) -> Result<Option<String>> {
+    let Some(id) = rec.id.strip_prefix("q-").filter(|id| reserved(id)) else {
+        return Ok(None);
+    };
+    let queue = Queue {
+        state: engine.state,
+        dir: engine.state.join("queue"),
+    };
+    let entry = queue.get(id)?;
+    ensure!(entry.matches_record(rec), "discovery receipt changed");
+    let Some(grant) = Grant::bound(&queue, &entry, engine.mission.budget)? else {
+        return Ok(None);
+    };
+    ensure!(
+        entry.binding == Some(work::job_binding(&entry, engine.permissions, true)?),
+        "discovery binding changed"
+    );
+    // The pin covers the original command, guards, hints, declared checker
+    // dependencies and pool. Whole missions in a profile stay separate.
+    let template = match grant.target {
+        Target::File(_) => None,
+        Target::Mission { index, .. } => Some(index),
+    };
+    let context: Vec<_> = engine
+        .files
+        .iter()
+        .filter(|(name, _)| !engine.mission.writable.contains(name))
+        .collect();
+    let grants: BTreeSet<_> = engine.permissions.allow.iter().collect();
+    hash(&(
+        "discovery-template-v1",
+        grant.id,
+        grant.pin,
+        template,
+        context,
+        grants,
+    ))
+    .map(Some)
 }
 
 #[derive(Default)]
@@ -310,11 +391,7 @@ impl Capacity {
                 ensure!(!reserved(&e.id), "missing discovery grant");
                 continue;
             }
-            let grant: Grant = read(&path)?;
-            ensure!(
-                grant.job == e.id && reserved(&e.id) && !grant.target.paths().is_empty(),
-                "invalid discovery grant"
-            );
+            let grant = Grant::load(&path, &e)?;
             if grant.id == id {
                 ensure!(
                     grant.pin == t.pin && grant.units == t.budget(&grant.target)?,
@@ -443,8 +520,7 @@ impl Scanner<'_> {
             if self.opts.plan {
                 // Duplicate inputs are shared across campaigns. A follow-up
                 // may only claim receipts actually funded by its own profile.
-                let grant: Grant = read(&self.q.path(&job).join("grant.json"))?;
-                ensure!(grant.job == job, "invalid discovery grant");
+                let grant = Grant::load(&self.q.path(&job).join("grant.json"), &e)?;
                 row["campaign"] = json!(grant.id);
             }
             return Ok(row);
@@ -487,9 +563,13 @@ impl Scanner<'_> {
         };
         let identity = s.identity.clone();
         let mut refusal = "deferred";
-        let published = self
-            .q
-            .publish_if(job.clone(), t.profile.priority, s, None, |dir| {
+        let published = self.q.publish_if(
+            job.clone(),
+            t.profile.priority,
+            s,
+            None,
+            Some(&grant),
+            || {
                 // Other producers and the consumer may have changed the queue
                 // while we were checking. Never hold the lock across a command.
                 *cap = Capacity::load(self.q, t, &self.opts.id)?;
@@ -508,9 +588,9 @@ impl Scanner<'_> {
                     refusal = reason;
                     return Ok(false);
                 }
-                save(&dir.join("grant.json"), &grant)?;
                 Ok(true)
-            })?;
+            },
+        )?;
         match published {
             None => Ok(json!({"state":refusal})),
             Some(v) if v["duplicate"] == true => Ok(json!({"state":"duplicate","job":job})),

@@ -114,7 +114,93 @@ def evaluate(case):
         self.assertEqual((profile["budget"], profile["max_jobs"]), (1, 1))
 
     def test_checked_in_examples_cover_the_contracts(self):
-        for suite in ("usage_cases", "team_cases"):
+        for suite in ("usage_cases", "team_cases", "edges"):
             contract = corpus.Contract(Path(__file__).with_name(suite + ".py"))
             examples = json.loads(contract.path.with_suffix(".json").read_bytes())
             self.assertEqual(contract.coverage(examples), set(contract.targets))
+
+
+class Drive(unittest.TestCase):
+    def setUp(self):
+        from argparse import Namespace
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        path = base / "contract.py"
+        path.write_text("""
+FAMILY = "flip"
+TARGETS = {"odd": "An odd number"}
+def evaluate(case):
+    return {"odd"} if case[0] % 2 else set()
+""")
+        self.contract = corpus.Contract(path)
+        self.stage = base / "stage"
+        self.pool = base / "pool.json"
+        self.pool.write_text(json.dumps(dict(
+            resources=dict(other=dict(units=1)),
+            actions=dict(solo=dict(writer="other")),
+        )))
+        corpus.prepare(self.stage, self.contract, ["first"], [], units=2)
+        self.args = Namespace(pool=self.pool, id="a", backup=["other"], budget=3,
+                              wait_seconds=0, submit=True)
+        self.pending = False
+        self.state = "failed"
+        self.calls = []
+
+    def invoke(self, command, *args, campaign):
+        job = "find-" + ("a" if campaign == "a" else "b") * 64
+        if command == "status":
+            return dict(unreadable=[], paused=False, stopping=False,
+                        jobs=[dict(id=job, status=self.state, pending=self.pending)])
+        if command != "discover" or not args or args[-1] != "--plan":
+            raise AssertionError("unexpected dispatch or export")
+        self.calls.append(campaign)
+        return dict(id=campaign, status="plan", jobs=1, granted_units=2 if campaign == "a" else 1,
+                    items=[dict(state="duplicate", target=1, job=job, campaign=campaign,
+                                status=self.state)])
+
+    def drive(self):
+        return corpus.drive(self.stage, self.contract, self.invoke, self.args)
+
+    def test_held_and_unsettled_work_never_opens_a_child(self):
+        for self.state in ["uncertain", "held", "cancelled", "abandoned", "already_passing"]:
+            self.assertEqual(self.drive()["status"], "held")
+        for self.state in ["running", "blocked", "queued", "paused"]:
+            self.assertEqual(self.drive()["status"], "waiting")
+        self.state = "failed"
+        self.pending = True
+        with self.assertRaises(ValueError):
+            self.drive()
+        self.assertEqual(set(self.calls), {"a"})
+        self.assertFalse((self.stage / "recovery").exists())
+
+    def test_second_failure_is_terminal_and_cannot_open_another_pass(self):
+        for _ in range(2):
+            result = self.drive()
+            self.assertEqual(result["status"], "exhausted")
+            self.assertEqual(result["prior"], {"odd": "failed"})
+        self.assertEqual(set(self.calls), {"a", "a-recovery"})
+        self.assertFalse((self.stage / "recovery/recovery").exists())
+        self.assertFalse((self.stage / "verified.json").exists())
+
+    def test_changed_child_or_pool_stops_resumption(self):
+        self.drive()
+        child = self.stage / "recovery/mission-odd.json"
+        data = child.read_bytes()
+        child.write_bytes(data + b" ")
+        with self.assertRaises(ValueError):
+            self.drive()
+        child.write_bytes(data)
+        self.pool.write_bytes(self.pool.read_bytes() + b" ")
+        with self.assertRaises(ValueError):
+            self.drive()
+
+    def test_backup_must_be_a_distinct_enabled_single_unit_writer(self):
+        for args in (dict(units=1, disabled=True), dict(units=2)):
+            self.pool.write_text(json.dumps(dict(
+                resources=dict(other=args), actions=dict(solo=dict(writer="other")))))
+            with self.assertRaises(ValueError):
+                self.drive()
+        self.assertFalse(self.calls)
+        self.assertFalse((self.stage / "drive.json").exists())

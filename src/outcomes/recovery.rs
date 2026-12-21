@@ -27,6 +27,16 @@ fn eligible(engine: &Engine<'_>, rec: &Record) -> bool {
 // goals using the same file still represent distinct repairs. Changing the
 // checker, its dependencies or even the meaning of a hint starts cold.
 fn scope(engine: &Engine<'_>, rec: &Record) -> Result<String> {
+    // The discovered input is already pinned in the grant's job identity.
+    // Its selected source and expanded verifier argv vary between findings.
+    if let Some(template) = crate::queue::retry_scope(engine, rec)? {
+        return hash(&(
+            "retry-discovery-v1",
+            template,
+            &rec.action,
+            &rec.hint_ids[&1],
+        ));
+    }
     let m = engine.mission;
     hash(&(
         "retry-v1",

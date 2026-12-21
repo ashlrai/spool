@@ -15,11 +15,9 @@ fn read(mut cmd: Command, root: &Path, code: i32) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-#[test]
-fn second_team_gets_only_missing_cases_and_cannot_replace_the_corpus() {
+fn fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/discover/corpus.py");
     fs::write(
         root.join("contract.py"),
         r#"
@@ -51,17 +49,27 @@ print(json.dumps({"brief":"proposal", "edits": {key: sys.argv[1]}}))
         "resources":{"first":worker("[2]"),"next":worker("[3]")},
         "actions":{"first":{"writer":"first"},"next":{"writer":"next"}}});
     fs::write(root.join("pool.json"), pool.to_string()).unwrap();
-    let run = |verb: &str, args: &[&str], code| {
-        let mut cmd = Command::new("python3");
-        cmd.args(["-I", "-S"])
-            .arg(&script)
-            .args([verb, "contract.py"])
-            .args(args);
-        if matches!(verb, "collect" | "recover") {
-            cmd.args(["--pool", "pool.json", "--spool", BIN]);
-        }
-        read(cmd, root, code)
-    };
+    dir
+}
+
+fn corpus(root: &Path, verb: &str, args: &[&str], code: i32) -> Value {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/discover/corpus.py");
+    let mut cmd = Command::new("python3");
+    cmd.args(["-I", "-S"])
+        .arg(&script)
+        .args([verb, "contract.py"])
+        .args(args);
+    if matches!(verb, "collect" | "recover" | "drive") {
+        cmd.args(["--pool", "pool.json", "--spool", BIN]);
+    }
+    read(cmd, root, code)
+}
+
+#[test]
+fn second_team_gets_only_missing_cases_and_cannot_replace_the_corpus() {
+    let dir = fixture();
+    let root = dir.path();
+    let run = |verb: &str, args: &[&str], code| corpus(root, verb, args, code);
     let work = |feed: &str| {
         let mut cmd = Command::new(BIN);
         cmd.args(["queue", "work", "--all-in", "--feed", feed]);
@@ -112,4 +120,133 @@ print(json.dumps({"brief":"proposal", "edits": {key: sys.argv[1]}}))
     let calls = fs::read_to_string(root.join("calls")).unwrap();
     assert_eq!(calls.lines().count(), 3);
     assert_eq!(calls.lines().last(), Some("[3] case-odd.json"));
+}
+
+#[test]
+fn drive_restarts_between_passes_and_pays_only_for_missing_cases() {
+    let dir = fixture();
+    let root = dir.path();
+    let run = |verb: &str, args: &[&str], code| corpus(root, verb, args, code);
+    let cli = |commands: &[&str]| {
+        let mut cmd = Command::new(BIN);
+        cmd.arg("queue").args(commands);
+        read(cmd, root, 0)
+    };
+    run(
+        "prepare",
+        &["jobs", "--resource", "first", "--units", "1"],
+        0,
+    );
+    let drive = |id: &str, backup: &str, options: &[&str], code| {
+        let mut args = vec!["jobs", "--id", id, "--backup", backup];
+        args.extend_from_slice(options);
+        run("drive", &args, code)
+    };
+    let submit = ["--submit", "--budget", "4"];
+    let tick = |code| drive("one", "next", &submit, code);
+    let preview = drive("one", "next", &[], 0);
+    assert_eq!(preview["max_units"], 4);
+    assert_eq!(preview["status"], "preview");
+    assert!(!root.join("jobs/drive.json").exists());
+    drive("one", "next", &["--budget", "3", "--submit"], 2);
+    drive("one", "first", &submit, 2);
+    assert!(!root.join("jobs/drive.json").exists());
+    cli(&["pause"]);
+    assert_eq!(tick(1)["status"], "paused");
+    assert_eq!(cli(&["status"])["counts"], json!({}));
+    cli(&["resume"]);
+    assert_eq!(tick(1)["status"], "waiting");
+    assert_eq!(tick(1)["receipts"], json!({"odd":"queued","even":"queued"}));
+    assert!(!root.join("jobs/recovery").exists());
+    let work = ["work", "--all-in", "--learn"];
+    assert_eq!(cli(&work)["counts"], json!({"verified":1,"failed":1}));
+    drive("one", "other", &submit, 2);
+    let next = tick(1);
+    assert_eq!(next["campaign"], "one-recovery");
+    assert_eq!(next["prior"], json!({"even":"verified","odd":"failed"}));
+    assert_eq!(next["receipts"], json!({"odd":"queued"}));
+    assert_eq!(tick(1)["receipts"], next["receipts"]);
+    assert_eq!(cli(&work)["finished"], 1);
+    assert_eq!(tick(0)["status"], "complete");
+    assert_eq!(tick(0)["missing"], json!([]));
+    let seeds = root.join("jobs/verified.json");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&seeds).unwrap()).unwrap(),
+        json!([[2], [3]])
+    );
+    fs::write(&seeds, "[]").unwrap();
+    tick(2);
+    assert_eq!(fs::read(&seeds).unwrap(), b"[]");
+    assert_eq!(cli(&work)["finished"], 0);
+    assert_eq!(
+        fs::read_to_string(root.join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn a_lost_reply_stays_reserved_while_a_sibling_gets_a_backup() {
+    let dir = fixture();
+    let root = dir.path();
+    let path = root.join("propose.py");
+    let script = fs::read_to_string(&path).unwrap().replace(
+        "print(json.dumps(",
+        "if key == 'case-even.json': sys.exit(3)\nprint(json.dumps(",
+    );
+    fs::write(path, script).unwrap();
+    let run = |verb: &str, args: &[&str], code| corpus(root, verb, args, code);
+    run(
+        "prepare",
+        &["jobs", "--resource", "first", "--units", "1"],
+        0,
+    );
+    let tick = || {
+        run(
+            "drive",
+            &[
+                "jobs", "--id", "one", "--backup", "next", "--submit", "--budget", "4",
+            ],
+            1,
+        )
+    };
+    let work = || {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["queue", "work", "--all-in", "--jobs", "1"]);
+        read(cmd, root, 0)
+    };
+    assert_eq!(tick()["status"], "waiting");
+    let first = work();
+    assert_eq!(first["counts"], json!({"uncertain":1,"failed":1}));
+    let held = first["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["pending"] == true)
+        .unwrap();
+    let next = tick();
+    assert_eq!(next["isolated"], json!({"even":"uncertain"}));
+    assert_eq!(next["receipts"], json!({"odd":"queued"}));
+    assert!(!root.join("jobs/recovery/mission-even.json").exists());
+    let result = work();
+    assert_eq!(
+        result["counts"],
+        json!({"uncertain":1,"failed":1,"verified":1})
+    );
+    assert_eq!(result["units"], 3);
+    assert!(result["jobs"].as_array().unwrap().contains(held));
+    for _ in 0..2 {
+        let outcome = tick();
+        assert_eq!(outcome["status"], "held");
+        assert_eq!(outcome["covered"], json!(["odd"]));
+        assert_eq!(outcome["missing"], json!(["even"]));
+        assert_eq!(outcome["isolated"], json!({"even":"uncertain"}));
+    }
+    assert!(!root.join("jobs/verified.json").exists());
+    assert_eq!(work()["finished"], 0);
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    assert_eq!(calls.matches("case-even.json").count(), 1);
+    assert_eq!(calls.matches("case-odd.json").count(), 2);
 }

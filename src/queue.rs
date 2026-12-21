@@ -7,6 +7,7 @@ pub(crate) use forecast::forecast;
 mod work;
 pub use advance::Plan;
 pub use discover::Discovery;
+pub(crate) use discover::retry_scope;
 
 use crate::{patch, spec::*, store::*};
 use anyhow::{Context, Result, ensure};
@@ -103,6 +104,8 @@ struct Entry {
     #[serde(flatten)]
     identity: Identity,
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plan: Option<String>,
     run: String,
@@ -421,19 +424,20 @@ impl Queue<'_> {
     }
 
     fn publish(&self, id: String, priority: u8, snapshot: Snapshot) -> Result<Value> {
-        self.publish_if(id, priority, snapshot, None, |_| Ok(true))?
+        self.publish_if(id, priority, snapshot, None, None, || Ok(true))?
             .context("publication declined")
     }
 
-    // The callback may add private metadata to the staged job. It runs once
-    // under the same lock that serializes all producers and queue controls.
+    // The admission check and any grant publication run under the same
+    // lock that serializes all producers and queue controls.
     fn publish_if(
         &self,
         id: String,
         priority: u8,
         snapshot: Snapshot,
         plan: Option<String>,
-        admit: impl FnOnce(&Path) -> Result<bool>,
+        grant: Option<&discover::Grant>,
+        admit: impl FnOnce() -> Result<bool>,
     ) -> Result<Option<Value>> {
         validate_id(&id)?;
         let identity = snapshot.identity;
@@ -466,12 +470,16 @@ impl Queue<'_> {
                 && !Ledger::load(self.state)?.pending.contains_key(&run),
             "run ID already in use"
         );
-        if !admit(stage.path())? {
+        if !admit()? {
             return Ok(None);
+        }
+        if let Some(g) = grant {
+            save(&stage.path().join("grant.json"), g)?;
         }
         let e = Entry {
             id: id.clone(),
             identity,
+            grant_sha256: grant.map(hash).transpose()?,
             plan,
             priority,
             run,

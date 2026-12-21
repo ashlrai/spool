@@ -280,6 +280,15 @@ Only one alternative may qualify. Both actions must be solo, and B must
 cost at most as many units per call as A. Spool checks permissions,
 context, health and capacity again before dispatch.
 
+New [discovery jobs](discovery.md) can share retry evidence across
+different files selected by one template. The funding campaign, pinned
+template, shared read-only contents and permissions must match. Spool
+retains the exact input and verifier pins on every job. It checks the
+grant against its receipt before dispatch. Separate entries in a
+`missions` list never pool evidence, even when their hints match.
+Older jobs without a grant digest keep their original retry scope.
+Upgrade the producer and consumer together before creating new jobs.
+
 Spool reconstructs the checked files and charges from completed traces.
 A checked self-correction by A on attempt two or a failed takeover
 withdraws the preference, even if another attempt later fixes the job.
