@@ -32,19 +32,19 @@ impl Engine<'_> {
         }
 
         let mut writers = BTreeSet::new();
-        for (name, action) in &self.pool.actions {
+        let initial = &self.pool.actions[&rec.action];
+        for action in self.pool.actions.values() {
             let key = &action.writer;
             let worker = &self.pool.resources[key];
             if step > action.attempts(self.mission)
                 || rec.units + u64::from(worker.units) > u64::from(self.mission.budget)
                 || self.allowed(key).is_err()
                 || (self.permissions.live && !worker.probe)
-                || (!action.readers.is_empty()
-                    && (name != &rec.action
-                        || action
-                            .readers
-                            .iter()
-                            .any(|id| !rec.replies.contains_key(&format!("{step}-reader-{id}")))))
+                || !action.accepts_reviews_from(initial)
+                || action
+                    .readers
+                    .iter()
+                    .any(|id| !rec.replies.contains_key(&format!("{step}-reader-{id}")))
                 || ledger.usage.windows(self.pool, key)?.is_disjoint(&charged)
                 || super::handoff::writer_rejected(rec, key, step)
             {

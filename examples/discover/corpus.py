@@ -18,6 +18,8 @@ HINTS = {
     "target": "Recheck the requested boundary and its control. The example must distinguish both.",
 }
 SCRIPT = Path(__file__).resolve()
+LIMITS = {"integers": 256, "notes": 4096}
+NOTE_HINT = "Submit one JSON array of 1 to 16 nonempty printable ASCII strings, each at most 100 characters."
 
 
 def require(ok, message="invalid corpus configuration"):
@@ -29,17 +31,22 @@ def encode(value):
     return (json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
 
 
-def valid(case):
+def valid(case, form="integers"):
+    if form == "notes":
+        return (type(case) is list and 1 <= len(case) <= 16
+                and all(type(x) is str and 1 <= len(x) <= 100 and x.isascii()
+                        and x.isprintable() and x.strip() == x for x in case))
+    require(form == "integers")
     return (type(case) is list and 1 <= len(case) <= 16
             and all(type(x) is int and 0 <= x < 2**31 for x in case))
 
 
-def proposal(raw):
+def proposal(raw, form="integers"):
     try:
-        case = json.loads(raw.decode("ascii")) if len(raw) <= 256 else None
+        case = json.loads(raw.decode("ascii")) if len(raw) <= LIMITS[form] else None
     except (ValueError, RecursionError):
         return None
-    return case if valid(case) else None
+    return case if valid(case, form) else None
 
 
 class Contract:
@@ -50,6 +57,8 @@ class Contract:
         suite = runpy.run_path(str(self.path))
         self.family = suite["FAMILY"]
         self.targets = suite["TARGETS"]
+        self.form = suite.get("FORMAT", "integers")
+        require(self.form in LIMITS, "unsupported proposal format")
         self.retry = suite.get("RETRY", {})
         self.evaluate = suite["evaluate"]
         self.pins = [SCRIPT, self.path, *(Path(p).resolve(strict=True) for p in suite.get("PINS", []))]
@@ -66,7 +75,7 @@ class Contract:
     def inspect(self, case):
         # A broken checker or a disagreement with the real implementation
         # must stop this target, not ask a worker to hide the discrepancy.
-        require(valid(case), "expected a bounded integer array")
+        require(valid(case, self.form), "invalid proposal")
         found = self.evaluate(case.copy())
         require(type(found) is set and found <= self.targets.keys(), "unknown coverage label")
         require(found == self.evaluate(case.copy()), "inconsistent coverage")
@@ -91,8 +100,8 @@ class Contract:
     def check(self, name):
         require(name in self.targets)
         with Path(f"case-{name}.json").open("rb") as source:
-            raw = source.read(257)
-        case = proposal(raw)
+            raw = source.read(LIMITS[self.form] + 1)
+        case = proposal(raw, self.form)
         if case is not None and name in self.inspect(case):
             return 0
         hint = "target" if case is not None else "format"
@@ -124,14 +133,18 @@ def layout(contract, resources, cases, units=3, backlog=3, *, exclude=()):
         files[target] = (json.dumps(seeds.get(name, [])) + "\n").encode("ascii")
         mission = f"mission-{name}.json"
         missions.append(mission)
+        kind = "integers" if contract.form == "integers" else "strings"
+        hints = dict(HINTS, target=contract.retry.get(name, HINTS["target"]))
+        if contract.form == "notes":
+            hints["format"] = NOTE_HINT
         files[mission] = encode(dict(
             version=1, family=contract.family, root=".", files=[target], writable=[target],
             budget=units, attempts=min(3, units), timeout_ms=180000,
             allow_resources=resources,
-            goal=f"Replace {target} with one JSON array of integers. No other text. " + goal,
+            goal=f"Replace {target} with one JSON array of {kind}. No other text. " + goal,
             verify=["python3", "-I", "-S", str(SCRIPT), "check", str(contract.path), name],
             verify_files=list(map(str, contract.pins)),
-            verify_hints=dict(HINTS, target=contract.retry.get(name, HINTS["target"])),
+            verify_hints=hints,
         ))
     # A profile needs at least one grant, even for a fully covered preview.
     # The check still has to fail twice before discovery may submit a job.
@@ -231,7 +244,7 @@ def collect(root, contract, queue, *, settled=False, isolate=False):
         key = f"case-{name}.json"
         require(exported["version"] == 1 and exported["id"] == job
                 and set(exported["edits"]) == {key}, "unexpected export")
-        case = proposal(exported["edits"][key].encode())
+        case = proposal(exported["edits"][key].encode(), contract.form)
         require(case is not None and name in contract.inspect(case), "unconfirmed example")
         if case not in results:
             results.append(case)
@@ -294,8 +307,25 @@ def drive(root, contract, invoke, args):
         for path, digest in config["pins"].items():
             require(hashlib.sha256(Path(path).read_bytes()).hexdigest() == digest, "changed pin")
 
+    planned, last_mismatch = {}, {}
+
     def queue(command, *options):
-        return invoke(command, *options, campaign=campaign)
+        result = invoke(command, *options, campaign=campaign)
+        if args.wait_seconds and command == "discover" and "--plan" in options:
+            planned.clear()
+            planned.update((row["job"], row.get("status")) for row in result["items"] if "job" in row)
+        return result
+
+    def progress(status):
+        # A status change only wakes the full, pinned collection. It cannot
+        # authorize a grant, verify an edit or settle a pending dispatch.
+        own = {j["id"]: (j["status"], j["pending"]) for j in status["jobs"] if j["id"] in planned}
+        busy = set()
+        if "unsubmitted" in states:
+            # A different campaign can release a backlog slot or a shared path.
+            busy = {(j["id"], j["status"] in ("queued", "running")) for j in status["jobs"]
+                    if j["status"] in ("queued", "running", "blocked", "paused")}
+        return own, busy
 
     def finish(status):
         isolated = {k: v for k, v in {**prior, **report["receipts"]}.items() if v in ISOLATED}
@@ -368,10 +398,30 @@ def drive(root, contract, invoke, args):
                     report, _ = collect(stage, contract, queue)
                     return finish("waiting")
                 continue
-        left = deadline - time.monotonic()
-        if left <= 0:
+        if not args.wait_seconds or time.monotonic() >= deadline:
             return finish("waiting")
-        time.sleep(min(2, left))
+        previous, busy = progress(status)
+        recheck = min(deadline, time.monotonic() + 30)
+        while True:
+            left = recheck - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(2, left))
+            unchanged()
+            status = queue("status")
+            require(not status["unreadable"])
+            if status["paused"] or status["stopping"]:
+                return finish("paused")
+            current, occupied = progress(status)
+            # A job can finish between the plan and the first status read.
+            # Only a fresh plan can distinguish a durable uncertain result
+            # from a projection of a lost consumer's running receipt.
+            mismatch = {job: state for job, (state, _) in current.items() if state != planned[job]}
+            if current != previous or busy - occupied or (mismatch and mismatch != last_mismatch):
+                last_mismatch = mismatch
+                break
+            if time.monotonic() >= deadline:
+                return finish("waiting")
 
 
 def main(argv):

@@ -166,10 +166,15 @@ impl Task {
         let mut actions = Vec::new();
         let budget = u64::from(m.budget);
         for (name, action) in &pool.actions {
-            // A claimed job retains its original team. All-in can hand its
-            // unfinished work to another authorized standalone writer.
-            if self.entry.action.as_ref().is_some_and(|id| id != name)
-                && !(permissions.all_in && action.readers.is_empty())
+            // Watch compatible writers for a claimed job. Only the engine
+            // can establish that required reviews are complete.
+            if let Some(id) = &self.entry.action
+                && id != name
+                && !(permissions.all_in
+                    && pool
+                        .actions
+                        .get(id)
+                        .is_some_and(|initial| action.accepts_reviews_from(initial)))
             {
                 continue;
             }

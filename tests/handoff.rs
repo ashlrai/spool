@@ -26,6 +26,8 @@ if key in ('review', 'long') and not (root/key).exists():
     print(json.dumps(dict(brief=brief, edits={})))
     sys.exit(0)
 mode = (root/key).read_text()
+if mode == 'wrong-then-stop':
+    mode = 'wrong' if json.loads(data["feedback"])["stage"] == "baseline" else "stop"
 if mode.startswith("receipt:"):
     _, code, payload = mode.split(":", 2)
     print(payload)
@@ -157,6 +159,17 @@ impl Fixture {
         self.pool["actions"]["team"]["readers"] = json!(["long", "review"]);
         self.pool["resources"]["primary"]["context_bytes"] = json!(256);
         self.mission["allow_resources"] = json!(["long", "review", "primary", "backup"]);
+    }
+
+    fn mirrored_team() -> Self {
+        let mut f = Self::new();
+        f.pool["actions"] = json!({
+            "team":{"readers":["review"],"writer":"primary"},
+            "next":{"readers":["review"],"writer":"backup"}
+        });
+        f.mission["budget"] = json!(3);
+        f.mission["attempts"] = json!(1);
+        f
     }
 
     fn interrupted_team(primary_mode: &str) -> Self {
@@ -896,4 +909,171 @@ fn an_incomplete_team_must_still_afford_all_unfinished_work_on_a_shared_account(
             .contains("capacity_exhausted")
     );
     assert_eq!(f.calls(), "review\n");
+}
+
+#[test]
+fn queue_hands_off_only_the_writer_with_the_same_required_review() {
+    let f = Fixture::mirrored_team();
+    f.cli(&["queue", "add", "mission.json", "--id", "team"], 0);
+    let work = ["queue", "work", "--all-in", "--live"];
+    let report = f.cli(&work, 0);
+    assert_eq!(report["counts"], json!({"verified":1}));
+    let job = &report["jobs"][0];
+    assert_eq!(job["action"], "team");
+    assert_eq!(job["writer"], "backup");
+    assert_eq!(job["units"], 3);
+    assert_eq!(job["handoffs"], 1);
+    let handoff = f
+        .invoke(&["trace", "q-team"], 0)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|e| e["event"] == "handoff")
+        .unwrap();
+    assert_eq!(handoff["detail"]["step"], 1);
+    assert_eq!(handoff["detail"]["action"], "next");
+    assert_eq!(handoff["detail"]["completed_readers"], 1);
+    assert_eq!(handoff["detail"]["forwarded_readers"], 1);
+    assert!(f.invoke(&["queue", "patch", "team"], 0).contains("+fixed"));
+    assert_eq!(f.cli(&work, 0)["finished"], 0);
+    assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+    let usage = f.cli(&["usage"], 0);
+    assert_eq!(usage["spent"], json!({"cpu":1,"first":1,"second":1}));
+    assert_eq!(usage["pending"], json!({}));
+    assert!(
+        usage["groups"]["first"]["paused_until"].as_u64().unwrap()
+            > usage["as_of"].as_u64().unwrap()
+    );
+}
+
+#[test]
+fn queue_refreshes_the_successor_meter_after_a_team_pause() {
+    let mut f = Fixture::mirrored_team();
+    let ready = f.dir.path().join("ready");
+    f.pool["windows"] = json!({"grant":{"kind":"observed","limit":3,"max_age_seconds":60}});
+    f.pool["groups"]["second"]["windows"] = json!(["grant"]);
+    f.pool["collectors"] = json!({"later":{"windows":["grant"],
+        "command":["python3","-I","-S","-c",r#"import json, sys, time
+from pathlib import Path
+if not Path(sys.argv[1]).exists(): sys.exit(1)
+print(json.dumps(dict(version=1,observed_at=int(time.time()),windows=dict(grant=dict(remaining_bps=10000,reset_at=4102444800)))))
+"#,ready]}});
+    f.cli(&["queue", "add", "mission.json", "--id", "team"], 0);
+    let work = ["queue", "work", "--all-in", "--live"];
+    assert_eq!(f.cli(&work, 0)["counts"]["paused"], 1);
+    assert_eq!(f.calls(), "review\nprimary\n");
+    fs::write(ready, "").unwrap();
+    assert_eq!(f.cli(&work, 0)["counts"]["verified"], 1);
+    assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+}
+
+#[test]
+fn team_handoff_refuses_reordered_or_oversized_mandatory_briefs() {
+    for reordered in [true, false] {
+        let mut f = Fixture::mirrored_team();
+        f.add_long_review();
+        f.mission["budget"] = json!(4);
+        f.pool["resources"]["primary"]["context_bytes"] = json!(8192);
+        if reordered {
+            f.pool["actions"]["next"]["readers"] = json!(["review", "long"]);
+        } else {
+            f.pool["actions"]["next"]["readers"] = json!(["long", "review"]);
+            // A standalone action could fit the shorter review by itself.
+            f.pool["resources"]["backup"]["context_bytes"] = json!(1500);
+        }
+        let out = f.run(1);
+        assert_eq!(out["status"], "paused");
+        assert_eq!(out["units"], 3);
+        assert_eq!(f.resume(1), out);
+        assert_eq!(f.calls().lines().count(), 3);
+        assert!(f.calls().ends_with("primary\n"));
+    }
+}
+
+#[test]
+fn team_handoff_honors_attempt_cap_and_new_review_on_retry() {
+    for cap in [1, 2] {
+        let mut f = Fixture::mirrored_team();
+        f.mission["attempts"] = json!(2);
+        f.mission["budget"] = json!(5);
+        f.pool["actions"]["next"]["max_attempts"] = json!(cap);
+        fs::write(f.dir.path().join("primary"), "wrong-then-stop").unwrap();
+        if cap == 1 {
+            let out = f.run(1);
+            assert_eq!(out["status"], "paused");
+            assert_eq!(out["units"], 4);
+            assert_eq!(f.calls(), "review\nprimary\nreview\nprimary\n");
+        } else {
+            let out = f.run(0);
+            assert_eq!(out["status"], "verified");
+            assert_eq!(out["units"], 5);
+            assert_eq!(f.calls(), "review\nprimary\nreview\nprimary\nbackup\n");
+        }
+    }
+}
+
+#[test]
+fn team_handoff_needs_a_completed_review_and_confirmed_writer_outcome() {
+    let f = Fixture::mirrored_team();
+    fs::write(f.dir.path().join("review"), "stop").unwrap();
+    assert_eq!(f.run(1)["status"], "paused");
+    assert_eq!(f.resume(1)["status"], "paused");
+    assert_eq!(f.calls(), "review\n");
+
+    let f = Fixture::mirrored_team();
+    fs::write(f.dir.path().join("primary"), "lost").unwrap();
+    f.invoke(&["run", "mission.json", "--id", "live", "--all-in"], 2);
+    assert_eq!(f.cli(&["status", "live"], 1)["pending"], true);
+    f.invoke(&["resume", "mission.json", "--id", "live", "--all-in"], 2);
+    assert_eq!(f.calls(), "review\nprimary\n");
+}
+
+#[test]
+fn previous_review_cannot_replace_a_missing_review_on_a_tight_budget() {
+    let mut f = Fixture::mirrored_team();
+    f.mission["attempts"] = json!(2);
+    fs::write(f.dir.path().join("primary"), "wrong").unwrap();
+    // One unit remains. A standalone successor could use the earlier review,
+    // but neither team can pay for a fresh review and a writer.
+    let out = f.run(1);
+    assert_eq!(out["status"], "failed");
+    assert_eq!(out["units"], 2);
+    assert_eq!(f.calls(), "review\nprimary\n");
+}
+
+#[test]
+fn team_handoff_rechecks_a_shared_allowance_exhausted_by_the_primary() {
+    let mut f = Fixture::mirrored_team();
+    f.pool["windows"] = json!({"shared":{"kind":"observed","limit":10,"max_age_seconds":60}});
+    for group in ["first", "second"] {
+        f.pool["groups"][group]["windows"] = json!(["shared"]);
+    }
+    f.pool["collectors"] = json!({"both":{"windows":["shared"],
+        "command":["python3","-I","-S","-c",r#"import json, sys, time
+from pathlib import Path
+calls = Path(sys.argv[1])
+used = calls.exists() and 'primary' in calls.read_text()
+shared = dict(remaining_bps=0 if used else 10000, reset_at=4102444800)
+print(json.dumps(dict(version=1,observed_at=int(time.time()),windows=dict(shared=shared))))
+"#,f.dir.path().join("calls")]}});
+    f.cli(&["queue", "add", "mission.json", "--id", "team"], 0);
+    let report = f.cli(&["queue", "work", "--all-in", "--live"], 0);
+    assert_eq!(report["counts"]["paused"], 1);
+    assert_eq!(f.cli(&["usage"], 0)["windows"]["shared"]["remaining"], 0);
+    assert_eq!(f.calls(), "review\nprimary\n");
+}
+
+#[test]
+fn team_handoff_keeps_worker_grants_and_group_cooldowns() {
+    for blocked in ["allowlist", "api", "cooldown"] {
+        let mut f = Fixture::mirrored_team();
+        match blocked {
+            "allowlist" => f.mission["allow_resources"] = json!(["review", "primary"]),
+            "api" => f.pool["resources"]["backup"]["group"] = json!("other"),
+            _ => f.pool["resources"]["backup"]["group"] = json!("first"),
+        }
+        let out = f.run(1);
+        assert_eq!(out["status"], "paused", "{blocked}");
+        assert_eq!(out["units"], 2);
+        assert_eq!(f.calls(), "review\nprimary\n");
+    }
 }

@@ -180,7 +180,7 @@ impl Engine<'_> {
         }
         // A standalone successor may still benefit from a previous review
         // of the same frozen files. That review cannot satisfy a required
-        // reader for a new verification attempt on the original team.
+        // reader for a new verification attempt on any team.
         let complete = initial
             .readers
             .iter()
@@ -205,9 +205,10 @@ impl Engine<'_> {
                 if **id == rec.action {
                     complete
                 } else {
-                    // A different action may consume existing briefs but may
-                    // never bypass a required review team of its own.
-                    flexible && action.readers.is_empty() && step <= action.attempts(self.mission)
+                    flexible
+                        && action.accepts_reviews_from(initial)
+                        && (action.readers.is_empty() || complete)
+                        && step <= action.attempts(self.mission)
                 }
             })
             .collect();
@@ -290,7 +291,8 @@ impl Engine<'_> {
             if rec.units + cost(key) > budget {
                 continue;
             }
-            let request = if name == &rec.action {
+            // Only a standalone successor may trim optional briefs.
+            let request = if name == &rec.action || !action.readers.is_empty() {
                 self.writer_request(key, &briefs, &feedback)
                     .map(|r| (r, briefs.len()))
             } else {

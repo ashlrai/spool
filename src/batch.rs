@@ -450,7 +450,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                 let backups = pool
                     .actions
                     .values()
-                    .filter(|a| all_in && a.readers.is_empty())
+                    .filter(|a| all_in && a.accepts_reviews_from(original))
                     .map(|a| &a.writer);
                 watched.extend(
                     original

@@ -53,7 +53,9 @@ def valid(root):
 
 def run(spool, root, learn):
     def cli(*args, code=0, raw=False):
-        result = subprocess.run([spool, *args], cwd=root, stdout=subprocess.PIPE)
+        result = subprocess.run(
+            [spool, *args], cwd=root, stdout=subprocess.PIPE, timeout=120
+        )
         expect(result.returncode, code)
         return result.stdout if raw else json.loads(result.stdout)
 
@@ -119,7 +121,7 @@ def run(spool, root, learn):
             patch = cli("queue", "patch", job, raw=True)
             env = dict(PATH=os.environ["PATH"], GIT_DIR=os.devnull)
             subprocess.check_output(
-                ["git", "apply", "-"], input=patch, cwd=source, env=env
+                ["git", "apply", "-"], input=patch, cwd=source, env=env, timeout=30
             )
             expect(valid(source), True)
         routes.append(route)

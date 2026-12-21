@@ -159,6 +159,9 @@ bounds polling and new scans. A scan in progress can finish after it
 expires. Repeat the same command with the same directory, ID, workers
 and pool to resume. The first authorization writes `drive.json` and
 binds the inputs. An interrupted run reuses the same grants.
+While waiting, the driver checks queue status and input pins every two
+seconds. Progress or a released backlog slot wakes a full check. With
+unchanged jobs it repeats the full scan every 30 seconds.
 
 * Exit 0 means `preview` or `complete`. A complete submission saves
   `verified.json` beside `drive.json` without overwriting different data.
@@ -169,6 +172,62 @@ binds the inputs. An interrupted run reuses the same grants.
   with `--partial` on the active stage to save a partial result.
 * Exit 2 means a configuration or verification error, a concurrent
   driver or a changed input. Resolve that locally before resuming.
+
+## Repair a Python test harness
+
+The [maintenance example](../examples/discover/maintain.py) finds
+standalone assertions that disappear under `python -O` and direct calls
+to `subprocess.run` or `subprocess.check_output` missing a timeout.
+Each file that needs decisions gets one job. Workers receive expressions
+and command excerpts in the goal. **Inspect the selected files for
+private information before sharing them.** The checker never imports
+the selected scripts or executes proposed code.
+
+Try a small example in a new private directory. Set `pool` to your
+existing pool and replace `local` and `next` with eligible resources.
+
+```sh
+d="$PWD/examples/discover"
+pool="$PWD/pool.json"
+base=$(mktemp -d)
+out="$base/review"
+printf '%s\n' 'import subprocess' 'def test_resume():' \
+  '    result = subprocess.run(["git", "--version"], capture_output=True)' \
+  '    assert result.returncode == 0' > "$base/test_resume.py"
+python3 -I -S "$d/maintain.py" prepare "$out" test_resume.py \
+  --root "$base" --resource local --units 2
+python3 -I -S "$d/corpus.py" drive "$out/maintain.py" "$out/jobs" \
+  --pool "$pool" --id harness-v1 --backup next
+```
+
+Review the goals and resource limits in `"$out/jobs"`. With a
+[queue consumer](all-in.md#accept-work-throughout-a-shift) running,
+allow two units plus a single backup unit if the first job fails.
+
+```sh
+python3 -I -S "$d/corpus.py" drive "$out/maintain.py" "$out/jobs" \
+  --pool "$pool" --id harness-v1 --backup next \
+  --submit --budget 3 --wait-seconds 600
+python3 -I -S "$d/maintain.py" patch "$out" --pool "$pool" --id harness-v1 \
+  > "$base/repair.diff"
+(cd "$base" && git apply --check --no-index repair.diff)
+```
+
+The export checks source hashes, settlement, queue patches and the saved
+answers. It inserts diagnostics as quoted literals, preserves existing
+message expressions, bounds timeout values and compares syntax trees.
+Review the diff for accuracy and run your tests before merging. No source
+files change during export. After applying a diff, repeat preparation
+with a fresh destination. Clean inputs create no directory or jobs.
+For files with only existing assertion messages, skip both driver calls
+and run `patch` without a pool or ID.
+
+Use up to 32 explicit, plain relative paths to trusted UTF-8 Python files
+with final newlines. Each file can have up to 15 answers. Use simple
+single-line assertions and direct subprocess calls. The checker skips
+calls with an explicit timeout and does not follow aliases, parse strings
+as code or infer runtime bindings. Some unsupported forms stop preparation.
+Keep the private directory, checker and source files under your control.
 
 ## Define a contract
 
@@ -181,7 +240,10 @@ output is interpolated into these hints. The checker calls the evaluator
 twice and rejects inconsistent results. Raise on an implementation or
 checker failure. Return an empty set for an ordinary invalid example.
 
-Proposals must fit in 256 bytes of ASCII JSON and contain 1 to 16 integers
-from 0 through 2147483647. Bound every parameter before using it to size a
+By default, proposals must fit in 256 bytes of ASCII JSON and contain 1 to
+16 integers from 0 through 2147483647. A trusted contract can instead set
+`FORMAT = "notes"` to accept 1 to 16 printable ASCII strings in 4096 bytes
+of JSON. Each string must contain 1 to 100 characters without surrounding
+spaces. Treat all strings as untrusted data. Bound every parameter before using it to size a
 loop or allocate memory. Keep credentials, private inputs and billing
 controls out of contracts and checkers.

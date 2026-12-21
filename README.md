@@ -148,6 +148,9 @@ Use [automatic recovery](docs/corpus.md#run-a-bounded-recovery-pass)
 to save verified cases and give a second team only the remaining failures.
 The [usage boundary example](examples/discover/edges.py) derives targets
 from the adapter source and tests real parsers on either side of each limit.
+For a source change, [repair a Python test harness](docs/corpus.md#repair-a-python-test-harness).
+Workers suggest diagnostics and timeouts. A local program builds a diff
+from verified answers and checks the resulting syntax tree.
 
 With queue history, [preview expected completion times](docs/queue.md#estimate-which-routes-can-finish-before-a-reset)
 using `spool plan mission.json --forecast --all-in --live`.

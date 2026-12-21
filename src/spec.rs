@@ -189,6 +189,12 @@ fn command_ok(cmd: &[String]) -> bool {
 }
 
 impl Action {
+    /// A successor can require the original reviews in the original order,
+    /// or none. Dispatch must still check for this attempt's complete replies.
+    pub(crate) fn accepts_reviews_from(&self, initial: &Action) -> bool {
+        self.readers.is_empty() || self.readers == initial.readers
+    }
+
     pub fn attempts(&self, mission: &Mission) -> u8 {
         self.max_attempts
             .unwrap_or(mission.attempts)

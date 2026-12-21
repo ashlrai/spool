@@ -34,7 +34,8 @@ def test(root, stack):
     (root / "worker.py").write_text(
         """import json, sys
 from pathlib import Path
-assert json.load(sys.stdin)['role'] == 'writer'
+if json.load(sys.stdin)['role'] != 'writer':
+    raise AssertionError("Expected a writer request")
 Path(__file__).with_name('called').touch(exist_ok=False)
 print(json.dumps({'brief':'fixture', 'edits':{'code':'fixed'}}))
 """
@@ -148,7 +149,8 @@ print(json.dumps({'brief':'fixture', 'edits':{'code':'fixed'}}))
                     "browser", "register", "bridge", "--extension-id", match[1]
                 )
                 manifest = Path(linked["manifest"])
-                assert manifest.is_relative_to(home)
+                if not manifest.is_relative_to(home):
+                    raise AssertionError("Native manifest escaped the temporary home")
                 target = profile / "NativeMessagingHosts"
                 target.mkdir(exist_ok=True)
                 shutil.copyfile(manifest, target / manifest.name)
@@ -174,13 +176,15 @@ print(json.dumps({'brief':'fixture', 'edits':{'code':'fixed'}}))
         address = f"http://127.0.0.1:{server.server_port}"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         manifest = json.loads((ext / "manifest.json").read_text())
-        assert manifest["host_permissions"] == ["https://grok.com/*"]
+        if manifest["host_permissions"] != ["https://grok.com/*"]:
+            raise AssertionError("Expected host permissions for Grok alone")
         manifest["host_permissions"] = ["http://127.0.0.1/*"]
         (ext / "manifest.json").write_text(json.dumps(manifest))
         for filename in ("read.js", "worker.js"):
             path = ext / filename
             script = path.read_text()
-            assert "https://grok.com/dashboard/usage" in script
+            if "https://grok.com/dashboard/usage" not in script:
+                raise AssertionError(f"{filename} is missing the Grok usage URL")
             path.write_text(
                 script.replace(
                     "https://grok.com/dashboard/usage", address + "/dashboard/usage"
@@ -230,10 +234,13 @@ chrome.runtime.onInstalled.addListener(async () => {
             not report.exists() or time.time() < at + 2
         ):
             time.sleep(0.05)
-        assert json.loads(report.read_text())["status"] == "blocked"
+        if json.loads(report.read_text())["status"] != "blocked":
+            raise AssertionError("Expected the exhausted plan to block the batch")
         before = spool("usage")
-        assert before["windows"]["plan"]["expired"] and not before["spent"]
-        assert job.poll() is None and not (root / "called").exists()
+        if not before["windows"]["plan"]["expired"] or before["spent"]:
+            raise AssertionError("Expected an expired plan with no spending")
+        if job.poll() is not None or (root / "called").exists():
+            raise AssertionError("Batch exited or called the writer before a fresh reading")
         process = subprocess.Popen(
             [
                 CHROME,
@@ -267,11 +274,14 @@ chrome.runtime.onInstalled.addListener(async () => {
                 and time.monotonic() < deadline
             ):
                 pass
-            assert done.is_set(), events
+            if not done.is_set():
+                raise AssertionError(events)
             output, _ = job.communicate(timeout=6)
             result = json.loads(output)
-            assert job.returncode == 0 and result["status"] == "verified", result
-            assert spool(*batch_args, "--resume")["status"] == "verified"
+            if job.returncode != 0 or result["status"] != "verified":
+                raise AssertionError(result)
+            if spool(*batch_args, "--resume")["status"] != "verified":
+                raise AssertionError("Batch lost verified status on resume")
             status = spool("usage")
             facts = {
                 "events": events,
@@ -285,11 +295,16 @@ chrome.runtime.onInstalled.addListener(async () => {
                 "spent": status["spent"],
             }
             print(json.dumps(facts), flush=True)
-            assert events == ["registered", "fixture", "done"]
-            assert facts["provider_remaining_bps"] == 8300
-            assert facts["remaining"] == 82
-            assert facts["spent"] == {"subscription": 1}
-            assert (root / "called").is_file()
+            if events != ["registered", "fixture", "done"]:
+                raise AssertionError(f"Unexpected browser events {events!r}")
+            if facts["provider_remaining_bps"] != 8300:
+                raise AssertionError("Expected 8300 basis points remaining at the provider")
+            if facts["remaining"] != 82:
+                raise AssertionError("Expected 82 units remaining after the writer call")
+            if facts["spent"] != {"subscription": 1}:
+                raise AssertionError("Expected exactly one subscription charge")
+            if not (root / "called").is_file():
+                raise AssertionError("Writer did not create its called marker")
         finally:
             stop(process)
             server.shutdown()

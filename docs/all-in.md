@@ -155,11 +155,12 @@ credentials or provider session state.
    of its group pauses until the next known applicable deadline, or five
    minutes when the deadline is unknown. A fresh observed window is still
    required after a reset. Inspect `groups.ID.paused_until` in `spool usage`.
-3. An eligible standalone writer can take over the same verification
-   attempt. Completed replies stay in the checkpoint. A solo successor
-   receives as many whole optional briefs as fit, in reader order. Its
-   handoff event records the completed and forwarded counts. The original
-   team's mandatory reviews and approved hints stay intact.
+3. Another authorized writer can take over the same verification attempt.
+   A backup team must require the same reader IDs in the same order. Each
+   reader must have replied on this attempt and the complete set of briefs
+   must fit. A solo successor receives as many whole optional briefs as fit,
+   in reader order. The handoff event records the completed and forwarded
+   counts. The original team's mandatory reviews and approved hints stay intact.
    A verifier rejection can start the next budgeted attempt. Temporary
    capacity shortages can return `paused`. If no affordable authorized
    action can fit the required context on a running attempt, the trace
@@ -173,6 +174,22 @@ credentials or provider session state.
    `uncertain` reservation. Spool won't repeat the call. Confirm that all
    workers have stopped before using the [settlement procedure](protocol.md).
    No alternate writer can evade a mission limit.
+
+For example, use these two actions in a pool with resources named
+`review`, `primary` and `backup`. Each writer requires a review.
+
+```json
+{
+  "team": {"readers": ["review"], "writer": "primary"},
+  "next": {"readers": ["review"], "writer": "backup"}
+}
+```
+
+If `primary` confirms a quota stop after `review` finishes, `backup` can
+use that same review. With one unit per worker the attempt costs three
+units. If the verifier rejects the edit, the next attempt requires a
+fresh review. A paused run keeps its original action and completed
+replies across restarts. Set up both actions before submitting the job.
 
 With [literal replacements](providers.md#send-small-edits), a confirmed
 but unusable edit can also pass to a different eligible writer. The
