@@ -1,0 +1,178 @@
+//! Optional read-only estimates. Never feed forecasts into authorization or
+//! placement. The queue has already checked eligibility for learned receipts.
+use super::*;
+use crate::engine::{Choice, Engine};
+use std::collections::BTreeSet;
+
+const LOOKBACK: usize = 128;
+const MIN_VERIFIED: usize = 3;
+
+// Deserialize only metadata. No prior worker replies, source, hints, or
+// verifier paths are needed to estimate wall time from the saved events.
+#[derive(Deserialize)]
+struct Family {
+    family: String,
+}
+
+#[derive(Deserialize)]
+struct Timing {
+    id: String,
+    action: String,
+    input_sha256: String,
+    pool_sha256: String,
+    batch_sha256: String,
+    live: bool,
+    status: String,
+    units: u64,
+    events: Vec<Event>,
+}
+
+#[derive(Deserialize)]
+struct Event {
+    seq: usize,
+    run: String,
+    at: u64,
+    event: String,
+    detail: Detail,
+}
+
+#[derive(Deserialize)]
+struct Detail {
+    all_in: Option<bool>,
+    passed: Option<bool>,
+}
+
+impl Timing {
+    fn duration(&self, entry: &Entry, engine: &Engine<'_>) -> Option<u64> {
+        let first = self.events.first()?;
+        let last = self.events.last()?;
+        let verified = entry.status == Status::Verified;
+        if self.id != entry.run
+            || &self.batch_sha256 != entry.binding.as_ref()?
+            || self.input_sha256 != entry.identity.input_sha256
+            || self.pool_sha256 != entry.identity.pool_sha256
+            || &self.action != entry.action.as_ref()?
+            || self.units != entry.units
+            || self.live != engine.permissions.live
+            || self.status != if verified { "verified" } else { "failed" }
+            || first.event != "plan"
+            || first.detail.all_in.unwrap_or(false) != engine.permissions.all_in
+            || last.event != "check"
+            || last.detail.passed != Some(verified)
+            || last.at > entry.updated_at
+            || self
+                .events
+                .iter()
+                .enumerate()
+                .any(|(n, e)| e.seq != n || e.run != self.id)
+            || self.events.windows(2).any(|pair| pair[0].at > pair[1].at)
+        {
+            return None;
+        }
+        // Timestamps have one-second precision. Round up, including for
+        // completions that land in the same second as the initial plan.
+        (last.at - first.at).checked_add(1)
+    }
+}
+
+#[derive(Default)]
+struct Samples {
+    inputs: BTreeSet<String>,
+    verified: Vec<u64>,
+}
+
+impl Samples {
+    fn report(mut self, at: u64, reset: Option<u64>) -> Value {
+        self.verified.sort_unstable();
+        let n = self.verified.len();
+        let p90 = (n >= MIN_VERIFIED).then(|| self.verified[(9 * n).div_ceil(10) - 1]);
+        let left = reset.map(|r| r.saturating_sub(at));
+        let fits = p90.zip(left).map(|(duration, left)| duration < left);
+        json!({"tasks":self.inputs.len(), "verified":n, "verified_p90_seconds":p90,
+               "next_reset":reset, "seconds_left":left, "fits_before_reset":fits})
+    }
+}
+
+pub(crate) fn forecast(engine: &Engine<'_>, choice: &Choice) -> Result<Value> {
+    let queue = Queue {
+        state: engine.state,
+        dir: engine.state.join("queue"),
+    };
+    let pool_hash = hash(engine.pool)?;
+    let mut samples: Map<Samples> = engine
+        .pool
+        .actions
+        .keys()
+        .filter(|id| !choice.excluded.contains_key(*id))
+        .map(|id| (id.clone(), Samples::default()))
+        .collect();
+    let (mut entries, unreadable) = queue.entries(&BTreeSet::new())?;
+    entries.retain(|e| {
+        e.evidence_recorded
+            && matches!(e.status, Status::Verified | Status::Failed)
+            && e.identity.pool_sha256 == pool_hash
+            && e.handoffs == 0
+            && e.action.as_ref().is_some_and(|id| samples.contains_key(id))
+    });
+    entries.sort_unstable_by_key(|e| std::cmp::Reverse((e.updated_at, e.submitted_ns)));
+    let ledger = Ledger::load(engine.state)?;
+    let mut skipped = unreadable.len();
+    for e in entries.iter().take(LOOKBACK) {
+        let Ok(family) = read::<Family>(&queue.path(&e.id).join("mission.json")) else {
+            skipped += 1;
+            continue;
+        };
+        if family.family != engine.mission.family || ledger.pending.contains_key(&e.run) {
+            continue;
+        }
+        let path = run_dir(queue.state, &e.run)?.join("record.json");
+        let Ok(record) = read::<Timing>(&path) else {
+            skipped += 1;
+            continue;
+        };
+        if let Some(seconds) = record.duration(e, engine)
+            && let Some(group) = samples.get_mut(&record.action)
+        {
+            // Count failed inputs too, but never use their duration as
+            // evidence of how quickly a repair can finish successfully.
+            let new_input = group.inputs.insert(record.input_sha256);
+            if new_input && e.status == Status::Verified {
+                group.verified.push(seconds);
+            }
+        }
+    }
+    let at = now();
+    let actions: Map<_> = samples
+        .into_iter()
+        .map(|(name, rows)| {
+            let reset = engine.deadline(&engine.pool.actions[&name], &ledger, at);
+            (name, rows.report(at, reset))
+        })
+        .collect();
+    Ok(
+        json!({"as_of":at, "minimum_verified":MIN_VERIFIED, "lookback":LOOKBACK,
+              "unreadable":skipped, "actions":actions}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_rank_only_after_warmup_and_strictly_before_deadline() {
+        let stats = |n: u64, end| {
+            Samples {
+                verified: (1..=n).rev().collect(),
+                inputs: (1..=n).map(|i| i.to_string()).collect(),
+            }
+            .report(100, end)
+        };
+        assert!(stats(2, Some(400))["verified_p90_seconds"].is_null());
+        assert!(stats(3, None)["fits_before_reset"].is_null());
+        assert_eq!(stats(10, Some(109))["verified_p90_seconds"], 9);
+        assert_eq!(stats(10, Some(109))["fits_before_reset"], false);
+        assert_eq!(stats(11, Some(111))["fits_before_reset"], true);
+        assert_eq!(stats(11, Some(95))["seconds_left"], 0);
+    }
+}

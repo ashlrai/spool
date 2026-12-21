@@ -127,6 +127,11 @@ Add `--for-seconds 3600` to accept more work for an hour. Run
 charges. Add `--all-in` only in a trusted pool. It applies to the whole
 queue, including jobs submitted by other producers.
 
+Use [meter regression cases](docs/discovery.md#generate-meter-regression-cases)
+to let workers propose numerical inputs while independent checks exercise
+real adapter code. With queue history, [preview expected completion times](docs/queue.md#estimate-which-routes-can-finish-before-a-reset)
+using `spool plan mission.json --forecast --all-in --live`.
+
 ## Build on verified changes
 
 Give Spool [an ordered list of checks](docs/advance.md) over the same source.

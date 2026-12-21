@@ -68,6 +68,16 @@ impl Project {
 }
 
 #[test]
+fn directory_in_place_of_pool_returns_a_structured_error() {
+    let p = Project::new();
+    for path in ["/", "."] {
+        let result = p.out(&["--pool", path, "usage", "--table"], 2);
+        assert!(result.stdout.is_empty());
+        assert_eq!(parse(&result.stderr)["error"], "expected a pool file");
+    }
+}
+
+#[test]
 fn checked_output_is_separate_and_bound_to_exact_inputs() {
     let p = Project::new();
     let first = p.run(0);

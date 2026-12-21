@@ -388,7 +388,7 @@ fn metered(mode: &str) -> Queue {
         "command":["python3","-I","-S","-c",r#"import json, sys, time
 from pathlib import Path
 log, mode = Path(sys.argv[1]), sys.argv[2]
-first = not log.exists()
+first = not log.exists() and mode != "funded"
 # Avoid racing the next whole-second boundary while committing the reading.
 fraction = time.time() % 1
 if first and fraction > .75:
@@ -398,7 +398,7 @@ with log.open("a") as stream:
     print(at, file=stream)
 if not first and mode == "fail":
     sys.exit(2)
-reset = at + 1 if first else at if mode == "stale" else at + 600
+reset = at + 1 if first and mode != "distant" else at if mode == "stale" else at + 600
 print(json.dumps(dict(version=1, observed_at=at, windows=dict(
     short=dict(remaining_bps=0 if first else 10000, reset_at=reset)))))
 "#,q.root().join("polls"),mode]}});
@@ -475,6 +475,42 @@ fn failed_and_stale_reset_polls_block_without_repeated_calls() {
             });
         }
     });
+}
+
+#[test]
+fn a_later_collector_waits_until_a_slot_can_admit_its_job() {
+    let q = metered("distant");
+    q.add("hold", &["a"], 10);
+    q.add("blocked", &["t"], 0);
+    thread::scope(|scope| {
+        let consumer = scope.spawn(|| q.json(&["work", "--jobs", "1", "--all-in"]));
+        q.wait("hold.started");
+        let early = q.root().join("polls").exists();
+        fs::write(q.root().join("release"), "").unwrap();
+        consumer.join().unwrap();
+        assert!(
+            !early,
+            "polled a lower-priority job before the only slot opened"
+        );
+    });
+    assert!(q.root().join("polls").exists());
+    q.status("hold", "verified", 1);
+    q.status("blocked", "blocked", 0);
+}
+
+#[test]
+fn blocked_front_job_still_yields_to_the_next_metered_job() {
+    let q = metered("funded");
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["resources"]["a"]["disabled"] = json!(true);
+    fs::write(path, pool.to_string()).unwrap();
+    q.add("disabled", &["a"], 10);
+    q.add("ready", &["t"], 0);
+    q.json(&["work", "--jobs", "1", "--all-in"]);
+    q.status("disabled", "blocked", 0);
+    q.status("ready", "verified", 1);
+    assert_eq!(q.calls(), "ready t\n");
 }
 
 #[test]
@@ -865,4 +901,34 @@ fn an_oversized_wire_request_is_excluded_before_reservation() {
     assert!(q.calls().is_empty());
     assert_eq!(report["units"], 0);
     assert_eq!(report["jobs"][0]["pending"], false);
+}
+
+#[test]
+fn drain_reconsiders_a_reset_crossed_during_a_later_poll_without_waiting_for_a_future_one() {
+    let q = metered("ok");
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["windows"]["slow"] = json!({"kind":"observed","max_age_seconds":60,"limit":100});
+    pool["groups"]["s"]["windows"] = json!(["slow"]);
+    pool["collectors"]["later"] = json!({"windows":["slow"],
+        "command":["python3","-I","-S","-c",r#"import json, sys, time
+with open(sys.argv[1], "a") as stream:
+    print("poll", file=stream)
+time.sleep(1.1)
+now = int(time.time())
+print(json.dumps(dict(version=1,observed_at=now,windows=dict(
+    slow=dict(remaining_bps=0,reset_at=now+600)))))
+"#,q.root().join("later")]});
+    fs::write(path, pool.to_string()).unwrap();
+    q.add("first", &["t"], 10);
+    q.add("later-job", &["s"], 0);
+    q.json(&["work", "--all-in", "--jobs", "1"]);
+    q.status("first", "verified", 1);
+    q.status("later-job", "blocked", 0);
+    assert_one_refresh_at_reset(&q);
+    assert_eq!(
+        fs::read_to_string(q.root().join("later")).unwrap(),
+        "poll\n"
+    );
+    assert_eq!(q.calls(), "first t\n");
 }

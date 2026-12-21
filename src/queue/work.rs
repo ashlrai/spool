@@ -1,7 +1,11 @@
 //! A local scheduler. Active workers own their frozen inputs. Operations on
 //! the queue lock are short, and the capacity ledger remains the final gate.
 use super::*;
-use crate::{Permissions, engine::Engine, health, meter, outcomes};
+use crate::{
+    Permissions,
+    engine::{Choice, Engine},
+    health, meter, outcomes,
+};
 use std::{
     collections::BTreeSet,
     sync::atomic::{AtomicBool, Ordering},
@@ -81,9 +85,9 @@ impl Task {
         })
     }
 
-    // Select meters without probing or requiring a positive balance. The
-    // engine still performs all admission checks against the refreshed ledger.
-    fn meter_keys(&self, pool: &Pool, permissions: &Permissions) -> Result<BTreeSet<String>> {
+    // Static candidates for meter selection and placement hints. Neither
+    // operation probes a worker or grants permission to dispatch it.
+    fn candidates<'a>(&self, pool: &'a Pool, permissions: &Permissions) -> Result<Vec<&'a Action>> {
         let m = &self.mission;
         let minimum = |role, writable| {
             serde_json::to_vec(&Request {
@@ -107,7 +111,7 @@ impl Task {
                 && (m.allow_resources.is_empty() || m.allow_resources.contains(key))
                 && m.requires.iter().all(|need| r.capabilities.contains(need))
         };
-        let mut keys = BTreeSet::new();
+        let mut actions = Vec::new();
         let budget = u64::from(m.budget);
         for (name, action) in &pool.actions {
             // A claimed job retains its original team. All-in can hand its
@@ -121,18 +125,21 @@ impl Task {
                 && allowed(&action.writer, writer)
                 && action.readers.iter().all(|key| allowed(key, reader))
             {
-                let workers = action.readers.iter().chain([&action.writer]);
-                keys.extend(
-                    workers
-                        .filter(|key| {
-                            u64::from(pool.resources[*key].units)
-                                <= budget.saturating_sub(self.entry.units)
-                        })
-                        .cloned(),
-                );
+                actions.push(action);
             }
         }
-        Ok(keys)
+        Ok(actions)
+    }
+
+    fn meter_keys(&self, pool: &Pool, permissions: &Permissions) -> Result<BTreeSet<String>> {
+        let left = u64::from(self.mission.budget).saturating_sub(self.entry.units);
+        Ok(self
+            .candidates(pool, permissions)?
+            .into_iter()
+            .flat_map(|a| a.readers.iter().chain([&a.writer]))
+            .filter(|key| u64::from(pool.resources[*key].units) <= left)
+            .cloned()
+            .collect())
     }
 
     // If every remaining writer shares a single account, limit concurrent
@@ -293,7 +300,7 @@ struct Slot<'a> {
     handle: thread::ScopedJoinHandle<'a, Entry>,
 }
 
-fn reserve_projection(ledger: &mut Ledger, pool: &Pool, e: &Entry) {
+fn reserve_projection(ledger: &mut Ledger, pool: &Pool, e: &Entry, at: u64) {
     let Some(action) = e.action.as_ref().and_then(|name| pool.actions.get(name)) else {
         return;
     };
@@ -310,7 +317,6 @@ fn reserve_projection(ledger: &mut Ledger, pool: &Pool, e: &Entry) {
     // flight have paid, but their writer still needs both a slot and quota.
     // Its stage can reuse a reader slot, so combine slots after staging.
     let reading = ledger.pending.remove(&e.run);
-    let at = now();
     let mut project = |keys: &[String]| {
         // An active job can be between stages. Don't leave partial debits
         // if capacity changed or a stage was already charged.
@@ -347,6 +353,117 @@ fn reserve_projection(ledger: &mut Ledger, pool: &Pool, e: &Entry) {
     );
 }
 
+// Keep priority and FIFO admission order. When the head job has interchangeable
+// solo writers, prefer the placement that leaves the next peer runnable. A
+// later peer can break a remaining tie but cannot displace an earlier one.
+fn preserve_capacity(
+    queue: &Queue,
+    engine: &Engine,
+    entry: &Entry,
+    peers: &[Entry],
+    choice: &mut Choice,
+    ledger: &Ledger,
+    at: u64,
+) -> Result<()> {
+    const LIMIT: usize = 8;
+    let pool = engine.pool;
+    let selected = &pool.actions[&choice.action];
+    if peers.is_empty()
+        || !engine.permissions.all_in
+        || choice.learning.is_some()
+        || !selected.readers.is_empty()
+    {
+        return Ok(());
+    }
+    let billing = |a: &Action| &pool.groups[&pool.resources[&a.writer].group].billing;
+    let tied = pool
+        .actions
+        .iter()
+        .filter(|(id, a)| {
+            !choice.excluded.contains_key(*id)
+                && a.readers.is_empty()
+                && a.writer != selected.writer
+                && billing(a) == billing(selected)
+                && a.units(pool) == selected.units(pool)
+                && a.attempts(engine.mission) == selected.attempts(engine.mission)
+                && ledger.usage.priority(pool, &a.writer, at) == choice.next_reset
+        })
+        .map(|(id, _)| id);
+    let options: Vec<_> = std::iter::once(&choice.action)
+        .chain(tied)
+        .take(LIMIT)
+        .collect();
+    if options.len() == 1 {
+        return Ok(());
+    }
+    let mut projections: Vec<_> = options
+        .into_iter()
+        .map(|id| {
+            let mut claim = entry.clone();
+            claim.action = Some(id.clone());
+            let mut projection = ledger.clone();
+            reserve_projection(&mut projection, pool, &claim, at);
+            (id, projection)
+        })
+        .collect();
+    for peer in peers.iter().take(LIMIT) {
+        if peer.binding.is_some()
+            || !matches!(peer.status, Status::Queued | Status::Blocked)
+            || ledger.pending.contains_key(&peer.run)
+            || !run_dir(queue.state, &peer.run).is_ok_and(|d| matches!(d.try_exists(), Ok(false)))
+        {
+            continue;
+        }
+        // Only consult verified snapshots and already available probe results.
+        // Unknown alternatives could make an apparently scarce route plentiful.
+        let Ok(task) = Task::load(queue, peer.clone()) else {
+            continue;
+        };
+        let Ok(mut actions) = task.candidates(pool, engine.permissions) else {
+            continue;
+        };
+        if actions.len() > LIMIT
+            || (engine.permissions.live
+                && actions
+                    .iter()
+                    .flat_map(|a| a.readers.iter().chain([&a.writer]))
+                    .any(|id| !choice.observations.contains_key(id)))
+        {
+            continue;
+        }
+        actions.retain(|a| {
+            health::require(
+                &choice.observations,
+                engine.permissions,
+                a.readers.iter().chain([&a.writer]),
+            )
+            .is_ok()
+        });
+        let runnable = |projection: &Ledger| {
+            actions.iter().any(|a| {
+                let mut trial = projection.clone();
+                trial.stage_at(pool, &a.readers, at).is_ok()
+                    && trial
+                        .stage_at(pool, std::slice::from_ref(&a.writer), at)
+                        .is_ok()
+            })
+        };
+        let (fit, blocked): (Vec<_>, Vec<_>) = projections
+            .into_iter()
+            .partition(|(_, ledger)| runnable(ledger));
+        projections = if fit.is_empty() { blocked } else { fit };
+        if projections.len() == 1 {
+            break;
+        }
+    }
+    let winner = projections[0].0;
+    if winner != &choice.action {
+        choice.policy = hash(&("queue-peer-v1", &choice.policy, &choice.action, winner))?;
+        choice.action = winner.clone();
+    }
+    Ok(())
+}
+
 fn prepare(
     queue: &Queue,
     pool: &Pool,
@@ -354,6 +471,7 @@ fn prepare(
     e: &Entry,
     ledger: &Ledger,
     cache: &mut Map<health::Observation>,
+    peers: &[Entry],
 ) -> Result<Option<Task>> {
     let binding = opts.binding(e)?;
     if e.binding.as_ref().is_some_and(|v| v != &binding) {
@@ -417,6 +535,7 @@ fn prepare(
             queue.defer(e, Status::Held, "history_unavailable")?;
             return Ok(None);
         }
+        preserve_capacity(queue, &engine, e, peers, &mut choice, ledger, at)?;
         task.entry.action = Some(choice.action.clone());
         task.entry.learned = choice.learning.is_some();
         fs::create_dir_all(dir.parent().unwrap())?;
@@ -578,6 +697,7 @@ fn consume(
     let mut waiting_for_peer = BTreeSet::new();
     let mut skipped = Map::<String>::new();
     let mut next_scan = Instant::now();
+    let mut final_rescan = false;
     let mut finished = 0usize;
     thread::scope(|scope| -> Result<()> {
         let mut active: Vec<Slot> = Vec::new();
@@ -668,33 +788,59 @@ fn consume(
                         hash(&read::<Pool>(pool_path)?)? == digest,
                         "pool changed, restart the queue"
                     );
-                    let mut ledger = Ledger::load(queue.state)?;
-                    if (opts.refresh || opts.permissions.all_in) && !pool.collectors.is_empty() {
-                        // Don't reread every blocked snapshot twice a second.
-                        // Cache IDs only. prepare() revalidates before claiming.
-                        for e in &jobs {
-                            meter_keys.entry(e.id.clone()).or_insert_with(|| {
+                    // Poll on admission. A slow collector needed only by later work
+                    // must not consume the shift while an earlier local job waits.
+                    // Keep projections out of the ledger used for meter decisions.
+                    let refresh =
+                        (opts.refresh || opts.permissions.all_in) && !pool.collectors.is_empty();
+                    let mut seen = BTreeSet::new();
+                    let mut observed = Ledger::load(queue.state)?;
+                    let mut actual = hash(&observed)?;
+                    let project = |observed: &Ledger, slots: &[Slot<'_>]| {
+                        let mut ledger = observed.clone();
+                        for slot in slots {
+                            reserve_projection(&mut ledger, pool, &slot.entry, now());
+                        }
+                        ledger
+                    };
+                    let mut ledger = project(&observed, &active);
+                    let mut cache = Map::new();
+                    let interrupted = || -> Result<bool> {
+                        Ok((timed && Instant::now() >= end)
+                            || cancelled.load(Ordering::Acquire)
+                            || queue.paused()?
+                            || queue.stopping()?)
+                    };
+                    let mut jobs = jobs.into_iter();
+                    while let Some(e) = jobs.next() {
+                        if active.len() >= usize::from(opts.jobs) || interrupted()? {
+                            break;
+                        }
+                        if refresh {
+                            // Cache resource IDs only. prepare() revalidates the
+                            // snapshot before claiming. Poll each route once per
+                            // scan, even when many jobs share a blocked account.
+                            let candidates = meter_keys.entry(e.id.clone()).or_insert_with(|| {
                                 Task::load(queue, e.clone())
                                     .and_then(|task| task.meter_keys(pool, &opts.permissions))
                                     .unwrap_or_default()
                             });
-                        }
-                        let keys = jobs.iter().flat_map(|e| &meter_keys[&e.id]).collect();
-                        meters.refresh(pool, queue.state, &mut ledger, &keys)?;
-                    }
-                    let actual = hash(&ledger)?;
-                    for slot in &active {
-                        reserve_projection(&mut ledger, pool, &slot.entry);
-                    }
-                    let mut cache = Map::new();
-                    for e in jobs {
-                        if active.len() >= usize::from(opts.jobs)
-                            || (timed && Instant::now() >= end)
-                            || cancelled.load(Ordering::Acquire)
-                            || queue.paused()?
-                            || queue.stopping()?
-                        {
-                            break;
+                            let keys: BTreeSet<_> = candidates
+                                .iter()
+                                .filter(|key| seen.insert((*key).clone()))
+                                .collect();
+                            if !keys.is_empty() {
+                                meters.refresh(pool, queue.state, &mut observed, &keys)?;
+                                let fingerprint = hash(&observed)?;
+                                if fingerprint != actual {
+                                    actual = fingerprint;
+                                    ledger = project(&observed, &active);
+                                    cache.clear();
+                                }
+                                if interrupted()? {
+                                    break;
+                                }
+                            }
                         }
                         if matches!(e.status, Status::Blocked | Status::Paused)
                             && checked
@@ -705,7 +851,13 @@ fn consume(
                         }
                         let wait = Wait::from_ledger(pool, &ledger, &actual);
                         checked.insert(e.id.clone(), wait);
-                        let Some(task) = prepare(queue, pool, opts, &e, &ledger, &mut cache)?
+                        let peers = if active.len() + 1 < usize::from(opts.jobs) {
+                            jobs.as_slice()
+                        } else {
+                            &[]
+                        };
+                        let Some(task) =
+                            prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?
                         else {
                             continue;
                         };
@@ -738,7 +890,7 @@ fn consume(
                             continue;
                         }
                         meter_keys.remove(&e.id);
-                        reserve_projection(&mut ledger, pool, &task.entry);
+                        reserve_projection(&mut ledger, pool, &task.entry, now());
                         active.push(Slot {
                             entry: task.entry.clone(),
                             releases_at_start: releases,
@@ -746,6 +898,23 @@ fn consume(
                             handle: scope.spawn(move || task.execute(queue.state, pool, opts)),
                         });
                         started = true;
+                    }
+                    // A later poll can cross an earlier reset or commit a
+                    // reading that wakes a blocked job. Reconsider once at
+                    // drain exit, without sleeping for a future window or
+                    // reviving a paused handoff without a peer release.
+                    if !timed
+                        && refresh
+                        && active.is_empty()
+                        && !final_rescan
+                        && checked.iter().any(|(id, w)| {
+                            !paused.contains(id) && (actual != w.ledger || now() >= w.until)
+                        })
+                        && !interrupted()?
+                    {
+                        final_rescan = true;
+                        next_scan = Instant::now();
+                        continue;
                     }
                 }
             }

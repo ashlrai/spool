@@ -33,7 +33,7 @@ pub fn table(report: &Value) -> String {
         )
     });
     let empty = rows.is_empty();
-    let width = rows.iter().map(|(id, _)| id.len()).max().unwrap().max(12);
+    let width = rows.iter().map(|(id, _)| id.len()).fold(12, usize::max);
     let mut text = format!(
         "{:width$}  {:>8}  {:>8}  {:>10}  {:>10}  {}",
         "Window", "Used", "Left", "Units left", "Reset/end", "Reading"
@@ -104,6 +104,33 @@ pub fn table(report: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn no_tracked_windows_still_reports_paused_accounts() {
+        let mut snapshot = json!({"as_of":100,"windows":{},"groups":{"local":{}}});
+        let message = "No tracked windows. Choose usage sources with spool init --track.";
+        assert_eq!(table(&snapshot), message);
+
+        snapshot["groups"]["local"]["paused_until"] = json!(3700);
+        assert_eq!(
+            table(&snapshot),
+            format!("{message}\nlocal paused for 1h 0m after a quota stop.")
+        );
+    }
+
+    #[test]
+    fn one_basis_point_can_leave_zero_dispatchable_units() {
+        let output = table(&json!({"as_of":100,"windows":{
+            "short":{"remaining":0,"observed_remaining_bps":1,"observed_at":99,"reset_at":160}
+        }}));
+        let row = output.lines().nth(1).unwrap();
+        assert_eq!(
+            row.split_whitespace().collect::<Vec<_>>(),
+            [
+                "short", "99.99%", "0.01%", "0", "1m", "0s", "no", "units", "until", "reset"
+            ]
+        );
+    }
 
     #[test]
     fn live_percentages_are_independent_of_local_charges() {

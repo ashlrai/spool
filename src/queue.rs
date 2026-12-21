@@ -2,6 +2,8 @@
 //! rename. Neither editing a live checkout nor appending work changes a claim.
 mod advance;
 mod discover;
+mod forecast;
+pub(crate) use forecast::forecast;
 mod work;
 pub use advance::Plan;
 pub use discover::Discovery;

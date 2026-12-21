@@ -170,7 +170,7 @@ impl Engine<'_> {
 
     // Shared by deterministic scheduling and the optional local history
     // tie-breaker. Never let an estimate outrank earlier expiring work.
-    fn deadline(&self, action: &Action, ledger: &Ledger, at: u64) -> Option<u64> {
+    pub(crate) fn deadline(&self, action: &Action, ledger: &Ledger, at: u64) -> Option<u64> {
         let uses = || action.readers.iter().chain([&action.writer]);
         uses()
             .filter_map(|key| ledger.usage.priority(self.pool, key, at))

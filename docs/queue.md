@@ -65,6 +65,13 @@ disk. Never run a public, unauthenticated bridge into the queue.
 * Higher priority runs first, with older submissions first at equal
   priority. A blocked job yields to eligible siblings. The local ledger
   enforces shared account slots and allowance across aliases.
+* With spare concurrency, all-in can reserve a scarce worker for a later
+  job. For example, if the first repair can use A or B and the second can
+  only use A, the first can take B. This tie-break compares up to eight
+  eligible solo choices with the same deadline, billing class, unit cost
+  and attempt ceiling. It checks the next eight entries in order using
+  current probe results. It preserves an established learned preference.
+  This is a placement hint. The ledger still authorizes each dispatch.
 * The default is one drain with three concurrent jobs. `--jobs` accepts
   1–16. `--for-seconds` accepts 0–604800 and bounds the admission period.
   Already claimed missions can finish after the deadline. No daemon or
@@ -78,11 +85,41 @@ disk. Never run a public, unauthenticated bridge into the queue.
   as reservations clear if more jobs need placement. Concurrent calls
   and attempts within one mission can precede that update. An empty queue
   makes no model or usage calls. Local-only work skips unrelated meters.
+  A collector runs as its job reaches an open slot. A blocked job yields
+  to later jobs even when they need different meters. A single drain can
+  rescan once if a later poll crosses a reset or changes the ledger.
 * Each job pins the pool and selected source. Declare verifier dependencies
   in `verify_files`. They remain in place and are checked for drift.
   Keep tools and any undeclared dependencies trusted and stable. If a
   pool changes, restore the matching version or review the changes and
   submit new work separately. A changed pool cannot adopt an old job.
+
+## Estimate which routes can finish before a reset
+
+Run a preview with the same pool, live mode and all-in setting as your
+queue. This reads existing measurements. Refresh stale meters first.
+
+```sh
+spool plan /work/parser/mission.json --forecast --all-in --live
+```
+
+Compare `forecast.actions` for eligible routes. For each action, `tasks`
+counts distinct input hashes and `verified` counts successes. With at least
+three successes, `verified_p90_seconds` is the nearest-rank 90th percentile
+of successful wall times from plan through final check. Whole-second
+timestamps are rounded up. `fits_before_reset` requires that duration to be
+strictly shorter than `seconds_left`. A missing estimate or deadline yields
+`null`. Inspect the success count as well as the timing. A fast route with
+many failures may have little chance of finishing your job.
+
+Spool considers up to 128 recent single-action queue receipts accepted by
+`--learn` for this pool revision and eligible actions. It matches the
+mission family, live mode and all-in setting. It skips missing, inconsistent,
+pending and handed-off results. The forecast assumes an immediate start.
+It excludes time waiting in the queue and cannot predict provider latency
+or future consumption. It never changes the plan, reserves capacity or
+runs a verifier. As with any live plan, `--live` probes worker readiness.
+Use automatic routing for this comparison.
 
 ## Control a shift
 

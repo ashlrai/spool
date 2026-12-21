@@ -101,6 +101,9 @@ enum Command {
     /// Resolve a route without dispatching. --planner runs the configured planner.
     Plan {
         mission: PathBuf,
+        /// Compare eligible routes with recent verified queue durations before reset.
+        #[arg(long, conflicts_with_all = ["action", "policy", "planner"])]
+        forecast: bool,
         #[command(flatten)]
         route: Route,
         #[command(flatten)]
@@ -233,6 +236,7 @@ fn app(cli: Cli) -> Result<Value> {
         return browser::run(command, &cli.pool);
     }
     let path = cli.pool.canonicalize()?;
+    ensure!(path.is_file(), "expected a pool file");
     let state = &path.parent().unwrap().join(".spool");
     match &cmd {
         Command::Patch { mission, id } => {
@@ -277,6 +281,7 @@ fn app(cli: Cli) -> Result<Value> {
     }
     let pool: Pool = read(&path)?;
     pool.validate()?;
+    let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });
     let (path, route, permissions, id) = match cmd {
         Command::Doctor { permissions } => {
@@ -375,6 +380,7 @@ fn app(cli: Cli) -> Result<Value> {
             permissions,
         } => (mission, Some(route), permissions, Some(id)),
         Command::Plan {
+            forecast: _,
             mission,
             route,
             permissions,
@@ -424,10 +430,12 @@ fn app(cli: Cli) -> Result<Value> {
         } else {
             attempts * action.units(&pool)
         };
-        Ok(
-            json!({"action":c.action,"all_in":permissions.all_in,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
-            "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false}),
-        )
+        let mut report = json!({"action":c.action,"all_in":permissions.all_in,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
+            "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false});
+        if forecast {
+            report["forecast"] = queue::forecast(&e, &c)?;
+        }
+        Ok(report)
     }
 }
 
