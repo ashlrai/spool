@@ -16,6 +16,13 @@ name = sys.argv[1]
 if "--probe" in sys.argv:
     assert not sys.stdin.read()
     (root / (name + ".probed")).touch()
+    if (root / (name + ".offline")).exists():
+        print(json.dumps(dict(version=1, state="unavailable", evidence="worker_unavailable")))
+        sys.exit(0)
+    if name == "b" and (root / "count-probes").exists():
+        with (root / "probes").open("a") as log:
+            print(name, file=log)
+        time.sleep(0.15)
     print(json.dumps(dict(version=1,state="available",evidence="worker_ready")))
     sys.exit(0)
 req = json.load(sys.stdin)
@@ -568,6 +575,34 @@ fn drain_rechecks_a_paused_handoff_after_a_concurrent_writer_frees_its_slot() {
     assert_eq!(q.json(&["status", "quota-switch"])["handoffs"], 1);
     assert_eq!(q.json(&["work", "--all-in"])["finished"], 0);
     assert_eq!(q.calls(), "hold t\nquota-switch s\nquota-switch t\n");
+}
+
+#[test]
+fn simultaneous_resumes_share_the_last_writers_probe_and_dispatch_slots() {
+    let q = Queue::new();
+    q.add("quota-first", &["s", "b"], 1);
+    q.add("quota-second", &["t", "b"], 0);
+    fs::write(q.root().join("b.offline"), "").unwrap();
+    let shift = ["work", "--all-in", "--live", "--jobs", "2"];
+    let paused = q.json(&shift);
+    assert_eq!(paused["counts"]["paused"], 2);
+    for job in paused["jobs"].as_array().unwrap() {
+        assert_eq!(job["handoffs"], 0);
+    }
+    fs::remove_file(q.root().join("b.offline")).unwrap();
+    fs::write(q.root().join("count-probes"), "").unwrap();
+    let done = q.json(&shift);
+    assert_eq!(done["counts"]["verified"], 2);
+    assert_eq!(done["units"], 4);
+    for job in done["jobs"].as_array().unwrap() {
+        assert_eq!(job["handoffs"], 1);
+        assert_eq!(job["writer"], "b");
+    }
+    assert_eq!(
+        fs::read_to_string(q.root().join("probes")).unwrap(),
+        "b\nb\n"
+    );
+    assert_eq!(q.calls().lines().count(), 4);
 }
 
 #[test]

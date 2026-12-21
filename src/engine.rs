@@ -25,6 +25,11 @@ struct Diagnostic {
     stage: String,
 }
 
+enum Dispatch {
+    Readers,
+    Writer { handoff: Option<serde_json::Value> },
+}
+
 enum Outcome {
     Reply(Reply),
     QuotaPaused,
@@ -417,10 +422,14 @@ impl Engine<'_> {
         dir: &Path,
         rec: &mut Record,
         step: u8,
-        role: &str,
+        dispatch: Dispatch,
         keys: &[String],
         input: Vec<u8>,
     ) -> Result<Vec<Reply>> {
+        let (role, transfer) = match dispatch {
+            Dispatch::Readers => ("reader", None),
+            Dispatch::Writer { handoff } => ("writer", handoff),
+        };
         if keys.is_empty() {
             return Ok(vec![]);
         }
@@ -499,6 +508,11 @@ impl Engine<'_> {
             return Ok(vec![]);
         }
         rec.units += units;
+        // Only a reservation transfers work. A failed probe or a slot lost
+        // to a concurrent claim leaves this attempt with its current owner.
+        if let Some(detail) = transfer {
+            rec.event(dir, "handoff", detail)?;
+        }
         rec.event(dir,"dispatch",json!({"step":step,"role":role,"workers":keys,"units":units,"input_bytes":input.len(),"request_sha256":digest(&input)}))?;
         let start = Instant::now();
         let results = thread::scope(|scope| {

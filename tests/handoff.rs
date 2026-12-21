@@ -202,6 +202,8 @@ fn resuming_after_a_solo_rejection_leaves_the_budget_for_a_viable_backup() {
         let paused = &f.cli(&shift, 0)["jobs"][0];
         assert_eq!(paused["status"], "paused");
         assert_eq!(paused["units"], 2);
+        // A declined health probe is not a transfer.
+        assert_eq!(paused["handoffs"], 1);
         assert_eq!(f.calls(), "review\nprimary\n");
 
         // Both the reader and backup recover. Another review would leave
@@ -213,6 +215,7 @@ fn resuming_after_a_solo_rejection_leaves_the_budget_for_a_viable_backup() {
         assert_eq!(done["status"], "verified");
         assert_eq!(done["writer"], "backup");
         assert_eq!(done["units"], 4);
+        assert_eq!(done["handoffs"], 2);
         assert_eq!(f.calls(), "review\nprimary\nbackup\n");
         let usage = f.cli(&["usage"], 0);
         assert_eq!(usage["spent"], json!({"cpu":1,"first":1,"second":2}));

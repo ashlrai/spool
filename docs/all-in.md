@@ -107,7 +107,9 @@ for all-in jobs. A finished run never gains a new dispatch on resume.
 
 The initial action remains in `action`. The latest responding writer and
 handoff count are in `writer` and `handoffs`. Use `trace` for each actual
-dispatch. Review briefs, previous proposals and verifier hints stay in the
+dispatch. Spool counts a handoff when it reserves the successor. A failed
+health check or a competing claim for the last slot adds no handoff.
+Review briefs, previous proposals and verifier hints stay in the
 private run checkpoint. Only approved hints and context that fit the next
 worker's input limit can travel with a request. Spool never forwards account
 credentials or provider session state.

@@ -135,6 +135,30 @@ impl Task {
         Ok(keys)
     }
 
+    // If every remaining writer shares a single account, limit concurrent
+    // resumes to its slot count. This hint only defers work. The engine still
+    // chooses a writer and reserves it against the live ledger.
+    fn resume_group(&self, pool: &Pool, opts: &Options, ledger: &Ledger) -> Result<Option<String>> {
+        let keys = self.meter_keys(pool, &opts.permissions)?;
+        let at = now();
+        let mut group = None;
+        for action in pool.actions.values() {
+            let writer = &action.writer;
+            let account = &pool.resources[writer].group;
+            if !keys.contains(writer)
+                || ledger.paused_until(account, at).is_some()
+                || !ledger.can_recover(pool, &[writer], at)?
+            {
+                continue;
+            }
+            if group.is_some_and(|prior| prior != account) {
+                return Ok(None);
+            }
+            group = Some(account);
+        }
+        Ok(group.cloned())
+    }
+
     fn execute(self, state: &Path, pool: &Pool, options: &Options) -> Entry {
         let Self {
             mission,
@@ -265,6 +289,7 @@ impl Queue<'_> {
 struct Slot<'a> {
     entry: Entry,
     releases_at_start: usize,
+    resume_group: Option<String>,
     handle: thread::ScopedJoinHandle<'a, Entry>,
 }
 
@@ -684,6 +709,24 @@ fn consume(
                         else {
                             continue;
                         };
+                        let resume_group = if e.status == Status::Paused && opts.permissions.all_in
+                        {
+                            task.resume_group(pool, opts, &ledger).unwrap_or_default()
+                        } else {
+                            None
+                        };
+                        if let Some(group) = &resume_group
+                            && active
+                                .iter()
+                                .filter(|slot| slot.resume_group.as_ref() == Some(group))
+                                .count()
+                                >= pool.groups[group].slots as usize
+                        {
+                            // Recheck after a peer exits even if its reservation
+                            // never made it to disk, for example on probe failure.
+                            checked.remove(&e.id);
+                            continue;
+                        }
                         if cancelled.load(Ordering::Acquire) || (timed && Instant::now() >= end) {
                             break;
                         }
@@ -699,6 +742,7 @@ fn consume(
                         active.push(Slot {
                             entry: task.entry.clone(),
                             releases_at_start: releases,
+                            resume_group,
                             handle: scope.spawn(move || task.execute(queue.state, pool, opts)),
                         });
                         started = true;

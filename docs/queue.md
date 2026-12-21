@@ -107,7 +107,9 @@ a running all-in attempt fails with a `context_exhausted` event. See
 wake it when capacity returns. A single drain also rechecks a paused
 handoff when a concurrent job spends units and releases its claim. Two
 paused jobs cannot keep waking each other without new work. A drain
-does not wait for a future reset. Restart with the same pool, `--all-in`,
+does not wait for a future reset. When several paused jobs have only one
+eligible writer account left, the queue limits concurrent resumes to that
+account's slots. Restart with the same pool, `--all-in`,
 `--live`, `--learn` and `--allow` choices to continue claimed jobs.
 
 The scheduler accounts for the team's future writer while its readers are

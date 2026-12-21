@@ -114,7 +114,7 @@ impl Engine<'_> {
                         .iter()
                         .all(|id| input.len() <= pool.resources[id].input_limit()))
             {
-                self.dispatch(dir, rec, step, "reader", &missing, input)?;
+                self.dispatch(dir, rec, step, Dispatch::Readers, &missing, input)?;
                 // A quota stop can leave part of the original team unfinished.
                 // Wait for it only if the reviews we already have can still fit.
                 if missing
@@ -223,19 +223,15 @@ impl Engine<'_> {
                 pending.push(vec![key]);
                 continue;
             }
-            if name != &rec.action {
-                rec.event(
-                    dir,
-                    "handoff",
-                    json!({
-                        "step":step, "initial_action":rec.action, "action":name, "writer":key,
-                        "completed_readers":briefs.len(), "forwarded_readers":forwarded,
-                        "input_sha256":rec.input_sha256,
-                    }),
-                )?;
-            }
+            let handoff = (name != &rec.action).then(|| {
+                json!({
+                    "step":step, "initial_action":rec.action, "action":name, "writer":key,
+                    "completed_readers":briefs.len(), "forwarded_readers":forwarded,
+                    "input_sha256":rec.input_sha256,
+                })
+            });
             if let Some(reply) = self
-                .dispatch(dir, rec, step, "writer", keys, request)?
+                .dispatch(dir, rec, step, Dispatch::Writer { handoff }, keys, request)?
                 .pop()
             {
                 return Ok(Some(reply));
