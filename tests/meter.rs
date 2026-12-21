@@ -2,8 +2,8 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
-    process::{Command, Stdio},
+    io::{Seek, Write},
+    process::Command,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -109,21 +109,17 @@ impl Fixture {
     fn cli(&self, args: &[&str], input: &str, expected: i32) -> Value {
         let root = self.dir.path();
         fs::write(root.join("pool.json"), self.pool.to_string()).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+        // A stale pool pin is rejected before stdin is read. Preload the
+        // sample so a fast rejection cannot race the parent's pipe write.
+        let mut stdin = tempfile::tempfile().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        stdin.rewind().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(root)
             .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stdin(stdin)
+            .output()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         for text in [&stdout, &stderr] {
