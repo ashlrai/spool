@@ -20,11 +20,33 @@ spool trace another
 
 The default pool is `pool.json`. Pass `--pool PATH` to select another.
 Normal output is one JSON object. Trace emits one JSON object per event.
+Patch prints a Git diff and may contain private source.
 Exit 0 indicates command success. Check a run's `status` before using it.
 Exit 1 indicates a failed, uncertain or abandoned run. Exit 2 indicates
 a usage, admission, transport or infrastructure error. Inspect status after
 an error. A worker may have started. Execution errors use JSON on stderr,
 while CLI usage errors and help use human-readable text.
+
+## Export a verified patch
+
+Use the same mission and pool directory as the run. The command needs Git
+on PATH. From the demo directory, export the repair for the second run.
+
+```sh
+spool patch next/mission.json --id another > .spool/another.patch
+git apply --stat .spool/another.patch
+```
+
+The paths in the patch are relative to the mission's source root. Review the
+diff before applying it to any checkout. Store it privately, outside the
+source files being checked. Shell redirection creates or truncates the output
+even on failure. Always check the exit status.
+
+Spool checks the input, verifier and candidate digests, unresolved work,
+the failed baseline, the final passing check and the writer's file scope.
+It applies the diff in a temporary directory and compares the result with
+the verified candidate. Changed inputs or an incomplete record stop export.
+The command never calls a worker, reruns the verifier or edits your checkout.
 
 ## The inputs
 

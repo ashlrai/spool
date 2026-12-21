@@ -3,7 +3,7 @@
   "mode": "replace-detected",
   "authorityFiles": [
     "Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml",
-    "bench/check.py", "adapters/test_worker.py", "tests/lab.rs", "tests/runtime.rs"
+    "bench/check.py", "adapters/test_worker.py", "tests/lab.rs", "tests/runtime.rs", "tests/patch.rs"
   ],
   "commands": [
     {

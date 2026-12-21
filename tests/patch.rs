@@ -1,0 +1,176 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::Path,
+    process::{Command, Output},
+};
+
+const NAME: &str = "src/nested path/file with spaces.txt";
+const OLD: &str = "before\nend";
+const NEW: &str = "after\nend";
+const RUN: &str = ".spool/runs/repair";
+const RECORD: &str = ".spool/runs/repair/record.json";
+
+fn git(root: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn spool(root: &Path, verb: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        // Neither global nor environment-provided Git config may affect export.
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "color.ui")
+        .env("GIT_CONFIG_VALUE_0", "always")
+        .env("GIT_EXTERNAL_DIFF", "/no/such/program")
+        .args([verb, "mission.json", "--id", "repair"])
+        .output()
+        .unwrap()
+}
+
+fn project() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("src/nested path")).unwrap();
+    fs::write(root.join(NAME), OLD).unwrap();
+    fs::write(root.join("pinned.txt"), "unchanged").unwrap();
+    fs::write(root.join("empty"), "").unwrap();
+    fs::write(root.join("expected"), NEW).unwrap();
+    let reply = json!({"brief":"fix","edits":{(NAME):NEW,"empty":"line\n"}});
+    let pool = json!({
+        "version":1,"default":"one",
+        "groups":{"shared":{"slots":1,"limit":2,"billing":"local"}},
+        "resources":{"cpu":{"group":"shared","units":1,"context_bytes":4096,
+             "command":["printf","%s",reply.to_string()]}},
+        "actions":{"one":{"writer":"cpu"}}
+    });
+    let mission = json!({
+        "version":1,"family":"test","goal":"fix the text","root":".",
+        "files":[NAME,"pinned.txt","empty"],"writable":[NAME,"empty"],
+        "verify":["cmp",NAME,root.join("expected")],"verify_files":["expected"],
+        "budget":1,"timeout_ms":3000
+    });
+    fs::write(root.join("mission.json"), mission.to_string()).unwrap();
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let out = spool(root, "run");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["status"],
+        "verified"
+    );
+    tmp
+}
+
+fn refused(root: &Path) {
+    let out = spool(root, "patch");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty(), "partial patch emitted");
+    assert!(serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"].is_string());
+}
+
+#[test]
+fn git_applies_exact_verified_contents_from_a_clean_diff() {
+    let tmp = project();
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "color.ui", "always"]);
+    git(root, &["config", "diff.external", "/no/such/program"]);
+    let out = spool(root, "patch");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, spool(root, "patch").stdout);
+    let patch = String::from_utf8(out.stdout).unwrap();
+    assert!(patch.starts_with("diff --git a/empty b/empty\n"));
+    assert!(patch.contains(&format!("--- a/{NAME}")));
+    assert!(patch.contains(&format!("+++ b/{NAME}")));
+    assert!(patch.contains("\\ No newline at end of file"));
+    assert!(!patch.contains("pinned.txt"));
+    assert!(!patch.contains(root.to_str().unwrap()));
+    assert_eq!(fs::read_to_string(root.join(NAME)).unwrap(), OLD);
+    assert_eq!(fs::read_to_string(root.join("empty")).unwrap(), "");
+    fs::write(root.join("review.diff"), patch).unwrap();
+    git(root, &["apply", "--check", "review.diff"]);
+    git(root, &["apply", "review.diff"]);
+    assert_eq!(fs::read_to_string(root.join(NAME)).unwrap(), NEW);
+    assert_eq!(fs::read_to_string(root.join("empty")).unwrap(), "line\n");
+    refused(root);
+}
+
+#[test]
+fn rejects_changed_inputs_verifier_and_candidate_tree() {
+    let tmp = project();
+    let root = tmp.path();
+    let candidate = root.join(RUN).join("candidate");
+    for path in [
+        root.join("pinned.txt"),
+        root.join("expected"),
+        candidate.join(NAME),
+    ] {
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, "changed").unwrap();
+        refused(root);
+        fs::write(&path, original).unwrap();
+    }
+    let extra = candidate.join("extra");
+    fs::write(&extra, "unexpected").unwrap();
+    refused(root);
+    fs::remove_file(&extra).unwrap();
+    // Even identical bytes through a symlink must not qualify.
+    fs::remove_file(candidate.join(NAME)).unwrap();
+    symlink(root.join("expected"), candidate.join(NAME)).unwrap();
+    refused(root);
+}
+
+#[test]
+fn refuses_pending_or_unverified_runs_and_mismatched_receipts() {
+    let tmp = project();
+    let root = tmp.path();
+    for (file, pointer, value) in [
+        (RECORD, "/id", json!("another")),
+        (RECORD, "/status", json!("uncertain")),
+        (RECORD, "/candidate_sha256", json!("different")),
+        (RECORD, "/events", json!([])),
+        (
+            RECORD,
+            "/replies/1-writer-cpu/edits",
+            json!({"pinned.txt":"not allowed"}),
+        ),
+        ("mission.json", "/goal", json!("different")),
+        (
+            ".spool/capacity.json",
+            "/pending",
+            json!({
+                "repair":{"groups":["shared"],"step":1,"role":"writer","total_units":1}
+            }),
+        ),
+    ] {
+        let path = root.join(file);
+        let original = fs::read(&path).unwrap();
+        let mut modified: Value = serde_json::from_slice(&original).unwrap();
+        *modified.pointer_mut(pointer).unwrap() = value;
+        fs::write(&path, modified.to_string()).unwrap();
+        refused(root);
+        fs::write(path, original).unwrap();
+    }
+}

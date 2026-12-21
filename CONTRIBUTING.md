@@ -30,6 +30,8 @@ hosts, generated test identities and the bundled demo readers. The
 | --- | --- |
 | Pool and mission validation | `src/spec.rs` |
 | Routing, execution and verification | `src/engine.rs` |
+| Live prerequisite checks | `src/health.rs`, `adapters/worker.py` |
+| Verified Git patches | `src/patch.rs`, `tests/patch.rs` |
 | Reservations and recovery | `src/store.rs` |
 | Process limits and cleanup | `src/transport.rs` |
 | Learning and comparison | `src/lab.rs`, `training/` |

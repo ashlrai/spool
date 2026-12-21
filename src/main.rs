@@ -2,6 +2,7 @@ mod engine;
 mod health;
 mod init;
 mod lab;
+mod patch;
 mod spec;
 mod store;
 mod transport;
@@ -113,6 +114,12 @@ enum Command {
         #[command(flatten)]
         permissions: Permissions,
     },
+    /// Print a verified Git patch against the original mission inputs.
+    Patch {
+        mission: PathBuf,
+        #[arg(long)]
+        id: String,
+    },
     /// Read one run's outcome.
     Status { id: String },
     /// Print metadata-only JSONL for one run.
@@ -176,6 +183,10 @@ fn app(cli: Cli) -> Result<Value> {
     let path = cli.pool.canonicalize()?;
     let state = &path.parent().unwrap().join(".spool");
     match &cmd {
+        Command::Patch { mission, id } => {
+            patch::emit(state, mission, id)?;
+            return Ok(Value::Null);
+        }
         Command::Status { id } | Command::Trace { id } => {
             let dir = run_dir(state, id)?;
             let rec: Record = read(&dir.join("record.json"))?;

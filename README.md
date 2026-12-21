@@ -20,11 +20,13 @@ cd spool
 cargo install --locked --path .
 spool up spool-demo
 spool trace next --pool spool-demo/pool.json
-diff -u spool-demo/next/solution.py spool-demo/.spool/runs/next/candidate/solution.py
+spool patch spool-demo/next/mission.json --id next --pool spool-demo/pool.json
 ```
 
 The final diff shows why a stage was starting early. It needs to wait for the
-last prerequisite. A diff exit code of 1 means the files differ.
+last prerequisite. `spool patch` uses Git to apply the diff to a temporary
+copy and checks that it reproduces the verified files before printing it.
+[Export a patch](docs/protocol.md#export-a-verified-patch) for a human or agent to review.
 
 ```diff
  def solve(times):

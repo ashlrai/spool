@@ -28,3 +28,4 @@ jobs:
       - run: python3 -m unittest discover -s training -v
       - run: target/debug/spool up target/demo --live
       - run: target/debug/spool trace next --pool target/demo/pool.json
+      - run: target/debug/spool patch target/demo/next/mission.json --id next --pool target/demo/pool.json
