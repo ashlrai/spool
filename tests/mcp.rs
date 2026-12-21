@@ -66,6 +66,19 @@ impl Fixture {
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
         serde_json::from_slice(&out.stdout).unwrap()
     }
+    fn input(&self, args: &[&str], packet: Value) -> Value {
+        let mut child = self
+            .cli(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &packet).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
     fn init(&mut self, shared: bool) {
         let mut args = vec!["team", "init"];
         if shared {
@@ -339,6 +352,154 @@ fn modern_contributions_use_bound_sender_and_survive_only_while_the_team_is_shar
 }
 
 #[test]
+fn persistent_actor_only_receives_the_reviewed_slack_copy_and_replies_locally() {
+    let mut f = Fixture::new();
+    f.init(true);
+    let path = f.pool.parent().unwrap();
+    let contacts = json!({"version":1,"agents":[
+        {"id":"room","role":"agent","provider":"slack","channel":"slack"},
+        {"id":"qa","role":"agent","provider":"custom","channel":"mcp"}
+    ]});
+    fs::write(path.join("members.json"), contacts.to_string()).unwrap();
+    let preview = f.get(&["team", "import", "members.json"]);
+    f.get(&[
+        "team",
+        "import",
+        "members.json",
+        "--expect",
+        preview["preview_sha256"].as_str().unwrap(),
+    ]);
+    let mut agent = Server::start(f.cli(&[
+        "mcp",
+        "--agent",
+        "qa",
+        "--expect-pool",
+        &f.scope,
+        "--contribute",
+        "--structured",
+    ]));
+    let mut receipt = json!({"transport":"slack","workspace":"T0000000000","target":"C0000000000"});
+    f.input(&["bus", "bind", "--agent", "room"], receipt.clone());
+    f.input(
+        &[
+            "team", "send", "--from", "operator", "--to", "room", "--id", "root",
+        ],
+        json!({"text":"PRIVATE_ROOT"}),
+    );
+    let handoff = f.get(&["bus", "preview", "--id", "root"]);
+    let digest = handoff["expect"].as_str().unwrap();
+    f.get(&["bus", "claim", "--id", "root", "--expect", digest]);
+    let sent = f.get(&["bus", "pending", "--id", "root"])["submitted"].clone();
+    receipt["external_id"] = json!(format!("{sent}.100000"));
+    receipt["text"] = json!("PRIVATE_ROOT");
+    f.input(
+        &["bus", "deliver", "--id", "root", "--expect", digest],
+        receipt.clone(),
+    );
+    receipt["thread"] = receipt["external_id"].clone();
+    let receive = |mut packet: Value, suffix: &str, text: &str| {
+        packet["external_id"] = json!(format!("{sent}.{suffix}"));
+        packet["text"] = json!(text);
+        f.input(
+            &["bus", "receive", "--id", "root", "--expect", digest],
+            packet,
+        )
+    };
+    receive(receipt.clone(), "100001", "PRIVATE_SIBLING");
+    let approved = receive(receipt, "100002", "Please review this issue.");
+    let source = approved["id"].as_str().unwrap();
+    let mut relay = vec![
+        "bus",
+        "--expect-pool",
+        &f.scope,
+        "relay",
+        "--source",
+        source,
+        "--agent",
+        "qa",
+    ];
+    let review = f.get(&relay);
+    assert_eq!(
+        agent.call(1, "inbox", json!({}))["result"]["structuredContent"]["total"],
+        0
+    );
+    relay.extend(["--expect", review["expect"].as_str().unwrap()]);
+    let queued = f.get(&relay);
+    let id = queued["id"].as_str().unwrap();
+    let page = agent.call(2, "inbox", json!({}));
+    for hidden in [
+        "PRIVATE",
+        "C0000000000",
+        "T0000000000",
+        ".100000",
+        ".100002",
+        digest,
+        &f.scope,
+    ] {
+        assert!(!page.to_string().contains(hidden));
+    }
+    let mail = &page["result"]["structuredContent"];
+    assert_eq!(mail["total"], 1);
+    assert_eq!(
+        mail["messages"][0]["relay"],
+        json!({"transport":"slack","source":source,"root":"root","untrusted":true})
+    );
+    assert_eq!(mail["messages"][0]["text"], review["text"]);
+    assert_eq!(mail["messages"][0]["id"], id);
+    assert_eq!(
+        agent.call(3, "relay", json!({"source":source,"agent":"bob"}))["error"]["code"],
+        -32602
+    );
+    assert_eq!(
+        agent.call(
+            4,
+            "send",
+            json!({"id":"answer","reply_to":id,"to":"operator","text":"Reviewed locally."})
+        )["result"]["isError"],
+        false
+    );
+    assert_eq!(
+        agent.call(5, "ack", json!({"id":id}))["result"]["isError"],
+        false
+    );
+    assert_eq!(f.get(&relay)["state"], "existing");
+    assert_eq!(
+        agent.call(6, "inbox", json!({}))["result"]["structuredContent"]["total"],
+        0
+    );
+    let operator = f.get(&["team", "inbox", "--agent", "operator"]);
+    assert_eq!(operator["total"], 3);
+    let reply = operator["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "answer")
+        .unwrap();
+    assert_eq!(reply["from"], "qa");
+    assert_eq!(reply["reply_to"], id);
+    assert!(reply.get("relay").is_none());
+    f.refused(&["bus", "preview", "--id", "answer"]);
+    assert_eq!(
+        f.get(&["bus", "status"])["deliveries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    f.get(&[
+        "team",
+        "sharing",
+        "local",
+        "--revision",
+        &operator["revision"].to_string(),
+    ]);
+    f.refused(&relay);
+    assert_eq!(agent.call(7, "inbox", json!({}))["result"]["isError"], true);
+    agent.finish();
+    assert!(!path.join(".spool/capacity.json").exists());
+}
+
+#[test]
 fn a_read_only_member_can_finish_a_busy_inbox_without_acknowledging_messages() {
     let mut f = Fixture::new();
     f.install();
@@ -495,4 +656,71 @@ fn a_running_server_and_a_previous_config_cannot_follow_a_replaced_pool() {
     assert!(!denied.to_string().contains(&f.scope));
     s.finish();
     f.refused(&["mcp", "--agent", "alice", "--expect-pool", &f.scope]);
+}
+
+#[test]
+fn add_client_is_revision_bound_and_grants_neither_a_worker_nor_team_sharing() {
+    let mut fx = Fixture::new();
+    fx.init(false);
+    let baseline = fx.get(&["team", "status"]);
+    let revision = baseline["revision"].to_string();
+    let add = |id, provider| {
+        [
+            "team",
+            "--expect-pool",
+            &fx.scope,
+            "add-client",
+            "--id",
+            id,
+            "--provider",
+            provider,
+            "--revision",
+            &revision,
+        ]
+    };
+    for name in ["operator", "leader", "alice", "gb-user", "invalid.name"] {
+        fx.refused(&add(name, "custom"));
+    }
+    fx.refused(&add("peer", "invalid provider"));
+    assert_eq!(fx.get(&["team", "status"]), baseline);
+    let result = fx.get(&add("peer", "openai"));
+    assert_eq!(result["share_all"], false);
+    let agent = result["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "peer")
+        .unwrap();
+    assert_eq!(agent["channel"], "mcp");
+    assert!(agent["worker"].is_null());
+    assert_eq!(agent["parent"], "leader");
+    assert_eq!(agent["provider"], "openai");
+    fx.refused(&add("other", "openai"));
+    let config = [
+        "mcp",
+        "--agent",
+        "peer",
+        "--config",
+        "--expect-pool",
+        &fx.scope,
+    ];
+    fx.refused(&config);
+    fx.get(&[
+        "team",
+        "sharing",
+        "all",
+        "--revision",
+        &result["revision"].to_string(),
+    ]);
+    let client = fx.get(&config);
+    let args = &client["mcpServers"]["spool-team"]["args"];
+    assert_eq!(args[4], "peer");
+    assert_eq!(args[6], fx.scope);
+    assert_eq!(args.as_array().unwrap().len(), 7);
+    assert!(
+        fx.get(&["team", "status"])["messages"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }

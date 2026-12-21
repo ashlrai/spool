@@ -82,7 +82,7 @@ impl Team {
         at: u64,
     ) -> Result<bool> {
         ensure!(
-            !id.starts_with("reply-") && !id.starts_with("inbound-"),
+            !id.starts_with("reply-") && !id.starts_with("inbound-") && !bus::relay::reserved(&id),
             "reserved message ID"
         );
         self.agent(&from)?;
@@ -119,6 +119,7 @@ impl Team {
                 acknowledged_at: None,
                 text,
                 receipt: None,
+                relay: None,
             },
         );
         Ok(true)
@@ -208,7 +209,8 @@ impl Team {
     // Freezing this projection in the leader input also freezes its provenance.
     fn leader_packet(&self, query: &str, at: u64, limit: usize, leader: bool) -> Result<Value> {
         let notes = self.ranked(query, at);
-        let pending = if leader { self.pending(LEADER) } else { vec![] };
+        let mut pending = if leader { self.pending(LEADER) } else { vec![] };
+        pending.retain(|(_, m)| m.relay.is_none());
         let mut packet = json!({"revision":self.revision,"members":self.agents.len(),
             "active_memories":notes.len(),"pending":pending.len(),"memories":[],"handoffs":[]});
         if leader && let Some(network) = bus::briefing(self, query, at)? {

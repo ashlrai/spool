@@ -2,6 +2,7 @@
 //! dispatch workers. Receiving or reading a message cannot start a model.
 pub(crate) mod bus;
 mod context;
+mod promote;
 mod respond;
 mod roster;
 mod sources;
@@ -39,7 +40,7 @@ pub struct Options {
 enum Action {
     /// Inspect members, memory metadata and handoff receipts. Omits message text.
     Status,
-    /// Commit any settled, verified replies missed during an interruption. Offline.
+    /// Restore missed queue links and settled, verified replies offline.
     Recover,
     /// Register the operator, leader and enabled workers. Local only by default.
     Init {
@@ -50,6 +51,16 @@ enum Action {
     Sharing {
         #[arg(value_parser=["all","local"])]
         mode: String,
+        #[arg(long)]
+        revision: u64,
+    },
+    /// Add one local MCP mailbox at a reviewed team revision. No worker or client starts.
+    AddClient {
+        #[arg(long)]
+        id: String,
+        /// Provider label only. The client keeps its provider's local sign-in.
+        #[arg(long, default_value = "custom")]
+        provider: String,
         #[arg(long)]
         revision: u64,
     },
@@ -130,6 +141,8 @@ enum Action {
     },
     /// Answer an operator handoff with the recipient's gated worker.
     Respond(respond::Options),
+    /// Review a trusted mission for a pending operator handoff. Submit only the pinned preview.
+    Promote(promote::Options),
     /// Answer a bounded set of new operator requests with their assigned workers.
     Work(work::Options),
     /// Acknowledge a specific handoff as its recipient.
@@ -162,7 +175,7 @@ fn get(pool: &Pool, state: &Path) -> Result<Team> {
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let scope = hash(pool)?;
     ensure!(
-        opts.expect_pool.is_none_or(|s| s == scope),
+        opts.expect_pool.as_ref().is_none_or(|s| s == &scope),
         "pool changed, review the connected team"
     );
     match opts.command {
@@ -182,6 +195,38 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             let updated = team.share_all != (mode == "all");
             team.share_all = mode == "all";
             Ok(updated)
+        }),
+        Action::AddClient {
+            id,
+            provider,
+            revision,
+        } => edit(pool, state, None, |team| {
+            ensure!(
+                team.revision - 1 == revision,
+                "team changed, review the current members"
+            );
+            ensure!(
+                key(&id) && !id.starts_with("gb-") && !team.agents.contains_key(&id),
+                "choose a new MCP team member ID"
+            );
+            ensure!(
+                crate::providers::public_id(&provider),
+                "invalid provider label"
+            );
+            // A mailbox is a local recipient. It grants no route to a
+            // provider and cannot be selected by the worker scheduler.
+            team.agents.insert(
+                id.clone(),
+                Agent {
+                    id,
+                    provider,
+                    role: "agent".into(),
+                    parent: Some(LEADER.into()),
+                    worker: None,
+                    channel: "mcp".into(),
+                },
+            );
+            Ok(true)
         }),
         Action::Sync { grok_bot: true } => {
             get(pool, state)?;
@@ -239,12 +284,21 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         }),
         Action::Read { kind, id } => {
             let team = get(pool, state)?;
-            let text = if kind == "memory" {
-                &team.memories.get(&id).context("unknown memory")?.text
+            let (text, relay) = if kind == "memory" {
+                (
+                    &team.memories.get(&id).context("unknown memory")?.text,
+                    None,
+                )
             } else {
-                &team.messages.get(&id).context("unknown handoff")?.text
+                let m = team.messages.get(&id).context("unknown handoff")?;
+                (&m.text, m.relay.as_ref())
             };
-            Ok(json!({"pool_sha256":scope,"id":id,"text":text,"sha256":digest(text.as_bytes())}))
+            let mut row =
+                json!({"pool_sha256":scope,"id":id,"text":text,"sha256":digest(text.as_bytes())});
+            if let Some(relay) = relay {
+                row["relay"] = relay.metadata();
+            }
+            Ok(row)
         }
         Action::Send {
             from,
@@ -270,6 +324,13 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             t.inbox(&agent, offset.into())
         }
         Action::Respond(options) => respond::run(pool, state, options),
+        Action::Promote(options) => {
+            ensure!(
+                opts.expect_pool.is_some(),
+                "promotion requires --expect-pool"
+            );
+            promote::run(pool, state, options)
+        }
         Action::Work(options) => work::run(pool, state, options),
         Action::Ack { agent, id } => edit(pool, state, None, |team| team.ack(&agent, &id, now())),
     }

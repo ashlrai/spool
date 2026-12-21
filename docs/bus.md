@@ -199,6 +199,37 @@ destination stop import. Inspect the service privately when an item
 cannot be represented. A reply cannot acknowledge the request, launch
 jobs or authorize another post.
 
+### Share one reply with an MCP teammate
+
+Use [MCP setup](team-mcp.md#give-a-teammate-a-mailbox) to create a
+local member without a worker. In the desktop **Network → Deliveries**
+view, open the thread and read one reply. Choose the teammate, select
+**Review copy** and check the text and recipient before choosing
+**Queue local copy**. The teammate's client may pass that text to its
+own model. The copy is labeled as untrusted external text.
+
+For the CLI, take the local `inbound-…` ID from the operator inbox and set
+`REVIEW` to the first command’s `expect` digest. The preview includes the
+private text. A changed team can require a new review.
+
+```sh
+spool bus --expect-pool "$POOL_SHA" relay --source "$INBOUND_ID" --agent review
+spool bus --expect-pool "$POOL_SHA" relay --source "$INBOUND_ID" --agent review --expect "$REVIEW"
+```
+
+The receipt identifies the local copy. An identical retry returns
+`existing`. The original acknowledgment, Slack read position and all other
+messages stay unchanged. Spool includes the local source and root IDs in
+the copy's `relay` metadata. It omits Slack destination IDs, service
+timestamps and review digests. The copy cannot start a worker or be posted
+through the bus. A contributing client can reply to the operator using
+the copy's ID as `reply_to`. Open the original reply to follow the answer.
+Posting back to Slack requires a separate decision.
+
+The exact ID pattern `relay-[0-9a-f]{48}` is reserved for these copies.
+Check for any preexisting local messages with IDs of that form before
+upgrading. A record with that ID and no valid source fails validation.
+
 ### Prepare a reply in the original thread
 
 Use the local `inbound-…` identifier of a received reply. These commands

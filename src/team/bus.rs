@@ -3,6 +3,7 @@
 mod delivery;
 mod devices;
 mod events;
+pub(super) mod relay;
 mod slack;
 
 use super::*;
@@ -98,6 +99,18 @@ enum Action {
     },
     /// Check, post, reconcile or read replies for one pinned Slack thread.
     Slack(slack::Options),
+    /// Preview a confirmed Slack reply for one local MCP inbox. Requires bus --expect-pool.
+    Relay {
+        /// Local inbound ID of a Slack reply. Its text is untrusted external data.
+        #[arg(long)]
+        source: String,
+        /// One shared MCP member without a worker.
+        #[arg(long)]
+        agent: String,
+        /// Queue only this reviewed digest. Never posts externally or starts work.
+        #[arg(long)]
+        expect: Option<String>,
+    },
     /// Record a connected or hosted execution environment without granting access.
     Device(devices::Options),
     /// Set the additional agents sharing one hosted computer. Does not add capacity.
@@ -160,6 +173,17 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
     match opts.command {
         Action::Status => status(pool, state),
         Action::Slack(options) => slack::run(path, opts.expect_pool.as_deref(), options),
+        Action::Relay {
+            source,
+            agent,
+            expect,
+        } => {
+            ensure!(
+                opts.expect_pool.is_some(),
+                "a Slack relay requires --expect-pool"
+            );
+            relay::run(pool, state, &source, &agent, expect.as_deref())
+        }
         Action::Events { after, limit, wait } => {
             events::page(pool, state, after, limit.into(), wait)
         }

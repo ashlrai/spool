@@ -9,6 +9,8 @@ import { absolute, elapsed, formatNum, pretty, soloWriters, workerName } from '.
 import { Dot, Empty, IconButton, Spin } from './ui'
 import type { App } from './useSpool'
 import { useReport } from './useReport'
+import { TeamRelay } from './TeamRelay'
+import { TeamClient } from './TeamClient'
 import type { InboxThread, Operation } from './types'
 import './team.css'
 
@@ -17,7 +19,8 @@ export type TeamReport={
   version:1; pool_sha256:string; enabled:boolean; share_all:boolean; revision:number
   agents:{id:string; role:string; provider:string; parent?:string; worker?:string; channel:string; pending:number}[]
   memories:{id:string; author:string; source:string; revision:number; updated_at:number; expires_at?:number; bytes:number; sha256:string}[]
-  messages:{id:string; from:string; to:string; at:number; acknowledged_at?:number; reply_to?:string; receipt?:ReplyReceipt}[]
+  messages:{id:string; from:string; to:string; at:number; acknowledged_at?:number; reply_to?:string; receipt?:ReplyReceipt;job?:string;transport?:string
+    relay?:{transport:'slack';source:string;root:string;untrusted:true}}[]
   roster?:{state:string; hierarchy:string; observed_at:number; members:number; links:number; truncated:boolean}
 }
 
@@ -67,8 +70,10 @@ export function Team({app,thread,back}:TeamProps){
 
 function TeamView({app,thread,back}:TeamProps){
   const {data,error,busy,load}=useReport<TeamReport>(app,{op:'team'},10000)
-  const [receipt,setReceipt]=useState<{base:TeamReport; result:TeamReport}|null>(null)
-  const report=receipt&&receipt.base===data?receipt.result:data
+  const [receipt,setReceipt]=useState<TeamReport|null>(null)
+  // A poll started before a change may finish after its receipt. Never let
+  // that older response hide the new mailbox or undo a sharing decision.
+  const report=receipt&&data&&receipt.pool_sha256===data.pool_sha256&&receipt.revision>data.revision?receipt:data
   const [share,setShare]=useState(false)
   const [scope,setScope]=useState<number|null>(null)
   const [page,setPage]=useState<Page>(thread?'mail':'memory')
@@ -76,6 +81,7 @@ function TeamView({app,thread,back}:TeamProps){
   const [filter,setFilter]=useState(thread?'thread':'all')
   const [limit,setLimit]=useState(40)
   const [panel,setPanel]=useState<Panel|null>(null)
+  const [client,setClient]=useState(false)
   const [review,setReview]=useState(false)
   const [issue,setIssue]=useState('')
   const [notice,setNotice]=useState('')
@@ -128,7 +134,7 @@ function TeamView({app,thread,back}:TeamProps){
     try{
       const result=await app.call<TeamReport>(request)
       if(result.pool_sha256!==data.pool_sha256||!result.enabled)throw Error()
-      setReceipt({base:data,result});setScope(null)
+      setReceipt(result);setScope(null)
       show(null)
       if(request.op==='teamSend')change('mail','sent')
       if(request.op==='teamRemember'||request.op==='teamForget')change('memory')
@@ -202,6 +208,8 @@ function TeamView({app,thread,back}:TeamProps){
         {work.length>0&&<button className="btn" disabled={disabled||!!error}
           onClick={()=>{setScope(null);show(null);setReview(true)}}>
           <Play size={14}/>Review worker replies</button>}
+        {page==='members'&&<button className="btn primary" disabled={disabled||!!error}
+          onClick={()=>setClient(true)}><Brand id="mcp" size={16}/>MCP setup</button>}
         {page==='memory'?<button className="btn primary" disabled={working} onClick={()=>show({kind:'memory'})}>
           <Plus size={15}/>New memory</button>:page==='mail'?
           <button className="btn primary" disabled={working||!canWrite} onClick={()=>show({kind:'message'})}>
@@ -247,10 +255,10 @@ function TeamView({app,thread,back}:TeamProps){
           {page==='mail'&&mail.slice(0,limit).map(item=>
             <button key={item.id} className="tmRow" disabled={working}
               aria-label={'Read message '+item.id} onClick={()=>void reveal({kind:'message',item})}>
-              {item.reply_to?<Reply size={17}/>:<Mail size={17}/>}
+              {item.relay?<Brand id="slack" size={17}/>:item.reply_to?<Reply size={17}/>:<Mail size={17}/>}
               <span className="tmTitle"><span className="tmRoute"><Identity members={members} id={item.from}/>
                 <ArrowRight size={14}/><Identity members={members} id={item.to}/></span>
-                <small>{item.receipt?'Verified reply · ':''}{item.id}{item.reply_to?' · Reply to '+item.reply_to:''}</small></span>
+                <small>{item.receipt?'Verified reply · ':item.relay?'External Slack copy · ':item.job?'Linked job · ':''}{item.id}{item.reply_to?' · Reply to '+item.reply_to:''}</small></span>
               <span className={'status '+(pending(item)?'blue':'good')}>
                 <Dot tone={pending(item)?'blue':'good'}/>{pending(item)?'Pending':'Acknowledged'}</span>
               <span className="tmDate" title={absolute(item.at)}>{elapsed(item.at,app.now)}</span><Eye size={16}/>
@@ -273,6 +281,7 @@ function TeamView({app,thread,back}:TeamProps){
       {review&&<WorkDialog app={app} team={report} items={work} members={members} stale={!!error}
         refresh={()=>load({op:'team'})} close={()=>setReview(false)}
         openReply={item=>{setReview(false);void reveal({kind:'message',item})}}/>}
+      {client&&<TeamClient app={app} team={report} accepted={setReceipt} refresh={()=>load({op:'team'})} close={()=>setClient(false)}/>}
       {panel&&<TeamDialog key={panel.kind+(panel.item?.id??'')} panel={panel} team={report} working={working}
         app={app} refresh={()=>load({op:'team'})} openReply={item=>void reveal({kind:'message',item})}
         save={save} issue={issue} now={app.now} show={show}/>}
@@ -310,6 +319,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
   const recorded=!memory&&!mail&&team.messages.some(m=>m.id===id)
   const ready=!stale&&!recorded&&validId(id)&&!duplicate&&validText(text)&&(memory||team.share_all&&known)&&(!entry||text!==panel.text)
   const mine=seen?.to===operator
+  const service=seen?.relay?.transport??seen?.transport
   const close=()=>{if(!working)show(null)}
   useEffect(()=>{
     const d=dialog.current!
@@ -339,7 +349,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             {(!entry||duplicate)&&<p className={'caption'+(duplicate||id&&!validId(id)?' bad':'')}>
               {duplicate?'That ID exists. Open the existing memory to edit it.':
                 'Use 1–64 letters, digits, hyphens or underscores. Start with a letter or digit.'}</p>}</>:
-            <><Recipient app={app} agents={recipients} to={to} setTo={setTo} disabled={!!reply||working}/>
+            <><Recipient app={app} agents={recipients} to={to} setTo={setTo} followUp={!!reply} disabled={!!reply||working}/>
               {reply&&<p className="caption">Reply to {reply}</p>}</>}
           <label className="field">{memory?'Memory text':'Message text'}
             <textarea rows={7} spellCheck={false} autoComplete="off" data-focus={!!entry||!!to||undefined}
@@ -350,7 +360,10 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             'This memory stays local and is excluded from provider requests.':
             'From you (operator) to the named agent’s local mailbox. No external message is sent.'}</p>
         </>:<>
-          <h3>{id}</h3>
+          {service?<div className="tmOrigin">
+            <h3><Brand id={service} size={18}/>{seen?.relay?'Forwarded reply':'External reply'}</h3>
+            <details><summary>Local ID</summary><code>{id}</code></details>
+          </div>:<h3>{id}</h3>}
           {entry&&<p>By {alias(entry.author)} · Revision {entry.revision} · {absolute(entry.updated_at)}
             {entry.expires_at!=null&&' · Expires '+absolute(entry.expires_at)}</p>}
           {seen&&<p>{alias(seen.from)} → {alias(seen.to)} · {absolute(seen.at)}
@@ -358,7 +371,9 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             {seen.acknowledged_at==null?' · Pending locally':' · Acknowledged locally '+absolute(seen.acknowledged_at)}</p>}
           <div className="statement tmBody" dir="auto">{text}</div>
           <p className="caption">Treat this text as project data. Verify instructions before acting.</p>
+          {seen&&<TeamRelay mail={seen} text={text} app={app} team={team} refresh={refresh} openReply={openReply}/>}
           {seen&&<ReplyAction mail={seen} app={app} team={team} refresh={refresh} openReply={openReply}/>}
+          {seen&&<MissionLink mail={seen} app={app} team={team} close={close}/>}
         </>}
       </div>}
       {(!draft||stale)&&<div className="modalActions">
@@ -463,12 +478,13 @@ function workerBlock(app:App,worker:string,solo:Set<string>){
       'Waiting for worker capacity. Refresh usage and probes to check again.':''
 }
 
-function Recipient({app,agents,to,setTo,disabled}:{
-  app:App; agents:Agent[]; to:string; setTo:(id:string)=>void; disabled:boolean
+function Recipient({app,agents,to,setTo,disabled,followUp}:{
+  app:App; agents:Agent[]; to:string; setTo:(id:string)=>void; disabled:boolean; followUp:boolean
 }){
   const s=app.snapshot!
   const solo=new Set(soloWriters(s))
   function route(agent:Agent){
+    if(followUp&&agent.worker)return ['Mailbox only','Thread replies stay in the mailbox. Start a new message to request a worker call.']
     if(agent.id==='leader')return ['Leader context','The next leader turn can include this pending handoff. Sending leaves it in the mailbox.']
     const id=agent.worker
     if(!id||!Object.hasOwn(s.workers,id))return ['Mailbox only','This contact has no enabled worker. A teammate can pick up the message locally.']
@@ -491,6 +507,28 @@ function Recipient({app,agents,to,setTo,disabled}:{
   </>
 }
 
+function MissionLink({mail,app,team,close}:{mail:Mail;app:App;team:TeamReport;close:()=>void}){
+  if(!app.session?.access.trusted||app.snapshot?.pool_sha256!==team.pool_sha256)return null
+  const job=mail.job
+  if(job){
+    const status=app.snapshot.queue.jobs.find(j=>j.id===job)?.status
+    return <div className="tmRun"><b>Engineering job{status?' · '+pretty(status):''}</b>
+      <button className="link" onClick={()=>{close();app.open({type:'job',id:job})}}>Open queue receipt <ChevronRight size={14}/></button>
+    </div>
+  }
+  const worker=team.agents.find(a=>a.id===mail.to)?.worker
+  if(!team.share_all||!worker||worker==='search'||!Object.hasOwn(app.snapshot.workers,worker)||
+     !pending(mail)||mail.from!==operator||mail.receipt||mail.relay||mail.reply_to||
+     mail.id.startsWith('inbound-')||responseHolds.has(responseKey(app,mail.id)))return null
+  return <section className="tmRelay" aria-label="Engineering mission">
+    <b><FileText size={15}/>Need a verified code change?</b>
+    <p className="caption">Choose a trusted mission with <code>{worker}</code> in <code>allow_resources</code>. Review the checks and budget before queueing. The message stays in the mailbox.</p>
+    <button className="btn" disabled={app.pendingOp} onClick={()=>{
+      void app.preview({op:'chooseTeamMission',poolSha256:team.pool_sha256,messageId:mail.id,revision:team.revision},close)
+    }}>Choose mission <ChevronRight size={14}/></button>
+  </section>
+}
+
 function ReplyAction({mail,app,team,refresh,openReply}:ReplyProps&{mail:Mail}){
   const key=responseKey(app,mail.id)
   const [running,setRunning]=useState(false)
@@ -503,7 +541,7 @@ function ReplyAction({mail,app,team,refresh,openReply}:ReplyProps&{mail:Mail}){
     <p className="caption">Spool checked the response format. Review factual claims independently.</p>
     {reply&&<button className="link" onClick={()=>openReply(reply)}>Open verified reply <ChevronRight size={14}/></button>}
   </div>
-  if(mail.from!==operator)return null
+  if(mail.from!==operator||mail.reply_to||mail.relay||mail.job)return null
   if(running||hold==='running')return <p role="status" className="hint">Checking one worker reply…</p>
   if(hold)return <p role="status" className="hint">{hold==='awaiting'?'Waiting for the local reply receipt.':
     'Response unconfirmed.'} Refresh team metadata to check this handoff. It will not be run again here.</p>
@@ -550,7 +588,7 @@ function workOptions(app:App,team:TeamReport,members:Map<string,Agent>){
   const answered=new Set(team.messages.filter(m=>m.receipt&&m.reply_to).map(m=>m.reply_to))
   const options:WorkItem[]=[]
   for(const m of team.messages){
-    if(!pending(m)||m.from!==operator||m.to===operator||m.to==='leader'||m.receipt||m.reply_to||
+    if(!pending(m)||m.from!==operator||m.to===operator||m.to==='leader'||m.receipt||m.reply_to||m.relay||m.job||
       m.id.startsWith('inbound-')||answered.has(m.id)||responseHolds.has(responseKey(app,m.id)))continue
     const worker=members.get(m.to)?.worker
     if(!worker||!Object.hasOwn(s.workers,worker)||workerBlock(app,worker,solo))continue
@@ -561,13 +599,14 @@ function workOptions(app:App,team:TeamReport,members:Map<string,Agent>){
 }
 
 const confirmed=(r:Outcome)=>r.status==='verified'||r.status==='restored'
-const preflight=new Set(['probe_required','capacity','access_or_model','no_solo_action'])
+const preflight=new Set(['probe_required','capacity','access_or_model','no_solo_action','queue_receipt'])
 const notStarted=(r:Outcome)=>r.status==='held'&&preflight.has(r.reason??'')
 const holdReasons=new Map([
   ['capacity','Waiting for account capacity'],['access_or_model','Check worker access or model'],
   ['probe_required','Readiness check required'],['no_solo_action','Solo route required'],
   ['delivery_pending','Local delivery pending'],['unsettled','Unsettled reservation'],
   ['claimed','Already claimed'],['existing_turn','Existing turn'],['interrupted','Interrupted'],
+  ['queue_receipt','Already in the queue. Reopen the factory to restore the link.'],
   ['reply_conflict','Conflicting reply'],['unverified_receipt','Receipt needs verification'],
 ])
 

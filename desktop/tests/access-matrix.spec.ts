@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { AccessReport } from '../src/AccessMatrix'
-import type { Operation, Snapshot } from '../src/types'
+import type { Operation, Setup, Snapshot, StarterProvider } from '../src/types'
 
 function machines(now:number,hash:string):AccessReport{
   const signed=(ok:boolean,...workers:string[])=>({state:ok?'signed_in':'signed_out',evidence:'status',workers} as const)
@@ -17,7 +17,7 @@ function machines(now:number,hash:string):AccessReport{
   }}
 }
 
-async function signs(page:Page,allIn=true,trusted=true){
+async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider){
   const token='a'.repeat(64)
   const hash='b'.repeat(64)
   const now=Math.floor(Date.now()/1000)
@@ -37,6 +37,12 @@ async function signs(page:Page,allIn=true,trusted=true){
   snapshot.workers={codex:worker(null),'devin-cedar':worker('Cedar'),'devin-studio':worker('Studio'),'peer-mismatch':worker(null)}
   snapshot.actions.review={readers:[],writer:'devin-cedar'}
   const report=machines(now,hash)
+  if(starter){
+    snapshot.workers={}
+    snapshot.actions={}
+    report.machines.local.providers[starter]={state:'signed_in',evidence:'status',workers:[]}
+  }
+  const creation:{setup?:Setup;failed?:boolean}={}
   const calls:Operation[]=[]
   const errors:string[]=[]
   const clipboard={blocked:false,copies:[] as string[]}
@@ -49,12 +55,17 @@ async function signs(page:Page,allIn=true,trusted=true){
     const r=frame.request
     if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted,allIn,autoRefresh:false,rolling:[]}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
-    if(frame.token!==token)errors.push('Wrong factory')
+    if(frame.token!==token&&(!creation.setup||frame.token!==creation.setup.workspace.token))errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
     calls.push(r)
     if(r.op==='integrations')return {version:1,pool_sha256:hash,as_of:now,machines:{},routes:{}}
-    if(r.op==='accessReport')return report
+    if(r.op==='accessReport'){
+      if(creation.failed)throw Error('Check failed')
+      return report
+    }
+    if(r.op==='create')return creation.setup??null
+    if(r.op==='firstMission')return null
     errors.push(r.op);return null
   })
   await page.addInitScript(()=>{
@@ -75,7 +86,7 @@ async function signs(page:Page,allIn=true,trusted=true){
     await expect(view.getByRole('table')).toBeVisible()
     expect(calls).toEqual([{op:'integrations',refresh:false},{op:'accessReport',refresh:false}])
   }
-  return {report,calls,errors,view,button,details,clipboard}
+  return {report,calls,errors,view,button,details,clipboard,creation}
 }
 
 test('compare CLI status and inspect only workers bound to a matching signed-in host',async({page})=>{
@@ -84,6 +95,7 @@ test('compare CLI status and inspect only workers bound to a matching signed-in 
   await expect(view.getByRole('rowheader')).toHaveCount(6)
   await expect(button('Refresh sign-ins')).toHaveAttribute('title',/Antigravity may contact Google/)
   await expect(details).toContainText('codex login status')
+  await expect(details.getByRole('button',{name:/Create factory/})).toHaveCount(0)
   await button('Claude Code · This computer · Signed out').click()
   await expect(details).toContainText('claude auth status')
   await button('Grok Build · This computer · Unknown').click()
@@ -232,6 +244,8 @@ test('presence-only tools cannot qualify a route and arbitrary report text never
   const {report,button,details,view,errors,clipboard}=await signs(page)
   const peer=report.machines.Studio
   peer.providers.grok={state:'signed_in',evidence:'status',workers:['devin-studio']}
+  report.machines.local.providers.grok={state:'signed_in',evidence:'status',workers:[]}
+  report.machines.local.providers.gemini={state:'signed_in',evidence:'status',workers:[]}
   Object.assign(peer.providers.grok,{login:'private-instruction',account:'private-identity'})
   await button('Refresh sign-ins').click()
   await expect(button('Refresh sign-ins')).toBeEnabled()
@@ -243,8 +257,133 @@ test('presence-only tools cannot qualify a route and arbitrary report text never
   await expect(button('Copied')).toBeVisible()
   expect(clipboard.copies).toEqual(['grok login --device-auth'])
   await expect(view).not.toContainText('private-')
+  for(const label of ['Grok Build','Gemini CLI']){
+    await button(label+' · This computer · Unknown').click()
+    await expect(details.getByRole('button',{name:/Create factory/})).toHaveCount(0)
+  }
   await button('Gemini CLI · Studio · Not found').click()
   await expect(details).toContainText('Check its installation')
   await expect(button('Copy command')).toHaveCount(0)
   expect(errors).toEqual([])
 })
+
+for(const [id,label,profile] of [
+  ['codex','Codex','codex'],['claude','Claude Code','claude-cli'],
+  ['agy','Antigravity','agy'],['devin','Devin','devin-pro'],
+] as const){
+  test('local '+label+' sign-in can start separate tracking without granting worker access',async({page})=>{
+    if(id==='agy')await page.setViewportSize({width:730,height:600})
+    const {calls,errors,button}=await signs(page,true,true,id)
+    await button(label+' · This computer · Signed in').click()
+    await button('Create factory with '+label).click()
+    const dialog=page.getByRole('dialog')
+    await expect(dialog).toContainText('Your current pool and team stay unchanged')
+    await expect(dialog.getByLabel('New folder name')).toHaveValue(id+'-factory')
+    await expect(dialog.getByRole('checkbox',{checked:true})).toHaveCount(1)
+    await expect(dialog).toContainText('Tracking only · no workers enabled')
+    const allIn=dialog.getByRole('checkbox',{name:/Enable these workers/})
+    await dialog.getByRole('button',{name:'Review all-in worker access'}).click()
+    await expect(allIn).toBeFocused()
+    await expect(allIn).toBeInViewport()
+    await expect(allIn).not.toBeChecked()
+    expect(calls.some(r=>r.op==='create')).toBe(false)
+    if(id==='devin'){
+      await expect(dialog.getByLabel('Devin plan')).toHaveValue('')
+      expect(await dialog.locator('form').evaluate(f=>(f as HTMLFormElement).checkValidity())).toBe(false)
+      await dialog.getByLabel('Devin plan').selectOption(profile)
+    }
+    const choose=dialog.getByRole('button',{name:'Choose location'})
+    await choose.click()
+    await expect(choose).toBeEnabled()
+    expect(calls.at(-1)).toMatchObject({op:'create',factory:{
+      track:[profile],connect:[],model:'',allIn:false,followModels:false,anthropicModel:'',openaiModel:'',
+    }})
+    if(id==='codex'){
+      await allIn.check()
+      await choose.click()
+      await expect(choose).toBeEnabled()
+      expect(calls.at(-1)).toMatchObject({op:'create',factory:{track:['codex'],connect:['codex'],allIn:true}})
+    }
+    await dialog.press('Escape')
+    await expect(button('Create factory with '+label)).toBeVisible()
+    expect(calls.filter(r=>r.op!=='create')).toEqual([{op:'integrations',refresh:false},{op:'accessReport',refresh:false}])
+    expect(errors).toEqual([])
+  })
+}
+
+test('a suggested factory requires current local sign-in evidence without an existing worker',async({page})=>{
+  const {report,calls,errors,button,details,creation}=await signs(page,true,true,'codex')
+  const action=details.getByRole('button',{name:/Create factory/})
+  await expect(action).toBeVisible()
+  await button('Codex · Studio · Signed in').click()
+  await expect(action).toHaveCount(0)
+  await button('Codex · This computer · Signed in').click()
+  const local=report.machines.local
+  const refresh=async()=>{
+    await button('Refresh sign-ins').click()
+    await expect(button('Refresh sign-ins')).toBeEnabled()
+  }
+  local.observed_at=report.as_of-900
+  await refresh()
+  await expect(action).toHaveCount(0)
+  local.observed_at=report.as_of
+  local.scan_failed=true
+  await refresh()
+  await expect(action).toHaveCount(0)
+  local.scan_failed=false
+  local.providers.codex.workers=['already-bound']
+  await refresh()
+  await expect(action).toHaveCount(0)
+  local.providers.codex.workers=[]
+  await refresh()
+  await expect(action).toBeVisible()
+  const current=report.pool_sha256
+  report.pool_sha256='e'.repeat(64)
+  await refresh()
+  await expect(action).toHaveCount(0)
+  report.pool_sha256=current
+  await refresh()
+  await expect(action).toBeVisible()
+  creation.failed=true
+  await refresh()
+  await expect(action).toHaveCount(0)
+  expect(calls.every(r=>r.op==='integrations'||r.op==='accessReport')).toBe(true)
+  expect(errors).toEqual([])
+})
+
+for(const mode of ['empty','tracking','local'] as const){
+  test('setup uses the engine worker list for factory mode '+mode,async({page})=>{
+    const {creation,errors,calls,button}=await signs(page,false,true,'codex')
+    creation.setup={
+      workspace:{name:'New',file:'/fixture/new/pool.json',token:'d'.repeat(64),access:{
+        trusted:true,allIn:false,autoRefresh:false,rolling:[],
+      }},
+      enabled:mode==='local'?['ollama']:[],tracking:mode!=='empty',
+      steps:mode==='empty'?[]:[{id:'inspect-pool',command:'spool pool',contacts:[]}],
+    }
+    const dialog=page.getByRole('dialog')
+    await button('Create factory with Codex').click()
+    if(mode==='empty')await dialog.getByRole('checkbox',{name:/^Codex /}).first().uncheck()
+    if(mode==='local')await dialog.getByLabel('Model ID',{exact:true}).fill('test-model')
+    await dialog.getByRole('button',{name:'Choose location'}).click()
+    await expect(dialog).toContainText('/fixture/new/pool.json')
+    await expect(dialog.getByText('spool pool',{exact:true})).toHaveCount(mode==='empty'?0:1)
+    if(mode==='empty')await expect(dialog).not.toContainText('Use these commands')
+    const preview=dialog.getByRole('button',{name:'Preview first job'})
+    if(mode==='local'){
+      await expect(dialog).toContainText('Enabled workers')
+      await expect(dialog).toContainText('Ollama')
+      await preview.click()
+      await expect.poll(()=>calls.at(-1)?.op).toBe('firstMission')
+    }else{
+      await expect(preview).toHaveCount(0)
+      await expect(dialog).toContainText(mode==='empty'?'Empty pool':'Tracking only')
+      await expect(dialog).toContainText('No workers enabled')
+      await dialog.getByRole('button',{name:mode==='empty'?'Create another factory':'View usage'}).click()
+      if(mode==='empty')await expect(dialog.getByLabel('New folder name')).toHaveValue('my-factory')
+      else await expect(page.getByRole('heading',{name:'Usage',exact:true}).first()).toBeVisible()
+      expect(calls.some(r=>r.op==='firstMission')).toBe(false)
+    }
+    expect(errors).toEqual([])
+  })
+}

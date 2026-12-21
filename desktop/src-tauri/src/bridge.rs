@@ -2,7 +2,7 @@
 //! become pool-scoped handles. The engine owns all locks and job state.
 use crate::{
     engine::{Engine, read_limited},
-    requests::{Artifact, Control, Request},
+    requests::{Artifact, Control, Factory, Request},
     session::{Access, Draft, Workspace, identifier, names},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -15,8 +15,14 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "bridge/client.rs"]
+mod client;
 #[path = "bridge/device.rs"]
 mod device;
+#[path = "bridge/mission.rs"]
+mod mission;
+#[path = "bridge/relay.rs"]
+mod relay;
 #[path = "bridge/slack.rs"]
 mod slack;
 
@@ -146,6 +152,10 @@ impl Bridge {
             None,
         )?;
         let draft = Draft::from(path, &raw, identity, id)?;
+        self.store_draft(ws, draft)
+    }
+
+    fn store_draft(&self, ws: &Workspace, draft: Draft) -> Result<Value> {
         let view = draft.preview.clone();
         let mut state = self.current()?;
         ensure!(
@@ -174,27 +184,64 @@ impl Bridge {
             draft == d.token && state.pool.as_ref().is_some_and(|p| p.token == ws.token),
             "Preview expired. Reopen the mission."
         );
-        let out = self.engine.json(
-            Some(&ws.file),
-            &[
-                "queue",
-                "add",
-                path_str(&d.path)?,
-                "--id",
-                id,
-                "--priority",
-                &priority.to_string(),
-                "--expect-input",
-                hash("input_sha256")?,
-                "--expect-definition",
-                hash("definition_sha256")?,
-                "--expect-pool",
-                hash("pool_sha256")?,
-            ],
-            None,
-        )?;
+        let out = if let Some(handoff) = &d.handoff {
+            ensure!(
+                id == handoff.job && priority == 0,
+                "The reviewed queue job changed"
+            );
+            mission::submit(&self.engine, ws, hash("pool_sha256")?, &d.path, handoff)?
+        } else {
+            self.engine.json(
+                Some(&ws.file),
+                &[
+                    "queue",
+                    "add",
+                    path_str(&d.path)?,
+                    "--id",
+                    id,
+                    "--priority",
+                    &priority.to_string(),
+                    "--expect-input",
+                    hash("input_sha256")?,
+                    "--expect-definition",
+                    hash("definition_sha256")?,
+                    "--expect-pool",
+                    hash("pool_sha256")?,
+                ],
+                None,
+            )?
+        };
         state.draft = None;
         Ok(out)
+    }
+
+    fn create_factory(
+        &self,
+        factory: Factory,
+        parent: &Path,
+        workspace: Option<&Path>,
+    ) -> Result<Value> {
+        let all_in = factory.all_in;
+        let result = factory.create(&self.engine, parent, workspace)?;
+        // Use the engine's applied configuration, since tracking a provider
+        // alone does not enable a writer, and a local model can enable one.
+        let enabled: Vec<String> =
+            serde_json::from_value(result["enabled"].clone()).context("Missing enabled workers")?;
+        let tracked = result["track"]
+            .as_array()
+            .context("Missing usage profiles")?;
+        let mut ws = Workspace::open(Path::new(
+            result["pool"].as_str().context("Missing pool path")?,
+        ))?;
+        ws.configure(Access {
+            trusted: true,
+            all_in,
+            ..Access::default()
+        })?;
+        Ok(json!({
+            "workspace": self.select(ws)?, "steps": result["steps"],
+            "enabled": enabled, "tracking": !tracked.is_empty()
+        }))
     }
 
     fn practice(&self, challenge: &str) -> Result<Value> {
@@ -353,17 +400,7 @@ impl Bridge {
                 } else {
                     None
                 };
-                let all_in = factory.all_in;
-                let result = factory.create(&self.engine, &parent, workspace.as_deref())?;
-                let mut ws = Workspace::open(Path::new(
-                    result["pool"].as_str().context("Missing pool path")?,
-                ))?;
-                ws.configure(Access {
-                    trusted: true,
-                    all_in,
-                    ..Access::default()
-                })?;
-                return Ok(json!({"workspace":self.select(ws)?,"steps":result["steps"]}));
+                return self.create_factory(factory, &parent, workspace.as_deref());
             }
             Request::Practice { challenge } => return self.practice(&challenge),
             other => other,
@@ -388,9 +425,42 @@ impl Bridge {
                 ws.trusted()?;
                 slack::replies(&self.slack_reader, &pool_sha256, &id, call)
             }
+            Request::BusRelay {
+                pool_sha256,
+                source,
+                agent,
+                expect,
+            } => {
+                ws.trusted()?;
+                relay::local_copy(&pool_sha256, &source, &agent, expect.as_deref(), call)
+            }
             Request::Team {} => {
                 ws.trusted()?;
                 call(&["team", "status"])
+            }
+            Request::AddClient {
+                pool_sha256,
+                revision,
+                agent,
+                provider,
+            } => {
+                ws.trusted()?;
+                client::add(&pool_sha256, revision, &agent, &provider, call)
+            }
+            Request::ClientConfig {
+                pool_sha256,
+                agent,
+                contribute,
+            } => {
+                ws.trusted()?;
+                client::config(
+                    &self.engine.0,
+                    &ws.file,
+                    &pool_sha256,
+                    &agent,
+                    contribute,
+                    call,
+                )
             }
             Request::TeamInit { share_all } => {
                 ws.trusted()?;
@@ -918,6 +988,23 @@ impl Bridge {
             Request::Export { id } => {
                 ws.trusted()?;
                 call(&["community", "export", identifier(&id)?])
+            }
+            Request::ChooseTeamMission {
+                pool_sha256,
+                revision,
+                message_id,
+            } => {
+                ws.trusted()?;
+                let Some(path) = FileDialog::new()
+                    .set_title("Choose a trusted mission for this request")
+                    .add_filter("Mission", &["json"])
+                    .pick_file()
+                else {
+                    return Ok(Value::Null);
+                };
+                let draft =
+                    mission::review(&self.engine, &ws, path, &pool_sha256, revision, &message_id)?;
+                self.store_draft(&ws, draft)
             }
             Request::ChooseMission {} => {
                 ws.trusted()?;

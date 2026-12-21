@@ -1,9 +1,9 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, CircleCheck, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
 import { displayName, meterName, soloWriters, workerName } from './model'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
 import type { App } from './useSpool'
-import type { Draft, Setup } from './types'
+import type { Draft, Setup, StarterProvider } from './types'
 
 function toggle<T>(list:T[],item:T){return list.includes(item)?list.filter(x=>x!==item):[...list,item]}
 
@@ -63,13 +63,14 @@ const grants=[
   ['openai','OpenAI credits','Organization and project scope'],
   ['anthropic','Anthropic credits','Workspace scope'],
 ]
-export function NewFactory({app}:{app:App}){
-  const [name,setName]=useState('my-factory')
+export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
+  const access=useRef<HTMLDivElement>(null)
+  const [name,setName]=useState(starter?starter+'-factory':'my-factory')
   const [model,setModel]=useState('')
   const [port,setPort]=useState('')
   const [peers,setPeers]=useState('')
   const [allIn,setAllIn]=useState(false)
-  const [providers,setProviders]=useState<string[]>([])
+  const [providers,setProviders]=useState<string[]>(()=>starter?[starter]:[])
   const [dual,setDual]=useState(false)
   const [claudeDual,setClaudeDual]=useState(false)
   const [opus,setOpus]=useState(false)
@@ -115,10 +116,16 @@ export function NewFactory({app}:{app:App}){
       track,connect,allIn:enabled,followModels:canFollow&&follow,glmModel:selected('glm'),
       openaiModel:selected('openai'),anthropicModel:selected('anthropic'),devinModel:metered?selected('devin'):''})
   }
-  return <Modal app={app} title={app.session?'Switch factory':'Create a factory'} wide>
+  const hasWorker=enabled||!!model.trim()
+  return <Modal app={app} title={app.session&&!starter?'Switch factory':'Create a factory'} wide>
     <form onSubmit={e=>{e.preventDefault();submit()}}>
       <div className="body">
-        <RadioItem icon={FolderOpen} title="Open an existing pool" description="Select a pool.json file to inspect the queue." onClick={app.choose}/>
+        {starter?<div className="hint">
+          <ResourceName id={starter}>{workerName(starter)}</ResourceName> · Tracking is selected by default. Your current pool and team stay unchanged.{' '}
+          {providers.length>0&&<button type="button" className="link" onClick={()=>access.current?.querySelector('input')?.focus()}>
+            Review all-in worker access <ArrowDown size={13}/>
+          </button>}
+        </div>:<RadioItem icon={FolderOpen} title="Open an existing pool" description="Select a pool.json file to inspect the queue." onClick={app.choose}/>}
         <label className="field">New folder name<input required pattern="[a-zA-Z0-9_][a-zA-Z0-9_\-]{0,63}" value={name} onChange={e=>setName(e.target.value)}/></label>
         <p>You’ll choose its parent folder next. Pool files, adapters and a first repair stay on this computer.</p>
         <div className="formSection"><h3>Local compute</h3>
@@ -145,7 +152,7 @@ export function NewFactory({app}:{app:App}){
           {choices(grants)}
           <p>Keep API keys in the host environment. Confirm the account scope, grant coverage and spending controls before connecting.</p>
         </div>
-        {providers.length>0&&<div className="formSection">
+        {providers.length>0&&<div className="formSection" ref={access}>
           <CheckRow title="Enable these workers in all-in mode"
             detail="Send approved jobs to selected workers and use the available allowance down to the last local unit. Providers may charge overages."
             checked={enabled} onChange={setAllIn}/>
@@ -164,22 +171,31 @@ export function NewFactory({app}:{app:App}){
             detail="Follow supported Claude, Codex, Antigravity and included Devin channels. Each new model must pass a live repair before it can run jobs."/>}
         </div>}
       </div>
-      <div className="modalActions"><span className="secondary">No provider calls during creation</span><button className="btn primary" disabled={app.pendingOp}><Plus size={15}/>Choose location</button></div>
+      <div className="modalActions"><span className="secondary" role="status">
+        {hasWorker?'No provider calls during creation':providers.length?'Tracking only · no workers enabled':'Empty pool · no workers enabled'}
+      </span><button className="btn primary" disabled={app.pendingOp}><Plus size={15}/>Choose location</button></div>
     </form>
   </Modal>
 }
 
 export function SetupGuide({app,setup}:{app:App;setup:Setup}){
-  return <Modal app={app} title="Your factory is ready">
+  const hasWorkers=setup.enabled.length>0
+  return <Modal app={app} title={hasWorkers?'Your factory is ready':'Factory created'}>
     <div className="body">
       <div className="miniHeader good"><CircleCheck size={18}/><strong>{setup.workspace.file}</strong></div>
-      <p>Use these commands with the Spool CLI. Complete any install step before refreshing a new collector.</p>
+      {hasWorkers?<Detail label="Enabled workers"><WorkerNames ids={setup.enabled}/></Detail>:
+        <div className="hint"><strong>{setup.tracking?'Tracking only':'Empty pool'} · No workers enabled</strong>
+          <p>{setup.tracking?'Review usage and finish setting up your collectors.':'You can save team notes in this pool.'} To run jobs, create a factory with a local model or explicitly enable a connected worker.</p>
+        </div>}
+      {setup.steps.length>0&&<p>Use these commands with the Spool CLI. Complete any install step before refreshing a new collector.</p>}
       {setup.steps.map(step=><div key={step.id} className="codeBlock"><div className="between">
         <b>{step.id.replaceAll('-',' ')}</b><IconButton text="Copy step" icon={Copy} run={()=>app.copy(step.command)}/></div>
         <code>{step.command}</code><small>{step.contacts.length?'Contacts '+step.contacts.join(', '):'Runs locally'}</small></div>)}
     </div>
     <div className="modalActions"><button className="btn" onClick={app.close}>Open fleet</button>
-      <button className="btn primary" onClick={()=>app.preview({op:'firstMission'})}>Preview first job</button></div>
+      {hasWorkers?<button className="btn primary" onClick={()=>app.preview({op:'firstMission'})}>Preview first job</button>:
+        setup.tracking?<button className="btn primary" onClick={()=>app.navigate('usage')}>View usage</button>:
+        <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Create another factory</button>}</div>
   </Modal>
 }
 
@@ -225,11 +241,18 @@ export function Review({app,draft:d}:{app:App;draft:Draft}){
   const [id,setId]=useState(d.id), [priority,setPriority]=useState(0)
   const [confirmed,setConfirmed]=useState(false)
   return <Modal app={app} title="Review mission">
-    <form onSubmit={e=>{e.preventDefault();void app.submit(d,id,priority)}}>
+    <form onSubmit={e=>{e.preventDefault();if(confirmed&&!app.pendingOp)void app.submit(d,id,priority)}}>
       <div className="body">
+        {d.handoff&&<div className="tmRun">
+          <b>From your request · {d.handoff.id}</b>
+          <span><WorkerNames ids={[d.handoff.worker]}/> · Team revision {d.handoff.revision}</span>
+          <p className="caption">Queueing acknowledges the request. Spool uses this mission and its checks. It can choose any eligible route from the workers below.</p>
+          <p className="caption">Turning off sharing leaves submitted jobs in the queue. Cancel unclaimed work in Work queue.</p>
+        </div>}
         <p className="statement">{d.goal}</p>
-        <div className="inputRow"><label className="field">Job ID<input required pattern="[a-z0-9_][a-z0-9_\-]{0,93}" value={id} onChange={e=>setId(e.target.value)} data-focus/></label>
-          <label className="field">Priority<input type="number" min={0} max={255} required value={priority} onChange={e=>setPriority(Number(e.target.value))}/></label></div>
+        {d.handoff?<Detail label="Bound job"><code>{d.id}</code></Detail>:
+          <div className="inputRow"><label className="field">Job ID<input required pattern="[a-z0-9_][a-z0-9_\-]{0,93}" value={id} onChange={e=>setId(e.target.value)} data-focus/></label>
+            <label className="field">Priority<input type="number" min={0} max={255} required value={priority} onChange={e=>setPriority(Number(e.target.value))}/></label></div>}
         <Detail label="Family">{d.family}</Detail><Detail label="Ceiling">{d.budget} units · {d.attempts} attempts</Detail>
         <Detail label="Workers">{d.resources?.length?<WorkerNames ids={d.resources}/>:'Any eligible worker'}</Detail>
         <Detail label="Source folder"><code>{d.root}</code></Detail>

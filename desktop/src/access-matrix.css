@@ -62,3 +62,5 @@
   color:var(--text);background:var(--haze);border-radius:8px}
 .amAlternative>span{min-width:0}
 .amAlternative img{flex-shrink:0;margin-top:2px}
+.amStarter .btn{max-width:100%;font-size:12px;white-space:normal;line-height:1.4;text-align:left;gap:7px}
+.amStarter .btn img,.amStarter .btn svg{flex-shrink:0}

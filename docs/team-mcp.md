@@ -32,6 +32,31 @@ Agent IDs route local data. They do not authenticate separate OS users.
 Someone who can edit your pool or invoke the CLI directly as your user
 can operate outside this adapter.
 
+## Give a teammate a mailbox
+
+In **Agents → Shared memory → Members → MCP setup**, choose a new mailbox
+ID and a provider label. Review the team audience before connecting.
+**Show configuration** displays a read-only entry by default. Select
+**Allow local contributions** if the client should reply, acknowledge mail
+and write shared notes. Changing the selection clears the previous preview.
+Copy the new entry into the client's private settings on this computer.
+Changing this form does not reconfigure an already connected client.
+
+For a script, use the pool hash and revision from a single `team status`
+response. The following command creates one local recipient named `review`.
+
+```sh
+spool team --expect-pool "$POOL_SHA" add-client \
+  --id review --provider custom --revision "$REVISION"
+```
+
+The new member reports to the leader. Its label does not grant access to
+a provider or computer. This command leaves sharing unchanged and rejects
+an existing member ID or a stale revision. A local mailbox can receive
+[one reviewed Slack reply](bus.md#share-one-reply-with-an-mcp-teammate)
+when sharing is enabled. A provider-hosted agent needs a client connected
+to the coordinator. Recording a hosted computer alone cannot deliver mail.
+
 ## Generate a private client configuration
 
 Replace `alice` with a reviewed member ID and run the installed CLI.

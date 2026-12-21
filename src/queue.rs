@@ -106,11 +106,17 @@ enum Status {
 }
 
 #[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
-struct Identity {
+pub(crate) struct Identity {
     version: u8,
-    input_sha256: String,
+    pub(crate) input_sha256: String,
     pool_sha256: String,
-    definition_sha256: String,
+    pub(crate) definition_sha256: String,
+    // Include reviewed team authority in duplicate checks and the existing
+    // job binding without changing the serialized identity of ordinary jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    team_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    team_revision: Option<u64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -207,14 +213,18 @@ fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-struct Snapshot {
-    mission: Mission,
-    files: Map<String>,
-    identity: Identity,
+pub(crate) struct Snapshot {
+    pub(crate) mission: Mission,
+    pub(crate) files: Map<String>,
+    pub(crate) identity: Identity,
 }
 
 impl Snapshot {
-    fn capture(path: &Path, pool: &Pool) -> Result<Self> {
+    fn team_binding(&self, proof: &str) -> Result<String> {
+        hash(&("team-job-v1", proof, &self.mission, &self.files))
+    }
+
+    pub(crate) fn capture(path: &Path, pool: &Pool) -> Result<Self> {
         let path = path.canonicalize()?;
         let parent = path.parent().context("missing parent")?;
         let mut mission: Mission = read(&path)?;
@@ -232,6 +242,8 @@ impl Snapshot {
             input_sha256: hash(&(&mission, &files, &verifier))?,
             definition_sha256,
             pool_sha256: hash(pool)?,
+            team_sha256: None,
+            team_revision: None,
         };
         Ok(Self {
             mission,
@@ -307,6 +319,14 @@ impl Queue<'_> {
     }
     fn receipt(&self, id: &str) -> PathBuf {
         self.path(id).join("receipt.json")
+    }
+    pub(crate) fn has_job(&self, id: &str) -> Result<bool> {
+        validate_id(id)?;
+        match self.path(id).symlink_metadata() {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
     pub(crate) fn edit(&self) -> Result<File> {
         fs::create_dir_all(&self.dir)?;
@@ -537,7 +557,15 @@ impl Queue<'_> {
             &existing.identity == identity && existing.priority == priority,
             "ID belongs to a different submission"
         );
-        let mut v = serde_json::to_value(existing)?;
+        let mut v = if identity.team_sha256.is_some() {
+            self.view(
+                &existing,
+                &Ledger::load(self.state)?,
+                self.consumer_active()?,
+            )?
+        } else {
+            serde_json::to_value(existing)?
+        };
         v["duplicate"] = json!(true);
         v["accepted"] = json!(true);
         Ok(v)
@@ -572,6 +600,83 @@ impl Queue<'_> {
     fn publish(&self, id: String, priority: u8, snapshot: Snapshot) -> Result<Value> {
         self.publish_if(id, priority, snapshot, None, None, || Ok(true))?
             .context("publication declined")
+    }
+
+    fn stored_snapshot(&self, entry: &Entry) -> Result<Snapshot> {
+        let base = self.path(&entry.id);
+        let path = base.join("mission.json");
+        ensure!(path.symlink_metadata()?.is_file(), "invalid frozen mission");
+        let mission: Mission = read(&path)?;
+        ensure!(
+            mission.root == Path::new("source") && base.join("source").symlink_metadata()?.is_dir(),
+            "invalid frozen source"
+        );
+        let files = mission.snapshot(&base)?;
+        Ok(Snapshot {
+            mission,
+            files,
+            identity: entry.identity.clone(),
+        })
+    }
+
+    fn frozen(&self, entry: &Entry) -> Result<Snapshot> {
+        let snapshot = self.stored_snapshot(entry)?;
+        let verifier = snapshot.mission.verifier(&self.path(&entry.id))?;
+        ensure!(
+            hash(&(&snapshot.mission, &snapshot.files, &verifier))? == entry.identity.input_sha256,
+            "frozen mission or verifier changed"
+        );
+        Ok(snapshot)
+    }
+
+    // A publication receipt can outlive its verifier. Reconstruct only the
+    // mailbox link from the original pins and the frozen mission and files.
+    pub(crate) fn reviewed(
+        &self,
+        id: &str,
+        bind: impl FnOnce(&Identity, u64) -> Result<String>,
+    ) -> Result<(Snapshot, u64, String)> {
+        let entry = self.get(id)?;
+        let revision = entry
+            .identity
+            .team_revision
+            .filter(|r| *r > 0)
+            .context("missing team revision")?;
+        ensure!(
+            entry.priority == 0 && entry.plan.is_none() && entry.grant_sha256.is_none(),
+            "invalid team submission"
+        );
+        let mut snapshot = self.stored_snapshot(&entry)?;
+        snapshot.identity.team_revision = None;
+        let expected = snapshot
+            .identity
+            .team_sha256
+            .take()
+            .context("missing team binding")?;
+        let proof = bind(&snapshot.identity, revision)?;
+        ensure!(
+            expected == snapshot.team_binding(&proof)?,
+            "job belongs to another submission"
+        );
+        Ok((snapshot, revision, proof))
+    }
+
+    pub(crate) fn publish_reviewed(
+        &self,
+        id: &str,
+        mut snapshot: Snapshot,
+        proof: &str,
+        revision: u64,
+        existing: bool,
+    ) -> Result<Value> {
+        snapshot.identity.team_sha256 = Some(snapshot.team_binding(proof)?);
+        snapshot.identity.team_revision = Some(revision);
+        if existing {
+            // Never recreate an accepted job from a missing receipt.
+            self.duplicate(id, &snapshot.identity, 0)
+        } else {
+            self.publish(id.to_owned(), 0, snapshot)
+        }
     }
 
     // The admission check and any grant publication run under the same
@@ -793,17 +898,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
         Command::Retry { id } => queue.control(&id, true),
         Command::Describe { id } => {
             let entry = queue.get(&id)?;
-            let base = queue.path(&id);
-            let path = base.join("mission.json");
-            ensure!(path.symlink_metadata()?.is_file(), "invalid frozen mission");
-            let m: Mission = read(&path)?;
-            ensure!(m.root == Path::new("source"), "invalid frozen source");
-            let files = m.snapshot(&base)?;
-            let verifier = m.verifier(&base)?;
-            ensure!(
-                hash(&(&m, &files, &verifier))? == entry.identity.input_sha256,
-                "frozen mission or verifier changed"
-            );
+            let m = queue.frozen(&entry)?.mission;
             Ok(json!({
                 "version":1, "id":id, "family":m.family, "goal":m.goal,
                 "files":m.files, "writable":m.writable, "resources":m.allow_resources,

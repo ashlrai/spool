@@ -105,6 +105,231 @@ impl Workspace {
         self.deny(&format!("bus preview --id {id}"));
         args
     }
+
+    fn relay_source(&self) -> (String, String) {
+        let members = json!({"version":1,"agents":[
+            {"id":"qa","role":"reviewer","parent":"leader","channel":"mcp","provider":"custom"},
+            {"id":"other","role":"agent","channel":"mcp","provider":"custom"}
+        ]});
+        fs::write(self.0.path().join("members.json"), members.to_string()).unwrap();
+        let preview = self.ok("team import members.json");
+        self.ok(&format!(
+            "team import members.json --expect {}",
+            preview["preview_sha256"].as_str().unwrap()
+        ));
+        let args = self.message("thread");
+        let sent = self.ok("bus pending --id thread")["submitted"].clone();
+        let mut packet = route();
+        packet["external_id"] = json!(format!("{sent}.123456"));
+        packet["text"] = json!("PRIVATE_HANDOFF");
+        self.input(&format!("bus deliver {args}"), packet.clone(), true);
+        packet["thread"] = packet["external_id"].clone();
+        packet["external_id"] = json!(format!("{sent}.123457"));
+        packet["text"] = json!("PRIVATE_FROM_SLACK");
+        let inbound = self.input(&format!("bus receive {args}"), packet, true);
+        (
+            preview["pool_sha256"].as_str().unwrap().into(),
+            inbound["id"].as_str().unwrap().into(),
+        )
+    }
+}
+
+#[test]
+fn relay_needs_a_pinned_shared_team_and_one_reviewed_slack_reply() {
+    let s = Workspace::new();
+    let (scope, source) = s.relay_source();
+    let prefix = format!("bus --expect-pool {scope} relay");
+    let args = format!("{prefix} --source {source} --agent qa");
+    let prior = s.ok("team status");
+    let preview = s.ok(&args);
+    let expected = preview["expect"].as_str().unwrap();
+    assert_eq!(expected.len(), 64);
+    assert_eq!(
+        preview,
+        json!({"source":source,"root":"thread","agent":"qa","text":"PRIVATE_FROM_SLACK","expect":expected})
+    );
+    s.deny(&format!("bus relay --source {source} --agent qa"));
+    s.deny(&args.replace(&scope, &"f".repeat(64)));
+    for actor in [
+        "worker",
+        "operator",
+        "leader",
+        "assistant",
+        "room",
+        "missing",
+    ] {
+        s.deny(&format!("{prefix} --source {source} --agent {actor}"));
+    }
+    s.deny(&format!("{args} --expect wrong"));
+    s.deny(&format!(
+        "{prefix} --source {source} --agent other --expect {expected}"
+    ));
+    s.deny(&format!("{prefix} --source thread --agent qa"));
+    assert_eq!(prior, s.ok("team status"));
+    s.input(
+        "team send --from room --to operator --id lookalike --reply-to thread",
+        json!({"text":"PRIVATE_FROM_SLACK"}),
+        true,
+    );
+    s.deny(&format!("{prefix} --source lookalike --agent qa"));
+    let rev = s.ok("team status")["revision"].clone();
+    s.ok(&format!("team sharing local --revision {rev}"));
+    s.deny(&args);
+    s.deny(&format!("{args} --expect {expected}"));
+    assert_eq!(s.ok("team status")["messages"].as_array().unwrap().len(), 3);
+    let rev = s.ok("team status")["revision"].clone();
+    s.ok(&format!("team sharing all --revision {rev}"));
+    s.deny(&format!("{args} --expect {expected}"));
+    assert_ne!(s.ok(&args)["expect"], expected);
+}
+
+#[test]
+fn relay_keeps_provenance_once_without_acknowledging_or_dispatching_the_source() {
+    let s = Workspace::new();
+    let (scope, source) = s.relay_source();
+    let args = format!("bus --expect-pool {scope} relay --source {source} --agent qa");
+    let thread_before = s.ok("bus thread --id thread");
+    let original = s.ok("team inbox --agent operator")["messages"].clone();
+    let preview = s.ok(&args);
+    let confirm = format!("{args} --expect {}", preview["expect"].as_str().unwrap());
+    let receipt = s.ok(&confirm);
+    let id = receipt["id"].as_str().unwrap();
+    assert!(id.starts_with("relay-") && id.len() == 54);
+    assert_eq!(
+        receipt,
+        json!({"source":source,"root":"thread","agent":"qa","id":id,"state":"queued"})
+    );
+    let relay = json!({"source":source,"root":"thread","transport":"slack","untrusted":true});
+    let inbox = s.ok("team inbox --agent qa");
+    assert_eq!(inbox["total"], 1);
+    let copy = &inbox["messages"][0];
+    assert_eq!(copy["relay"], relay);
+    assert_eq!(copy["text"], "PRIVATE_FROM_SLACK");
+    assert_eq!(copy["from"], "operator");
+    assert!(copy.get("reply_to").is_none() && copy.get("receipt").is_none());
+    let status = s.ok("team status");
+    let meta = status["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    assert_eq!(meta["relay"], relay);
+    assert_eq!(
+        s.ok(&format!("team read --kind message --id {id}"))["relay"],
+        relay
+    );
+    assert!(
+        s.ok("team read --kind message --id thread")
+            .get("relay")
+            .is_none()
+    );
+    assert_eq!(s.ok("team inbox --agent operator")["messages"], original);
+    assert_eq!(s.ok("team inbox --agent leader")["total"], 0);
+    assert_eq!(s.ok("team inbox --agent other")["total"], 0);
+    assert_eq!(s.ok("bus thread --id thread"), thread_before);
+
+    // A later route binding must not let this copy become an external draft.
+    let mut second = route();
+    second["target"] = json!("C1111111111");
+    s.input("bus bind --agent qa", second, true);
+    s.deny(&format!("bus preview --id {id}"));
+    s.deny(&format!(
+        "bus claim --id {id} --expect {}",
+        preview["expect"].as_str().unwrap()
+    ));
+    s.deny(&format!("team respond --id {id} --live"));
+    s.deny(&format!("team work --agent worker --message {id} --live"));
+    assert_eq!(s.ok("team recover")["restored"], 0);
+    assert!(!s.0.path().join(".spool/capacity.json").exists());
+    assert!(!s.0.path().join(".spool/runs").exists());
+    s.ok(&format!("team ack --agent qa --id {id}"));
+    let acked = s.ok("team status");
+    let mut again = receipt.clone();
+    again["state"] = json!("existing");
+    assert_eq!(s.ok(&confirm), again);
+    assert_eq!(s.ok(&args), preview);
+    assert_eq!(s.ok("team status"), acked);
+    assert_eq!(s.ok("team inbox --agent qa")["total"], 0);
+    assert_eq!(s.ok("team inbox --agent operator")["messages"], original);
+    s.ok(&format!("team ack --agent operator --id {source}"));
+    let revised = json!({"version":1,"agents":[
+        {"id":"qa","role":"observer","parent":"leader","channel":"mcp","provider":"custom"}
+    ]});
+    fs::write(s.0.path().join("role.json"), revised.to_string()).unwrap();
+    let update = s.ok("team import role.json");
+    s.ok(&format!(
+        "team import role.json --expect {}",
+        update["preview_sha256"].as_str().unwrap()
+    ));
+    assert_eq!(s.ok(&confirm), again);
+    let other = args.replace("--agent qa", "--agent other");
+    let reviewed = s.ok(&other);
+    let second = s.ok(&format!(
+        "{other} --expect {}",
+        reviewed["expect"].as_str().unwrap()
+    ));
+    assert_ne!(second["id"], id);
+    assert_eq!(s.ok("team inbox --agent other")["total"], 1);
+}
+
+#[test]
+fn relay_rejects_reserved_names_and_damaged_source_or_copy() {
+    let s = Workspace::new();
+    let (scope, source) = s.relay_source();
+    let args = format!("bus --expect-pool {scope} relay --source {source} --agent qa");
+    let forged = format!("relay-{}", "a".repeat(48));
+    s.input(
+        &format!("team send --from operator --to qa --id {forged}"),
+        json!({"text":"PRIVATE_FALSE"}),
+        false,
+    );
+    s.input(
+        "team send --from operator --to qa --id relay-notes",
+        json!({"text":"PRIVATE_ORDINARY"}),
+        true,
+    );
+    let preview = s.ok(&args);
+    let confirm = format!("{args} --expect {}", preview["expect"].as_str().unwrap());
+    let copy = s.ok(&confirm);
+    let id = copy["id"].as_str().unwrap();
+    s.input(
+        &format!("team send --from operator --to qa --id {id}"),
+        json!({"text":"PRIVATE_FROM_SLACK"}),
+        false,
+    );
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(&scope)
+            .join("state.json");
+    let saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    for (field, bad) in [
+        ("relay", Value::Null),
+        ("text", json!("PRIVATE_ALTERED")),
+        ("to", json!("other")),
+        (
+            "relay",
+            json!({"source":source,"root":"wrong","reviewed_revision":1}),
+        ),
+    ] {
+        let mut v = saved.clone();
+        v["messages"][id][field] = bad;
+        fs::write(&state, v.to_string()).unwrap();
+        s.deny("team inbox --agent qa");
+        s.deny(&confirm);
+    }
+    let mut altered = saved.clone();
+    altered["messages"][&source]["text"] = json!("PRIVATE_CHANGED");
+    fs::write(&state, altered.to_string()).unwrap();
+    s.deny("team status");
+    altered["messages"][id]["text"] = json!("PRIVATE_CHANGED");
+    fs::write(&state, altered.to_string()).unwrap();
+    s.deny("team status");
+    let mut moved = saved;
+    moved["bus"]["deliveries"]["thread"]["external_id"] = json!("1000000000.100001");
+    fs::write(&state, moved.to_string()).unwrap();
+    s.deny("team status");
 }
 
 #[test]

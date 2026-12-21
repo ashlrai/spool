@@ -52,7 +52,12 @@ enum Prior {
 }
 
 impl Request<'_> {
-    fn prior(&self, state: &Path, dir: &Path, ledger: &Ledger) -> Result<Prior> {
+    fn prior(&self, state: &Path, dir: &Path, ledger: &Ledger, scope: &str) -> Result<Prior> {
+        // A queue consumer may already be working even if the mailbox
+        // commit was interrupted. Preserve this pass for other requests.
+        if crate::queue::Queue::new(state).has_job(&promote::job_id(scope, self.key))? {
+            return Ok(Prior::Held("queue_receipt"));
+        }
         if ledger.pending.contains_key(&self.run) {
             return Ok(Prior::Held("unsettled"));
         }
@@ -271,9 +276,7 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         .messages
         .iter()
         .filter(|(id, m)| {
-            m.from == OPERATOR
-                && m.reply_to.is_none()
-                && m.receipt.is_none()
+            m.is_operator_request()
                 && m.acknowledged_at.is_none()
                 && !id.starts_with("inbound-")
                 && workers.contains_key(&m.to)
@@ -307,7 +310,7 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             worker,
             run,
         };
-        let row = match request.prior(state, &dir, &ledger) {
+        let row = match request.prior(state, &dir, &ledger, &team.pool_sha256) {
             Err(_) => request.hold("invalid_state"),
             _ if team.messages.contains_key(&reply) => request.hold("reply_conflict"),
             Ok(Prior::Held(reason)) => request.hold(reason),

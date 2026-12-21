@@ -192,6 +192,14 @@ pub struct Draft {
     pub identity: Value,
     pub token: String,
     pub preview: Value,
+    pub handoff: Option<Handoff>,
+}
+
+pub struct Handoff {
+    pub message: String,
+    pub revision: u64,
+    pub job: String,
+    pub proof: String,
 }
 
 impl Draft {
@@ -234,6 +242,7 @@ impl Draft {
             identity,
             token,
             preview,
+            handoff: None,
         })
     }
 }

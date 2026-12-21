@@ -148,8 +148,9 @@ For a recipient backed by an enabled solo writer, use `team respond --id ID --li
 A confirmed quota stop can hand off to an explicitly approved backup with
 `--all-in --fallback WORKER`. For several requests, [review and run an exact
 batch](team-work.md). Only top-level operator requests can launch workers.
-A verified mailbox response passed a format check. Use a mission with an
-independent verifier for a code change. After an interruption, `team recover`
+A verified mailbox response passed a format check. For code, [attach a
+mission with an independent verifier](team-promote.md) to the request.
+After an interruption, `team recover`
 can restore settled replies offline without reissuing calls.
 
 ## Storage and limits

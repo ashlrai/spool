@@ -43,12 +43,17 @@ copy of the engine. React edits reload in the running dev window.
    The recipient picker shows who can answer, who can receive local mail
    and when to set up a model. Select only the handoffs you want to run.
    Inspect their contents, workers and budget before confirming a
-   [batch](../docs/team-work.md).
+   [batch](../docs/team-work.md). For a code change, open a request you
+   sent and [choose a trusted mission](../docs/team-promote.md).
+   **Members → MCP setup** creates a local mailbox and displays a
+   [private client configuration](../docs/team-mcp.md).
 3. Use **Network** to watch events, deliveries and shared computers. A
    delivery confirms the transport accepted a message. In **Deliveries**,
    choose **Open thread** to see saved replies to one Slack message.
    **Check replies** imports one page with the [dedicated Slack grant](../docs/bus.md#check-replies).
    Progress survives a restart. Opening a receipt never retries a send.
+   Select one reply to [share a local copy](../docs/bus.md#share-one-reply-with-an-mcp-teammate)
+   with an MCP teammate and follow the answer.
    Under **Devices**, choose **Link computer** to connect members to
    an existing host or record a hosted session. **Edit links** updates
    the members sharing a session. A link records reported access.

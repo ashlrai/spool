@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Laptop, RefreshCw, Server, Terminal } from 'lucide-react'
 import { Brand } from './brands'
 import { absolute, elapsed, workerName, workerState } from './model'
-import type { Snapshot } from './types'
+import type { Snapshot, StarterProvider } from './types'
 import { Dot, Empty, IconButton, Spin } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
@@ -14,7 +14,7 @@ export type AccessReport={version:1;pool_sha256:string;as_of:number;machines:Rec
 
 // Commands are reviewed literals. Never put a host, account, worker name
 // or any other report field on the clipboard or into a shell command.
-type Service={id:string; label:string; mark:string; source?:string; login:string; remote?:string}
+type Service={id:StarterProvider|'grok'|'gemini'; label:string; mark:string; source?:string; login:string; remote?:string}
 const services:Service[]=[
   {id:'codex',label:'Codex',mark:'codex',source:'codex login status',login:'codex login',remote:'codex login --device-auth'},
   {id:'claude',label:'Claude Code',mark:'claude-code',source:'claude auth status',login:'claude auth login'},
@@ -136,6 +136,11 @@ function SignIns({app}:{app:App}){
   const other=alternatives.find(r=>r.state==='Ready')??alternatives.find(r=>r.state==='Eligible')??alternatives[0]
   const checked=current?.[1].observed_at
   const command=(outcome===status.yes||outcome===status.no)&&service.source
+  // A sign-in can suggest a local tracking profile. It never identifies
+  // a plan, authorizes spending or turns a peer login into a local one.
+  const starter=current?.[0]==='local'&&outcome===status.yes&&!error&&!app.readError&&!busy&&
+    !routes.length&&current[1].providers[service.id]?.workers.length===0&&
+    service.id!=='grok'&&service.id!=='gemini'?service.id:null
 
   return <section className="am" ref={frame} aria-label="Machine sign-ins" aria-busy={busy}>
     <div className="amHead">
@@ -211,7 +216,13 @@ function SignIns({app}:{app:App}){
                 onClick={()=>app.open({type:'agent',id:route.id})}>
                 <span><b>{route.label}</b>{!route.label.endsWith(' · '+machine(route.host))&&' · '+machine(route.host)}</span>
                 <small>{route.state}</small><ArrowUpRight size={14}/>
-              </button>):<p>No matching worker with a current sign-in.</p>}
+              </button>):starter?<div className="amStarter">
+                <p>No worker in this pool uses this sign-in. Start with usage tracking in a new folder.</p>
+                <button className="btn" disabled={app.pendingOp||app.working} title={app.working?'Finish the active queue before switching factories.':undefined}
+                  onClick={()=>app.open({type:'factory',starter})}>
+                  <Brand id={service.mark} size={15}/>Create factory with {service.label}<ArrowUpRight size={14}/>
+                </button>
+              </div>:<p>No matching worker with a current sign-in.</p>}
           </div>
         </div>
         <p className="caption">A sign-in does not guarantee quota or model access. Open a worker to inspect its route and limits.</p>

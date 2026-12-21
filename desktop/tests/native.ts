@@ -63,6 +63,7 @@ export function nativeBridge(root:string) {
   return {
     root,load,invoke,trust,
     cli:(...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,encoding:'utf8'})),
+    input:(body:unknown,...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,input:JSON.stringify(body),encoding:'utf8'})),
     async close(){child.stdin.end();await closed},
   }
 }

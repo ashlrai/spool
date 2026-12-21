@@ -140,7 +140,7 @@ pub(super) fn dispatch(
     let team = get(pool, state)?;
     let msg = team.messages.get(&opts.id).context("unknown handoff")?;
     ensure!(
-        msg.from == OPERATOR && msg.receipt.is_none(),
+        msg.from == OPERATOR && msg.receipt.is_none() && msg.relay.is_none(),
         "only operator requests may start a worker"
     );
     if let Some(Mode::New(selected) | Mode::Restore(selected)) = &mode {
@@ -168,8 +168,18 @@ pub(super) fn dispatch(
             .result(&reply));
     }
     ensure!(
+        msg.is_operator_request() && !opts.id.starts_with("inbound-"),
+        "only top-level operator requests may start a worker"
+    );
+    ensure!(
         msg.acknowledged_at.is_none() && team.messages.len() < state::MAX_MESSAGES,
         "message already handled or mailbox full"
+    );
+    // A fast consumer can finish between queue publication and the mailbox
+    // acknowledgment. Both launch paths hold this same per-message lock.
+    ensure!(
+        !crate::queue::Queue::new(state).has_job(&promote::job_id(&scope, &opts.id))?,
+        "message already submitted to the queue"
     );
     let recipient = team.agent(&msg.to)?;
     let primary = recipient
@@ -310,6 +320,7 @@ fn deliver(
         let request = t.messages.get(id).context("missing original message")?;
         ensure!(
             request.from == OPERATOR
+                && request.relay.is_none()
                 && request.to == msg.to
                 && request.text == msg.text
                 && request.at == msg.at
@@ -328,6 +339,7 @@ fn deliver(
                 acknowledged_at: None,
                 reply_to: Some(id.into()),
                 receipt: Some(receipt),
+                relay: None,
                 text,
             },
         );
@@ -338,12 +350,13 @@ fn deliver(
 
 pub(super) fn recover(pool: &Pool, state: &Path) -> Result<Value> {
     let mut restored = 0;
+    let mut linked = 0;
     let mut held = 0;
     if let Some(team) = load(pool, state)? {
         let dir = state::directory(state, pool, false)?;
         exists(&state.join("runs"))?;
         for (id, msg) in &team.messages {
-            if msg.from != OPERATOR {
+            if msg.from != OPERATOR || msg.relay.is_some() || team.promoted.contains_key(id) {
                 continue;
             }
             let Some(worker) = team.agents[&msg.to].worker.as_deref() else {
@@ -352,6 +365,25 @@ pub(super) fn recover(pool: &Pool, state: &Path) -> Result<Value> {
             let (run, reply) = names(&team.pool_sha256, id)?;
             if team.messages.contains_key(&reply) {
                 continue;
+            }
+            // Repair interrupted queue acknowledgments before looking for
+            // ordinary reply checkpoints. This path cannot publish a job.
+            if msg.is_operator_request() {
+                let job = promote::job_id(&team.pool_sha256, id);
+                match crate::queue::Queue::new(state).has_job(&job) {
+                    Ok(true) => {
+                        match promote::recover_one(pool, state, id) {
+                            Ok(_) => linked += 1,
+                            Err(_) => held += 1,
+                        }
+                        continue;
+                    }
+                    Err(_) => {
+                        held += 1;
+                        continue;
+                    }
+                    Ok(false) => {}
+                }
             }
             // One damaged checkpoint cannot prevent an independent verified
             // reply from reaching the local inbox.
@@ -378,6 +410,6 @@ pub(super) fn recover(pool: &Pool, state: &Path) -> Result<Value> {
         }
     }
     Ok(
-        json!({"version":1,"pool_sha256":hash(pool)?,"restored":restored,"held":held,"dispatched":false}),
+        json!({"version":1,"pool_sha256":hash(pool)?,"restored":restored,"linked":linked,"held":held,"dispatched":false}),
     )
 }

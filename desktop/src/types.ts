@@ -31,7 +31,8 @@ export type Snapshot = {
 }
 export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>}
 export type Details = {goal:string;family:string; files:string[]; writable:string[]; guards:number; resources:string[]|null; attempts:number;budget:number}
-export type Draft = Details & {id:string;token:string;file:string;poolHash:string;verify:string[];root:string;verifyFiles:string[];guardCommands:string[][];inputHash:string}
+export type Draft = Details & {id:string;token:string;file:string;poolHash:string;verify:string[];root:string;verifyFiles:string[];guardCommands:string[][];inputHash:string
+  handoff?:{id:string;agent:string;worker:string;revision:number}}
 export type Challenge = {id:string;title:string;description:string;goal:string;status:'open'|'covered';prompt?:string}
 export type Catalog = {open:number;covered:number;challenges:Challenge[]}
 export type Case = {challenge:string; values:number[]; case_sha256:string;evidence:{before:[number,number];after:[number,number];change:string;shared_units:[number,number]}}
@@ -39,10 +40,12 @@ export type Control = 'pause'|'resume'|'drain'|'checkpoint'|'retry'|'cancel'
 export type Action = 'status'|'queue'|'agents'|'usage'|'changes'|'refresh'|'none'|'pause'|'resume'|'checkpoint'|'drain'
 export type Turn = {id:string;message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
 export type History = {turns:Turn[];unreadable:number}
-export type Setup = {workspace:Workspace;steps:{id:string;command:string;contacts:string[]}[]}
+export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
+export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;command:string;contacts:string[]}[]}
 export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean;followModels?:boolean}
 export type Sheet =
-  | {type:'access'|'factory'|'work'|'add'|'command'|'route'}
+  | {type:'access'|'work'|'add'|'command'|'route'}
+  | {type:'factory';starter?:StarterProvider}
   | {type:'agent'; id:string}
   | {type:'job'; id:string; diff?:boolean}
   | {type:'draft'; draft:Draft}
@@ -64,6 +67,9 @@ export type Operation =
   | {op:'team'|'teamSync'|'bus'}
   | {op:'busDevice';poolSha256:string;head:number;link:DeviceLink}
   | {op:'slackReplies';poolSha256:string;id:string}
+  | {op:'busRelay';poolSha256:string;source:string;agent:string;expect?:string}
+  | {op:'addClient';poolSha256:string;revision:number;agent:string;provider:string}
+  | {op:'clientConfig';poolSha256:string;agent:string;contribute:boolean}
   | {op:'teamInit';shareAll:boolean}
   | {op:'teamSharing';shareAll:boolean;revision:number}
   | {op:'teamRemember';id:string;text:string;expect?:string;shareAll:boolean}
@@ -83,6 +89,7 @@ export type Operation =
   | {op:'practice'|'demo';challenge:string}
   | {op:'prepare';challenge:string;resources:string[];budget:number}
   | {op:'submit';draft:string;id:string;priority:number}
+  | {op:'chooseTeamMission';poolSha256:string;messageId:string;revision:number}
   | {op:'control';action:Control;id?:string}
   | {op:'work';jobs:number;seconds:number}
   | {op:'trace';run:string}

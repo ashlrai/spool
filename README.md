@@ -93,6 +93,12 @@ The desktop **Agents** view shows the relationships, mailbox and delivery
 receipts. A contact can receive a handoff without gaining permission to run
 a job. When an approved worker answers, check its claims against the evidence.
 
+* In **Members → MCP setup**, give an agent a local inbox. You can
+  [hand off a selected Slack reply](docs/bus.md#share-one-reply-with-an-mcp-teammate)
+  and follow its answer without forwarding the rest of the thread.
+* For a code change, open a request you sent and [attach a trusted
+  mission](docs/team-promote.md). Inspect the verified patch from the queue.
+
 ## Put expiring capacity to work
 
 Track multiple limits on one account across your machines. For signed-in

@@ -1,5 +1,8 @@
 //! Isolated CLI and fake workers. The only child commands are a synthetic
-//! Python adapter, the engine's private reply validator and the test binary.
+//! Python adapter and checkers, the engine's private validator and the test binary.
+#[path = "team_work/promote.rs"]
+mod promote;
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -31,8 +34,15 @@ if "--probe" in sys.argv:
         print('{"version":1,"state":"available","evidence":"worker_ready"}')
     sys.exit()
 request = json.load(sys.stdin)
-message = json.loads(request["files"]["request.json"])["message"]
-assert request["role"]=="writer" and message.startswith("PRIVATE_REQUEST_")
+repair=request["goal"]=="PRIVATE_TRUSTED_GOAL"
+assert request["role"]=="writer"
+if repair:
+    assert request["files"]=={"code":"PRIVATE_BROKEN\n"}
+    assert "PRIVATE_REQUEST_" not in str(request) and "PRIVATE_CHECK" not in str(request)
+    (base/(name+".input")).write_text(json.dumps(request,sort_keys=True))
+else:
+    message = json.loads(request["files"]["request.json"])["message"]
+    assert message.startswith("PRIVATE_REQUEST_")
 record("calls")
 (base/(name+".started")).touch()
 if (base/"barrier").exists() or (base/(name+".wait")).exists():
@@ -46,6 +56,10 @@ if (base/(name+".lost")).exists():
 if (base/(name+".paused")).exists():
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(75)
+if repair:
+    answer = "wrong\n" if (base/(name+".bad")).exists() else "fixed\n"
+    print(json.dumps(dict(brief="PRIVATE_TRACE",edits={"code":answer})))
+    sys.exit()
 body=dict(answer="PRIVATE_ANSWER_"+name,action="pause")
 if (base/(name+".bad")).exists(): body["shell"]="PRIVATE_COMMAND"
 print(json.dumps(dict(brief="PRIVATE_TRACE",edits={"answer.json":json.dumps(body)})))
@@ -287,6 +301,49 @@ fn worker_authored_replies_imported_agents_and_acknowledged_requests_never_start
             && f.events("probes").is_empty()
             && f.events("polls").is_empty()
     );
+}
+
+#[test]
+fn direct_responses_require_top_level_operator_requests_before_any_provider_checks() {
+    let f = Fixture::new();
+    f.init();
+    f.send("inquiry", "plan", "operator", None);
+    f.send("followup", "operator", "plan", Some("inquiry"));
+    let before = f.ok(&["status"]);
+    let args = ["respond", "--id", "followup", "--live", "--all-in"];
+    f.error(&args);
+    f.error(&[&args[..], &["--fallback", "b"]].concat());
+    f.error(&[&args[..], &["--resume"]].concat());
+    assert_eq!(f.ok(&["status"]), before);
+    assert!(f.events("calls").is_empty());
+    assert!(f.events("probes").is_empty());
+    assert!(f.events("polls").is_empty());
+    assert!(!f.path(".spool/runs").exists());
+    assert!(!f.path(".spool/capacity.json").exists());
+}
+
+#[test]
+fn a_settled_legacy_thread_receipt_stays_readable_without_a_new_dispatch() {
+    let f = Fixture::new();
+    f.init();
+    f.send("inquiry", "a", "operator", None);
+    f.send("followup", "operator", "a", None);
+    let args = ["respond", "--id", "followup", "--live"];
+    let receipt = f.ok(&args);
+    assert_eq!(receipt["status"], "verified");
+    // Older releases could deliver this same receipt on an operator follow-up.
+    // Model that mailbox shape without asking the current CLI to run a thread.
+    let path = f.state();
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["messages"]["followup"]["reply_to"] = json!("inquiry");
+    fs::write(&path, saved.to_string()).unwrap();
+    let before = f.ok(&["status"]);
+    let probes = f.events("probes");
+    assert_eq!(f.ok(&args), receipt);
+    assert_eq!(f.ok(&[&args[..], &["--resume"]].concat()), receipt);
+    assert_eq!(f.ok(&["status"]), before);
+    assert_eq!(f.events("calls"), ["a"]);
+    assert_eq!(f.events("probes"), probes);
 }
 
 #[test]

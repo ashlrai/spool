@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TeamReport } from '../src/Team'
 import type { Operation } from '../src/types'
@@ -125,4 +125,119 @@ test('desktop reviews two worker requests and keeps unselected mail pending thro
   const waiting=final.messages.filter(m=>m.from==='operator'&&m.acknowledged_at==null)
   expect(waiting.map(m=>m.id)).toEqual(['next-release'])
   expect(runs()).toEqual(['codex run','local run'])
+})
+
+// All Slack receipts below belong to a synthetic local thread. No Slack
+// operation or model worker is involved in setting up or relaying the reply.
+test('a local MCP mailbox can pick up one reviewed Slack reply and answer without triggering a worker',async({native,page})=>{
+  createFleet(native.root)
+  const {token}=await native.trust(true)
+  const team=(request:Operation)=>native.invoke<TeamReport>({token,request})
+  const {pool_sha256:poolSha256}=await team({op:'teamInit',shareAll:true})
+  writeFileSync(join(native.root,'contacts.json'),JSON.stringify({version:1,
+    agents:[{id:'room',role:'agent',provider:'custom',channel:'external'}]}))
+  const preview=native.cli('team','import','contacts.json')
+  native.cli('team','import','contacts.json','--expect',preview.preview_sha256)
+  const route={transport:'slack',workspace:'T0000000000',target:'C0000000000'}
+  native.input(route,'bus','bind','--agent','room')
+  const text='Which checks should we repeat?'
+  const root='release'
+  const draft=await team({op:'teamSend',to:'room',id:root,text})
+  const {expect:digest}=native.cli('bus','preview','--id',root)
+  const pin=['--id',root,'--expect',digest]
+  native.cli('bus','claim',...pin)
+  const {submitted}=native.cli('bus','pending','--id',root)
+  const thread=submitted+'.100000'
+  native.input({...route,external_id:thread,text},'bus','deliver',...pin)
+  const reply='Please verify the offline recovery test on Windows.'
+  const {id:source}=native.input({...route,external_id:submitted+'.100001',thread,text:reply},'bus','receive',...pin)
+  const add:Operation={op:'addClient',revision:draft.revision,agent:'reviewer',provider:'openai',poolSha256}
+  await expect(team(add)).rejects.toThrow()
+  await expect(team({...add,poolSha256:'0'.repeat(64)})).rejects.toThrow()
+  const noWorker=join(native.root,'events')
+  const runs=()=>existsSync(noWorker)?readFileSync(noWorker,'utf8').split(/\r?\n/).filter(x=>x.endsWith(' run')&&x!=='meter run'):[]
+  await native.load(page)
+  await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
+  await page.getByRole('button',{name:'Shared memory',exact:true}).click()
+  const view=page.getByRole('region',{name:'Team workspace'})
+  const dialog=view.getByRole('dialog')
+  const button=(name:string)=>view.getByRole('button',{name,exact:true})
+  await view.getByRole('button',{name:/^Members /}).click()
+  await button('MCP setup').click()
+  const field=dialog.getByLabel('Mailbox ID')
+  await field.fill('leader')
+  await expect(button('Create mailbox')).toBeDisabled()
+  await field.fill('reviewer')
+  await dialog.getByLabel('Provider label').selectOption('openai')
+  await button('Create mailbox').click()
+  await expect(dialog).toContainText('Mailbox created for reviewer')
+  const write=dialog.getByRole('checkbox',{name:/Allow local contributions/})
+  await expect(write).not.toBeChecked()
+  await button('Show configuration').click()
+  const config=dialog.getByLabel('Private client configuration')
+  await expect(config).toBeVisible()
+  const read=JSON.parse(await config.inputValue()).mcpServers['spool-team']
+  expect(read.args.slice(2)).toEqual(['mcp','--agent','reviewer','--expect-pool',poolSha256])
+  await write.check()
+  await expect(config).toHaveCount(0)
+  await button('Show configuration').click()
+  await expect(config).toBeVisible()
+  expect(JSON.parse(await config.inputValue()).mcpServers['spool-team'].args).toEqual([...read.args,'--contribute'])
+  await button('Close').click()
+  await expect(view).not.toContainText(read.command)
+  await button('Local mailbox 2').click()
+  await expect(view).not.toContainText(reply)
+  await button('Read message '+source).click()
+  const relay=dialog.getByRole('region',{name:'Local Slack handoff'})
+  await expect(relay).toBeVisible()
+  await expect(relay.getByRole('option')).toHaveCount(2)
+  await relay.getByLabel('MCP teammate').selectOption('reviewer')
+  await button('Review copy').click()
+  await expect(button('Queue local copy')).toBeVisible()
+  expect(native.cli('team','inbox','--agent','reviewer').messages).toHaveLength(0)
+  await expect(dialog).not.toContainText(route.target)
+  await expect(dialog).not.toContainText(thread)
+  if(process.env.SPOOL_TEST_SHOTS)await page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,'relay-review.png'),animations:'disabled'})
+  await button('Queue local copy').click()
+  await expect(relay).toContainText('Queued locally for reviewer.')
+  await expect(button('Queue local copy')).toHaveCount(0)
+  const mail=native.cli('team','inbox','--agent','reviewer').messages
+  expect(mail).toHaveLength(1)
+  expect(mail[0]).toMatchObject({text:reply,relay:{source,root,transport:'slack',untrusted:true}})
+  expect(JSON.stringify(mail)).not.toContain(route.workspace)
+  expect(native.cli('team','inbox','--agent','operator').messages.map((m:{id:string})=>m.id)).toEqual([source])
+  await relay.getByRole('button',{name:'reviewer'}).click()
+  await expect(dialog).toContainText('Copy of an external Slack reply')
+  await expect(dialog.getByRole('button',{name:/Run with/})).toHaveCount(0)
+  native.input({text:'Windows recovery passed with the native CLI.'},'team','send','--id','checked','--from','reviewer','--to','operator','--reply-to',mail[0].id)
+  await button('Close').click()
+  await page.reload()
+  await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
+  await page.getByRole('button',{name:'Shared memory',exact:true}).click()
+  await button('Local mailbox 4').click()
+  await button('Read message '+source).click()
+  await button('Open answer').click()
+  await expect(dialog).toContainText('Windows recovery passed')
+  expect(runs()).toEqual([])
+})
+
+test('a stale handoff and changed sharing cannot grant local MCP access',async({native})=>{
+  createFleet(native.root)
+  const {token}=await native.trust()
+  const invoke=(request:Operation)=>native.invoke<TeamReport>({token,request})
+  const start=await invoke({op:'teamInit',shareAll:false})
+  const poolSha256=start.pool_sha256
+  const agent='reviewer'
+  const attempt={op:'addClient',agent,provider:'custom',revision:start.revision,poolSha256} as const
+  const config={op:'clientConfig',poolSha256,agent,contribute:false} as const
+  const next=await invoke(attempt)
+  await expect(invoke(config)).rejects.toThrow()
+  await expect(invoke({...attempt,agent:'other'})).rejects.toThrow()
+  const shared=await invoke({op:'teamSharing',shareAll:true,revision:next.revision})
+  await expect(invoke({...config,agent:'local'})).rejects.toThrow()
+  await expect(invoke({...config,agent:'operator'})).rejects.toThrow()
+  await expect(invoke({...config,poolSha256:'0'.repeat(64)})).rejects.toThrow()
+  expect(await invoke(config)).toHaveProperty('mcpServers')
+  await invoke({op:'teamSharing',shareAll:false,revision:shared.revision})
+  await expect(invoke(config)).rejects.toThrow()
 })

@@ -214,7 +214,7 @@ function CommandMenu({app}:{app:App}){
 
 export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
   switch(sheet.type){
-    case 'factory':return <NewFactory app={app}/>
+    case 'factory':return <NewFactory app={app} starter={sheet.starter}/>
     case 'access':return <Settings app={app}/>
     case 'route':return <LeaderOrder app={app}/>
     case 'add':return <AddJob app={app}/>

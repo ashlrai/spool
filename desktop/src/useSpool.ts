@@ -168,10 +168,10 @@ export function useSpool(){
     select(ws,false)
     tell(policy?'Automatic maintenance authorized for this factory.':'Automatic maintenance disabled.')
   })
-  const preview=(op:Extract<Operation,{op:'prepare'}>|{op:'firstMission'|'chooseMission'})=>perform(async()=>{
+  const preview=(op:Extract<Operation,{op:'prepare'|'chooseTeamMission'}>|{op:'firstMission'|'chooseMission'},onReady?:()=>void)=>perform(async()=>{
     if(!requireTrust())return
     const draft=await call<Draft|null>(op)
-    if(draft)open({type:'draft',draft})
+    if(draft){onReady?.();open({type:'draft',draft})}
   })
   const submit=(draft:Draft,id:string,priority:number)=>perform(async()=>{
     const result=await call<{duplicate?:boolean}>({op:'submit',draft:draft.token,id,priority})

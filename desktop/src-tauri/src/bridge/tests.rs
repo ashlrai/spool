@@ -94,6 +94,56 @@ fn local_workspace(root: &Path, app: &Bridge) -> Result<Workspace> {
 }
 
 #[test]
+fn new_factory_reports_only_enabled_workers_and_leaves_the_previous_team_untouched() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let original = local_workspace(root.path(), &app)?;
+    let contents = fs::read(&original.file)?;
+    let team = app.handle(&original.token, Request::TeamInit { share_all: false })?;
+    let create = |name: &str, model: &str, track: &[&str], connect: &[&str]| {
+        let factory: Factory = serde_json::from_value(json!({
+            "name":name,"model":model,"port":null,"peers":[],"allIn":!connect.is_empty(),
+            "track":track,"connect":connect,"glmModel":""
+        }))?;
+        app.create_factory(factory, root.path(), None)
+    };
+    let empty = create("empty", "", &[], &[])?;
+    assert_eq!(empty["enabled"], json!([]));
+    assert_eq!(empty["tracking"], false);
+    let tracking = create("tracking", "", &["codex"], &[])?;
+    assert_eq!(tracking["tracking"], true);
+    assert_eq!(tracking["enabled"], json!([]));
+    assert_eq!(tracking["workspace"]["access"]["allIn"], false);
+    let tracked_pool = root.path().join("tracking/pool.json");
+    let tracked_bytes = fs::read(&tracked_pool)?;
+    assert!(create("tracking", "", &["codex"], &["codex"]).is_err());
+    assert_eq!(tracked_bytes, fs::read(tracked_pool)?);
+    let connected = create("connected", "", &["codex"], &["codex"])?;
+    assert_eq!(connected["enabled"], json!(["codex"]));
+    assert_eq!(connected["workspace"]["access"]["allIn"], true);
+    let token = connected["workspace"]["token"].as_str().unwrap();
+    let preview = app.handle(token, Request::FirstMission {})?;
+    assert_eq!(preview["id"], "first-repair");
+    assert_eq!(preview["writable"], json!(["slots.py"]));
+    assert_eq!(
+        app.handle(token, Request::Snapshot { refresh: false })?["queue"]["jobs"],
+        json!([])
+    );
+    let local = create("offline", "example", &["codex"], &[])?;
+    assert!(app.handle(token, Request::FirstMission {}).is_err());
+    assert_eq!(local["tracking"], true);
+    assert_eq!(local["enabled"], json!(["ollama"]));
+    assert_eq!(local["workspace"]["access"]["allIn"], false);
+    assert_eq!(contents, fs::read(&original.file)?);
+    assert_eq!(
+        team,
+        app.engine
+            .json(Some(&original.file), &["team", "status"], None)?
+    );
+    Ok(())
+}
+
+#[test]
 fn dispatch_and_access_changes_are_mutually_exclusive() -> Result<()> {
     let root = tempfile::tempdir()?;
     let app = setup(root.path())?;
@@ -466,6 +516,87 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
     assert!(
         app.handle(token, Request::Snapshot { refresh: false })
             .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_team_mission_uses_the_selected_file_and_pinned_queue_path_only() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    app.handle(&ws.token, Request::TeamInit { share_all: true })?;
+    let team = app.handle(
+        &ws.token,
+        Request::TeamSend {
+            id: "request".into(),
+            to: "local".into(),
+            reply_to: None,
+            text: "PRIVATE_EXTERNAL_INPUT".into(),
+        },
+    )?;
+    let pool = team["pool_sha256"].as_str().unwrap();
+    let revision = team["revision"].as_u64().unwrap();
+    let path = root.path().join("mission.json");
+    let code = root.path().join("code");
+    fs::write(&code, "original")?;
+    fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "version":1,"family":"demo","goal":"small change","root":".",
+            "files":["code"],"writable":["code"],"allow_resources":["local"],
+            "verify":["check","main"],"budget":1,"timeout_ms":1000
+        }))?,
+    )?;
+    let prepare = || mission::review(&app.engine, &ws, path.clone(), pool, revision, "request");
+    let preview = app.store_draft(&ws, prepare()?)?;
+    let mailbox = root
+        .path()
+        .join(".spool/team")
+        .join(pool)
+        .join("state.json");
+    let before = fs::read(&mailbox)?;
+    assert_eq!(
+        preview["handoff"],
+        json!({"id":"request","agent":"local","worker":"local","revision":revision})
+    );
+    assert!(!preview.to_string().contains("PRIVATE_EXTERNAL_INPUT"));
+    assert_eq!(preview["goal"], "small change");
+    let token = preview["token"].as_str().unwrap();
+    let job = preview["id"].as_str().unwrap();
+    assert!(job.starts_with("team-"));
+    assert!(app.submit(&ws, token, "other", 0).is_err());
+    assert!(app.submit(&ws, token, job, 1).is_err());
+    fs::write(&code, "changed")?;
+    assert!(app.submit(&ws, token, job, 0).is_err());
+    fs::write(&code, "original")?;
+    assert_eq!(app.submit(&ws, token, job, 0)?["status"], "queued");
+    assert!(app.submit(&ws, token, job, 0).is_err());
+    assert!(prepare().is_err());
+    let linked = app.handle(&ws.token, Request::Team {})?;
+    assert_eq!(linked["messages"][0]["job"], job);
+    let queue = app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    assert_eq!(queue["queue"]["jobs"][0]["id"], job);
+    assert_eq!(queue["queue"]["jobs"][0]["status"], "queued");
+    // Recreate a stop between queue publication and the mailbox commit.
+    // A new app has neither the old preview nor the original checkout.
+    fs::write(&mailbox, before)?;
+    fs::remove_file(&path)?;
+    fs::remove_file(&code)?;
+    drop(app);
+    let reopened = setup(root.path())?;
+    reopened.handle("", Request::Bootstrap {})?;
+    let recovered = reopened.handle(&ws.token, Request::Team {})?;
+    assert_eq!(recovered["messages"][0]["job"], job);
+    let queue = reopened.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    assert_eq!(queue["queue"]["jobs"].as_array().unwrap().len(), 1);
+    assert_eq!(queue["queue"]["jobs"][0]["status"], "queued");
+    assert!(
+        serde_json::from_value::<Request>(json!({
+            "op":"chooseTeamMission","poolSha256":pool,"revision":revision,"messageId":"request",
+            "path":path
+        }))
+        .is_err()
     );
     Ok(())
 }

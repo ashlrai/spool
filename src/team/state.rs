@@ -59,8 +59,17 @@ pub(super) struct Message {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<respond::Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<bus::relay::Relay>,
 }
 impl Message {
+    pub(super) fn is_operator_request(&self) -> bool {
+        self.from == OPERATOR
+            && self.receipt.is_none()
+            && self.reply_to.is_none()
+            && self.relay.is_none()
+    }
+
     pub fn metadata(&self, id: &str) -> Value {
         let mut v = json!({"id":id,"from":self.from,"to":self.to,"at":self.at});
         if let Some(r) = &self.receipt {
@@ -71,6 +80,9 @@ impl Message {
         }
         if let Some(reply) = &self.reply_to {
             v["reply_to"] = json!(reply)
+        }
+        if let Some(relay) = &self.relay {
+            v["relay"] = relay.metadata()
         }
         v
     }
@@ -89,6 +101,12 @@ pub(super) struct Team {
     pub memories: Map<Memory>,
     #[serde(deserialize_with = "unique_map")]
     pub messages: Map<Message>,
+    #[serde(
+        default,
+        deserialize_with = "unique_map",
+        skip_serializing_if = "Map::is_empty"
+    )]
+    pub promoted: Map<String>,
     pub roster: Option<roster::Roster>,
     #[serde(default)]
     pub bus: bus::Bus,
@@ -165,6 +183,7 @@ impl Team {
             agents,
             memories: Map::new(),
             messages: Map::new(),
+            promoted: Map::new(),
             roster: None,
             bus: bus::Bus::default(),
         })
@@ -203,12 +222,22 @@ impl Team {
     pub fn status(&self) -> Value {
         let mut notes: Vec<_> = self.memories.iter().map(|(id, n)| n.metadata(id)).collect();
         notes.sort_by_key(|n| std::cmp::Reverse(n["revision"].as_u64()));
+        let origins = self.bus.received_via();
         let messages: Vec<_> = self
             .bus
             .ordered(&self.messages)
             .into_iter()
             .rev()
-            .map(|(id, m)| m.metadata(id))
+            .map(|(id, m)| {
+                let mut row = m.metadata(id);
+                if let Some(via) = origins.get(id.as_str()) {
+                    row["transport"] = json!(via);
+                }
+                if let Some(job) = self.promoted.get(id) {
+                    row["job"] = json!(job);
+                }
+                row
+            })
             .collect();
         let mut report = json!({"version":1,"pool_sha256":self.pool_sha256,"enabled":true,"share_all":self.share_all,
             "revision":self.revision,"agents":self.profiles(),"memories":notes,"messages":messages});
@@ -301,6 +330,16 @@ impl Team {
                 "invalid project memory"
             );
         }
+        for (id, job) in &self.promoted {
+            ensure!(
+                *job == promote::job_id(&self.pool_sha256, id)
+                    && self
+                        .messages
+                        .get(id)
+                        .is_some_and(|m| m.is_operator_request() && m.acknowledged_at.is_some()),
+                "invalid promoted handoff"
+            );
+        }
         for (id, m) in &self.messages {
             ensure!(
                 key(id)
@@ -309,6 +348,9 @@ impl Team {
                     && self.agents.contains_key(&m.to)
                     && m.at > 0
                     && m.acknowledged_at.is_none_or(|t| t >= m.at)
+                    && m.relay
+                        .as_ref()
+                        .map_or_else(|| !bus::relay::reserved(id), |r| r.valid(self, id, m))
                     && (if let Some(verified) = &m.receipt {
                         verified.valid(id, m, pool)
                     } else {
@@ -390,6 +432,18 @@ pub(super) fn edit(
     init: Option<bool>,
     f: impl FnOnce(&mut Team) -> Result<bool>,
 ) -> Result<Value> {
+    edit_checked(pool, state, init, f, || Ok(()))
+}
+
+// An external publication must see an admissible mailbox update before the
+// acknowledgment is persisted. Only promotion uses the commit hook.
+pub(super) fn edit_checked(
+    pool: &Pool,
+    state: &Path,
+    init: Option<bool>,
+    f: impl FnOnce(&mut Team) -> Result<bool>,
+    commit: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
     let root = directory(state, pool, true)?;
     let path = root.join("team.lock");
     if let Ok(md) = path.symlink_metadata() {
@@ -414,7 +468,8 @@ pub(super) fn edit(
         .revision
         .checked_add(1)
         .context("team revision overflow")?;
-    if f(&mut team)? {
+    let changed = f(&mut team)?;
+    if changed {
         ensure!(team.messages.len() <= MAX_MESSAGES, MailboxFull);
         before.record(&mut team)?;
         team.validate(pool)?;
@@ -422,9 +477,12 @@ pub(super) fn edit(
             serde_json::to_vec_pretty(&team)?.len() as u64 <= MAX_STATE,
             MailboxFull
         );
-        save(&root.join("state.json"), &team)?;
     } else {
         team.revision = previous;
+    }
+    commit()?;
+    if changed {
+        save(&root.join("state.json"), &team)?;
     }
     Ok(team.status())
 }

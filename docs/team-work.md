@@ -18,6 +18,11 @@ spool team inbox --agent operator
 
 The two `send` operations only write local messages. The `work` command may spend access. The inbox contains private reply text. Read individual replies with `spool team read --kind message --id REPLY_ID`. Acknowledge each one with `spool team ack --agent operator --id REPLY_ID`.
 
+For code changes, [queue a mission with a verifier](team-promote.md).
+A message with a queued mission cannot also launch a reply. A
+`queue_receipt` hold means the queue received the job and the mailbox
+link needs recovery. Run `spool team recover` to reconcile it locally.
+
 ## Control the scope
 
 To review the exact selection first, pause after both `send` commands above. Copy `pool_sha256` and `revision` from the same `spool team status` response into the example’s `POOL_SHA` and `TEAM_REVISION` variables. Use this command to start the reviewed pass.

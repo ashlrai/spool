@@ -81,6 +81,7 @@ impl Route {
         }
     }
     fn binding(&self, team: &Team, id: &str, msg: &Message) -> Result<String> {
+        ensure!(msg.relay.is_none(), "a local relay cannot be posted");
         let digest = hash(&(
             "bus-send-v1",
             &team.pool_sha256,
@@ -120,13 +121,22 @@ impl Route {
 // A locally authored message or pasted Slack timestamp is insufficient.
 pub(super) struct Parent<'a> {
     pub local: &'a str,
-    remote: &'a str,
+    pub(super) remote: &'a str,
 }
 
 pub(super) fn thread_parent<'a>(team: &'a Team, msg: &Message) -> Result<Option<Parent<'a>>> {
     let Some(parent) = msg.reply_to.as_deref() else {
         return Ok(None);
     };
+    let (inbound, thread) = confirmed_inbound(team, parent)?;
+    ensure!(inbound.from == msg.to, "reply destination changed");
+    Ok(Some(thread))
+}
+
+pub(super) fn confirmed_inbound<'a>(
+    team: &'a Team,
+    parent: &str,
+) -> Result<(&'a Message, Parent<'a>)> {
     let inbound = team
         .messages
         .get(parent)
@@ -142,23 +152,52 @@ pub(super) fn thread_parent<'a>(team: &'a Team, msg: &Message) -> Result<Option<
         .context("no original delivery")?;
     ensure!(
         original.transport == "slack"
-            && original.agent == msg.to
-            && inbound.from == msg.to
+            && original.agent == inbound.from
             && inbound.to == OPERATOR
             && team
                 .messages
                 .get(root)
                 .is_some_and(|m| m.reply_to.is_none())
-            && original.received.values().any(|local| local == parent),
+            && original
+                .received
+                .iter()
+                .any(|(remote, local)| local == parent
+                    && inbound_id(&original.digest, remote).is_ok_and(|id| id == parent)),
         "only a received Slack reply can select a thread"
     );
-    Ok(Some(Parent {
-        local: root,
-        remote: original
-            .external_id
-            .as_deref()
-            .context("thread has no receipt")?,
-    }))
+    Ok((
+        inbound,
+        Parent {
+            local: root,
+            remote: original
+                .external_id
+                .as_deref()
+                .context("thread has no receipt")?,
+        },
+    ))
+}
+
+fn inbound_id(digest: &str, remote: &str) -> Result<String> {
+    Ok(format!(
+        "inbound-{}",
+        &hash(&("incoming-v1", digest, remote))?[..48]
+    ))
+}
+
+impl Bus {
+    // A profile may speak on several channels. Attribute each inbound
+    // message to its actual pinned receipt without exposing service IDs.
+    pub(in crate::team) fn received_via(&self) -> std::collections::BTreeMap<&str, &str> {
+        let mut routes = std::collections::BTreeMap::new();
+        for d in self.deliveries.values() {
+            for (remote, local) in &d.received {
+                if inbound_id(&d.digest, remote).is_ok_and(|id| id == *local) {
+                    routes.insert(local.as_str(), d.transport.as_str());
+                }
+            }
+        }
+        routes
+    }
 }
 
 impl Delivery {
@@ -406,10 +445,7 @@ fn apply(
                 changed: false,
             });
         }
-        local_id = format!(
-            "inbound-{}",
-            &hash(&("incoming-v1", &d.digest, &data.external_id))?[..48]
-        );
+        local_id = inbound_id(&d.digest, &data.external_id)?;
         ensure!(
             !t.messages.contains_key(&local_id),
             "incoming identity conflict"
@@ -422,6 +458,7 @@ fn apply(
             reply_to: Some(id.to_owned()),
             text: data.text,
             receipt: None,
+            relay: None,
         };
         d.received.insert(data.external_id, local_id.clone());
         t.messages.insert(local_id.clone(), msg);

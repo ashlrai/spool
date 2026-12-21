@@ -121,3 +121,29 @@ dialog.tmWork{width:min(610px,94vw)}
 .tmThread{font-size:13px;padding:10px 12px;border:1px solid var(--rule);border-radius:9px;overflow-wrap:anywhere}
 .tmThread .caption{min-width:0}
 .tmThread .link{flex-shrink:0}
+
+.tmRelay{display:grid;gap:8px;min-width:0;border-top:1px solid var(--rule);padding:15px 0 2px}
+.tmRelay b,.tmRelayRow{display:flex;align-items:center;gap:8px;overflow-wrap:anywhere;min-width:0}
+.tmRelay b{font-size:13px;font-weight:560}
+.tmRelay .tmRelayCheck{font-size:12px;color:var(--brand)}
+.tmRelay .link{justify-self:start;display:inline-flex;align-items:center;gap:5px;overflow-wrap:anywhere}
+.tmRelayRow{align-items:end;flex-wrap:wrap}
+.tmRelayRow .field{flex:1 1 180px;min-width:0}
+.tmRelayRow .field select{min-height:34px;min-width:0}
+.tmRelayRow .caption{margin-right:auto}
+.tmRelayRow .btn{min-height:34px}
+
+.tmClient h2,.tmProvider,.tmGrant{display:flex;align-items:center;gap:9px}
+.tmProvider select{flex:1;min-width:0}
+.tmClient .field textarea[readonly]{font:12px/1.5 var(--mono,monospace);overflow:auto;user-select:text;-webkit-user-select:text}
+.tmGrant{align-items:flex-start;line-height:1.45;font-size:13px;color:var(--ink)}
+.tmGrant input{margin:2px 0 0}
+.tmGrant small{display:block;color:var(--soft);font-size:12px;margin-top:4px}
+
+.tmRelay>.btn{justify-self:start}
+.tmOrigin,.tmOrigin h3{display:flex;align-items:center;gap:8px}
+.tmOrigin{flex-wrap:wrap;justify-content:space-between}
+.tmOrigin details{color:var(--soft);font-size:12px;max-width:100%}
+.tmOrigin details[open]{width:100%}
+.tmOrigin summary{cursor:pointer}
+.tmOrigin code{font-size:11px;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}

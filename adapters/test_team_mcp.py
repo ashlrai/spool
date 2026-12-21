@@ -182,6 +182,20 @@ class Wire(unittest.TestCase):
         receipt = m.project(dict(brief, enabled=True, share_all=True), "send", "alice", SCOPE, 0)
         self.assertEqual(receipt, {"ok": True, "revision": 7})
 
+    def test_relay_keeps_local_provenance_and_requires_the_untrusted_label(self):
+        relay = dict(transport="slack", source="inbound-" + "a" * 48, root="question", untrusted=True)
+        row = {"id": "relay-" + "f" * 48, "from": "operator", "to": "alice", "at": 4, "text": "Reported."}
+        view = m.message(dict(row, relay=dict(relay, thread="PRIVATE", workspace="PRIVATE")), "alice")
+        self.assertEqual(view, dict(row, relay=relay))
+        for bad in [row, dict(row, relay=None), dict(row, relay=relay, id="ordinary"),
+                    dict(row, relay=relay, reply_to="question"), dict(row, relay=relay, **{"from": "bob"}),
+                    *(dict(row, relay=dict(relay, **change)) for change in
+                      [dict(transport="other"), dict(source="other"), dict(root="123.123456"),
+                       dict(untrusted=False), dict(untrusted=1)])]:
+            with self.assertRaises(ValueError):
+                m.message(bad, "alice")
+        self.assertEqual(m.message(dict(row, id="ordinary"), "alice"), dict(row, id="ordinary"))
+
     def test_cannot_bind_operator_or_relative_paths(self):
         fields = dict(contribute=False, expect_pool=SCOPE, pool=str(Path(__file__).resolve()),
                       spool=sys.executable, actor="alice")

@@ -112,7 +112,24 @@ pub enum Request {
         pool_sha256: String,
         id: String,
     },
+    BusRelay {
+        pool_sha256: String,
+        source: String,
+        agent: String,
+        expect: Option<String>,
+    },
     Team {},
+    AddClient {
+        pool_sha256: String,
+        revision: u64,
+        agent: String,
+        provider: String,
+    },
+    ClientConfig {
+        pool_sha256: String,
+        agent: String,
+        contribute: bool,
+    },
     TeamInit {
         share_all: bool,
     },
@@ -226,6 +243,11 @@ pub enum Request {
         kind: Artifact,
     },
     ChooseMission {},
+    ChooseTeamMission {
+        pool_sha256: String,
+        revision: u64,
+        message_id: String,
+    },
     FirstMission {},
     Prepare {
         challenge: String,

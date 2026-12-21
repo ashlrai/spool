@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import type { TeamReport } from '../src/Team'
 import type { Operation, Snapshot } from '../src/types'
 
-async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{billing:string; allIn?:boolean; peer?:string}){
+async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{billing:string; allIn?:boolean; peer?:string; followUp?:boolean}){
   const token='a'.repeat(64)
   const hash='b'.repeat(64)
   const now=Math.floor(Date.now()/1000)
@@ -36,7 +36,8 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
     snapshot.workers.devin={billing:worker.billing,remote:!!worker.peer,group:'test',windows:[],state:'ready',
       peer:worker.peer??null,blocked:null,probe:true,model:null,channel:null,capabilities:[],units:3,
       context_bytes:16_384,slot_limit:1,observation:null,funding}
-    report.messages.push({id:'request',from:'operator',to:'devin',at:now})
+    if(worker.followUp)report.messages[1].from='devin'
+    report.messages.push({id:'request',from:'operator',to:'devin',at:now,...(worker.followUp?{reply_to:'incoming'}:{})})
   }
   const calls:Operation[]=[]
   const errors:string[]=[]
@@ -59,6 +60,14 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
       case 'teamInit':report.enabled=true;report.share_all=r.shareAll;break
       case 'teamSharing':report.share_all=r.shareAll;break
       case 'teamRead':return {pool_sha256:read.hash,id:r.id,text:read.body,sha256:read.sha256}
+      case 'chooseTeamMission':return {
+        id:'team-'+'f'.repeat(64),token:'d'.repeat(64),poolHash:hash,inputHash:'1'.repeat(64),
+        family:'repair',file:'/sample/mission.json',root:'/sample',goal:'Pass the independent checks.',
+        files:['code'],writable:['code'],verify:['check','code'],guardCommands:[],verifyFiles:[],
+        resources:['devin'],guards:0,budget:6,attempts:2,
+        handoff:{id:r.messageId,agent:'devin',worker:'devin',revision:r.revision},
+      }
+      case 'submit':return {accepted:true,duplicate:false}
       case 'teamAck':report.messages.find(m=>m.id===r.id)!.acknowledged_at=now;break
       case 'teamRemember':{
         const existing=report.memories.find(m=>m.id===r.id)
@@ -320,7 +329,10 @@ test('one explicit local reply refreshes the ledger and retains a linked receipt
   await expect(dialog).toContainText(read.body)
   await expect(dialog).toContainText('Verified reply · Devin')
   await expect(button('Acknowledge')).toBeVisible()
-  await button('Close').click()
+  await button('Reply').click()
+  await expect(dialog).toContainText('Thread replies stay in the mailbox')
+  await expect(dialog).not.toContainText('review one local call')
+  await button('Cancel').click()
   await expect(team).not.toContainText(read.body)
   read.body='Private draft'
   await button('Read message request').click()
@@ -534,4 +546,38 @@ test('a checked capacity hold requires a new selection and never auto-runs',asyn
   await expect(button('Review selected')).toBeDisabled()
   expect(calls.filter(r=>r.op==='teamWork')).toHaveLength(1)
   expect(errors).toEqual([])
+})
+
+test('a handoff can only publish the reviewed mission with its original job and zero priority',async({page})=>{
+  const {button,calls,errors,read,report}=await workspace(page,'team',{billing:'local'})
+  await button('Local mailbox 3').click()
+  await button('Read message request').click()
+  await button('Choose mission').click()
+  const review=page.getByRole('dialog',{name:'Review mission'})
+  await expect(review).toContainText('From your request · request')
+  await expect(review).toContainText('Pass the independent checks.')
+  await expect(review).not.toContainText(read.body)
+  await expect(review.getByLabel('Job ID')).toHaveCount(0)
+  await expect(review.getByLabel('Priority')).toHaveCount(0)
+  const queue=review.getByRole('button',{name:'Queue job'})
+  await expect(queue).toBeDisabled()
+  expect(calls).toEqual([{op:'teamRead',id:'request',kind:'message'},
+    {op:'chooseTeamMission',poolSha256:report.pool_sha256,revision:report.revision,messageId:'request'}])
+  await review.getByRole('checkbox',{name:/I trust this mission/}).check()
+  await queue.click()
+  await expect(review).toHaveCount(0)
+  expect(calls.at(-1)).toEqual({op:'submit',id:'team-'+'f'.repeat(64),priority:0,draft:'d'.repeat(64)})
+  expect(errors).toEqual([])
+})
+
+test('an operator follow-up cannot start a worker or attach a new mission',async({page})=>{
+  const {button,dialog,calls}=await workspace(page,'team',{billing:'local',followUp:true})
+  await button('Local mailbox 3').click()
+  await expect(button('Review worker replies')).toHaveCount(0)
+  await button('Read message request').click()
+  await expect(dialog).toContainText('Reply to incoming')
+  await expect(button('Choose mission')).toHaveCount(0)
+  await expect(dialog.getByRole('button',{name:/Run with/})).toHaveCount(0)
+  await button('Close').click()
+  expect(calls.some(c=>c.op==='teamRespond'||c.op==='chooseTeamMission')).toBe(false)
 })
