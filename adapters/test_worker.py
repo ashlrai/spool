@@ -1084,6 +1084,103 @@ sys.exit({code})
             self.assertNotIn("DO_NOT_FORWARD", json.dumps(body))
             self.assertEqual(body["model"], "fixture")
             self.assertFalse(body["stream"])
+            self.assertNotIn("think", body)
+            if name == "ollama":
+                self.assertEqual(body["format"], "json")
+
+    def test_ollama_generation_flags_are_provider_specific(self):
+        for name in ("local", *worker.API, *worker.CLI):
+            argv = ["worker", name, "--allow-remote", "--model", "gemini-fixture"]
+            if name == "devin":
+                argv.extend(["--devin-workspace", str(self.home)])
+            # Check the otherwise valid arguments without starting any provider.
+            with patch.object(sys, "argv", argv):
+                self.assertEqual(worker.options().provider, name)
+            for flag in ("--no-think", "--response-schema"):
+                with self.subTest(provider=name, flag=flag), patch.object(sys, "argv", [*argv, flag]):
+                    with self.assertRaises(worker.Refusal):
+                        worker.options()
+
+    def test_ollama_no_think_and_schema_are_independent_and_role_scoped(self):
+        files = {**REQUEST["files"], "dir/two ±.py": "keep", "guide": "PRIVATE_STDERR"}
+        writable = ["dir/two ±.py", "x.py"]
+        reader = dict(brief="review", edits={})
+        for role, flags, proposal, expected in (
+            ("writer", ["--no-think"], ANSWER, ANSWER),
+            ("writer", ["--response-schema"], ANSWER, ANSWER),
+            ("writer", ["--response-schema", "--replace", "--no-think"], REPLACEMENT, ANSWER),
+            ("reader", ["--response-schema", "--replace"], reader, reader),
+        ):
+            with self.subTest(role=role, flags=flags):
+                port, requests = self.serve(dict(done=True, message=dict(content=json.dumps(proposal))))
+                request = dict(REQUEST, role=role, files=files, writable=writable)
+                result = self.invoke(
+                    "ollama", "--model", "fixture", "--port", port, "--max-tokens", "123",
+                    *flags, request=request,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), expected)
+                ((path, _, body),) = requests
+                self.assertEqual(path, "/api/chat")
+                self.assertEqual(body["options"]["num_predict"], 123)
+                if "--no-think" in flags:
+                    self.assertIs(body["think"], False)
+                else:
+                    self.assertNotIn("think", body)
+                schema = body["format"]
+                if "--response-schema" not in flags:
+                    self.assertEqual(schema, "json")
+                    continue
+                field = "replacements" if "--replace" in flags and role == "writer" else "edits"
+                self.assertEqual(schema["type"], "object")
+                self.assertEqual(schema["required"], ["brief", field])
+                self.assertIs(schema["additionalProperties"], False)
+                self.assertEqual(set(schema["properties"]), {"brief", field})
+                self.assertEqual(schema["properties"]["brief"]["type"], "string")
+                self.assertNotIn("PRIVATE_STDERR", json.dumps(schema))
+                edits = schema["properties"][field]
+                if field == "edits":
+                    self.assertEqual(edits["type"], "object")
+                    self.assertIs(edits["additionalProperties"], False)
+                    props = edits.get("properties", {})
+                    self.assertEqual(set(props), set(writable) if role == "writer" else set())
+                    self.assertFalse(edits.get("required"))
+                    if role == "writer":
+                        self.assertEqual(edits["minProperties"], 1)
+                    for prop in props.values():
+                        self.assertEqual(prop["type"], "string")
+                else:
+                    self.assertEqual(edits["type"], "array")
+                    self.assertEqual((edits["minItems"], edits["maxItems"]), (1, worker.MAX_REPLACEMENTS))
+                    item = edits["items"]
+                    self.assertEqual(item["type"], "object")
+                    self.assertIs(item["additionalProperties"], False)
+                    self.assertCountEqual(item["required"], ["file", "before", "after"])
+                    self.assertCountEqual(item["properties"]["file"]["enum"], writable)
+                    for key in ("before", "after"):
+                        self.assertEqual(item["properties"][key]["type"], "string")
+
+    def test_ollama_schema_still_requires_local_validation(self):
+        for done, content in (
+            (False, json.dumps(ANSWER)),
+            (True, "false"),
+            (True, '{"brief":"PRIVATE_STDERR"'),
+            (True, json.dumps(dict(brief="ignored", edits={"guide": "forbidden"}))),
+        ):
+            with self.subTest(done=done, content=content):
+                port, requests = self.serve(dict(done=done, message=dict(content=content)))
+                result = self.invoke(
+                    "ollama", "--model", "fixture", "--port", port, "--response-schema",
+                    request=dict(REQUEST, files={**REQUEST["files"], "guide": "read-only"}),
+                )
+                self.expect_failure(result)
+                self.assertEqual(len(requests), 1)
+        # A schema can constrain field names, but cannot prove an exact literal match.
+        missing = json.dumps(REPLACEMENT).replace("x = -1", "PRIVATE_STDERR")
+        port, _ = self.serve(dict(done=True, message=dict(content=missing)))
+        self.expect_edit_rejection(
+            self.invoke("ollama", "--model", "fixture", "--port", port, "--response-schema", "--replace")
+        )
 
     def test_structured_feedback_separates_rejected_edits_from_source(self):
         feedback = dict(

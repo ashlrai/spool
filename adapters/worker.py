@@ -244,6 +244,40 @@ def key(name):
     return value
 
 
+def response_schema(role, writable, replace=False):
+    """Constrain local generation. Always validate the resulting reply independently."""
+    def record(properties):
+        return {
+            "type": "object",
+            "properties": properties,
+            "required": list(properties),
+            "additionalProperties": False,
+        }
+
+    text = {"type": "string"}
+    if role == "reader":
+        return record({"brief": text, "edits": record({})})
+    if replace:
+        change = record({
+            "file": {"type": "string", "enum": writable},
+            "before": text,
+            "after": text,
+        })
+        return record({
+            "brief": text,
+            "replacements": {
+                "type": "array", "items": change,
+                "minItems": 1, "maxItems": MAX_REPLACEMENTS,
+            },
+        })
+    # Spool permits writers to return a subset of their writable files.
+    edits = {
+        "type": "object", "properties": {name: text for name in writable},
+        "additionalProperties": False, "minProperties": 1,
+    }
+    return record({"brief": text, "edits": edits})
+
+
 def api_request(args, task, role):
     """Use fixed origins and direct connections. Never follow a redirect."""
     provider = args.provider
@@ -268,6 +302,10 @@ def api_request(args, task, role):
     elif provider == "ollama":
         path = "/api/chat"
         payload.update(format="json", options={"num_predict": args.max_tokens})
+        if args.no_think:
+            payload["think"] = False
+        if args.response_schema:
+            payload["format"] = response_schema(role, json.loads(task)["writable"], args.replace)
     elif provider == "openai":
         headers["Authorization"] = "Bearer " + key("OPENAI_API_KEY")
         for name in ("Organization", "Project"):
@@ -821,6 +859,10 @@ def options():
     parser.add_argument("provider", choices=(*LOCAL, *API, *CLI))
     parser.add_argument("--model", help="model ID (required for HTTP providers)")
     parser.add_argument("--port", type=int, help="loopback port only")
+    parser.add_argument("--no-think", action="store_true", help="ask Ollama for think=false")
+    parser.add_argument(
+        "--response-schema", action="store_true", help="give Ollama a role-specific output schema"
+    )
     parser.add_argument(
         "--replace", action="store_true", help="ask writers for exact text replacements"
     )
@@ -841,6 +883,10 @@ def options():
     parser.add_argument("--timeout", type=int, default=90, help="seconds, 1 to 900")
     parser.add_argument("--max-tokens", type=int, help="HTTP output token cap, default 4096")
     args = parser.parse_args()
+    require(
+        args.provider == "ollama" or not (args.no_think or args.response_schema),
+        "--no-think and --response-schema require Ollama",
+    )
     require(not args.quota_events or args.provider in ("claude", "glm"), "invalid quota mode")
     require(not args.terminal_events or args.quota_events, "--terminal-events needs --quota-events")
     require(args.provider in LOCAL or args.allow_remote, "remote inference needs --allow-remote")

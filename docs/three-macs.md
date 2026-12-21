@@ -65,6 +65,13 @@ Compare both remote hashes with the local hash and `worker_sha256` from
 files in place. You can point its resource command at a verified adapter
 elsewhere. Keep the pool, credentials and `.spool` directory private.
 
+For Ollama readers, add `"--response-schema"` to each peer's resource
+command to constrain the review to a brief and empty edits. Add
+`"--no-think"` independently to request a direct answer. Use a matching
+worker on each Mac. [Local model settings](providers.md#constrain-an-ollama-review)
+describe both flags. Make these choices before freezing a queue or
+preparing a browser reader because they change the pool fingerprint.
+
 ## Check readiness and run
 
 ```sh

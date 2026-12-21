@@ -25,6 +25,24 @@ to `127.0.0.1`. They send no authorization header and follow no redirects.
 Check the server's own routing before sending private files. A loopback server
 can forward work elsewhere. Use a local model with cloud features disabled.
 
+### Constrain an Ollama review
+
+On a small local model, try the reader example with
+`ollama --model qwen3:4b --response-schema --no-think`.
+The flags are independent and specific to Ollama.
+
+* `--response-schema` sends a [JSON schema](https://docs.ollama.com/capabilities/structured-outputs)
+  in the chat request. A reader returns a brief with empty edits. Writer
+  schemas list the mission's writable paths, including the file choices for
+  `--replace`. Spool still validates the reply and runs the verifier.
+* `--no-think` requests [`think: false`](https://docs.ollama.com/capabilities/thinking).
+  The effect depends on the model. Only final answer text is parsed.
+
+For an SSH peer, install the matching worker on that Mac and append the
+flags to its resource command on the coordinator. The default leaves
+thinking to the model and requests JSON mode. A failed request never
+initiates an automatic retry with weaker output settings.
+
 ## Choose the command on each host
 
 In a pool, start each command array with `"python3", "-I", "/absolute/path/to/worker.py"`.
