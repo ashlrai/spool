@@ -54,6 +54,7 @@
     "tests/handoff.rs",
     "tests/lab.rs",
     "tests/meter.rs",
+    "tests/pace.rs",
     "tests/patch.rs",
     "tests/placement.rs",
     "tests/queue.rs",

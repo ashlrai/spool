@@ -177,10 +177,47 @@ applicable cap under the same file lock. An ambiguous worker remains charged.
   Conflicts after provider-visible consumption, expired evidence, backwards
   clocks and incompatible schedule changes block admission. Use a new ID for
   a different entitlement. Preserve the old ledger.
-* Automatic routing favors the nearest reset or expiry, then the eligible
+* Standard automatic routing favors the nearest reset or expiry, then the eligible
   default, then lower unit cost and lexical action ID. An explicitly pinned
-  action or learned policy takes precedence. Spool runs only supplied work.
+  action or learned policy takes precedence. [All-in](all-in.md#which-account-goes-first)
+  compares effective deadlines. Spool runs only supplied work.
   A passing baseline spends zero units.
+
+## Plan the next hour
+
+Run `spool usage --refresh --pace --table` on an existing pool. Omit
+`--table` to read `pace.workers` and `pace.actions` as JSON. Omit
+`--refresh` to use only the ledger. The report includes enabled workers
+and actions whose workers are all enabled. A solo action has the same
+capacity as its writer, so the table shows it once.
+
+Suppose A has 40 short-window calls left with five minutes to reset,
+but only one weekly call left. B has 80 calls that reset in an hour.
+For an eligible job that either can do, all-in routing prefers B.
+Resetting A's short window would still leave only one call. A later
+job that requires A can use it.
+
+* `funded` counts whole calls or team attempts under the current group
+  caps and windows. Spool adds up the cost of all readers and the writer
+  against each shared limit. A window inherited twice by a single worker
+  is charged once. `limiting_groups` and `limiting_windows` list ties.
+* `spend_by` uses the renewal of the window funding the fewest attempts.
+  Tied windows use the last renewal, since earlier renewals alone cannot
+  increase that count. For rolling limits the next release is an estimate.
+  The earliest hard grant or account expiry always caps the deadline.
+  Without funded work or a deadline the estimate is null.
+* `next_hour` spreads funded work evenly until that deadline, rounds up
+  and never exceeds `funded`. For example, five attempts over two hours
+  gives a target of three. `expiring_windows` counts windows ending at
+  that deadline, including scoped allowances.
+* `free_slots` measures current concurrency. Readers run together and the
+  writer can reuse a reader slot. A group pause sets `paused` and makes
+  slots unavailable even if balances remain.
+
+**Never add the rows.** Two models can draw from the same weekly plan.
+The numbers are upper bounds in configured units. Real requests vary
+in size. This report does no health checks, makes no reservations and
+starts no work. Use `plan MISSION --all-in --live` for job eligibility.
 
 ## Supply another usage source
 

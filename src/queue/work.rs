@@ -390,7 +390,8 @@ fn preserve_capacity(
                 && billing(a) == billing(selected)
                 && a.units(pool) == selected.units(pool)
                 && a.attempts(engine.mission) == selected.attempts(engine.mission)
-                && ledger.usage.priority(pool, &a.writer, at) == choice.next_reset
+                && crate::pace::action(pool, ledger, at, a).spend_by
+                    == choice.pace.as_ref().and_then(|p| p.spend_by)
         })
         .map(|(id, _)| id);
     let options: Vec<_> = std::iter::once(&choice.action)
@@ -463,7 +464,7 @@ fn preserve_capacity(
     let winner = projections[0].0;
     if winner != &choice.action {
         choice.policy = hash(&("queue-peer-v1", &choice.policy, &choice.action, winner))?;
-        choice.action = winner.clone();
+        engine.update_choice(choice, winner.clone(), ledger, at);
     }
     Ok(())
 }

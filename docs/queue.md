@@ -68,7 +68,7 @@ disk. Never run a public, unauthenticated bridge into the queue.
 * With spare concurrency, all-in can reserve a scarce worker for a later
   job. For example, if the first repair can use A or B and the second can
   only use A, the first can take B. This tie-break compares up to eight
-  eligible solo choices with the same deadline, billing class, unit cost
+  eligible solo choices with the same [effective deadline](usage.md#plan-the-next-hour), billing class, unit cost
   and attempt ceiling. It checks the next eight entries in order using
   current probe results. It preserves an established learned preference.
   This is a placement hint. The ledger still authorizes each dispatch.
@@ -82,8 +82,9 @@ disk. Never run a public, unauthenticated bridge into the queue.
   relevant accounts on first use, once a minute while needed and at a
   measured reset. A reset needs a fresh reading. A failed read cannot
   restore capacity. After spending, the queue rechecks affected accounts
-  as reservations clear if more jobs need placement. Concurrent calls
-  and attempts within one mission can precede that update. An empty queue
+  as reservations clear if more jobs need placement. All-in runs also
+  check shared meters inside a mission before reusing a paid account.
+  Concurrent reservations can precede a provider update. An empty queue
   makes no model or usage calls. Local-only work skips unrelated meters.
   A collector runs as its job reaches an open slot. A blocked job yields
   to later jobs even when they need different meters. A single drain can

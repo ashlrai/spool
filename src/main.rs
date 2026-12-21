@@ -7,6 +7,7 @@ mod init;
 mod lab;
 mod meter;
 mod outcomes;
+mod pace;
 mod patch;
 mod queue;
 mod quota;
@@ -121,6 +122,9 @@ enum Command {
         /// Show provider percentages, local reservations and time to reset.
         #[arg(long)]
         table: bool,
+        /// Show funded calls, joint constraints and the next hour's spend-down targets.
+        #[arg(long)]
+        pace: bool,
         /// Repeat reports until stopped. Pair with --refresh for automatic reads.
         #[arg(long,value_name="SECONDS",value_parser=clap::value_parser!(u64).range(60..=86400))]
         watch: Option<u64>,
@@ -292,11 +296,19 @@ fn app(cli: Cli) -> Result<Value> {
             refresh,
             watch,
             table,
+            pace,
         } => {
+            let snapshot = || -> Result<Value> {
+                let mut value = meter::usage(&pool, state, refresh)?;
+                if pace {
+                    pace::add_report(&pool, &mut value);
+                }
+                Ok(value)
+            };
             if let Some(interval) = watch {
                 use std::io::Write;
                 loop {
-                    let value = meter::usage(&pool, state, refresh)?;
+                    let value = snapshot()?;
                     if table {
                         writeln!(std::io::stdout().lock(), "{}\n", report::table(&value))?;
                     } else {
@@ -305,7 +317,7 @@ fn app(cli: Cli) -> Result<Value> {
                     std::thread::sleep(std::time::Duration::from_secs(interval));
                 }
             }
-            return meter::usage(&pool, state, refresh);
+            return snapshot();
         }
         Command::Observe {
             pool_sha256,
@@ -432,6 +444,9 @@ fn app(cli: Cli) -> Result<Value> {
         };
         let mut report = json!({"action":c.action,"all_in":permissions.all_in,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
             "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false});
+        if let Some(pace) = &c.pace {
+            report["pace"] = json!(pace);
+        }
         if forecast {
             report["forecast"] = queue::forecast(&e, &c)?;
         }

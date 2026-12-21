@@ -62,7 +62,9 @@ spool usage --table --refresh --pool my-pool/pool.json
 ```
 
 The table shows provider percentages, time to reset and remaining local
-units. Omit `--table` for JSON. No model work is started.
+units. Add `--pace` to see [which limits constrain each worker](docs/usage.md#plan-the-next-hour)
+and how much useful work to assign in the next hour. Omit `--table` for
+JSON. No model work is started.
 To enable Gemini for engineering tasks, [connect Antigravity](docs/providers.md#google-antigravity-cli).
 Both short and weekly balances constrain dispatch.
 [Claude Code](docs/providers.md#claude-code-with-a-weekly-plan) can also

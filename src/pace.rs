@@ -1,0 +1,247 @@
+//! Project a complete dispatch from one ledger snapshot. Planning and the
+//! operator's report share the arithmetic. Only Ledger::stage_at can spend.
+use crate::{
+    quota::Window,
+    spec::{Action, Map, Pool},
+    store::Ledger,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+#[derive(Serialize, Debug)]
+pub(crate) struct Pace {
+    workers: usize,
+    pub funded: u64,
+    limiting_groups: Vec<String>,
+    limiting_windows: Vec<String>,
+    free_slots: u64,
+    paused: bool,
+    pub spend_by: Option<u64>,
+    pub next_hour: Option<u64>,
+    // For comparable solo options, an extra allowance resetting at this
+    // deadline can be used by the same dispatch on a scoped model.
+    pub expiring_windows: usize,
+}
+
+#[derive(Default)]
+struct Demand {
+    units: u64,
+    readers: u64,
+}
+
+// The CLI already read the ledger to construct its usage response. Use the
+// balances in that response, without reopening a concurrently changing file.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Report(&'a Value),
+    Live(&'a Ledger),
+}
+
+impl Source<'_> {
+    fn group(self, pool: &Pool, id: &str, at: u64) -> (u64, u64, bool) {
+        let group = &pool.groups[id];
+        let (units, active, paused) = match self {
+            Self::Report(data) => {
+                let row = &data["groups"][id];
+                (
+                    row["remaining"].as_u64().unwrap_or(0),
+                    row["active"].as_u64().unwrap_or(u64::MAX),
+                    row["paused_until"].is_u64(),
+                )
+            }
+            Self::Live(l) => (
+                group.limit.saturating_sub(*l.spent.get(id).unwrap_or(&0)),
+                l.pending
+                    .values()
+                    .flat_map(|r| &r.groups)
+                    .filter(|k| *k == id)
+                    .count() as u64,
+                l.paused_until(id, at).is_some(),
+            ),
+        };
+        let expired = group.expires_at.is_some_and(|t| t <= at);
+        let free = if paused || expired {
+            0
+        } else {
+            u64::from(group.slots).saturating_sub(active)
+        };
+        (if expired { 0 } else { units }, free, paused)
+    }
+
+    fn window(self, pool: &Pool, id: &str, at: u64) -> (u64, Option<u64>) {
+        let window = pool.windows[id];
+        match self {
+            Self::Report(data) => {
+                let row = &data["windows"][id];
+                let end = match window {
+                    Window::Expires { expires_at, .. } => Some(expires_at),
+                    Window::Rolling { seconds, .. } => {
+                        row["reset_at"].as_u64().or_else(|| at.checked_add(seconds))
+                    }
+                    _ => row["reset_at"].as_u64(),
+                };
+                (row["remaining"].as_u64().unwrap_or(0), end)
+            }
+            Self::Live(l) if !l.unavailable.contains(id) => (
+                l.usage.remaining(pool, id, at).unwrap_or(0),
+                l.usage.window_deadline(pool, id, at, 0),
+            ),
+            _ => (0, None),
+        }
+    }
+}
+
+fn hourly(funded: u64, seconds: u64) -> u64 {
+    // Round only after taking the ratio. A reset within one hour makes
+    // every remaining whole attempt due. u64::MAX is a valid group cap.
+    (u128::from(funded) * u128::from(seconds.min(3600))).div_ceil(u128::from(seconds)) as u64
+}
+
+fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer: &str) -> Pace {
+    let mut groups = Map::<Demand>::new();
+    let mut windows = Map::<u64>::new();
+    for (key, reader) in readers
+        .iter()
+        .map(|k| (k.as_str(), true))
+        .chain([(writer, false)])
+    {
+        let r = &pool.resources[key];
+        let group = groups.entry(r.group.clone()).or_default();
+        group.units += u64::from(r.units);
+        group.readers += u64::from(reader);
+        // A scope repeated at account and model level charges the worker
+        // once. Two distinct workers sharing it each owe their own units.
+        for id in pool.groups[&r.group]
+            .windows
+            .iter()
+            .chain(&r.windows)
+            .collect::<BTreeSet<_>>()
+        {
+            *windows.entry(id.clone()).or_default() += u64::from(r.units);
+        }
+    }
+
+    let mut hard = None;
+    let mut paused = false;
+    let mut free_slots = u64::MAX;
+    let mut accounts = Map::new();
+    for (id, demand) in groups {
+        let (left, free, stopped) = source.group(pool, &id, at);
+        paused |= stopped;
+        // Reader slots run concurrently. A writer in the same group uses
+        // one of those slots only after all readers have finished.
+        free_slots = free_slots.min(free / demand.readers.max(1));
+        hard = hard.into_iter().chain(pool.groups[&id].expires_at).min();
+        accounts.insert(id, left / demand.units);
+    }
+
+    let mut allowances = Map::new();
+    let mut resets = Vec::new();
+    let mut expiries = Vec::new();
+    for (id, units) in windows {
+        let (left, deadline) = source.window(pool, &id, at);
+        let calls = left / units;
+        if let Window::Expires { expires_at, .. } = pool.windows[&id] {
+            hard = hard.into_iter().chain([expires_at]).min();
+            expiries.push(expires_at);
+        } else if let Some(end) = deadline {
+            resets.push((calls, end));
+        }
+        allowances.insert(id, calls);
+    }
+    let funded = *accounts
+        .values()
+        .chain(allowances.values())
+        .min()
+        .expect("writer group");
+    // A short window with 40 calls left cannot make a single remaining
+    // weekly call expire in five minutes. If two windows bind equally,
+    // only the later reset releases their intersection. A hard expiry
+    // always caps the opportunity, including on a nonbinding grant.
+    let binding = resets.iter().map(|(calls, _)| *calls).min();
+    let renewal = resets
+        .iter()
+        .filter(|(calls, _)| Some(*calls) == binding)
+        .map(|(_, end)| *end)
+        .max();
+    let spend_by = hard
+        .into_iter()
+        .chain(renewal)
+        .min()
+        .filter(|&end| funded > 0 && end > at);
+    let expiring_windows = resets
+        .iter()
+        .map(|(_, end)| *end)
+        .chain(expiries)
+        .filter(|end| Some(*end) == spend_by)
+        .count();
+    let limiting = |balances: Map<u64>| {
+        balances
+            .into_iter()
+            .filter_map(|(id, calls)| (calls == funded).then_some(id))
+            .collect()
+    };
+    Pace {
+        workers: readers.len() + 1,
+        funded,
+        limiting_groups: limiting(accounts),
+        limiting_windows: limiting(allowances),
+        free_slots,
+        paused,
+        spend_by,
+        expiring_windows,
+        next_hour: spend_by.map(|end| hourly(funded, end - at)),
+    }
+}
+
+pub(crate) fn action(pool: &Pool, ledger: &Ledger, at: u64, action: &Action) -> Pace {
+    project(
+        pool,
+        Source::Live(ledger),
+        at,
+        &action.readers,
+        &action.writer,
+    )
+}
+
+pub(crate) fn writer(pool: &Pool, ledger: &Ledger, at: u64, key: &str) -> Pace {
+    project(pool, Source::Live(ledger), at, &[], key)
+}
+
+pub(crate) fn add_report(pool: &Pool, data: &mut Value) {
+    let at = data["as_of"].as_u64().expect("usage timestamp");
+    let source = Source::Report(data);
+    let workers: Map<_> = pool
+        .resources
+        .iter()
+        .filter(|(_, r)| !r.disabled)
+        .map(|(k, _)| (k.clone(), project(pool, source, at, &[], k)))
+        .collect();
+    let actions: Map<_> = pool
+        .actions
+        .iter()
+        .filter(|(_, a)| {
+            a.readers
+                .iter()
+                .chain([&a.writer])
+                .all(|k| workers.contains_key(k))
+        })
+        .map(|(k, a)| (k.clone(), project(pool, source, at, &a.readers, &a.writer)))
+        .collect();
+    data["pace"] = json!({"workers":workers,"actions":actions});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_fractional_calls_up_without_overflowing() {
+        assert_eq!(hourly(0, 1), 0);
+        assert_eq!(hourly(u64::MAX, 3599), u64::MAX);
+        assert_eq!(hourly(u64::MAX, u64::MAX), 3600);
+        assert_eq!(hourly(2, 7200), 1);
+        assert_eq!(hourly(2, 7199), 2);
+    }
+}

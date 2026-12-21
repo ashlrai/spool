@@ -46,6 +46,9 @@ for kind in ("user_input", "agent_response"):
     step = dict(conversation_id=session, step_type=kind, state="DONE")
     print(json.dumps(dict(event="step_update", step_update=step)))
 code = "def free_slots(total, busy):\n    return max(0, total - busy)\n"
+if (home / "miss").exists():
+    code = code.replace("total - busy", "busy - total")
+    (home / "miss").unlink()
 reply = json.dumps(dict(brief="fixed", edits={"slots.py":code}))
 result = dict(conversation_id=session, status="SUCCESS", num_turns=1, response=reply)
 print(json.dumps(dict(event="result", result=result)))
@@ -112,6 +115,22 @@ impl Kit {
             ])
         );
         kit
+    }
+
+    fn retry(after: Value) -> Self {
+        let kit = Self::new(json!({"5h":1,"weekly":0.01}));
+        let home = kit.0.path();
+        let path = home.join("kit/mission.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        mission["attempts"] = json!(2);
+        fs::write(path, mission.to_string()).unwrap();
+        fs::write(home.join("miss"), "").unwrap();
+        fs::write(home.join("after"), after.to_string()).unwrap();
+        kit
+    }
+
+    fn polls(&self) -> String {
+        fs::read_to_string(self.0.path().join("polls")).unwrap()
     }
 
     fn run(&self, args: &[&str], expected: i32) -> Value {
@@ -215,6 +234,164 @@ fn last_short_term_basis_point_debits_both_windows_and_cannot_be_replayed() {
         fs::read_to_string(kit.0.path().join("calls")).unwrap(),
         "writer\n"
     );
+}
+
+#[test]
+fn all_in_rechecks_usage_before_retrying_the_same_mission() {
+    let kit = Kit::retry(json!({"5h":0.99,"weekly":0}));
+    let home = kit.0.path();
+    kit.run(&["queue", "add", "mission.json", "--id", "retry"], 0);
+    let work = ["queue", "work", "--all-in", "--live"];
+    let outcome = kit.run(&work, 0);
+    assert_eq!(outcome["jobs"][0]["status"], "paused");
+    assert_eq!(kit.polls(), "usage\nusage\n");
+    assert_eq!(kit.run(&work, 0)["jobs"][0]["status"], "paused");
+    // Restarting a shift polls once on admission, never again for an old check.
+    assert_eq!(kit.polls(), "usage\nusage\nusage\n");
+    assert_eq!(fs::read_to_string(home.join("calls")).unwrap(), "writer\n");
+    let usage = kit.run(&["usage"], 0);
+    assert_eq!(usage["spent"], json!({"agy":1}));
+    assert_eq!(usage["pending"], json!({}));
+    assert_eq!(usage["windows"]["google-week"]["remaining"], 0);
+}
+
+#[test]
+fn failed_or_exhausted_meter_hands_the_retry_to_a_funded_writer() {
+    for after in [json!({"5h":0,"weekly":0.01}), json!({"weekly":1})] {
+        let kit = Kit::retry(after);
+        let home = kit.0.path();
+        let path = home.join("kit/pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let backup = r#"import json, sys
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+else:
+    req = json.load(sys.stdin)
+    assert req["feedback"]
+    code = req["files"]["slots.py"].replace("total + busy", "total - busy")
+    print(json.dumps(dict(brief="fixed", edits={"slots.py":code})))"#;
+        pool["resources"]["local"]["disabled"] = json!(false);
+        pool["resources"]["local"]["command"] = json!(["python3", "-I", "-S", "-c", backup]);
+        pool["windows"]["unrelated"] = pool["windows"]["google-week"].clone();
+        pool["collectors"]["unrelated"] = json!({
+            "windows":["unrelated"],
+            "command":["python3","-I","-S","-c","import sys; open(sys.argv[1], 'w').close()",home.join("unrelated")]
+        });
+        fs::write(path, pool.to_string()).unwrap();
+        kit.run(&["queue", "add", "mission.json", "--id", "retry"], 0);
+        let outcome = kit.run(&["queue", "work", "--all-in", "--live"], 0);
+        let job = &outcome["jobs"][0];
+        assert_eq!(job["status"], "verified", "{job}");
+        assert_eq!(job["action"], "agy");
+        assert_eq!(job["writer"], "local");
+        assert_eq!(job["handoffs"], 1);
+        assert_eq!(kit.polls(), "usage\nusage\n");
+        assert!(!home.join("unrelated").exists());
+        assert_eq!(fs::read_to_string(home.join("calls")).unwrap(), "writer\n");
+        let usage = kit.run(&["usage"], 0);
+        assert_eq!(usage["spent"], json!({"agy":1,"here":1}));
+        assert_eq!(usage["pending"], json!({}));
+    }
+}
+
+#[test]
+fn refresh_only_on_an_all_in_retry_after_new_spend() {
+    for all_in in [false, true] {
+        let kit = Kit::retry(json!({"5h":0.99,"weekly":0.009}));
+        let mut run = vec![
+            "run",
+            "mission.json",
+            "--id",
+            "retry",
+            "--live",
+            "--refresh",
+        ];
+        if all_in {
+            run.push("--all-in");
+        } else {
+            run.extend(["--allow", "subscription"]);
+        }
+        let record = kit.run(&run, 0);
+        assert_eq!(record["status"], "verified");
+        assert_eq!(record["units"], 2);
+        assert_eq!(
+            kit.polls(),
+            if all_in { "usage\nusage\n" } else { "usage\n" }
+        );
+    }
+}
+
+#[test]
+fn shared_meter_is_rechecked_on_a_join_before_paying_another_writer() {
+    for mode in ["reader", "rejected", "quota", "unshared", "held"] {
+        let kit = Kit::new(json!({"5h":1,"weekly":0.01}));
+        let home = kit.0.path();
+        let path = home.join("kit/pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let first = r#"import json, sys
+from pathlib import Path
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+mode = sys.argv[1]
+req = json.load(sys.stdin)
+if mode != "unshared":
+    Path(sys.argv[2]).write_text('{"5h":0.99,"weekly":0}')
+if mode in ("reader", "unshared"):
+    assert req["role"] == "reader"
+    print(json.dumps(dict(brief="check the sign", edits={})))
+elif mode == "held":
+    sys.exit(1)
+else:
+    assert req["role"] == "writer"
+    status = "quota_paused" if mode == "quota" else "proposal_rejected"
+    print(json.dumps(dict(version=1, status=status)))
+    sys.exit(75 if mode == "quota" else 66)"#;
+        pool["resources"]["local"]["disabled"] = json!(false);
+        pool["resources"]["local"]["command"] = json!([
+            "python3",
+            "-I",
+            "-S",
+            "-c",
+            first,
+            mode,
+            home.join("fractions")
+        ]);
+        if mode != "unshared" {
+            pool["resources"]["local"]["windows"] = json!(["google-week"]);
+        }
+        if matches!(mode, "reader" | "unshared") {
+            pool["default"] = json!("agy");
+            pool["actions"] = json!({"agy":{"readers":["local"],"writer":"agy"}});
+        } else {
+            // Independent account, identical metered window. Charge the
+            // primary first and leave the Google writer as its successor.
+            pool["groups"]["here"]["billing"] = json!("subscription");
+            pool["groups"]["here"]["expires_at"] = json!(4_000_000_000_u64); // before 2099
+            pool["default"] = json!("local");
+        }
+        fs::write(path, pool.to_string()).unwrap();
+        kit.run(&["queue", "add", "mission.json", "--id", "shared"], 0);
+        let outcome = kit.run(&["queue", "work", "--all-in", "--live"], 0);
+        let job = &outcome["jobs"][0];
+        let expected = match mode {
+            "held" => "uncertain",
+            "unshared" => "verified",
+            _ => "paused",
+        };
+        assert_eq!(job["status"], expected, "{mode}: {job}");
+        assert_eq!(job["pending"], mode == "held");
+        assert_eq!(home.join("calls").exists(), mode == "unshared", "{mode}");
+        let polls = if expected == "paused" {
+            "usage\nusage\n"
+        } else {
+            "usage\n"
+        };
+        assert_eq!(kit.polls(), polls, "{mode}");
+        let spent = kit.run(&["usage"], 0)["spent"].clone();
+        assert_eq!(spent["here"], 1);
+        assert_eq!(spent["agy"].as_u64(), (mode == "unshared").then_some(1));
+    }
 }
 
 #[test]

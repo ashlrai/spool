@@ -1,7 +1,8 @@
 mod handoff;
+mod refresh;
 
 use crate::{
-    feedback, health,
+    feedback, health, pace,
     spec::*,
     store::*,
     transport::{invoke, worker},
@@ -73,6 +74,7 @@ pub struct Choice {
     pub learning: Option<serde_json::Value>,
     pub learn_retries: bool,
     pub next_reset: Option<u64>,
+    pub pace: Option<pace::Pace>,
     pub action: String,
     pub policy: String,
     pub excluded: Map<String>,
@@ -168,8 +170,8 @@ impl Engine<'_> {
         Ok(())
     }
 
-    // Shared by deterministic scheduling and the optional local history
-    // tie-breaker. Never let an estimate outrank earlier expiring work.
+    // Keep the first clock change distinct from the all-in routing deadline.
+    // The forecast and meter wakeups still care about every reset.
     pub(crate) fn deadline(&self, action: &Action, ledger: &Ledger, at: u64) -> Option<u64> {
         let uses = || action.readers.iter().chain([&action.writer]);
         uses()
@@ -177,9 +179,29 @@ impl Engine<'_> {
             .min()
     }
 
+    pub(crate) fn update_choice(
+        &self,
+        choice: &mut Choice,
+        name: String,
+        ledger: &Ledger,
+        at: u64,
+    ) {
+        let action = &self.pool.actions[&name];
+        choice.next_reset = self.deadline(action, ledger, at);
+        choice.pace = self
+            .permissions
+            .all_in
+            .then(|| pace::action(self.pool, ledger, at, action));
+        choice.action = name;
+    }
+
     fn priority(&self, action: &Action, ledger: &Ledger, at: u64) -> (bool, u64, bool) {
         let uses = || action.readers.iter().chain([&action.writer]);
-        let deadline = self.deadline(action, ledger, at);
+        let deadline = if self.permissions.all_in {
+            pace::action(self.pool, ledger, at, action).spend_by
+        } else {
+            self.deadline(action, ledger, at)
+        };
         let included = uses().any(|key| {
             matches!(
                 self.pool.groups[&self.pool.resources[key].group]
@@ -224,9 +246,61 @@ impl Engine<'_> {
                 json!({"history_sha256":rank.digest,"evidence":rank.evidence,
                 "default_action":choice.action,"preferred":rank.preferred}),
             );
-            choice.action = rank.preferred;
+            self.update_choice(choice, rank.preferred, ledger, at);
         }
         Ok(())
+    }
+
+    // Within the same billing class, effective deadline and cost, put
+    // useful work on the route with the largest target for this hour. A
+    // scoped model can also draw down a second allowance ending then.
+    // Learned preferences and peer scarcity can still displace this choice.
+    fn pace_tie<'a>(
+        &'a self,
+        default: &'a String,
+        excluded: &Map<String>,
+        ledger: &Ledger,
+        at: u64,
+    ) -> &'a String {
+        let pool = self.pool;
+        let Some(first) = pool
+            .actions
+            .get(default)
+            .filter(|_| !excluded.contains_key(default))
+        else {
+            return default;
+        };
+        let billing = |a: &Action| &pool.groups[&pool.resources[&a.writer].group].billing;
+        if !self.permissions.all_in
+            || !first.readers.is_empty()
+            || !matches!(billing(first).as_str(), "subscription" | "credit")
+        {
+            return default;
+        }
+        let start = pace::action(pool, ledger, at, first);
+        let Some(end) = start.spend_by else {
+            return default;
+        };
+        let mut best = default;
+        let mut score = (start.next_hour, start.expiring_windows);
+        for (id, a) in &pool.actions {
+            if id == default
+                || excluded.contains_key(id)
+                || !a.readers.is_empty()
+                || billing(a) != billing(first)
+                || a.units(pool) != first.units(pool)
+                || a.attempts(self.mission) != first.attempts(self.mission)
+            {
+                continue;
+            }
+            let candidate = pace::action(pool, ledger, at, a);
+            let other = (candidate.next_hour, candidate.expiring_windows);
+            if candidate.spend_by == Some(end) && other > score {
+                score = other;
+                best = id;
+            }
+        }
+        best
     }
 
     pub fn choose(
@@ -346,10 +420,11 @@ impl Engine<'_> {
                     )
                 })
                 .unwrap_or(&pool.default);
+            let id = self.pace_tie(id, &excluded, ledger, at);
             (
                 id.clone(),
                 hash(&if self.permissions.all_in {
-                    "all-in-v1"
+                    "all-in-v2"
                 } else {
                     "earliest-reset-v1"
                 })?,
@@ -366,6 +441,10 @@ impl Engine<'_> {
             learning: None,
             learn_retries: false,
             next_reset: self.deadline(&pool.actions[&name], ledger, at),
+            pace: self
+                .permissions
+                .all_in
+                .then(|| pace::action(pool, ledger, at, &pool.actions[&name])),
             action: name,
             policy: revision,
             excluded,
@@ -591,6 +670,9 @@ impl Engine<'_> {
             l.pending.remove(&rec.id);
             Ok(())
         })?;
+        if role == "reader" || ids.iter().all(|id| !rec.replies.contains_key(id)) {
+            self.refresh_shared(rec, step, keys)?;
+        }
         Ok(ids
             .iter()
             .filter_map(|id| rec.replies.get(id).cloned())
@@ -694,6 +776,9 @@ impl Engine<'_> {
             "input_sha256":record.input_sha256, "excluded":c.excluded,
             "live":record.live, "observations":c.observations
         });
+        if let Some(pace) = c.pace {
+            plan["pace"] = json!(pace);
+        }
         if c.learn_retries {
             plan["learn_retries"] = json!(true);
         }
@@ -782,6 +867,7 @@ impl Engine<'_> {
                 continue;
             }
             self.verify_inputs()?;
+            let units_before = rec.units;
             let Some(reply) = self.attempt(&dir, &mut rec, step)? else {
                 break;
             };
@@ -828,6 +914,9 @@ impl Engine<'_> {
             rec.event(&dir, "check", detail)?;
             if passed {
                 break;
+            }
+            if step < attempts && rec.units > units_before {
+                self.refresh_after_check(&rec, step)?;
             }
         }
         Ok(rec)

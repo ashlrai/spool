@@ -1,0 +1,311 @@
+//! Account snapshots and workers are synthetic. No collectors or providers run here.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+struct Fleet {
+    root: tempfile::TempDir,
+    at: u64,
+    pool: Value,
+}
+
+impl Fleet {
+    fn new() -> Self {
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let root = tempfile::tempdir().unwrap();
+        let log = root.path().join("calls");
+        let command =
+            r#"echo "$@" >> "$0"; cat >/dev/null; echo '{"brief":"fix","edits":{"code":"fixed"}}'"#;
+        let worker = |name| {
+            json!({"command":["sh","-c",command,log,name],"group":name,
+            "probe":true,"units":1,"context_bytes":8192})
+        };
+        let observed = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+        let pool = json!({
+            "version":1,"default":"a",
+            "groups":{
+                "a":{"billing":"subscription","slots":1,"limit":100,"windows":["short","week"]},
+                "b":{"billing":"subscription","slots":1,"limit":100,"windows":["hour"]}
+            },
+            "windows":{"short":observed,"week":observed,"hour":observed},
+            "resources":{"a":worker("a"),"b":worker("b")},
+            "actions":{"a":{"writer":"a"},"b":{"writer":"b"}}
+        });
+        let mission = json!({"version":1,"family":"fix","goal":"repair","root":".",
+            "files":["code"],"writable":["code"],"timeout_ms":5000,"budget":1,
+            "verify":["sh","-c","grep -qx fixed code"]});
+        fs::write(root.path().join("code"), "broken").unwrap();
+        fs::write(root.path().join("job.json"), mission.to_string()).unwrap();
+        Self { root, at, pool }
+    }
+
+    fn tied_deadlines() -> Self {
+        let mut f = Self::new();
+        let periodic = |limit, seconds| json!({"kind":"periodic","limit":limit,"anchor":f.at,"seconds":seconds});
+        f.pool["windows"] = json!({
+            "short":periodic(40,300),"week":periodic(2,3500),"hour":periodic(3,3500)
+        });
+        f
+    }
+
+    fn cli(&self, args: &[&str]) -> Value {
+        fs::write(self.root.path().join("pool.json"), self.pool.to_string()).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.root.path())
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if args == ["observe"] {
+            let sample = json!({"version":1,"observed_at":self.at,"windows":{
+                "short":{"remaining_bps":4000,"reset_at":self.at+300},
+                "week":{"remaining_bps":100,"reset_at":self.at+604800},
+                "hour":{"remaining_bps":8000,"reset_at":self.at+3500}
+            }});
+            write!(child.stdin.take().unwrap(), "{sample}").unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+}
+
+#[test]
+fn all_in_plan_and_queue_prefer_the_earliest_binding_balance() {
+    let f = Fleet::new();
+    f.cli(&["observe"]);
+    let ordinary = f.cli(&["plan", "job.json", "--allow", "subscription"]);
+    assert_eq!(ordinary["action"], "a");
+    let plan = f.cli(&["plan", "job.json", "--all-in"]);
+    assert_eq!(plan["action"], "b");
+    assert_eq!(plan["next_reset"], f.at + 3500);
+    let report = f.cli(&["usage", "--pace"]);
+    let pace = &report["pace"];
+    assert_eq!(plan["pace"], pace["actions"]["b"]);
+    assert_eq!(plan["pace"]["funded"], 80);
+    assert_eq!(plan["pace"]["next_hour"], 80);
+    assert_eq!(pace["workers"]["a"]["funded"], 1);
+    assert_eq!(pace["workers"]["a"]["spend_by"], f.at + 604800);
+    assert_eq!(pace["workers"]["a"]["limiting_windows"], json!(["week"]));
+    assert_eq!(pace["workers"]["a"]["next_hour"], 1);
+    assert_eq!(pace["workers"]["a"], pace["actions"]["a"]);
+    assert!(f.cli(&["usage"]).get("pace").is_none());
+    assert!(!f.root.path().join("calls").exists());
+
+    f.cli(&["queue", "add", "job.json", "--id", "repair"]);
+    let work = f.cli(&["queue", "work", "--all-in", "--jobs", "1"]);
+    assert_eq!(work["counts"], json!({"verified":1}));
+    assert_eq!(work["jobs"][0]["writer"], "b");
+    assert_eq!(
+        fs::read_to_string(f.root.path().join("calls")).unwrap(),
+        "b\n"
+    );
+    let after = f.cli(&["usage", "--pace"]);
+    assert_eq!(after["spent"], json!({"b":1}));
+    assert_eq!(after["pace"]["workers"]["b"]["funded"], 79);
+    assert_eq!(after["pace"]["actions"]["a"]["funded"], 1);
+}
+
+#[test]
+fn hard_expiry_clips_the_binding_deadline_but_preserves_raw_next_reset() {
+    for grant in [false, true] {
+        let mut f = Fleet::new();
+        f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1200);
+        if grant {
+            f.pool["windows"]["grant"] = json!({"kind":"expires","limit":90,"expires_at":f.at+600});
+            f.pool["resources"]["a"]["windows"] = json!(["grant"]);
+        }
+        f.cli(&["observe"]);
+        let plan = f.cli(&["plan", "job.json", "--all-in"]);
+        assert_eq!(plan["action"], "a");
+        assert_eq!(plan["next_reset"], f.at + 300);
+        assert_eq!(
+            plan["pace"]["spend_by"],
+            f.at + if grant { 600 } else { 1200 }
+        );
+        assert_eq!(plan["pace"]["limiting_windows"], json!(["week"]));
+        assert_eq!(plan["pace"]["expiring_windows"], usize::from(grant));
+        assert_eq!(plan["pace"]["next_hour"], 1);
+        assert!(!f.root.path().join("calls").exists());
+    }
+}
+
+#[test]
+fn aliases_share_group_and_window_costs_without_charging_inherited_windows_twice() {
+    let mut f = Fleet::new();
+    // Two aliases share 19 group units, 19 short units and 18 weekly units.
+    // The writer alone spends scoped units. The second reader uses another group.
+    let periodic =
+        |limit, seconds| json!({"kind":"periodic","limit":limit,"anchor":f.at,"seconds":seconds});
+    f.pool["windows"] = json!({
+        "week":periodic(18,604800),"short":periodic(19,300),"scoped":periodic(12,7900)
+    });
+    f.pool["groups"]["a"]["limit"] = json!(19);
+    f.pool["groups"]["b"] = json!({"billing":"local","slots":1,"limit":3});
+    f.pool["resources"]["alias"] = f.pool["resources"]["a"].clone();
+    f.pool["resources"]["alias"]["units"] = json!(2);
+    f.pool["resources"]["alias"]["windows"] = json!(["short"]);
+    f.pool["resources"]["a"]["units"] = json!(3);
+    f.pool["resources"]["a"]["windows"] = json!(["week", "scoped"]);
+    f.pool["resources"]["off"] = f.pool["resources"]["b"].clone();
+    f.pool["resources"]["off"]["disabled"] = json!(true);
+    f.pool["actions"]["team"] = json!({"readers":["alias","b"],"writer":"a"});
+    f.pool["actions"]["disabled"] = json!({"readers":["off"],"writer":"a"});
+    let report = f.cli(&["usage", "--pace"]);
+    let pace = &report["pace"];
+    assert!(pace["workers"].get("off").is_none());
+    assert!(pace["actions"].get("disabled").is_none());
+    let team = &pace["actions"]["team"];
+    assert_eq!(team["funded"], 3);
+    assert_eq!(team["limiting_groups"], json!(["a", "b"]));
+    assert_eq!(team["limiting_windows"], json!(["short", "week"]));
+    assert_eq!(team["spend_by"], f.at + 604800);
+    assert_eq!(team["next_hour"], 1);
+    let writer = &pace["workers"]["a"];
+    assert_eq!(writer["funded"], 4);
+    assert_eq!(writer["limiting_groups"], json!([]));
+    assert_eq!(writer["limiting_windows"], json!(["scoped"]));
+    assert_eq!(writer["spend_by"], f.at + 7900);
+    assert_eq!(writer["next_hour"], 2);
+    assert_eq!(pace["workers"]["alias"]["funded"], 9);
+    let local = &pace["workers"]["b"];
+    assert_eq!(local["funded"], 3);
+    assert_eq!(local["limiting_groups"], json!(["b"]));
+    assert_eq!(local["limiting_windows"], json!([]));
+    assert_eq!(local.get("spend_by"), Some(&Value::Null));
+    assert_eq!(local.get("next_hour"), Some(&Value::Null));
+    assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
+fn missing_observations_have_no_usable_deadline_even_with_a_hard_expiry() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
+    let report = f.cli(&["usage", "--pace"]);
+    let a = &report["pace"]["actions"]["a"];
+    assert_eq!(a["funded"], 0);
+    assert_eq!(a["limiting_windows"], json!(["short", "week"]));
+    assert_eq!(a.get("spend_by"), Some(&Value::Null));
+    assert_eq!(a.get("next_hour"), Some(&Value::Null));
+    assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
+fn equal_deadlines_favor_more_calls_due_this_hour_and_batch_projects_the_debit() {
+    let f = Fleet::tied_deadlines();
+    let usage = f.cli(&["usage", "--pace"]);
+    let actions = &usage["pace"]["actions"];
+    assert_eq!(actions["a"]["spend_by"], f.at + 3500);
+    assert_eq!(actions["b"]["spend_by"], f.at + 3500);
+    assert_eq!(actions["a"]["next_hour"], 2);
+    assert_eq!(actions["b"]["next_hour"], 3);
+    assert_eq!(f.cli(&["plan", "job.json", "--all-in"])["action"], "b");
+
+    // With one job per wave, B is free again after its projected debit.
+    // At two calls each, the policy falls back to the default A.
+    let jobs = json!({"version":1,"jobs":[
+        {"id":"first","mission":"job.json"},{"id":"second","mission":"job.json"}
+    ]});
+    fs::write(f.root.path().join("batch.json"), jobs.to_string()).unwrap();
+    let report = f.cli(&[
+        "batch",
+        "batch.json",
+        "--id",
+        "check",
+        "--plan",
+        "--all-in",
+        "--jobs",
+        "1",
+    ]);
+    assert_eq!(report["jobs"][0]["action"], "b");
+    assert_eq!(report["jobs"][0]["next_reset"], f.at + 3500);
+    assert_eq!(report["jobs"][1]["action"], "a");
+    assert_eq!(report["jobs"][1]["next_reset"], f.at + 300);
+    assert_eq!(report["dispatched"], false);
+    assert_eq!(f.cli(&["usage", "--pace"])["pace"], usage["pace"]);
+    assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
+fn a_stopped_writer_hands_off_to_the_higher_hourly_target() {
+    let mut f = Fleet::tied_deadlines();
+    f.pool["groups"]["first"] = json!({"billing":"subscription","slots":1,"limit":10,
+        "expires_at":f.at+60});
+    let command = r#"echo first >> "$0"; cat >/dev/null; echo '{"version":1,"status":"quota_paused"}'; exit 75"#;
+    f.pool["resources"]["first"] = json!({"command":["sh","-c",command,f.root.path().join("calls")],
+        "group":"first","probe":true,"units":1,"context_bytes":8192});
+    f.pool["actions"]["first"] = json!({"writer":"first"});
+    let job = f.root.path().join("job.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&job).unwrap()).unwrap();
+    mission["budget"] = json!(2);
+    fs::write(job, mission.to_string()).unwrap();
+    let run = f.cli(&["run", "job.json", "--id", "takeover", "--all-in"]);
+    assert_eq!(run["status"], "verified");
+    assert_eq!(run["handoffs"], 1);
+    assert_eq!(
+        fs::read_to_string(f.root.path().join("calls")).unwrap(),
+        "first\nb\n"
+    );
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"first":1,"b":1}));
+}
+
+#[test]
+fn at_equal_hourly_targets_an_alias_can_use_a_second_expiring_allowance() {
+    let mut f = Fleet::tied_deadlines();
+    f.pool["resources"]["b"]["group"] = json!("a");
+    f.pool["resources"]["b"]["windows"] = json!(["hour"]);
+    let usage = f.cli(&["usage", "--pace"]);
+    let actions = &usage["pace"]["actions"];
+    for key in ["a", "b"] {
+        assert_eq!(actions[key]["next_hour"], 2);
+        assert_eq!(actions[key]["spend_by"], f.at + 3500);
+    }
+    assert_eq!(actions["a"]["expiring_windows"], 1);
+    assert_eq!(actions["b"]["expiring_windows"], 2);
+    let plan = f.cli(&["plan", "job.json", "--all-in"]);
+    assert_eq!(plan["action"], "b");
+    assert_eq!(plan["pace"], actions["b"]);
+    assert_eq!(
+        f.cli(&["plan", "job.json", "--allow", "subscription"])["action"],
+        "a"
+    );
+    assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
+fn peer_substitution_replaces_raw_reset_and_pace_in_the_durable_plan() {
+    let f = Fleet::tied_deadlines();
+    let plan = f.cli(&["plan", "job.json", "--all-in"]);
+    assert_eq!(plan["action"], "b");
+    assert_eq!(plan["next_reset"], f.at + 3500);
+    let before = f.cli(&["usage", "--pace"]);
+    let mut narrow: Value =
+        serde_json::from_slice(&fs::read(f.root.path().join("job.json")).unwrap()).unwrap();
+    narrow["allow_resources"] = json!(["b"]);
+    narrow["goal"] = json!("only b");
+    fs::write(f.root.path().join("narrow.json"), narrow.to_string()).unwrap();
+    f.cli(&["queue", "add", "job.json", "--id", "flex"]);
+    f.cli(&["queue", "add", "narrow.json", "--id", "narrow"]);
+    let work = f.cli(&["queue", "work", "--all-in", "--jobs", "2"]);
+    assert_eq!(work["counts"], json!({"verified":2}));
+    assert_eq!(work["jobs"][0]["writer"], "a");
+    assert_eq!(work["jobs"][1]["writer"], "b");
+    let record: Value = serde_json::from_slice(
+        &fs::read(f.root.path().join(".spool/runs/q-flex/record.json")).unwrap(),
+    )
+    .unwrap();
+    let event = &record["events"][0]["detail"];
+    assert_eq!(event["action"], "a");
+    assert_eq!(event["next_reset"], f.at + 300);
+    assert_eq!(event["pace"]["spend_by"], plan["pace"]["spend_by"]);
+    assert_eq!(event["pace"], before["pace"]["actions"]["a"]);
+}

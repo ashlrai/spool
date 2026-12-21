@@ -17,6 +17,79 @@ fn countdown(seconds: u64) -> String {
     }
 }
 
+fn pace_table(text: &mut String, pace: &Value, now: u64) {
+    let start = text.len();
+    for (key, heading, unit) in [
+        ("workers", "Worker", "Calls"),
+        ("actions", "Team action", "Attempts"),
+    ] {
+        let Some(entries) = pace[key].as_object() else {
+            continue;
+        };
+        // A solo action would repeat its writer's capacity.
+        let mut rows: Vec<_> = entries
+            .iter()
+            .filter(|(_, row)| key == "workers" || row["workers"].as_u64().is_some_and(|n| n > 1))
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        rows.sort_by_key(|(id, row)| {
+            let by = row["spend_by"].as_u64();
+            (by.is_none(), by, *id)
+        });
+        let width = rows.iter().map(|(id, _)| id.len()).fold(12, usize::max);
+        write!(
+            text,
+            "\n\n{heading:width$}  {unit:>8}  Next hour  Time left  Free slots  Limited by"
+        )
+        .unwrap();
+        for (id, row) in rows {
+            let number = |field: &str| {
+                row[field]
+                    .as_u64()
+                    .map_or_else(|| "-".into(), |v| v.to_string())
+            };
+            let funded = number("funded");
+            let hour = number("next_hour");
+            let left = row["spend_by"]
+                .as_u64()
+                .map_or_else(|| "-".into(), |at| countdown(at.saturating_sub(now)));
+            let mut free = number("free_slots");
+            if row["paused"] == true {
+                free.push_str(" paused");
+            }
+            let mut limits = Vec::new();
+            for (field, kind) in [("limiting_windows", "window"), ("limiting_groups", "group")] {
+                if let Some(ids) = row[field].as_array() {
+                    for name in ids.iter().filter_map(Value::as_str) {
+                        limits.push(format!("{kind} {name}"));
+                    }
+                }
+            }
+            let limits = if limits.is_empty() {
+                "-".into()
+            } else {
+                limits.join(", ")
+            };
+            write!(
+                text,
+                "\n{id:width$}  {funded:>8}  {hour:>9}  {left:>9}  {free:>10}  {limits}"
+            )
+            .unwrap();
+        }
+    }
+    if text.len() == start {
+        text.push_str("\n\nNo workers or team actions to pace.");
+    } else {
+        text.push_str(
+            "\nPace estimates are overlapping upper bounds. Do not add rows.\n\
+             Next hour assumes an even pace until the deadline and rounds up.\n\
+             Worker health is unchecked.",
+        );
+    }
+}
+
 pub fn table(report: &Value) -> String {
     let now = report["as_of"].as_u64().unwrap();
     let mut rows: Vec<_> = report["windows"].as_object().unwrap().iter().collect();
@@ -97,6 +170,9 @@ pub fn table(report: &Value) -> String {
             }
         }
     }
+    if let Some(pace) = report.get("pace").filter(|p| p.is_object()) {
+        pace_table(&mut text, pace, now);
+    }
     text
 }
 
@@ -104,6 +180,52 @@ pub fn table(report: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pace_separates_calls_from_team_attempts_and_lists_shared_limits() {
+        let mut snapshot = json!({"as_of":100,"windows":{}});
+        let plain = table(&snapshot);
+        let worker = json!({"workers":1,"funded":5,"next_hour":3,"spend_by":7300,
+            "free_slots":1,"paused":false,"limiting_windows":["short","week"],
+            "limiting_groups":["shared"]});
+        snapshot["pace"] = json!({
+            "workers":{"writer":worker},
+            "actions":{"solo-alias":worker,"pair":{"workers":2,"funded":2,"next_hour":1,
+                "spend_by":7300,"free_slots":1,"paused":false,
+                "limiting_windows":["week"],"limiting_groups":[]}}
+        });
+        let text = table(&snapshot);
+        let pace = text.strip_prefix(&plain).unwrap();
+        let flat = pace.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("Worker Calls Next hour Time left Free slots Limited by"));
+        assert!(flat.contains("writer 5 3 2h 0m 1 window short, window week, group shared"));
+        assert!(flat.contains("Team action Attempts Next hour Time left Free slots Limited by"));
+        assert!(flat.contains("pair 2 1 2h 0m 1 window week"));
+        assert!(!pace.contains("solo-alias"));
+        assert!(pace.contains("overlapping upper bounds"));
+        assert!(pace.contains("health is unchecked"));
+    }
+
+    #[test]
+    fn no_pace_rows_when_workers_and_actions_are_empty() {
+        let report = json!({"as_of":100,"windows":{},"pace":{"workers":{},"actions":{}}});
+        assert!(table(&report).ends_with("No workers or team actions to pace."));
+    }
+
+    #[test]
+    fn pace_shows_pauses_and_missing_rates_without_inventing_deadlines() {
+        let output = table(&json!({"as_of":100,"windows":{},"pace":{
+            "workers":{
+                "cpu":{"workers":1,"funded":8,"next_hour":null,"spend_by":null,
+                    "free_slots":2,"paused":false,"limiting_windows":[],"limiting_groups":["local"]},
+                "quota":{"workers":1,"funded":0,"next_hour":null,"spend_by":159,
+                    "free_slots":0,"paused":true,"limiting_windows":["week"],"limiting_groups":[]}
+            },"actions":{}
+        }}));
+        let flat = output.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("quota 0 - 59s 0 paused window week cpu 8 - - 2 group local"));
+        assert!(!output.contains("Team action"));
+    }
 
     #[test]
     fn no_tracked_windows_still_reports_paused_accounts() {

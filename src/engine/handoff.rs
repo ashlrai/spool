@@ -4,6 +4,16 @@
 use super::*;
 use std::collections::BTreeSet;
 
+pub(super) fn writer_rejected(rec: &Record, key: &str, step: u8) -> bool {
+    rec.events.iter().any(|e| {
+        matches!(
+            e["event"].as_str(),
+            Some("edit_rejected" | "proposal_rejected")
+        ) && e["detail"]["step"] == step
+            && e["detail"]["worker"] == key
+    })
+}
+
 fn saved_writer(rec: &Record, step: u8) -> Result<Option<(&str, &Reply)>> {
     let prefix = format!("{step}-writer-");
     let mut saved = rec
@@ -134,15 +144,7 @@ impl Engine<'_> {
         };
         // A rejection belongs to a writer for this attempt, across all its
         // actions. Check before paying for reviews on behalf of that writer.
-        let rejected = |rec: &Record, key: &str| {
-            rec.events.iter().any(|e| {
-                matches!(
-                    e["event"].as_str(),
-                    Some("edit_rejected" | "proposal_rejected")
-                ) && e["detail"]["step"] == step
-                    && e["detail"]["worker"] == key
-            })
-        };
+        let rejected = |rec: &Record, key: &str| writer_rejected(rec, key, step);
         let mut pending_team = false;
         if !missing.is_empty()
             && !rejected(rec, &initial.writer)
@@ -224,11 +226,12 @@ impl Engine<'_> {
         } else {
             None
         };
-        routes.sort_by_key(|(id, a)| {
+        routes.sort_by_cached_key(|(id, a)| {
             let key = &a.writer;
             let resource = &pool.resources[key];
             let group = &pool.groups[&resource.group];
-            let deadline = ledger.usage.priority(pool, key, at);
+            let pace = pace::writer(pool, &ledger, at, key);
+            let included = matches!(group.billing.as_str(), "subscription" | "credit");
             // Prefer a fresh writer. If none fit, preserve the previous
             // preference for switching away from a consecutive repeat.
             let (fresh, alternative) = repeated
@@ -245,10 +248,11 @@ impl Engine<'_> {
                 !fresh,
                 !alternative,
                 *id != &rec.action,
-                deadline.is_none(),
-                deadline.unwrap_or(u64::MAX),
-                !matches!(group.billing.as_str(), "subscription" | "credit"),
+                pace.spend_by.is_none(),
+                pace.spend_by.unwrap_or(u64::MAX),
+                !included,
                 cost(key),
+                std::cmp::Reverse(included.then_some((pace.next_hour, pace.expiring_windows))),
             )
         });
 

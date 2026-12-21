@@ -2,7 +2,7 @@
 
 Give Spool a backlog of useful engineering jobs and let it draw down
 expiring allowances across enabled accounts. All-in mode sets the target
-reserve to zero. It favors the earliest reset or grant expiry and can
+reserve to zero. It favors the earliest effective deadline and can
 move a paused edit to another writer. It stops when there is no eligible
 work. It never generates filler requests to hit a percentage.
 
@@ -22,7 +22,7 @@ you've signed in to and the dashboard windows you can verify.
 ```sh
 spool init work --all-in --track codex,grok,claude-web,duet,openai,anthropic --connect codex
 cd work
-spool usage --refresh --table
+spool usage --refresh --pace --table
 spool plan mission.json --all-in --live
 ```
 
@@ -102,6 +102,28 @@ For one mission use `spool run mission.json --id fix --all-in --live`
 and `spool resume mission.json --id fix --all-in --live`. Explicit action
 pins and fixed experiments keep their original scope. Use automatic routing
 for all-in jobs. A finished run never gains a new dispatch on resume.
+
+## Which account goes first
+
+All-in routing compares the [effective deadlines](usage.md#plan-the-next-hour)
+of eligible actions. A nearly empty weekly allowance can make a short
+reset irrelevant. A hard expiry still takes priority if it comes sooner.
+At the same deadline, Spool favors routes that use included subscriptions
+or credits. It then considers the default, cost and action ID.
+
+For otherwise equivalent solo routes of the same billing class, unit
+cost and attempt limit, a larger target for the next hour can break
+the tie. At equal targets a model that draws on an additional window
+ending then gets priority. A learned preference or a queued job that
+needs a specific worker can still change placement. The targets never
+limit throughput or authorize new work.
+
+After a reader finishes or a writer confirms a stop, Spool rechecks
+collectors when another eligible writer shares the charged allowance.
+It also rechecks affected accounts after a failed verification when
+there is budget for another attempt. A failed reading blocks the
+affected route. Passive meters need their own updates. These checks
+leave completed replies and existing charges intact.
 
 ## What a handoff preserves
 

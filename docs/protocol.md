@@ -22,6 +22,10 @@ spool trace another
 The default pool is `pool.json`. Pass `--pool PATH` to select another.
 Normal output is one JSON object. Trace emits one JSON object per event.
 `usage --watch` emits one object per poll. Add `--table` for text output.
+`usage --pace` adds [worker and action estimates](usage.md#plan-the-next-hour).
+An all-in `plan` and its saved plan event include `pace` for the selected
+action. `next_reset` remains the earliest clock change across all its
+windows. Use `pace.spend_by` for the effective routing deadline.
 Patch prints a Git diff and may contain private source.
 Exit 0 indicates command success. Check a run's `status` before using it.
 Exit 1 indicates a failed, blocked, paused, uncertain or abandoned result. Exit 2 indicates
