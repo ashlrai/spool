@@ -321,28 +321,41 @@ impl Record {
         save(&dir.join("record.json"), self)
     }
 
-    pub fn summary(&self, dir: &Path) -> Result<Value> {
+    pub(crate) fn check_candidate(&self, dir: &Path) -> Result<()> {
         if let Some(expected) = &self.candidate_sha256 {
             ensure!(
                 tree_hash(&dir.join("candidate"))? == *expected,
                 "verified candidate has changed"
             );
         }
+        Ok(())
+    }
+
+    pub fn summary(&self, dir: &Path) -> Result<Value> {
+        self.check_candidate(dir)?;
         Ok(self.metadata(dir))
     }
 
-    fn metadata(&self, dir: &Path) -> Value {
+    // A reserved successor counts as a handoff, but becomes the responding
+    // writer only when its reply has been committed to the run.
+    pub(crate) fn route(&self) -> (Option<&str>, u64) {
         let writer = self
             .events
             .iter()
             .rev()
             .find(|e| e["event"] == "reply" && e["detail"]["role"] == "writer")
-            .and_then(|e| e["detail"]["worker"].as_str());
+            .and_then(|e| e["detail"]["worker"].as_str())
+            .filter(|id| identifier(id).is_ok());
         let handoffs = self
             .events
             .iter()
             .filter(|e| e["event"] == "handoff")
             .count();
+        (writer, handoffs as u64)
+    }
+
+    fn metadata(&self, dir: &Path) -> Value {
+        let (writer, handoffs) = self.route();
         let mut out = json!({"run":self.id, "status":self.status,"all_in":self.all_in(),"writer":writer,"handoffs":handoffs, "units":self.units, "action":self.action, "live":self.live,
             "input_sha256":self.input_sha256,"policy_sha256":self.policy_sha256,"pool_sha256":self.pool_sha256,
             "candidate_sha256":self.candidate_sha256,

@@ -31,12 +31,18 @@ with (root / "calls").open("a") as log:
     print(job, name, file=log)
 assert req["files"]["code"] == "PRIVATE_SOURCE_" + job + "\n"
 (root / (job + ".started")).touch()
-if job in ("hold", "interrupted"):
+lost_backup = job == "study-loss" and name == "b"
+if lost_backup:
+    (root / "backup.started").touch()
+if job in ("hold", "interrupted") or lost_backup:
     deadline = time.monotonic() + 15
     while not (root / "release").exists():
         if time.monotonic() > deadline:
             sys.exit(3)
         time.sleep(0.02)
+if lost_backup:
+    print('{"version":1,"status":"uncertain","stage":"terminal"}')
+    sys.exit(70)
 if name in ("s", "t") and job.startswith("quota") and not (root / (job + ".paused")).exists():
     (root / (job + ".paused")).touch()
     print('{"version":1,"status":"quota_paused"}')
@@ -704,6 +710,82 @@ fn terminal_and_uncertain_outcomes_are_never_dispatched_again() {
     q.status("lost", "abandoned", 1);
     q.json(&["work"]);
     assert_eq!(q.calls(), "lost b\nbad a\n");
+}
+
+#[test]
+fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
+    let q = Queue::new();
+    q.define("study-loss", &["a", "b"]);
+    let path = q.root().join("study-loss/m.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    mission["budget"] = json!(3);
+    mission["attempts"] = json!(3);
+    fs::write(path, mission.to_string()).unwrap();
+    q.json(&["add", "study-loss/m.json", "--id", "study-loss"]);
+    let work = ["work", "--all-in", "--learn"];
+    let (running, report) = thread::scope(|scope| {
+        let drain = scope.spawn(|| q.json(&work));
+        q.wait("backup.started");
+        let running = q.json(&["status", "study-loss"]);
+        fs::write(q.root().join("release"), "").unwrap();
+        (running, drain.join().unwrap())
+    });
+    let raw = |args: &[&str], code| {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(q.root())
+            .args(["--pool", "fleet.json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("PRIVATE_"));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let held = q.json(&["status", "study-loss"]);
+    let run = raw(&["status", "q-study-loss"], 1);
+    let receipt = q.root().join(".spool/queue/jobs/study-loss/receipt.json");
+    let stored: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    assert_eq!(stored["status"], "uncertain");
+    assert_eq!(held["reason"], "unconfirmed_dispatch");
+    assert_eq!(held["stage"], "terminal");
+    assert_eq!(held["status"], "uncertain");
+    assert_eq!(held["pending"], true);
+    q.invoke(&["retry", "study-loss"], 2);
+    assert_eq!(q.json(&work)["finished"], 0);
+    // The synthetic backup has exited. Settlement retains all three debits.
+    raw(&["settle", "q-study-loss", "--workers-stopped"], 0);
+    let settled = q.json(&["status", "study-loss"]);
+    let final_run = raw(&["status", "q-study-loss"], 1);
+    // Older consumers left these fields empty on uncertain receipts. Even
+    // after settlement, the bound run still has the confirmed reply.
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    legacy["writer"] = Value::Null;
+    legacy["handoffs"] = json!(0);
+    fs::write(&receipt, legacy.to_string()).unwrap();
+    let recovered = q.json(&["status", "study-loss"]);
+    for row in [&settled, &recovered, &final_run] {
+        assert_eq!(row["status"], "abandoned");
+        assert_eq!(row["pending"], false);
+    }
+    assert_eq!(q.json(&work)["finished"], 0);
+    assert_eq!(q.calls(), "study-loss a\nstudy-loss a\nstudy-loss b\n");
+    assert_eq!(raw(&["usage"], 0)["spent"], json!({"a":2,"b":1}));
+    assert_eq!(running["status"], "running");
+    assert_eq!(running["pending"], true);
+    for row in [
+        &run,
+        &held,
+        &stored,
+        &report["jobs"][0],
+        &final_run,
+        &settled,
+        &recovered,
+        &running,
+    ] {
+        assert_eq!(row["units"], 3, "{row}");
+        assert_eq!(row["handoffs"], 1, "{row}");
+        assert_eq!(row["writer"], "a", "{row}");
+    }
 }
 
 #[test]

@@ -647,6 +647,8 @@ fn diagnostic_after_a_rejected_proposal_holds_the_second_dispatch_without_replay
     for item in [&entry, &run, &report["jobs"][0]] {
         assert_eq!(item["status"], "uncertain");
         assert_eq!(item["stage"], "proposal_json");
+        assert_eq!(item["handoffs"], 1);
+        assert!(item["writer"].is_null());
         assert_eq!(item["pending"], true);
         assert_eq!(item["units"], 3);
     }
@@ -664,12 +666,49 @@ fn diagnostic_after_a_rejected_proposal_holds_the_second_dispatch_without_replay
         json!({"cpu":1,"first":1,"second":1})
     );
     f.cli(&["settle", "q-test", "--workers-stopped"], 0);
-    assert!(
-        f.cli(&["queue", "status", "test"], 0)
-            .get("stage")
-            .is_none()
-    );
-    assert!(f.cli(&["status", "q-test"], 1).get("stage").is_none());
+    for row in [
+        f.cli(&["queue", "status", "test"], 0),
+        f.cli(&["status", "q-test"], 1),
+    ] {
+        assert_eq!(row["status"], "abandoned");
+        assert_eq!(row["handoffs"], 1);
+        assert!(row["writer"].is_null());
+        assert!(row.get("stage").is_none());
+    }
+}
+
+#[test]
+fn a_displaced_checkpoint_cannot_supply_a_writer_stage_or_handoff() {
+    let f = Fixture::repeated_solo();
+    fs::write(f.dir.path().join("backup"), UNKNOWN).unwrap();
+    f.cli(&["queue", "add", "mission.json", "--id", "test"], 0);
+    let shift = ["queue", "work", "--all-in"];
+    f.cli(&shift, 0);
+    let path = f.dir.path().join(".spool/runs/q-test/record.json");
+    let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for field in ["batch_sha256", "input_sha256", "pool_sha256", "action"] {
+        let mut replaced = original.clone();
+        replaced[field] = json!("unrelated");
+        replaced["events"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"event":"handoff"}));
+        for event in replaced["events"].as_array_mut().unwrap() {
+            if event["event"] == "reply" {
+                event["detail"]["worker"] = json!("wrong");
+            }
+        }
+        fs::write(&path, replaced.to_string()).unwrap();
+        let row = f.cli(&["queue", "status", "test"], 0);
+        assert_eq!(row["status"], "uncertain");
+        assert_eq!(row["pending"], true);
+        assert_eq!(row["units"], 3);
+        assert_eq!(row["handoffs"], 1);
+        assert_eq!(row["writer"], "primary");
+        assert!(row.get("stage").is_none());
+    }
+    assert_eq!(f.cli(&shift, 0)["finished"], 0);
+    assert_eq!(f.calls(), "primary\nprimary\nbackup\n");
 }
 
 #[test]

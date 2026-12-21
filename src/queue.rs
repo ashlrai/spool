@@ -113,6 +113,21 @@ struct Entry {
 }
 
 impl Entry {
+    fn matches_record(&self, rec: &Record) -> bool {
+        self.binding.is_some()
+            && rec.id == self.run
+            && rec.batch_sha256 == self.binding
+            && rec.input_sha256 == self.identity.input_sha256
+            && rec.pool_sha256 == self.identity.pool_sha256
+            && Some(&rec.action) == self.action.as_ref()
+    }
+
+    fn update_route(&mut self, rec: &Record) {
+        let (writer, handoffs) = rec.route();
+        self.writer = writer.map(str::to_owned);
+        self.handoffs = handoffs;
+    }
+
     fn resumable(&self) -> bool {
         matches!(
             self.status,
@@ -234,13 +249,16 @@ impl Queue<'_> {
             e.id == id && e.run == format!("q-{id}") && e.identity.version == 1,
             "invalid submission"
         );
-        if e.status == Status::Uncertain
+        // Older consumers saved an uncertain receipt before projecting the
+        // last route. Settlement updates the run and ledger only. Rebuild
+        // the view in memory without rewriting receipts or reviving a job.
+        if matches!(e.status, Status::Uncertain | Status::Abandoned)
             && let Ok(rec) = read::<Record>(&run_dir(self.state, &e.run)?.join("record.json"))
+            && e.matches_record(&rec)
             && rec.status == "abandoned"
-            && rec.id == e.run
-            && rec.batch_sha256 == e.binding
             && !Ledger::load(self.state)?.pending.contains_key(&e.run)
         {
+            e.update_route(&rec);
             e.status = Status::Abandoned;
             e.reason = None;
         }
@@ -288,7 +306,12 @@ impl Queue<'_> {
             let dir = run_dir(self.state, &e.run)?;
             let record = read::<Record>(&dir.join("record.json"))
                 .ok()
-                .filter(|r| r.id == e.run && r.batch_sha256 == e.binding && e.binding.is_some());
+                .filter(|r| e.matches_record(r));
+            if let Some(rec) = &record {
+                let (writer, handoffs) = rec.route();
+                view["writer"] = json!(writer);
+                view["handoffs"] = json!(handoffs);
+            }
             if let Some(hold) = pending {
                 view["units"] = json!(hold.total_units);
                 if !record.as_ref().is_some_and(|r| hold.confirmed(r)) {

@@ -197,29 +197,26 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     let ledger = Ledger::load(engine.state)?;
     let pending = ledger.pending.get(&e.run);
     let record = read::<Record>(&dir.join("record.json"));
+    let bound = record.as_ref().ok().filter(|rec| {
+        e.matches_record(rec)
+            && rec.all_in() == options.permissions.all_in
+            && rec.live == options.permissions.live
+    });
+    if let Some(rec) = bound {
+        e.update_route(rec);
+    }
     if let Some(r) = pending {
+        // The ledger remains authoritative even when the checkpoint is
+        // missing, displaced or stops just after a handoff.
         e.units = r.total_units;
-        if !record.as_ref().is_ok_and(|rec| r.confirmed(rec)) {
+        if !bound.is_some_and(|rec| r.confirmed(rec)) {
             e.set(Status::Uncertain, Some("unconfirmed_dispatch"));
             return Ok(());
         }
     }
-    let rec = record?;
-    ensure!(
-        rec.id == e.run
-            && rec.batch_sha256 == e.binding
-            && e.binding.is_some()
-            && rec.pool_sha256 == e.identity.pool_sha256
-            && rec.input_sha256 == e.identity.input_sha256
-            && Some(&rec.action) == e.action.as_ref()
-            && rec.all_in() == options.permissions.all_in
-            && rec.live == options.permissions.live,
-        "checkpoint mismatch"
-    );
+    let rec = bound.context("checkpoint mismatch")?;
     e.units = rec.units;
-    let summary = rec.summary(&dir)?;
-    e.writer = summary["writer"].as_str().map(str::to_owned);
-    e.handoffs = summary["handoffs"].as_u64().unwrap_or_default();
+    rec.check_candidate(&dir)?;
     e.candidate_sha256 = rec.candidate_sha256.clone();
     let status = match rec.status.as_str() {
         "verified" => Status::Verified,
@@ -239,12 +236,12 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     e.set(status, reason);
     // A telemetry storage error cannot void a verified repair or cause replay.
     if options.learn && matches!(status, Status::Verified | Status::Failed) {
-        match outcomes::record(engine.state, engine.pool, engine, &rec) {
+        match outcomes::record(engine.state, engine.pool, engine, rec) {
             Ok(accepted) => e.evidence_recorded = accepted,
             Err(_) => e.reason = Some("history_write_failed".into()),
         }
         if options.permissions.all_in {
-            match outcomes::recovery::record(engine, &rec) {
+            match outcomes::recovery::record(engine, rec) {
                 Ok(true) => e.recovery_recorded = Some(true),
                 Ok(false) => {}
                 Err(_) => e.reason = Some("recovery_write_failed".into()),
