@@ -16,7 +16,7 @@ pub struct Options {
     /// Accept arrivals and reconsider blocked work for this long, then drain in-flight jobs.
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800))]
     for_seconds: u64,
-    /// Refresh meters on initial placement, after spending and every minute with work.
+    /// Refresh relevant meters on placement, after spending, at resets and once a minute.
     #[arg(long)]
     refresh: bool,
     /// Learn from terminal queue outcomes and break ties when all routes have enough evidence.
@@ -69,6 +69,60 @@ impl Task {
             entry,
             staged: None,
         })
+    }
+
+    // Select meters without probing or requiring a positive balance. The
+    // engine still performs all admission checks against the refreshed ledger.
+    fn meter_keys(&self, pool: &Pool, permissions: &Permissions) -> Result<BTreeSet<String>> {
+        let m = &self.mission;
+        let minimum = |role, writable| {
+            serde_json::to_vec(&Request {
+                version: 1,
+                role,
+                goal: &m.goal,
+                files: &self.files,
+                writable,
+                briefs: &[],
+                feedback: "",
+            })
+            .map(|bytes| bytes.len())
+        };
+        let writer = minimum("writer", &m.writable)?;
+        let reader = minimum("reader", &[])?;
+        let allowed = |key: &String, bytes| {
+            let r = &pool.resources[key];
+            r.input_limit() >= bytes
+                && health::authorize(pool, permissions, key).is_ok()
+                && (!permissions.live || r.probe)
+                && (m.allow_resources.is_empty() || m.allow_resources.contains(key))
+                && m.requires.iter().all(|need| r.capabilities.contains(need))
+        };
+        let mut keys = BTreeSet::new();
+        let budget = u64::from(m.budget);
+        for (name, action) in &pool.actions {
+            // A claimed job retains its original team. All-in can hand its
+            // unfinished work to another authorized standalone writer.
+            if self.entry.action.as_ref().is_some_and(|id| id != name)
+                && !(permissions.all_in && action.readers.is_empty())
+            {
+                continue;
+            }
+            if action.units(pool) <= budget
+                && allowed(&action.writer, writer)
+                && action.readers.iter().all(|key| allowed(key, reader))
+            {
+                let workers = action.readers.iter().chain([&action.writer]);
+                keys.extend(
+                    workers
+                        .filter(|key| {
+                            u64::from(pool.resources[*key].units)
+                                <= budget.saturating_sub(self.entry.units)
+                        })
+                        .cloned(),
+                );
+            }
+        }
+        Ok(keys)
     }
 
     fn execute(self, state: &Path, pool: &Pool, options: &Options) -> Entry {
@@ -391,8 +445,8 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
-    let mut observed = Map::new();
-    let mut refreshed: Option<Instant> = None;
+    let mut meters = meter::QueueMeters::default();
+    let mut meter_keys = Map::new();
     let mut checked = Map::<Wait>::new();
     let mut paused = BTreeSet::new();
     let mut skipped = Map::<String>::new();
@@ -441,6 +495,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                 let mut jobs = Vec::new();
                 for e in queue.entries(&terminal)?.0 {
                     if !e.resumable() {
+                        meter_keys.remove(&e.id);
                         if e.status != Status::Held {
                             terminal.insert(e.id.clone());
                             checked.remove(&e.id);
@@ -470,13 +525,17 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                     );
                     let mut ledger = Ledger::load(queue.state)?;
                     if (opts.refresh || opts.permissions.all_in) && !pool.collectors.is_empty() {
-                        let full = refreshed.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
-                        if meter::refresh_queue(pool, queue.state, &ledger, &mut observed, full)? {
-                            ledger = Ledger::load(queue.state)?;
+                        // Don't reread every blocked snapshot twice a second.
+                        // Cache IDs only. prepare() revalidates before claiming.
+                        for e in &jobs {
+                            meter_keys.entry(e.id.clone()).or_insert_with(|| {
+                                Task::load(queue, e.clone())
+                                    .and_then(|task| task.meter_keys(pool, &opts.permissions))
+                                    .unwrap_or_default()
+                            });
                         }
-                        if full {
-                            refreshed = Some(Instant::now());
-                        }
+                        let keys = jobs.iter().flat_map(|e| &meter_keys[&e.id]).collect();
+                        meters.refresh(pool, queue.state, &mut ledger, &keys)?;
                     }
                     let actual = hash(&ledger)?;
                     for slot in &active {
@@ -514,6 +573,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                         if !queue.replace(&e, &task.entry, true, task.staged.as_ref())? {
                             continue;
                         }
+                        meter_keys.remove(&e.id);
                         reserve_projection(&mut ledger, pool, &task.entry);
                         active.push(Slot {
                             entry: task.entry.clone(),

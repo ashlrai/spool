@@ -12,17 +12,26 @@ use std::{fs, path::Path, thread, time::Instant};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Pause {
+struct Terminal {
     version: u8,
     status: String,
 }
 
+enum Outcome {
+    Reply(Reply),
+    QuotaPaused,
+    EditRejected,
+}
+
 fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> bool {
-    code == Some(75)
-        && raw.len() <= 256
+    code == Some(75) && terminal(raw, "quota_paused")
+}
+
+fn terminal(raw: &[u8], status: &str) -> bool {
+    raw.len() <= 256
         && raw.trim_ascii_start().starts_with(b"{")
-        && serde_json::from_slice::<Pause>(raw)
-            .is_ok_and(|p| p.version == 1 && p.status == "quota_paused")
+        && serde_json::from_slice::<Terminal>(raw)
+            .is_ok_and(|p| p.version == 1 && p.status == status)
 }
 
 pub struct Engine<'a> {
@@ -335,14 +344,17 @@ impl Engine<'_> {
         })
     }
 
-    fn call(&self, id: &str, input: &[u8], role: &str) -> Result<Option<Reply>> {
+    fn call(&self, id: &str, input: &[u8], role: &str) -> Result<Outcome> {
         let r = &self.pool.resources[id];
         let out = worker(r, Some((input, self.mission.timeout_ms)))?;
         // Only an explicit protocol receipt from a stopped adapter may
         // trigger a handoff. A model string, exit code or timeout alone
         // cannot prove that the previous worker stopped.
         if confirmed_pause(out.code, &out.stdout) {
-            return Ok(None);
+            return Ok(Outcome::QuotaPaused);
+        }
+        if role == "writer" && out.code == Some(65) && terminal(&out.stdout, "edit_rejected") {
+            return Ok(Outcome::EditRejected);
         }
         ensure!(out.success, "worker {id} exited with {:?}", out.code);
         let mut reply: Reply = serde_json::from_slice(&out.stdout)
@@ -363,7 +375,7 @@ impl Engine<'_> {
                 "writer returned empty or out-of-scope edits"
             );
         }
-        Ok(Some(reply))
+        Ok(Outcome::Reply(reply))
     }
 
     fn dispatch(
@@ -467,7 +479,16 @@ impl Engine<'_> {
         let mut failed = None;
         for ((id, key), result) in ids.iter().zip(keys).zip(results) {
             match result {
-                Ok(None) => {
+                Ok(Outcome::EditRejected) => {
+                    // The adapter finished but could not apply literal edits.
+                    // Keep the charge without pausing an entire account.
+                    rec.event(
+                        dir,
+                        "edit_rejected",
+                        json!({"worker":key,"step":step,"role":role}),
+                    )?;
+                }
+                Ok(Outcome::QuotaPaused) => {
                     // Keep the reservation charged. Record the group pause
                     // before joining so a crash can only leave a held call.
                     change(self.state, |l| {
@@ -480,7 +501,7 @@ impl Engine<'_> {
                         json!({"worker":key,"step":step,"role":role}),
                     )?;
                 }
-                Ok(Some(reply)) => {
+                Ok(Outcome::Reply(reply)) => {
                     let detail = json!({"worker":key,"step":step,"role":role,"tokens":reply.tokens,"brief_bytes":reply.brief.len(),"reply_sha256":hash(&reply)?});
                     rec.replies.insert(id.clone(), reply);
                     rec.event(dir, "reply", detail)?;
@@ -525,7 +546,7 @@ impl Engine<'_> {
         Ok(self.assess(files)?.0)
     }
 
-    fn assess(&self, files: &Map<String>) -> Result<(bool, Vec<String>)> {
+    pub(crate) fn assess(&self, files: &Map<String>) -> Result<(bool, Vec<String>)> {
         let out = self.test_command(files, &self.mission.verify, self.mission.timeout_ms)?;
         if !out.success {
             return Ok((

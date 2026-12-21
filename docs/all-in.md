@@ -28,7 +28,8 @@ spool plan mission.json --all-in --live
 
 * `init` works offline. `--track` installs measurement. `--connect` enables
   selected tracked workers on this machine. It accepts `codex`, [`agy`](providers.md#google-antigravity-cli),
-  `claude`, `fable` and `grok` in a comma-separated list. For automated
+  `claude`, `fable`, `grok` and `glm` in a comma-separated list. GLM
+  requires [a specific plan model](providers.md#connect-a-glm-coding-plan). For automated
   [Claude Code usage](providers.md#claude-code-with-a-weekly-plan), select
   `claude-cli` or `claude-cli-dual`. Connecting Fable also requires tracking
   `fable`. Use `codex-dual` for a two-window
@@ -62,7 +63,8 @@ remain available for patch export.
 spool queue work --all-in --live --learn --jobs 3 --for-seconds 28800
 ```
 
-In a second terminal use `spool queue status` to inspect work and
+Run [discovery](discovery.md) alongside the consumer to feed it reproducible
+failures within a fixed lifetime budget. In a second terminal use `spool queue status` to inspect work and
 `spool queue stop` to finish active jobs and exit. If jobs remain paused,
 start another shift with the same flags when capacity returns.
 
@@ -130,6 +132,11 @@ credentials or provider session state.
    workers have stopped before using the [settlement procedure](protocol.md).
    No alternate writer can evade a mission limit.
 
+With [literal replacements](providers.md#send-small-edits), a confirmed
+but unusable edit can also pass to a different eligible writer. The
+dispatch stays charged. The rejected writer is skipped for that attempt,
+including on resume. Other jobs can continue using its account.
+
 ## Implement a quota-aware worker
 
 A trusted adapter that has stopped with no successful result may exit
@@ -138,6 +145,11 @@ A trusted adapter that has stopped with no successful result may exit
 ```json
 {"version":1,"status":"quota_paused"}
 ```
+
+A writer that confirms completion but cannot apply a well-formed edit may
+instead exit **65** with `{"version":1,"status":"edit_rejected"}` under
+the same size limit. Use this only for a definite local rejection. It
+does not signal quota exhaustion. Readers cannot issue it.
 
 Both the terminal code and the exact object fields are required. A model
 reply containing this text cannot trigger a handoff by itself. Report

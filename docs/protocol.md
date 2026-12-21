@@ -1,7 +1,8 @@
 # Driving Spool from an agent
 
 Every run uses a trusted pool and a mission. Call `spool schema KIND` for
-the machine-readable shapes of `pool`, `mission`, [`plan`](advance.md), `request`, `reply`, `policy`,
+the machine-readable shapes of `pool`, `mission`, [`plan`](advance.md),
+[`discovery`](discovery.md), `request`, `reply`, `policy`,
 `batch`, `browser`, `observation`, `experiment` and `cycle`. Runtime checks also enforce cross-field constraints,
 file boundaries, eligibility and capacity.
 
@@ -53,6 +54,12 @@ Pass `--pool PATH` on each invocation. The default is `pool.json`.
    or `verified`. Inspect `reason`, `pending` and `units`. Use
    `queue patch ID` only after `verified`. Reserve IDs prefixed with
    `q-` for the queue. Resume bound jobs through `queue work`.
+
+[`queue discover PROFILE --id ID`](discovery.md) checks individual targets
+and submits reproduced findings. Reserve job names matching `find-` plus
+64 hex digits for this command. Inspect `counts`, per-target `items` and
+`added` in its JSON result. `jobs` and `granted_units` are lifetime totals
+for the campaign. `--plan` runs trusted checks without queue writes.
 
 ## Batch independent repairs
 
@@ -347,7 +354,8 @@ Briefs are clipped at 4,096 UTF-8 bytes. Requests and replies are each
 limited to 2 MiB on the wire. The request must also fit the resource's
 `context_bytes` after JSON escaping and before reservation. An
 optional integer `tokens` is reported usage. Omit unknown usage.
-Spool ignores stderr and rejects malformed replies. Commands are trusted
+Trusted workers can report a [terminal quota stop or rejected edit](all-in.md#implement-a-quota-aware-worker)
+using a specific exit code and receipt. Spool ignores stderr and rejects malformed replies. Commands are trusted
 programs with the operating system permissions of their user.
 
 ## Recover a run

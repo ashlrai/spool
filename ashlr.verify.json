@@ -2,11 +2,60 @@
   "schemaVersion": 1,
   "mode": "replace-detected",
   "authorityFiles": [
-    "Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml",
-    "bench/check.py", "adapters/test_worker.py", "tests/lab.rs", "tests/runtime.rs", "tests/patch.rs",
-    "tests/feedback.rs", "examples/cycle-repair/check.py", "examples/cycle-repair/test_cycle_repair.py",
-    "tests/agy.rs", "tests/queue.rs", "tests/handoff.rs", "tests/browser.rs", "tests/batch.rs", "tests/meter.rs",
-    "adapters/test_watch.py", "adapters/claude-usage/read.test.mjs", "adapters/claude-usage/package.json", "adapters/claude-usage/package-lock.json", "adapters/browser/read.test.js", "adapters/browser/worker.test.js"
+    ".github/workflows/ci.yml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "adapters/browser/read.test.js",
+    "adapters/browser/worker.test.js",
+    "adapters/claude-usage/package-lock.json",
+    "adapters/claude-usage/package.json",
+    "adapters/claude-usage/read.test.mjs",
+    "adapters/test_dashboard.py",
+    "adapters/test_desktop.py",
+    "adapters/test_glm_usage.py",
+    "adapters/test_usage.py",
+    "adapters/test_visible.py",
+    "adapters/test_watch.py",
+    "adapters/test_worker.py",
+    "bench/check.py",
+    "bench/exact.py",
+    "bench/tasks/context-tail.json",
+    "bench/tasks/fair-limit.json",
+    "bench/tasks/finish-time.json",
+    "bench/tasks/relay-reach.json",
+    "bench/tasks/slot-packs.json",
+    "bench/tasks/stitch-handoff.json",
+    "bench/test_worker.py",
+    "bench/worker.py",
+    "examples/advance/prepare.py",
+    "examples/cycle-repair/before.txt",
+    "examples/cycle-repair/check.py",
+    "examples/cycle-repair/fixed.txt",
+    "examples/cycle-repair/prepare.py",
+    "examples/cycle-repair/test_cycle_repair.py",
+    "examples/cycle-repair/writer.py",
+    "examples/discover/prepare.py",
+    "examples/discover/schema.py",
+    "examples/discover/test_prepare.py",
+    "examples/discover/test_schema.py",
+    "tests/advance.rs",
+    "tests/agy.rs",
+    "tests/batch.rs",
+    "tests/browser.rs",
+    "tests/chromium_bridge.py",
+    "tests/discover.rs",
+    "tests/feedback.rs",
+    "tests/fleet_loopback.py",
+    "tests/handoff.rs",
+    "tests/lab.rs",
+    "tests/meter.rs",
+    "tests/patch.rs",
+    "tests/queue.rs",
+    "tests/runtime.rs",
+    "tests/schema.rs",
+    "tests/ssh_loopback.py",
+    "training/requirements.txt",
+    "training/test_router.py"
   ],
   "commands": [
     {
@@ -18,11 +67,19 @@
       "cwd": ".", "timeoutMs": 300000, "required": true, "profiles": ["quick", "merge", "deep"]
     },
     {
+      "id": "build", "kind": "build", "cmd": ["cargo", "build", "--locked"],
+      "cwd": ".", "timeoutMs": 300000, "required": true, "profiles": ["quick", "merge", "deep"]
+    },
+    {
       "id": "test", "kind": "test", "cmd": ["cargo", "test", "--locked"],
       "cwd": ".", "timeoutMs": 300000, "required": true, "profiles": ["quick", "merge", "deep"]
     },
     {
-      "id": "feedback", "kind": "test", "cmd": ["python3", "-m", "unittest", "discover", "-s", "examples/cycle-repair", "-v"],
+      "id": "bench", "kind": "test", "cmd": ["python3", "-m", "unittest", "discover", "-s", "bench", "-v"],
+      "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
+    },
+    {
+      "id": "adapters", "kind": "test", "cmd": ["env", "SPOOL_BIN=target/debug/spool", "python3", "-m", "unittest", "discover", "-s", "adapters", "-v"],
       "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
     },
     {
@@ -30,7 +87,15 @@
       "cwd": ".", "timeoutMs": 60000, "required": true, "profiles": ["merge", "deep"]
     },
     {
-      "id": "adapters", "kind": "test", "cmd": ["env", "SPOOL_BIN=target/debug/spool", "python3", "-m", "unittest", "discover", "-s", "adapters", "-v"],
+      "id": "training", "kind": "test", "cmd": ["python3", "-m", "unittest", "discover", "-s", "training", "-v"],
+      "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
+    },
+    {
+      "id": "feedback", "kind": "test", "cmd": ["python3", "-m", "unittest", "discover", "-s", "examples/cycle-repair", "-v"],
+      "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
+    },
+    {
+      "id": "discover", "kind": "test", "cmd": ["python3", "-m", "unittest", "discover", "-s", "examples/discover", "-v"],
       "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
     }
   ]

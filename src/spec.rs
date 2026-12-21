@@ -57,6 +57,7 @@ pub struct Pool {
 pub struct Group {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
+    #[schemars(range(min = 1))]
     pub slots: u32,
     pub limit: u64,
     #[schemars(regex(pattern = "^(local|credit|api|subscription)$"))]
@@ -74,7 +75,9 @@ pub struct Resource {
     pub command: Vec<String>,
     #[serde(default)]
     pub env: Vec<String>,
+    #[schemars(range(min = 1))]
     pub units: u32,
+    #[schemars(range(min = 1))]
     pub context_bytes: usize,
     #[serde(default)]
     pub host: Option<String>,
@@ -104,6 +107,7 @@ fn is_false(value: &bool) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct Action {
     #[serde(default)]
+    #[schemars(length(max = 16))]
     pub readers: Vec<String>,
     pub writer: String,
     /// Optional ceiling, always further limited by the mission and its budget.
@@ -138,16 +142,20 @@ pub struct Mission {
     pub family: String,
     pub goal: String,
     pub root: PathBuf,
+    #[schemars(length(min = 1, max = 512))]
     pub files: Vec<String>,
+    #[schemars(length(min = 1))]
     pub writable: Vec<String>,
     pub verify: Vec<String>,
     #[serde(default)]
     pub verify_files: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 32))]
     pub guards: Vec<Guard>,
     /// Only these operator-approved explanations may leave the verifier.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub verify_hints: Map<String>,
+    #[schemars(range(min = 1))]
     pub budget: u32,
     #[schemars(range(min = 1, max = 3600000))]
     pub timeout_ms: u64,

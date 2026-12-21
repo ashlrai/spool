@@ -202,6 +202,36 @@ enable paid overage, retries, extra usage or billing after credits expire.
 Set provider-side limits first and verify the funding source. Spool units
 measure dispatch allowances. They do not track dollars or live balances.
 
+## Connect a GLM Coding Plan
+
+Set `ZAI_CODING_PLAN_KEY` in your private environment. Set `PLAN_MODEL` to
+the exact GLM model covered by the account. This example tracks both
+the short and weekly allowances and enables one Claude Code adapter.
+
+```sh
+spool init glm-pool --all-in --track glm --connect glm --glm-model "$PLAN_MODEL"
+spool --pool glm-pool/pool.json usage --refresh --table
+```
+
+For measurement alone use `spool init glm-pool --track glm`.
+
+## Send small edits
+
+Add `--replace` to `spool init` to ask bundled writers for literal text
+changes. For a single worker add that flag to its `worker.py` command.
+This can reduce output for long files. Input context still has to fit.
+Readers keep their usual protocol. A writer's model response looks like this.
+
+```json
+{"brief":"Fix the sign","replacements":[{"file":"x.py","before":"return x - 1","after":"return x + 1"}]}
+```
+
+The adapter accepts 1–32 changes with nonempty fields. Each `before`
+must match exactly once in the original writable file. All ranges must be
+disjoint. It reconstructs full files locally for the ordinary Spool reply.
+An unusable completed edit can trigger [handoff](all-in.md#what-a-handoff-preserves).
+Malformed or ambiguous replies leave the reservation held.
+
 ## Operating limits
 
 * Use a dedicated worker account or sandbox for CLI adapters. The adapter

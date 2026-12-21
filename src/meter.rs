@@ -4,7 +4,14 @@ use crate::{quota::Window, spec::*, store::*, transport};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, io::Read, path::Path, thread};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::Read,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
 
 const MAX_BYTES: usize = 65_536;
 
@@ -306,16 +313,17 @@ fn fetch(c: &Collector) -> Result<Collected> {
 
 // Snapshot just before launching this command. Commit as soon as it finishes
 // so a slow peer cannot keep a failed window spendable or age out a reading.
-fn poll(pool: &Pool, state: &Path, collector: &Collector) -> Result<bool> {
+fn poll(pool: &Pool, state: &Path, collector: &Collector) -> Result<Option<u64>> {
     let before = Ledger::load(state)?;
     let sample = std::panic::catch_unwind(|| fetch(collector))
         .ok()
         .and_then(Result::ok);
-    let mut applied = false;
+    let mut committed_at = None;
     change(state, |ledger| {
         let at = now();
-        applied = sample.is_some_and(|s| s.apply(pool, ledger, at, &before).is_ok());
-        if !applied {
+        if sample.is_some_and(|s| s.apply(pool, ledger, at, &before).is_ok()) {
+            committed_at = Some(at);
+        } else {
             for key in &collector.windows {
                 // Preserve any result committed while this poll was running.
                 // Worker reservations do not advance the observation revision.
@@ -336,55 +344,125 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector) -> Result<bool> {
         }
         Ok(())
     })?;
-    Ok(applied)
+    Ok(committed_at)
 }
 
 /// Poll up to four sources concurrently. Each source commits all its windows
 /// together, and the capacity lock never spans a command or a thread join.
 pub fn refresh(pool: &Pool, state: &Path) -> Result<Map<bool>> {
-    collect(pool, state, pool.collectors.iter().collect())
+    Ok(collect(pool, state, pool.collectors.iter().collect())?
+        .into_iter()
+        .map(|(id, committed_at)| (id, committed_at.is_some()))
+        .collect())
 }
 
-/// Reconcile measured balances before planning more work. A call can use
-/// much more than its dispatch estimate. Defer recording an active group's
-/// counter until the provider has had a chance to finish the call.
-pub fn refresh_queue(
+/// Queue-only polling state. Deadlines wake a collector; only fresh, committed
+/// observations can authorize work. A failed poll consumes its wakeup too.
+#[derive(Default)]
+pub(crate) struct QueueMeters {
+    polled: Map<Instant>,
+    resets: Map<u64>,
+    spent: Map<u64>,
+    dirty: BTreeSet<String>,
+}
+
+impl QueueMeters {
+    pub fn refresh(
+        &mut self,
+        pool: &Pool,
+        state: &Path,
+        ledger: &mut Ledger,
+        keys: &BTreeSet<&String>,
+    ) -> Result<()> {
+        let at = now();
+        let mut needed = BTreeSet::new();
+        for key in keys {
+            let r = &pool.resources[*key];
+            let group = &pool.groups[&r.group];
+            if ledger.paused_until(&r.group, at).is_none()
+                && group.expires_at.is_none_or(|expiry| expiry > at)
+                && group
+                    .limit
+                    .saturating_sub(ledger.spent.get(&r.group).copied().unwrap_or_default())
+                    >= u64::from(r.units)
+            {
+                needed.extend(ledger.usage.windows(pool, key)?);
+            }
+        }
+        if needed.is_empty() {
+            return Ok(());
+        }
+
+        // Reconcile real usage once the last reservation clears. A different
+        // alias may need the same window later, so retain unpolled changes.
+        let busy: BTreeSet<_> = ledger.pending.values().flat_map(|r| &r.groups).collect();
+        let mut changed = BTreeSet::new();
+        for (group, spent) in &ledger.spent {
+            if !busy.contains(group) && self.spent.get(group) != Some(spent) {
+                self.spent.insert(group.clone(), *spent);
+                changed.insert(group);
+            }
+        }
+        for (key, worker) in &pool.resources {
+            if changed.contains(&worker.group) {
+                self.dirty
+                    .extend(ledger.usage.windows(pool, key)?.into_iter().cloned());
+            }
+        }
+
+        // A newer reading from another process can move a reset forward.
+        for id in &needed {
+            if ledger.unavailable.contains(*id) {
+                self.resets.remove(*id);
+            } else if let Some(reset) = ledger.usage.window_deadline(pool, id, at, 0) {
+                self.resets.insert((*id).clone(), reset);
+            }
+        }
+        let sources: Vec<_> = pool
+            .collectors
+            .iter()
+            .filter(|(name, c)| {
+                let due = self
+                    .polled
+                    .get(*name)
+                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(60));
+                c.windows.iter().any(|id| {
+                    needed.contains(id)
+                        && (due
+                            || self.dirty.contains(id)
+                            || self.resets.get(id).is_some_and(|reset| *reset <= at))
+                })
+            })
+            .collect();
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let results = collect(pool, state, sources)?;
+        *ledger = Ledger::load(state)?;
+        for (name, committed_at) in results {
+            for id in &pool.collectors[&name].windows {
+                self.dirty.remove(id);
+                self.resets.remove(id);
+                // Even a reset that elapsed while waiting for a slower
+                // peer was a valid deadline at this collector's commit.
+                if let Some(at) = committed_at
+                    && !ledger.unavailable.contains(id)
+                    && let Some(reset) = ledger.usage.window_deadline(pool, id, at, 0)
+                {
+                    self.resets.insert(id.clone(), reset);
+                }
+            }
+            self.polled.insert(name, Instant::now());
+        }
+        Ok(())
+    }
+}
+
+fn collect(
     pool: &Pool,
     state: &Path,
-    ledger: &Ledger,
-    observed: &mut Map<u64>,
-    full: bool,
-) -> Result<bool> {
-    let busy: BTreeSet<_> = ledger.pending.values().flat_map(|r| &r.groups).collect();
-    let mut changed = BTreeSet::new();
-    for (group, spent) in &ledger.spent {
-        if busy.contains(group) || observed.get(group) == Some(spent) {
-            continue;
-        }
-        observed.insert(group.clone(), *spent);
-        changed.insert(group);
-    }
-    if full {
-        return Ok(!refresh(pool, state)?.is_empty());
-    }
-    if changed.is_empty() {
-        return Ok(false);
-    }
-    let mut windows = BTreeSet::new();
-    for (key, worker) in &pool.resources {
-        if changed.contains(&worker.group) {
-            windows.extend(ledger.usage.windows(pool, key)?);
-        }
-    }
-    let sources = pool
-        .collectors
-        .iter()
-        .filter(|(_, c)| c.windows.iter().any(|id| windows.contains(id)))
-        .collect();
-    Ok(!collect(pool, state, sources)?.is_empty())
-}
-
-fn collect(pool: &Pool, state: &Path, sources: Vec<(&String, &Collector)>) -> Result<Map<bool>> {
+    sources: Vec<(&String, &Collector)>,
+) -> Result<Map<Option<u64>>> {
     let mut outcomes = Map::new();
     if sources.is_empty() {
         return Ok(outcomes);

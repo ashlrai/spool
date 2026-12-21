@@ -4,6 +4,7 @@ A queue accepts new missions while other jobs are running. One process owns
 placement on the coordinator. Producers can submit from other processes,
 including a [file watcher](watch.md). Use a [batch](protocol.md#batch-independent-repairs)
 when you want a fixed manifest, a plan preview or a learned planner file.
+Use [queue discover](discovery.md) to create jobs from repeated check failures.
 Use [queue advance](advance.md) for successive fixes to the same code.
 
 ## See a repair locally
@@ -70,12 +71,13 @@ disk. Never run a public, unauthenticated bridge into the queue.
   login item is installed.
 * A listening consumer checks for arrivals about twice a second when
   slots are free. It reconsiders blocked work on ledger changes, known
-  deadlines and a periodic retry. `--all-in` or `--refresh` runs the pool's
-  collectors before scheduling compatible pending work and once a minute
-  thereafter. A backlog requiring another pool or mode triggers no polls.
-  Between full updates, Spool rechecks sources for accounts whose charged
-  units changed once their reservations clear and more jobs need placement.
-  Concurrent calls and attempts within one mission can precede that update. An empty queue makes no model or usage calls.
+  deadlines and a periodic retry. With `--all-in` or `--refresh` it polls
+  relevant accounts on first use, once a minute while needed and at a
+  measured reset. A reset needs a fresh reading. A failed read cannot
+  restore capacity. After spending, the queue rechecks affected accounts
+  as reservations clear if more jobs need placement. Concurrent calls
+  and attempts within one mission can precede that update. An empty queue
+  makes no model or usage calls. Local-only work skips unrelated meters.
 * Each job pins the pool and selected source. Declare verifier dependencies
   in `verify_files`. They remain in place and are checked for drift.
   Keep tools and any undeclared dependencies trusted and stable. If a
@@ -90,7 +92,7 @@ disk. Never run a public, unauthenticated bridge into the queue.
 | `spool queue status decoder-42` | Inspect one receipt, including current reservations, writer and handoff count. |
 | `spool queue pause` | Close admissions persistently. Already claimed jobs may keep working. |
 | `spool queue resume` | Open admissions. Start a consumer separately if none is active. |
-| `spool queue stop` | Request that the current consumer finish claimed jobs and exit. The next consumer starts normally. |
+| `spool queue stop` | Stop current discovery producers and drain the current consumer. The next consumer starts normally. |
 | `spool queue cancel decoder-42` | Cancel an unclaimed queued or blocked job. The ID stays taken. |
 | `spool queue retry decoder-42` | Return a held job to the queue after fixing its infrastructure. Pending dispatches prevent retry. |
 | `spool trace q-decoder-42` | Read dispatch, quota, handoff and verification events. |

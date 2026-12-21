@@ -15,8 +15,11 @@ use std::{
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Experiment {
+    #[schemars(length(min = 1))]
     train: Vec<PathBuf>,
+    #[schemars(length(min = 1))]
     test: Vec<PathBuf>,
+    #[schemars(range(min = 1))]
     minimum_per_family: usize,
 }
 
@@ -558,8 +561,11 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Cycle {
+    #[schemars(range(min = 1, max = 1))]
     version: u8,
+    #[schemars(length(min = 1))]
     rounds: Vec<PathBuf>,
+    #[schemars(length(min = 1))]
     work: Vec<PathBuf>,
 }
 

@@ -23,6 +23,12 @@ if key in ('review', 'long'):
     print(json.dumps(dict(brief=brief, edits={})))
     sys.exit(0)
 mode = (root/key).read_text()
+if mode in ("edit", "forged"):
+    print('{"version":1,"status":"edit_rejected"}')
+    sys.exit(65 if mode == "edit" else 0)
+if mode == "unconfirmed":
+    print('{"version":1,"status":"edit_rejected","extra":true}')
+    sys.exit(65)
 if mode == "stop":
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(75)
@@ -309,7 +315,7 @@ fn second_writer_with_lost_receipt_cannot_steal_the_first_join() {
 
 #[test]
 fn model_text_and_unstructured_exit_are_never_receipts() {
-    for mode in ["text", "lost"] {
+    for mode in ["text", "lost", "forged", "unconfirmed"] {
         let f = Fixture::new();
         fs::write(f.dir.path().join("primary"), mode).unwrap();
         f.invoke(&["run", "mission.json", "--id", "live", "--all-in"], 2);
@@ -408,4 +414,40 @@ fn all_in_starter_can_allocate_the_last_basis_point_without_enabling_other_accou
     );
     assert_eq!(out["action"], "grok");
     assert_eq!(out["dispatched"], false);
+}
+
+#[test]
+fn terminal_rejected_edit_uses_a_different_writer_without_pausing_the_account() {
+    let mut f = Fixture::new();
+    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+    fs::write(f.dir.path().join("primary"), "edit").unwrap();
+    let out = f.run(0);
+    assert_eq!(out["writer"], "backup");
+    assert_eq!(out["handoffs"], 1);
+    assert_eq!(out["units"], 3);
+    assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+    let usage = f.cli(&["usage"], 0);
+    assert_eq!(usage["pending"], json!({}));
+    assert!(usage["groups"]["first"]["paused_until"].is_null());
+    assert!(f.invoke(&["trace", "live"], 0).contains("edit_rejected"));
+    assert_eq!(f.resume(0)["units"], 3);
+    assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+}
+
+#[test]
+fn rejected_writers_are_not_replayed_on_a_later_resume() {
+    let mut f = Fixture::new();
+    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+    fs::write(f.dir.path().join("primary"), "edit").unwrap();
+    fs::write(f.dir.path().join("backup"), "stop").unwrap();
+    assert_eq!(f.run(1)["status"], "paused");
+    assert_eq!(f.resume(1)["status"], "paused");
+    assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+    let mut g = Fixture::new();
+    g.mission["allow_resources"] = json!(["review", "primary"]);
+    fs::write(g.dir.path().join("primary"), "edit").unwrap();
+    assert_eq!(g.run(1)["status"], "failed");
+    assert_eq!(g.resume(1)["status"], "failed");
+    assert_eq!(g.calls(), "review\nprimary\n");
+    assert!(g.invoke(&["trace", "live"], 0).contains("no_valid_edit"));
 }

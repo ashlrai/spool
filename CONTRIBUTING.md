@@ -7,33 +7,48 @@ credentials, transcripts and generated checkpoints.
 
 ## Verify a change
 
-Use Rust 1.89+ and Python 3.9+ on macOS or Linux.
+Use Rust 1.89+ with rustfmt and Clippy, Python 3.9+, Node.js 22+ and Git
+on macOS or Linux. Run the [CI checks](.github/workflows/ci.yml) from
+the repository root. Build the CLI before running the adapter tests so
+they can exercise the controller. If you fetched the optional [training
+weights](training/README.md), activate their environment first with
+`source training/.venv/bin/activate`. Without the weights the model fitting
+test skips automatically.
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo build --locked
 cargo test --locked
+python3 -m unittest discover -s bench -v
 SPOOL_BIN=target/debug/spool python3 -m unittest discover -s adapters -v
-python3 -m unittest discover -s examples/cycle-repair
-python3 -m unittest discover -s bench
-target/debug/spool up target/first-run
+node --test adapters/browser/*.test.js adapters/claude-usage/read.test.mjs
+python3 -m unittest discover -s training -v
+python3 -m unittest discover -s examples/cycle-repair -v
+python3 -m unittest discover -s examples/discover -v
+target/debug/spool up target/first-run --live
 ```
 
-The last command requires a new directory. Choose a distinct path on
-subsequent runs. For an optional OpenSSH integration test, install uv and
-run `uv run --script tests/ssh_loopback.py`. The test uses ephemeral local
-hosts, generated test identities and the bundled demo readers. The
-[training tests](training/README.md) have their own environment.
+The last command probes the bundled offline workers and needs a fresh
+directory on every run. CI also exercises the [retry](examples/cycle-repair/README.md)
+and [queue](docs/queue.md) examples.
+For an optional OpenSSH integration test, run `uv run --script tests/ssh_loopback.py`.
+It uses ephemeral local hosts, generated test identities and the bundled demo readers.
+
+When adding a test, fixture or checker, list it in `authorityFiles` in
+[`ashlr.verify.json`](ashlr.verify.json). Keep the manifest's test commands
+and the CI suites in sync. For schema changes, compare the published bounds
+with runtime validation and run `cargo test --locked --test schema`.
 
 ## Where to change things
 
 | Area | Start here |
 | --- | --- |
-| Pool and mission validation | `src/spec.rs` |
+| Pool and mission validation | `src/spec.rs`, `tests/schema.rs` |
 | Routing, execution and verification | `src/engine.rs` |
 | Verifier hints and retry feedback | `src/feedback.rs`, `tests/feedback.rs` |
 | Live prerequisite checks | `src/health.rs`, `adapters/worker.py` |
+| Discovery and admission | `src/queue/discover.rs`, `tests/discover.rs` |
 | Dependent repairs | `src/queue/advance.rs`, `tests/advance.rs` |
 | Verified Git patches | `src/patch.rs`, `tests/patch.rs` |
 | Reservations and recovery | `src/store.rs` |

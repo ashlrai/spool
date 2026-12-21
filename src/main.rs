@@ -67,7 +67,7 @@ struct Permissions {
 enum Command {
     /// Emit a JSON Schema for agents and editors.
     Schema {
-        #[arg(value_parser=["pool","mission","plan","request","reply","experiment","cycle","policy","batch","observation","browser"])]
+        #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser"])]
         kind: String,
     },
     /// Prepare or connect an optional Chrome dashboard reader.
@@ -76,28 +76,7 @@ enum Command {
         command: browser::Command,
     },
     /// Generate a starter pool, provider adapter and first mission.
-    Init {
-        #[arg(default_value = "spool-home")]
-        dir: PathBuf,
-        /// Enable a local model already installed on this machine.
-        #[arg(long)]
-        model: Option<String>,
-        /// Use an OpenAI-compatible loopback port instead of Ollama.
-        #[arg(long, requires="model", value_parser=clap::value_parser!(u16).range(1..))]
-        port: Option<u16>,
-        /// Add a named SSH peer. ALIAS=MODEL uses Ollama, ALIAS@PORT=MODEL uses a local HTTP server.
-        #[arg(long = "peer", requires = "model", value_name = "ALIAS[@PORT]=MODEL")]
-        peers: Vec<String>,
-        /// Configure collectors or dashboard windows without contacting providers.
-        #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","glm","openai","anthropic"])]
-        track: Vec<String>,
-        /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
-        #[arg(long, requires = "track")]
-        all_in: bool,
-        /// Enable these tracked CLI workers. Verify sign-in and billing before running jobs.
-        #[arg(long,requires="all_in",value_delimiter=',',value_parser=init::CONNECTABLE)]
-        connect: Vec<String>,
-    },
+    Init(init::Options),
     /// Compare routes and run a follow-up repair. Offline unless --model is set.
     Up {
         #[arg(default_value = "spool-demo")]
@@ -225,6 +204,7 @@ fn app(cli: Cli) -> Result<Value> {
             "pool" => schema_for!(Pool),
             "mission" => schema_for!(Mission),
             "plan" => schema_for!(queue::Plan),
+            "discovery" => schema_for!(queue::Discovery),
             "batch" => schema_for!(batch::Batch),
             "browser" => schema_for!(browser::Profile),
             "observation" => schema_for!(meter::Sample),
@@ -237,17 +217,8 @@ fn app(cli: Cli) -> Result<Value> {
         };
         return Ok(serde_json::to_value(schema)?);
     }
-    if let Command::Init {
-        dir,
-        model,
-        port,
-        peers,
-        track,
-        all_in,
-        connect,
-    } = cmd
-    {
-        return init::init(&dir, model, port, peers, &track, all_in, &connect);
+    if let Command::Init(options) = cmd {
+        return init::init(options);
     }
     if let Command::Up {
         dir,

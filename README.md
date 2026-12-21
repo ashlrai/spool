@@ -7,7 +7,7 @@ fix. For harder work, readers on other machines can investigate in parallel
 and hand short findings to the writer. A separate command checks the proposed
 files in a fresh directory. Your checkout stays unchanged.
 
-[First run](#try-it-offline) · [Queue](docs/queue.md) · [Dependent repairs](docs/advance.md) · [Three Macs](docs/three-macs.md) · [Usage](docs/usage.md) · [All-in](docs/all-in.md) · [Providers](docs/providers.md) · [Agent API](docs/protocol.md) · [Train a planner](training/README.md) · [Design](docs/design.md)
+[First run](#try-it-offline) · [Queue](docs/queue.md) · [Discovery](docs/discovery.md) · [Dependent repairs](docs/advance.md) · [Three Macs](docs/three-macs.md) · [Usage](docs/usage.md) · [All-in](docs/all-in.md) · [Providers](docs/providers.md) · [Agent API](docs/protocol.md) · [Train a planner](training/README.md) · [Design](docs/design.md)
 
 ## Try it offline
 
@@ -107,6 +107,20 @@ Spool freezes each submission, skips duplicate IDs with identical inputs
 and leaves uncertain calls reserved. With `--learn`, verified outcomes
 can break routing ties. Add `--all-in` to authorize enabled subscriptions,
 grants and SSH peers for the backlog and new arrivals.
+
+## Find work automatically
+
+[Discover independent repairs](docs/discovery.md) from trusted checks.
+Spool reproduces each failure twice before queuing a job, limits the
+total work across restarts and skips unchanged inputs. Try it offline.
+
+```sh
+python3 examples/discover/prepare.py target/find-demo
+cd target/find-demo
+spool queue discover profile.json --id assertions --plan
+spool queue discover profile.json --id assertions
+spool queue work --jobs 2 --live --learn
+```
 
 ## Build on verified changes
 

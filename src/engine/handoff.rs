@@ -158,10 +158,25 @@ impl Engine<'_> {
             )
         });
 
+        // An adapter may explicitly reject a complete but unusable edit.
+        // A later recovery must skip that writer on this attempt even if
+        // the coordinator was interrupted before selecting a successor.
+        let rejected = |rec: &Record, key: &str| {
+            rec.events.iter().any(|e| {
+                e["event"] == "edit_rejected"
+                    && e["detail"]["step"] == step
+                    && e["detail"]["worker"] == key
+            })
+        };
+        let mut had_rejection = false;
         let mut seen = BTreeSet::new();
         let mut cheapest = team_cost(rec);
         for (name, action) in routes {
             let key = &action.writer;
+            if rejected(rec, key) {
+                had_rejection = true;
+                continue;
+            }
             if seen.contains(key) {
                 continue;
             }
@@ -194,13 +209,14 @@ impl Engine<'_> {
             // A later explicit solo action using the same writer can fit even
             // when its team action could not. Dispatch each writer at most once.
             seen.insert(key);
-            cheapest_fit = Some(cheapest_fit.map_or(cost(key), |c| c.min(cost(key))));
+            let fit = Some(cheapest_fit.map_or(cost(key), |c| c.min(cost(key))));
             let keys = std::slice::from_ref(key);
             if flexible
                 && Ledger::load(self.state)?
                     .stage_at(pool, keys, now())
                     .is_err()
             {
+                cheapest_fit = fit;
                 continue;
             }
             if name != &rec.action {
@@ -220,8 +236,12 @@ impl Engine<'_> {
             {
                 return Ok(Some(reply));
             }
-            // No reader or writer is repeated here. dispatch returns an empty
-            // writer set only after a preflight decline or confirmed pause.
+            if rejected(rec, key) {
+                had_rejection = true;
+            } else {
+                // A preflight decline or quota pause might clear later.
+                cheapest_fit = fit;
+            }
         }
         if rec.units + cheapest > budget {
             rec.status = "failed".into();
@@ -230,6 +250,9 @@ impl Engine<'_> {
                 "budget_exhausted",
                 json!({"step":step,"required":cheapest}),
             )?;
+        } else if had_rejection && cheapest_fit.is_none() {
+            rec.status = "failed".into();
+            rec.event(dir, "no_valid_edit", json!({"step":step}))?;
         } else if cheapest_fit.is_none_or(|cost| rec.units + cost > budget) {
             // The mission, context ceilings, checked hints and completed
             // reviews are immutable on resume. No reset can make them fit.

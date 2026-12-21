@@ -1,8 +1,10 @@
 //! One private, persistent inbox per pool. Publication is an atomic directory
 //! rename. Neither editing a live checkout nor appending work changes a claim.
 mod advance;
+mod discover;
 mod work;
 pub use advance::Plan;
+pub use discover::Discovery;
 
 use crate::{patch, spec::*, store::*};
 use anyhow::{Context, Result, ensure};
@@ -22,13 +24,15 @@ pub enum Command {
     Add(Submission),
     /// Advance dependent repairs and export a cumulative patch with --patch.
     Advance(advance::Options),
+    /// Find reproducible problems in selected files and fill available queue slots.
+    Discover(discover::Options),
     /// Drain ready work or listen for arrivals for a bounded time.
     Work(work::Options),
     /// Inspect the queue or one submission. Prints no file contents.
     Status { id: Option<String> },
     /// Stop new admissions. In-flight calls may finish.
     Pause,
-    /// Let the active consumer finish its claimed jobs and exit.
+    /// Stop discovery and let the active consumer finish its claimed jobs.
     Stop,
     /// Reopen admissions without starting a worker.
     Resume,
@@ -191,6 +195,16 @@ impl Queue<'_> {
     fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
+    // A new consumer clears the worker stop flag. Keep an independent
+    // generation so a slow discovery check cannot miss a stop/restart.
+    fn stop_generation(&self) -> Result<u64> {
+        let path = self.dir.join("stop-generation.json");
+        if path.try_exists()? {
+            read(&path)
+        } else {
+            Ok(0)
+        }
+    }
     // Probe the held lock itself. A PID or an old file is not a liveness signal.
     fn consumer_active(&self) -> Result<bool> {
         let file = match File::open(self.dir.join("worker.lock")) {
@@ -329,6 +343,7 @@ impl Queue<'_> {
             expect_definition,
         } = submission;
         validate_id(&id)?;
+        ensure!(!discover::reserved(&id), "reserved discovery ID");
         let snapshot = Snapshot::capture(&mission, pool)?;
         let identity = &snapshot.identity;
         for (expected, actual) in [
@@ -345,10 +360,23 @@ impl Queue<'_> {
     }
 
     fn publish(&self, id: String, priority: u8, snapshot: Snapshot) -> Result<Value> {
+        self.publish_if(id, priority, snapshot, |_| Ok(true))?
+            .context("publication declined")
+    }
+
+    // The callback may add private metadata to the staged job. It runs once
+    // under the same lock that serializes all producers and queue controls.
+    fn publish_if(
+        &self,
+        id: String,
+        priority: u8,
+        snapshot: Snapshot,
+        admit: impl FnOnce(&Path) -> Result<bool>,
+    ) -> Result<Option<Value>> {
         validate_id(&id)?;
         let identity = snapshot.identity;
         if self.path(&id).try_exists()? {
-            return self.duplicate(&id, &identity, priority);
+            return self.duplicate(&id, &identity, priority).map(Some);
         }
         fs::create_dir_all(self.dir.join("jobs"))?;
         let stage = tempfile::tempdir_in(&self.dir)?;
@@ -368,7 +396,7 @@ impl Queue<'_> {
         // A concurrent producer can win publication while we stage.
         let _lock = self.edit()?;
         if self.path(&id).try_exists()? {
-            return self.duplicate(&id, &identity, priority);
+            return self.duplicate(&id, &identity, priority).map(Some);
         }
         let run = format!("q-{id}");
         ensure!(
@@ -376,6 +404,9 @@ impl Queue<'_> {
                 && !Ledger::load(self.state)?.pending.contains_key(&run),
             "run ID already in use"
         );
+        if !admit(stage.path())? {
+            return Ok(None);
+        }
         let e = Entry {
             id: id.clone(),
             identity,
@@ -403,7 +434,7 @@ impl Queue<'_> {
         let mut result = serde_json::to_value(e)?;
         result["duplicate"] = json!(false);
         result["accepted"] = json!(true);
-        Ok(result)
+        Ok(Some(result))
     }
     fn check_verified(&self, e: &Entry) -> Result<()> {
         ensure!(e.status == Status::Verified, "expected verified job");
@@ -456,10 +487,15 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
         Command::Stop => {
             let _edit = queue.edit()?;
             let active = queue.consumer_active()?;
+            let generation = queue
+                .stop_generation()?
+                .checked_add(1)
+                .context("stop count overflow")?;
+            save(&queue.dir.join("stop-generation.json"), &generation)?;
             if active {
                 save(&queue.dir.join("stop"), &true)?;
             }
-            Ok(json!({"version":1,"stop_requested":active}))
+            Ok(json!({"version":1,"stop_requested":active,"discovery_generation":generation}))
         }
         Command::Pause | Command::Resume => {
             let pause = matches!(command, Command::Pause);
@@ -493,6 +529,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             let pool: Pool = read(pool_path)?;
             pool.validate()?;
             match cmd {
+                Command::Discover(options) => discover::run(&queue, &pool, pool_path, options),
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
                 Command::Add(s) => queue.add(s, &pool),
                 Command::Inspect { mission } => Ok(serde_json::to_value(

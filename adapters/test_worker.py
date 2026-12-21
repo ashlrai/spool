@@ -27,15 +27,20 @@ REQUEST = {
     "controller_only": "DO_NOT_FORWARD",
 }
 ANSWER = {"brief": "positive ±", "edits": {"x.py": "x = 1\n"}}
+REPLACEMENT = {
+    "brief": ANSWER["brief"],
+    "replacements": [{"file": "x.py", "before": "x = -1", "after": "x = 1"}],
+}
 CHAT = {
     "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(ANSWER)}}],
     "usage": {"total_tokens": 11},
 }
 QUOTA_RECEIPT = b'{"version":1,"status":"quota_paused"}'
+EDIT_RECEIPT = b'{"version":1,"status":"edit_rejected"}'
 # Execute the actual worker entry point with both transports replaced. Assert
 # that an error response was neither read nor retried, even on process exit.
 FAKE_HTTP = """
-import os, runpy, sys
+import json, os, runpy, sys
 from unittest.mock import patch
 sys.argv = sys.argv[1:]
 status = int(os.environ["STATUS"])
@@ -51,6 +56,10 @@ with patch("http.client.HTTPSConnection") as remote, patch("http.client.HTTPConn
     finally:
         assert remote.call_count + local.call_count == 1
         conn.request.assert_called_once()
+        if "--replace" in sys.argv:
+            body = json.loads(conn.request.call_args.args[2])
+            prompt = body.get("system") or body["messages"][0]["content"]
+            assert '"replacements":' in prompt and '"edits":' not in prompt
         conn.getresponse.assert_called_once()
         conn.close.assert_called_once()
         if status != 200:
@@ -75,8 +84,9 @@ else:
     mode = pathlib.Path(sys.argv[0]).name
 pathlib.Path(os.environ["HOME"], "called").write_text(json.dumps([mode, args]))
 print("PRIVATE_STDERR", file=sys.stderr)
-print(%r)
-""" % json.dumps(ANSWER)
+assert "--replace" not in args
+print(%r if '"replacements":' in prompt else %r)
+""" % (json.dumps(REPLACEMENT), json.dumps(ANSWER))
 
 
 def claude_builtins():
@@ -149,10 +159,14 @@ class AdapterTests(unittest.TestCase):
     def expect_failure(self, result):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotEqual(result.returncode, 75)
+        self.assertNotEqual(result.returncode, 65)
         self.assertEqual(result.stdout, b"")
         self.assertNotIn(b"Traceback", result.stderr)
         for secret in (b"KEY_STUB", b"PRIVATE_STDERR", b"DO_NOT_FORWARD", b"repair the"):
             self.assertNotIn(secret, result.stderr)
+
+    def expect_edit_rejection(self, result):
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (65, EDIT_RECEIPT, b""))
 
     def fake_cli(self, name, code):
         path = self.home / name
@@ -192,6 +206,9 @@ class AdapterTests(unittest.TestCase):
                 self.assertTrue(set(flags) <= set(argv))
                 self.assertNotIn("--cloud", argv)
                 self.assertNotIn("--respect-workspace-trust", argv)
+                self.expect_ok(
+                    self.invoke(name, "--allow-remote", "--model", "test", "--replace", *more)
+                )
 
     def test_only_macos_claude_uses_the_effective_os_username(self):
         self.env.update(
@@ -203,7 +220,7 @@ class AdapterTests(unittest.TestCase):
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=False)
+        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=False, replace=False)
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -233,7 +250,7 @@ class AdapterTests(unittest.TestCase):
             lookup.assert_not_called()
 
     def test_invalid_macos_username_is_private_and_stops_before_dispatch(self):
-        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=True)
+        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=True, replace=False)
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -305,6 +322,25 @@ if sys.stdin.readline():
             with self.assertRaises(worker.Refusal):
                 parse([user, done, dict(event="result", result={**data, **replacement})])
 
+    def test_agy_replacements_after_strict_handshake(self):
+        self.fake_cli("agy", """
+import json, os, sys
+print(json.dumps(dict(event="init",conversation_id="c",init=dict(
+    cwd=os.getcwd(), model="gemini-test", permission_mode="strict"))), flush=True)
+prompt = json.loads(sys.stdin.readline())["message"]["content"]
+assert '"replacements":' in prompt and '"edits":' not in prompt
+for kind in ["user_input", "agent_response"]:
+    print(json.dumps(dict(event="step_update", step_update=dict(
+        state="DONE", step_type=kind, conversation_id="c"))))
+print(json.dumps(dict(event="result", result=dict(
+    conversation_id="c", status="SUCCESS", num_turns=1,
+    response=%r, usage=dict(total_tokens=11)))))
+""" % json.dumps(REPLACEMENT))
+        self.expect_ok(
+            self.invoke("agy", "--allow-remote", "--model", "gemini-test", "--replace"),
+            tokens=11,
+        )
+
     def test_remote_opt_in(self):
         self.fake_cli("codex", FAKE_CLI)
         for name in (*worker.CLI, *worker.API):
@@ -351,6 +387,123 @@ if sys.stdin.readline():
         self.assertEqual(len(result["brief"].encode()), 4095)
         self.assertNotIn("tokens", result)
 
+    def test_replacements_are_simultaneous_literal_splices_of_original_files(self):
+        files = {"x.py": "🧰 αβ+\r\nEND", "a b.py": 'cost = "$1.00"\n', "guide": "read-only"}
+        request = dict(REQUEST, files=files.copy(), writable=["x.py", "a b.py"])
+        operations = [
+            dict(file="x.py", before="\r\nEND", after="\r\nβ"),
+            dict(file="a b.py", before='"$1.00"', after=r'r"\1"'),
+            dict(file="x.py", before="α", after="β"),
+            dict(file="x.py", before="β", after="gamma"),
+        ]
+        expected = {"x.py": "🧰 βgamma+\r\nβ", "a b.py": 'cost = r"\\1"\n'}
+        for order in (operations, operations[::-1]):
+            content = json.dumps(dict(brief="ok", replacements=order))
+            result = worker.proposal(request, content, 17, replace=True)
+            self.assertEqual(result, dict(brief="ok", edits=expected, tokens=17))
+            self.assertEqual(request["files"], files)
+
+    def test_replacements_require_exact_shape_scope_and_unique_disjoint_matches(self):
+        files = {"x.py": "ababa XYZ", "guide": "ababa"}
+        request = dict(REQUEST, files=files.copy())
+        first = dict(file="x.py", before="ababa", after="PRIVATE_STDERR")
+        for ops in (
+            [], {}, "bad", [None], [1], [dict(first, lines=2)], [dict(first, after=None)],
+            [dict(first, file="guide")], [dict(first, file="./x.py")],
+            [dict(first, file="../outside")], [dict(first, before="")],
+            [dict(first, before="aba")], [dict(first, after="")], [dict(first, after="ababa")],
+            [dict(file="x.py", before="ababa")], [dict(first, before="missing")],
+            [first, first], [first, dict(first, after="different")],
+            [first, dict(first, before="baba")], [first, dict(first, before="PRIVATE_STDERR", after="B")],
+            [dict(first, before="X", after="XY"), dict(first, before="YZ", after="Z")],
+        ):
+            with self.subTest(ops=ops), self.assertRaises(worker.Refusal):
+                worker.proposal(request, json.dumps(dict(brief="ok", replacements=ops)), None, replace=True)
+        self.assertEqual(request["files"], files)
+        for invalid in (
+            json.dumps(ANSWER), json.dumps(dict(REPLACEMENT, edits={})),
+            json.dumps(dict(REPLACEMENT, tokens=22)), json.dumps(dict(REPLACEMENT, brief=" ")),
+            json.dumps(REPLACEMENT).replace('"after":', '"after":"bad","after":'),
+        ):
+            with self.assertRaises(worker.Refusal):
+                worker.proposal(REQUEST, invalid, None, replace=True)
+        with self.assertRaises(worker.Refusal):
+            worker.proposal(REQUEST, json.dumps(REPLACEMENT), None)
+        with self.assertRaises(worker.Refusal):
+            worker.proposal(dict(REQUEST, role="reader"), json.dumps(REPLACEMENT), None, replace=True)
+
+    def test_replacements_count_limit_and_no_partial_or_oversized_wire_reply(self):
+        ops = [
+            dict(file="x.py", before=f"<{i}>", after="!")
+            for i in range(worker.MAX_REPLACEMENTS + 1)
+        ]
+        request = dict(REQUEST, files={"x.py": "".join(op["before"] for op in ops)})
+        full = json.dumps(dict(brief="ok", replacements=ops[:-1]))
+        reply = worker.proposal(request, full, None, replace=True)
+        self.assertEqual(reply["edits"]["x.py"], "!" * worker.MAX_REPLACEMENTS + ops[-1]["before"])
+        with self.assertRaises(worker.Refusal):
+            worker.proposal(request, json.dumps(dict(brief="ok", replacements=ops)), None, replace=True)
+        with self.assertRaises(worker.Refusal):
+            worker.proposal(request, full + " " * worker.LIMIT, None, replace=True)
+
+        # A small model response can still expand beyond the controller's byte limit.
+        large = dict(REQUEST, files={"x.py": "x = -1" + "a" * (worker.LIMIT - 512)})
+        self.assertLess(len(json.dumps(large).encode()), worker.LIMIT)
+        first = REPLACEMENT["replacements"][0]
+        for operations, check in (
+            ([first, dict(first, before="PRIVATE_STDERR")], self.expect_edit_rejection),
+            ([dict(first, after="🧰" * 256)], self.expect_failure),
+        ):
+            raw = json.dumps(dict(brief="PRIVATE_STDERR", replacements=operations))
+            self.fake_cli("codex", f"import sys\nsys.stdin.read()\nprint({raw!r})")
+            result = self.invoke("codex", "--allow-remote", "--replace", request=large)
+            check(result)
+        self.assertIn(b"reply too large", result.stderr)
+
+    def test_complete_writer_replacements_can_report_literal_rejection(self):
+        first = REPLACEMENT["replacements"][0]
+        for ops in (
+            [dict(first, before="missing")],
+            [dict(first, file="guide")],
+            [dict(first, before="aba")],  # two overlapping matches
+            [first, first],
+            [first, dict(first, before="-1")],
+            [dict(first, after=first["before"])],
+        ):
+            raw = json.dumps(dict(brief="PRIVATE_STDERR", replacements=ops))
+            self.fake_cli("codex", f"import sys\nsys.stdin.read()\nprint({raw!r})")
+            request = dict(REQUEST, files={"x.py": "ababa x = -1", "guide": "x = -1"})
+            with self.subTest(ops=ops):
+                self.expect_edit_rejection(
+                    self.invoke("codex", "--allow-remote", "--replace", request=request)
+                )
+
+    def test_no_edit_receipt_for_ambiguous_or_malformed_cli_output(self):
+        miss = dict(file="x.py", before="missing", after="PRIVATE_STDERR")
+        failed = dict(brief="fix", replacements=[miss])
+        text = json.dumps(failed)
+        for raw in (
+            EDIT_RECEIPT.decode(), text[:-1], text + text, json.dumps(ANSWER),
+            json.dumps(dict(failed, tokens=10)), json.dumps(dict(failed, brief=" ")),
+            text.replace('"before":', '"before":"bad","before":'),
+            *(json.dumps(dict(failed, replacements=ops)) for ops in (
+                {}, [], [miss] * (worker.MAX_REPLACEMENTS + 1), [miss, None],
+                [miss, dict(miss, after="")], [miss, dict(miss, before=False)],
+                [miss, dict(miss, after="\ud800")], [miss, dict(miss, extra=1)],
+            )),
+        ):
+            self.fake_cli("codex", f"import sys\nsys.stdin.read()\nprint({raw!r})")
+            self.expect_failure(self.invoke("codex", "--allow-remote", "--replace"))
+        for code in (0, 1, 65, 75):
+            self.fake_cli("codex", f"import sys\nsys.stdin.read()\nprint({text!r})\nsys.exit({code})")
+            if code:
+                self.expect_failure(self.invoke("codex", "--allow-remote", "--replace"))
+            else:
+                self.expect_failure(self.invoke("codex", "--allow-remote"))
+                self.expect_failure(self.invoke(
+                    "codex", "--allow-remote", "--replace", request=dict(REQUEST, role="reader")
+                ))
+
     def test_no_model_output_on_error(self):
         for code in (
             'print("PRIVATE_STDERR")',
@@ -369,7 +522,7 @@ if sys.stdin.readline():
             )
             self.expect_failure(self.invoke("claude", "--allow-remote"))
 
-    def invoke_claude_stream(self, events, code=1, provider="claude"):
+    def invoke_claude_stream(self, events, code=1, provider="claude", replace=False):
         raw = "".join(
             (
                 e
@@ -389,13 +542,15 @@ assert "--print" in sys.argv and "--verbose" in sys.argv
 assert sys.argv[sys.argv.index("--output-format")+1] == "stream-json"
 assert sys.argv[sys.argv.index("--tools")+1] == ""
 assert "--strict-mcp-config" in sys.argv and "--safe-mode" in sys.argv
-assert "repair the" in sys.stdin.read()
+prompt = sys.stdin.read()
+assert "repair the" in prompt and ('"replacements":' in prompt) == {replace!r}
 print("PRIVATE_STDERR", file=sys.stderr)
 sys.stdout.buffer.write({raw.encode()!r})
 sys.exit({code})
 """,
         )
-        return self.invoke(provider, "--allow-remote", "--quota-events")
+        flags = ["--replace"] if replace else []
+        return self.invoke(provider, "--allow-remote", "--quota-events", *flags)
 
     def test_claude_terminal_quota_and_recovered_retry(self):
         init, limit, assistant, result = claude_refusal()
@@ -435,6 +590,22 @@ sys.exit({code})
         self.assertEqual(process.returncode, 0, process.stderr)
         self.assertEqual(json.loads(process.stdout), proposal)
         self.assertEqual(process.stderr, b"")
+        compact = json.dumps(REPLACEMENT)
+        compact_event = dict(reply, message={"content": [{"type": "text", "text": compact}]})
+        for name in ("claude", "glm"):
+            self.expect_ok(self.invoke_claude_stream(
+                [init, compact_event, dict(ok, result=compact)], code=0, provider=name, replace=True
+            ))
+            paused = self.invoke_claude_stream([init, assistant, result], provider=name, replace=True)
+            self.assertEqual((paused.returncode, paused.stdout, paused.stderr), (75, QUOTA_RECEIPT, b""))
+        miss = compact.replace("x = -1", "PRIVATE_STDERR")
+        missed = dict(reply, message={"content": [{"type": "text", "text": miss}]})
+        finished = dict(ok, result=miss)
+        self.expect_edit_rejection(
+            self.invoke_claude_stream([init, missed, finished], code=0, replace=True)
+        )
+        for bad in (dict(finished, result=compact), dict(finished, usage={"output_tokens": False})):
+            self.expect_failure(self.invoke_claude_stream([init, missed, bad], code=0, replace=True))
         self.expect_failure(
             self.invoke_claude_stream([init, reply, dict(ok, result=json.dumps(ANSWER))], code=0)
         )
@@ -543,7 +714,7 @@ sys.exit({code})
         self.expect_failure(self.invoke("claude", "--allow-remote", "--quota-events"))
 
     def test_cli_transfers_the_remaining_deadline_without_resetting_the_clock(self):
-        args = SimpleNamespace(provider="codex", model=None, timeout=90, quota_events=False)
+        args = SimpleNamespace(provider="codex", model=None, timeout=90, quota_events=False, replace=False)
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(worker.signal, "setitimer", return_value=(8.5, 0)) as alarm,
@@ -821,7 +992,7 @@ sys.exit({code})
             self.expect_failure(self.invoke("local", "--model", "test", "--port", port))
             self.assertEqual(len(requests), 1)
 
-    def invoke_mock_http(self, provider, status, body):
+    def invoke_mock_http(self, provider, status, body, *flags):
         env = dict(self.env, STATUS=str(status), BODY=json.dumps(body))
         env[provider.upper() + "_API_KEY"] = "KEY_STUB"
         return subprocess.run(
@@ -837,12 +1008,52 @@ sys.exit({code})
                 "--model",
                 "fixture",
                 "--allow-remote",
+                *flags,
             ],
             env=env,
             input=json.dumps(REQUEST).encode(),
             capture_output=True,
             timeout=5,
         )
+
+    def test_replacement_http_transports(self):
+        text = json.dumps(REPLACEMENT)
+        fixtures = {
+            "anthropic": dict(
+                content=[dict(type="text", text=text)], stop_reason="end_turn",
+                usage=dict(input_tokens=9, output_tokens=2),
+            ),
+            "ollama": dict(
+                done=True, message=dict(content=text), prompt_eval_count=9, eval_count=2,
+            ),
+        }
+        chat = dict(CHAT, choices=[dict(finish_reason="stop", message=dict(content=text))])
+        for provider in (*worker.LOCAL, *worker.API):
+            with self.subTest(provider=provider):
+                reply = self.invoke_mock_http(provider, 200, fixtures.get(provider, chat), "--replace")
+                self.expect_ok(reply, tokens=11)
+
+    def test_edit_receipt_requires_confirmed_http_result_and_valid_usage(self):
+        miss = json.dumps(REPLACEMENT).replace("x = -1", "PRIVATE_STDERR")
+        message = dict(content=miss)
+        choice = dict(finish_reason="stop", message=message)
+        response = dict(CHAT, choices=[choice])
+        self.expect_edit_rejection(self.invoke_mock_http("local", 200, response, "--replace"))
+        self.expect_edit_rejection(self.invoke_mock_http("openai", 200, response, "--replace"))
+        for tokens in (False, -1, "11", 1.5, None, 2**64):
+            body = dict(response, usage=dict(total_tokens=tokens))
+            self.expect_failure(self.invoke_mock_http("local", 200, body, "--replace"))
+        for status, body in (
+            (0, response), (503, response), (200, dict(response, error="PRIVATE_STDERR")),
+            (200, dict(response, choices=[choice, choice])),
+            (200, dict(response, choices=[dict(choice, finish_reason="length")])),
+            (200, dict(response, choices=[dict(choice, message=dict(message, tool_calls=["x"]))])),
+            (200, dict(response, choices=[dict(choice, message=dict(message, error="x"))])),
+            (200, dict(response, choices=[dict(choice, message=dict(content=EDIT_RECEIPT.decode()))])),
+        ):
+            self.expect_failure(self.invoke_mock_http("openai", status, body, "--replace"))
+        paused = self.invoke_mock_http("openai", 429, response, "--replace")
+        self.assertEqual((paused.returncode, paused.stdout, paused.stderr), (75, QUOTA_RECEIPT, b""))
 
     def test_provider_429_pauses_once_without_output_leaks(self):
         for name in ("anthropic", "openai", "xai"):
@@ -912,7 +1123,7 @@ sys.exit({code})
                 result.status = 200
                 result.read.return_value = json.dumps(response).encode()
                 args = worker.argparse.Namespace(
-                    provider=name, model="test", timeout=3, max_tokens=123
+                    provider=name, model="test", timeout=3, max_tokens=123, replace=False
                 )
                 content, usage = worker.api_request(args, "data", "writer")
                 self.assertEqual(json.loads(content), ANSWER)
@@ -928,6 +1139,13 @@ sys.exit({code})
 
     @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN to a built spool executable")
     def test_rust_pipeline(self):
+        self.rust_pipeline(replace=False)
+
+    @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN to a built spool executable")
+    def test_rust_pipeline_replacements(self):
+        self.rust_pipeline(replace=True)
+
+    def rust_pipeline(self, replace):
         """Two HTTP readers must actually overlap before the writer can start."""
         spool = Path(os.environ["SPOOL_BIN"]).resolve(strict=True)
         readers = threading.Barrier(2, timeout=8)
@@ -938,7 +1156,7 @@ sys.exit({code})
                 readers.wait()
                 answer = {"brief": "reader brief " + body["model"], "edits": {}}
             elif task["briefs"] == ["reader brief left", "reader brief right"]:
-                answer = ANSWER
+                answer = REPLACEMENT if replace else ANSWER
             else:
                 return {"error": "missing handoff"}
             return dict(
@@ -955,6 +1173,8 @@ sys.exit({code})
             "--port",
             port,
         ]
+        if replace:
+            command.append("--replace")
         pool = {
             "version": 1,
             "groups": {"mac": {"slots": 2, "limit": 3, "billing": "local"}},
@@ -1001,6 +1221,9 @@ sys.exit({code})
         self.assertEqual(summary["status"], "verified")
         self.assertEqual(summary["units"], 3)
         self.assertEqual(len(requests), 3)
+        prompts = [body["messages"][0]["content"] for _, _, body in requests]
+        self.assertEqual(prompts[:2], [worker.instructions("reader")] * 2)
+        self.assertEqual(prompts[2], worker.instructions("writer", replace))
         self.assertEqual((self.home / "x.py").read_text(), original)
         self.assertEqual((Path(summary["candidate"]) / "x.py").read_text(), expected)
         trace = run("trace", "http")

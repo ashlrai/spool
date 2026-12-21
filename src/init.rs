@@ -3,9 +3,45 @@ use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest};
 use crate::store::save;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, os::unix::fs::DirBuilderExt, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+};
 
-pub const CONNECTABLE: [&str; 5] = ["codex", "claude", "fable", "grok", "agy"];
+const CONNECTABLE: [&str; 6] = ["codex", "claude", "fable", "grok", "agy", "glm"];
+
+#[derive(clap::Args, Default)]
+pub struct Options {
+    #[arg(default_value = "spool-home")]
+    dir: PathBuf,
+    /// Enable a local model already installed on this machine.
+    #[arg(long)]
+    model: Option<String>,
+    /// Use an OpenAI-compatible loopback port instead of Ollama.
+    #[arg(long, requires="model", value_parser=clap::value_parser!(u16).range(1..))]
+    port: Option<u16>,
+    /// Add a named SSH peer. ALIAS=MODEL uses Ollama, ALIAS@PORT=MODEL uses a local HTTP server.
+    #[arg(long = "peer", requires = "model", value_name = "ALIAS[@PORT]=MODEL")]
+    peers: Vec<String>,
+    /// Configure collectors or dashboard windows without contacting providers.
+    #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","glm","openai","anthropic"])]
+    track: Vec<String>,
+    /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
+    #[arg(long, requires = "track")]
+    all_in: bool,
+    /// Enable these tracked CLI workers. Verify sign-in and billing before running jobs.
+    #[arg(long,requires="all_in",value_delimiter=',',value_parser=CONNECTABLE)]
+    connect: Vec<String>,
+    /// Pin the model covered by your Z.ai Coding Plan. Required for --connect glm.
+    #[arg(long, requires = "connect", value_name = "MODEL")]
+    glm_model: Option<String>,
+    /// Ask bundled writers for exact text replacements. Readers are unchanged.
+    #[arg(long)]
+    replace: bool,
+}
+
 const CLAUDE_INSTALL: &str =
     "npm ci --prefix ./claude-usage --omit=optional --ignore-scripts --no-audit --no-fund";
 const CLAUDE_USAGE: [(&str, &str); 3] = [
@@ -97,7 +133,13 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
     Ok(peers)
 }
 
-fn starter_pool(worker: &str, model: Option<&str>, port: Option<u16>, peers: &[Peer<'_>]) -> Pool {
+fn starter_pool(
+    worker: &str,
+    model: Option<&str>,
+    port: Option<u16>,
+    peers: &[Peer<'_>],
+    glm_model: Option<&str>,
+) -> Pool {
     let mut groups = Map::new();
     for (billing, names) in [
         ("local", &["here", "mini", "studio"][..]),
@@ -206,7 +248,12 @@ fn starter_pool(worker: &str, model: Option<&str>, port: Option<u16>, peers: &[P
         "glm",
         "glm",
         None,
-        &["glm", "--allow-remote", "--model", "GLM_MODEL"],
+        &[
+            "glm",
+            "--allow-remote",
+            "--model",
+            glm_model.unwrap_or("GLM_MODEL"),
+        ],
         &["HOME", "ZAI_CODING_PLAN_KEY"],
     );
     add(
@@ -310,15 +357,37 @@ fn starter_pool(worker: &str, model: Option<&str>, port: Option<u16>, peers: &[P
     }
 }
 
-pub fn init(
-    dir: &Path,
-    model: Option<String>,
-    port: Option<u16>,
-    peers: Vec<String>,
-    track: &[String],
-    all_in: bool,
-    connect: &[String],
-) -> Result<Value> {
+pub fn init(options: Options) -> Result<Value> {
+    let Options {
+        dir,
+        model,
+        port,
+        peers,
+        track,
+        all_in,
+        connect,
+        glm_model,
+        replace,
+    } = options;
+    ensure!(
+        connect.iter().any(|id| id == "glm") == glm_model.is_some(),
+        "use --connect glm and --glm-model MODEL together"
+    );
+    if let Some(name) = &glm_model {
+        // Validate the identifier offline. Model entitlement belongs to the operator.
+        ensure!(
+            name.len() <= 128
+                && name
+                    .to_ascii_lowercase()
+                    .strip_prefix("glm-")
+                    .is_some_and(|id| {
+                        id.split(['.', '-']).all(|part| {
+                            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())
+                        })
+                    }),
+            "expected a GLM model ID from your Coding Plan"
+        );
+    }
     ensure!(
         model.is_some() || (port.is_none() && peers.is_empty()),
         "--port and --peer require --model"
@@ -341,8 +410,9 @@ pub fn init(
         model.as_deref(),
         port,
         &peers,
+        glm_model.as_deref(),
     );
-    crate::meter::configure(&mut pool, &root.join("usage.py"), track)?;
+    crate::meter::configure(&mut pool, &root.join("usage.py"), &track)?;
     let claude_cli = pool.collectors.contains_key("claude");
     if claude_cli {
         // One subscription shares slots and general usage. Pin the model so
@@ -386,7 +456,12 @@ pub fn init(
             }
         }
     }
-    for id in connect {
+    if replace {
+        for worker in pool.resources.values_mut() {
+            worker.command.push("--replace".into());
+        }
+    }
+    for id in &connect {
         let r = pool
             .resources
             .get_mut(id)
@@ -481,36 +556,22 @@ mod tests {
         port: Option<u16>,
         peers: Vec<String>,
     ) -> Result<Value> {
-        super::init(dir, model, port, peers, &[], false, &[])
+        super::init(Options {
+            dir: dir.into(),
+            model,
+            port,
+            peers,
+            ..Default::default()
+        })
     }
 
     #[test]
     fn usage_setup_is_offline_and_separate_from_enabling_workers() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path().join("pool");
-        let opts = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(
-            super::init(
-                &dir,
-                None,
-                None,
-                vec![],
-                &opts(&["codex", "codex-dual"]),
-                false,
-                &[]
-            )
-            .is_err()
-        );
+        assert!(cli_init(&dir, &["--track", "codex,codex-dual"]).is_err());
         assert!(!dir.exists());
-        let result = super::init(
-            &dir,
-            None,
-            None,
-            vec![],
-            &opts(&["codex-dual", "agy", "claude"]),
-            false,
-            &[],
-        )?;
+        let result = cli_init(&dir, &["--track", "codex-dual,agy,claude"])?;
         assert_eq!(result["contacted"], false);
         assert_eq!(result["enabled"], json!([]));
         let pool: Pool = read(&dir.join("pool.json"))?;
@@ -604,29 +665,9 @@ mod tests {
     fn passive_profiles_and_glm_are_scoped_to_independent_balances() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path().join("tracked");
-        let opts = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(
-            super::init(
-                &dir,
-                None,
-                None,
-                vec![],
-                &opts(&["claude", "claude-web"]),
-                false,
-                &[]
-            )
-            .is_err()
-        );
-        let names = opts(&[
-            "claude-web",
-            "duet",
-            "fable",
-            "grok",
-            "glm",
-            "openai",
-            "anthropic",
-        ]);
-        let result = super::init(&dir, None, None, vec![], &names, false, &[])?;
+        assert!(cli_init(&dir, &["--track", "claude,claude-web"]).is_err());
+        let names = "claude-web,duet,fable,grok,glm,openai,anthropic";
+        let result = cli_init(&dir, &["--track", names])?;
         assert_eq!(result["contacted"], false);
         let pool: Pool = read(&dir.join("pool.json"))?;
         pool.validate()?;
@@ -661,6 +702,158 @@ mod tests {
         crate::app(crate::Cli::try_parse_from(
             argv.into_iter().chain(args.iter().copied()),
         )?)
+    }
+
+    #[test]
+    fn replacements_are_opt_in_for_all_workers_only() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        for replace in [false, true] {
+            let dir = temp.path().join(format!("kit-{replace}"));
+            let mut flags = vec![
+                "--model",
+                "local-id",
+                "--port",
+                "9000",
+                "--peer",
+                "left=left-id",
+                "--track",
+                "claude-cli,fable,glm",
+                "--all-in",
+                "--connect",
+                "fable",
+            ];
+            if replace {
+                flags.push("--replace");
+            }
+            let kit = cli_init(&dir, &flags)?;
+            assert_eq!(kit["enabled"], json!(["fable", "local", "peer-1"]));
+            assert_eq!(kit["contacted"], false);
+            let pool: Pool = read(&dir.join("pool.json"))?;
+            pool.validate()?;
+            assert!(pool.resources["glm"].disabled);
+            for r in pool.resources.values() {
+                assert_eq!(
+                    r.command.iter().filter(|a| *a == "--replace").count(),
+                    usize::from(replace)
+                );
+                assert_eq!(r.command.last().unwrap() == "--replace", replace);
+            }
+            assert!(!json!(pool.collectors).to_string().contains("--replace"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn glm_requires_explicit_connection_tracking_and_model() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("kit");
+        let flags = ["--track", "glm", "--all-in", "--connect", "glm"];
+        assert!(cli_init(&dir, &flags).is_err());
+        for args in [
+            "--track glm --connect glm --glm-model glm-4.7",
+            "--track codex --all-in --connect glm --glm-model glm-4.7",
+            "--track glm --all-in --glm-model glm-4.7",
+            "--track glm,codex --all-in --connect codex --glm-model glm-4.7",
+            "--track glm --all-in --connect glm,glm --glm-model glm-4.7",
+        ] {
+            assert!(cli_init(&dir, &args.split_whitespace().collect::<Vec<_>>()).is_err());
+        }
+        for id in [
+            "",
+            "GLM_MODEL",
+            "sonnet",
+            "glm-",
+            "glm-4..7",
+            "--flag",
+            "glm-4.7;foo",
+            "glm-4.7 b",
+            "glm-4/7",
+            &"glm-1".repeat(32),
+        ] {
+            let mut args = flags.to_vec();
+            args.extend(["--glm-model", id]);
+            assert!(cli_init(&dir, &args).is_err());
+        }
+        assert!(!dir.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn glm_uses_coding_plan_key_and_both_measured_windows() -> Result<()> {
+        use crate::store::Ledger;
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("kit");
+        let kit = cli_init(
+            &dir,
+            &[
+                "--track",
+                "glm",
+                "--all-in",
+                "--connect",
+                "glm",
+                "--glm-model",
+                "GLM-4.7",
+                "--replace",
+            ],
+        )?;
+        assert_eq!(kit["enabled"], json!(["glm"]));
+        assert_eq!(kit["contacted"], false);
+        assert!(!dir.join(".spool").exists());
+        let pool: Pool = read(&dir.join("pool.json"))?;
+        pool.validate()?;
+        let r = &pool.resources["glm"];
+        assert!(r.probe && r.host.is_none());
+        assert_eq!(r.env, ["HOME", "ZAI_CODING_PLAN_KEY"]);
+        assert_eq!(
+            &r.command[3..],
+            [
+                "glm",
+                "--allow-remote",
+                "--model",
+                "GLM-4.7",
+                "--quota-events",
+                "--replace",
+            ]
+        );
+        let probe = Command::new(&r.command[0])
+            .args(&r.command[1..])
+            .arg("--probe")
+            .env_remove("ZAI_CODING_PLAN_KEY")
+            .output()?;
+        assert!(probe.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&probe.stdout)?["evidence"],
+            "settings_missing"
+        );
+        assert!(crate::health::authorize(&pool, &Default::default(), "glm").is_err());
+        let group = &pool.groups[&r.group];
+        assert_eq!(group.billing, "subscription");
+        assert_eq!(group.windows, ["glm-short", "glm-week"]);
+        let collector = json!(pool.collectors["glm"]);
+        assert_eq!(collector["windows"], json!(group.windows));
+        assert_eq!(collector["env"], json!(["ZAI_CODING_PLAN_KEY"]));
+        let keys = ["glm".into()];
+        for (short, week) in [
+            (Some(1), None),
+            (None, Some(1)),
+            (Some(1), Some(0)),
+            (Some(0), Some(1)),
+            (Some(1), Some(1)),
+        ] {
+            let mut ledger = Ledger::default();
+            for (window, remaining) in group.windows.iter().zip([short, week]) {
+                if let Some(bps) = remaining {
+                    ledger.usage.observe(&pool, window, bps, 200, 100, 100)?;
+                }
+            }
+            assert!(ledger.clone().stage_at(&pool, &keys, 200).is_err());
+            assert_eq!(
+                ledger.stage_at(&pool, &keys, 100).is_ok(),
+                short == Some(1) && week == Some(1)
+            );
+            assert!(ledger.stage_at(&pool, &keys, 100).is_err());
+        }
+        Ok(())
     }
 
     #[test]

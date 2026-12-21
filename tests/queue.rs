@@ -339,13 +339,15 @@ fn incompatible_jobs_alone_never_refresh_collectors() {
     let marker = q.root().join("collected");
     let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     pool["windows"] = json!({"week":{"kind":"observed","max_age_seconds":60,"limit":100}});
+    pool["groups"]["s"]["windows"] = json!(["week"]);
     pool["groups"]["t"]["windows"] = json!(["week"]);
     pool["collectors"] = json!({"test":{"windows":["week"],
         "command":["python3","-I","-S","-c",r#"import json, sys, time
 from pathlib import Path
 Path(sys.argv[1]).touch()
 now = int(time.time())
-print(json.dumps(dict(version=1,observed_at=now,windows=dict(week=dict(remaining_bps=10000,reset_at=now+600)))))
+# Both readings refer to one period, including after the first local debit.
+print(json.dumps(dict(version=1,observed_at=now,windows=dict(week=dict(remaining_bps=10000,reset_at=4102444800)))))
 "#,marker]}});
     fs::write(&path, pool.to_string()).unwrap();
     q.add("quota", &["s"], 1);
@@ -360,11 +362,129 @@ print(json.dumps(dict(version=1,observed_at=now,windows=dict(week=dict(remaining
     let changed_pool = q.json(&["work", "--all-in"]);
     assert_eq!(changed_pool["skipped"]["quota"], "pool_changed");
     assert!(!marker.exists());
-    q.add("fresh", &["a"], 0);
+    q.add("fresh", &["t"], 0);
     q.json(&["work", "--all-in"]);
     assert!(marker.exists());
     q.status("fresh", "verified", 1);
-    assert_eq!(q.calls(), "quota s\nfresh a\n");
+    assert_eq!(q.calls(), "quota s\nfresh t\n");
+}
+
+// The first reading exhausts an account until the next second. Every
+// subsequent attempt is logged, including malformed responses and failures.
+fn metered(mode: &str) -> Queue {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["windows"] = json!({"short":{"kind":"observed","max_age_seconds":30,"limit":10}});
+    pool["resources"]["t"]["windows"] = json!(["short"]);
+    pool["collectors"] = json!({"test":{"windows":["short"],
+        "command":["python3","-I","-S","-c",r#"import json, sys, time
+from pathlib import Path
+log, mode = Path(sys.argv[1]), sys.argv[2]
+first = not log.exists()
+# Avoid racing the next whole-second boundary while committing the reading.
+fraction = time.time() % 1
+if first and fraction > .75:
+    time.sleep(1 - fraction)
+at = int(time.time())
+with log.open("a") as stream:
+    print(at, file=stream)
+if not first and mode == "fail":
+    sys.exit(2)
+reset = at + 1 if first else at if mode == "stale" else at + 600
+print(json.dumps(dict(version=1, observed_at=at, windows=dict(
+    short=dict(remaining_bps=0 if first else 10000, reset_at=reset)))))
+"#,q.root().join("polls"),mode]}});
+    fs::write(path, pool.to_string()).unwrap();
+    q
+}
+
+fn assert_one_refresh_at_reset(q: &Queue) {
+    let times: Vec<u64> = fs::read_to_string(q.root().join("polls"))
+        .unwrap()
+        .lines()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    assert_eq!(times.len(), 2, "{times:?}");
+    assert!(times[1] > times[0], "{times:?}");
+}
+
+#[test]
+fn blocked_job_requires_a_fresh_observation_at_the_measured_reset() {
+    let q = metered("ok");
+    // The short window may already have rolled over when a slower source
+    // returns. Only the short source needs a second call.
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let slow = q.root().join("weekly");
+    pool["windows"]["week"] = json!({"kind":"observed","max_age_seconds":60,"limit":100});
+    pool["groups"]["t"]["windows"] = json!(["week"]);
+    pool["collectors"]["weekly"] = json!({"windows":["week"],
+        "command":["python3","-I","-S","-c",r#"import json, sys, time
+with open(sys.argv[1], "a") as stream:
+    print("poll", file=stream)
+time.sleep(1.4)
+now = int(time.time())
+print(json.dumps(dict(version=1,observed_at=now,windows=dict(
+    week=dict(remaining_bps=10000,reset_at=now+600)))))
+"#,slow]});
+    fs::write(path, pool.to_string()).unwrap();
+    q.add("ready", &["t"], 0);
+    q.json(&[
+        "work",
+        "--allow",
+        "subscription",
+        "--refresh",
+        "--for-seconds",
+        "4",
+    ]);
+    assert_one_refresh_at_reset(&q);
+    assert_eq!(fs::read_to_string(slow).unwrap(), "poll\n");
+    q.status("ready", "verified", 1);
+    assert_eq!(q.calls(), "ready t\n");
+}
+
+#[test]
+fn paused_job_can_refresh_an_authorized_successor_while_the_original_group_cools() {
+    let q = metered("ok");
+    q.add("quota-switch", &["s", "t"], 0);
+    q.json(&["work", "--all-in", "--for-seconds", "4"]);
+    assert_one_refresh_at_reset(&q);
+    q.status("quota-switch", "verified", 2);
+    assert_eq!(q.calls(), "quota-switch s\nquota-switch t\n");
+}
+
+#[test]
+fn failed_and_stale_reset_polls_block_without_repeated_calls() {
+    thread::scope(|scope| {
+        for mode in ["stale", "fail"] {
+            scope.spawn(move || {
+                let q = metered(mode);
+                q.add("blocked", &["t"], 0);
+                q.json(&["work", "--all-in", "--for-seconds", "4"]);
+                assert_one_refresh_at_reset(&q);
+                q.status("blocked", "blocked", 0);
+                assert!(q.calls().is_empty());
+            });
+        }
+    });
+}
+
+#[test]
+fn local_only_jobs_skip_collectors_even_when_refreshing() {
+    let q = metered("ok");
+    q.add("local", &["a"], 0);
+    q.json(&["work", "--all-in"]);
+    q.add("ungranted", &["a", "t"], 0);
+    q.json(&["work", "--refresh"]);
+    let path = q.root().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    ledger["cooldowns"] = json!({"t":4102444800_u64});
+    fs::write(path, ledger.to_string()).unwrap();
+    q.add("cooling", &["a", "t"], 0);
+    q.json(&["work", "--all-in"]);
+    assert_eq!(q.calls(), "local a\nungranted a\ncooling a\n");
+    assert!(!q.root().join("polls").exists());
 }
 
 #[test]
