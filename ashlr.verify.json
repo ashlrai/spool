@@ -42,6 +42,7 @@
     "examples/discover/test_vectors.py",
     "examples/discover/vectors.json",
     "examples/discover/vectors.py",
+    "examples/recovery.py",
     "tests/advance.rs",
     "tests/agy.rs",
     "tests/batch.rs",
@@ -56,6 +57,7 @@
     "tests/patch.rs",
     "tests/placement.rs",
     "tests/queue.rs",
+    "tests/recovery.rs",
     "tests/runtime.rs",
     "tests/schema.rs",
     "tests/ssh_loopback.py",
@@ -97,6 +99,10 @@
     },
     {
       "id": "feedback", "kind": "test", "cmd": ["python3", "-m", "unittest", "discover", "-s", "examples/cycle-repair", "-v"],
+      "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
+    },
+    {
+      "id": "recovery", "kind": "test", "cmd": ["python3", "examples/recovery.py", "target/debug/spool"],
       "cwd": ".", "timeoutMs": 120000, "required": true, "profiles": ["merge", "deep"]
     },
     {

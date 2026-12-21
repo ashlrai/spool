@@ -201,3 +201,61 @@ cargo test --locked --test queue local_outcomes_break_ties
 The test runs four checked training jobs, then verifies that the next job
 uses the better writer. It also checks the resource allowlist and the
 separation of live and offline history.
+
+## Learn when to switch writers
+
+Run the queue with `--all-in --learn` and supply
+[verifier hints](protocol.md#give-workers-feedback) for recurring failures. Consider a writer
+A that submits the same changed files twice. Both edits fail the same
+check. B takes over and passes. If this happens on two distinct tasks,
+Spool can try B immediately after A's first failure on a third task.
+This can fit a repair into two attempts. No calls are added for training.
+
+The first check must select the same nonempty set of approved hints.
+The pool, live mode, family, initial action, verifier command, pinned
+verifier inputs, guards and hint definitions must match. A new queue ID
+or directory alone cannot make the same goal and files count twice.
+Only one alternative may qualify. Both actions must be solo, and B must
+cost at most as many units per call as A. Spool checks permissions,
+context, health and capacity again before dispatch.
+
+Spool reconstructs the checked files and charges from completed traces.
+A checked self-correction by A on attempt two or a failed takeover
+withdraws the preference, even if another attempt later fixes the job.
+An early success by B cannot reinforce the rule that selected B.
+Mixed runs never count as wins for either writer's initial placement.
+
+* The first failed `check` event saves `detail.retry` with the recommended
+  action, recovery count and history digest. Resume uses that decision.
+  Check the actual `handoff` and `dispatch` events to see who ran.
+* `recovery_recorded` on a queue receipt marks eligible evidence, including
+  a repeated observation. The separate `.spool/recovery/outcomes.json`
+  keeps up to 512 local rows of digests, counts and outcomes. It keeps
+  the first result per task and target within a matching scope.
+* Missing or unreadable history leaves the usual order in place. A failed
+  history write can set `recovery_write_failed` without replaying a call.
+
+Run `cargo test --locked --test recovery` to exercise the switch, loss of
+confidence, corrupted history and eligibility checks with local workers.
+
+### Compare the two modes offline
+
+Use a local build and Git to run the same five tasks in two temporary
+pools. The scripted writers disagree on how many whole calls a balance
+can fund. An independent check verifies each result.
+
+```sh
+cargo build --locked
+python3 examples/recovery.py target/debug/spool
+```
+
+Both pools run two training tasks and spend six units on them. The last
+three tasks use new inputs. The final task allows only two attempts.
+
+| Mode | Verified on the last three tasks | Dispatch units on those tasks |
+| --- | ---: | ---: |
+| `--all-in` | 2 of 3 | 8 |
+| `--all-in --learn` | 3 of 3 | 6 |
+
+These results demonstrate the routing rule with scripted workers. Live
+workers may recover on their own, or a different writer may also fail.

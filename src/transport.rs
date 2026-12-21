@@ -9,6 +9,15 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+// Serde also accepts positional arrays for structs. Wire replies must
+// always name their fields, even if the array would decode successfully.
+pub(crate) fn object<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Option<T> {
+    if !raw.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+    serde_json::from_slice(raw).ok()
+}
+
 pub struct Output {
     pub success: bool,
     pub code: Option<i32>,

@@ -149,6 +149,10 @@ session with no tools or MCP servers, structured limits, a local
 Missing required rows, unexpected limit types, enabled extra usage and
 unsupported CLI versions block the reader. Use a trusted installation.
 The report format is experimental. Model and surface labels can change.
+Spool uses the decimal representation of the SDK's reported number and
+rounds remaining capacity down to whole basis points. For example,
+99.9901% used leaves less than one basis point and permits zero units.
+Invalid clock times such as `24:00` cannot extend a reset window.
 
 On macOS, the subscription worker derives `USER` from the executing OS
 account for CLI sign-in. It passes no ambient API keys or auth tokens.
@@ -251,6 +255,12 @@ hand off under [all-in rules](all-in.md#implement-a-quota-aware-worker).
 Uncertain replies retain a reservation and may expose a fixed failure
 stage. No diagnostic contains raw model text. The default behavior is
 unchanged for existing pools.
+
+The adapter accepts well-formed
+[thinking progress events](https://code.claude.com/docs/en/agent-sdk/typescript#sdkthinkingtokensmessage)
+only with a complete, validated reply. It discards the estimates.
+A quota error after progress leaves the dispatch uncertain. Check the
+worker before settling it. Unknown system events remain unsupported.
 
 ## Send small edits
 

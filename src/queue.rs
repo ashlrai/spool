@@ -108,6 +108,8 @@ struct Entry {
     learned: bool,
     #[serde(default)]
     evidence_recorded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery_recorded: Option<bool>,
 }
 
 impl Entry {
@@ -440,6 +442,7 @@ impl Queue<'_> {
             candidate_sha256: None,
             learned: false,
             evidence_recorded: false,
+            recovery_recorded: None,
         };
         save(&stage.path().join("receipt.json"), &e)?;
         fs::rename(stage.path(), self.path(&id))?;

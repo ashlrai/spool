@@ -44,6 +44,7 @@ elif mode == 'mismatch':
     events[-1]['result'] = 'PRIVATE_OTHER_TEXT'
 for event in events:
     print(json.dumps(dict(event, session_id='PRIVATE_SESSION')))
+sys.exit(int(events[-1].get("is_error") is True))
 """
 BACKUP = r"""
 from pathlib import Path
@@ -201,3 +202,15 @@ class TerminalPipeline(unittest.TestCase):
         for stage, stream in claude_shape_cases():
             with self.subTest(stage=stage):
                 self.held(json.dumps(stream), stage)
+
+    def test_progress_requires_completed_work_and_prevents_quota_handoff(self):
+        from test_worker import claude_completed, claude_progress, claude_refusal
+
+        frame = claude_progress()
+        init, *rest = claude_refusal()
+        self.held(json.dumps([init, frame, *rest]), "terminal")
+        init, *rest = claude_completed('{"brief":"ready","edits":{"src":"fixed"}}')
+        row, calls = self.exercise(json.dumps([init, frame, *rest]))
+        self.assertEqual(calls, ["first"])
+        self.assertEqual((row["status"], row["units"], row["handoffs"]), ("verified", 1, 0))
+        self.assertNotIn(frame["uuid"], json.dumps(self.cli("trace", "q-task")))

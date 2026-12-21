@@ -42,11 +42,10 @@ fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> bool {
 }
 
 fn receipt<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Option<T> {
-    // serde can also decode a struct from a positional array.
-    if raw.len() > 256 || !raw.trim_ascii_start().starts_with(b"{") {
+    if raw.len() > 256 {
         return None;
     }
-    serde_json::from_slice(raw).ok()
+    crate::transport::object(raw)
 }
 
 fn terminal(raw: &[u8], status: &str) -> bool {
@@ -72,6 +71,7 @@ pub struct Engine<'a> {
 
 pub struct Choice {
     pub learning: Option<serde_json::Value>,
+    pub learn_retries: bool,
     pub next_reset: Option<u64>,
     pub action: String,
     pub policy: String,
@@ -98,7 +98,7 @@ fn stage_dispatch(
 }
 
 impl Engine<'_> {
-    fn allowed(&self, id: &str) -> Result<()> {
+    pub(crate) fn allowed(&self, id: &str) -> Result<()> {
         let r = &self.pool.resources[id];
         health::authorize(self.pool, self.permissions, id)?;
         let m = self.mission;
@@ -280,7 +280,8 @@ impl Engine<'_> {
             struct Decision {
                 action: String,
             }
-            let decision: Decision = serde_json::from_slice(&out.stdout)?;
+            let decision: Decision =
+                crate::transport::object(&out.stdout).context("invalid planner decision")?;
             Some((decision.action, hash(&pool.planner)?))
         } else if let Some(p) = policy {
             ensure!(
@@ -363,6 +364,7 @@ impl Engine<'_> {
         }
         Ok(Choice {
             learning: None,
+            learn_retries: false,
             next_reset: self.deadline(&pool.actions[&name], ledger, at),
             action: name,
             policy: revision,
@@ -396,8 +398,8 @@ impl Engine<'_> {
             return Ok(Outcome::Uncertain(stage));
         }
         ensure!(out.success, "worker {id} exited with {:?}", out.code);
-        let mut reply: Reply = serde_json::from_slice(&out.stdout)
-            .map_err(|_| anyhow::anyhow!("invalid worker reply from {id}"))?;
+        let mut reply: Reply = crate::transport::object(&out.stdout)
+            .ok_or_else(|| anyhow::anyhow!("invalid worker reply from {id}"))?;
         reply.brief = compact(reply.brief);
         if role == "reader" {
             ensure!(
@@ -685,7 +687,17 @@ impl Engine<'_> {
             replies: Map::new(),
             hint_ids: Default::default(),
         };
-        record.event(dir,"plan",json!({"action":record.action,"learning":c.learning,"all_in": self.permissions.all_in,"next_reset":c.next_reset,"policy_sha256":record.policy_sha256,"pool_sha256":record.pool_sha256,"input_sha256":record.input_sha256,"excluded":c.excluded,"live":record.live,"observations":c.observations}))?;
+        let mut plan = json!({
+            "action":record.action, "learning":c.learning,
+            "all_in":self.permissions.all_in, "next_reset":c.next_reset,
+            "policy_sha256":record.policy_sha256, "pool_sha256":record.pool_sha256,
+            "input_sha256":record.input_sha256, "excluded":c.excluded,
+            "live":record.live, "observations":c.observations
+        });
+        if c.learn_retries {
+            plan["learn_retries"] = json!(true);
+        }
+        record.event(dir, "plan", plan)?;
         Ok(record)
     }
 
@@ -801,11 +813,19 @@ impl Engine<'_> {
             } else if step == attempts {
                 rec.status = "failed".into();
             }
-            rec.event(
-                &dir,
-                "check",
-                json!({"step":step,"changed":changed,"passed":passed,"snapshot_sha256":sha,"hint_count":hint_count}),
-            )?;
+            let mut detail = json!({"step":step,"changed":changed,"passed":passed,
+                "snapshot_sha256":sha,"hint_count":hint_count});
+            // Freeze the recommendation with the rejection. A resume must
+            // not recalculate it against another job's newer history.
+            if step == 1
+                && !passed
+                && changed
+                && attempts >= 2
+                && let Ok(Some(retry)) = crate::outcomes::recovery::recommend(self, &rec)
+            {
+                detail["retry"] = retry;
+            }
+            rec.event(&dir, "check", detail)?;
             if passed {
                 break;
             }

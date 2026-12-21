@@ -45,12 +45,19 @@ if mode == "lost":
 if mode == "text":
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(0)
-if mode in ('repeat', 'progress'):
+if mode in ('repeat', 'progress', 'alternate'):
     feedback = json.loads(data["feedback"])
     assert feedback["hints"] == ["PRIVATE_HINT"]
     previous = feedback.get("previous_edits", {}).get("code")
-    content = "wrong" if mode == "repeat" else {None:"wrong", "wrong":"different", "different":"fixed"}[previous]
-    print(json.dumps(dict(brief=feedback["stage"], edits=dict(code=content))))
+    edits = {"code":"wrong"}
+    if mode == "progress":
+        edits["code"] = {None:"[1,2]", "[1,2]":"[1, 2]", "[1, 2]":"fixed"}[previous]
+    if mode == "alternate":
+        if previous == "wrong":
+            edits["code"] = "different"
+        if previous == "different":
+            edits["spare"] = data["files"]["spare"]
+    print(json.dumps(dict(brief=feedback["stage"], edits=edits)))
     sys.exit(0)
 assert data["briefs"] == ([] if mode == 'solo' else ["PRIVATE_REVIEW"])
 feedback = json.loads(data["feedback"])
@@ -198,7 +205,7 @@ fn two_identical_failed_edits_prefer_another_solo_writer_for_the_next_attempt() 
 }
 
 #[test]
-fn an_identical_edit_from_a_different_writer_resets_the_preference() {
+fn a_repeat_with_no_fresh_writer_falls_back_to_the_original_route() {
     let mut f = Fixture::repeated_solo();
     f.mission["attempts"] = json!(4);
     f.mission["budget"] = json!(4);
@@ -208,6 +215,65 @@ fn an_identical_edit_from_a_different_writer_resets_the_preference() {
     assert_eq!(out["handoffs"], 1);
     assert_eq!(out["units"], 4);
     assert_eq!(f.calls(), "primary\nprimary\nbackup\nprimary\n");
+}
+
+#[test]
+fn a_costlier_third_writer_does_not_displace_the_consecutive_repeat_fallback() {
+    let mut f = Fixture::repeated_solo();
+    f.mission["allow_resources"] = json!(["primary", "alias", "backup"]);
+    f.mission["attempts"] = json!(6);
+    f.mission["budget"] = json!(7);
+    f.pool["resources"]["backup"]["units"] = json!(2);
+    fs::write(f.dir.path().join("alias"), "repeat").unwrap();
+    let out = f.run(1);
+    assert_eq!(out["units"], 6);
+    assert_eq!(out["handoffs"], 2);
+    assert_eq!(
+        f.calls(),
+        "primary\nprimary\nalias\nprimary\nprimary\nalias\n"
+    );
+}
+
+#[test]
+fn nonconsecutive_repeated_snapshots_count_even_with_a_different_edit_map() {
+    let mut f = Fixture::repeated_solo();
+    f.mission["attempts"] = json!(4);
+    f.mission["budget"] = json!(4);
+    f.mission["files"] = json!(["code", "spare"]);
+    f.mission["writable"] = f.mission["files"].clone();
+    fs::write(f.dir.path().join("spare"), "unchanged").unwrap();
+    // The third edit writes an extra unchanged file. Its checked snapshot
+    // is byte-for-byte identical to the first, despite different replies.
+    fs::write(f.dir.path().join("primary"), "alternate").unwrap();
+    let out = f.run(0);
+    assert_eq!(out["status"], "verified");
+    assert_eq!(out["units"], 4);
+    assert_eq!(f.calls(), "primary\nprimary\nprimary\nbackup\n");
+}
+
+#[test]
+fn only_the_latest_failed_snapshot_can_promote_a_fresh_third_writer() {
+    for (mode, fresh) in [
+        ("repeat", true),
+        (
+            r#"receipt:0:{"brief":"new","edits":{"code":"different"}}"#,
+            false,
+        ),
+    ] {
+        let mut f = Fixture::repeated_solo();
+        f.mission["allow_resources"] = json!(["primary", "alias", "backup"]);
+        f.mission["attempts"] = json!(4);
+        f.mission["budget"] = json!(4);
+        fs::write(f.dir.path().join("alias"), mode).unwrap();
+        let code = if fresh { 0 } else { 1 };
+        let out = f.run(code);
+        assert_eq!(out["action"], "solo");
+        assert_eq!(out["units"], 4);
+        assert_eq!(out["handoffs"], if fresh { 2 } else { 1 });
+        assert_eq!(f.resume(code), out);
+        let last = if fresh { "backup" } else { "primary" };
+        assert_eq!(f.calls(), format!("primary\nprimary\nalias\n{last}\n"));
+    }
 }
 
 #[test]

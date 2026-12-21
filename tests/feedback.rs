@@ -210,6 +210,7 @@ fn invalid_diagnostics_are_ignored_as_a_whole() {
     for diagnostic in [
         "",
         "PRIVATE_LOG",
+        r#"[1,["zero-input"]]"#,
         r#"{"version":2,"failed":["zero-input"]}"#,
         r#"{"version":1,"failed":["zero-input"],"debug":"PRIVATE_LOG"}"#,
         r#"{"version":1,"failed":["zero-input","PRIVATE_UNKNOWN"]}"#,

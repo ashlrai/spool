@@ -1,5 +1,7 @@
 //! Local queue outcomes can break a routing tie. Only the engine supplies
 //! candidates. An outcome cannot add a route, authorize a call or change cost.
+pub(crate) mod recovery;
+
 use crate::{
     engine::Engine,
     spec::{Map, Pool, digest, hash},
@@ -113,19 +115,33 @@ impl Snapshot {
 // action is not evidence for a substitute writer, and a quota stop is not a
 // verifier rejection. Reconstruct each checked snapshot from the saved reply.
 fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8> {
-    let action = pool.actions.get(&rec.action)?;
+    u8::try_from(trace_proof(pool, engine, rec, false)?.len()).ok()
+}
+
+// Validate the entire trace, including attempts after an unsuccessful
+// transfer. Single-action ranking never accepts a transfer at any step.
+fn trace_proof<'a>(
+    pool: &Pool,
+    engine: &Engine<'_>,
+    rec: &'a Record,
+    allow_transfers: bool,
+) -> Option<Vec<&'a str>> {
+    fn take<'a>(events: &mut impl Iterator<Item = &'a Value>, name: &str) -> Option<&'a Value> {
+        let e = events.next()?;
+        (e["event"] == name).then_some(&e["detail"])
+    }
+    let initial = pool.actions.get(&rec.action)?;
     let last = rec.events.last()?;
     let attempts = u8::try_from(last["detail"]["step"].as_u64()?).ok()?;
     let verified = rec.status == "verified";
-    let ceiling = action.attempts(engine.mission);
+    let ceiling = initial.attempts(engine.mission);
     if attempts == 0
         || attempts > ceiling
         || (!verified && attempts != ceiling)
         || last["event"] != "check"
         || last["detail"]["changed"] != true
-        || rec.units != u64::from(attempts) * action.units(pool)
         || rec.units > u64::from(engine.mission.budget)
-        || rec.replies.len() != usize::from(attempts) * (action.readers.len() + 1)
+        || rec.replies.len() != usize::from(attempts) * (initial.readers.len() + 1)
         || rec
             .events
             .iter()
@@ -134,13 +150,14 @@ fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8> {
     {
         return None;
     }
-    let mut events = rec.events.iter().filter(|e| e["event"] != "probe");
-    let mut take = |name: &str| {
-        let e = events.next()?;
-        (e["event"] == name).then_some(&e["detail"])
-    };
-    let plan = take("plan")?;
-    let baseline = take("baseline")?;
+    let mut events = rec
+        .events
+        .iter()
+        .filter(|e| e["event"] != "probe")
+        .peekable();
+    let mut actions = Vec::with_capacity(usize::from(attempts));
+    let plan = take(&mut events, "plan")?;
+    let baseline = take(&mut events, "baseline")?;
     if plan["action"] != rec.action
         || plan["live"] != rec.live
         || plan["policy_sha256"] != rec.policy_sha256
@@ -151,7 +168,33 @@ fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8> {
     {
         return None;
     }
+    let mut charged = 0;
     for step in 1..=attempts {
+        let action = if allow_transfers && step > 1 && events.peek()?["event"] == "handoff" {
+            let handoff = take(&mut events, "handoff")?;
+            let id = handoff["action"].as_str()?;
+            let other = pool.actions.get(id)?;
+            if !initial.readers.is_empty()
+                || !other.readers.is_empty()
+                || other.writer == initial.writer
+                || other.units(pool) > initial.units(pool)
+                || step > other.attempts(engine.mission)
+                || handoff["step"] != step
+                || handoff["initial_action"] != rec.action
+                || handoff["writer"] != other.writer
+                || handoff["input_sha256"] != rec.input_sha256
+                || handoff["completed_readers"] != 0
+                || handoff["forwarded_readers"] != 0
+            {
+                return None;
+            }
+            actions.push(id);
+            other
+        } else {
+            actions.push(&rec.action);
+            initial
+        };
+        charged += action.units(pool);
         for (role, workers) in [
             ("reader", action.readers.as_slice()),
             ("writer", std::slice::from_ref(&action.writer)),
@@ -159,7 +202,7 @@ fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8> {
             if workers.is_empty() {
                 continue;
             }
-            let dispatch = take("dispatch")?;
+            let dispatch = take(&mut events, "dispatch")?;
             let cost: u64 = workers
                 .iter()
                 .map(|k| u64::from(pool.resources[k].units))
@@ -172,7 +215,7 @@ fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8> {
                 return None;
             }
             for worker in workers {
-                let event = take("reply")?;
+                let event = take(&mut events, "reply")?;
                 let reply = rec.replies.get(&format!("{step}-{role}-{worker}"))?;
                 if event["role"] != role
                     || event["step"] != step
@@ -183,7 +226,7 @@ fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8> {
                     return None;
                 }
             }
-            let joined = take("joined")?;
+            let joined = take(&mut events, "joined")?;
             if joined["role"] != role || joined["step"] != step {
                 return None;
             }
@@ -197,7 +240,7 @@ fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8> {
         }
         let mut files = engine.files.clone();
         files.extend(edits.clone());
-        let check = take("check")?;
+        let check = take(&mut events, "check")?;
         let passed = verified && step == attempts;
         let sha = hash(&files).ok()?;
         if check["step"] != step
@@ -209,7 +252,7 @@ fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8> {
             return None;
         }
     }
-    events.next().is_none().then_some(attempts)
+    (events.next().is_none() && charged == rec.units).then_some(actions)
 }
 
 /// True when this task qualifies as evidence, even if recorded previously.

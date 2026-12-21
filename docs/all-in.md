@@ -146,14 +146,20 @@ including on resume. Spool skips outstanding reviews for the rejected
 writer's team on that attempt, preserving the budget for a successor.
 Other writers on the same account can still work.
 
-If a solo writer produces exactly the same file edits on two consecutive
-failed verification attempts, all-in prefers a different eligible solo
-writer for the next funded attempt. It first tries alternatives that cost
-no more units per call than the repeating writer. Writer IDs identify
-alternatives, even if two IDs point to the same underlying model. If no
-such writer fits, the usual route order still applies. This adds no
-attempts or budget. A mission needs at least three attempts to benefit.
-Team actions retain their required reviews.
+After a failed solo attempt, Spool compares the latest checked files
+with earlier failures. If one writer has failed twice on those exact
+bytes, even on nonconsecutive attempts, it prefers an eligible solo
+writer who has yet to fail on those bytes. For example, after A, A and B
+produce the same failure, C gets the next opportunity if it costs no
+more units per call than B. The comparison uses the whole file snapshot.
+Writer IDs can point to the same model.
+
+Without a fresh writer at that cost, Spool still prefers switching away
+from two consecutive identical failures by the same writer when a
+different writer fits at that cost. Otherwise the usual order applies.
+This adds no attempts or budget. Team actions retain their required
+reviews. In the queue, [learning from past handoffs](queue.md#learn-when-to-switch-writers)
+can move the switch to attempt two.
 
 ## Implement a quota-aware worker
 

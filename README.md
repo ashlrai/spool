@@ -106,7 +106,9 @@ spool queue patch parser-42
 Spool freezes each submission, skips duplicate IDs with identical inputs
 and leaves uncertain calls reserved. With `--learn`, verified outcomes
 can break routing ties. Add `--all-in` to authorize enabled subscriptions,
-grants and SSH peers for the backlog and new arrivals.
+grants and SSH peers for the backlog and new arrivals. Together these
+flags let Spool [learn when to switch writers](docs/queue.md#learn-when-to-switch-writers)
+after a failed check, while keeping the original job budget.
 
 ## Find work automatically
 

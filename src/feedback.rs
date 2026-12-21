@@ -24,7 +24,7 @@ pub fn select(approved: &Map<String>, stdout: &[u8]) -> Vec<String> {
     if approved.is_empty() || stdout.len() > LIMIT {
         return vec![];
     }
-    let Ok(d) = serde_json::from_slice::<Diagnostic>(stdout) else {
+    let Some(d) = crate::transport::object::<Diagnostic>(stdout) else {
         return vec![];
     };
     if d.version != 1

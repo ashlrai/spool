@@ -12,20 +12,30 @@ function check(value) {
 const empty = (v) => v && typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length;
 const none = (v) => Array.isArray(v) && !v.length;
 
-function reading(row, now) {
-  const percent = row.percent;
+function remainingBps(percent) {
   check(Number.isFinite(percent) && percent >= 0 && percent <= 100);
+  // The SDK supplies a Number. Use its shortest round-trip decimal and
+  // floor only after exact subtraction, even for a tiny exponent like 1e-15.
+  const [coefficient, exponent = "0"] = String(percent).split("e");
+  const [whole, fraction = ""] = coefficient.split(".");
+  const scale = 10n ** BigInt(fraction.length - Number(exponent));
+  const used = BigInt(whole + fraction);
+  return Number(((100n * scale - used) * 100n) / scale);
+}
+
+function reading(row, now) {
+  // Date.parse accepts 24:00 as tomorrow. Require an actual clock time.
   check(
     typeof row.resets_at === "string" &&
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(
         row.resets_at,
       ),
   );
   const day = row.resets_at.slice(0, 10);
   check(new Date(day).toISOString().slice(0, 10) === day);
   const reset = Math.floor(Date.parse(row.resets_at) / 1000);
-  check(Number.isSafeInteger(reset) && reset > now);
-  return { remaining_bps: Math.floor(10000 - percent * 100), reset_at: reset };
+  check(Number.isSafeInteger(reset) && reset > now && reset <= 253402300799);
+  return { remaining_bps: remainingBps(row.percent), reset_at: reset };
 }
 
 export function observation(report, options, now) {

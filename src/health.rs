@@ -76,7 +76,7 @@ impl Observation {
             return result;
         }
         result.evidence = "invalid_probe".into();
-        let Ok(reply) = serde_json::from_slice::<Reply>(&out.stdout) else {
+        let Some(reply) = transport::object::<Reply>(&out.stdout) else {
             return result;
         };
         // Accept a closed vocabulary. Neither errors nor traces may include

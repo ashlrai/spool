@@ -48,6 +48,13 @@ units and reports any account pause. A dash means no usable reading.
 | Supported visible dashboards | `dashboard.py` | Reads a focused macOS usage page with the browser's permission. See below. |
 | Other plans and credits | Custom collector or configured window | Keep an account disabled until its source and overage rules are understood. A CLI on PATH establishes no balance. |
 
+For Grok, check `grok usage --help` on the coordinator. If the installed
+version advertises `--json`, try `grok usage --json` without a session ID.
+The command can be unavailable even when it appears in help. A team
+billing message, session totals or an API balance cannot establish the
+included plan's weekly allowance. Use the dashboard reader for scheduling
+and verify that the CLI uses the same subscription before enabling it.
+
 For passive Claude telemetry, pass the status-line JSON directly to this
 pipeline in your existing handler. Use absolute paths outside this directory.
 Keep your normal status-line display. The filter discards unrelated fields.

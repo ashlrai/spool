@@ -546,3 +546,40 @@ fn empty_hint_map_preserves_input_identity_and_invalid_hints_are_refused() {
         p.out(&["plan", "m.json"], 2);
     }
 }
+
+#[test]
+fn positional_planner_decision_cannot_choose_an_action() {
+    let mut p = Project::new();
+    p.pool["planner"] = json!(["printf", "%s", r#"["one"]"#]);
+    p.out(&["plan", "m.json", "--planner"], 2);
+    assert!(!p.root().join(".spool").exists());
+}
+
+#[test]
+fn positional_probe_cannot_report_readiness() {
+    let mut p = Project::new();
+    p.pool["resources"]["a"]["probe"] = json!(true);
+    p.pool["resources"]["a"]["command"] = json!([
+        "sh",
+        "-c",
+        r#"printf '%s' '[1,"available","worker_ready",null]'"#
+    ]);
+    let result = parse(&p.out(&["doctor", "--live"], 0).stdout);
+    assert_eq!(
+        result["resources"]["a"]["observation"]["evidence"],
+        "invalid_probe"
+    );
+    p.out(&["plan", "m.json", "--live"], 2);
+}
+
+#[test]
+fn positional_worker_reply_stays_charged_and_held() {
+    let mut p = Project::new();
+    p.pool["resources"]["a"]["command"] =
+        json!(["printf", "%s", r#" ["candidate",{"code":"new"},null]"#]);
+    p.run(2);
+    let held = parse(&p.out(&["status", "test"], 1).stdout);
+    assert_eq!(held["status"], "uncertain");
+    p.out(&["resume", "m.json", "--id", "test"], 2);
+    assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
+}

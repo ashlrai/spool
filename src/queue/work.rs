@@ -24,7 +24,7 @@ pub struct Options {
     /// Refresh relevant meters on placement, after spending, at resets and once a minute.
     #[arg(long)]
     refresh: bool,
-    /// Learn from terminal queue outcomes and break ties when all routes have enough evidence.
+    /// Learn from completed jobs to break routing ties and, in all-in mode, rank solo retries.
     #[arg(long)]
     learn: bool,
     /// Run this trusted discovery profile alongside the whole queue.
@@ -242,6 +242,13 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         match outcomes::record(engine.state, engine.pool, engine, &rec) {
             Ok(accepted) => e.evidence_recorded = accepted,
             Err(_) => e.reason = Some("history_write_failed".into()),
+        }
+        if options.permissions.all_in {
+            match outcomes::recovery::record(engine, &rec) {
+                Ok(true) => e.recovery_recorded = Some(true),
+                Ok(false) => {}
+                Err(_) => e.reason = Some("recovery_write_failed".into()),
+            }
         }
     }
     Ok(())
@@ -536,6 +543,9 @@ fn prepare(
             return Ok(None);
         }
         preserve_capacity(queue, &engine, e, peers, &mut choice, ledger, at)?;
+        choice.learn_retries = opts.learn
+            && opts.permissions.all_in
+            && pool.actions[&choice.action].readers.is_empty();
         task.entry.action = Some(choice.action.clone());
         task.entry.learned = choice.learning.is_some();
         fs::create_dir_all(dir.parent().unwrap())?;

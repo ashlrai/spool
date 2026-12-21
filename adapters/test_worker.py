@@ -152,6 +152,14 @@ def claude_completed(text):
     return init, assistant, result
 
 
+def claude_progress(sequence=1, total=8, delta=8):
+    return dict(
+        type="system", subtype="thinking_tokens",
+        uuid=f"00000000-0000-4000-8000-{sequence:012x}",
+        estimated_tokens=total, estimated_tokens_delta=delta,
+    )
+
+
 def claude_shape_cases():
     """One synthetic stream per fixed event label, shared with the queue test."""
     init, reply, result = claude_completed("PRIVATE_STDERR")
@@ -712,6 +720,72 @@ sys.exit({code})
             self.expect_uncertain(self.invoke_claude_stream(
                 [init, reply, result], code=code, terminal=True
             ), stage)
+
+    def test_thinking_progress_is_ignored_only_with_a_complete_reply(self):
+        init, reply, result = claude_completed(json.dumps(REPLACEMENT))
+        turn = "271bac27-022f-4894-a5da-632601228a19"
+        first = dict(claude_progress(), user_message_uuid=turn)
+        second = dict(claude_progress(2, 12, 4), user_message_uuid=turn)
+        third = dict(claude_progress(3, 1, 1), user_message_uuid=turn)
+        thought = dict(reply, message=dict(
+            id="msg", content=[dict(type="thinking", thinking="PRIVATE_THOUGHT")]
+        ))
+        redacted = dict(reply, message=dict(
+            id="msg", content=[dict(type="redacted_thinking", data="PRIVATE_DATA")]
+        ))
+        for frames in ([claude_progress()], [first, second, thought, third, redacted]):
+            for terminal in (False, True):
+                self.expect_ok(self.invoke_claude_stream(
+                    [init, *frames, reply, result], code=0, terminal=terminal, replace=True
+                ))
+        for stage, stream in (
+            ("terminal", [init, first, result]),
+            ("terminal", [init, first, reply]),
+            ("text_mismatch", [init, first, reply, dict(result, result="PRIVATE_TEXT")]),
+            ("usage", [init, first, reply, dict(result, usage={})]),
+        ):
+            self.expect_uncertain(self.invoke_claude_stream(stream, code=0, terminal=True), stage)
+            self.expect_failure(self.invoke_claude_stream(stream, code=0))
+        bad_init, bad_reply, bad_result = claude_completed("PRIVATE_TEXT")
+        plain = self.invoke_claude_stream([bad_init, first, bad_reply, bad_result], code=0)
+        self.expect_failure(plain)
+        self.assertNotEqual(plain.returncode, 66)
+
+    def test_thinking_progress_rejects_malformed_or_stale_frames(self):
+        init, reply, result = claude_completed(json.dumps(ANSWER))
+        frame = claude_progress()
+        for change in (
+            dict(estimated_tokens=True), dict(estimated_tokens=8.0),
+            dict(estimated_tokens_delta=False), dict(estimated_tokens_delta=-1),
+            dict(estimated_tokens=2**53), dict(estimated_tokens_delta=9),
+            dict(uuid="PRIVATE_ID"), dict(user_message_uuid=None),
+            dict(user_message_uuid="PRIVATE_TURN"), dict(error="PRIVATE_ERROR"),
+            dict(subtype="informational"), dict(text="PRIVATE_TEXT"),
+        ):
+            self.expect_uncertain(self.invoke_claude_stream(
+                [init, dict(frame, **change), reply, result], code=0, terminal=True
+            ), "event_system_other")
+        other = dict(claude_progress(2, 12, 4), user_message_uuid=claude_progress(3)["uuid"])
+        for stream in (
+            [init, {k: v for k, v in frame.items() if k != "uuid"}, reply, result],
+            [init, frame, dict(frame, estimated_tokens=16), reply, result],
+            [init, frame, claude_progress(2, 7, 1), reply, result],
+            [init, dict(frame, user_message_uuid=claude_progress(4)["uuid"]), other, reply, result],
+            [init, reply, frame, result],
+        ):
+            self.expect_uncertain(self.invoke_claude_stream(
+                stream, code=0, terminal=True
+            ), "event_system_other")
+        self.expect_uncertain(self.invoke_claude_stream(
+            [init, dict(frame, session_id="PRIVATE_OTHER"), reply, result], code=0, terminal=True
+        ), "session")
+
+    def test_thinking_progress_precludes_quota_pause_even_with_zero_usage(self):
+        init, *rest = claude_refusal()
+        for progress in (claude_progress(), claude_progress(1, 0, 0)):
+            stream = [init, progress, *rest]
+            self.expect_uncertain(self.invoke_claude_stream(stream, terminal=True), "terminal")
+            self.expect_failure(self.invoke_claude_stream(stream))
 
     def test_unrecognized_event_also_holds_apparent_quota_refusal(self):
         init, *rest = claude_refusal()

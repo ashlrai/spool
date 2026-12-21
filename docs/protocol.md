@@ -33,6 +33,11 @@ See [all-in routing](all-in.md) for expiring allowances and automatic
 handoff of paused work. Its worker protocol also defines a confirmed
 quota stop, distinct from an uncertain dispatch.
 
+Planner decisions, worker replies, readiness probes and verifier
+diagnostics must be JSON objects with named fields. A positional array
+is invalid even if its values have the expected types. Invalid diagnostics
+supply no hints. Invalid replies cannot confirm a dispatch.
+
 ## Submit jobs incrementally
 
 Use the [queue](queue.md) for independent producers and one coordinator.

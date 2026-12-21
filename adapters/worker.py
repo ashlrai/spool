@@ -425,6 +425,25 @@ def require_claude_builtins(plugins):
         allowed.remove(name)
 
 
+def thinking_progress(event, previous):
+    # SDKThinkingTokensMessage estimates progress within a thinking block.
+    # These are never metering data or a substitute for a completed assistant.
+    required = {"type", "subtype", "session_id", "uuid", "estimated_tokens", "estimated_tokens_delta"}
+    require(event.keys() == required or event.keys() == required | {"user_message_uuid"})
+    total, delta = event["estimated_tokens"], event["estimated_tokens_delta"]
+    require(type(total) is int and type(delta) is int)
+    require(0 <= delta and previous + delta <= total < 2**53)
+
+    def uuid(value):
+        require(isinstance(value, str) and re.fullmatch(
+            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value
+        ))
+        return value.lower()
+
+    user = uuid(event["user_message_uuid"]) if "user_message_uuid" in event else None
+    return uuid(event["uuid"]), user, total
+
+
 def require_completed_usage(result, assistants):
     usage = result["usage"]
     for counts in [usage, *(event["message"].get("usage", {}) for event in assistants)]:
@@ -489,6 +508,9 @@ def claude_result(text, code, *, strict=False, terminal=None):
     retries = []
     status = None
     rejected = False
+    progress_ids = set()
+    progress_user = None
+    estimated = 0
     for event in events[1:-1]:
         # Only fixed labels reach the controller. Select before indexing so
         # missing fields have the same privacy boundary as unexpected values.
@@ -501,6 +523,13 @@ def claude_result(text, code, *, strict=False, terminal=None):
             rejected |= status == "rejected"
         elif kind == "system":
             terminal.stage = "event_system_status" if event.get("subtype") == "status" else "event_system_other"
+            if event["subtype"] == "thinking_tokens":
+                require(session.strip() and session.isprintable() and not texts)
+                frame, user, estimated = thinking_progress(event, estimated)
+                require(frame not in progress_ids and (not progress_ids or user == progress_user))
+                progress_ids.add(frame)
+                progress_user = user
+                continue
             require(event["subtype"] == "api_retry")
             terminal.stage = "event_retry"
             # A retry is not a terminal refusal. Earlier ambiguous failures
@@ -524,11 +553,13 @@ def claude_result(text, code, *, strict=False, terminal=None):
             terminal.stage = "event_block_payload"
             texts.extend(b["text"] for b in blocks if b["type"] == "text")
             assistants.append(event)
+            estimated = 0  # The next thinking block has its own running estimate.
 
     terminal.stage = "terminal"
     # SDKResultMessage keeps subtype=success even for a terminal API error.
     # https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
     if result["is_error"] is True:
+        require(not progress_ids)
         require(code == 1 and status in (None, "rejected"))
         require(
             all(
@@ -555,7 +586,10 @@ def claude_result(text, code, *, strict=False, terminal=None):
     require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
     require(result.get("terminal_reason", "completed") == "completed")
     require(assistants and all(a.get("error") is None for a in assistants))
-    if terminal.enabled:
+    # Progress is acceptable only alongside a complete, independently checked
+    # reply. It cannot opt a quota-only caller into proposal rejection receipts.
+    check_completion = terminal.enabled or bool(progress_ids)
+    if check_completion:
         require(not retries and not rejected and not result.get("local_command"))
         require(result.get("structured_output") is None)
         # A single assistant message can arrive as separate thinking/text blocks.
@@ -585,9 +619,9 @@ def claude_result(text, code, *, strict=False, terminal=None):
     terminal.stage = "text_mismatch"
     require(result["result"].strip() == "".join(texts).strip())
     terminal.stage = "usage"
-    if terminal.enabled:
+    if check_completion:
         require_completed_usage(result, assistants)
-        terminal.completed = True
+        terminal.completed = terminal.enabled
     elif strict:
         validate_usage(result.get("usage", {}))
         for event in assistants:

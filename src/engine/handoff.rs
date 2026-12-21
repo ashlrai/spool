@@ -15,29 +15,48 @@ fn saved_writer(rec: &Record, step: u8) -> Result<Option<(&str, &Reply)>> {
     Ok(first)
 }
 
-// Only completed checks count. A reply waiting for verification on resume,
-// a quota stop, or a rejected proposal is not a failed verification attempt.
-fn repeating_writer(rec: &Record, step: u8) -> Result<Option<&str>> {
+struct RepeatedSnapshot<'a> {
+    writers: BTreeSet<&'a str>,
+    latest: &'a str,
+    consecutive: bool,
+}
+
+// Compare the complete checked files, not the reply or its subset of edits.
+// Only the most recent failure can trigger a change of route. A quota stop
+// or a reply waiting for verification has no failed check and cannot count.
+fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'_>>> {
     if step < 3 {
         return Ok(None);
     }
     let failed = |n: u8| {
-        rec.events.iter().rev().any(|event| {
-            event["event"] == "check"
-                && event["detail"]["step"] == n
-                && event["detail"]["passed"] == false
+        rec.events.iter().rev().find_map(|event| {
+            let detail = &event["detail"];
+            if event["event"] == "check" && detail["step"] == n && detail["passed"] == false {
+                detail["snapshot_sha256"].as_str()
+            } else {
+                None
+            }
         })
     };
-    if failed(step - 1)
-        && failed(step - 2)
-        && let Some((writer, last)) = saved_writer(rec, step - 1)?
-        && let Some((previous, earlier)) = saved_writer(rec, step - 2)?
-        && writer == previous
-        && last.edits == earlier.edits
-    {
-        return Ok(Some(writer));
+    let (Some(digest), Some((latest, _))) = (failed(step - 1), saved_writer(rec, step - 1)?) else {
+        return Ok(None);
+    };
+    let mut writers = BTreeSet::from([latest]);
+    let mut repeated = false;
+    let mut consecutive = false;
+    for n in 1..step - 1 {
+        if failed(n) == Some(digest)
+            && let Some((writer, _)) = saved_writer(rec, n)?
+        {
+            repeated |= !writers.insert(writer);
+            consecutive |= n == step - 2 && writer == latest;
+        }
     }
-    Ok(None)
+    Ok(repeated.then_some(RepeatedSnapshot {
+        writers,
+        latest,
+        consecutive,
+    }))
 }
 
 impl Engine<'_> {
@@ -188,8 +207,20 @@ impl Engine<'_> {
         // for the same writer do not help, and a costlier call cannot jump
         // ahead. Normal eligibility and reservation checks still apply.
         let repeated = if flexible && initial.readers.is_empty() {
-            repeating_writer(rec, step)?
-                .and_then(|id| pool.resources.get(id).map(|r| (id, r.units)))
+            repeated_snapshot(rec, step)?
+                .and_then(|s| pool.resources.get(s.latest).map(|r| (s, r.units)))
+        } else {
+            None
+        };
+        let learned = if step == 2 && flexible && initial.readers.is_empty() {
+            rec.events
+                .iter()
+                .find(|e| {
+                    e["event"] == "check"
+                        && e["detail"]["step"] == 1
+                        && e["detail"]["passed"] == false
+                })
+                .and_then(|e| e["detail"]["retry"]["action"].as_str())
         } else {
             None
         };
@@ -198,9 +229,20 @@ impl Engine<'_> {
             let resource = &pool.resources[key];
             let group = &pool.groups[&resource.group];
             let deadline = ledger.usage.priority(pool, key, at);
-            let alternative =
-                repeated.is_some_and(|(writer, units)| key != writer && resource.units <= units);
+            // Prefer a fresh writer. If none fit, preserve the previous
+            // preference for switching away from a consecutive repeat.
+            let (fresh, alternative) = repeated
+                .as_ref()
+                .filter(|(_, units)| resource.units <= *units)
+                .map_or((false, false), |(s, _)| {
+                    (
+                        !s.writers.contains(key.as_str()),
+                        s.consecutive && key != s.latest,
+                    )
+                });
             (
+                !(learned == Some(id.as_str()) && cost(key) <= cost(&initial.writer)),
+                !fresh,
                 !alternative,
                 *id != &rec.action,
                 deadline.is_none(),

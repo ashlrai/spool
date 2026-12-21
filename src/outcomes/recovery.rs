@@ -1,0 +1,178 @@
+//! Learn when to switch writers after a failed verification. The retry
+//! ledger never contributes to initial placement or completion forecasts.
+use super::*;
+use std::fs;
+
+fn eligible(engine: &Engine<'_>, rec: &Record) -> bool {
+    rec.batch_sha256.is_some()
+        && rec.all_in()
+        && engine.permissions.all_in
+        && rec.live == engine.permissions.live
+        && rec.events[0]["detail"]["learn_retries"] == true
+        && engine
+            .pool
+            .actions
+            .get(&rec.action)
+            .is_some_and(|a| a.readers.is_empty())
+        && rec.hint_ids.get(&1).is_some_and(|ids| {
+            !ids.is_empty()
+                && ids.len() <= 4
+                && ids
+                    .iter()
+                    .all(|id| engine.mission.verify_hints.contains_key(id))
+        })
+}
+
+// Hash the evaluator and first failed check separately from the task. Two
+// goals using the same file still represent distinct repairs. Changing the
+// checker, its dependencies or even the meaning of a hint starts cold.
+fn scope(engine: &Engine<'_>, rec: &Record) -> Result<String> {
+    let m = engine.mission;
+    hash(&(
+        "retry-v1",
+        &m.family,
+        &m.verify,
+        &m.verify_hints,
+        &m.guards,
+        &engine.verifier,
+        &rec.action,
+        &rec.hint_ids[&1],
+    ))
+}
+
+fn task(engine: &Engine<'_>) -> Result<String> {
+    hash(&(&engine.mission.goal, &engine.files))
+}
+
+// Keep one outcome per input and target in a separate bounded snapshot.
+// Only A,A,B with a repeated changed edit can prove that it helped to
+// switch. An accelerated A,B win must never reinforce its own recommendation.
+// A first writer correcting itself on step two, or a failed backup, is
+// counterevidence for skipping the original writer's second chance.
+pub(crate) fn record(engine: &Engine<'_>, rec: &Record) -> Result<bool> {
+    let pool = engine.pool;
+    if !eligible(engine, rec)
+        || !matches!(rec.status.as_str(), "verified" | "failed")
+        || rec.pool_sha256 != hash(pool)?
+        || rec.input_sha256 != engine.input_hash()?
+        || rec.candidate_sha256.is_some() != (rec.status == "verified")
+        || Ledger::load(engine.state)?.pending.contains_key(&rec.id)
+    {
+        return Ok(false);
+    }
+    let Some(actions) = trace_proof(pool, engine, rec, true) else {
+        return Ok(false);
+    };
+    let mut checks = rec
+        .events
+        .iter()
+        .filter(|e| e["event"] == "check")
+        .map(|e| &e["detail"]);
+    let (Some(first), Some(second)) = (checks.next(), checks.next()) else {
+        return Ok(false);
+    };
+    if first["changed"] != true
+        || first["hint_count"] != rec.hint_ids[&1].len()
+        || second["changed"] != true
+    {
+        return Ok(false);
+    }
+
+    let (target, recovered) = match actions.as_slice() {
+        [a, b, ..] if a != b && second["passed"] == false => (*b, false),
+        [a, b] if a == b && second["passed"] == true => (*a, false),
+        [a, b, c, ..]
+            if a == b
+                && b != c
+                && first["snapshot_sha256"] == second["snapshot_sha256"]
+                && rec.hint_ids.get(&1) == rec.hint_ids.get(&2)
+                && first["hint_count"] == second["hint_count"] =>
+        {
+            let Some(third) = checks.next().filter(|e| e["changed"] == true) else {
+                return Ok(false);
+            };
+            (*c, third["passed"] == true)
+        }
+        _ => return Ok(false),
+    };
+    if let Some(expected) = &rec.candidate_sha256 {
+        let dir = run_dir(engine.state, &rec.id)?;
+        ensure!(
+            tree_hash(&dir.join("candidate"))? == *expected,
+            "candidate changed"
+        );
+    }
+    let dir = engine.state.join("recovery");
+    fs::create_dir_all(&dir)?;
+    Snapshot::insert(
+        &dir,
+        Receipt {
+            pool: rec.pool_sha256.clone(),
+            live: rec.live,
+            family: scope(engine, rec)?,
+            action: digest(target.as_bytes()),
+            task: task(engine)?,
+            verified: recovered,
+            attempts: u8::try_from(actions.len())?,
+            units: u32::try_from(rec.units)?,
+        },
+    )?;
+    Ok(true)
+}
+
+// Invoked only for a changed first proposal that failed a real check. A
+// previous stop, refusal, substitute or ambiguous dispatch cannot qualify.
+pub(crate) fn recommend(engine: &Engine<'_>, rec: &Record) -> Result<Option<Value>> {
+    if !eligible(engine, rec) {
+        return Ok(None);
+    }
+    let initial = &engine.pool.actions[&rec.action];
+    let sequence = rec
+        .events
+        .iter()
+        .filter_map(|e| e["event"].as_str())
+        .filter(|&s| s != "probe");
+    if !sequence.eq(["plan", "baseline", "dispatch", "reply", "joined"])
+        || rec.units != initial.units(engine.pool)
+        || !rec
+            .replies
+            .contains_key(&format!("1-writer-{}", initial.writer))
+    {
+        return Ok(None);
+    }
+    let family = scope(engine, rec)?;
+    let current = task(engine)?;
+    let rows: Vec<_> = Snapshot::rows(&engine.state.join("recovery"))?
+        .into_iter()
+        .filter(|r| r.pool == rec.pool_sha256 && r.live == rec.live && r.family == family)
+        .collect();
+    if rows.len() < MIN_TASKS as usize || rows.iter().any(|r| !r.verified) {
+        return Ok(None);
+    }
+    let mut wins = Map::<usize>::new();
+    for row in &rows {
+        if row.task != current {
+            *wins.entry(row.action.clone()).or_default() += 1;
+        }
+    }
+    let mut qualified = engine.pool.actions.iter().filter_map(|(name, action)| {
+        let n = *wins.get(&digest(name.as_bytes()))?;
+        (n >= MIN_TASKS as usize
+            && action.readers.is_empty()
+            && action.writer != initial.writer
+            && action.attempts(engine.mission) >= 2
+            && action.units(engine.pool) <= initial.units(engine.pool)
+            && rec.units + action.units(engine.pool) <= u64::from(engine.mission.budget)
+            && engine.allowed(&action.writer).is_ok())
+        .then_some((name, n))
+    });
+    let Some((action, n)) = qualified.next() else {
+        return Ok(None);
+    };
+    if qualified.next().is_some() {
+        return Ok(None);
+    }
+    Ok(Some(
+        json!({"action":action, "recoveries":n, "history_sha256":hash(&rows)?}),
+    ))
+}
