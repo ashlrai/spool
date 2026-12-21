@@ -7,7 +7,7 @@ fix. For harder work, readers on other machines can investigate in parallel
 and hand short findings to the writer. A separate command checks the proposed
 files in a fresh directory. Your checkout stays unchanged.
 
-[First run](#try-it-offline) · [Three Macs](docs/three-macs.md) · [Usage](docs/usage.md) · [Providers](docs/providers.md) · [Agent API](docs/protocol.md) · [Train a planner](training/README.md) · [Design](docs/design.md)
+[First run](#try-it-offline) · [Three Macs](docs/three-macs.md) · [Usage](docs/usage.md) · [All-in](docs/all-in.md) · [Providers](docs/providers.md) · [Agent API](docs/protocol.md) · [Train a planner](training/README.md) · [Design](docs/design.md)
 
 ## Try it offline
 
@@ -58,16 +58,33 @@ Codex and Google Antigravity CLIs, start with a read-only check.
 
 ```sh
 spool init my-pool --track codex,agy
-spool usage --refresh --pool my-pool/pool.json
+spool usage --table --refresh --pool my-pool/pool.json
 ```
 
-No model work is started. [Usage tracking](docs/usage.md) also supports
-Claude status-line events, selected visible macOS billing pages, custom
-collectors and local budgets. A missing required reading blocks that route.
+The table shows provider percentages, time to reset and remaining local
+units. Omit `--table` for JSON. No model work is started.
+
+[Read usage in background tabs](docs/browser.md) for Grok, Claude, Duet
+and organization grants. [Usage tracking](docs/usage.md) also supports GLM
+Coding Plan, Claude Code status-line events, a Devin Desktop readout and
+local budgets. Missing required readings block the affected routes.
 
 Give Spool a queue of [independent repairs](docs/protocol.md#batch-independent-repairs).
 It can schedule them concurrently, favor allowances that expire sooner and
 wait for new capacity. Each child has a separate patch and checkpoint.
+
+For accounts with hard provider stops, [all-in mode](docs/all-in.md)
+uses the full measured allowance on queued work. If a writer explicitly
+reports a quota stop, another eligible writer can pick up the same attempt
+with the completed reviews and verifier feedback.
+
+```sh
+spool batch jobs.json --id overnight --all-in --live --plan
+spool batch jobs.json --id overnight --all-in --live --wait-seconds 28800
+```
+
+These commands require a configured pool and a trusted job list. The second
+command can use enabled subscriptions, credits and SSH peers.
 
 ## Learn from a failed check
 

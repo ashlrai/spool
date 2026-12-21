@@ -1,3 +1,5 @@
+mod handoff;
+
 use crate::{
     feedback, health,
     spec::*,
@@ -7,6 +9,21 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use std::{fs, path::Path, thread, time::Instant};
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pause {
+    version: u8,
+    status: String,
+}
+
+fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> bool {
+    code == Some(75)
+        && raw.len() <= 256
+        && raw.trim_ascii_start().starts_with(b"{")
+        && serde_json::from_slice::<Pause>(raw)
+            .is_ok_and(|p| p.version == 1 && p.status == "quota_paused")
+}
 
 pub struct Engine<'a> {
     pub pool: &'a Pool,
@@ -23,6 +40,24 @@ pub struct Choice {
     pub policy: String,
     pub excluded: Map<String>,
     pub observations: Map<health::Observation>,
+}
+
+// Called inside change(). Project the handoff at the reader reservation's
+// instant, so a rollover cannot split this check. Only the current stage pays.
+fn stage_dispatch(
+    ledger: &mut Ledger,
+    pool: &Pool,
+    keys: &[String],
+    handoff: Option<&String>,
+    at: u64,
+) -> Result<Vec<String>> {
+    let groups = ledger.stage_at(pool, keys, at)?;
+    if let Some(writer) = handoff {
+        ledger
+            .clone()
+            .stage_at(pool, std::slice::from_ref(writer), at)?;
+    }
+    Ok(groups)
 }
 
 impl Engine<'_> {
@@ -122,6 +157,10 @@ impl Engine<'_> {
         at: u64,
     ) -> Result<Choice> {
         let pool = self.pool;
+        ensure!(
+            !self.permissions.all_in || (forced.is_none() && policy.is_none() && !planner),
+            "--all-in needs automatic routing"
+        );
         let mut excluded = Map::new();
         for name in pool.actions.keys() {
             if let Err(err) = self.eligible(name, ledger.clone(), at) {
@@ -210,12 +249,26 @@ impl Engine<'_> {
                     let a = &pool.actions[*id];
                     (
                         deadline(a).unwrap_or(u64::MAX),
+                        self.permissions.all_in
+                            && !a.readers.iter().chain([&a.writer]).any(|key| {
+                                matches!(
+                                    pool.groups[&pool.resources[key].group].billing.as_str(),
+                                    "subscription" | "credit"
+                                )
+                            }),
                         *id != &pool.default,
                         a.units(pool),
                     )
                 })
                 .unwrap_or(&pool.default);
-            (id.clone(), hash(&"earliest-reset-v1")?)
+            (
+                id.clone(),
+                hash(&if self.permissions.all_in {
+                    "all-in-v1"
+                } else {
+                    "earliest-reset-v1"
+                })?,
+            )
         };
         ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
@@ -233,9 +286,15 @@ impl Engine<'_> {
         })
     }
 
-    fn call(&self, id: &str, input: &[u8], role: &str) -> Result<Reply> {
+    fn call(&self, id: &str, input: &[u8], role: &str) -> Result<Option<Reply>> {
         let r = &self.pool.resources[id];
         let out = worker(r, Some((input, self.mission.timeout_ms)))?;
+        // Only an explicit protocol receipt from a stopped adapter may
+        // trigger a handoff. A model string, exit code or timeout alone
+        // cannot prove that the previous worker stopped.
+        if confirmed_pause(out.code, &out.stdout) {
+            return Ok(None);
+        }
         ensure!(out.success, "worker {id} exited with {:?}", out.code);
         let mut reply: Reply = serde_json::from_slice(&out.stdout)
             .map_err(|_| anyhow::anyhow!("invalid worker reply from {id}"))?;
@@ -255,7 +314,7 @@ impl Engine<'_> {
                 "writer returned empty or out-of-scope edits"
             );
         }
-        Ok(reply)
+        Ok(Some(reply))
     }
 
     fn dispatch(
@@ -292,7 +351,9 @@ impl Engine<'_> {
         // Recheck the writer before paying for readers and again at handoff.
         // Never wait for a process while holding the shared capacity lock.
         let writer = &self.pool.actions[&rec.action].writer;
-        self.allowed(writer)?;
+        if role == "reader" {
+            self.allowed(writer)?;
+        }
         let required = || keys.iter().chain((role == "reader").then_some(writer));
         let observations = health::inspect(self.pool, self.permissions, required());
         if self.permissions.live {
@@ -302,18 +363,27 @@ impl Engine<'_> {
                 json!({"role":role,"step":step,"observations":observations}),
             )?;
         }
+        let mut blocked = false;
         change(self.state, |l| {
-            health::require(&observations, self.permissions, required())?;
             ensure!(
                 !l.pending.contains_key(&rec.id),
                 "dispatch outcome unknown, do not replay"
             );
-            let groups = l.stage(self.pool, keys)?;
-            if role == "reader" {
-                // A competing run may have consumed the writer's last slot
-                // during probes. Project the handoff without charging for it.
-                l.clone().stage(self.pool, std::slice::from_ref(writer))?;
-            }
+            let handoff = (role == "reader").then_some(writer);
+            // Stage against a clone so a declined handoff cannot commit
+            // half a reader group or bill a worker that never started.
+            let mut trial = l.clone();
+            let admission = health::require(&observations, self.permissions, required())
+                .and_then(|_| stage_dispatch(&mut trial, self.pool, keys, handoff, now()));
+            let groups = match admission {
+                Ok(groups) => groups,
+                Err(_) if self.permissions.all_in => {
+                    blocked = true;
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
+            *l = trial;
             l.pending.insert(
                 rec.id.clone(),
                 Reservation {
@@ -325,6 +395,14 @@ impl Engine<'_> {
             );
             Ok(())
         })?;
+        if blocked {
+            rec.event(
+                dir,
+                "unavailable",
+                json!({"step":step,"role":role,"workers":keys}),
+            )?;
+            return Ok(vec![]);
+        }
         rec.units += units;
         rec.event(dir,"dispatch",json!({"step":step,"role":role,"workers":keys,"units":units,"input_bytes":input.len(),"request_sha256":digest(&input)}))?;
         let start = Instant::now();
@@ -340,7 +418,20 @@ impl Engine<'_> {
         let mut failed = None;
         for ((id, key), result) in ids.iter().zip(keys).zip(results) {
             match result {
-                Ok(reply) => {
+                Ok(None) => {
+                    // Keep the reservation charged. Record the group pause
+                    // before joining so a crash can only leave a held call.
+                    change(self.state, |l| {
+                        l.pause_group(self.pool, key, now());
+                        Ok(())
+                    })?;
+                    rec.event(
+                        dir,
+                        "quota_paused",
+                        json!({"worker":key,"step":step,"role":role}),
+                    )?;
+                }
+                Ok(Some(reply)) => {
                     let detail = json!({"worker":key,"step":step,"role":role,"tokens":reply.tokens,"brief_bytes":reply.brief.len(),"reply_sha256":hash(&reply)?});
                     rec.replies.insert(id.clone(), reply);
                     rec.event(dir, "reply", detail)?;
@@ -365,7 +456,10 @@ impl Engine<'_> {
             l.pending.remove(&rec.id);
             Ok(())
         })?;
-        Ok(ids.iter().map(|id| rec.replies[id].clone()).collect())
+        Ok(ids
+            .iter()
+            .filter_map(|id| rec.replies.get(id).cloned())
+            .collect())
     }
 
     fn verify_inputs(&self) -> Result<()> {
@@ -453,7 +547,7 @@ impl Engine<'_> {
                 replies: Map::new(),
                 hint_ids: Default::default(),
             };
-            record.event(&dir,"plan",json!({"action":record.action,"next_reset":c.next_reset,"policy_sha256":record.policy_sha256,"pool_sha256":record.pool_sha256,"input_sha256":record.input_sha256,"excluded":c.excluded,"live":record.live,"observations":c.observations}))?;
+            record.event(&dir,"plan",json!({"action":record.action,"all_in": self.permissions.all_in,"next_reset":c.next_reset,"policy_sha256":record.policy_sha256,"pool_sha256":record.pool_sha256,"input_sha256":record.input_sha256,"excluded":c.excluded,"live":record.live,"observations":c.observations}))?;
             record
         } else {
             let previous: Record = read(&path)?;
@@ -474,7 +568,11 @@ impl Engine<'_> {
                     Ok(())
                 })?;
             }
-            if previous.status != "running" {
+            ensure!(
+                previous.all_in() == self.permissions.all_in,
+                "resume requires the original --all-in mode"
+            );
+            if previous.status != "running" && previous.status != "paused" {
                 return Ok(previous);
             }
             ensure!(
@@ -483,6 +581,7 @@ impl Engine<'_> {
             );
             Record {
                 live: self.permissions.live,
+                status: "running".into(),
                 ..previous
             }
         };
@@ -506,7 +605,6 @@ impl Engine<'_> {
         }
         let action = &self.pool.actions[&rec.action];
         let attempts = action.attempts(self.mission);
-        let attempt_cost = action.units(self.pool);
         for step in 1..=attempts {
             // A committed rejection and its selected hints are one checkpoint.
             if rec
@@ -516,45 +614,10 @@ impl Engine<'_> {
             {
                 continue;
             }
-            let started = rec
-                .events
-                .iter()
-                .any(|e| e["event"] == "dispatch" && e["detail"]["step"] == step);
-            if !started {
-                if rec.units + attempt_cost > u64::from(self.mission.budget) {
-                    rec.status = "failed".into();
-                    rec.event(
-                        &dir,
-                        "budget_exhausted",
-                        json!({"step":step,"required":attempt_cost}),
-                    )?;
-                    break;
-                }
-                self.eligible(&rec.action, Ledger::load(self.state)?, now())?;
-            }
             self.verify_inputs()?;
-            let feedback =
-                feedback::Feedback::for_attempt(self.mission, &rec, &action.writer, step)?;
-            // Reject known context overruns before spending reader units.
-            // The full writer request must fit again once briefs arrive.
-            let mut request = self.writer_request(&action.writer, &[], &feedback)?;
-            if !action.readers.is_empty() {
-                let input = self.request("reader", &[], &feedback.reader)?;
-                let replies =
-                    self.dispatch(&dir, &mut rec, step, "reader", &action.readers, input)?;
-                let briefs: Vec<_> = replies.into_iter().map(|r| r.brief).collect();
-                request = self.writer_request(&action.writer, &briefs, &feedback)?;
-            }
-            let reply = self
-                .dispatch(
-                    &dir,
-                    &mut rec,
-                    step,
-                    "writer",
-                    std::slice::from_ref(&action.writer),
-                    request,
-                )?
-                .remove(0);
+            let Some(reply) = self.attempt(&dir, &mut rec, step)? else {
+                break;
+            };
             let mut files = self.files.clone();
             files.extend(reply.edits);
             let sha = hash(&files)?;
@@ -593,5 +656,67 @@ impl Engine<'_> {
             }
         }
         Ok(rec)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quota_receipts_require_a_bounded_unambiguous_object_and_terminal_code() {
+        let code = Some(75);
+        let good = br#"{ "status": "quota_paused", "version": 1 }"#;
+        assert!(confirmed_pause(code, good));
+        for other in [None, Some(0), Some(1)] {
+            assert!(!confirmed_pause(other, good));
+        }
+        for bad in [
+            r#"[1,"quota_paused"]"#,
+            r#"{"version":1,"status":"quota_paused","edits":{}}"#,
+            r#"{"version":1,"version":1,"status":"quota_paused"}"#,
+            r#"{"version":1,"status":"success","status":"quota_paused"}"#,
+            r#"{"version":2,"status":"quota_paused"}"#,
+            r#"{"version":1,"status":"quota_paused"}{}"#,
+        ] {
+            assert!(!confirmed_pause(code, bad.as_bytes()));
+        }
+        assert!(!confirmed_pause(code, &[&[b' '; 256][..], good].concat()));
+    }
+
+    #[test]
+    fn handoff_shares_the_reservation_instant_and_only_debits_readers() -> Result<()> {
+        let pool: Pool = serde_json::from_value(json!({
+            "version":1,"default":"pair",
+            "groups":{"shared":{"slots":1,"limit":10,"billing":"local","windows":["cap"]}},
+            "windows":{"cap":{"kind":"periodic","limit":2,"seconds":10}},
+            "resources":{
+                "r":{"group":"shared","command":["unused"],"units":1,"context_bytes":4096},
+                "w":{"group":"shared","command":["unused"],"units":1,"context_bytes":4096}
+            },
+            "actions":{"pair":{"readers":["r"],"writer":"w"}}
+        }))?;
+        let dir = tempfile::tempdir()?;
+        let state = dir.path();
+        let action = &pool.actions["pair"];
+        change(state, |ledger| {
+            ledger.stage_at(&pool, &action.readers, 8)?;
+            Ok(())
+        })?;
+        let reserve = |at| {
+            change(state, |ledger| {
+                stage_dispatch(ledger, &pool, &action.readers, Some(&action.writer), at)?;
+                Ok(())
+            })
+        };
+        // At second 9 the reader fits alone. Its writer must fit before any
+        // debit can be committed. At second 10 the complete pair fits.
+        assert!(reserve(9).is_err());
+        assert_eq!(Ledger::load(state)?.spent["shared"], 1);
+        reserve(10)?;
+        let ledger = Ledger::load(state)?;
+        assert_eq!(ledger.spent["shared"], 2);
+        assert_eq!(ledger.usage.remaining(&pool, "cap", 10)?, 1);
+        Ok(())
     }
 }

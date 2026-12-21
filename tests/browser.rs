@@ -1,0 +1,516 @@
+//! Launch the real registered host with synthetic Chrome frames. All subprocesses
+//! use an isolated home, including the two browser registration directories.
+#![cfg(any(target_os = "macos", target_os = "linux"))]
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const ID: &str = "abcdefghijklmnopabcdefghijklmnop";
+const OTHER: &str = "baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const READER: &str = "Operator's private reader";
+const PREPARE: &[&str] = &["browser", "prepare", "profile.json", "--out", READER];
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn save(path: &Path, data: Value) {
+    fs::write(path, data.to_string()).unwrap();
+}
+
+fn read(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn permissions(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+struct Reader {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Reader {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join("home")).unwrap();
+        let observed = json!({"kind":"observed","max_age_seconds":300,"limit":100});
+        let pool = json!({
+            "version":1,"default":"local",
+            "windows":{"g-week":observed,"c-week":observed,"c-day":observed,
+                "o-grant":observed,"a-grant":observed,"unbound":observed,
+                "month":{"kind":"monthly","limit":1}},
+            "groups":{"local":{"billing":"local","slots":1,"limit":100},
+                      "subscription":{"billing":"subscription","slots":1,"limit":100,"windows":["g-week"]}},
+            "resources":{
+                "local":{"group":"local","units":1,"context_bytes":4096,"command":["never-dispatch"]},
+                "grok":{"group":"subscription","units":1,"context_bytes":4096,"command":["never-dispatch"]}
+            },
+            "actions":{"local":{"writer":"local"},"grok":{"writer":"grok"}}
+        });
+        let profile = json!({"version":1,"timezone":"UTC","interval":2,"sources":{
+            "grok":{"account":"PRIVATE_ACCOUNT","windows":{"weekly":"g-week"}},
+            "openai":{"account":"PRIVATE_ORG","windows":{"credit":"o-grant"}},
+            "anthropic":{"account":"PRIVATE_TEAM","grant":"PRIVATE_GRANT","windows":{"credit":"a-grant"}},
+            "claude":{"windows":{"This week":"c-week","24-hour limit":"c-day"}}
+        }});
+        save(&root.join("pool.json"), pool);
+        save(&root.join("profile.json"), profile);
+        Self { _dir: dir, root }
+    }
+
+    fn command(&self, path: &Path) -> Command {
+        let mut cmd = Command::new(path);
+        cmd.current_dir(&self.root)
+            .env_clear()
+            .env("HOME", self.root.join("home"))
+            .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin");
+        cmd
+    }
+
+    fn cli(&self, args: &[&str], expected: i32) -> Value {
+        let out = self
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .args(args)
+            .output()
+            .unwrap();
+        for bytes in [&out.stdout, &out.stderr] {
+            assert!(!String::from_utf8_lossy(bytes).contains("PRIVATE_"));
+        }
+        assert_eq!(out.status.code(), Some(expected), "{args:?} {out:?}");
+        if expected == 0 {
+            assert!(out.stderr.is_empty());
+            serde_json::from_slice(&out.stdout).unwrap()
+        } else {
+            assert!(out.stdout.is_empty());
+            assert!(serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"].is_string());
+            Value::Null
+        }
+    }
+
+    fn registry(&self, browser: &str) -> PathBuf {
+        let subdir = match (std::env::consts::OS, browser) {
+            ("macos", "chrome") => "Library/Application Support/Google/Chrome",
+            ("macos", "chromium") => "Library/Application Support/Chromium",
+            ("linux", "chrome") => ".config/google-chrome",
+            ("linux", "chromium") => ".config/chromium",
+            _ => unreachable!(),
+        };
+        self.root
+            .join("home")
+            .join(subdir)
+            .join("NativeMessagingHosts/ai.ashlr.spool.json")
+    }
+
+    fn link(&self, operation: &str, browser: &str, id: &str, code: i32) -> Value {
+        self.cli(
+            &[
+                "browser",
+                operation,
+                READER,
+                "--extension-id",
+                id,
+                "--browser",
+                browser,
+            ],
+            code,
+        )
+    }
+
+    fn registered() -> Self {
+        let f = Self::new();
+        f.cli(PREPARE, 0);
+        f.link("register", "chrome", ID, 0);
+        f
+    }
+
+    fn send(&self, id: &str, wire: &[u8], expected: bool) {
+        let path = read(&self.registry("chrome"))["path"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let launcher = Path::new(&path);
+        assert_eq!(
+            launcher,
+            self.root.join(READER).join(format!("host-chrome-{ID}"))
+        );
+        let mut child = self
+            .command(launcher)
+            .arg(format!("chrome-extension://{id}/"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(wire).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty());
+        let (prefix, body) = out.stdout.split_at(4);
+        let size = u32::from_ne_bytes(prefix.try_into().unwrap()) as usize;
+        assert_eq!(size, body.len());
+        assert!(size <= 32);
+        assert_eq!(
+            serde_json::from_slice::<Value>(body).unwrap(),
+            json!({"ok":expected})
+        );
+    }
+
+    fn message(&self, data: Value, ok: bool) {
+        self.send(ID, &frame(data.to_string().as_bytes()), ok);
+    }
+
+    fn ledger(&self) -> PathBuf {
+        self.root.join(".spool/capacity.json")
+    }
+}
+
+fn frame(bytes: &[u8]) -> Vec<u8> {
+    let mut wire = (bytes.len() as u32).to_ne_bytes().to_vec();
+    wire.extend(bytes);
+    wire
+}
+
+fn report(source: &str, at: u64, rows: Value) -> Value {
+    json!({"version":1,"observed_at":at,"source":source,"rows":rows})
+}
+
+fn grok(at: u64) -> Value {
+    // Choose a UTC boundary two calendar days ahead, independent of test date.
+    let mut days = at / 86400 + 2;
+    let mut year = 1970u64;
+    loop {
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let feb = if leap { 29 } else { 28 };
+        for (month, length) in [
+            ("Jan", 31),
+            ("Feb", feb),
+            ("Mar", 31),
+            ("Apr", 30),
+            ("May", 31),
+            ("Jun", 30),
+            ("Jul", 31),
+            ("Aug", 31),
+            ("Sep", 30),
+            ("Oct", 31),
+            ("Nov", 30),
+            ("Dec", 31),
+        ] {
+            if days < length {
+                let reset = format!("Resets {month} {}, {year} (UTC)", days + 1);
+                return report("grok", at, json!([["weekly", "25% used", reset]]));
+            }
+            days -= length;
+        }
+        year += 1;
+    }
+}
+
+#[test]
+fn private_prepare_and_reversible_registration_are_scoped_to_the_temp_home() {
+    let f = Reader::new();
+    let ready = f.cli(PREPARE, 0);
+    assert_eq!(ready["registered"], false);
+    assert_eq!(ready["enabled"], false);
+    assert_eq!(
+        ready["sources"],
+        json!(["anthropic", "claude", "grok", "openai"])
+    );
+    let reader = f.root.join(READER);
+    assert_eq!(permissions(&reader), 0o700);
+    assert_eq!(permissions(&reader.join("binding.json")), 0o600);
+    assert_eq!(
+        fs::read_to_string(reader.join(".gitignore")).unwrap(),
+        "*\n"
+    );
+    let manifest = read(&reader.join("extension/manifest.json"));
+    assert_eq!(manifest["manifest_version"], 3);
+    assert_eq!(manifest["incognito"], "not_allowed");
+    assert_eq!(
+        manifest["host_permissions"],
+        json!([
+            "https://platform.claude.com/*",
+            "https://claude.ai/*",
+            "https://grok.com/*",
+            "https://platform.openai.com/*"
+        ])
+    );
+    let config = fs::read_to_string(reader.join("extension/config.js")).unwrap();
+    for private in ["PRIVATE_GRANT", "g-week", "pool.json", "pool_sha256"] {
+        assert!(!config.contains(private));
+    }
+    f.cli(PREPARE, 2);
+    f.link("register", "chrome", "invalid", 2);
+    for browser in ["chrome", "chromium"] {
+        let path = f.registry(browser);
+        assert!(!path.exists());
+        let receipt = f.link("register", browser, ID, 0);
+        assert_eq!(receipt["manifest"], json!(path));
+        assert!(
+            path.canonicalize()
+                .unwrap()
+                .starts_with(f.root.join("home"))
+        );
+        let entry = read(&path);
+        let host = reader.join(format!("host-{browser}-{ID}"));
+        assert_eq!(entry["path"], json!(host));
+        assert_eq!(
+            entry["allowed_origins"],
+            json!([format!("chrome-extension://{ID}/")])
+        );
+        assert_eq!(permissions(&host), 0o700);
+        assert_eq!(permissions(&path), 0o600);
+        f.link("register", browser, OTHER, 2);
+        f.link("unregister", browser, OTHER, 2);
+        assert_eq!(read(&path), entry);
+        assert!(!reader.join(format!("host-{browser}-{OTHER}")).exists());
+        f.link("unregister", browser, ID, 0);
+        assert!(!path.exists() && !host.exists());
+    }
+}
+
+#[test]
+fn deleted_reader_can_only_unregister_the_original_host() {
+    let f = Reader::registered();
+    fs::remove_dir_all(f.root.join(READER)).unwrap();
+    f.link("unregister", "chrome", OTHER, 2);
+    assert!(f.registry("chrome").exists());
+    f.link("unregister", "chrome", ID, 0);
+    assert!(!f.registry("chrome").exists());
+}
+
+#[test]
+fn rejected_reset_withdraws_the_previous_positive_balance() {
+    let f = Reader::registered();
+    let at = now() - 5;
+    f.message(grok(at), true);
+    let mut changed = grok(at + 86400);
+    changed["observed_at"] = json!(at + 1);
+    changed["rows"][0][1] = json!("100% used");
+    f.message(changed, false);
+    let usage = f.cli(&["usage"], 0);
+    assert_eq!(usage["windows"]["g-week"]["remaining"], 0);
+    assert_eq!(usage["windows"]["g-week"]["unavailable_at"], at + 1);
+    assert!(usage["windows"]["unbound"]["unavailable_at"].is_null());
+    f.message(grok(at + 2), true);
+    f.message(grok(at), false);
+    assert_eq!(f.cli(&["usage"], 0)["windows"]["g-week"]["remaining"], 75);
+}
+
+#[test]
+fn conflicting_profiles_and_changed_artifacts_cannot_be_registered() {
+    let f = Reader::new();
+    let original = read(&f.root.join("profile.json"));
+    for (name, value) in [
+        ("grok", &original["sources"]["grok"]),
+        ("weekly", &original["sources"]["grok"]["windows"]["weekly"]),
+    ] {
+        let key = format!("\"{name}\":");
+        let duplicate = original
+            .to_string()
+            .replacen(&key, &format!("{key}{value},{key}"), 1);
+        fs::write(f.root.join("profile.json"), duplicate).unwrap();
+        f.cli(PREPARE, 2);
+        assert!(!f.root.join(READER).exists());
+    }
+    for (pointer, value) in [
+        ("/sources/grok/windows/weekly", json!("o-grant")),
+        ("/sources/grok/windows/weekly", json!("month")),
+        ("/sources/grok/windows/weekly", json!("unknown")),
+        ("/sources/grok/account", Value::Null),
+        ("/sources/anthropic/grant", Value::Null),
+        ("/sources/claude/windows", json!({"unknown":"c-week"})),
+        ("/interval", json!(5)),
+    ] {
+        let mut invalid = original.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        save(&f.root.join("profile.json"), invalid);
+        f.cli(PREPARE, 2);
+        assert!(!f.root.join(READER).exists());
+    }
+    save(&f.root.join("profile.json"), original);
+    let pool = read(&f.root.join("pool.json"));
+    let mut conflict = pool.clone();
+    conflict["collectors"] = json!({"poll":{"command":["never-dispatch"],"windows":["g-week"]}});
+    save(&f.root.join("pool.json"), conflict);
+    f.cli(PREPARE, 2);
+    save(&f.root.join("pool.json"), pool);
+    f.cli(PREPARE, 0);
+    fs::write(f.root.join(READER).join("extension/read.js"), "changed").unwrap();
+    f.link("register", "chrome", ID, 2);
+    assert!(!f.registry("chrome").exists());
+}
+
+#[test]
+fn native_host_rejects_untrusted_frames_and_wrong_pool_without_writing() {
+    let f = Reader::registered();
+    let at = now();
+    let raw = grok(at).to_string();
+    f.send(OTHER, &frame(raw.as_bytes()), false);
+    for bad in [
+        vec![1, 0],
+        0u32.to_ne_bytes().to_vec(),
+        32769u32.to_ne_bytes().to_vec(),
+        u32::MAX.to_ne_bytes().to_vec(),
+        frame(&[0xff]),
+        frame(br#"{"source":"PRIVATE_ROW"}"#),
+        frame(raw.replacen('{', r#"{"source":"grok","#, 1).as_bytes()),
+        {
+            let mut short = frame(raw.as_bytes());
+            short.pop();
+            short
+        },
+    ] {
+        f.send(ID, &bad, false);
+    }
+    f.message(grok(at - 60), false);
+    f.message(grok(at + 600), false);
+    f.message(report("unbound", at, json!([])), false);
+    let mut redirected = grok(at);
+    redirected["windows"] = json!({"weekly":"unbound"});
+    f.message(redirected, false);
+    assert!(!f.ledger().exists());
+
+    let mut changed = read(&f.root.join("pool.json"));
+    changed["groups"]["subscription"]["limit"] = json!(200);
+    save(&f.root.join("pool.json"), changed);
+    f.message(grok(now()), false);
+    f.message(report("grok", now(), json!([])), false);
+    assert!(!f.ledger().exists());
+}
+
+#[test]
+fn native_rows_update_only_bound_windows_and_withdraw_unreliable_readings() {
+    let f = Reader::registered();
+    let at = now() - 8;
+    let mut at_limit = grok(at).to_string().into_bytes();
+    at_limit.resize(32768, b' ');
+    f.send(ID, &frame(&at_limit), true);
+    f.message(
+        report(
+            "openai",
+            at,
+            json!([["PRIVATE_ROW", "Active", "$12.34 / $100.00", "Jan 3, 2099"]]),
+        ),
+        true,
+    );
+    f.message(
+        report(
+            "anthropic",
+            at,
+            json!([[
+                "PRIVATE_GRANT",
+                "$125.00 of $200.00",
+                "API",
+                "Jan 3, 2099",
+                "PRIVATE_ROW"
+            ]]),
+        ),
+        true,
+    );
+    let reset = if at % 86400 < 43200 {
+        "Resets at 6:00 PM"
+    } else {
+        "Resets at 6:00 AM"
+    };
+    f.message(
+        report(
+            "claude",
+            at,
+            json!([
+                ["This week", "38% used", reset],
+                ["24-hour limit", "$3.00 / $10.00 USD used", reset]
+            ]),
+        ),
+        true,
+    );
+    let usage = f.cli(&["usage"], 0);
+    for (id, bps) in [
+        ("g-week", 7500),
+        ("o-grant", 1234),
+        ("a-grant", 6250),
+        ("c-week", 6200),
+        ("c-day", 7000),
+    ] {
+        assert_eq!(usage["windows"][id]["observed_remaining_bps"], bps);
+    }
+    assert!(!fs::read_to_string(f.ledger()).unwrap().contains("PRIVATE_"));
+    f.message(
+        report(
+            "grok",
+            at + 1,
+            json!([["unbound", "10% used", "PRIVATE_ROW"]]),
+        ),
+        false,
+    );
+    let blocked = f.cli(&["usage"], 0);
+    assert_eq!(blocked["windows"]["g-week"]["unavailable_at"], at + 1);
+    assert_eq!(blocked["windows"]["g-week"]["remaining"], 0);
+    assert!(blocked["windows"]["unbound"]["unavailable_at"].is_null());
+    assert!(blocked["windows"]["unbound"]["observed_at"].is_null());
+    assert_eq!(blocked["windows"]["o-grant"]["remaining"], 12);
+    f.message(grok(at + 1), false);
+    f.message(grok(at + 2), true);
+    assert_eq!(f.cli(&["usage"], 0)["windows"]["g-week"]["remaining"], 75);
+    f.message(report("claude", at + 3, json!([])), false);
+    let missing = f.cli(&["usage"], 0);
+    for id in ["c-day", "c-week"] {
+        assert_eq!(missing["windows"][id]["remaining"], 0);
+        assert_eq!(missing["windows"][id]["unavailable_at"], at + 3);
+    }
+    assert_eq!(missing["windows"]["g-week"]["remaining"], 75);
+    assert!(!fs::read_to_string(f.ledger()).unwrap().contains("PRIVATE_"));
+}
+
+#[test]
+fn reset_needs_fresh_grok_evidence_and_grant_before_automatic_placement() {
+    let f = Reader::registered();
+    fs::write(f.root.join("code"), "broken").unwrap();
+    save(
+        &f.root.join("mission.json"),
+        json!({
+            "version":1,"family":"repair","root":".","goal":"repair","files":["code"],
+            "writable":["code"],"verify":["never-dispatch"],"budget":1,"timeout_ms":5000
+        }),
+    );
+    // Seed a short synthetic period through the CLI. Only the test clock
+    // interval is shortened. The next reading uses the normal weekly parser.
+    let at = now();
+    let sample = f.root.join("empty.json");
+    save(
+        &sample,
+        json!({"version":1,"observed_at":at,
+        "windows":{"g-week":{"remaining_bps":0,"reset_at":at+2}}}),
+    );
+    let result = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .arg("observe")
+        .stdin(fs::File::open(sample).unwrap())
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let plan = ["plan", "mission.json", "--allow", "subscription"];
+    assert_eq!(f.cli(&plan, 0)["action"], "local");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(f.cli(&plan, 0)["action"], "local");
+    f.message(grok(now()), true);
+    assert_eq!(f.cli(&["plan", "mission.json"], 0)["action"], "local");
+    let choice = f.cli(&plan, 0);
+    assert_eq!(choice["action"], "grok");
+    assert_eq!(choice["dispatched"], false);
+    f.message(report("grok", now(), json!([])), false);
+    assert_eq!(f.cli(&plan, 0)["action"], "local");
+    assert_eq!(f.cli(&["usage"], 0)["spent"], json!({}));
+    assert!(!f.root.join(".spool/runs").exists());
+}

@@ -49,18 +49,22 @@ class Refusal(Exception):
     """A static error safe to show without leaking provider output."""
 
 
+class QuotaPaused(Exception):
+    """The provider rejected this request at its rate limit."""
+
+
 def require(ok, reason="invalid worker data"):
     if not ok:
         raise Refusal(reason)
 
 
-def decode(raw):
+def decode(raw, *, parse_constant=None):
     def unique(pairs):
         obj = dict(pairs)
         require(len(obj) == len(pairs), "duplicate JSON key")
         return obj
 
-    return json.loads(raw, object_pairs_hook=unique)
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=parse_constant)
 
 
 def string_map(data):
@@ -178,6 +182,10 @@ def api_request(args, task, role):
     try:
         conn.request("POST", path, json.dumps(payload).encode(), headers)
         response = conn.getresponse()
+        # For HTTP workers, require a status from a fixed HTTPS provider.
+        # A CLI exit, a loopback server or model text cannot attest to this.
+        if provider in API and response.status == 429:
+            raise QuotaPaused()
         require(response.status == 200, f"provider HTTP {response.status}")
         raw = response.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "provider output too large")
@@ -214,6 +222,98 @@ def api_result(provider, data):
 
 def empty_workspace(path):
     return path.is_absolute() and path.is_dir() and not any(path.iterdir())
+
+
+def require_zero_usage(usage):
+    """Reject evidence of earlier work, including cache writes and server tools."""
+    require(isinstance(usage, dict) and usage_total(usage, "input_tokens", "output_tokens") == 0)
+    for name, value in usage.items():
+        if name in ("service_tier", "speed", "inference_geo") or value is None:
+            continue
+        if name == "iterations":
+            require(value == [])
+        elif name in ("server_tool_use", "cache_creation", "output_tokens_details"):
+            require(
+                isinstance(value, dict) and all(type(v) is int and v == 0 for v in value.values())
+            )
+        else:
+            require(type(value) is int and value == 0)
+
+
+def claude_result(text, code):
+    """Validate one complete Claude Code stream. Never search generated text for errors."""
+    # Split on LF only. Unicode line separators may occur inside JSON strings.
+    require(code in (0, 1) and 2 <= text.count("\n") <= 256)
+    events = [
+        decode(line, parse_constant=lambda _: require(False))
+        for line in text.removesuffix("\n").split("\n")
+    ]
+    init, result = events[0], events[-1]
+    session = init["session_id"]
+    require(
+        isinstance(session, str) and session and all(e["session_id"] == session for e in events)
+    )
+    require(init["type"] == "system" and init["subtype"] == "init")
+    require(init["tools"] == [] and init["mcp_servers"] == [] and init.get("plugins", []) == [])
+    require(result["type"] == "result" and result["subtype"] == "success")
+    require(type(result["num_turns"]) is int and result["num_turns"] in (0, 1))
+    require(result["permission_denials"] == [] and result.get("deferred_tool_use") is None)
+    queued = result.get("queued_turn_count", 0)
+    require(result.get("earlier_results", []) == [] and type(queued) is int and queued == 0)
+    require(isinstance(result["result"], str) and len(result["result"].encode()) <= LIMIT)
+
+    assistants = []
+    texts = []
+    retries = []
+    status = None
+    for event in events[1:-1]:
+        if event["type"] == "rate_limit_event":
+            status = event["rate_limit_info"]["status"]
+            require(status in ("allowed", "allowed_warning", "rejected"))
+        elif event["type"] == "system" and event["subtype"] == "api_retry":
+            # A retry is not a terminal refusal. Earlier ambiguous failures
+            # also preclude a pause, even if a later request hit a limit.
+            require(not assistants)
+            retries.append((event["error"], event["error_status"]))
+        else:
+            require(event["type"] == "assistant" and event["parent_tool_use_id"] is None)
+            require(event.get("agent_id") is None and event.get("aborted", False) is False)
+            blocks = event["message"]["content"]
+            require(isinstance(blocks, list) and blocks)
+            require(all(b["type"] in ("text", "thinking", "redacted_thinking") for b in blocks))
+            texts.extend(b["text"] for b in blocks if b["type"] == "text")
+            assistants.append(event)
+
+    # SDKResultMessage keeps subtype=success even for a terminal API error.
+    # https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
+    if result["is_error"] is True:
+        require(code == 1 and status in (None, "rejected"))
+        require(
+            all(
+                error == "rate_limit" and type(http) is int and http == 429
+                for error, http in retries
+            )
+        )
+        require(type(result["api_error_status"]) is int and result["api_error_status"] == 429)
+        require(result.get("terminal_reason", "api_error") == "api_error")
+        require(len(assistants) == 1 and assistants[0].get("error") == "rate_limit")
+        message = assistants[0]["message"]
+        require(len(texts) == len(message["content"]) and strings(texts))
+        require(result["result"] in ("", "".join(texts)))
+        require(result["stop_reason"] in (None, "stop_sequence"))
+        require(message["stop_reason"] in (None, "stop_sequence"))
+        require(type(result["total_cost_usd"]) in (int, float) and result["total_cost_usd"] == 0)
+        require(result["modelUsage"] == {})
+        require_zero_usage(result["usage"])
+        require_zero_usage(message["usage"])
+        raise QuotaPaused()
+
+    require(code == 0 and result["is_error"] is False and result.get("api_error_status") is None)
+    require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
+    require(result.get("terminal_reason", "completed") == "completed")
+    require(assistants and all(a.get("error") is None for a in assistants))
+    require(result["result"].strip() == "".join(texts).strip())
+    return result["result"], None
 
 
 def cli_request(args, task, role, tmp):
@@ -268,6 +368,8 @@ def cli_request(args, task, role, tmp):
             "dontAsk",
             *model,
         ]
+        if args.quota_events:
+            argv.extend(["--output-format", "stream-json", "--verbose"])
         if provider == "glm":
             # GLM Coding Plan is for supported coding tools, not a general API.
             env.update(
@@ -344,7 +446,7 @@ def cli_request(args, task, role, tmp):
 
     # Stay in Spool's process group so the supervisor can terminate descendants.
     with tempfile.TemporaryFile(dir=tmp) as output:
-        subprocess.run(
+        completed = subprocess.run(
             argv,
             input=prompt,
             stdout=output,
@@ -352,11 +454,17 @@ def cli_request(args, task, role, tmp):
             cwd=cwd,
             env=env,
             timeout=args.timeout,
-            check=True,
+            check=not args.quota_events,
         )
-        require(output.tell() <= LIMIT, "CLI output too large")
+        # A stream repeats the assistant reply in the final result.
+        limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)
-        return output.read(LIMIT).decode(), None
+        raw = output.read(limit + 1)
+        require(len(raw) <= limit, "CLI output too large")
+        text = raw.decode()
+        if args.quota_events:
+            return claude_result(text, completed.returncode)
+        return text, None
 
 
 class WorkerParser(argparse.ArgumentParser):
@@ -371,6 +479,9 @@ def options():
     parser.add_argument("--model", help="model ID (required for HTTP providers)")
     parser.add_argument("--port", type=int, help="loopback port only")
     parser.add_argument(
+        "--quota-events", action="store_true", help="inspect Claude Code terminal 429s (claude/GLM)"
+    )
+    parser.add_argument(
         "--probe", action="store_true", help="check prerequisites without inference"
     )
     parser.add_argument("--devin-workspace", type=Path, help="empty, pre-trusted directory")
@@ -380,6 +491,7 @@ def options():
     parser.add_argument("--timeout", type=int, default=90, help="seconds, 1 to 900")
     parser.add_argument("--max-tokens", type=int, help="HTTP output token cap, default 4096")
     args = parser.parse_args()
+    require(not args.quota_events or args.provider in ("claude", "glm"), "invalid quota mode")
     require(args.provider in LOCAL or args.allow_remote, "remote inference needs --allow-remote")
     require(1 <= args.timeout <= 900, "invalid timeout")
     require(
@@ -547,6 +659,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except QuotaPaused:
+        signal.alarm(0)
+        sys.stdout.buffer.write(b'{"version":1,"status":"quota_paused"}')
+        sys.exit(75)
     except Refusal as error:
         sys.exit(str(error))
     except (TimeoutError, subprocess.TimeoutExpired):

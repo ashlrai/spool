@@ -1,0 +1,253 @@
+"""Offline GLM checks with synthetic quota envelopes and a mocked TLS client."""
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+import ssl
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+import glm_usage
+
+NOW = 1_800_000_000
+PRIVATE = "PRIVATE_PROVIDER_DATA"
+KEY = "test." + PRIVATE
+MAPS = ("--map", "5h=short", "--map", "weekly=week")
+SHORT = {
+    "type": "TOKENS_LIMIT",
+    "unit": 3,
+    "number": 5,
+    "percentage": 12.345,
+    "nextResetTime": (NOW + 600) * 1000 + 999,
+}
+WEEK = {
+    "type": "CREDIT_LIMIT",
+    "unit": 6,
+    "number": 1,
+    "percentage": 100,
+    "nextResetTime": (NOW + 4 * 86400) * 1000,
+}
+MCP = {"type": "TIME_LIMIT", "unit": 5, "number": 1, "remaining": 500, "percentage": 0}
+
+
+def envelope(*rows):
+    return {"success": True, "code": 200, "msg": PRIVATE, "data": {"limits": rows}}
+
+
+class GlmTests(unittest.TestCase):
+    def setUp(self):
+        self.mock("glm_usage.time.time", return_value=NOW)
+        self.stdin = self.mock("glm_usage.sys.stdin")
+        self.tls = self.mock("glm_usage.ssl.SSLContext")
+        self.https = self.mock("glm_usage.http.client.HTTPSConnection")
+        self.connection = self.https.return_value
+        self.response = self.connection.getresponse.return_value
+        self.response.status = 200
+        self.response.length = None
+        self.mock(
+            "glm_usage.os.environ",
+            {
+                "ZAI_CODING_PLAN_KEY": KEY,
+                "ANTHROPIC_AUTH_TOKEN": "unrelated",
+                "ZAI_API_KEY": "unrelated",
+                "HTTPS_PROXY": "https://invalid.example",
+                "SSLKEYLOGFILE": PRIVATE,
+                "ZCODE_BIGMODEL_USAGE_QUOTA_URL": "https://invalid.example",
+            },
+        )
+
+    def mock(self, target, *args, **kwargs):
+        ctx = patch(target, *args, **kwargs)
+        self.addCleanup(ctx.stop)
+        return ctx.start()
+
+    def invoke(self, data, *args, expected=None):
+        raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.stdin.buffer.read.return_value = raw
+        self.response.read.return_value = raw
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = glm_usage.main(list(args))
+        self.assertNotIn(PRIVATE, out.getvalue() + err.getvalue())
+        if expected is None:
+            self.assertNotEqual(code, 0)
+            self.assertEqual(out.getvalue(), "")
+            self.assertTrue(err.getvalue().startswith("No GLM quota reading."))
+        else:
+            self.assertEqual(code, 0, err.getvalue())
+            self.assertEqual(err.getvalue(), "")
+            sample = {"version": 1, "observed_at": NOW, "windows": expected}
+            if "--map" not in args:
+                sample["source"] = "glm-coding-plan"
+            self.assertEqual(json.loads(out.getvalue()), sample)
+
+    def test_original_envelope_explicit_mapping_and_display(self):
+        data = envelope(WEEK, MCP, SHORT)
+        short = {"remaining_bps": 8765, "reset_at": NOW + 600}
+        week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
+        self.invoke(data, expected={"5h": short, "weekly": week})
+        self.invoke(data, *MAPS, expected={"short": short, "week": week})
+        data["code"] = 0
+        self.invoke(data, "--map", "weekly=weekly_budget", expected={"weekly_budget": week})
+        self.https.assert_not_called()
+        self.tls.assert_not_called()
+        self.stdin.buffer.read.assert_called_with(glm_usage.MAX_BYTES + 1)
+
+    def test_exact_percentage_rounding_and_alias(self):
+        raw = json.dumps(envelope(dict(SHORT, type="CREDIT_LIMIT")))
+        self.invoke(
+            raw.replace("12.345", "20.000000000000000000000000000001").encode(),
+            expected={"5h": {"remaining_bps": 7999, "reset_at": NOW + 600}},
+        )
+        weekly = dict(WEEK, type="TOKENS_LIMIT", percentage=0)
+        del weekly["number"]
+        self.invoke(
+            envelope(weekly),
+            expected={
+                "weekly": {"remaining_bps": 10000, "reset_at": NOW + 4 * 86400},
+            },
+        )
+
+    def test_missing_stale_mistyped_or_implausible_reset_never_admits(self):
+        unknown = {"5h": {"remaining_bps": 8765, "reset_at": None}}
+        for reset in (
+            None,
+            False,
+            PRIVATE,
+            NOW + 10,
+            NOW * 1000,
+            (NOW - 60) * 1000,
+            (NOW + 5 * 3600 + 1) * 1000,
+            (NOW + 1.0) * 1000,
+            (NOW + 1) * 1000000,
+        ):
+            row = dict(SHORT, nextResetTime=reset)
+            self.invoke(envelope(row), expected=unknown)
+            self.invoke(envelope(WEEK, row), *MAPS)
+        row = dict(SHORT)
+        del row["nextResetTime"]
+        self.invoke(envelope(row), expected=unknown)
+        self.invoke(envelope(row), "--map", "5h=short")
+        self.invoke(
+            envelope(WEEK, row),
+            "--map",
+            "weekly=w",
+            expected={
+                "w": {"remaining_bps": 0, "reset_at": NOW + 4 * 86400},
+            },
+        )
+        self.invoke(envelope(SHORT), *MAPS)
+
+    def test_inconsistent_envelopes_and_ambiguous_windows(self):
+        data = envelope(SHORT)
+        for bad in (
+            [],
+            {},
+            {"data": data["data"]},
+            {"code": True, "data": data["data"]},
+            dict(data, success=False),
+            dict(data, success=1),
+            dict(data, error=PRIVATE),
+            dict(data, code=401),
+            dict(data, code="200"),
+            dict(data, code=200.0),
+            envelope(),
+            envelope(MCP),
+            envelope(SHORT, dict(SHORT, type="CREDIT_LIMIT")),
+            envelope(dict(SHORT, unit="3")),
+            envelope(dict(SHORT, number=5.0)),
+            envelope(dict(WEEK, number=True)),
+            envelope(dict(SHORT, disabled=True)),
+            envelope(*([MCP] * 32), WEEK),
+            envelope({"type": "TOKENS_LIMIT"}),
+        ):
+            self.invoke(bad)
+        for value in (None, PRIVATE, True, float("inf"), float("nan"), -1, 100.01):
+            self.invoke(envelope(dict(SHORT, percentage=value)))
+        raw = json.dumps(data).encode()
+        for malformed in (
+            b"\xff",
+            raw + raw,
+            b"[" * 5000,
+            b" " * glm_usage.MAX_BYTES + raw,
+            raw.replace(b"12.345", b"1e-99999999999"),
+            raw.replace(b'"percentage":', b'"percentage":0,"percentage":'),
+        ):
+            self.invoke(malformed)
+
+    def test_only_fixed_direct_https_get_with_raw_plan_key(self):
+        self.invoke(
+            envelope(SHORT, MCP),
+            "--fetch",
+            expected={
+                "5h": {"remaining_bps": 8765, "reset_at": NOW + 600},
+            },
+        )
+        self.stdin.buffer.read.assert_not_called()
+        self.tls.assert_called_once_with(ssl.PROTOCOL_TLS_CLIENT)
+        self.tls.return_value.load_default_certs.assert_called_once_with()
+        self.https.assert_called_once_with("api.z.ai", timeout=6, context=self.tls.return_value)
+        self.connection.request.assert_called_once_with(
+            "GET", "/api/monitor/usage/quota/limit", headers={"Authorization": KEY}
+        )
+        self.response.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
+        self.connection.close.assert_called_once_with()
+
+    def test_no_key_fallback_or_fetch_on_bad_arguments(self):
+        for args in (
+            ("--url", PRIVATE),
+            ("--key", PRIVATE),
+            ("--map", "daily=short"),
+            ("--map", "5h=../../" + PRIVATE),
+            ("--map", "5h=short", "--map", "weekly=short"),
+            ("--map", "5h=short", "--map", "5h=other"),
+        ):
+            self.invoke(envelope(SHORT), "--fetch", *args)
+        del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
+        self.invoke(envelope(SHORT), "--fetch")
+        for invalid in ("", "Bearer " + KEY, KEY + "\r\nextra", "x" * 1025):
+            glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = invalid
+            self.invoke(envelope(SHORT), "--fetch")
+        self.https.assert_not_called()
+
+    def test_reject_redirect_http_error_partial_oversize_timeout(self):
+        for status in (302, 307, 400, 401, 500):
+            self.response.status = status
+            self.invoke(envelope(SHORT), "--fetch")
+        self.response.read.assert_not_called()
+        self.assertEqual(self.connection.request.call_count, 5)
+        self.response.status = 200
+        self.response.length = glm_usage.MAX_BYTES + 1
+        self.invoke(envelope(SHORT), "--fetch")
+        self.response.read.assert_not_called()
+        self.response.length = 5
+        self.invoke(envelope(SHORT), "--fetch")
+        self.response.length = None
+        self.response.read.side_effect = TimeoutError(PRIVATE)
+        self.invoke(envelope(SHORT), "--fetch")
+        self.assertEqual(self.connection.close.call_count, 8)
+
+    def test_isolated_cli_stdin_display(self):
+        snapshot = envelope(dict(SHORT, nextResetTime=None))
+        child = subprocess.run(
+            [sys.executable, "-I", "-B", "-S", glm_usage.__file__],
+            input=json.dumps(snapshot).encode(),
+            capture_output=True,
+            env={},
+            timeout=5,
+        )
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(child.stderr, b"")
+        self.assertNotIn(PRIVATE.encode(), child.stdout)
+        self.assertEqual(
+            json.loads(child.stdout)["windows"],
+            {
+                "5h": {"remaining_bps": 8765, "reset_at": None},
+            },
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

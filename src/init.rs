@@ -1,4 +1,4 @@
-//! Generate an offline starter kit. Only explicitly named models are enabled.
+//! Generate an offline starter kit. Enable only explicitly selected workers.
 use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest};
 use crate::store::save;
 use anyhow::{Context, Result, ensure};
@@ -291,6 +291,8 @@ pub fn init(
     port: Option<u16>,
     peers: Vec<String>,
     track: &[String],
+    all_in: bool,
+    connect: &[String],
 ) -> Result<Value> {
     ensure!(
         model.is_some() || (port.is_none() && peers.is_empty()),
@@ -316,6 +318,37 @@ pub fn init(
         &peers,
     );
     crate::meter::configure(&mut pool, &root.join("usage.py"), track)?;
+    if all_in {
+        // A group limit is cumulative across resets. Keep the small default
+        // for untracked accounts. For monitored accounts let each fresh
+        // window, including the final 0.01%, control placement.
+        for key in ["claude", "glm"] {
+            pool.resources
+                .get_mut(key)
+                .unwrap()
+                .command
+                .push("--quota-events".into());
+        }
+        for group in pool.groups.values_mut().filter(|g| !g.windows.is_empty()) {
+            group.limit = u64::from(u32::MAX);
+        }
+        for window in pool.windows.values_mut() {
+            if let crate::quota::Window::Observed { limit, .. } = window {
+                *limit = 10_000;
+            }
+        }
+    }
+    for id in connect {
+        ensure!(
+            all_in
+                && matches!(id.as_str(), "codex" | "claude" | "grok")
+                && !pool.groups[id].windows.is_empty(),
+            "--connect requires a tracked CLI account"
+        );
+        let r = pool.resources.get_mut(id).context("missing CLI template")?;
+        ensure!(r.disabled, "duplicate connected account");
+        r.disabled = false;
+    }
     pool.validate()?;
     let team = pool.actions.get("team");
     let budget = team.map_or(3, |action| action.units(&pool));
@@ -340,9 +373,19 @@ pub fn init(
         root.join("dashboard.py"),
         include_str!("../adapters/dashboard.py"),
     )?;
+    for (name, content) in [
+        ("glm_usage.py", include_str!("../adapters/glm_usage.py")),
+        ("desktop.py", include_str!("../adapters/desktop.py")),
+        ("desktop.swift", include_str!("../adapters/desktop.swift")),
+    ] {
+        fs::write(root.join(name), content)?;
+    }
     fs::write(root.join("slots.py"), SOURCE)?;
     fs::write(root.join("check.py"), CHECK)?;
-    fs::write(root.join(".gitignore"), ".spool/\npool.json\n")?;
+    fs::write(
+        root.join(".gitignore"),
+        ".spool/\npool.json\nbrowser.json\n",
+    )?;
     mission.snapshot(&root)?;
     mission.verifier(&root)?;
     save(&root.join("mission.json"), &mission)?;
@@ -359,10 +402,10 @@ pub fn init(
         })
         .collect();
     Ok(json!({
-        "track":track,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
+        "track":track,"all_in":all_in,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
         "enabled": pool.resources.iter().filter(|(_, r)| !r.disabled).map(|(id, _)| id).collect::<Vec<_>>(),
         "peers":peer_info, "worker": script, "worker_sha256":digest(WORKER.as_bytes()), "contacted":false,
-        "next": if model.is_some() { format!("spool plan mission.json --action {} --live", pool.default) } else { "spool pool".into() },
+        "next": if !connect.is_empty() { "spool usage --table --refresh".to_string() } else if model.is_some() { format!("spool plan mission.json --action {} --live", pool.default) } else { "spool pool".into() },
         "team_plan": team.map(|_| "spool plan mission.json --action team --live --allow ssh")
     }))
 }
@@ -379,7 +422,7 @@ mod tests {
         port: Option<u16>,
         peers: Vec<String>,
     ) -> Result<Value> {
-        super::init(dir, model, port, peers, &[])
+        super::init(dir, model, port, peers, &[], false, &[])
     }
 
     #[test]
@@ -387,7 +430,18 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path().join("pool");
         let opts = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(super::init(&dir, None, None, vec![], &opts(&["codex", "codex-dual"])).is_err());
+        assert!(
+            super::init(
+                &dir,
+                None,
+                None,
+                vec![],
+                &opts(&["codex", "codex-dual"]),
+                false,
+                &[]
+            )
+            .is_err()
+        );
         assert!(!dir.exists());
         let result = super::init(
             &dir,
@@ -395,6 +449,8 @@ mod tests {
             None,
             vec![],
             &opts(&["codex-dual", "agy", "claude"]),
+            false,
+            &[],
         )?;
         assert_eq!(result["contacted"], false);
         assert_eq!(result["enabled"], json!([]));
@@ -412,6 +468,54 @@ mod tests {
         );
         assert!(dir.join("usage.py").is_file());
         assert!(!dir.join(".spool").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn passive_profiles_and_glm_are_scoped_to_independent_balances() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("tracked");
+        let opts = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(
+            super::init(
+                &dir,
+                None,
+                None,
+                vec![],
+                &opts(&["claude", "claude-web"]),
+                false,
+                &[]
+            )
+            .is_err()
+        );
+        let names = opts(&[
+            "claude-web",
+            "duet",
+            "fable",
+            "grok",
+            "glm",
+            "openai",
+            "anthropic",
+        ]);
+        let result = super::init(&dir, None, None, vec![], &names, false, &[])?;
+        assert_eq!(result["contacted"], false);
+        let pool: Pool = read(&dir.join("pool.json"))?;
+        pool.validate()?;
+        assert_eq!(pool.collectors.len(), 1);
+        assert_eq!(pool.windows.len(), 9);
+        assert_eq!(pool.groups["claude"].windows, ["claude-week"]);
+        assert_eq!(pool.groups["openai"].windows, ["openai-grant"]);
+        assert_eq!(pool.groups["anthropic"].windows, ["anthropic-grant"]);
+        assert_eq!(pool.groups["grok"].windows, ["grok-week"]);
+        assert_eq!(pool.groups["glm"].windows, ["glm-short", "glm-week"]);
+        assert_eq!(
+            json!(pool.collectors["glm"])["env"],
+            json!(["ZAI_CODING_PLAN_KEY"])
+        );
+        for file in ["desktop.py", "desktop.swift", "glm_usage.py"] {
+            assert!(dir.join(file).is_file());
+        }
+        assert!(pool.resources.values().all(|r| r.disabled));
         Ok(())
     }
 

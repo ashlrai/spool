@@ -4,7 +4,8 @@ use std::{
     fs,
     io::Write,
     process::{Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const DOUBLE: &str = r#"
@@ -37,6 +38,12 @@ if role == "collect":
     elif mode == "malformed":
         print('{"version":"PRIVATE_PAYLOAD"}')
         sys.exit(0)
+    elif mode == "slow-failure":
+        (root / "paused").touch()
+        deadline = time.monotonic() + 8
+        while not (root / "release").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        sys.exit(1)
     print(json.dumps(sample))
     sys.exit(1 if mode == "offline" else 0)
 assert json.load(sys.stdin)["role"] == "writer"
@@ -49,6 +56,13 @@ struct Fixture {
     dir: tempfile::TempDir,
     pool: Value,
     sample: Value,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
 }
 
 impl Fixture {
@@ -79,10 +93,7 @@ impl Fixture {
             "goal":"repair","timeout_ms":10000,"budget":2,"verify":command("verify")
         });
         fs::write(root.join("mission.json"), mission.to_string()).unwrap();
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let at = now();
         let sample = json!({"version":1,"observed_at":at,"windows":{
             "account":{"remaining_bps":5000,"reset_at":at + 3600},
             "day":{"remaining_bps":10000,"reset_at":at + 86400}
@@ -134,6 +145,21 @@ impl Fixture {
 
     fn usage(&self) -> Value {
         self.cli(&["usage"], "", 0)
+    }
+
+    fn fail_during(&self, concurrent: impl FnOnce()) {
+        self.mode("slow-failure");
+        thread::scope(|scope| {
+            let slow = scope.spawn(|| self.cli(&["usage", "--refresh"], "", 1));
+            let start = Instant::now();
+            while !self.dir.path().join("paused").exists() {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                thread::sleep(Duration::from_millis(10));
+            }
+            concurrent();
+            fs::write(self.dir.path().join("release"), "").unwrap();
+            assert_eq!(slow.join().unwrap()["collectors"]["provider"], false);
+        });
     }
 
     fn run(&self, id: &str, refresh: bool) -> Value {
@@ -292,4 +318,202 @@ fn collector_bindings_must_be_nonempty_exclusive_observed_windows() {
     f.pool["collectors"]["duplicate"] = f.pool["collectors"]["provider"].clone();
     f.cli(&["usage", "--refresh"], "", 2);
     assert!(!f.dir.path().join("polls").exists());
+}
+
+const UNAVAILABLE: &[&str] = &["observe", "--unavailable"];
+
+#[test]
+fn pinned_source_cannot_import_or_block_windows_after_a_pool_change() {
+    let mut f = Fixture::new();
+    let pool_sha = f.usage()["pool_sha256"].as_str().unwrap().to_owned();
+    let sample = f.sample.to_string();
+    let failure = json!({"version":1,"observed_at":now(),"windows":["account"]}).to_string();
+    let args = ["observe", "--pool-sha256", &pool_sha];
+    f.cli(&args, &sample, 0);
+    f.pool["groups"]["plan"]["limit"] = json!(11);
+    let path = f.dir.path().join(".spool/capacity.json");
+    let before = fs::read(&path).unwrap();
+    f.cli(&args, &sample, 2);
+    f.cli(
+        &["observe", "--pool-sha256", &pool_sha, "--unavailable"],
+        &failure,
+        2,
+    );
+    assert_eq!(before, fs::read(path).unwrap());
+}
+
+#[test]
+fn passive_failure_blocks_only_named_windows_until_a_strictly_newer_reading() {
+    let f = Fixture::new();
+    let mut sample = f.sample.clone();
+    let failed = now() - 5;
+    sample["observed_at"] = json!(failed - 1);
+    f.cli(&["observe"], &sample.to_string(), 0);
+    assert_eq!(f.run("charged", false), "remote");
+    let report = json!({"version":1,"observed_at":failed,"windows":["account","other"]});
+    let receipt = f.cli(UNAVAILABLE, &report.to_string(), 0);
+    assert_eq!(receipt["unavailable"], report["windows"]);
+    let usage = f.usage();
+    for name in ["account", "other"] {
+        assert_eq!(usage["windows"][name]["remaining"], 0);
+        assert_eq!(usage["windows"][name]["unavailable_at"], failed);
+    }
+    assert_eq!(usage["windows"]["day"]["remaining"], 9);
+    assert_eq!(
+        f.cli(&["plan", "mission.json", "--allow", "subscription"], "", 0)["action"],
+        "local"
+    );
+    let file = f.dir.path().join(".spool/capacity.json");
+    let before = fs::read(&file).unwrap();
+    f.cli(UNAVAILABLE, &report.to_string(), 2);
+    for time in [failed - 1, failed] {
+        sample["observed_at"] = json!(time);
+        f.cli(&["observe"], &sample.to_string(), 2);
+    }
+    assert_eq!(before, fs::read(file).unwrap());
+    sample["observed_at"] = json!(now());
+    sample["windows"]["account"]["remaining_bps"] = json!(10000);
+    f.cli(&["observe"], &sample.to_string(), 0);
+    let restored = f.usage();
+    assert_eq!(restored["windows"]["account"]["remaining"], 3);
+    assert!(restored["windows"]["account"]["unavailable_at"].is_null());
+    assert_eq!(restored["windows"]["other"]["unavailable_at"], failed);
+    assert_eq!(restored["spent"], json!({"plan":2}));
+}
+
+#[test]
+fn invalid_unavailable_reports_are_bounded_and_atomic() {
+    let f = Fixture::new();
+    let t = now();
+    let report = json!({"version":1,"observed_at":t,"windows":["account"]});
+    let text = report.to_string();
+    for bad in [
+        format!("{text}{}", " ".repeat(65_537 - text.len())),
+        format!(r#"[1,{t},["account"]]"#),
+        format!(r#"{{"version":1,"version":1,"observed_at":{t},"windows":["account"]}}"#),
+        json!({"version":1,"observed_at":t,"windows":["account"],"extra":"PRIVATE_PAYLOAD"})
+            .to_string(),
+    ] {
+        f.cli(UNAVAILABLE, &bad, 2);
+    }
+    assert!(!f.dir.path().join(".spool").exists());
+    let mut sample = f.sample.clone();
+    sample["observed_at"] = json!(t);
+    f.cli(&["observe"], &sample.to_string(), 0);
+    let file = f.dir.path().join(".spool/capacity.json");
+    let before = fs::read(&file).unwrap();
+    for bad in [
+        json!({"version":2,"observed_at":t,"windows":["account"]}),
+        json!({"version":1,"observed_at":t-31,"windows":["other"]}),
+        json!({"version":1,"observed_at":t+3600,"windows":["account"]}),
+        json!({"version":1,"observed_at":t-1,"windows":["other","account"]}),
+        json!({"version":1,"observed_at":t,"windows":[]}),
+        json!({"version":1,"observed_at":t,"windows":["account","account"]}),
+        json!({"version":1,"observed_at":t,"windows":["account","month"]}),
+        json!({"version":1,"observed_at":t,"windows":["account","unknown"]}),
+    ] {
+        f.cli(UNAVAILABLE, &bad.to_string(), 2);
+        assert_eq!(before, fs::read(&file).unwrap());
+    }
+}
+
+#[test]
+fn slow_failed_poll_preserves_a_concurrent_passive_reading_only_for_its_window() {
+    let f = Fixture::new();
+    f.cli(&["observe"], &f.sample.to_string(), 0);
+    f.fail_during(|| {
+        let mut fresh = f.sample.clone();
+        fresh["observed_at"] = json!(now());
+        fresh["windows"].as_object_mut().unwrap().remove("day");
+        f.cli(&["observe"], &fresh.to_string(), 0);
+    });
+    let usage = f.usage();
+    assert_eq!(usage["windows"]["account"]["remaining"], 5);
+    assert_eq!(usage["windows"]["day"]["error"], "collector unavailable");
+}
+
+#[test]
+fn slow_failed_poll_preserves_a_newer_successful_refresh() {
+    let f = Fixture::new();
+    f.fail_during(|| {
+        f.mode("ok");
+        f.cli(&["usage", "--refresh"], "", 0);
+    });
+    let usage = f.usage();
+    assert_eq!(usage["windows"]["account"]["remaining"], 5);
+    assert_eq!(usage["windows"]["day"]["remaining"], 11);
+}
+
+#[test]
+fn a_charge_is_not_a_new_observation_during_a_failed_poll() {
+    let f = Fixture::new();
+    f.cli(&["observe"], &f.sample.to_string(), 0);
+    f.fail_during(|| assert_eq!(f.run("charged", false), "remote"));
+    let usage = f.usage();
+    assert_eq!(
+        usage["windows"]["account"]["error"],
+        "collector unavailable"
+    );
+    assert_eq!(usage["spent"], json!({"plan":2}));
+    f.mode("ok");
+    let restored = f.cli(&["usage", "--refresh"], "", 0);
+    assert_eq!(restored["windows"]["account"]["remaining"], 3);
+}
+
+#[test]
+fn completed_polls_commit_while_a_peer_is_still_running() {
+    let mut f = Fixture::new();
+    for name in ["fast", "extra", "late"] {
+        f.pool["windows"][name] = f.pool["windows"]["other"].clone();
+    }
+    let failed = |id: &str| {
+        json!({
+            "command":["python3","-I","-S","-c","raise SystemExit(1)"],
+            "windows":[id]
+        })
+    };
+    let success = r#"
+import json, time
+at = int(time.time())
+print(json.dumps(dict(version=1, observed_at=at,
+    windows=dict(fast=dict(remaining_bps=5000,reset_at=at+3600)))))
+"#;
+    // The existing 'provider' is the first collector in sorted order. Keep it
+    // paused while both failing and successful peers update the shared ledger.
+    f.pool["collectors"]["quick-a"] = failed("other");
+    f.pool["collectors"]["quick-b"] = json!({
+        "command":["python3","-I","-S","-c",success],"windows":["fast"]
+    });
+    f.pool["collectors"]["quick-c"] = failed("extra");
+    f.pool["collectors"]["zz-last"] = failed("late");
+    let seed = |name: &str| {
+        let at = now();
+        let value = json!({"version":1,"observed_at":at,
+            "windows":{(name):{"remaining_bps":10000,"reset_at":at+3600}}});
+        f.cli(&["observe"], &value.to_string(), 0);
+    };
+    seed("other");
+    f.fail_during(|| {
+        let start = Instant::now();
+        loop {
+            let usage = f.usage();
+            if usage["windows"]["other"]["error"] == "collector unavailable"
+                && usage["windows"]["fast"]["remaining"] == 5
+            {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "waiting on slow peer"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        // This successful update precedes the fifth collector's launch.
+        // Its later failure must invalidate the new balance.
+        seed("late");
+        assert_eq!(f.usage()["windows"]["late"]["remaining"], 11);
+    });
+    let usage = f.usage();
+    assert_eq!(usage["windows"]["late"]["error"], "collector unavailable");
+    assert_eq!(usage["windows"]["fast"]["remaining"], 5);
 }

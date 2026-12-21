@@ -13,7 +13,7 @@ directory. Remove a provider from `--track` if you don't use it.
 ```sh
 spool init my-pool --track codex,agy
 cd my-pool
-spool usage --refresh
+spool usage --refresh --table
 spool usage --refresh --watch 120
 ```
 
@@ -27,8 +27,11 @@ of 3750 means 37.50% remaining. Timestamps are Unix seconds. `remaining`
 is Spool's more conservative estimate in declared dispatch units. The
 starter allocates 100 units per full period and reserves one unit per call.
 A long prompt may consume more. Adjust units and budgets for your workload.
-Group `remaining` counts the separate cumulative cap. A starter subscription
-group allows at most five units in total until its owner changes the cap.
+Group `remaining` counts the separate cumulative cap. A default subscription
+template allows five units total. The [all-in profile](all-in.md) tracks
+each monitored window to one basis point. `usage --table` sorts usable
+windows by time to reset or expiry, shows provider percentages alongside
+units and reports any account pause. A dash means no usable reading.
 
 | Source | Setup | Evidence and limits |
 | --- | --- | --- |
@@ -36,6 +39,11 @@ group allows at most five units in total until its owner changes the cap.
 | [Google Antigravity CLI](https://antigravity.google/docs/cli/commands/usage/) | `--track agy` | Reads the Gemini Models five-hour and weekly buckets from `agy usage --json`. Adds telemetry only. To use it for scheduling, attach both windows to your trusted Gemini worker. |
 | [Claude Code status line](https://code.claude.com/docs/en/statusline) | `--track claude` | Configures two passive windows. Pipe fresh status-line events into the command below. The available fields depend on the plan and session. |
 | [Antigravity status line](https://antigravity.google/docs/cli/statusline/) | `usage.py antigravity` | Maps a named quota bucket with a remaining fraction and absolute reset. Counts without a denominator are refused. |
+| [Claude limits](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) | `--track claude-web,duet,fable` | Dashboard windows for the general week, both Duet allowances and a separate Fable meter. Select the subset you can measure. Choose one general Claude profile. Attach product-specific limits only to the applicable workers. |
+| [Grok included usage](https://grok.com/help/models-and-usage/usage-limits) | `--track grok` | The [background reader](browser.md) tracks the weekly included plan. The interactive [Grok Build /usage command](https://docs.grok.com/build/modes-and-commands) is another way to inspect the account. Spool never submits a slash command as a model prompt. |
+| [Z.ai Coding Plan](https://github.com/zai-org/ZCode/blob/main/docs/bigmodel-coding-plan-usage-quota.md) | `--track glm` | The quota collector reads personal five-hour and weekly limits using `ZAI_CODING_PLAN_KEY`. Both need a future reset. Use `python3 -I glm_usage.py --fetch` to inspect partial reports. |
+| [Devin Desktop](https://docs.devin.ai/desktop/accounts/usage) | `python3 -I desktop.py devin` | Display-only macOS Accessibility reader. Keep Usage & Limits → Overview in front with the included quota and On-demand heading visible. Rounded dates cannot authorize dispatch. Requires Apple developer tools and existing access. |
+| OpenAI and Anthropic API grants | `--track openai,anthropic` | Configure the [background reader](browser.md) with exact organization and grant labels. No grant is assumed to renew monthly. |
 | Supported visible dashboards | `dashboard.py` | Reads a focused macOS usage page with the browser's permission. See below. |
 | Other plans and credits | Custom collector or configured window | Keep an account disabled until its source and overage rules are understood. A CLI on PATH establishes no balance. |
 
@@ -54,6 +62,12 @@ reports. To select another Codex bucket, use `usage.py codex --fetch
 --limit-id ID --map primary=WINDOW`. Add a separate account or model limit
 only where it applies. A route without a known limit still needs a group
 cap, an operator grant and a mission budget.
+
+The [background extension](browser.md) runs on a schedule. Use the focused
+reader below for a one-time check. Keep site labels and the display time
+zone consistent. An account can have more restrictions than its selected
+meters. In particular, check [Google's overage settings](https://antigravity.google/docs/plans)
+when configuring a custom Gemini worker.
 
 ## Read a visible dashboard
 
@@ -175,6 +189,25 @@ Use the actual observation time. A poll must capture a new reading after
 it starts. A failed poll blocks its windows, even if the previous samples
 were still fresh. Other collectors and local work remain usable. A valid
 new sample clears that block. `spool observe` imports a passive sample
-atomically. Invalid input leaves prior state unchanged. For long jobs,
+atomically. Invalid input normally leaves prior state unchanged. For long jobs,
 use `usage --refresh --watch 120` separately so a later handoff can obtain
 fresh evidence. Worker readiness probes and usage observations are separate.
+
+
+### Withdraw a passive source
+
+A trusted reader may use `spool observe --pool-sha256 HASH --unavailable`
+to report a failed refresh. The digest comes from `spool pool`. Send only
+window IDs belonging to that source. Use the current Unix timestamp.
+
+```json
+{"version":1,"observed_at":1893456000,"windows":["measured"]}
+```
+
+The report must be at most 30 seconds old. A successful passive reading
+must be strictly newer to restore eligibility. The native host also uses
+`--pool-sha256 HASH --withdraw-on-conflict` for positive samples. When a
+fresh report conflicts with a known period, the affected source is blocked
+and the command exits with an error. This happens under the reservation
+lock. Older failures cannot overwrite newer readings. A source failure
+never refunds spend or enables a worker.

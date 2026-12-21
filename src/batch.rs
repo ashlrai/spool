@@ -15,7 +15,11 @@ use std::{
     fs,
     path::{Path, PathBuf},
     thread,
+    time::{Duration, Instant},
 };
+
+const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+const CAPACITY_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -34,7 +38,7 @@ pub struct Options {
     /// Poll configured usage collectors before scheduling and during long batches.
     #[arg(long, conflicts_with = "plan")]
     refresh: bool,
-    /// Wait up to this many seconds for previously unstarted jobs to become eligible.
+    /// Share this wait budget across unstarted jobs and confirmed quota pauses.
     #[arg(long,conflicts_with="plan",default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800))]
     wait_seconds: u64,
     /// Continue the same batch with the original inputs and fresh grants.
@@ -84,6 +88,7 @@ impl Task<'_> {
                 && record.pool_sha256 == hash(self.engine.pool)?
                 && record.input_sha256 == self.input
                 && record.live == self.engine.permissions.live
+                && record.all_in() == self.engine.permissions.all_in
                 && manifest.started.get(&self.run) == Some(&record.action),
             "batch checkpoint mismatch"
         );
@@ -162,12 +167,19 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
         units += v["units"].as_u64().unwrap_or(0);
         projected += v["projected_units"].as_u64().unwrap_or(0);
     }
-    for verdict in ["verified", "blocked", "failed", "abandoned", "uncertain"] {
+    for verdict in [
+        "verified",
+        "blocked",
+        "paused",
+        "failed",
+        "abandoned",
+        "uncertain",
+    ] {
         if results.iter().any(|v| v["status"] == verdict) {
             status = verdict;
         }
     }
-    let mut out = json!({"version":1,"batch":options.id,"batch_sha256":binding,
+    let mut out = json!({"version":1,"batch":options.id,"batch_sha256":binding,"all_in":options.permissions.all_in,
         "status":status,"jobs":results,"units":units});
     if options.plan {
         out["projected_units"] = json!(projected);
@@ -176,12 +188,53 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
     out
 }
 
+// A passive observation can expire between collector polls. Check only the
+// shared ledger here. An unrelated write must not repeat probes or collectors.
+// Normal placement and the locked reservation still decide whether to launch.
+fn wait_for_capacity<'a>(
+    pool: &Pool,
+    state: &Path,
+    projection: &Ledger,
+    at: u64,
+    candidates: impl Iterator<Item = (&'a [String], &'a String)>,
+    limit: Duration,
+) -> Result<Duration> {
+    let start = Instant::now();
+    let fits = |ledger: &Ledger, (readers, writer): (&[String], &String), at| {
+        let mut trial = ledger.clone();
+        trial.stage_at(pool, readers, at).is_ok()
+            && trial
+                .stage_at(pool, std::slice::from_ref(writer), at)
+                .is_ok()
+    };
+    let blocked: Vec<_> = candidates.filter(|&a| !fits(projection, a, at)).collect();
+    loop {
+        let left = limit.saturating_sub(start.elapsed());
+        if blocked.is_empty() || left <= CAPACITY_INTERVAL {
+            thread::sleep(left);
+            break;
+        }
+        thread::sleep(CAPACITY_INTERVAL);
+        let ledger = Ledger::load(state)?;
+        let at = now();
+        if blocked.iter().any(|&a| fits(&ledger, a, at)) {
+            break;
+        }
+    }
+    Ok(start.elapsed())
+}
+
 pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     identifier(&options.id)?;
     let batch: Batch = read(&options.file)?;
     ensure!(
         batch.version == 1 && (1..=128).contains(&batch.jobs.len()),
         "expected batch v1 with 1 to 128 jobs"
+    );
+    let all_in = options.permissions.all_in;
+    ensure!(
+        !all_in || (options.policy.is_none() && batch.jobs.iter().all(|job| job.action.is_none())),
+        "--all-in requires automatic routing without --policy or job action pins"
     );
     let policy: Option<Policy> = options.policy.as_deref().map(read).transpose()?;
     if let Some(p) = &policy {
@@ -230,7 +283,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         });
     }
     let inputs: Vec<_> = tasks.iter().map(|t| &t.input).collect();
-    let binding = hash(&(
+    let mut binding = hash(&(
         &options.id,
         &batch,
         hash(pool)?,
@@ -238,6 +291,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         options.permissions.live,
         inputs,
     ))?;
+    // Existing manifests keep their original digest. A resume cannot opt
+    // an existing batch into or out of automatic provider handoffs.
+    if all_in {
+        binding = hash(&("all-in", binding))?;
+    }
     let dir = state.join("batches").join(&options.id);
     let path = dir.join("manifest.json");
     let _guard = if options.resume {
@@ -263,10 +321,16 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     // previously blocked by grants or quota and missing from the manifest.
     let mut results = vec![];
     let mut remaining = BTreeSet::new();
+    let mut resuming = BTreeSet::new();
+    let mut paused = BTreeSet::new();
     let initial = Ledger::load(state)?;
     for (i, t) in tasks.iter().enumerate() {
         if manifest.started.contains_key(&t.run) {
-            results.push(t.receipt(&manifest)?);
+            let receipt = t.receipt(&manifest)?;
+            if receipt["status"] == "running" || receipt["status"] == "paused" {
+                resuming.insert(i);
+            }
+            results.push(receipt);
         } else {
             ensure!(
                 !run_dir(state, &t.run)?.try_exists()? && !initial.pending.contains_key(&t.run),
@@ -288,27 +352,29 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     } else {
         None
     };
-    let mut refreshed = std::time::Instant::now();
-    if options.refresh
-        && (!remaining.is_empty() || results.iter().any(|r| r["status"] == "running"))
-    {
-        crate::meter::refresh(pool, state)?;
-        refreshed = std::time::Instant::now();
-    }
-    for (task, result) in tasks.iter().zip(results.iter_mut()) {
-        if result["status"] == "running" {
-            *result = task.execute(None, &manifest)?;
-        }
-    }
+    let refresh = !options.plan && (options.refresh || all_in);
+    let mut refreshed: Option<Instant> = None;
     let mut projection = initial;
     let preview_time = now();
     let mut wave = 0;
-    let mut waiting = std::time::Duration::from_secs(options.wait_seconds);
-    while !remaining.is_empty() {
+    let mut siblings_finished = false;
+    let mut waiting = Duration::from_secs(options.wait_seconds);
+    while !remaining.is_empty()
+        || !resuming.is_empty()
+        || (!paused.is_empty() && !waiting.is_zero())
+    {
         wave += 1;
-        if options.refresh && refreshed.elapsed().as_secs() >= 60 {
+        if refresh && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL) {
             crate::meter::refresh(pool, state)?;
-            refreshed = std::time::Instant::now();
+            refreshed = Some(Instant::now());
+        }
+        // A receipt with an unconfirmed reservation is uncertain and never
+        // enters this set. Only an explicit resume may recover running work.
+        for i in std::mem::take(&mut resuming) {
+            results[i] = tasks[i].execute(None, &manifest)?;
+            if results[i]["status"] == "paused" {
+                paused.insert(i);
+            }
         }
         if !options.plan {
             projection = Ledger::load(state)?;
@@ -348,16 +414,75 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             }
         }
         if chosen.is_empty() {
-            if waiting.is_zero() {
+            if waiting.is_zero() || (remaining.is_empty() && paused.is_empty()) {
                 break;
             }
-            // Only unstarted jobs remain here. Never automatically retry a
-            // started worker after a transport error, including across resets.
-            let delay = waiting.min(std::time::Duration::from_secs(60));
             let snapshot = summary(&batch, options, &mut results, &manifest.binding);
             save(&dir.join("report.json"), &snapshot)?;
-            thread::sleep(delay);
-            waiting -= delay;
+            let candidates = pool.actions.iter().filter_map(|(name, action)| {
+                let granted = action
+                    .readers
+                    .iter()
+                    .chain([&action.writer])
+                    .all(|key| health::authorize(pool, &options.permissions, key).is_ok());
+                let requested = remaining.iter().any(|&i| {
+                    let family = &missions[i].0.family;
+                    let pin = batch.jobs[i].action.as_ref().or_else(|| {
+                        policy
+                            .as_ref()
+                            .map(|p| p.routes.get(family).unwrap_or(&pool.default))
+                    });
+                    pin.is_none_or(|id| name == id)
+                });
+                (granted && requested).then_some((action.readers.as_slice(), &action.writer))
+            });
+            // A paused child may already have some or all reader briefs.
+            // Watch each stage independently. Only the engine can decide
+            // which unfinished work to admit when a resource becomes free.
+            let mut watched = BTreeSet::new();
+            for &i in &paused {
+                let original = &pool.actions[&manifest.started[&tasks[i].run]];
+                let allowed = &missions[i].0.allow_resources;
+                let backups = pool
+                    .actions
+                    .values()
+                    .filter(|a| all_in && a.readers.is_empty())
+                    .map(|a| &a.writer);
+                watched.extend(
+                    original
+                        .readers
+                        .iter()
+                        .chain([&original.writer])
+                        .chain(backups)
+                        .filter(|key| allowed.is_empty() || allowed.contains(key)),
+                );
+            }
+            let handoffs = watched
+                .into_iter()
+                .filter(|key| health::authorize(pool, &options.permissions, key).is_ok())
+                .map(|key| ([].as_slice(), key));
+            let interval = if siblings_finished && !paused.is_empty() {
+                // A sibling may already have released a slot before this
+                // snapshot. Recheck once, then wait for a capacity transition.
+                CAPACITY_INTERVAL
+            } else if let Some(last) = refreshed {
+                REFRESH_INTERVAL
+                    .saturating_sub(last.elapsed())
+                    .max(CAPACITY_INTERVAL)
+            } else {
+                REFRESH_INTERVAL
+            };
+            let elapsed = wait_for_capacity(
+                pool,
+                state,
+                &projection,
+                at,
+                candidates.chain(handoffs),
+                waiting.min(interval),
+            )?;
+            waiting = waiting.saturating_sub(elapsed);
+            resuming = std::mem::take(&mut paused);
+            siblings_finished = false;
             continue;
         }
         for (i, _) in &chosen {
@@ -388,7 +513,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                     })
                     .collect::<Result<Vec<_>>>()
             })?;
+            siblings_finished = completed.len() > 1 || !paused.is_empty();
             for (i, result) in completed {
+                if result["status"] == "paused" {
+                    paused.insert(i);
+                }
                 results[i] = result;
             }
         }

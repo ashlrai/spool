@@ -1,0 +1,132 @@
+# All-in routing
+
+Give Spool a backlog of useful engineering jobs and let it draw down
+expiring allowances across enabled accounts. All-in mode sets the target
+reserve to zero. It favors the earliest reset or grant expiry and can
+move a paused edit to another writer. It stops when there is no eligible
+work. It never generates filler requests to hit a percentage.
+
+Use accounts with provider-side hard stops for this mode. **All-in grants
+permission to use enabled subscription and credit workers and SSH peers.**
+They may receive the mission's selected files, review notes and prior edits.
+A general `api` group still requires `--allow api`. Spool neither buys
+credits nor changes provider settings. It cannot verify an account's billing
+agreement, force a provider to stop billing, or determine how much one
+request will consume in advance.
+
+## Set up a coordinator
+
+One machine owns the pool and its ledger. Start with the CLI accounts
+you've signed in to and the dashboard windows you can verify.
+
+```sh
+spool init work --all-in --track codex,grok,claude-web,duet,openai,anthropic --connect codex
+cd work
+spool usage --refresh --table
+spool plan mission.json --all-in --live
+```
+
+* `init` works offline. `--track` installs measurement. `--connect` enables
+  selected tracked workers on this machine. It accepts `codex`, `claude`
+  and `grok` in a comma-separated list. Use `codex-dual` for a two-window
+  account. Select `claude` for status-line events or `claude-web` for
+  an account with a visible weekly meter. A signed-in browser does not
+  establish CLI sign-in.
+* Set up [background tabs](browser.md) for the dashboard accounts.
+  Configure additional [workers](providers.md), [machines](three-macs.md)
+  or model-specific windows in the pool before preparing that reader.
+  Check that every applicable allowance constrains the corresponding
+  workers and all aliases share one account group. Keep API keys out of
+  pool files. Tracking a grant alone never enables an API worker.
+* Fresh all-in templates budget 10,000 units per fully available observed
+  window, one unit per call. This makes even the last 0.01% eligible.
+  The cumulative ceiling for a monitored group is 4,294,967,295 units so
+  the five-call starter cap won't stop later periods. The meter can reduce
+  available capacity faster than the unit estimate. Adjust worker units for
+  expensive calls. Existing pools retain their configured limits.
+* `plan` previews eligibility from the current ledger. `--live` also
+  probes worker prerequisites. Neither option runs a model task. Check
+  which files your mission shares and its resource allowlist. Include
+  enough budget to pay for a stopped worker and a successor.
+
+## Run a queue
+
+A batch lists independent missions. This example uses the tiny generated
+repair. Replace it with your own [trusted missions](protocol.md) before
+starting a production queue.
+
+```sh
+cat > jobs.json <<'JSON'
+{"version":1,"jobs":[{"id":"slots","mission":"mission.json"}]}
+JSON
+spool batch jobs.json --id night --all-in --live --plan
+spool batch jobs.json --id night --all-in --live --jobs 3 --wait-seconds 28800
+spool status night-slots
+spool trace night-slots
+spool patch mission.json --id night-slots
+```
+
+Execution refreshes CLI collectors automatically. The controller checks the
+shared ledger during waits and wakes when new capacity fits. The eight-hour
+example bounds cumulative waiting. Running jobs have separate timeouts.
+Planning projects initial routes. A handoff can cost additional units within
+each mission's hard budget. Verified results stay in separate candidate
+directories until reviewed.
+
+Resume an interrupted or paused batch with the same files, pool, mode and ID.
+
+```sh
+spool batch jobs.json --id night --all-in --live --resume --wait-seconds 28800
+```
+
+For one mission use `spool run mission.json --id fix --all-in --live`
+and `spool resume mission.json --id fix --all-in --live`. Explicit action
+pins and fixed experiments keep their original scope. Use automatic routing
+for all-in jobs. A finished run never gains a new dispatch on resume.
+
+## What a handoff preserves
+
+The initial action remains in `action`. The latest responding writer and
+handoff count are in `writer` and `handoffs`. Use `trace` for each actual
+dispatch. Review briefs, previous proposals and verifier hints stay in the
+private run checkpoint. Only approved hints and context that fit the next
+worker's input limit can travel with a request. Spool never forwards account
+credentials or provider session state.
+
+1. The controller reserves the worker under a file lock. It rechecks the
+   group, all windows, slots, health, mission budget and resource allowlist.
+2. When a worker confirms a quota stop, the call stays charged. Every alias
+   of its group pauses until the next known applicable deadline, or five
+   minutes when the deadline is unknown. A fresh observed window is still
+   required after a reset. Inspect `groups.ID.paused_until` in `spool usage`.
+3. An eligible standalone writer can take over the same verification
+   attempt. Completed reader replies survive the transfer. Other teams'
+   mandatory readers cannot be skipped. A verifier rejection can start
+   the next budgeted attempt. A pause with no eligible successor returns
+   `paused` and can wait in a batch.
+4. A lost connection, invalid reply or ambiguous exit leaves an
+   `uncertain` reservation. Spool won't repeat the call. Confirm that all
+   workers have stopped before using the [settlement procedure](protocol.md).
+   No alternate writer can evade a mission limit.
+
+## Implement a quota-aware worker
+
+A trusted adapter that has stopped with no successful result may exit
+**75** and print a single JSON object on stdout, at most 256 bytes.
+
+```json
+{"version":1,"status":"quota_paused"}
+```
+
+Both the terminal code and the exact object fields are required. A model
+reply containing this text cannot trigger a handoff by itself. Report
+this only from a definitive provider signal. Do not turn free-form errors,
+tool output or timeouts into a pause.
+
+The bundled fixed-origin HTTP workers recognize HTTP 429. It can be a
+temporary rate limit, so a pause can outlast a short throttle. The optional
+Claude Code and GLM `--quota-events` mode checks the
+[structured terminal result](https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage)
+and requires corroborating evidence of a rate limit without successful
+work. Older CLIs may lack this evidence. Other CLI routes rely on
+pre-dispatch quota readings and conservative recovery on ambiguous exits.

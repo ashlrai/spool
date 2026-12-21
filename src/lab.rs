@@ -193,6 +193,7 @@ fn preflight(
     );
     // Validate every panel member before contacting even one worker.
     let offline = crate::Permissions {
+        all_in: false,
         live: false,
         allow: permissions.allow.clone(),
     };
@@ -458,6 +459,7 @@ fn demo_pool(root: &Path, model: Option<&str>, port: Option<u16>) -> Result<Pool
 
 pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Result<Value> {
     let permissions = crate::Permissions {
+        all_in: false,
         allow: vec![],
         live: probe,
     };

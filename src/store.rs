@@ -51,8 +51,19 @@ pub struct Ledger {
     pub usage: crate::quota::Usage,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub unavailable: std::collections::BTreeSet<String>,
+    // Keep the original block list for ledgers written before failures were dated.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub failures: Map<MeterFailure>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub cooldowns: Map<u64>,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub struct MeterFailure {
+    pub at: u64,
+    pub passive: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -65,22 +76,63 @@ pub struct Reservation {
 
 impl Reservation {
     pub fn confirmed(&self, rec: &Record) -> bool {
+        // Multiple writers may run at one step after a confirmed quota
+        // stop. An older join must never clear a later uncertain dispatch.
         rec.units == self.total_units
-            && rec.events.iter().any(|e| {
-                e["event"] == "joined"
-                    && e["detail"]["step"] == self.step
-                    && e["detail"]["role"] == self.role
-            })
+            && rec
+                .events
+                .iter()
+                .rev()
+                .find(|e| e["event"] == "dispatch" || e["event"] == "joined")
+                .is_some_and(|e| {
+                    e["event"] == "joined"
+                        && e["detail"]["step"] == self.step
+                        && e["detail"]["role"] == self.role
+                })
     }
 }
 
 impl Ledger {
+    pub fn paused_until(&self, group: &str, at: u64) -> Option<u64> {
+        self.cooldowns.get(group).copied().filter(|end| *end > at)
+    }
+
+    /// Pause every alias of an account after a confirmed quota stop. A
+    /// shorter deadline from a concurrent completion cannot undo a pause.
+    pub fn pause_group(&mut self, pool: &Pool, key: &str, at: u64) {
+        let Ok(windows) = self.usage.windows(pool, key) else {
+            return;
+        };
+        let group = &pool.resources[key].group;
+        let until = windows
+            .into_iter()
+            .filter(|id| !self.unavailable.contains(*id))
+            .filter_map(|id| self.usage.window_deadline(pool, id, at, 0))
+            .chain(pool.groups[group].expires_at)
+            .filter(|end| *end > at)
+            .min()
+            .unwrap_or_else(|| at.saturating_add(300));
+        let pause = self.cooldowns.entry(group.clone()).or_default();
+        *pause = (*pause).max(until);
+    }
+
+    pub fn block_window(&mut self, id: &str, failure: MeterFailure) {
+        self.unavailable.insert(id.to_owned());
+        self.failures.insert(id.to_owned(), failure);
+    }
+
+    pub fn clear_window(&mut self, id: &str) {
+        self.unavailable.remove(id);
+        self.failures.remove(id);
+    }
+
     pub fn balances(&self, pool: &Pool, at: u64) -> Value {
         let mut rows = self.usage.report(pool, at);
         for key in &self.unavailable {
             if pool.windows.contains_key(key) {
                 rows[key]["remaining"] = json!(0);
                 rows[key]["error"] = json!("collector unavailable");
+                rows[key]["unavailable_at"] = json!(self.failures.get(key).map(|f| f.at));
             }
         }
         rows
@@ -112,6 +164,9 @@ impl Ledger {
                 "expired group {}",
                 r.group
             );
+            if let Some(until) = self.paused_until(&r.group, at) {
+                anyhow::bail!("group {} paused until {until}", r.group);
+            }
             let count = active.entry(r.group.clone()).or_default();
             ensure!(*count < g.slots, "no free slots in {}", r.group);
             *count += 1;
@@ -171,6 +226,12 @@ pub struct Record {
 }
 
 impl Record {
+    pub fn all_in(&self) -> bool {
+        self.events
+            .first()
+            .is_some_and(|e| e["event"] == "plan" && e["detail"]["all_in"] == true)
+    }
+
     pub fn event(&mut self, dir: &Path, kind: &str, detail: Value) -> Result<()> {
         self.events.push(
             json!({"seq":self.events.len(),"run":self.id,"at":now(),"event":kind,"detail":detail}),
@@ -189,7 +250,18 @@ impl Record {
     }
 
     fn metadata(&self, dir: &Path) -> Value {
-        json!({"run":self.id, "status":self.status, "units":self.units, "action":self.action, "live":self.live,
+        let writer = self
+            .events
+            .iter()
+            .rev()
+            .find(|e| e["event"] == "reply" && e["detail"]["role"] == "writer")
+            .and_then(|e| e["detail"]["worker"].as_str());
+        let handoffs = self
+            .events
+            .iter()
+            .filter(|e| e["event"] == "handoff")
+            .count();
+        json!({"run":self.id, "status":self.status,"all_in":self.all_in(),"writer":writer,"handoffs":handoffs, "units":self.units, "action":self.action, "live":self.live,
             "input_sha256":self.input_sha256,"policy_sha256":self.policy_sha256,"pool_sha256":self.pool_sha256,
             "candidate_sha256":self.candidate_sha256,
             "candidate":self.candidate_sha256.as_ref().map(|_|dir.join("candidate"))})
@@ -242,4 +314,125 @@ pub fn settle(state: &Path, id: &str) -> Result<()> {
         ledger.pending.remove(id);
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quota::Window;
+
+    fn pool() -> Pool {
+        let pool: Pool = serde_json::from_value(json!({
+            "version":1,"default":"solo",
+            "windows":{"meter":{"kind":"observed","limit":1,"max_age_seconds":30}},
+            "groups":{"account":{"billing":"subscription","slots":1,"limit":10},
+                      "other":{"billing":"local","slots":1,"limit":10}},
+            "resources":{
+                "primary":{"group":"account","units":1,"context_bytes":100,"command":["unused"],"windows":["meter"]},
+                "alias":{"group":"account","units":1,"context_bytes":100,"command":["unused"]},
+                "backup":{"group":"other","units":1,"context_bytes":100,"command":["unused"]}
+            },
+            "actions":{"solo":{"writer":"primary"}}
+        })).unwrap();
+        pool.validate().unwrap();
+        pool
+    }
+
+    #[test]
+    fn quota_stop_pauses_aliases_across_restart_without_refunding_spend() -> Result<()> {
+        let p = pool();
+        let mut l = Ledger::default();
+        l.usage.observe(&p, "meter", 10_000, 900, 100, 100)?;
+        l.stage_at(&p, &["primary".into()], 100)?;
+        // Even the last available unit has a known provider reset.
+        assert_eq!(l.usage.priority(&p, "primary", 101), None);
+        l.pause_group(&p, "primary", 101);
+        l.pause_group(&p, "alias", 105);
+        let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
+        assert_eq!(l.paused_until("account", 899), Some(900));
+        assert!(l.stage_at(&p, &["alias".into()], 899).is_err());
+        l.stage_at(&p, &["backup".into()], 899)?;
+        assert_eq!(l.spent["account"], 1);
+        assert_eq!(l.paused_until("account", 900), None);
+        // Finishing a pause cannot restore an expired reading.
+        assert!(l.stage_at(&p, &["primary".into()], 900).is_err());
+        l.stage_at(&p, &["alias".into()], 900)?;
+        assert_eq!(l.spent["account"], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_stale_and_withdrawn_readings_cannot_set_a_long_pause() -> Result<()> {
+        let p = pool();
+        let mut l = Ledger::default();
+        l.pause_group(&p, "primary", 99);
+        assert_eq!(l.paused_until("account", 99), Some(399));
+        l.usage.observe(&p, "meter", 10_000, 900, 100, 100)?;
+        l.block_window(
+            "meter",
+            MeterFailure {
+                at: 110,
+                passive: true,
+            },
+        );
+        l.pause_group(&p, "primary", 110);
+        assert_eq!(l.paused_until("account", 110), Some(410));
+        l.clear_window("meter");
+        l.pause_group(&p, "primary", 130);
+        assert_eq!(l.paused_until("account", 130), Some(430));
+        Ok(())
+    }
+
+    #[test]
+    fn earliest_future_deadline_can_be_a_group_expiry_or_a_rolling_release() -> Result<()> {
+        let mut p = pool();
+        p.windows.insert(
+            "meter".into(),
+            Window::Rolling {
+                seconds: 600,
+                limit: 1,
+            },
+        );
+        p.windows.insert(
+            "promo".into(),
+            Window::Expires {
+                expires_at: 710,
+                limit: 2,
+            },
+        );
+        p.groups.get_mut("account").unwrap().windows = vec!["promo".into()];
+        let mut l = Ledger::default();
+        l.stage_at(&p, &["primary".into()], 90)?;
+        let mut expiring = l.clone();
+        let mut promo = l.clone();
+        promo.pause_group(&p, "alias", 100);
+        assert_eq!(promo.paused_until("account", 100), Some(710));
+        l.pause_group(&p, "primary", 100);
+        assert_eq!(l.paused_until("account", 100), Some(690));
+        p.groups.get_mut("account").unwrap().expires_at = Some(650);
+        expiring.pause_group(&p, "primary", 100);
+        assert_eq!(expiring.paused_until("account", 100), Some(650));
+        assert!(expiring.stage_at(&p, &["alias".into()], 650).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_ledger_and_group_report_preserve_balances_and_pending_work() -> Result<()> {
+        let p = pool();
+        let legacy = json!({"spent":{"account":2},"pending":{
+            "prior":{"groups":["other"],"step":1,"role":"writer","total_units":1}
+        }});
+        let mut l: Ledger = serde_json::from_value(legacy.clone())?;
+        assert_eq!(json!(l), legacy);
+        let at = now();
+        l.pause_group(&p, "alias", at);
+        let dir = tempfile::tempdir()?;
+        save(&dir.path().join("capacity.json"), &l)?;
+        let report = crate::meter::usage(&p, dir.path(), false)?;
+        assert_eq!(report["groups"]["account"]["paused_until"], at + 300);
+        assert_eq!(report["groups"]["account"]["remaining"], 8);
+        assert!(report["groups"]["other"]["paused_until"].is_null());
+        assert_eq!(report["pending"], legacy["pending"]);
+        Ok(())
+    }
 }

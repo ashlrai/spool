@@ -23,11 +23,13 @@ pub fn authorize(pool: &Pool, permissions: &Permissions, id: &str) -> Result<()>
     let billing = &pool.groups[&r.group].billing;
     ensure!(!r.disabled, "resource disabled: {id}");
     ensure!(
-        billing == "local" || permissions.allow.contains(billing),
+        billing == "local"
+            || permissions.allow.contains(billing)
+            || (permissions.all_in && matches!(billing.as_str(), "credit" | "subscription")),
         "requires --allow {billing}"
     );
     ensure!(
-        r.host.is_none() || permissions.allow.iter().any(|x| x == "ssh"),
+        r.host.is_none() || permissions.all_in || permissions.allow.iter().any(|x| x == "ssh"),
         "requires --allow ssh"
     );
     Ok(())

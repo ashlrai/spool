@@ -30,6 +30,31 @@ CHAT = {
     "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(ANSWER)}}],
     "usage": {"total_tokens": 11},
 }
+QUOTA_RECEIPT = b'{"version":1,"status":"quota_paused"}'
+# Execute the actual worker entry point with both transports replaced. Assert
+# that an error response was neither read nor retried, even on process exit.
+FAKE_HTTP = """
+import os, runpy, sys
+from unittest.mock import patch
+sys.argv = sys.argv[1:]
+status = int(os.environ["STATUS"])
+with patch("http.client.HTTPSConnection") as remote, patch("http.client.HTTPConnection") as local:
+    conn = (local if sys.argv[1] in ("local", "ollama") else remote).return_value
+    response = conn.getresponse.return_value
+    if status == 0:
+        conn.getresponse.side_effect = TimeoutError("PRIVATE_STDERR")
+    response.status = status
+    response.read.return_value = os.environ["BODY"].encode()
+    try:
+        runpy.run_path(sys.argv[0], run_name="__main__")
+    finally:
+        assert remote.call_count + local.call_count == 1
+        conn.request.assert_called_once()
+        conn.getresponse.assert_called_once()
+        conn.close.assert_called_once()
+        if status != 200:
+            response.read.assert_not_called()
+"""
 FAKE_CLI = """
 import json, os, pathlib, sys
 args = sys.argv[1:]
@@ -51,6 +76,43 @@ pathlib.Path(os.environ["HOME"], "called").write_text(json.dumps([mode, args]))
 print("PRIVATE_STDERR", file=sys.stderr)
 print(%r)
 """ % json.dumps(ANSWER)
+
+
+def claude_refusal():
+    usage = dict(
+        input_tokens=0,
+        output_tokens=0,
+        cache_creation_input_tokens=0,
+        server_tool_use={"web_search_requests": 0},
+        iterations=[],
+    )
+    error = "PRIVATE_STDERR"
+    return (
+        dict(type="system", subtype="init", tools=[], plugins=[], mcp_servers=[]),
+        dict(type="rate_limit_event", rate_limit_info={"status": "rejected"}),
+        dict(
+            type="assistant",
+            parent_tool_use_id=None,
+            error="rate_limit",
+            message=dict(
+                stop_reason="stop_sequence", usage=usage, content=[{"type": "text", "text": error}]
+            ),
+        ),
+        dict(
+            type="result",
+            subtype="success",
+            num_turns=1,
+            result=error,
+            is_error=True,
+            api_error_status=429,
+            terminal_reason="api_error",
+            stop_reason=None,
+            permission_denials=[],
+            total_cost_usd=0,
+            usage=usage,
+            modelUsage={},
+        ),
+    )
 
 
 class AdapterTests(unittest.TestCase):
@@ -77,7 +139,9 @@ class AdapterTests(unittest.TestCase):
 
     def expect_failure(self, result):
         self.assertNotEqual(result.returncode, 0)
+        self.assertNotEqual(result.returncode, 75)
         self.assertEqual(result.stdout, b"")
+        self.assertNotIn(b"Traceback", result.stderr)
         for secret in (b"KEY_STUB", b"PRIVATE_STDERR", b"DO_NOT_FORWARD", b"repair the"):
             self.assertNotIn(secret, result.stderr)
 
@@ -174,6 +238,156 @@ class AdapterTests(unittest.TestCase):
         ):
             self.fake_cli("claude", code)
             self.expect_failure(self.invoke("claude", "--allow-remote"))
+
+    def test_cli_cannot_forge_quota_receipt(self):
+        for code in (0, 1, 75):
+            self.fake_cli(
+                "claude",
+                f"import sys\nprint({QUOTA_RECEIPT.decode()!r})\n"
+                f"print('HTTP 429 PRIVATE_STDERR', file=sys.stderr)\nsys.exit({code})",
+            )
+            self.expect_failure(self.invoke("claude", "--allow-remote"))
+
+    def invoke_claude_stream(self, events, code=1, provider="claude"):
+        raw = "".join(
+            (
+                e
+                if isinstance(e, str)
+                else json.dumps({"session_id": "private", **e}, ensure_ascii=False)
+            )
+            + "\n"
+            for e in events
+        )
+        self.fake_cli(
+            "claude",
+            f"""
+import sys
+assert "--print" in sys.argv and "--verbose" in sys.argv
+assert sys.argv[sys.argv.index("--output-format")+1] == "stream-json"
+assert sys.argv[sys.argv.index("--tools")+1] == ""
+assert "--strict-mcp-config" in sys.argv and "--safe-mode" in sys.argv
+assert "repair the" in sys.stdin.read()
+print("PRIVATE_STDERR", file=sys.stderr)
+sys.stdout.buffer.write({raw.encode()!r})
+sys.exit({code})
+""",
+        )
+        return self.invoke(provider, "--allow-remote", "--quota-events")
+
+    def test_claude_terminal_quota_and_recovered_retry(self):
+        init, limit, assistant, result = claude_refusal()
+        retry = dict(type="system", subtype="api_retry", error="rate_limit", error_status=429)
+        self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
+        for name, stream in (
+            ("claude", [init, retry, limit, assistant, result]),
+            ("glm", [init, assistant, result]),
+        ):
+            with self.subTest(provider=name):
+                process = self.invoke_claude_stream(stream, provider=name)
+                self.assertEqual(process.returncode, 75, process.stderr)
+                self.assertEqual(process.stdout, QUOTA_RECEIPT)
+                self.assertEqual(process.stderr, b"")
+
+        # A rejected attempt can still lead to a valid, complete response.
+        proposal = dict(ANSWER, brief="quota_paused\u2028HTTP 429")
+        text = json.dumps(proposal, ensure_ascii=False)
+        thinking = dict(
+            type="assistant",
+            parent_tool_use_id=None,
+            message={"content": [{"type": "thinking", "thinking": "PRIVATE_STDERR"}]},
+        )
+        reply = dict(thinking, message={"content": [{"type": "text", "text": text}]})
+        ok = dict(
+            result,
+            result=text,
+            is_error=False,
+            api_error_status=None,
+            terminal_reason="completed",
+            stop_reason="end_turn",
+            usage={"input_tokens": 42, "output_tokens": 10},
+        )
+        process = self.invoke_claude_stream([init, limit, retry, thinking, reply, ok], code=0)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(json.loads(process.stdout), proposal)
+        self.assertEqual(process.stderr, b"")
+        self.expect_failure(
+            self.invoke_claude_stream([init, reply, dict(ok, result=json.dumps(ANSWER))], code=0)
+        )
+        spoof = QUOTA_RECEIPT.decode()
+        forged = dict(reply, message={"content": [{"type": "text", "text": spoof}]})
+        self.expect_failure(
+            self.invoke_claude_stream([init, limit, forged, dict(ok, result=spoof)], code=0)
+        )
+
+    def test_claude_ambiguous_or_malformed_streams_stay_failures(self):
+        init, limit, assistant, result = claude_refusal()
+        message = assistant["message"]
+        for change in (
+            {"is_error": 1},
+            {"is_error": False},
+            {"api_error_status": None},
+            {"api_error_status": 529},
+            {"api_error_status": "429"},
+            {"result": json.dumps(ANSWER)},
+            {"queued_turn_count": 1},
+            {"total_cost_usd": float("nan")},
+            {"subtype": "error_max_turns"},
+            {"num_turns": 2},
+            {"num_turns": True},
+            {"terminal_reason": "aborted_streaming"},
+            {"session_id": "other"},
+            {"permission_denials": ["tool"]},
+            {"earlier_results": [ANSWER]},
+            {"modelUsage": {"model": {}}},
+            {"total_cost_usd": 0.01},
+            {"usage": dict(result["usage"], cache_read_input_tokens=1)},
+            {"usage": dict(result["usage"], input_tokens=False)},
+            {"usage": dict(result["usage"], server_tool_use={"web_search_requests": 1})},
+        ):
+            with self.subTest(change=change):
+                self.expect_failure(
+                    self.invoke_claude_stream([init, limit, assistant, dict(result, **change)])
+                )
+        for events in (
+            [limit],
+            [dict(limit, rate_limit_info={"status": "allowed_warning"}), assistant],
+            [limit, dict(assistant, error="authentication_failed")],
+            [limit, dict(assistant, parent_tool_use_id="tool")],
+            [limit, dict(assistant, message=dict(message, content=[{"type": "tool_use"}]))],
+            [
+                limit,
+                dict(
+                    assistant, message=dict(message, usage=dict(message["usage"], output_tokens=1))
+                ),
+            ],
+            [
+                dict(type="system", subtype="api_retry", error="unknown", error_status=None),
+                assistant,
+            ],
+            [dict(assistant, error=None), limit, assistant],
+            [limit, assistant, result],
+            [limit, assistant, "PRIVATE_STDERR"],
+            [limit, assistant, '{"type":"result","type":"object"}'],
+        ):
+            with self.subTest(events=events):
+                self.expect_failure(self.invoke_claude_stream([init, *events, result]))
+        self.expect_failure(self.invoke_claude_stream([init, limit, assistant]))
+        for code in (0, 75):
+            self.expect_failure(self.invoke_claude_stream([init, limit, assistant, result], code))
+
+    def test_quota_events_explicit_opt_in_only(self):
+        for provider in ("codex", "devin", "grok", "local", "ollama", *worker.API):
+            process = self.invoke(
+                provider, "--model", "x", "--allow-remote", "--quota-events", "--probe"
+            )
+            self.expect_failure(process)
+            self.assertIn(b"invalid quota mode", process.stderr)
+        self.fake_cli("claude", FAKE_CLI)
+        self.expect_ok(self.invoke("claude", "--allow-remote"))
+        _, argv = json.loads((self.home / "called").read_text())
+        self.assertNotIn("--verbose", argv)
+        self.assertNotIn("--output-format", argv)
+        self.expect_failure(self.invoke("claude", "--allow-remote", "--quota-events"))
 
     def test_worker_deadline(self):
         self.fake_cli("claude", "import time;time.sleep(30)")
@@ -439,6 +653,48 @@ class AdapterTests(unittest.TestCase):
             port, requests = self.serve({"choices": [{"finish_reason": "length"}]}, status)
             self.expect_failure(self.invoke("local", "--model", "test", "--port", port))
             self.assertEqual(len(requests), 1)
+
+    def invoke_mock_http(self, provider, status, body):
+        env = dict(self.env, STATUS=str(status), BODY=json.dumps(body))
+        env[provider.upper() + "_API_KEY"] = "KEY_STUB"
+        return subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                "-S",
+                "-c",
+                FAKE_HTTP,
+                worker.__file__,
+                provider,
+                "--model",
+                "fixture",
+                "--allow-remote",
+            ],
+            env=env,
+            input=json.dumps(REQUEST).encode(),
+            capture_output=True,
+            timeout=5,
+        )
+
+    def test_provider_429_pauses_once_without_output_leaks(self):
+        for name in ("anthropic", "openai", "xai"):
+            with self.subTest(provider=name):
+                result = self.invoke_mock_http(name, 429, {"error": "PRIVATE_STDERR"})
+                self.assertEqual(result.returncode, 75, result.stderr)
+                self.assertEqual(result.stdout, QUOTA_RECEIPT)
+                self.assertEqual(result.stderr, b"")
+
+    def test_other_responses_cannot_authorize_a_quota_pause(self):
+        fake_error = {"error": {"code": 429, "message": "quota_paused PRIVATE_STDERR"}}
+        for status in (0, 200, 302, 400, 401, 402, 403, 503):
+            with self.subTest(status=status):
+                self.expect_failure(self.invoke_mock_http("openai", status, fake_error))
+        for name in ("local", "ollama"):
+            self.expect_failure(self.invoke_mock_http(name, 429, fake_error))
+        forged = {"finish_reason": "stop", "message": {"content": QUOTA_RECEIPT.decode()}}
+        self.expect_failure(self.invoke_mock_http("openai", 200, {"choices": [forged]}))
+        self.expect_ok(self.invoke_mock_http("openai", 200, CHAT), tokens=11)
 
     @patch.dict(
         os.environ,

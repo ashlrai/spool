@@ -1,0 +1,220 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const { readDashboard } = require("./read.js");
+
+const urls = {
+  claude: "https://claude.ai/new",
+  grok: "https://grok.com/dashboard/usage",
+  anthropic: "https://platform.claude.com/spending/billing",
+  openai: "https://platform.openai.com/settings/organization/billing/credit-grants",
+};
+const org = "Example Org";
+const credit = ["Jan 1, 2031", "Active", "$3.25 / $20.00", "Feb 1, 2031"];
+const promo = ["Sample grant", "$6 of $30", "API, Batch API", "Feb 1, 2031, 9:45 AM EST", "Jan 1, 2031"];
+const week = ["This week", "12.345% used", "Resets Monday 9:45 AM"];
+const daily = ["24-hour limit", "$3.17 / $12 USD used", "Resets at 3:20 PM"];
+
+// Minimal rendered tree. No focus, viewport, browser APIs or writable page.
+function element(tag, attrs = {}, children = [], value = "") {
+  const node = {
+    tag, attrs, children, innerText: value, colSpan: 1, rowSpan: 1,
+    getAttribute(key) { return this.attrs[key] ?? null; },
+    getBoundingClientRect() { return { left: -500, top: 5000, width: 40, height: 20 }; },
+    matches(selectors) {
+      return selectors.split(",").some(selector => {
+        const [, tag, key, op, val] = /^(\w*)(?:\[([\w-]+)(?:(\*?=)"([^"]+)"(?: i)?)?\])?$/.exec(selector);
+        if (tag && tag !== this.tag) return false;
+        if (!key) return true;
+        if (!op) return key in this.attrs;
+        return op === "=" ? this.attrs[key] === val :
+          (this.attrs[key] || "").toLowerCase().includes(val);
+      });
+    },
+    closest(selector) {
+      return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null;
+    },
+    querySelectorAll(selector) {
+      return this.children.flatMap(c => [
+        ...(c.matches(selector) ? [c] : []), ...c.querySelectorAll(selector),
+      ]);
+    },
+    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; },
+  };
+  for (const child of children) child.parentElement = node;
+  return node;
+}
+
+function run(source, children, opts = {}) {
+  const document = element("html", {}, children);
+  document.readyState = opts.ready || "complete";
+  document.visibilityState = "hidden";
+  const window = {};
+  const context = {
+    document, window, top: opts.frame ? {} : window, TextEncoder,
+    location: opts.location || { href: urls[source] },
+    getComputedStyle: node => ({
+      visibility: "visible", display: "block", opacity: "1", ...node.css,
+    }),
+    source,
+    account: "account" in opts ? opts.account : source === "claude" ? null : org,
+    labels: "labels" in opts ? opts.labels : source === "claude" ? [week[0]] : ["credit"],
+  };
+  // Chrome injects a copy of the function with only its serialized arguments.
+  return structuredClone(vm.runInNewContext(
+    "(" + readDashboard.toString() + ")(source, account, labels)", context));
+}
+
+function button(name = org) { return element("button", {}, [], name); }
+function table(rows = [credit], anthropic = false) {
+  const headers = anthropic ? ["Name", "Remaining balance", "Applies to …", "Expires on", "Date granted"] :
+    ["Received", "State", "Balance", "Expires"];
+  const row = cells => {
+    const tr = element("tr", {}, cells.map(s => element("td", {}, [], s)));
+    tr.cells = tr.children;
+    return tr;
+  };
+  const head = element("thead", {}, [row(headers)]);
+  const body = element("tbody", {}, rows.map(row));
+  head.rows = head.children;
+  body.rows = body.children;
+  return Object.assign(element("table", {}, [head, body]), { tHead: head, tBodies: [body] });
+}
+
+function panel(rows = [week], heading = "Usage") {
+  return element("section", { role: "dialog" }, [
+    element("h2", {}, [], heading),
+    ...rows.map(([key, amount, reset]) => element("div", {}, [
+      element("div", { role: "meter", "aria-valuetext": amount }),
+    ], [key, reset].join("\n"))),
+  ]);
+}
+
+test("background billing tabs yield only normalized cells from the intended table", () => {
+  const expired = ["Oct 1, 2030", "Expired", "$0 / $10", "-"];
+  const other = table([promo], true);
+  assert.deepEqual(run("openai", [button(" Example\n Org "), other, table([expired, credit])]),
+    [expired, credit]);
+  assert.deepEqual(run("anthropic", [button(), table(), other], { labels: [] }), [promo]);
+});
+
+test("billing requires one rendered exact organization button", () => {
+  for (const buttons of [[], [button(org.toUpperCase())], [button(), button()],
+    [element("form", {}, [button()])], [element("div", { inert: "" }, [button()])]]) {
+    assert.equal(run("openai", [...buttons, table()]), null);
+  }
+  for (const account of ["", null, ".*", "Example", "x".repeat(129)]) {
+    assert.equal(run("openai", [button(), table()], { account }), null);
+  }
+  assert.equal(run("openai", [button(), table()], { labels: ["anything"] }), null);
+});
+
+test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () => {
+  for (const change of [
+    t => { t.tHead.rows[0].cells[0].innerText = "New heading"; },
+    t => { t.attrs["aria-rowcount"] = "16"; },
+    t => { t.attrs["aria-busy"] = "true"; },
+    t => { t.css = { opacity: "0" }; },
+    (_, r) => { r.attrs["aria-hidden"] = "true"; },
+    (_, r) => { r.attrs["aria-rowindex"] = "7"; },
+    (_, r) => { r.cells[0].innerText = "Loading…"; },
+    (_, r) => { r.cells[0].children.push(element("span", { role: "progressbar" })); },
+    (_, r) => { r.cells[0].css = { display: "none" }; },
+    (_, r) => { r.cells[0].getBoundingClientRect = () => ({ width: 0, height: 0 }); },
+    (_, r) => { r.cells[0].colSpan = 3; },
+    (_, r) => { r.cells[0].children.push(element("input")); },
+  ]) {
+    const t = table();
+    change(t, t.tBodies[0].rows[0]);
+    assert.equal(run("openai", [button(), t]), null);
+  }
+  for (const extra of [table(), button("Next page"), element("nav", { "aria-label": "Pagination" })]) {
+    assert.equal(run("openai", [button(), table(), extra]), null);
+  }
+});
+
+test("reject duplicate grants, invalid balances and unbounded output", () => {
+  const other = ["Jan 2, 2031", ...credit.slice(1)];
+  for (const rows of [[], [credit, credit], [credit, other], [credit.slice(0, 3)],
+    [[org, "Pending", credit[2], credit[3]]], [[org, "Active", "$21 / $20", credit[3]]],
+    [[org, "Active", credit[2], "Unknown"]], [["\u200b", ...credit.slice(1)]],
+    [["x".repeat(257), ...credit.slice(1)]]]) {
+    assert.equal(run("openai", [button(), table(rows)]), null);
+  }
+  const bulk = n => Array.from({ length: n }, (_, i) => [String(i), ...promo.slice(1)]);
+  assert.equal(run("anthropic", [button(), table(bulk(33), true)]), null);
+  const large = bulk(20).map(([name, ...rest]) => [name + "例".repeat(200), ...rest]);
+  assert.equal(run("anthropic", [button(), table(large, true)]), null);
+});
+
+test("both Claude URLs read only requested meters in one open Usage dialog", () => {
+  const unrequested = ["Fable", "17% used", "Resets Wed 4:45 PM"];
+  for (const href of [urls.claude, "https://claude.ai/settings/usage"]) {
+    const chat = element("main");
+    Object.defineProperty(chat, "innerText", { get() { throw Error("out of scope"); } });
+    const options = { location: { href }, labels: [daily[0], week[0]] };
+    assert.deepEqual(run("claude", [chat, panel([week, daily, unrequested])], options), [daily, week]);
+    assert.equal(run("claude", [chat], options), null);
+    assert.equal(run("claude", [panel([daily, week], "Billing")], options), null);
+  }
+});
+
+test("Grok reads a single matching weekly meter and ignores plan and API values", () => {
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  const bar = () => element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+    "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" });
+  const region = () => element("div", { role: "region", "aria-label": label }, [bar()], "Weekly\n" + reset);
+  const usage = region();
+  const api = element("div", { role: "region", "aria-label": "API credit" }, [bar()]);
+  Object.defineProperty(api, "innerText", { get() { throw Error("out of scope"); } });
+  const options = { labels: ["weekly"] };
+  assert.deepEqual(run("grok", [button(), api, usage], options), [["weekly", "24% used", reset]]);
+  assert.equal(run("grok", [button("Other"), usage], options), null);
+  assert.equal(run("grok", [button(), usage, region()], options), null);
+  assert.equal(run("grok", [button(), usage], { labels: ["credit"] }), null);
+  for (const change of [
+    r => { r.innerText += "\n" + reset; },
+    r => { r.innerText = reset.replace("UTC", "EST"); },
+    r => { r.attrs.hidden = ""; },
+    r => { r.children.push(bar()); },
+    r => { r.children[0].attrs["aria-valuenow"] = "25"; },
+    r => { r.children[0].attrs["aria-valuemax"] = "99"; },
+    r => { r.children[0].attrs["aria-label"] = "Plan"; },
+  ]) {
+    const r = region();
+    change(r);
+    assert.equal(run("grok", [button(), r], options), null);
+  }
+});
+
+test("reject missing, duplicate, obscured or malformed meters", () => {
+  assert.equal(run("claude", [panel(), panel()]), null);
+  assert.equal(run("claude", [panel()], { account: org }), null);
+  for (const labels of [[], null, ["Reading"], [week[0], week[0]], [week[0], daily[0]]]) {
+    assert.equal(run("claude", [panel()], { labels }), null);
+  }
+  for (const rows of [[week, week], [week.slice(0, 2), week], [[week[0], "101% used", week[2]]],
+    [[week[0], "1% left", week[2]]], [[week[0], week[1], "Resets later"]],
+    [[week[0], week[1], week[2] + "\n" + week[2]]]]) {
+    assert.equal(run("claude", [panel(rows)]), null);
+  }
+  const p = panel();
+  p.children[1].css = { visibility: "hidden" };
+  assert.equal(run("claude", [p]), null);
+});
+
+test("exact URL, top frame and completed document are mandatory throughout", () => {
+  for (const href of [urls.openai, urls.claude + "/", urls.claude + "?x", urls.claude + "#a",
+    "https://claude.ai.example/new", "http://claude.ai/new"]) {
+    assert.equal(run("claude", [panel()], { location: { href } }), null);
+  }
+  let seen = false;
+  const location = { get href() { if (seen) return urls.openai; seen = true; return urls.claude; } };
+  assert.equal(run("claude", [panel()], { location }), null);
+  assert.equal(run("claude", [panel()], { frame: true }), null);
+  assert.equal(run("claude", [panel()], { ready: "loading" }), null);
+  assert.equal(run("unknown", [panel()]), null);
+});

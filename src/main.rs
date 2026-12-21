@@ -1,4 +1,5 @@
 mod batch;
+mod browser;
 mod engine;
 mod feedback;
 mod health;
@@ -7,6 +8,7 @@ mod lab;
 mod meter;
 mod patch;
 mod quota;
+mod report;
 mod spec;
 mod store;
 mod transport;
@@ -48,6 +50,9 @@ struct Route {
 
 #[derive(Args, Default)]
 struct Permissions {
+    /// Use enabled subscriptions, credit grants and SSH peers, with automatic quota handoffs.
+    #[arg(long)]
+    all_in: bool,
     /// Explicitly allow additional resource classes (comma-separated).
     #[arg(long,value_delimiter=',',value_parser=["subscription","api","credit","ssh"])]
     allow: Vec<String>,
@@ -60,8 +65,13 @@ struct Permissions {
 enum Command {
     /// Emit a JSON Schema for agents and editors.
     Schema {
-        #[arg(value_parser=["pool","mission","request","reply","experiment","cycle","policy","batch","observation"])]
+        #[arg(value_parser=["pool","mission","request","reply","experiment","cycle","policy","batch","observation","browser"])]
         kind: String,
+    },
+    /// Prepare or connect an optional Chrome dashboard reader.
+    Browser {
+        #[command(subcommand)]
+        command: browser::Command,
     },
     /// Generate a starter pool, provider adapter and first mission.
     Init {
@@ -76,9 +86,15 @@ enum Command {
         /// Add a named SSH peer. ALIAS=MODEL uses Ollama, ALIAS@PORT=MODEL uses a local HTTP server.
         #[arg(long = "peer", requires = "model", value_name = "ALIAS[@PORT]=MODEL")]
         peers: Vec<String>,
-        /// Install usage collectors. No provider is contacted during setup.
-        #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude"])]
+        /// Configure collectors or dashboard windows without contacting providers.
+        #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","duet","fable","grok","glm","openai","anthropic"])]
         track: Vec<String>,
+        /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
+        #[arg(long, requires = "track")]
+        all_in: bool,
+        /// Enable these tracked CLI workers. Verify sign-in and billing before running jobs.
+        #[arg(long,requires="all_in",value_delimiter=',',value_parser=["codex","claude","grok"])]
+        connect: Vec<String>,
     },
     /// Compare routes and run a follow-up repair. Offline unless --model is set.
     Up {
@@ -113,7 +129,10 @@ enum Command {
     Batch(batch::Options),
     /// Show usage windows and the next reset without starting work.
     Usage {
-        /// Emit one JSON line per interval until stopped. Pair with --refresh for automatic reads.
+        /// Show provider percentages, local reservations and time to reset.
+        #[arg(long)]
+        table: bool,
+        /// Repeat reports until stopped. Pair with --refresh for automatic reads.
         #[arg(long,value_name="SECONDS",value_parser=clap::value_parser!(u64).range(60..=86400))]
         watch: Option<u64>,
         /// Poll configured read-only usage collectors before reporting.
@@ -121,7 +140,17 @@ enum Command {
         refresh: bool,
     },
     /// Accept a fresh normalized usage snapshot on stdin.
-    Observe,
+    Observe {
+        /// Reject the input if the pool changed since a collector was provisioned.
+        #[arg(long)]
+        pool_sha256: Option<String>,
+        /// Invalidate a failed passive source immediately without erasing charges.
+        #[arg(long)]
+        unavailable: bool,
+        /// Withdraw a passive source atomically on a conflicting fresh reading.
+        #[arg(long, requires = "pool_sha256", conflicts_with = "unavailable")]
+        withdraw_on_conflict: bool,
+    },
     /// Execute a trusted mission in fresh directories.
     Run {
         /// Poll the pool’s read-only usage collectors before selecting a route.
@@ -189,6 +218,7 @@ fn app(cli: Cli) -> Result<Value> {
             "pool" => schema_for!(Pool),
             "mission" => schema_for!(Mission),
             "batch" => schema_for!(batch::Batch),
+            "browser" => schema_for!(browser::Profile),
             "observation" => schema_for!(meter::Sample),
             "request" => schema_for!(Request),
             "reply" => schema_for!(Reply),
@@ -205,9 +235,11 @@ fn app(cli: Cli) -> Result<Value> {
         port,
         peers,
         track,
+        all_in,
+        connect,
     } = cmd
     {
-        return init::init(&dir, model, port, peers, &track);
+        return init::init(&dir, model, port, peers, &track, all_in, &connect);
     }
     if let Command::Up {
         dir,
@@ -217,6 +249,9 @@ fn app(cli: Cli) -> Result<Value> {
     } = cmd
     {
         return lab::up(&dir, model.as_deref(), port, live);
+    }
+    if let Command::Browser { command } = cmd {
+        return browser::run(command, &cli.pool);
     }
     let path = cli.pool.canonicalize()?;
     let state = &path.parent().unwrap().join(".spool");
@@ -266,18 +301,42 @@ fn app(cli: Cli) -> Result<Value> {
             return health::doctor(&pool, state, &permissions);
         }
         Command::Batch(options) => return batch::run(&pool, state, &options),
-        Command::Usage { refresh, watch } => {
+        Command::Usage {
+            refresh,
+            watch,
+            table,
+        } => {
             if let Some(interval) = watch {
                 use std::io::Write;
                 loop {
                     let value = meter::usage(&pool, state, refresh)?;
-                    writeln!(std::io::stdout().lock(), "{value}")?;
+                    if table {
+                        writeln!(std::io::stdout().lock(), "{}\n", report::table(&value))?;
+                    } else {
+                        writeln!(std::io::stdout().lock(), "{value}")?;
+                    }
                     std::thread::sleep(std::time::Duration::from_secs(interval));
                 }
             }
             return meter::usage(&pool, state, refresh);
         }
-        Command::Observe => return meter::observe(&pool, state),
+        Command::Observe {
+            pool_sha256,
+            unavailable,
+            withdraw_on_conflict,
+        } => {
+            if let Some(expected) = pool_sha256 {
+                ensure!(
+                    hash(&pool)? == expected,
+                    "usage source belongs to a different pool"
+                );
+            }
+            return if unavailable {
+                meter::unavailable(&pool, state)
+            } else {
+                meter::observe(&pool, state, withdraw_on_conflict)
+            };
+        }
         Command::Pool => {
             let l = Ledger::load(state)?;
             let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
@@ -294,6 +353,10 @@ fn app(cli: Cli) -> Result<Value> {
             incumbent,
             permissions,
         } => {
+            ensure!(
+                !permissions.all_in,
+                "fixed experiment routes cannot use --all-in"
+            );
             return lab::cycle(
                 &pool,
                 state,
@@ -309,6 +372,10 @@ fn app(cli: Cli) -> Result<Value> {
             incumbent,
             permissions,
         } => {
+            ensure!(
+                !permissions.all_in,
+                "fixed experiment routes cannot use --all-in"
+            );
             return lab::experiment(
                 &pool,
                 state,
@@ -346,7 +413,15 @@ fn app(cli: Cli) -> Result<Value> {
         files: m.snapshot(path.parent().unwrap())?,
         verifier: m.verifier(path.parent().unwrap())?,
     };
-    if refresh {
+    if permissions.all_in
+        && let Some(route) = &route
+    {
+        ensure!(
+            route.action.is_none() && !route.planner && route.policy.is_none(),
+            "--all-in needs automatic routing"
+        );
+    }
+    if refresh || (permissions.all_in && id.is_some()) {
         meter::refresh(&pool, state)?;
     }
     let choice = route
@@ -362,9 +437,14 @@ fn app(cli: Cli) -> Result<Value> {
         let c = choice.unwrap();
         let action = &pool.actions[&c.action];
         let attempts = action.funded_attempts(&pool, &m);
+        let ceiling = if permissions.all_in {
+            u64::from(m.budget)
+        } else {
+            attempts * action.units(&pool)
+        };
         Ok(
-            json!({"action":c.action,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
-            "resources":action,"max_attempts":attempts,"max_units":attempts * action.units(&pool),"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false}),
+            json!({"action":c.action,"all_in":permissions.all_in,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
+            "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false}),
         )
     }
 }
@@ -375,14 +455,18 @@ fn main() -> std::process::ExitCode {
     unsafe {
         libc::umask(0o077);
     }
-    match app(Cli::parse()) {
+    let cli = Cli::parse();
+    let table = matches!(cli.command, Command::Usage { table: true, .. });
+    match app(cli) {
         Ok(result) => {
-            if !result.is_null() {
+            if table {
+                println!("{}", report::table(&result));
+            } else if !result.is_null() {
                 println!("{result}");
             }
             if matches!(
                 result["status"].as_str(),
-                Some("blocked" | "failed" | "abandoned" | "uncertain")
+                Some("blocked" | "paused" | "failed" | "abandoned" | "uncertain")
             ) {
                 1.into()
             } else {

@@ -358,3 +358,29 @@ pub struct Request<'a> {
     pub briefs: &'a [String],
     pub feedback: &'a str,
 }
+
+// Keep duplicate labels from silently replacing stricter limits or source bindings.
+pub fn unique_map<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Map<T>, D::Error> {
+    struct Unique<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Unique<T> {
+        type Value = Map<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map with distinct keys")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut access: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut values = Map::new();
+            while let Some((key, value)) = access.next_entry()? {
+                if values.insert(key, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate key"));
+                }
+            }
+            Ok(values)
+        }
+    }
+    d.deserialize_map(Unique(std::marker::PhantomData))
+}

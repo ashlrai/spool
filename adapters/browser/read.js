@@ -1,0 +1,174 @@
+// Chrome copies this function into an isolated world. Keep every dependency local.
+function readDashboard(source, account, labels) {
+  "use strict";
+  const dialog = '[role="dialog"]';
+  const meter = 'div[role="meter"]';
+  const unsafe = "input,textarea,select,[contenteditable],form,table,iframe";
+  const names = ["This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"];
+  const clean = text => text.trim().replace(/\s+/g, " ");
+  const valid = text => !!text && text.length <= 256 && !/\p{C}/u.test(text);
+  const text = el => clean(el.innerText);
+
+  // A dedicated tab can be inactive or scrolled. Still require rendered elements.
+  function rendered(el) {
+    if (el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
+    for (let p = el; p; p = p.parentElement) {
+      const css = getComputedStyle(p);
+      if (css.visibility !== "visible" || css.display === "none" ||
+          css.contentVisibility === "hidden" || Number(css.opacity) === 0) return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  // Check the displayed grammar here. The native normalizer owns calendar,
+  // time zone, grant selection and exact arithmetic.
+  function balance(value, separator) {
+    const pair = value.split(separator);
+    const dollars = /^\$(?:0|[1-9]\d{0,9}|[1-9]\d{0,2}(?:,\d{3}){1,3})(?:\.\d{2})?$/;
+    if (pair.length !== 2 || !pair.every(v => dollars.test(v))) return null;
+    const [left, total] = pair.map(v => Number(v.slice(1).replace(/,/g, "")));
+    return total > 0 && left <= total ? left : null;
+  }
+
+  function usage() {
+    if ((account != null && account !== "") || !labels.length ||
+        labels.length > names.length || new Set(labels).size !== labels.length ||
+        !labels.every(label => names.includes(label))) return null;
+    // Never examine chat text, including on /new. Start only at an open dialog.
+    const matches = [...document.querySelectorAll(dialog)].filter(d =>
+      rendered(d) && [...d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')].some(h =>
+        rendered(h) && h.closest(dialog) === d && !h.querySelector(unsafe) && text(h) === "Usage"));
+    if (matches.length !== 1 || matches[0].closest('[aria-busy="true"]') ||
+        matches[0].querySelector('[aria-busy="true"]')) return null;
+    const panel = matches[0];
+    const meters = panel.querySelectorAll(meter);
+    if (meters.length > 32) return null;
+    const found = new Map();
+    for (const bar of meters) {
+      if (!rendered(bar) || bar.closest(dialog) !== panel) continue;
+      let p = bar, pending = false;
+      for (let depth = 0; depth < 5; depth++) {
+        p = p.parentElement;
+        if (!p || p === panel || p.querySelector(unsafe) || p.querySelectorAll(meter).length !== 1) break;
+        if (!rendered(p)) continue;
+        const lines = p.innerText.split(/\r?\n/).map(clean);
+        const keys = lines.filter(line => names.includes(line));
+        const resets = lines.filter(line => /^Resets\b/.test(line));
+        if (!keys.some(k => labels.includes(k))) continue;
+        if (keys.length !== 1 || resets.length > 1 || found.has(keys[0])) return null;
+        pending = !resets.length;
+        if (pending) continue;
+        const value = clean(bar.getAttribute("aria-valuetext") || "");
+        const pct = /^(\d{1,3}(?:\.\d{1,6})?)% used$/.exec(value);
+        if (pct ? Number(pct[1]) > 100 :
+            !value.endsWith(" USD used") || balance(value.slice(0, -9), " / ") === null) return null;
+        if (!/^Resets (?:at|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?) (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M$/.test(resets[0])) return null;
+        found.set(keys[0], [keys[0], value, resets[0]]);
+        break;
+      }
+      // A partial card must not be masked by a second card with the same label.
+      if (pending) return null;
+    }
+    return found.size === labels.length ? labels.map(label => found.get(label)) : null;
+  }
+
+  function matchesAccount(checkPages) {
+    if (typeof account !== "string" || !valid(clean(account)) || clean(account).length > 128) return false;
+    const wanted = clean(account);
+    const controls = document.querySelectorAll('button,[role="button"]');
+    if (controls.length > 64) return false;
+    let count = 0;
+    for (const b of controls) {
+      if (!rendered(b) || b.closest("form,table") || b.querySelector(unsafe)) continue;
+      const label = text(b);
+      if (label === wanted) count++;
+      if (checkPages && [label, b.getAttribute("aria-label") || ""].some(v =>
+        /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v))) return false;
+    }
+    return count === 1;
+  }
+
+  function weekly() {
+    if (labels.length !== 1 || labels[0] !== "weekly" || !matchesAccount(false)) return null;
+    const label = "Weekly included usage";
+    const sections = [...document.querySelectorAll('div[role="region"]')].filter(el =>
+      el.getAttribute("aria-label") === label && rendered(el));
+    if (sections.length !== 1) return null;
+    const section = sections[0];
+    if (section.closest('[aria-busy="true"]') ||
+        section.querySelector(unsafe + ',[role="region"],[aria-busy="true"]')) return null;
+    const bars = [...section.querySelectorAll('[role="meter"]')].filter(rendered);
+    if (bars.length !== 1 || bars[0].getAttribute("aria-label") !== label ||
+        bars[0].getAttribute("aria-valuemin") !== "0" || bars[0].getAttribute("aria-valuemax") !== "100") return null;
+    const amount = bars[0].getAttribute("aria-valuenow");
+    const value = bars[0].getAttribute("aria-valuetext");
+    if (!/^(?:0|[1-9]\d?|100)$/.test(amount) || value !== amount + "% used") return null;
+    const resets = section.innerText.split(/\r?\n/).map(clean).filter(line => /^Resets\b/.test(line));
+    if (resets.length !== 1 || !/^Resets [A-Z][a-z]{2} \d{1,2}, \d{4} \(UTC\)$/.test(resets[0])) return null;
+    return [["weekly", value, resets[0]]];
+  }
+
+  function grants() {
+    if ((labels.length && (labels.length !== 1 || labels[0] !== "credit")) || !matchesAccount(true)) return null;
+    const openai = source === "openai";
+    const headers = openai ? ["Received", "State", "Balance", "Expires"] :
+      ["Name", "Remaining balance", null, "Expires on", "Date granted"];
+    const tables = [...document.querySelectorAll("table")].filter(table => {
+      if (!rendered(table) || table.tHead?.rows.length !== 1) return false;
+      const cells = [...table.tHead.rows[0].cells];
+      return cells.length === headers.length && cells.every((cell, i) =>
+        rendered(cell) && !cell.querySelector(unsafe) && (headers[i] === null ?
+          /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell)) : text(cell) === headers[i]));
+    });
+    if (tables.length !== 1) return null;
+    const table = tables[0];
+    if (table.closest('[aria-busy="true"]') || table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
+        [...document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]')].some(rendered)) return null;
+    const rows = [];
+    const positive = new Set();
+    const date = /^[A-Z][a-z]{2} \d{1,2}, \d{4}(?:, \d{1,2}:\d\d [AP]M [A-Z]{2,6})?$/;
+    for (const body of table.tBodies) {
+      for (const tr of body.rows) {
+        const cells = [...tr.cells];
+        const index = tr.getAttribute("aria-rowindex");
+        if (index !== null && index !== String(rows.length + 2)) return null;
+        if (rows.length >= 32 || !rendered(tr) || cells.length !== headers.length ||
+            !cells.every(c => rendered(c) && c.colSpan === 1 && c.rowSpan === 1)) return null;
+        const row = cells.map(text);
+        if (!row.every(valid) || row.some(v => /^(?:loading(?:\.\.\.|…)?|\.\.\.|…)$/i.test(v)) ||
+            rows.some(old => row.every((v, i) => old[i] === v))) return null;
+        if (openai && !["Active", "Expired", "Inactive"].includes(row[1])) return null;
+        const left = openai ? balance(row[2], " / ") : balance(row[1], " of ");
+        if (left === null) return null;
+        if (left && (!openai || row[1] === "Active")) {
+          const key = openai ? "credit" : row[0];
+          if (!date.test(row[3]) || positive.has(key)) return null;
+          positive.add(key);
+        }
+        rows.push(row);
+      }
+    }
+    const total = table.getAttribute("aria-rowcount");
+    if (total !== null && total !== String(rows.length + 1)) return null;
+    return positive.size ? rows : null;
+  }
+
+  try {
+    if (window !== top || document.readyState !== "complete" || !Array.isArray(labels)) return null;
+    const url = location.href;
+    if (source === "claude") {
+      if (url !== "https://claude.ai/settings/usage" && url !== "https://claude.ai/new") return null;
+    } else if (source === "grok") {
+      if (url !== "https://grok.com/dashboard/usage") return null;
+    } else if (source === "anthropic") {
+      if (url !== "https://platform.claude.com/spending/billing") return null;
+    } else if (source !== "openai" || url !== "https://platform.openai.com/settings/organization/billing/credit-grants") return null;
+    const rows = source === "claude" ? usage() : source === "grok" ? weekly() : grants();
+    return rows && location.href === url && new TextEncoder().encode(JSON.stringify(rows)).length <= 8192 ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+if (typeof module !== "undefined") module.exports = { readDashboard };

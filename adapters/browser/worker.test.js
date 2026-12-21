@@ -1,0 +1,317 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const fs = require("node:fs");
+const path = require("node:path");
+const code = file => fs.readFileSync(path.join(__dirname, file), "utf8");
+
+const start = "https://claude.ai/settings/usage";
+const redirect = "https://claude.ai/new";
+const profile = { source: "claude", account: null, labels: ["This week"] };
+const rows = [["This week", "12% used", "Resets Monday 3:30 PM"]];
+
+function event() {
+  return { addListener(fn) { this.fire = fn; } };
+}
+
+// Execute an isolated service worker with simulated Chrome events and a virtual
+// clock. No wall-clock sleeps, browser, native messaging or real account data.
+function worker(opts = {}) {
+  const local = opts.local || {};
+  const tabs = new Map();
+  const log = { opened: [], closed: [], reads: [], sent: [], badges: [], titles: [], local };
+  let alarm;
+  let now = 2_000_000_000_000;
+  const chrome = {
+    permissions: { contains: async ({ origins }) => !opts.denied?.includes(origins[0]) },
+    storage: { local: {
+      get: async key => ({ [key]: local[key] }),
+      set: async data => Object.assign(local, structuredClone(data)),
+      remove: async keys => { for (const key of [keys].flat()) delete local[key]; },
+    } },
+    action: {
+      onClicked: event(),
+      setTitle: async ({ title }) => log.titles.push(title),
+      setBadgeText: async ({ text }) => log.badges.push(text),
+    },
+    alarms: {
+      onAlarm: event(),
+      create: async (name, info) => { alarm = { name, ...info }; },
+      clear: async name => { if (name === alarm?.name) alarm = undefined; },
+    },
+    runtime: {
+      onInstalled: event(), onStartup: event(),
+      sendNativeMessage: async (name, payload) => {
+        log.sent.push({ name, payload: structuredClone(payload) });
+        return opts.send ? opts.send(payload) : { ok: payload.rows !== null };
+      },
+    },
+    tabs: {
+      onUpdated: event(), onActivated: event(), onRemoved: event(),
+      onMoved: event(), onDetached: event(), onReplaced: event(),
+      create: async options => {
+        log.opened.push(structuredClone(options));
+        const id = log.opened.length;
+        const tab = { ...options, id, windowId: 17, status: "complete" };
+        opts.open?.(tab);
+        tabs.set(id, tab);
+        return { ...tab };
+      },
+      get: async id => {
+        const tab = tabs.get(id);
+        if (!tab) throw Error("closed");
+        opts.get?.(tab);
+        return { ...tab };
+      },
+      remove: async id => {
+        log.closed.push(id);
+        tabs.delete(id);
+        chrome.tabs.onRemoved.fire(id);
+      },
+    },
+    scripting: {
+      executeScript: async ({ target, func, args }) => {
+        log.reads.push(structuredClone({ target, args, fn: func.name }));
+        const tab = tabs.get(target.tabId);
+        const result = { frameId: 0, documentId: "doc-" + tab.id, result: rows };
+        if (opts.read) await opts.read({ tab, result, chrome, args, n: log.reads.length });
+        return [result];
+      },
+    },
+  };
+  const context = vm.createContext({
+    chrome, URL, TextEncoder,
+    Date: { now: () => now },
+    setTimeout: (cb, delay) => setImmediate(() => { now += delay; cb(); }),
+    clearTimeout: clearImmediate,
+    importScripts(...files) {
+      for (const file of files) {
+        const config = { interval: 2, profiles: opts.profiles || [profile] };
+        vm.runInContext(file === "config.js" ? "const SPOOL = " + JSON.stringify(config) : code(file), context);
+      }
+    },
+  });
+  vm.runInContext(code("worker.js"), context);
+  return Object.assign(log, {
+    chrome,
+    click: () => chrome.action.onClicked.fire(),
+    timer: () => alarm,
+    tick: () => chrome.alarms.onAlarm.fire(alarm),
+    restart: () => chrome.runtime.onStartup.fire(),
+  });
+}
+
+test("default off, action starts polling, startup restores the alarm, off clears it", async () => {
+  const w = worker();
+  await w.chrome.runtime.onInstalled.fire();
+  await w.restart();
+  assert.equal(w.timer(), undefined);
+  assert.deepEqual(w.opened, []);
+  await w.click();
+  const old = w.timer();
+  assert.equal(old.periodInMinutes, 2);
+  assert.equal(w.badges.at(-1), "ON");
+  assert.match(w.titles.at(-1), /claude: accepted/);
+  assert.deepEqual(w.local, { enabled: true });
+  assert.deepEqual(w.opened, [{ url: start, active: false }]);
+  assert.deepEqual(w.closed, [1]);
+  assert.deepEqual(w.reads, [
+    { target: { tabId: 1, frameIds: [0] }, fn: "readDashboard", args: ["claude", null, ["This week"]] },
+    { target: { tabId: 1, documentIds: ["doc-1"] }, fn: "readDashboard", args: ["claude", null, ["This week"]] },
+  ]);
+  assert.deepEqual(w.sent, [{ name: "ai.ashlr.spool",
+    payload: { version: 1, source: "claude", observed_at: 2_000_000_000, rows } }]);
+  await w.chrome.alarms.clear(old.name);
+  await w.restart();
+  assert.deepEqual(w.timer(), old);
+  await w.tick();
+  await w.click();
+  assert.equal(w.timer(), undefined);
+  assert.equal(w.badges.at(-1), "OFF");
+  await w.chrome.alarms.onAlarm.fire(old);
+  assert.equal(w.sent.length, 3);
+  assert.deepEqual(w.local, { enabled: false });
+});
+
+test("fresh tabs per approved source, no account information in native messages", async () => {
+  const profiles = ["openai", "anthropic", "grok"].map(source => ({
+    source, account: "Example Org", labels: [source === "grok" ? "weekly" : "credit"],
+  }));
+  const w = worker({ profiles, denied: ["https://platform.claude.com/*"],
+    read: ({ result, args }) => {
+      result.result = args[0] === "grok" ? [["weekly", "12% used", "Resets Mar 4, 2031 (UTC)"]] :
+        [["Jan 1, 2031", "Active", "$1 / $4", "Feb 1, 2031"]];
+    },
+  });
+  await w.click();
+  assert.deepEqual(w.opened, [
+    { url: "https://platform.openai.com/settings/organization/billing/credit-grants", active: false },
+    { url: "https://grok.com/dashboard/usage", active: false },
+  ]);
+  assert.equal(w.sent.length, 3);
+  assert.equal(w.sent.find(x => x.payload.source === "anthropic").payload.rows, null);
+  assert.doesNotMatch(JSON.stringify([w.sent, w.local, w.titles]), /Example Org/);
+  assert.match(w.titles.at(-1), /anthropic: dashboard unavailable/);
+  assert.match(w.titles.at(-1), /grok: accepted/);
+  assert.equal(w.badges.at(-1), "!");
+});
+
+test("waits for complete and requires consecutive matching readings across dynamic loading", async () => {
+  let gets = 0;
+  const w = worker({
+    open: tab => { tab.status = "loading"; },
+    get: tab => { if (++gets === 3) Object.assign(tab, { status: "complete", url: redirect }); },
+    read: ({ result, n }) => {
+      if (gets < 3) throw Error("premature");
+      if (n === 2) result.result = null;
+      if (n === 3) result.result = [[rows[0][0], "13% used", rows[0][2]]];
+    },
+  });
+  await w.click();
+  assert.equal(w.reads.length, 5);
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.equal(w.sent[0].payload.observed_at, 2_000_000_003);
+  assert.deepEqual(w.closed, [1]);
+});
+
+test("initial about:blank is only provisional with an exact pending URL", async () => {
+  const w = worker({
+    open: tab => Object.assign(tab, { pendingUrl: start, url: "about:blank", status: "loading" }),
+    get: tab => { tab.url = start; tab.status = "complete"; delete tab.pendingUrl; },
+  });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.deepEqual(w.closed, [1]);
+  for (const pendingUrl of [undefined, "https://example.invalid/"]) {
+    const unknown = worker({ open: tab => Object.assign(tab, { pendingUrl, url: "about:blank" }) });
+    await unknown.click();
+    assert.deepEqual(unknown.closed, []);
+    assert.deepEqual(unknown.reads, []);
+    assert.equal(unknown.sent[0].payload.rows, null);
+    assert.match(unknown.titles.at(-1), /paused/);
+  }
+});
+
+test("alarm wakes a fresh worker, respects persistent pauses and continues other sources", async () => {
+  const profiles = [profile, { source: "grok", account: "Example Org", labels: ["weekly"] }];
+  const first = worker({ profiles, open: tab => {
+    if (tab.url === start) tab.url = "https://claude.ai/login";
+  } });
+  await first.click();
+  assert.equal(first.sent.find(msg => msg.payload.source === "claude").payload.rows, null);
+  assert.deepEqual(first.closed, [2]);
+  assert.deepEqual(first.local, { enabled: true, "paused.claude": true });
+  const alarm = first.timer();
+  const wake = worker({ profiles, local: first.local });
+  await wake.chrome.alarms.onAlarm.fire(alarm);
+  assert.deepEqual(wake.opened, [{ url: "https://grok.com/dashboard/usage", active: false }]);
+  assert.equal(wake.sent.length, 1);
+  assert.equal(wake.sent[0].payload.source, "grok");
+  assert.match(wake.titles.at(-1), /claude: paused/);
+  assert.equal(wake.badges.at(-1), "!");
+  await wake.click();
+  const disabled = worker({ profiles, local: wake.local });
+  await disabled.chrome.alarms.onAlarm.fire(alarm);
+  assert.deepEqual(disabled.opened, []);
+  await disabled.click();
+  assert.equal(disabled.opened.length, 2);
+  assert.deepEqual(disabled.local, { enabled: true });
+});
+
+test("user intervention, unrelated navigation or mismatched documents relinquish the tab", async () => {
+  for (const read of [
+    ({ chrome }) => chrome.tabs.onActivated.fire({ tabId: 1 }),
+    ({ chrome }) => chrome.tabs.onMoved.fire(1),
+    ({ tab }) => { tab.active = true; },
+    ({ tab }) => { tab.url = redirect + "?changed"; },
+    ({ tab }) => { delete tab.url; },
+    ({ tab }) => { tab.pendingUrl = "https://example.invalid/"; },
+    ({ result }) => { result.frameId = 4; },
+    ({ result, n }) => { if (n === 2) result.documentId = "replaced"; },
+    ({ chrome, tab }) => {
+      chrome.tabs.onUpdated.fire(tab.id, {}, { ...tab, url: "https://example.invalid/" });
+    },
+  ]) {
+    const w = worker({ read });
+    await w.click();
+    assert.equal(w.sent[0].payload.rows, null);
+    assert.deepEqual(w.closed, []);
+    assert.ok(w.reads.length <= 2);
+    await w.tick();
+    assert.equal(w.opened.length, 1);
+    assert.match(w.titles.at(-1), /paused/);
+  }
+});
+
+test("timeout, malformed result and injection errors withdraw readings and clean up owned tabs", async () => {
+  for (const read of [
+    () => new Promise(() => {}),
+    () => { throw Error("sensitive detail"); },
+    ({ result }) => { result.result = null; },
+    ({ result }) => { result.result = [["unsafe"]]; },
+    ({ result, n }) => { result.result = [["This week", n + "% used", rows[0][2]]]; },
+  ]) {
+    const w = worker({ read });
+    await w.click();
+    assert.deepEqual(w.closed, [1]);
+    assert.equal(w.sent[0].payload.rows, null);
+    assert.ok(w.reads.length <= 24);
+    assert.doesNotMatch(w.titles.at(-1), /sensitive|unsafe/);
+  }
+});
+
+test("activation during the last ownership check invalidates even two matching reads", async () => {
+  const w = worker({ get(tab) {
+    if (w.reads.length === 2 && w.finalCheck) w.chrome.tabs.onActivated.fire({ tabId: tab.id });
+    if (w.reads.length === 2) w.finalCheck = true;
+  } });
+  await w.click();
+  assert.equal(w.reads.length, 2);
+  assert.deepEqual(w.closed, []);
+  assert.equal(w.sent[0].payload.rows, null);
+  assert.equal(w.local["paused.claude"], true);
+});
+
+test("no tab opens if storage cannot record a poll in progress", async () => {
+  const w = worker();
+  const persist = w.chrome.storage.local.set;
+  w.chrome.storage.local.set = async data => {
+    if (data["paused.claude"]) throw Error("private");
+    return persist(data);
+  };
+  await w.click();
+  assert.deepEqual(w.opened, []);
+  assert.deepEqual(w.sent, []);
+  assert.equal(w.badges.at(-1), "!");
+  assert.match(w.titles.at(-1), /local storage unavailable/);
+});
+
+test("overlapping alarms coalesce, disabling during a read suppresses delivery", async () => {
+  let started, finish;
+  const busy = new Promise(resolve => { started = resolve; });
+  const w = worker({ read: () => new Promise(resolve => { finish = resolve; started(); }) });
+  const work = w.click();
+  await busy;
+  const old = w.timer();
+  await w.tick();
+  assert.equal(w.opened.length, 1);
+  const stop = w.click();
+  const alarm = w.chrome.alarms.onAlarm.fire(old);
+  finish();
+  await Promise.all([work, stop, alarm]);
+  assert.deepEqual(w.sent, []);
+  assert.deepEqual(w.closed, [1]);
+  assert.equal(w.timer(), undefined);
+});
+
+test("host rejection and native messaging failure are distinct and private", async () => {
+  const w = worker({ send: () => ({ ok: false }) });
+  await w.click();
+  assert.match(w.titles.at(-1), /reading rejected/);
+  const broken = worker({ send: () => { throw Error("sensitive detail"); } });
+  await broken.click();
+  assert.match(broken.titles.at(-1), /native host unavailable/);
+  assert.doesNotMatch(broken.titles.at(-1), /sensitive/);
+});

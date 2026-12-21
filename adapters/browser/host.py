@@ -1,0 +1,124 @@
+"""One bounded Chrome native message. No network, model calls or raw logging."""
+
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import struct
+import subprocess
+import sys
+import time
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parent
+MAX_FRAME = 32 * 1024
+
+
+def require(ok):
+    if not ok:
+        raise ValueError()
+
+
+def unique(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs))
+    return result
+
+
+def receive(stream):
+    (size,) = struct.unpack("=I", stream.read(4))
+    require(0 < size <= MAX_FRAME)
+    frame = stream.read(size)
+    require(len(frame) == size)
+    data = json.loads(frame.decode("utf-8"), object_pairs_hook=unique)
+    require(
+        isinstance(data, dict)
+        and set(data) == {"version", "source", "observed_at", "rows"}
+    )
+    require(type(data["version"]) is int and data["version"] == 1)
+    require(type(data["observed_at"]) is int)
+    require(0 <= int(time.time()) - data["observed_at"] <= 30)
+    return data
+
+
+def reading(data, profile, zone):
+    source, rows = data["source"], data["rows"]
+    width = {"anthropic": 5, "openai": 4, "claude": 3, "grok": 3}[source]
+    require(isinstance(rows, list) and 1 <= len(rows) <= 32)
+    for row in rows:
+        require(isinstance(row, list) and len(row) == width)
+        require(
+            all(
+                isinstance(v, str) and 0 < len(v) <= 256 and v.isprintable()
+                for v in row
+            )
+        )
+    if source in ("claude", "grok"):
+        require(sorted(row[0] for row in rows) == sorted(profile["windows"]))
+    normalize = runpy.run_path(str(ROOT / "dashboard.py"))["normalize"]
+    result = normalize(
+        source,
+        rows,
+        ZoneInfo(zone),
+        data["observed_at"],
+        [f"{k}={v}" for k, v in profile["windows"].items()],
+        profile["grant"],
+    )
+    require(set(result["windows"]) == set(profile["windows"].values()))
+    return result
+
+
+def serve():
+    # Chrome supplies its origin as the first argument to the registered
+    # launcher. No path, account or window name comes from the message.
+    require(len(sys.argv) == 3)
+    expected, actual = sys.argv[1:]
+    require(
+        re.fullmatch(r"chrome-extension://[a-p]{32}/", expected) and actual == expected
+    )
+    config = json.loads((ROOT / "binding.json").read_text(), object_pairs_hook=unique)
+    data = receive(sys.stdin.buffer)
+    profile = config["profile"]["sources"][data["source"]]
+    argv = [
+        config["binary"],
+        "observe",
+        "--pool",
+        config["pool"],
+        "--pool-sha256",
+        config["pool_sha256"],
+    ]
+    try:
+        sample = reading(data, profile, config["profile"]["timezone"])
+        argv.append("--withdraw-on-conflict")
+        valid = True
+    except (KeyError, ValueError, TypeError, OverflowError):
+        # A recognized source with no reliable current reading withdraws
+        # authority for only its own windows, including on a zero-grant page.
+        sample = {
+            "version": 1,
+            "observed_at": data["observed_at"],
+            "windows": list(profile["windows"].values()),
+        }
+        argv.append("--unavailable")
+        valid = False
+    out = subprocess.run(
+        argv,
+        input=json.dumps(sample).encode("utf-8"),
+        env={},
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=8,
+    )
+    return valid and out.returncode == 0
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        status = serve()
+    except Exception:
+        status = False
+    reply = json.dumps({"ok": status}).encode("ascii")
+    sys.stdout.buffer.write(struct.pack("=I", len(reply)) + reply)

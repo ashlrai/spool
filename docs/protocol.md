@@ -2,7 +2,7 @@
 
 Every run uses a trusted pool and a mission. Call `spool schema KIND` for
 the machine-readable shapes of `pool`, `mission`, `request`, `reply`, `policy`,
-`batch`, `observation`, `experiment` and `cycle`. Runtime checks also enforce cross-field constraints,
+`batch`, `browser`, `observation`, `experiment` and `cycle`. Runtime checks also enforce cross-field constraints,
 file boundaries, eligibility and capacity.
 
 ## First request
@@ -20,12 +20,17 @@ spool trace another
 
 The default pool is `pool.json`. Pass `--pool PATH` to select another.
 Normal output is one JSON object. Trace emits one JSON object per event.
+`usage --watch` emits one object per poll. Add `--table` for text output.
 Patch prints a Git diff and may contain private source.
 Exit 0 indicates command success. Check a run's `status` before using it.
-Exit 1 indicates a failed, blocked, uncertain or abandoned result. Exit 2 indicates
+Exit 1 indicates a failed, blocked, paused, uncertain or abandoned result. Exit 2 indicates
 a usage, admission, transport or infrastructure error. Inspect status after
 an error. A worker may have started. Execution errors use JSON on stderr,
 while CLI usage errors and help use human-readable text.
+
+See [all-in routing](all-in.md) for expiring allowances and automatic
+handoff of paused work. Its worker protocol also defines a confirmed
+quota stop, distinct from an uncertain dispatch.
 
 ## Batch independent repairs
 
@@ -64,9 +69,12 @@ additional billing classes for work you are willing to send and fund.
   projected slots for those two stages. Actual dispatches recheck capacity.
 * `--refresh` runs [usage collectors](usage.md) before placement and again
   between waves after 60 seconds. `--wait-seconds N` permits up to N seconds
-  of waiting for unstarted work, up to seven days. Spool checks again at
-  one-minute intervals and once at the end of the wait. Neither option
-  can be combined with `--plan`.
+  of cumulative waiting for unstarted or confirmed paused work, up to seven days. During
+  capacity waits, Spool checks the local ledger about once a second and
+  retries placement when a previously blocked action fits. Other retries
+  occur at minute intervals and at the end of the wait. This keeps provider
+  polling separate from rapid local checks. Both options require execution
+  mode. A waiting batch never replays an uncertain dispatch.
 * Results stay in manifest order. Inspect `.spool/batches/ID/report.json`
   and the individual run records. A batch can contain verified patches
   even when another job failed. Each child uses `ID-JOB` for `status`,

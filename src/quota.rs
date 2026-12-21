@@ -180,6 +180,10 @@ struct Counter {
 struct Observation {
     observed_at: u64,
     reset_at: u64,
+    // Distinguish concurrent successful polls even with second-resolution
+    // timestamps. Local charges never advance this counter.
+    #[serde(default)]
+    revision: u64,
     // Older ledgers cannot prove the provider has been at 100% all period.
     #[serde(default)]
     remaining_bps: Option<u16>,
@@ -203,6 +207,14 @@ struct Balance {
 impl Usage {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub(crate) fn observed_at(&self, id: &str) -> Option<u64> {
+        Some(self.0.get(id)?.observation?.observed_at)
+    }
+
+    pub(crate) fn revision(&self, id: &str) -> Option<u64> {
+        Some(self.0.get(id)?.observation?.revision)
     }
 
     fn prior(&self, id: &str, window: Window, at: u64) -> Result<Option<&Counter>> {
@@ -268,12 +280,17 @@ impl Usage {
         let mut observation = Observation {
             observed_at,
             reset_at,
+            revision: 1,
             remaining_bps: Some(remaining_bps),
             full_since_reset: remaining_bps == 10_000,
             last_charge_at: None,
         };
         if let Some(counter) = self.prior(id, window, at)? {
             let old = counter.observation.context("missing observation")?;
+            observation.revision = old
+                .revision
+                .checked_add(1)
+                .context("observation revision overflow")?;
             ensure!(
                 observed_at >= old.observed_at,
                 "observation moved backwards for {id}"
@@ -445,6 +462,27 @@ impl Usage {
         Ok(())
     }
 
+    // A cooldown needs the deadline even if a reservation consumed the last
+    // unit. Automatic placement requires enough headroom for the next call.
+    pub(crate) fn window_deadline(
+        &self,
+        pool: &Pool,
+        id: &str,
+        at: u64,
+        required: u64,
+    ) -> Option<u64> {
+        let window = *pool.windows.get(id)?;
+        let balance = self.balance(id, window, at).ok()?;
+        if balance.expired || balance.remaining < required {
+            return None;
+        }
+        match window {
+            Window::Expires { expires_at, .. } => Some(expires_at),
+            Window::Rolling { seconds, .. } => balance.reset_at.or_else(|| at.checked_add(seconds)),
+            _ => balance.reset_at,
+        }
+    }
+
     pub fn priority(&self, pool: &Pool, key: &str, at: u64) -> Option<u64> {
         let r = pool.resources.get(key)?;
         let mut nearest = pool.groups.get(&r.group)?.expires_at;
@@ -452,18 +490,7 @@ impl Usage {
             return None;
         }
         for id in self.windows(pool, key).ok()? {
-            let window = *pool.windows.get(id)?;
-            let balance = self.balance(id, window, at).ok()?;
-            if balance.remaining < u64::from(r.units) {
-                return None;
-            }
-            let end = match window {
-                Window::Expires { expires_at, .. } => expires_at,
-                Window::Rolling { seconds, .. } => {
-                    balance.reset_at.unwrap_or(at.checked_add(seconds)?)
-                }
-                _ => balance.reset_at?,
-            };
+            let end = self.window_deadline(pool, id, at, u64::from(r.units))?;
             nearest = Some(nearest.map_or(end, |n| n.min(end)));
         }
         nearest

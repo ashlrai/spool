@@ -54,7 +54,8 @@ common pool group so their reservations count against the same limit.
 
 **Every command with `--allow-remote` may send source off-host and incur
 charges.** For a subscription, credit or API group the controller also needs
-the matching `--allow` grant. SSH needs its own grant. Choose the group and
+the matching `--allow` grant. SSH needs its own grant.
+[All-in mode](all-in.md) grants subscription, credit and SSH access together. Choose the group and
 command together. The runtime trusts the operator's billing and routing
 configuration and cannot inspect what an arbitrary command does.
 

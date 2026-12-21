@@ -1,7 +1,7 @@
 //! Read-only commands translate a provider's public usage signal to a small
 //! allowlisted envelope. They never receive the mission, ledger, or other meters.
 use crate::{quota::Window, spec::*, store::*, transport};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, io::Read, path::Path, thread};
@@ -22,9 +22,28 @@ pub struct Collector {
 pub struct Sample {
     version: u8,
     observed_at: u64,
-    #[serde(deserialize_with = "unique_windows")]
+    #[serde(deserialize_with = "unique_map")]
     #[schemars(with = "Map<Reading>")]
     windows: Map<Reading>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Unavailable {
+    version: u8,
+    observed_at: u64,
+    windows: Vec<String>,
+}
+
+fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    ensure!(bytes.len() <= MAX_BYTES, "observation exceeds 64 KiB");
+    // Serde also accepts a positional array for a struct. The wire format
+    // requires named fields and must not echo arbitrary payloads on error.
+    ensure!(
+        bytes.trim_ascii_start().starts_with(b"{"),
+        "invalid observation"
+    );
+    serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!("invalid observation"))
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -35,30 +54,10 @@ struct Reading {
     reset_at: u64,
 }
 
-// A duplicate reading must never overwrite a tighter limit in the same envelope.
-fn unique_windows<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Map<Reading>, D::Error> {
-    struct Windows;
-    impl<'de> serde::de::Visitor<'de> for Windows {
-        type Value = Map<Reading>;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a map with distinct window names")
-        }
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut access: A,
-        ) -> std::result::Result<Self::Value, A::Error> {
-            let mut values = Map::new();
-            while let Some((key, value)) = access.next_entry()? {
-                if values.insert(key, value).is_some() {
-                    return Err(serde::de::Error::custom("duplicate window"));
-                }
-            }
-            Ok(values)
-        }
-    }
-    d.deserialize_map(Windows)
+pub fn collected(pool: &Pool, id: &str) -> bool {
+    pool.collectors
+        .values()
+        .any(|c| c.windows.iter().any(|w| w == id))
 }
 
 pub fn validate(pool: &Pool) -> Result<()> {
@@ -87,9 +86,7 @@ pub fn validate(pool: &Pool) -> Result<()> {
 
 impl Sample {
     fn parse(bytes: &[u8]) -> Result<Self> {
-        ensure!(bytes.len() <= MAX_BYTES, "observation exceeds 64 KiB");
-        let sample: Self =
-            serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!("invalid observation"))?;
+        let sample: Self = parse(bytes)?;
         ensure!(
             sample.version == 1 && !sample.windows.is_empty(),
             "expected observation v1 with readings"
@@ -97,9 +94,29 @@ impl Sample {
         Ok(sample)
     }
 
-    fn apply(&self, pool: &Pool, ledger: &mut Ledger, at: u64) -> Result<()> {
+    fn apply(
+        &self,
+        pool: &Pool,
+        ledger: &mut Ledger,
+        at: u64,
+        poll: Option<&Ledger>,
+    ) -> Result<()> {
         let mut usage = ledger.usage.clone();
         for (id, value) in &self.windows {
+            if let Some(failure) = ledger.failures.get(id) {
+                // Only a new poll started after a failed poll can prove
+                // ordering within one second. Passive input has no such proof.
+                let retry = !failure.passive
+                    && self.observed_at == failure.at
+                    && poll.is_some_and(|before| {
+                        before.failures.get(id) == Some(failure)
+                            && before.usage.revision(id) == ledger.usage.revision(id)
+                    });
+                ensure!(
+                    self.observed_at > failure.at || retry,
+                    "observation predates window failure"
+                );
+            }
             usage.observe(
                 pool,
                 id,
@@ -111,23 +128,104 @@ impl Sample {
         }
         ledger.usage = usage;
         for id in self.windows.keys() {
-            ledger.unavailable.remove(id);
+            ledger.clear_window(id);
         }
         Ok(())
     }
 }
 
-pub fn observe(pool: &Pool, state: &Path) -> Result<Value> {
+fn input() -> Result<Vec<u8>> {
     let mut bytes = vec![];
     std::io::stdin()
         .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    let sample = Sample::parse(&bytes)?;
+    Ok(bytes)
+}
+
+pub fn observe(pool: &Pool, state: &Path, withdraw_on_conflict: bool) -> Result<Value> {
+    let sample = Sample::parse(&input()?)?;
     fs::create_dir_all(state)?;
-    change(state, |l| sample.apply(pool, l, now()))?;
+    // Dashboard reports can be structurally valid yet disagree about the
+    // active period. Withdraw the complete source in the same transaction,
+    // retaining newer observations and all previously reserved work.
+    let mut withdrawn = false;
+    change(state, |ledger| {
+        let at = now();
+        if let Err(error) = sample.apply(pool, ledger, at, None) {
+            if !withdraw_on_conflict
+                || !sample.windows.keys().all(|id| {
+                    matches!(pool.windows.get(id), Some(Window::Observed { .. }))
+                        && !collected(pool, id)
+                })
+            {
+                return Err(error);
+            }
+            Unavailable {
+                version: 1,
+                observed_at: sample.observed_at,
+                windows: sample.windows.keys().cloned().collect(),
+            }
+            .apply(ledger, at)?;
+            withdrawn = true;
+        }
+        Ok(())
+    })?;
+    ensure!(!withdrawn, "conflicting observation, source withdrawn");
     Ok(
         json!({"version":1,"observed_at":sample.observed_at,"accepted":sample.windows.keys().collect::<Vec<_>>()}),
     )
+}
+
+impl Unavailable {
+    fn fresh(&self, at: u64) -> Result<()> {
+        ensure!(
+            self.observed_at <= at && at - self.observed_at <= 30,
+            "stale or future failure"
+        );
+        Ok(())
+    }
+
+    fn apply(&self, ledger: &mut Ledger, at: u64) -> Result<()> {
+        self.fresh(at)?;
+        for id in &self.windows {
+            ensure!(
+                ledger
+                    .usage
+                    .observed_at(id)
+                    .is_none_or(|t| t <= self.observed_at)
+                    && ledger.failures.get(id).is_none_or(
+                        |f| f.at < self.observed_at || (f.at == self.observed_at && !f.passive)
+                    ),
+                "out-of-order failure"
+            );
+        }
+        for id in &self.windows {
+            ledger.block_window(
+                id,
+                MeterFailure {
+                    at: self.observed_at,
+                    passive: true,
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+pub fn unavailable(pool: &Pool, state: &Path) -> Result<Value> {
+    let report: Unavailable = parse(&input()?)?;
+    let mut seen = BTreeSet::new();
+    ensure!(
+        report.version == 1
+            && !report.windows.is_empty()
+            && report.windows.iter().all(|id| seen.insert(id)
+                && matches!(pool.windows.get(id), Some(Window::Observed { .. }))),
+        "expected failure v1 with unique observed windows"
+    );
+    report.fresh(now())?;
+    fs::create_dir_all(state)?;
+    change(state, |ledger| report.apply(ledger, now()))?;
+    Ok(json!({"version":1,"observed_at":report.observed_at,"unavailable":report.windows}))
 }
 
 fn fetch(c: &Collector) -> Result<Sample> {
@@ -145,37 +243,57 @@ fn fetch(c: &Collector) -> Result<Sample> {
     Ok(sample)
 }
 
-/// Poll up to four sources concurrently outside the lock. A failed refresh
-/// blocks exactly those windows until a new valid sample arrives.
+// Snapshot just before launching this command. Commit as soon as it finishes
+// so a slow peer cannot keep a failed window spendable or age out a reading.
+fn poll(pool: &Pool, state: &Path, collector: &Collector) -> Result<bool> {
+    let before = Ledger::load(state)?;
+    let sample = std::panic::catch_unwind(|| fetch(collector))
+        .ok()
+        .and_then(Result::ok);
+    let mut applied = false;
+    change(state, |ledger| {
+        let at = now();
+        applied = sample.is_some_and(|s| s.apply(pool, ledger, at, Some(&before)).is_ok());
+        if !applied {
+            for key in &collector.windows {
+                // Preserve any result committed while this poll was running.
+                // Worker reservations do not advance the observation revision.
+                if before.usage.revision(key) == ledger.usage.revision(key)
+                    && before.failures.get(key) == ledger.failures.get(key)
+                    && ledger.failures.get(key).is_none_or(|f| f.at < at)
+                {
+                    ledger.block_window(key, MeterFailure { at, passive: false });
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(applied)
+}
+
+/// Poll up to four sources concurrently. Each source commits all its windows
+/// together, and the capacity lock never spans a command or a thread join.
 pub fn refresh(pool: &Pool, state: &Path) -> Result<Map<bool>> {
     let mut outcomes = Map::new();
     if pool.collectors.is_empty() {
         return Ok(outcomes);
     }
     fs::create_dir_all(state)?;
-    let mut samples = vec![];
     for chunk in pool.collectors.iter().collect::<Vec<_>>().chunks(4) {
-        thread::scope(|scope| {
+        thread::scope(|scope| -> Result<()> {
             let threads: Vec<_> = chunk
                 .iter()
-                .map(|&(id, c)| (id, c, scope.spawn(move || fetch(c))))
+                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, c))))
                 .collect();
-            for (id, c, h) in threads {
-                samples.push((id, c, h.join().ok().and_then(Result::ok)));
+            for (id, h) in threads {
+                let applied = h
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("collector panicked"))??;
+                outcomes.insert(id.clone(), applied);
             }
-        });
+            Ok(())
+        })?;
     }
-    change(state, |ledger| {
-        let at = now();
-        for (id, c, sample) in samples {
-            let applied = sample.is_some_and(|s| s.apply(pool, ledger, at).is_ok());
-            if !applied {
-                ledger.unavailable.extend(c.windows.iter().cloned());
-            }
-            outcomes.insert(id.clone(), applied);
-        }
-        Ok(())
-    })?;
     Ok(outcomes)
 }
 
@@ -193,7 +311,7 @@ pub fn usage(pool: &Pool, state: &Path, collect: bool) -> Result<Value> {
         let expired=g.expires_at.is_some_and(|t|t<=at);
         (id.clone(),json!({"billing":g.billing,"windows":g.windows,"used":used,"limit":g.limit,
             "remaining":if expired{0}else{g.limit.saturating_sub(used)},"active":active,"slots":g.slots,
-            "expires_at":g.expires_at,"expired":expired}))
+            "expires_at":g.expires_at,"expired":expired,"paused_until":ledger.paused_until(id,at)}))
     }).collect();
     let status = if collectors.values().all(|ok| *ok) {
         "ok"
@@ -211,25 +329,31 @@ pub fn usage(pool: &Pool, state: &Path, collect: bool) -> Result<Value> {
 pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()> {
     let mut seen = BTreeSet::new();
     for source in names {
-        let provider = if source == "codex-dual" {
-            "codex"
-        } else {
-            source.as_str()
+        let provider = match source.as_str() {
+            "codex-dual" => "codex",
+            "claude-web" => "claude",
+            other => other,
         };
         ensure!(
             seen.insert(provider),
             "choose a single tracking profile per provider"
         );
-        let mut command = vec![
-            "python3".into(),
-            "-I".into(),
-            script
-                .to_str()
-                .ok_or_else(|| anyhow::anyhow!("expected UTF-8 path"))?
-                .into(),
-            provider.to_owned(),
-            "--fetch".into(),
-        ];
+        let mut command = vec!["python3".into(), "-I".into()];
+        let mut env = vec!["HOME".into()];
+        if provider == "glm" {
+            command.push(
+                script
+                    .with_file_name("glm_usage.py")
+                    .to_str()
+                    .context("expected UTF-8 path")?
+                    .into(),
+            );
+            env = vec!["ZAI_CODING_PLAN_KEY".into()];
+        } else {
+            command.push(script.to_str().context("expected UTF-8 path")?.into());
+            command.push(provider.to_owned());
+        }
+        command.push("--fetch".into());
         let mut windows = vec![];
         let mut map = |source: &str, id: &str| {
             windows.push(id.to_owned());
@@ -257,20 +381,36 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
             }
             "claude" => {
                 // Claude sends limits passively on its status line.
-                map("five_hour", "claude-short");
+                if source != "claude-web" {
+                    map("five_hour", "claude-short");
+                }
                 map("seven_day", "claude-week");
             }
+            "glm" => {
+                map("5h", "glm-short");
+                map("weekly", "glm-week");
+            }
+            // Passive meters are fed by the dashboard bridge. Dedicated
+            // product quotas must not constrain unrelated general workers.
+            "grok" => map("weekly", "grok-week"),
+            "openai" => map("credit", "openai-grant"),
+            "anthropic" => map("credit", "anthropic-grant"),
+            "duet" => {
+                map("Claude Duet credit", "duet-week");
+                map("24-hour limit", "duet-day");
+            }
+            "fable" => map("Claude Fable", "fable"),
             _ => anyhow::bail!("unknown tracking profile"),
         }
         if let Some(group) = pool.groups.get_mut(provider) {
             group.windows = windows.clone();
         }
-        if provider != "claude" {
+        if matches!(provider, "codex" | "agy" | "glm") {
             pool.collectors.insert(
                 provider.into(),
                 Collector {
                     command,
-                    env: vec!["HOME".into()],
+                    env,
                     windows,
                 },
             );
@@ -282,6 +422,55 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn same_second_recovery_requires_a_poll_started_after_a_collector_failure() -> Result<()> {
+        let pool: Pool = serde_json::from_value(json!({
+            "version":1,"groups":{},"resources":{},"actions":{},"default":"test",
+            "windows":{"one":{"kind":"observed","limit":10,"max_age_seconds":60}}
+        }))?;
+        let sample = Sample::parse(br#"{"version":1,"observed_at":100,"windows":{"one":{"remaining_bps":5000,"reset_at":200}}}"#)?;
+        let mut ledger = Ledger::default();
+        let before_failure = ledger.clone();
+        ledger.block_window(
+            "one",
+            MeterFailure {
+                at: 100,
+                passive: false,
+            },
+        );
+        assert!(sample.apply(&pool, &mut ledger, 100, None).is_err());
+        assert!(
+            sample
+                .apply(&pool, &mut ledger, 100, Some(&before_failure))
+                .is_err()
+        );
+        let retry = ledger.clone();
+        sample.apply(&pool, &mut ledger, 100, Some(&retry))?;
+        // Success followed by another failure can recreate an identical
+        // timestamp. A poll started before that success cannot clear it.
+        ledger.block_window(
+            "one",
+            MeterFailure {
+                at: 100,
+                passive: false,
+            },
+        );
+        assert!(sample.apply(&pool, &mut ledger, 100, Some(&retry)).is_err());
+        let latest = ledger.clone();
+        sample.apply(&pool, &mut ledger, 100, Some(&latest))?;
+        let unavailable = Unavailable {
+            version: 1,
+            observed_at: 100,
+            windows: vec!["one".into()],
+        };
+        assert!(unavailable.fresh(131).is_err());
+        unavailable.apply(&mut ledger, 130)?;
+        let after = ledger.clone();
+        assert!(sample.apply(&pool, &mut ledger, 130, Some(&after)).is_err());
+        assert!(ledger.unavailable.contains("one"));
+        Ok(())
+    }
+
     #[test]
     fn no_duplicate_window_can_override_a_zero_balance() {
         let raw=br#"{"version":1,"observed_at":100,"windows":{"one":{"remaining_bps":0,"reset_at":110},"one":{"remaining_bps":10000,"reset_at":110}}}"#;

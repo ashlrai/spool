@@ -10,6 +10,36 @@ NOW = int(datetime.datetime(2030, 1, 1, 12, tzinfo=ZONE).timestamp())
 
 
 class Dashboard(unittest.TestCase):
+    def test_no_rollover_during_ambiguous_reset_minute(self):
+        for label in ("Resets Tuesday 12:00 PM", "Resets at 12:00 PM"):
+            self.assertEqual(D["next_reset"](label, ZONE, NOW - 1), NOW)
+            for second in (0, 1, 59):
+                with self.assertRaises(ValueError):
+                    D["next_reset"](label, ZONE, NOW + second)
+        self.assertEqual(
+            D["next_reset"]("Resets Tuesday 12:00 PM", ZONE, NOW + 60),
+            NOW + 7 * 86400,
+        )
+
+    def test_grok_included_plan_reset_is_distinct_from_api_credit(self):
+        def read(value, reset="Resets Jan 7, 2030 (UTC)"):
+            return D["normalize"](
+                "grok", [["weekly", value, reset]], ZONE, NOW, ["weekly=plan"]
+            )["windows"]["plan"]
+
+        self.assertEqual(read("100% used")["remaining_bps"], 0)
+        self.assertEqual(read("1% used")["remaining_bps"], 9900)
+        self.assertEqual(
+            read("1% used")["reset_at"],
+            int(datetime.datetime(2030, 1, 7, tzinfo=ZoneInfo("UTC")).timestamp()),
+        )
+        for other in ("1% remaining", "$0.00 / $10 USD used", "101% used"):
+            with self.assertRaises(ValueError):
+                read(other)
+        for invalid in ("Jan 1, 2030 (UTC)", "Jan 9, 2030 (UTC)", "Jan 7, 2030 (EST)"):
+            with self.assertRaises(ValueError):
+                read("1% used", "Resets " + invalid)
+
     def test_claude_three_independent_meters(self):
         rows = [
             ["This week", "36.123% used", "Resets Thursday 6:00 PM"],

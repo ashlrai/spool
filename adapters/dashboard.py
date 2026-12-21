@@ -73,6 +73,8 @@ def next_reset(line, zone, now):
         if day and day not in (date.strftime("%A"), date.strftime("%a")):
             continue
         reset = timestamp(datetime.combine(date, clock), zone)
+        # A minute-only label cannot distinguish a pending reset from a stale one.
+        require(reset // 60 != now // 60)
         if reset > now:
             return reset
     raise ValueError()
@@ -125,6 +127,17 @@ def normalize(source, rows, zone, now, mappings, grant=None):
         if source == "claude":
             ((_, value, reset),) = [row for row in rows if row[0] == key]
             bps, end = claude_meter(value), next_reset(reset, zone, now)
+        elif source == "grok":
+            require(key == "weekly" and len(rows) == 1)
+            label, value, reset = rows[0]
+            require(label == "weekly" and value.endswith("% used"))
+            match = re.fullmatch(
+                r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset
+            )
+            require(match)
+            end = date_time(match[1], ZoneInfo("UTC"))
+            require(now < end <= now + 7 * 86400)
+            bps = claude_meter(value)
         else:
             require(key == "credit" and source in ("openai", "anthropic"))
             bps, end = grants(source, rows, zone, now, grant)

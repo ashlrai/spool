@@ -1,7 +1,13 @@
 //! Offline scheduler checks. Each fixture uses one account ledger and a
 //! separate working directory for every mission.
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 const WORKER: &str = r#"
 from pathlib import Path
@@ -21,8 +27,23 @@ if (root / "barrier").exists():
         if time.monotonic() >= deadline:
             sys.exit(3)
         time.sleep(0.01)
-if req["goal"] == "uncertain":
+if req["goal"] == "independent" and (root / "hold").exists():
+    (root / "holding").touch()
+    deadline = time.monotonic() + 6
+    while (root / "hold").exists():
+        if time.monotonic() >= deadline:
+            sys.exit(3)
+        time.sleep(0.01)
+retry_reader = req["goal"] == "reader-pause" and req["role"] == "reader"
+if (name == "a" and req["goal"].startswith("pause")) or (retry_reader and not (root / "tried").exists()):
+    (root / "tried").touch()
+    active.rmdir()
+    print('{"version":1,"status":"quota_paused"}')
+    sys.exit(75)
+if req["goal"] in ("uncertain", "pause-lost") and req["role"] == "writer":
     sys.exit(4)
+if req["goal"].startswith("pause") and req["role"] == "writer":
+    assert req["briefs"] == ["reviewed"]
 edits = {}
 if req["role"] == "writer":
     edits["code"] = "wrong" if req["goal"] == "failed" else "fixed"
@@ -134,6 +155,95 @@ impl Batch {
         serde_json::from_slice(&fs::read(self.root().join(".spool/capacity.json")).unwrap())
             .unwrap()
     }
+
+    fn with_passive_window(spec: &[(&str, &str)]) -> Self {
+        let batch = Self::new(spec);
+        let path = batch.root().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let observed = json!({"kind":"observed","limit":1,"max_age_seconds":5});
+        pool["windows"] = json!({"dashboard":observed,"other":observed});
+        pool["groups"]["paid"]["windows"] = json!(["dashboard"]);
+        // Only the unrelated window is polled. The dashboard is passive.
+        let collector = r#"
+from pathlib import Path
+import json, sys, time
+with Path(sys.argv[1]).open("a") as log:
+    print("polled", file=log)
+now = int(time.time())
+print(json.dumps(dict(version=1, observed_at=now,
+    windows=dict(other=dict(remaining_bps=10000, reset_at=now + 3600)))))
+"#;
+        pool["collectors"] = json!({"source":{"windows":["other"],
+            "command":["python3","-I","-S","-c",collector,batch.root().join("polls")]}});
+        fs::write(path, pool.to_string()).unwrap();
+        batch
+    }
+
+    fn waiting_report(&self) -> Value {
+        let path = self.root().join(".spool/batches/tasks/report.json");
+        let start = Instant::now();
+        while !path.exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "no waiting report"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    fn handoff(ids: &[&str]) -> Self {
+        let spec: Vec<_> = ids.iter().map(|&id| (id, "")).collect();
+        let batch = Self::with_passive_window(&spec);
+        let path = batch.root().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        // The first writer consumes the last shared unit, then explicitly
+        // reports a quota stop. Only the unfinished writer can move.
+        pool["groups"]["shared"]["billing"] = json!("subscription");
+        pool["default"] = json!("team");
+        fs::write(path, pool.to_string()).unwrap();
+        for id in ids {
+            let path = batch.root().join("queue").join(id).join("m.json");
+            let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            m["budget"] = json!(3);
+            m["allow_resources"] = match *id {
+                "independent" => json!(["b"]),
+                "pause" => json!(["alias", "a", "credit"]),
+                _ => json!(["alias", "a", "b"]),
+            };
+            fs::write(path, m.to_string()).unwrap();
+        }
+        batch
+    }
+
+    fn observe(&self, window: &str, reset: u64) {
+        self.observe_at(window, reset, now());
+    }
+
+    fn observe_at(&self, window: &str, reset: u64, at: u64) {
+        let path = self.root().join("sample.json");
+        let sample = json!({"version":1,"observed_at":at,
+            "windows":{(window):{"remaining_bps":10000,"reset_at":reset}}});
+        fs::write(&path, sample.to_string()).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.root())
+            .arg("observe")
+            .stdin(fs::File::open(path).unwrap())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
 }
 
 #[test]
@@ -260,10 +370,151 @@ fn policy_and_job_pins_are_exclusive() {
     fs::write(batch.root().join("policy.json"), policy.to_string()).unwrap();
     let flags = ["--policy", "policy.json"];
     batch.run(&flags, 2);
+    batch.run(&["--all-in"], 2);
     batch.jobs[0].as_object_mut().unwrap().remove("action");
+    batch.run(&["--all-in", "--policy", "policy.json"], 2);
+    assert!(!batch.root().join(".spool").exists());
     let result = batch.run(&flags, 0);
     assert_eq!(result["jobs"][0]["action"], "b");
     assert_eq!(batch.calls(), "b writer\n");
+}
+
+#[test]
+fn all_in_plan_is_offline_and_immediate_handoff_keeps_the_initial_route() {
+    let batch = Batch::handoff(&["pause-local"]);
+    let plan = batch.run(&["--all-in", "--plan"], 0);
+    assert_eq!(plan["jobs"][0]["action"], "team");
+    assert_eq!(plan["projected_units"], 2);
+    assert!(!batch.root().join(".spool").exists());
+    assert!(!batch.root().join("polls").exists());
+    assert!(!batch.root().join("calls").exists());
+    let done = batch.run(&["--all-in"], 0);
+    assert_eq!(done["batch_sha256"], plan["batch_sha256"]);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["units"], 3);
+    assert_eq!(done["jobs"][0]["action"], "team");
+    assert_eq!(done["jobs"][0]["all_in"], true);
+    batch.run(&["--resume"], 2);
+    batch.run(&["--resume", "--all-in"], 0);
+    assert_eq!(batch.calls(), "alias reader\na writer\nb writer\n");
+    assert_eq!(batch.ledger()["spent"], json!({"shared":2,"other":1}));
+    assert_eq!(
+        fs::read_to_string(batch.root().join("polls")).unwrap(),
+        "polled\n"
+    );
+}
+
+#[test]
+fn all_in_resume_only_funds_the_unfinished_writer_when_capacity_returns() {
+    let batch = Batch::handoff(&["pause"]);
+    let first = batch.run(&["--all-in"], 1);
+    assert_eq!(first["status"], "paused");
+    assert_eq!(first["jobs"][0]["status"], "paused");
+    assert_eq!(first["units"], 2);
+    assert_eq!(batch.ledger()["pending"], json!({}));
+    batch.run(&["--resume", "--allow", "subscription,credit"], 2);
+    let again = batch.run(&["--all-in", "--resume"], 1);
+    assert_eq!(again["status"], "paused");
+    assert_eq!(again["units"], 2);
+    assert_eq!(batch.calls(), "alias reader\na writer\n");
+    batch.observe("dashboard", now() + 3600);
+    let done = batch.run(&["--all-in", "--resume"], 0);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["batch_sha256"], first["batch_sha256"]);
+    assert_eq!(done["jobs"][0]["action"], "team");
+    assert_eq!(done["units"], 3);
+    assert_eq!(batch.calls(), "alias reader\na writer\ncredit writer\n");
+    assert_eq!(batch.ledger()["spent"], json!({"shared":2,"paid":1}));
+}
+
+#[test]
+fn paused_child_does_not_block_other_work_and_wakes_on_a_passive_reading() {
+    let batch = Batch::handoff(&["pause", "independent"]);
+    thread::scope(|scope| {
+        let running =
+            scope.spawn(|| batch.run(&["--all-in", "--jobs", "1", "--wait-seconds", "12"], 0));
+        let progress = batch.waiting_report();
+        assert_eq!(progress["status"], "paused");
+        assert_eq!(progress["jobs"][0]["status"], "paused");
+        assert_eq!(progress["jobs"][1]["status"], "verified");
+        assert_eq!(batch.calls(), "alias reader\na writer\nb writer\n");
+        batch.observe("dashboard", now() + 3600);
+        let done = running.join().unwrap();
+        assert_eq!(done["status"], "verified");
+        assert_eq!(done["units"], 4);
+    });
+    assert_eq!(
+        batch.calls(),
+        "alias reader\na writer\nb writer\ncredit writer\n"
+    );
+    assert_eq!(
+        fs::read_to_string(batch.root().join("polls")).unwrap(),
+        "polled\n"
+    );
+    assert_eq!(batch.ledger()["pending"], json!({}));
+}
+
+#[test]
+fn reading_received_during_another_job_is_rechecked_before_it_expires() {
+    let batch = Batch::handoff(&["pause", "independent"]);
+    let hold = batch.root().join("hold");
+    fs::write(&hold, "").unwrap();
+    thread::scope(|scope| {
+        let running =
+            scope.spawn(|| batch.run(&["--all-in", "--jobs", "1", "--wait-seconds", "8"], 0));
+        let start = Instant::now();
+        while !batch.root().join("holding").exists() {
+            assert!(start.elapsed() < Duration::from_secs(6));
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Fresh for five seconds, already available by the first idle wave.
+        batch.observe("dashboard", now() + 3600);
+        fs::remove_file(&hold).unwrap();
+        assert_eq!(running.join().unwrap()["units"], 4);
+    });
+    assert_eq!(
+        batch.calls(),
+        "alias reader\na writer\nb writer\ncredit writer\n"
+    );
+}
+
+#[test]
+fn unfinished_reader_wakes_at_its_own_rollover_while_writer_is_still_fresh() {
+    let batch = Batch::with_passive_window(&[("reader-pause", "")]);
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["windows"]["short"] = json!({"kind":"rolling","seconds":2,"limit":1});
+    pool["groups"]["shared"]["windows"] = json!(["short"]);
+    pool["groups"]["other"]["windows"] = json!(["dashboard"]);
+    pool["default"] = json!("team");
+    pool["actions"] = json!({"team":{"readers":["alias"],"writer":"b"}});
+    fs::write(path, pool.to_string()).unwrap();
+    let mission = batch.root().join("queue/reader-pause/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&mission).unwrap()).unwrap();
+    m["budget"] = json!(3);
+    fs::write(mission, m.to_string()).unwrap();
+    batch.observe("dashboard", now() + 3600);
+    let done = batch.run(&["--all-in", "--wait-seconds", "8"], 0);
+    assert_eq!(done["units"], 3);
+    assert_eq!(batch.calls(), "alias reader\nalias reader\nb writer\n");
+}
+
+#[test]
+fn uncertain_successor_is_never_replayed_on_wait_or_resume() {
+    let batch = Batch::handoff(&["pause-lost"]);
+    for flags in [
+        vec!["--all-in", "--wait-seconds", "1"],
+        vec!["--all-in", "--resume"],
+    ] {
+        let result = batch.run(&flags, 1);
+        assert_eq!(result["status"], "uncertain");
+        assert_eq!(result["units"], 3);
+    }
+    assert_eq!(batch.calls(), "alias reader\na writer\nb writer\n");
+    assert_eq!(
+        batch.ledger()["pending"]["tasks-pause-lost"]["total_units"],
+        3
+    );
 }
 
 #[test]
@@ -350,4 +601,97 @@ fn wait_for_a_rolling_release_never_replays_finished_jobs() {
     assert_eq!(batch.calls(), "a writer\nalias writer\n");
     batch.run(&["--resume", "--wait-seconds", "1"], 0);
     assert_eq!(batch.calls().lines().count(), 2);
+}
+
+#[test]
+fn fresh_passive_reading_wakes_before_expiry_without_repolling_or_replay() {
+    let batch = Batch::with_passive_window(&[("done", "a"), ("waiting", "credit")]);
+    thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            batch.run(
+                &["--allow", "credit", "--refresh", "--wait-seconds", "12"],
+                0,
+            )
+        });
+        let report = batch.waiting_report();
+        assert_eq!(report["jobs"][0]["status"], "verified");
+        assert_eq!(report["jobs"][1]["status"], "blocked");
+        assert_eq!(batch.calls(), "a writer\n");
+        // A normal sleep until the end of the wait would miss this entirely.
+        batch.observe("dashboard", now() + 3600);
+        let finished = running.join().unwrap();
+        assert_eq!(finished["status"], "verified");
+        assert_eq!(finished["units"], 2);
+    });
+    batch.run(&["--resume", "--refresh", "--allow", "credit"], 0);
+    assert_eq!(batch.calls(), "a writer\ncredit writer\n");
+    assert_eq!(batch.ledger()["spent"], json!({"shared":1,"paid":1}));
+    assert_eq!(
+        fs::read_to_string(batch.root().join("polls")).unwrap(),
+        "polled\n"
+    );
+}
+
+#[test]
+fn passive_reading_cannot_supply_a_missing_grant() {
+    let batch = Batch::with_passive_window(&[("denied", "credit")]);
+    thread::scope(|scope| {
+        let running = scope.spawn(|| batch.run(&["--wait-seconds", "2"], 1));
+        batch.waiting_report();
+        batch.observe("dashboard", now() + 3600);
+        let finished = running.join().unwrap();
+        assert_eq!(finished["status"], "blocked");
+        assert_eq!(finished["units"], 0);
+        assert!(
+            finished["jobs"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("--allow credit")
+        );
+    });
+    assert!(!batch.root().join("calls").exists());
+    assert_eq!(batch.ledger()["spent"], json!({}));
+}
+
+#[test]
+fn early_wake_and_unrelated_updates_share_one_wait_budget() {
+    // One grant can fund only the first job. Waking partway through the wait
+    // must leave just its unused portion for the second job.
+    let batch = Batch::with_passive_window(&[("first", "credit"), ("second", "credit")]);
+    let initial = now() - 3;
+    let reset = initial + 3600;
+    batch.observe_at("dashboard", reset, initial);
+    // Start with a previously accepted reading whose five-second TTL has
+    // elapsed. The next valid reading belongs to the same provider period.
+    thread::sleep(Duration::from_secs(2));
+    thread::scope(|scope| {
+        let running = scope.spawn(|| batch.run(&["--allow", "credit", "--wait-seconds", "4"], 1));
+        let first = batch.waiting_report();
+        assert!(
+            first["jobs"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("stale observation")
+        );
+        let start = Instant::now();
+        for _ in 0..6 {
+            batch.observe("other", reset);
+            thread::sleep(Duration::from_millis(250));
+        }
+        assert!(!batch.root().join("calls").exists());
+        batch.observe("dashboard", reset);
+        let finished = running.join().unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(finished["jobs"][0]["status"], "verified");
+        assert_eq!(finished["jobs"][1]["status"], "blocked");
+        assert_eq!(batch.calls(), "credit writer\n");
+        assert!(
+            elapsed >= Duration::from_millis(3500),
+            "wait cut short: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(5700),
+            "wait restarted: {elapsed:?}"
+        );
+    });
 }
