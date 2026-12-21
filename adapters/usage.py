@@ -124,18 +124,26 @@ def codex_limits(data, limit_id):
 
 def codex_window(window, now):
     require_codex_access(window)
+    duration = window.get("windowDurationMins")
+    require(duration is None or (type(duration) is int and duration > 0))
     reset = window["resetsAt"]
     require(type(reset) is int and now < reset <= 253402300799)
-    return remaining_bps(window["usedPercent"]), reset
+    return remaining_bps(window["usedPercent"]), reset, duration
 
 
 def agy_groups(data):
-    require(data["status"] == "SUCCESS")
+    require(data["status"] == "SUCCESS" and "error" not in data)
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
-    require(command["name"] == "usage")
+    require(command["name"] == "usage" and "error" not in command)
     groups = command["data"]["groups"]
     require(isinstance(groups, list))
+    # Select by exact name only after ruling out ambiguous labels.
+    names = set()
+    for group in groups:
+        name = group["name"]
+        require(isinstance(name, str) and name.casefold() not in names)
+        names.add(name.casefold())
     return groups
 
 
@@ -174,14 +182,12 @@ def agy_reading(bucket, disabled, now):
 
 def agy_inventory(data, now):
     groups = agy_groups(data)
-    require(1 <= len(groups) <= 32 and "error" not in data)
-    names = set()
+    require(1 <= len(groups) <= 32)
     rows = []
     for group in groups:
         name = group["name"]
         require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&/-]{0,95}", name))
-        require(name == name.strip() and name.casefold() not in names)
-        names.add(name.casefold())
+        require(name == name.strip())
         disabled = group.get("disabled", False)
         require(type(disabled) is bool)
         buckets = group["buckets"]
@@ -237,11 +243,12 @@ def normalize(data, provider, mappings, limit_id, group, now):
             remaining = remaining_bps(window["used_percentage"])
             reset = window["resets_at"]
         elif provider == "codex":
-            remaining, reset = codex_window(window, now)
+            remaining, reset, duration = codex_window(window, now)
             if alias is not None and source in alias:
+                other, deadline, minutes = codex_window(alias[source], now)
+                require(duration is None or minutes is None or duration == minutes)
                 # A one-second difference should not block a healthy account.
                 # Neither view can grant more time or capacity than the other.
-                other, deadline = codex_window(alias[source], now)
                 remaining, reset = min(remaining, other), min(reset, deadline)
         else:
             # remaining_amount alone gives no denominator for a percentage.

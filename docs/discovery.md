@@ -149,6 +149,34 @@ You can still use `queue discover profile.json --id checks` as a
 standalone producer. Add `--for-seconds` and `--interval-seconds` to
 repeat scans in a separate process. Its summary is returned on exit.
 
+## Share a queue across campaigns
+
+Each `--feed ID=PROFILE` adds a trusted source of work. Give each a stable
+budget ID and reuse it across restarts. You can combine up to eight profiles,
+including one optional `--discover` and `--campaign` pair.
+
+```sh
+spool --pool pool.json queue work --all-in --live --learn --jobs 3 \
+  --feed teams=teams/profile.json --feed meters=meters/profile.json \
+  --for-seconds 3600 --interval-seconds 30
+```
+
+Spool validates all profiles and previous grants before it starts dispatch.
+One scanner rotates among profiles after each submission. Every campaign
+has its own lifetime budget. Each backlog limit counts queued and running
+jobs across the pool. The first campaign to encounter a limit stops
+submitting while the others continue. Identical inputs share a job even
+across campaigns. The duplicate row in a preview names the original
+funding `campaign`.
+
+During a timed shift, finishing a job wakes campaigns waiting for room or
+an active target. Other campaigns keep their usual interval. A slow check
+can delay later checks. The consumer continues dispatching ready jobs.
+Inspect `queue status` for `feeds[ID]` and the optional `discovery` entry.
+The first pass starts at `scanning` with zero completed passes. Final
+reports also include each target's outcome. Use the
+[regression suite example](corpus.md) to try two independent profiles.
+
 ## Guard Spool's own schema
 
 The [schema example](../examples/discover/schema.py) snapshots eight

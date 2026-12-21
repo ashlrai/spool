@@ -166,6 +166,7 @@ Use automatic routing for this comparison.
 | `spool queue retry decoder-42` | Return a held job to the queue after fixing its infrastructure. Pending dispatches prevent retry. |
 | `spool trace q-decoder-42` | Read dispatch, quota, handoff and verification events. |
 | `spool queue patch decoder-42` | Emit a verified Git diff. This output can contain private source. |
+| `spool queue patch decoder-42 --json` | Export the verified replacement text for changed files. Keep this output private too. |
 
 Use `stop --checkpoint` when changing shifts mid-repair. Run it in another
 terminal with the same pool. Check `stop_requested` and `checkpoint` in
@@ -216,7 +217,20 @@ Pass `--discover profile.json --campaign checks` to `queue work`. Without
 `--for-seconds` it checks once before draining. With a duration it runs the
 checks independently of job dispatch and exposes the last pass through
 `queue status`. Budget limits on the profile apply to its own submissions.
-All queue producers share the same account reservations.
+All queue producers share the same account reservations. Repeat
+[`--feed ID=PROFILE`](discovery.md#share-a-queue-across-campaigns) to
+scan several approved profiles on the same shift.
+
+## Consume verified edits
+
+`queue patch ID --json` validates the job and reconstructs the verified
+snapshot before exporting `version` (1), `id`, `input_sha256`,
+`candidate_sha256` and `edits`. The digests identify the frozen input and
+full verified candidate. Each entry in `edits` maps a changed relative
+path to its complete replacement text. A failed, stale or unverified
+receipt cannot export a change. Validate the permitted paths and parse
+the values as untrusted data. The [corpus collector](corpus.md) checks
+each proposed example again before it writes a new seed file.
 
 ## Learn from accepted and rejected edits
 

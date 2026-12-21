@@ -38,14 +38,53 @@ pub struct Options {
     /// Persistent discovery budget ID. Reuse it when restarting a shift.
     #[arg(long, requires = "discover", value_name = "ID")]
     campaign: Option<String>,
-    /// Delay between local checks in a timed shift. Defaults to 30 seconds.
-    #[arg(long,requires="discover",value_parser=clap::value_parser!(u64).range(1..=3600))]
+    /// Add a trusted discovery campaign. Repeat for up to eight total including --discover.
+    #[arg(long, value_name = "ID=PROFILE", value_parser = parse_feed)]
+    feed: Vec<(String, PathBuf)>,
+    /// Delay between scans across all profiles. Defaults to 30 seconds.
+    #[arg(long,value_parser=clap::value_parser!(u64).range(1..=3600))]
     interval_seconds: Option<u64>,
     #[command(flatten)]
     permissions: Permissions,
 }
 
+fn parse_feed(value: &str) -> Result<(String, PathBuf)> {
+    let (id, path) = value.split_once('=').context("expected ID=PROFILE")?;
+    validate_id(id)?;
+    ensure!(!path.is_empty(), "missing feed profile");
+    Ok((id.into(), path.into()))
+}
+
 impl Options {
+    fn profiles(&self) -> Result<Vec<discover::Options>> {
+        let mut ids = BTreeSet::new();
+        let mut profiles = Vec::new();
+        let original = self.campaign.as_ref().zip(self.discover.as_ref());
+        for (id, profile) in original
+            .into_iter()
+            .chain(self.feed.iter().map(|(id, path)| (id, path)))
+        {
+            validate_id(id)?;
+            ensure!(ids.insert(id), "duplicate discovery ID");
+            ensure!(
+                profiles.len() < 8,
+                "expected at most eight discovery campaigns"
+            );
+            profiles.push(discover::Options {
+                id: id.clone(),
+                profile: profile.clone(),
+                plan: false,
+                for_seconds: self.for_seconds,
+                interval_seconds: self.interval_seconds.unwrap_or(30),
+            });
+        }
+        ensure!(
+            !profiles.is_empty() || self.interval_seconds.is_none(),
+            "--interval-seconds requires --feed or --discover"
+        );
+        Ok(profiles)
+    }
+
     fn binding(&self, e: &Entry) -> Result<String> {
         let p = &self.permissions;
         let grants: BTreeSet<_> = p.allow.iter().collect();
@@ -496,6 +535,12 @@ impl Wait {
 
 // Dropping the consumer (including on an early error) must also wake the
 // discovery thread. A failed producer closes admissions while active jobs drain.
+#[derive(Default)]
+struct Signals {
+    cancelled: AtomicBool,
+    released: AtomicBool,
+}
+
 struct Cancel<'a>(&'a AtomicBool);
 impl Drop for Cancel<'_> {
     fn drop(&mut self) {
@@ -504,6 +549,7 @@ impl Drop for Cancel<'_> {
 }
 
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
+    let profiles = opts.profiles()?;
     let meters = meter::QueueMeters::new(pool, &opts.recover_window)?;
     fs::create_dir_all(&queue.dir)?;
     let consumer = {
@@ -521,51 +567,34 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         guard
     };
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
-    let cancelled = AtomicBool::new(false);
-    let producer = match (&opts.discover, &opts.campaign) {
-        (Some(profile), Some(id)) => Some(discover::prepare(
-            queue,
-            pool,
-            pool_path,
-            discover::Options {
-                profile: profile.clone(),
-                id: id.clone(),
-                plan: false,
-                for_seconds: opts.for_seconds,
-                interval_seconds: opts.interval_seconds.unwrap_or(30),
-            },
-            &cancelled,
-            end,
-        )?),
-        _ => None,
-    };
-    let (report, discovery) = thread::scope(|scope| -> Result<_> {
-        let mut scanned = None;
-        // A one-shot drain must see the submissions from its one pass.
-        // During a shift the verifier and scheduler must make progress independently.
-        let background = match producer {
-            Some(p) if opts.for_seconds == 0 => {
-                scanned = Some(p.follow(true)?);
-                None
-            }
-            Some(p) => Some(scope.spawn(|| {
-                let outcome = p.follow(true);
+    let signals = Signals::default();
+    let feeds = discover::prepare(queue, pool, pool_path, profiles, &signals.cancelled, end)?;
+    let (report, mut results) = thread::scope(|scope| -> Result<_> {
+        // A one-shot drain sees one full pass before admitting any work.
+        // During a shift the verifier and scheduler make progress independently.
+        let scan = || discover::follow(feeds, &signals.released, true, opts.campaign.as_deref());
+        let mut scanned = Map::new();
+        let background = if opts.for_seconds == 0 {
+            scanned = scan()?;
+            None
+        } else if opts.discover.is_some() || !opts.feed.is_empty() {
+            Some(scope.spawn(|| {
+                let outcome = scan();
                 if outcome.is_err() {
-                    cancelled.store(true, Ordering::Release);
+                    signals.cancelled.store(true, Ordering::Release);
                 }
                 outcome
-            })),
-            None => None,
+            }))
+        } else {
+            None
         };
-        let cancel = Cancel(&cancelled);
-        let report = consume(queue, pool, pool_path, opts, end, &cancelled, meters);
+        let cancel = Cancel(&signals.cancelled);
+        let report = consume(queue, pool, pool_path, opts, end, &signals, meters);
         drop(cancel);
         if let Some(handle) = background {
-            scanned = Some(
-                handle
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("discovery panicked"))??,
-            );
+            scanned = handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("discovery panicked"))??;
         }
         Ok((report?, scanned))
     })?;
@@ -574,8 +603,11 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     summary["skipped"] = json!(report.skipped);
     summary["status"] = json!(if report.stopping { "stopped" } else { "idle" });
     summary["finished"] = json!(report.finished);
-    if let Some(result) = discovery {
-        summary["discovery"] = result;
+    if let Some(id) = &opts.campaign {
+        summary["discovery"] = results.remove(id).context("missing discovery result")?;
+    }
+    if !results.is_empty() {
+        summary["feeds"] = json!(results);
     }
     Ok(summary)
 }
@@ -592,15 +624,17 @@ fn consume(
     pool_path: &Path,
     opts: &Options,
     end: Instant,
-    cancelled: &AtomicBool,
+    signals: &Signals,
     mut meters: meter::QueueMeters,
 ) -> Result<Drain> {
+    let cancelled = &signals.cancelled;
     let mut stopping = false;
     // Terminal IDs are immutable. Avoid reopening and decoding their
     // receipts twice a second throughout a long-running shift.
     let mut terminal = BTreeSet::new();
     let digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
+    let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());
     let mut meter_keys = Map::new();
     let mut checked = Map::<Wait>::new();
     let mut paused = BTreeSet::new();
@@ -638,6 +672,8 @@ fn consume(
                         queue.replace(&slot.entry, &receipt, None, None)?,
                         "job changed during execution"
                     );
+                    // Notify only after the receipt exposing the free slot is durable.
+                    signals.released.store(true, Ordering::Release);
                     let peer_finished = releases > slot.releases_at_start;
                     if !timed
                         && receipt.status != Status::Uncertain
@@ -813,6 +849,19 @@ fn consume(
                         let Some(task) =
                             prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?
                         else {
+                            // A stale blocked or paused input can release its
+                            // discovery path without freeing a backlog slot.
+                            // Rechecking an unchanged block must not wake a scan.
+                            if watching {
+                                let next = queue.get(&e.id)?;
+                                if next.status != e.status
+                                    && (matches!(e.status, Status::Queued | Status::Running)
+                                        || (next.status == Status::Held
+                                            && next.reason.as_deref() == Some("input_changed")))
+                                {
+                                    signals.released.store(true, Ordering::Release);
+                                }
+                            }
                             continue;
                         };
                         let resume_group = if e.status == Status::Paused && opts.permissions.all_in

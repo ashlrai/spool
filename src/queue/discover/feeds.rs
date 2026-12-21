@@ -1,0 +1,254 @@
+//! A single producer rotates among approved profiles. The consumer never
+//! waits on a checker during a timed shift. Each campaign keeps its own pin,
+//! clean cache and lifetime grants, but contention is pool-wide.
+use super::*;
+
+#[derive(Serialize, Deserialize)]
+pub(in crate::queue) struct Progress {
+    id: String,
+    status: String,
+    counts: Map<u32>,
+    jobs: u32,
+    granted_units: u64,
+    passes: u64,
+    updated_at: u64,
+}
+
+// Only bounded counters reach live queue status. Full findings remain in
+// the originating command, never in a shared progress file.
+#[derive(Default, Serialize, Deserialize)]
+pub(in crate::queue) struct Active {
+    // Keep the original on-disk progress row readable across upgrades.
+    #[serde(flatten)]
+    pub(in crate::queue) discovery: Option<Progress>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub(in crate::queue) feeds: Map<Progress>,
+}
+
+impl Active {
+    fn update(&mut self, original: Option<&str>, row: Progress) {
+        if original == Some(&row.id) {
+            self.discovery = Some(row);
+        } else {
+            self.feeds.insert(row.id.clone(), row);
+        }
+    }
+}
+
+pub(in crate::queue) struct Prepared<'a> {
+    scanner: Scanner<'a>,
+    template: Campaign,
+    cap: Capacity,
+    items: Vec<Value>,
+    passes: u64,
+    ready: bool,
+}
+
+// Preflight every profile and its prior grants before allowing the consumer
+// to accept any work. A bad sibling must not pin a new ID on a failed start.
+pub(in crate::queue) fn prepare<'a>(
+    q: &'a Queue<'a>,
+    pool: &'a Pool,
+    pool_path: &'a Path,
+    profiles: Vec<Options>,
+    cancelled: &'a AtomicBool,
+    deadline: Instant,
+) -> Result<Vec<Prepared<'a>>> {
+    if profiles.is_empty() {
+        return Ok(vec![]);
+    }
+    let preview = profiles[0].plan;
+    let generation = q.stop_generation()?;
+    let mut feeds = vec![];
+    for opts in profiles {
+        validate_id(&opts.id)?;
+        let template = Campaign::load(&opts.profile, pool)?;
+        let cap = Capacity::load(q, &template, &opts.id)?;
+        let scanner = Scanner {
+            q,
+            pool,
+            pool_path,
+            end: (opts.for_seconds != 0).then_some(deadline),
+            opts,
+            cancelled,
+            pin: template.pin.clone(),
+            generation,
+            clean: Default::default(),
+            check_errors: Default::default(),
+            added: vec![],
+        };
+        feeds.push(Prepared {
+            scanner,
+            template,
+            cap,
+            items: vec![],
+            passes: 0,
+            ready: true,
+        });
+    }
+    let dir = q.dir.join("discovery");
+    let _edit = if preview { None } else { Some(q.edit()?) };
+    let mut new = vec![];
+    for feed in &feeds {
+        let path = dir.join(format!("{}.json", feed.scanner.opts.id));
+        if path.try_exists()? {
+            ensure!(
+                read::<String>(&path)? == feed.template.pin,
+                "discovery profile, pool or verifier changed"
+            );
+        } else if !preview {
+            new.push((path, &feed.template.pin));
+        }
+    }
+    for (path, pin) in new {
+        fs::create_dir_all(&dir)?;
+        save(&path, pin)?;
+    }
+    Ok(feeds)
+}
+
+// Give every profile one publication before any profile gets a second.
+// On a tight backlog the next pass starts after the last successful grant.
+fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
+    let mut next = 0;
+    loop {
+        let mut published = false;
+        for i in 0..feeds.len() {
+            let feed = &mut feeds[i];
+            if !feed.ready {
+                continue;
+            }
+            while feed.items.len() < feed.template.targets.len() {
+                if feed.scanner.controls()?.is_some() {
+                    break;
+                }
+                let index = feed.items.len();
+                let mut item = feed.scanner.inspect(&feed.template, index, &mut feed.cap)?;
+                item["target"] = json!(index + 1);
+                let queued = item["state"] == "queued";
+                feed.items.push(item);
+                if queued {
+                    published = true;
+                    next = i + 1;
+                    // Save peers an expensive check. Publication rechecks the
+                    // authoritative snapshot under the edit lock regardless.
+                    let target = feed.template.targets[index].paths().to_owned();
+                    for (j, peer) in feeds.iter_mut().enumerate() {
+                        if i != j {
+                            peer.cap.backlog += 1;
+                            peer.cap.active.extend(target.iter().cloned());
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        if !published {
+            feeds.rotate_left(next);
+            return Ok(());
+        }
+    }
+}
+
+pub(in crate::queue) fn follow(
+    mut feeds: Vec<Prepared<'_>>,
+    released: &AtomicBool,
+    publish_progress: bool,
+    original: Option<&str>,
+) -> Result<Map<Value>> {
+    let mut results = Map::new();
+    let mut active = Active::default();
+    let Some(first) = feeds.first() else {
+        return Ok(results);
+    };
+    let path = first.scanner.q.dir.join("discovery-active.json");
+    if publish_progress {
+        for feed in &feeds {
+            active.update(
+                original,
+                Progress {
+                    id: feed.scanner.opts.id.clone(),
+                    status: "scanning".into(),
+                    counts: Map::new(),
+                    jobs: feed.cap.jobs,
+                    granted_units: feed.cap.granted,
+                    passes: 0,
+                    updated_at: now(),
+                },
+            );
+        }
+        save(&path, &active)?;
+    }
+    let mut wake = Instant::now();
+    let mut refill = false;
+    loop {
+        rotate(&mut feeds)?;
+        let mut paused = false;
+        for feed in feeds.iter_mut().filter(|feed| feed.ready) {
+            let scanner = &feed.scanner;
+            let mut result = scanner.finish(&feed.template, std::mem::take(&mut feed.items))?;
+            feed.passes += 1;
+            result["passes"] = json!(feed.passes);
+            let row = Progress {
+                id: scanner.opts.id.clone(),
+                status: result["status"]
+                    .as_str()
+                    .context("missing scan status")?
+                    .into(),
+                counts: serde_json::from_value(result["counts"].clone())?,
+                jobs: serde_json::from_value(result["jobs"].clone())?,
+                granted_units: serde_json::from_value(result["granted_units"].clone())?,
+                passes: feed.passes,
+                updated_at: now(),
+            };
+            paused |= row.status == "paused";
+            feed.ready = row.counts.contains_key("backlog") || row.counts.contains_key("active");
+            results.insert(row.id.clone(), result);
+            active.update(original, row);
+        }
+        if publish_progress {
+            save(&path, &active)?;
+        }
+        feeds.retain(|f| {
+            !matches!(
+                results[&f.scanner.opts.id]["status"].as_str(),
+                Some("limit" | "expired" | "stopped")
+            )
+        });
+        let Some(first) = feeds.first() else { break };
+        let scanner = &first.scanner;
+        let Some(end) = scanner.end else { break };
+        // Refill only deferred campaigns. A busy queue must neither hammer a
+        // broken sibling's checker nor postpone its ordinary scan forever.
+        if !refill {
+            wake = end.min(Instant::now() + Duration::from_secs(scanner.opts.interval_seconds));
+        }
+        refill = false;
+        let deferred = !paused && feeds.iter().any(|feed| feed.ready);
+        while Instant::now() < wake && scanner.controls()? == paused.then_some("paused") {
+            if deferred && released.load(Ordering::Acquire) {
+                refill = true;
+                break;
+            }
+            thread::sleep(
+                Duration::from_millis(150).min(wake.saturating_duration_since(Instant::now())),
+            );
+        }
+        // A release after this reset either appears in the fresh snapshot or
+        // wakes the next wait. Never poll the whole queue while it stays full.
+        released.store(false, Ordering::Release);
+        for feed in &mut feeds {
+            // Released capacity can unblock a sibling target in this same
+            // profile. Only a new snapshot or an ordinary pass retries errors.
+            if !refill {
+                feed.scanner.check_errors.clear();
+            }
+            feed.ready |= !refill;
+            if feed.ready {
+                feed.template = feed.scanner.reload()?;
+                feed.cap = Capacity::load(feed.scanner.q, &feed.template, &feed.scanner.opts.id)?;
+            }
+        }
+    }
+    Ok(results)
+}

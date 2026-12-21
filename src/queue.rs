@@ -49,7 +49,12 @@ pub enum Command {
     /// Reconsider a held job after resolving the infrastructure problem.
     Retry { id: String },
     /// Export a verified diff against the frozen source snapshot.
-    Patch { id: String },
+    Patch {
+        id: String,
+        /// Emit the verified replacement text for changed files as a JSON object.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(clap::Args)]
@@ -366,10 +371,14 @@ impl Queue<'_> {
         advance::inbox::summarize(self, &mut report)?;
         // The lock, not a leftover report from a previous process, establishes liveness.
         if active
-            && let Ok(progress) =
-                read::<discover::Progress>(&self.dir.join("discovery-active.json"))
+            && let Ok(progress) = read::<discover::Active>(&self.dir.join("discovery-active.json"))
         {
-            report["discovery"] = serde_json::to_value(progress)?;
+            if let Some(row) = progress.discovery {
+                report["discovery"] = json!(row);
+            }
+            if !progress.feeds.is_empty() {
+                report["feeds"] = json!(progress.feeds);
+            }
         }
         Ok(report)
     }
@@ -582,10 +591,26 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
         Command::Cancel { id } => queue.control(&id, false),
         Command::CancelPlan { id } => advance::inbox::cancel(&queue, &id),
         Command::Retry { id } => queue.control(&id, true),
-        Command::Patch { id } => {
+        Command::Patch { id, json } => {
             let e = queue.get(&id)?;
             queue.check_verified(&e)?;
-            patch::emit(state, &queue.path(&id).join("mission.json"), &e.run)?;
+            let mission = queue.path(&id).join("mission.json");
+            if json {
+                // Use the same locked reconstruction as Git export. A consuming
+                // agent needs only the verified changes, never read-only inputs.
+                let (before, mut edits) = patch::verified(state, &mission, &e.run)?;
+                ensure!(
+                    Some(hash(&edits)?) == e.candidate_sha256,
+                    "job candidate changed"
+                );
+                edits.retain(|path, text| before.get(path) != Some(text));
+                ensure!(!edits.is_empty(), "no change to export");
+                return Ok(json!({
+                    "version":1, "id":id, "input_sha256":e.identity.input_sha256,
+                    "candidate_sha256":e.candidate_sha256, "edits":edits
+                }));
+            }
+            patch::emit(state, &mission, &e.run)?;
             Ok(Value::Null)
         }
         cmd => {

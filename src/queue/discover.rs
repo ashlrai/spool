@@ -356,6 +356,12 @@ pub(super) fn reserved(id: &str) -> bool {
         .is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+enum Detection {
+    Clean,
+    Interrupted(&'static str),
+    Finding(Vec<String>),
+}
+
 struct Scanner<'a> {
     q: &'a Queue<'a>,
     pool: &'a Pool,
@@ -366,6 +372,7 @@ struct Scanner<'a> {
     end: Option<Instant>,
     generation: u64,
     clean: std::collections::BTreeMap<usize, String>,
+    check_errors: std::collections::BTreeMap<usize, String>,
     added: Vec<String>,
 }
 
@@ -400,7 +407,7 @@ impl Scanner<'_> {
         )
     }
 
-    fn detect(&self, s: &Snapshot) -> Result<Vec<String>> {
+    fn detect(&self, s: &Snapshot) -> Result<Detection> {
         let engine = Engine {
             pool: self.pool,
             state: self.q.state,
@@ -415,12 +422,15 @@ impl Scanner<'_> {
         );
         let (clean, ids) = engine.assess(&s.files)?;
         if clean {
-            return Ok(vec![]);
+            return Ok(Detection::Clean);
+        }
+        if let Some(reason) = self.controls()? {
+            return Ok(Detection::Interrupted(reason));
         }
         ensure!(!ids.is_empty(), "expected approved diagnostics");
         let (passed, reproduced) = engine.assess(&s.files)?;
         ensure!(!passed && ids == reproduced, "inconsistent diagnostics");
-        Ok(ids)
+        Ok(Detection::Finding(ids))
     }
 
     fn inspect(&mut self, t: &Campaign, index: usize, cap: &mut Capacity) -> Result<Value> {
@@ -429,11 +439,22 @@ impl Scanner<'_> {
         if self.q.path(&job).try_exists()? {
             let e = self.q.get(&job)?;
             ensure!(e.identity == s.identity, "discovery receipt changed");
-            return Ok(json!({"state":"duplicate","job":job,"status":e.status}));
+            let mut row = json!({"state":"duplicate","job":job,"status":e.status});
+            if self.opts.plan {
+                // Duplicate inputs are shared across campaigns. A follow-up
+                // may only claim receipts actually funded by its own profile.
+                let grant: Grant = read(&self.q.path(&job).join("grant.json"))?;
+                ensure!(grant.job == job, "invalid discovery grant");
+                row["campaign"] = json!(grant.id);
+            }
+            return Ok(row);
         }
         let target = &t.targets[index];
         if self.clean.get(&index) == Some(&job) {
             return Ok(json!({"state":"clean"}));
+        }
+        if self.check_errors.get(&index) == Some(&job) {
+            return Ok(json!({"state":"check_error"}));
         }
         // Look up receipts first, then avoid starting costly local checks
         // for work we already know cannot be submitted. Preview checks all.
@@ -443,12 +464,16 @@ impl Scanner<'_> {
             return Ok(json!({"state":reason}));
         }
         let ids = match self.detect(&s) {
-            Ok(ids) if ids.is_empty() => {
+            Ok(Detection::Clean) => {
                 self.clean.insert(index, job);
                 return Ok(json!({"state":"clean"}));
             }
-            Ok(ids) => ids,
-            Err(_) => return Ok(json!({"state":"check_error"})),
+            Ok(Detection::Interrupted(reason)) => return Ok(json!({"state":reason})),
+            Ok(Detection::Finding(ids)) => ids,
+            Err(_) => {
+                self.check_errors.insert(index, job);
+                return Ok(json!({"state":"check_error"}));
+            }
         };
         if self.opts.plan {
             return Ok(json!({"state":"finding","job":job,"diagnostics":ids}));
@@ -500,25 +525,11 @@ impl Scanner<'_> {
         }
     }
 
-    fn scan(&mut self, t: &Campaign) -> Result<Value> {
-        let mut cap = Capacity::load(self.q, t, &self.opts.id)?;
-        let mut items = vec![];
+    fn finish(&self, t: &Campaign, items: Vec<Value>) -> Result<Value> {
         let mut counts = Map::<usize>::new();
-        for index in 0..t.targets.len() {
-            if self.controls()?.is_some() {
-                break;
-            }
-            let mut item = self.inspect(t, index, &mut cap)?;
-            item["target"] = json!(index + 1);
-            *counts
-                .entry(
-                    item["state"]
-                        .as_str()
-                        .context("invalid discovery result")?
-                        .into(),
-                )
-                .or_default() += 1;
-            items.push(item);
+        for item in &items {
+            let state = item["state"].as_str().context("invalid discovery result")?;
+            *counts.entry(state.into()).or_default() += 1;
         }
         let fresh = self.reload()?;
         if self.opts.plan {
@@ -555,120 +566,15 @@ impl Scanner<'_> {
     }
 }
 
+mod feeds;
+pub(super) use feeds::{Active, follow, prepare};
+
 pub(super) fn run(q: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -> Result<Value> {
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
-    prepare(q, pool, pool_path, opts, &AtomicBool::new(false), end)?.follow(false)
-}
-
-#[derive(Serialize, Deserialize)]
-pub(super) struct Progress {
-    id: String,
-    status: String,
-    counts: Map<u32>,
-    jobs: u32,
-    granted_units: u64,
-    passes: u64,
-    updated_at: u64,
-}
-
-pub(super) struct Prepared<'a> {
-    scanner: Scanner<'a>,
-    template: Campaign,
-}
-
-// Check the profile and its persistent authority before allowing a combined
-// consumer to accept any work, including previously queued jobs.
-pub(super) fn prepare<'a>(
-    q: &'a Queue<'a>,
-    pool: &'a Pool,
-    pool_path: &'a Path,
-    opts: Options,
-    cancelled: &'a AtomicBool,
-    deadline: Instant,
-) -> Result<Prepared<'a>> {
-    validate_id(&opts.id)?;
-    let generation = q.stop_generation()?;
-    let end = (opts.for_seconds != 0).then_some(deadline);
-    let template = Campaign::load(&opts.profile, pool)?;
-    let dir = q.dir.join("discovery");
-    let path = dir.join(format!("{}.json", opts.id));
-    if !opts.plan {
-        let _edit = q.edit()?;
-        if !path.try_exists()? {
-            fs::create_dir_all(&dir)?;
-            save(&path, &template.pin)?;
-        }
-    }
-    if path.try_exists()? {
-        ensure!(
-            read::<String>(&path)? == template.pin,
-            "discovery profile, pool or verifier changed"
-        );
-    }
-    let scanner = Scanner {
-        q,
-        pool,
-        pool_path,
-        opts,
-        cancelled,
-        pin: template.pin.clone(),
-        end,
-        generation,
-        clean: Default::default(),
-        added: vec![],
-    };
-    Ok(Prepared { scanner, template })
-}
-impl Prepared<'_> {
-    pub(super) fn follow(self, publish_progress: bool) -> Result<Value> {
-        let Self {
-            mut scanner,
-            mut template,
-        } = self;
-        let q = scanner.q;
-        let generation = scanner.generation;
-        let mut passes = 0u64;
-        loop {
-            let mut result = scanner.scan(&template)?;
-            passes += 1;
-            result["passes"] = json!(passes);
-            if publish_progress {
-                // No paths, prompts, job IDs, diagnostics or raw verifier output.
-                let progress = Progress {
-                    id: scanner.opts.id.clone(),
-                    status: result["status"]
-                        .as_str()
-                        .context("missing scan status")?
-                        .into(),
-                    counts: serde_json::from_value(result["counts"].clone())?,
-                    jobs: serde_json::from_value(result["jobs"].clone())?,
-                    granted_units: serde_json::from_value(result["granted_units"].clone())?,
-                    passes,
-                    updated_at: now(),
-                };
-                save(&q.dir.join("discovery-active.json"), &progress)?;
-            }
-            let Some(end) = scanner.end else {
-                return Ok(result);
-            };
-            if matches!(
-                result["status"].as_str(),
-                Some("limit" | "expired" | "stopped")
-            ) {
-                return Ok(result);
-            }
-            let wake = end.min(Instant::now() + Duration::from_secs(scanner.opts.interval_seconds));
-            let paused = result["status"] == "paused";
-            while Instant::now() < wake
-                && !scanner.cancelled.load(Ordering::Acquire)
-                && q.stop_generation()? == generation
-                && paused == q.paused()?
-            {
-                thread::sleep(
-                    Duration::from_millis(500).min(wake.saturating_duration_since(Instant::now())),
-                );
-            }
-            template = scanner.reload()?;
-        }
-    }
+    let idle = AtomicBool::new(false);
+    let feeds = prepare(q, pool, pool_path, vec![opts], &idle, end)?;
+    follow(feeds, &AtomicBool::new(false), false, None)?
+        .into_values()
+        .next()
+        .context("missing discovery result")
 }

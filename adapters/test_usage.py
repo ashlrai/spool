@@ -294,6 +294,29 @@ time.sleep(10)
             earlier = dict(default, primary=dict(default["primary"], usedPercent=0.00001))
             self.check(dict(both, rateLimits=earlier), *args, short=9999, week=1)
 
+    def test_codex_optional_duration_is_valid_and_agrees_across_views(self):
+        row = {"usedPercent": 10, "resetsAt": RESET}
+        for invalid in (False, True, 0, -1, 300.0, "300"):
+            bad = dict(row, windowDurationMins=invalid)
+            self.reject({"rateLimits": {"primary": bad}}, *CODEX)
+
+        default = {"limitId": "codex", "primary": dict(row, windowDurationMins=300)}
+        named = dict(row, usedPercent=5, resetsAt=RESET + 1)
+        for selector in ((), ("--limit-id", "codex")):
+            for extra in ({}, {"windowDurationMins": None}, {"windowDurationMins": 300}):
+                buckets = {"codex": {"primary": dict(named, **extra)}}
+                self.check(
+                    {"rateLimits": default, "rateLimitsByLimitId": buckets},
+                    *CODEX,
+                    *selector,
+                    short=9000,
+                )
+            for mismatch in (10080, 300.0):
+                buckets = {"codex": {"primary": dict(named, windowDurationMins=mismatch)}}
+                self.reject(
+                    {"rateLimits": default, "rateLimitsByLimitId": buckets}, *CODEX, *selector
+                )
+
     def test_codex_same_id_denial_or_staleness_never_grants_capacity(self):
         primary = {"usedPercent": 0, "resetsAt": RESET}
         healthy = {"limitId": "codex", "primary": primary}
@@ -346,6 +369,24 @@ time.sleep(10)
         self.reject(dict(data, num_turns=False), *AGY)
         data["command"]["name"] = "chat"
         self.reject(data, *AGY)
+
+    def test_agy_inventory_and_collector_reject_conflicting_evidence(self):
+        data = agy()
+        collision = agy()
+        groups = collision["command"]["data"]["groups"]
+        groups.append(dict(groups[-1], name="gemini MODELS", disabled=True))
+        for bad in (
+            dict(data, error={"message": PRIVATE}),
+            dict(data, command=dict(data["command"], error=PRIVATE)),
+            collision,
+        ):
+            self.reject(bad, *AGY)
+            self.reject(bad, *INVENTORY)
+        # An independent disabled group cannot invalidate the selected one.
+        groups[-1]["name"] = "Gemini Models Preview"
+        self.check(collision, *AGY, short=9876)
+        self.assertEqual(self.inventory(collision)[-1]["5h"], {"state": "disabled"})
+        self.reject(collision, "agy", "--group", "gemini models", "--map", "5h=short")
 
     def inventory(self, data, *args):
         before = int(time.time())

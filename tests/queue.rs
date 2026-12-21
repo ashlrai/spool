@@ -220,6 +220,7 @@ fn idempotent_add_and_patch_use_the_frozen_inputs() {
     );
     assert_eq!(q.json(&["status"])["jobs"].as_array().unwrap().len(), 1);
     q.status("repair", "queued", 0);
+    assert!(q.invoke(&["patch", "repair", "--json"], 2).is_empty());
     let path = q.root().join("repair/code");
     fs::write(&path, "subsequent edit\n").unwrap();
     q.invoke(&same, 2);
@@ -228,6 +229,13 @@ fn idempotent_add_and_patch_use_the_frozen_inputs() {
     assert!(q.root().join("a.probed").exists());
     let patch = q.invoke(&["patch", "repair"], 0);
     assert!(patch.contains("-PRIVATE_SOURCE_repair\n+fixed\n"));
+    let entry = q.json(&["status", "repair"]);
+    let export = q.json(&["patch", "repair", "--json"]);
+    assert_eq!(
+        export,
+        json!({"version":1,"id":"repair","input_sha256":entry["input_sha256"],
+            "candidate_sha256":entry["candidate_sha256"],"edits":{"code":"fixed\n"}})
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), "subsequent edit\n");
     fs::write(&path, "PRIVATE_SOURCE_repair\n").unwrap();
     q.invoke(&same, 0);
@@ -239,6 +247,7 @@ fn idempotent_add_and_patch_use_the_frozen_inputs() {
     )
     .unwrap();
     assert!(q.invoke(&["patch", "repair"], 2).is_empty());
+    assert!(q.invoke(&["patch", "repair", "--json"], 2).is_empty());
 }
 
 #[test]

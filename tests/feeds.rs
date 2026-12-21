@@ -1,0 +1,322 @@
+//! Multiple trusted campaigns in one real CLI, with isolated local text checks.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Fixture(tempfile::TempDir);
+
+impl Fixture {
+    fn new() -> Self {
+        let d = Self(tempfile::tempdir().unwrap());
+        let root = d.0.path();
+        d.write(
+            "worker.py",
+            r#"import json, sys
+from pathlib import Path
+name, = json.load(sys.stdin)["writable"]
+with Path(__file__).with_name("calls").open("a") as out:
+    print(name, file=out)
+print(json.dumps({"brief":"fix", "edits":{name:"good"}}))
+"#,
+        );
+        d.write(
+            "check",
+            r#"root=$(dirname "$0")
+echo "$1" >> "$root/checks"
+if [ "$1" = slow ]; then
+    touch "$root/ready"
+    while [ ! -f "$root/release" ]; do sleep 0.05; done
+fi
+case "$1" in noisy*) echo PRIVATE_DIAGNOSTIC; exit 1;; esac
+if [ "$(cat "$1")" = good ]; then exit 0; fi
+echo '{"version":1,"failed":["text"]}'
+exit 1
+"#,
+        );
+        d.write(
+            "pool.json",
+            &json!({"version":1,"default":"solo",
+          "groups":{"cpu":{"slots":1,"limit":12,"billing":"local"}},
+          "resources":{"stub":{"group":"cpu","units":1,"context_bytes":8192,
+              "command":["python3","-I","-S",root.join("worker.py")]}},
+          "actions":{"solo":{"writer":"stub"}}})
+            .to_string(),
+        );
+        d
+    }
+    fn profile(&self, name: &str, files: &[&str], backlog: usize) {
+        for file in files {
+            self.write(file, "PRIVATE_INPUT");
+        }
+        let mission = format!("{name}.mission");
+        self.write(
+            &mission,
+            &json!({"version":1,"family":"text","goal":"Replace the entire file with good.",
+                "root":".","files":files,"writable":files,"verify_files":["check"],
+                "verify":["sh",self.0.path().join("check"),"{file}"],
+                "verify_hints":{"text":"PRIVATE_HINT"},"budget":1,"attempts":1,"timeout_ms":10000
+            })
+            .to_string(),
+        );
+        self.write(
+            name,
+            &json!({"version":1,"mission":mission,"backlog":backlog,
+            "max_jobs":files.len(),"budget":files.len()})
+            .to_string(),
+        );
+    }
+    fn write(&self, path: &str, body: &str) {
+        fs::write(self.0.path().join(path), body).unwrap();
+    }
+    fn exists(&self, path: &str) -> bool {
+        self.0.path().join(path).exists()
+    }
+    fn invoke(&self, args: &[&str], expected: i32) -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.0.path())
+            .arg("queue")
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(!stderr.contains("PRIVATE_") && !stdout.contains("PRIVATE_"));
+        assert_eq!(
+            out.status.code(),
+            Some(expected),
+            "{args:?} {stdout} {stderr}"
+        );
+        if expected == 0 {
+            serde_json::from_str(&stdout).unwrap()
+        } else {
+            Value::Null
+        }
+    }
+    fn checks(&self, file: &str) -> usize {
+        fs::read_to_string(self.0.path().join("checks"))
+            .unwrap()
+            .lines()
+            .filter(|line| *line == file)
+            .count()
+    }
+    fn queue(&self, args: &[&str]) -> Value {
+        self.invoke(args, 0)
+    }
+    fn wait(&self, ready: impl Fn(&Value) -> bool) -> Value {
+        let until = Instant::now() + Duration::from_secs(12);
+        loop {
+            let status = self.queue(&["status"]);
+            if ready(&status) {
+                return status;
+            }
+            assert!(Instant::now() < until, "{status}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[test]
+fn all_authority_is_checked_before_any_checker_or_existing_work() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.profile("two", &["b"], 2);
+    d.queue(&["discover", "two", "--id", "prior"]);
+    fs::remove_file(d.0.path().join("checks")).unwrap();
+    for args in [
+        &["work", "--feed", "a=one", "--feed", "a=two"][..],
+        &[
+            "work",
+            "--discover",
+            "one",
+            "--campaign",
+            "a",
+            "--feed",
+            "a=two",
+        ],
+        &["work", "--feed", "a=one", "--feed", "b=missing"],
+        &["work", "--feed", "a=one", "--feed", "prior=one"],
+        &["work", "--feed", "a="],
+        &["work", "--feed", "no-separator"],
+        &["work", "--interval-seconds", "1"],
+    ] {
+        d.invoke(args, 2);
+    }
+    let mut feeds = vec!["work", "--discover", "one", "--campaign", "a"];
+    for pair in [
+        "b=one", "c=one", "d=one", "e=one", "f=one", "g=one", "h=one", "i=one",
+    ] {
+        feeds.extend(["--feed", pair]);
+    }
+    d.invoke(&feeds, 2);
+    assert!(!d.exists(".spool/queue/discovery/a.json"));
+    assert!(!d.exists("checks") && !d.exists("calls"));
+    assert_eq!(d.queue(&["status"])["counts"], json!({"queued":1}));
+    feeds.truncate(feeds.len() - 2);
+    let eight = d.queue(&feeds);
+    assert_eq!(eight["feeds"].as_object().unwrap().len(), 7);
+    assert_eq!(eight["counts"], json!({"verified":2}));
+}
+
+#[test]
+fn mixed_one_shot_rotates_shares_backlog_and_deduplicates_across_ids() {
+    let d = Fixture::new();
+    d.profile("one", &["a", "later"], 2);
+    d.profile("path=two", &["b"], 2);
+    let args = [
+        "work",
+        "--discover",
+        "one",
+        "--campaign",
+        "original",
+        "--feed",
+        "b=path=two",
+        "--feed",
+        "copy=path=two",
+    ];
+    let first = d.queue(&args);
+    assert_eq!(
+        first["discovery"]["counts"],
+        json!({"queued":1,"backlog":1})
+    );
+    assert_eq!(first["feeds"]["b"]["granted_units"], 1);
+    assert_eq!(first["feeds"]["copy"]["counts"], json!({"duplicate":1}));
+    assert_eq!(first["feeds"]["copy"]["granted_units"], 0);
+    assert_eq!(first["feeds"].as_object().unwrap().len(), 2);
+    assert_eq!(first["counts"], json!({"verified":2}));
+    let again = d.queue(&args);
+    assert_eq!(again["finished"], 1);
+    assert_eq!(again["discovery"]["jobs"], 2);
+    assert_eq!(again["units"], 3);
+    d.write("a", "new revision");
+    let spent = d.queue(&["work", "--feed", "original=one"]);
+    assert_eq!(spent["feeds"]["original"]["status"], "limit");
+    assert_eq!(spent["finished"], 0);
+    assert!(spent.get("discovery").is_none());
+    assert!(d.queue(&["status"]).get("feeds").is_none());
+}
+
+#[test]
+fn timed_feeds_rotate_on_release_without_waiting_an_hour_and_respect_pause() {
+    let d = Fixture::new();
+    d.profile("broken", &["noisy"], 1);
+    d.profile("first", &["noisy-mixed", "a", "last"], 1);
+    d.profile("second", &["b"], 1);
+    d.profile("third", &["c"], 1);
+    d.queue(&["pause"]);
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            d.queue(&[
+                "work",
+                "--jobs",
+                "1",
+                "--for-seconds",
+                "30",
+                "--interval-seconds",
+                "3600",
+                "--feed",
+                "broken=broken",
+                "--feed",
+                "first=first",
+                "--feed",
+                "second=second",
+                "--feed",
+                "third=third",
+            ])
+        });
+        d.wait(|v| v["feeds"]["third"]["status"] == "paused");
+        assert!(!d.exists("checks"));
+        d.queue(&["resume"]);
+        let live = d.wait(|v| v["counts"]["verified"] == 4);
+        assert!(live.get("discovery").is_none());
+        assert_eq!(live["feeds"]["second"]["jobs"], 1);
+        assert_eq!(live["feeds"]["broken"]["passes"], 2);
+        assert_eq!(live["feeds"]["broken"]["status"], "check_error");
+        assert_eq!(d.checks("noisy-mixed"), 1);
+        assert!(live["feeds"]["first"].get("items").is_none());
+        assert_eq!(d.queue(&["stop"])["stop_requested"], true);
+        let result = handle.join().unwrap();
+        assert_eq!(result["finished"], 4);
+        assert_eq!(result["feeds"]["first"]["granted_units"], 2);
+        assert_eq!(result["feeds"]["third"]["status"], "limit");
+    });
+    assert_eq!(
+        fs::read_to_string(d.0.path().join("calls")).unwrap(),
+        "a\nb\nc\nlast\n"
+    );
+}
+
+#[test]
+fn bad_diagnostics_are_isolated_and_stop_during_a_check_closes_all_feeds() {
+    let d = Fixture::new();
+    d.profile("one", &["noisy"], 3);
+    d.profile("two", &["b"], 3);
+    d.profile("three", &["slow"], 3);
+    let result = d.queue(&["work", "--feed", "broken=one", "--feed", "good=two"]);
+    assert_eq!(result["feeds"]["broken"]["status"], "check_error");
+    assert_eq!(result["counts"], json!({"verified":1}));
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            d.queue(&[
+                "work",
+                "--for-seconds",
+                "30",
+                "--discover",
+                "three",
+                "--campaign",
+                "slow",
+                "--feed",
+                "good=two",
+            ])
+        });
+        let live = d.wait(|_| d.exists("ready"));
+        assert_eq!(live["discovery"]["status"], "scanning");
+        assert_eq!(live["feeds"]["good"]["jobs"], 1);
+        assert_eq!(d.queue(&["stop"])["stop_requested"], true);
+        d.write("release", "");
+        let result = handle.join().unwrap();
+        assert_eq!(result["status"], "stopped");
+        assert_eq!(result["discovery"]["status"], "stopped");
+        assert_eq!(result["discovery"]["jobs"], 0);
+        assert_eq!(d.checks("slow"), 1);
+        assert_eq!(result["units"], 1);
+    });
+}
+
+#[test]
+fn a_stale_blocked_job_releases_its_path_before_the_next_interval() {
+    let d = Fixture::new();
+    d.profile("old", &["a"], 1);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(d.0.path().join("old.mission")).unwrap()).unwrap();
+    mission["requires"] = json!(["missing"]);
+    d.write("old.mission", &mission.to_string());
+    let before = d.queue(&["work", "--feed", "stale=old"]);
+    assert_eq!(before["counts"], json!({"blocked":1}));
+    assert!(!d.exists("calls"));
+
+    d.profile("current", &["a"], 1);
+    d.write("a", "revised");
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            d.queue(&[
+                "work",
+                "--feed",
+                "fresh=current",
+                "--for-seconds",
+                "20",
+                "--interval-seconds",
+                "3600",
+            ])
+        });
+        let live = d.wait(|v| v["counts"]["verified"] == 1);
+        assert_eq!(live["counts"], json!({"held":1,"verified":1}));
+        assert_eq!(d.queue(&["stop"])["stop_requested"], true);
+        let result = handle.join().unwrap();
+        assert_eq!(result["units"], 1);
+        assert_eq!(result["feeds"]["fresh"]["jobs"], 1);
+    });
+}
