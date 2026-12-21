@@ -57,7 +57,8 @@ async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active'){
   report.enabled=mode==='active'
   const polls:Operation[]=[]
   const reads:Operation[]=[]
-  const service:{check?:()=>unknown}={}
+  const deviceOps:Extract<Operation,{op:'busDevice'}>[]=[]
+  const service:{check?:()=>unknown; record?:()=>unknown}={}
   const errors:string[]=[]
   page.on('pageerror',e=>errors.push(e.message))
   const block:{pending?:Promise<void>}={}
@@ -70,13 +71,24 @@ async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active'){
     if(frame.token!==token&&frame.token!==other)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
+    if(r.op==='busDevice'){
+      deviceOps.push(r)
+      if(!service.record)throw Error('Unexpected computer link')
+      return service.record()
+    }
     if(r.op==='slackReplies'){
       reads.push(r)
       if(!service.check)throw Error('Unexpected Slack request')
       return service.check()
     }
     if(r.op==='team')return {version:1,pool_sha256:hash,enabled:true,share_all:true,revision:3,
-      agents:report.agents,memories:[],messages:[{id:'local-reply',from:'devin',to:'operator',at:now,reply_to:'three'}]}
+      agents:report.agents,memories:[],messages:[
+        {id:'inbound-local',from:'devin',to:'operator',at:now,reply_to:'three'},
+        {id:'inbound-another-root',from:'devin',to:'operator',at:now,reply_to:'three-other'},
+        {id:'inbound-another-room',from:'claude',to:'operator',at:now,reply_to:'three'},
+        {id:'ordinary',from:'devin',to:'operator',at:now,reply_to:'three'},
+        {id:'inbound-sent',from:'operator',to:'devin',at:now,reply_to:'three'},
+      ]}
     if(r.op!=='bus'){errors.push(r.op);return null}
     polls.push(r)
     if(frame.token===other)return next
@@ -98,7 +110,7 @@ async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active'){
   const events=view.getByRole('region',{name:'Network events'})
   const directory=view.getByRole('complementary',{name:'Network directory'})
   const button=(name:string)=>view.getByRole('button',{name,exact:true})
-  return {report,view,button,events,directory,polls,errors,block,service,reads}
+  return {report,view,button,events,directory,polls,errors,block,service,reads,deviceOps}
 }
 
 test('a focused agent can use both a reported Mac and an observed hosted session, separately from messaging',async({page})=>{
@@ -242,6 +254,63 @@ test('a shared computer appears once and every member can find the same measurem
   expect(errors).toEqual([])
 })
 
+test('editing a hosted computer preserves automatic links and reports a lost update without retrying',async({page})=>{
+  await page.setViewportSize({width:760,height:660})
+  const {report,view,button,directory,service,deviceOps,errors}=await mailbox(page)
+  const id='gb-'+'b'.repeat(32)
+  report.agents.push({id:'grok-bot',role:'agent',provider:'grok',channel:'grok-bot',pending:0},
+    {id,role:'agent',provider:'grok',channel:'grok-bot',pending:0})
+  for(let n=0;n<12;n++)report.agents.push({id:'teammate-'+n,role:'agent',provider:'custom',channel:'mcp',pending:0})
+  report.devices=[{agent:'grok-bot',kind:'hosted',platform:'linux',state:'reported',
+    observed_at:report.as_of,shared_by:[id,'claude'],manual_shared_by:['claude']}]
+  await button('Refresh network').click()
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark')
+  const dialog=view.getByRole('dialog')
+  await directory.getByRole('button',{name:/Edit links for/}).click()
+  const check=(name:string)=>dialog.getByRole('checkbox',{name:'Link '+name,exact:true})
+  await expect(check(id)).toBeChecked()
+  await expect(check(id)).toBeDisabled()
+  await expect(check('claude')).toBeChecked()
+  await expect(button('Review links')).toBeDisabled()
+  await dialog.getByLabel('Find a member').fill('teammate-10')
+  await check('teammate-10').check()
+  await button('Review links').click()
+  await expect(dialog).toContainText('claude, teammate-10')
+  await expect(dialog).not.toContainText(id)
+  await expect(button('Save links')).toBeInViewport()
+  expect(await dialog.locator('.body').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(3)
+  expect(deviceOps).toEqual([])
+  service.record=()=>{throw Error('Private worker detail')}
+  await button('Save links').click()
+  await expect(dialog.getByRole('alert')).toContainText('Change unconfirmed')
+  await expect(dialog).not.toContainText('Private worker detail')
+  await expect(button('Save links')).toBeDisabled()
+  expect(deviceOps).toEqual([{op:'busDevice',poolSha256:report.pool_sha256,head:report.head,
+    link:{kind:'share',owner:'grok-bot',agents:['claude','teammate-10']}}])
+  expect(errors).toEqual([])
+})
+
+test('new network activity invalidates a device review, and pausing disables all link changes',async({page})=>{
+  await page.clock.install()
+  const {report,button,view,deviceOps,errors}=await mailbox(page)
+  await button('Pause view').click()
+  await expect(button('Link computer')).toBeDisabled()
+  await expect(button('Edit links for Devin')).toBeDisabled()
+  await button('Resume').click()
+  await button('Link computer').click()
+  const dialog=view.getByRole('dialog')
+  await dialog.getByRole('checkbox',{name:'Link devin'}).check()
+  await button('Review links').click()
+  await expect(button('Save links')).toBeEnabled()
+  report.head++
+  await page.clock.fastForward(6000)
+  await expect(dialog.getByRole('alert')).toContainText('Network activity changed')
+  await expect(button('Save links')).toBeDisabled()
+  await button('Cancel').click()
+  expect(deviceOps).toEqual([])
+  expect(errors).toEqual([])
+})
+
 test('large sharing lists stay bounded and narrow views distinguish unavailable, zero and stale metrics',async({page})=>{
   await page.setViewportSize({width:760,height:720})
   const {report,directory,button,view,errors}=await mailbox(page)
@@ -358,11 +427,11 @@ test('a delivered Slack thread imports one explicitly selected page at a time an
   expect(reads).toEqual([])
   service.check=()=>{
     delivery.replies=12
-    return {state:'checked',matched:14,more:true,after:'private-cursor',text:'private-body',target:'private-destination'}
+    return {state:'checked',matched:14,imported:11,more:true,after:'private-cursor',text:'private-body',target:'private-destination'}
   }
   await button('Check replies').click()
   const request={op:'slackReplies',poolSha256:report.pool_sha256,id:'three'}
-  await expect(view).toContainText('Page 1 · 14 matched')
+  await expect(view).toContainText('11 new · 14 matched')
   await expect(view).toContainText('More replies available')
   await expect(view).toContainText('12 local replies')
   await expect(view).not.toContainText('private-')
@@ -374,19 +443,23 @@ test('a delivered Slack thread imports one explicitly selected page at a time an
   await expect(view).not.toContainText('private-')
   service.check=()=>{
     delivery.replies=13
-    return {state:'checked',matched:3,more:false}
+    return {state:'checked',matched:3,imported:1,more:false}
   }
   await button('Check next page').click()
-  await expect(view).toContainText('Page 2 · 3 matched')
+  await expect(view).toContainText('1 new · 3 matched')
   await expect(view).toContainText('13 local replies')
   await expect(view).not.toContainText('More replies available')
   await expect(view.getByRole('alert')).toHaveCount(0)
-  await button('Open local inbox').click()
+  await button('Open thread').click()
   const team=page.getByRole('region',{name:'Team workspace'})
+  await expect(team.getByLabel('Local mailbox filter')).toHaveValue('thread')
+  await expect(team.getByRole('button',{name:'Read message inbound-local'})).toBeVisible()
+  await expect(team.getByRole('button',{name:/^Read message /})).toHaveCount(1)
+  await team.getByRole('button',{name:'All replies for me'}).click()
   await expect(team.getByLabel('Local mailbox filter')).toHaveValue('inbox')
-  await expect(team.getByRole('button',{name:'Read message local-reply'})).toBeVisible()
+  await expect(team.getByRole('button',{name:/^Read message /})).toHaveCount(4)
   await expect(team.getByRole('dialog')).toHaveCount(0)
-  expect(reads).toEqual([request,{...request,next:true},{...request,next:true}])
+  expect(reads).toEqual([request,request,request])
   expect(errors).toEqual([])
 })
 
@@ -445,14 +518,54 @@ test('a Slack follow-up points to its root, and an incomplete check cannot becom
   await button('Check replies').click()
   await expect(view.getByRole('alert')).toContainText('Local replies may be incomplete')
   await expect(button('Check next page')).toHaveCount(0)
-  service.check=()=>({state:'checked',matched:15,more:true})
+  service.check=()=>({state:'checked',matched:15,imported:2,more:true})
   await button('Check replies').click()
-  await expect(view).toContainText('Page 1 · 15 matched')
+  await expect(view).toContainText('2 new · 15 matched')
   await expect(button('Check next page')).toBeEnabled()
   await page.clock.fastForward(302000)
-  await expect(view).toContainText('Stale · Page 1')
+  await expect(view).toContainText('Stale · 2 new')
   await expect(button('Check next page')).toBeDisabled()
   await expect(view).not.toContainText('private-')
   expect(reads).toEqual(Array(2).fill({op:'slackReplies',poolSha256:report.pool_sha256,id:root.id}))
+  expect(errors).toEqual([])
+})
+
+test('private page position survives revisiting a thread and a failed page never inflates reply counts',async({page})=>{
+  await page.setViewportSize({width:800,height:660})
+  const {report,view,button,service,reads,errors}=await mailbox(page)
+  const row=report.deliveries[2]
+  Object.assign(row,{replies:1,checked_at:report.as_of-20,more:true})
+  report.mailbox={messages:2045,remaining:3,limit:2048}
+  await button('Refresh network').click()
+  await button('Deliveries 3').click()
+  await expect(view).toContainText('3 of 2,048 spaces left')
+  await expect(view).toContainText('Last checked')
+  await expect(button('Check next page')).toBeEnabled()
+  await button('Open thread').click()
+  const team=page.getByRole('region',{name:'Team workspace'})
+  await expect(team.getByRole('button',{name:/^Read message /})).toHaveCount(1)
+  await expect.poll(()=>team.evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+  await team.getByRole('button',{name:'Deliveries',exact:true}).click()
+  await expect(button('Check next page')).toBeEnabled()
+  expect(reads).toEqual([])
+  for(const [state,message] of [['mailbox_full','No part of the page was imported'],['page_changed','Another reader updated this thread']]){
+    service.check=()=>({state,details:'private-body'})
+    await button('Check next page').click()
+    await expect(view.getByRole('alert')).toContainText(message)
+    await expect(view).toContainText('1 local reply')
+    await expect(view).not.toContainText('private-')
+  }
+  service.check=()=>({state:'checked',matched:1,imported:2,more:false})
+  await button('Check next page').click()
+  await expect(view.getByRole('alert')).toContainText('Local replies may be incomplete')
+  service.check=()=>{
+    row.more=false
+    row.checked_at=report.as_of
+    return {state:'checked',matched:1,imported:0,more:false}
+  }
+  await button('Check next page').click()
+  await expect(view).toContainText('0 new · 1 matched')
+  await expect(button('Check replies')).toBeEnabled()
+  expect(reads).toEqual(Array(4).fill({op:'slackReplies',poolSha256:report.pool_sha256,id:'three'}))
   expect(errors).toEqual([])
 })

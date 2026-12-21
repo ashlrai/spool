@@ -85,7 +85,7 @@ same adapter and tool list.
 | Tool | Access | Inputs and behavior |
 | --- | --- | --- |
 | `spool_team_brief` | Read | Optional `query` of up to 12 short public terms and `offset` from 0 to 512. Returns members, reporting relationships, pending counts and up to 12 ranked active notes. Follow `next_offset` until null. Queries only affect ranking. |
-| `spool_team_inbox` | Read | No inputs. Returns up to 16 pending messages for this member, oldest first, without acknowledging them. |
+| `spool_team_inbox` | Read | Optional `offset` from 0 to 2048 and `revision`. Returns up to 16 pending messages for this member, oldest first, without acknowledging them. |
 | `spool_team_send` | Contribute | `id`, `to`, `text` and optional `reply_to`. Only adds a local record. A channel label such as iMessage never triggers a delivery to another app. |
 | `spool_team_remember` | Contribute | `id` and `text`. Revising your own note requires its current `sha256` in `expect`. |
 | `spool_team_ack` | Contribute | `id` of a local message addressed to this member. |
@@ -93,6 +93,11 @@ same adapter and tool list.
 Call `spool_team_brief` with `{"query":"build windows","offset":0}` to rank
 shared notes. If the team revision changes between pages, start again at
 offset zero.
+
+Call `spool_team_inbox` with `{}` first. If `next_offset` is a number,
+send it as `offset` alongside the returned `revision`. For example, a
+second page might use `{"offset":16,"revision":28}`. A changed revision
+rejects the page. Start again with `{}` to read the current inbox.
 
 IDs are 1–64 ASCII letters, digits, underscores or hyphens, starting with
 a letter or digit. Text must contain meaningful content and fit in 4096

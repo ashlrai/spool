@@ -68,6 +68,7 @@ impl Before {
     }
     pub(in crate::team) fn record(self, team: &mut Team) -> Result<()> {
         let at = now();
+        let messages = team.bus.ordered(&team.messages);
         let bus = &mut team.bus;
         let mut emit =
             |kind: &str, from: Option<&str>, to: Option<&str>, id: Option<&str>| -> Result<()> {
@@ -123,7 +124,7 @@ impl Before {
         {
             emit("memory_forgotten", Some(OPERATOR), None, Some(id))?;
         }
-        for (id, m) in &team.messages {
+        for (id, m) in messages {
             if !self.messages.contains_key(id) {
                 let kind = if m.receipt.is_some() {
                     "reply_verified"

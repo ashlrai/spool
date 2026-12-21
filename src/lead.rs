@@ -6,7 +6,7 @@ use crate::{
     Permissions,
     engine::{Choice, Engine},
     health, meter, overview,
-    spec::{InputSizes, Map, Mission, Pool, hash, identifier, read},
+    spec::{InputSizes, Map, Mission, Pool, hash, identifier},
     store::{Ledger, Record, lock, now, run_dir, save},
     transport::object,
 };
@@ -499,9 +499,12 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
         verifier: Map::new(),
     };
     let binding = snapshot.binding(id, opts.permissions.all_in, opts.permissions.live)?;
-    let record_path = dir.join("record.json");
-    if opts.resume {
-        let saved: Record = history::checkpoint(&record_path)?;
+    let choice = (!opts.resume).then(|| choose(&e)).transpose()?;
+    let record = e.execute_turn(id, choice, &binding, || {
+        if !opts.resume {
+            return save(&snapshot_path, &snapshot);
+        }
+        let saved: Record = history::checkpoint(&dir.join("record.json"))?;
         history::verify_completion(&saved, &dir, &snapshot)?;
         ensure!(
             saved.id == id
@@ -525,27 +528,8 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
         {
             snapshot.refresh(pool, state, &opts, saved.units)?;
         }
-    } else {
-        let choice = choose(&e)?;
-        // Publish the private context alongside its bound plan before there's
-        // any chance of a reservation. Never overwrite somebody else's turn.
-        fs::create_dir_all(dir.parent().unwrap())?;
-        fs::create_dir(&dir).context("run exists, use lead --resume")?;
-        let _guard = lock(&dir.join("lock"))?;
-        save(&snapshot_path, &snapshot)?;
-        e.write_plan(&dir, id, choice, Some(&binding))?;
-    }
-    let record = match e.execute_bound(id, None, Some(&binding)) {
-        Ok(record) => record,
-        Err(err) => {
-            // A lost reply is a held charge, never an invitation to retry.
-            let saved: Record = read(&record_path)?;
-            if saved.status != "uncertain" || saved.batch_sha256.as_ref() != Some(&binding) {
-                return Err(err);
-            }
-            saved
-        }
-    };
+        Ok(())
+    })?;
     let result = receipt(&record, &dir, e.files)?;
     history::save_completion(&record, &dir, &snapshot)?;
     Ok(result)

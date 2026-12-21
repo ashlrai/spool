@@ -121,6 +121,12 @@ enum Action {
     Inbox {
         #[arg(long)]
         agent: String,
+        /// Continue from next_offset in a previous page.
+        #[arg(long, default_value_t=0, value_parser=clap::value_parser!(u16).range(0..=2048))]
+        offset: u16,
+        /// Reject a page if the team changed since the first read.
+        #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
+        revision: Option<u64>,
     },
     /// Answer an operator handoff with the recipient's gated worker.
     Respond(respond::Options),
@@ -251,7 +257,18 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                 team.send(id, from, to, reply_to, text, now())
             })
         }
-        Action::Inbox { agent } => get(pool, state)?.inbox(&agent),
+        Action::Inbox {
+            agent,
+            offset,
+            revision,
+        } => {
+            let t = get(pool, state)?;
+            ensure!(
+                revision.is_none_or(|n| n == t.revision),
+                "inbox changed, restart from the first page"
+            );
+            t.inbox(&agent, offset.into())
+        }
         Action::Respond(options) => respond::run(pool, state, options),
         Action::Work(options) => work::run(pool, state, options),
         Action::Ack { agent, id } => edit(pool, state, None, |team| team.ack(&agent, &id, now())),

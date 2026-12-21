@@ -149,6 +149,7 @@ fn command_and_review_must_be_exact_even_before_a_token_is_present() {
         "post --expect digest",
         "post --sender U0000000000 --expect invalid",
         "replies --after 123",
+        "replies --replay --after 1800000000.000000",
         "replies --after 1800000000.1000000",
         "check --sender U0000000000",
         "replies --after 0000000000.000000",
@@ -281,12 +282,12 @@ if mode == 'large':
     print(token*1024)
     sys.exit()
 if mode == 'stale':
-    print(json.dumps(dict(state='checked', matched=1, more=True, after='1800000000.000003')))
+    print(json.dumps(dict(state='checked', matched=1, imported=0, replay=True, more=True, after='1800000000.000003')))
     sys.exit()
 old_run = subprocess.run
 def local(argv, **kw):
     assert argv[:6] == [sys.argv[2], '--pool', sys.argv[4], 'bus', '--expect-pool', sys.argv[6]]
-    assert argv[6] in ('preview','claim','pending','thread','deliver','receive')
+    assert argv[6] in ('preview','claim','pending','thread','deliver','receive-page')
     assert 'SPOOL_SLACK_TOKEN' not in kw['env']
     assert token not in str(argv) and token.encode() not in kw['input']
     return old_run(argv, **kw)
@@ -407,12 +408,19 @@ sys.exit(fixture['main']())
         assert!(after.ends_with(".100001"));
         assert_eq!(
             first,
-            json!({"state":"checked","matched":1,"more":true,"after":after})
+            json!({"state":"checked","matched":1,"imported":1,"replay":false,"more":true,"after":after})
         );
-        assert_eq!(f.call("replies", "ok", 0), first);
+        assert_eq!(
+            f.call("replies --replay", "ok", 0),
+            json!({"state":"checked","matched":1,"imported":0,"replay":true,"more":true,"after":after})
+        );
+        assert_eq!(
+            f.call("replies", "ok", 0),
+            json!({"state":"checked","matched":0,"imported":0,"replay":false,"more":false,"after":after})
+        );
         assert_eq!(
             f.call(&format!("replies --after {after}"), "ok", 0),
-            json!({"state":"checked","matched":0,"more":false,"after":after})
+            json!({"state":"checked","matched":0,"imported":0,"replay":true,"more":false,"after":after})
         );
         assert_eq!(f.get("bus status")["deliveries"][0]["replies"], 1);
         assert_eq!(f.attempts(), 1);
@@ -457,11 +465,11 @@ sys.exit(fixture['main']())
                 hold("preview_changed")
             );
             let action = format!("post --sender {SENDER} --expect {digest}");
-            let check = format!("replies --after {}", scan["after"].as_str().unwrap());
+            assert_eq!(scan["imported"], 1);
             let delivered = if interrupted {
                 assert_eq!(f.call_for("next", &action, "lost", 1), hold("unavailable"));
                 assert_eq!(f.call_for("next", &action, "ok", 1), hold("local_hold"));
-                assert_eq!(f.call(&check, "ok", 1), hold("local_hold"));
+                assert_eq!(f.call("replies", "ok", 1), hold("local_hold"));
                 assert_eq!(
                     f.get("team inbox --agent operator")["messages"],
                     inbound["messages"]
@@ -477,8 +485,9 @@ sys.exit(fixture['main']())
                 delivered,
                 json!({"version":1,"pool_sha256":f.pool,"id":"next","state":"delivered"})
             );
-            let echo = f.call(&check, "ok", 0);
+            let echo = f.call("replies", "ok", 0);
             assert_eq!(echo["matched"], 1);
+            assert_eq!(echo["imported"], 0);
             assert_eq!(
                 echo["after"],
                 fs::read_to_string(f.root.path().join("runtime/outgoing")).unwrap()

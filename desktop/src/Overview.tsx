@@ -5,7 +5,7 @@ import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
 import { Empty, Host, MetricBar, State, Status, WorkerLabel, WorkerNames, ResourceName } from './ui'
 import { AgentTopology, Topology } from './Topology'
-import type { TopologyReport } from './types'
+import type { InboxThread, TopologyReport } from './types'
 import { useReport } from './useReport'
 
 const Bus=lazy(()=>import('./Bus').then(m=>({default:m.Bus})))
@@ -190,7 +190,8 @@ function Graph({app}:{app:App}){
 export function Agents({app}:{app:App}){
   const s=app.snapshot!
   const [tab,setTab]=useState<'workers'|'routes'|'disabled'|'topology'|'team'|'network'>('workers')
-  const [inbox,setInbox]=useState(false)
+  const [inbox,setInbox]=useState<InboxThread>()
+  const thread=inbox?.session===app.session?.token&&inbox?.pool===s.pool_sha256?inbox:undefined
   const enabled=Object.entries(s.workers).filter(([id,w])=>matches(app.query,id,workerName(id),w.peer||'this computer',w.group,w.channel,w.model,...w.capabilities))
   const configured=Object.entries(s.actions).filter(([,route])=>!!s.workers[route.writer]&&route.readers.every(k=>s.workers[k]))
     .filter(([id,r])=>matches(app.query,id,r.writer,...r.readers))
@@ -202,14 +203,14 @@ export function Agents({app}:{app:App}){
       <button aria-pressed={tab==='workers'} onClick={()=>setTab('workers')}><Users size={14}/>Workers</button>
       <button aria-pressed={tab==='routes'} onClick={()=>setTab('routes')}><GitFork size={14}/>Routes</button>
       <button aria-pressed={tab==='topology'} onClick={()=>setTab('topology')}>Topology</button>
-      <button aria-pressed={tab==='team'} onClick={()=>{setInbox(false);setTab('team')}}>Shared memory</button>
+      <button aria-pressed={tab==='team'} onClick={()=>{setInbox(undefined);setTab('team')}}>Shared memory</button>
       <button aria-pressed={tab==='network'} onClick={()=>setTab('network')}>Network</button>
       <button aria-pressed={tab==='disabled'} onClick={()=>setTab('disabled')}>Disabled</button>
     </div>{tab!=='network'&&tab!=='topology'&&tab!=='team'&&<SearchBox app={app} what="agents"/>}</div>
     {tab==='topology'&&<Graph app={app}/>}
     {tab==='network'&&<Suspense fallback={<p role="status">Loading network…</p>}>
-      <Bus app={app} openInbox={()=>{setInbox(true);setTab('team')}}/></Suspense>}
-    {tab==='team'&&<Suspense fallback={<p role="status">Loading shared memory…</p>}><Team app={app} startInbox={inbox}/></Suspense>}
+      <Bus app={app} openInbox={target=>{setInbox(target);setTab('team')}} initialReceipts={!!thread}/></Suspense>}
+    {tab==='team'&&<Suspense fallback={<p role="status">Loading shared memory…</p>}><Team app={app} thread={thread} back={()=>setTab('network')}/></Suspense>}
     {tab==='workers'&&<div className="workerList">{enabled.map(([id,w])=>{
       const routes=Object.values(s.actions)
       const roles=[routes.some(a=>a.readers.includes(id))?'Reader':'',routes.some(a=>a.writer===id)?'Writer':''].filter(Boolean)

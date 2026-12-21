@@ -2,6 +2,8 @@
 //! response is a durable hold. The network cannot authorize a second send.
 use super::*;
 use crate::spec::unique_map;
+mod pages;
+pub(super) use pages::receive_page;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +25,8 @@ pub(super) struct Delivery {
     external_id: Option<String>,
     #[serde(default, deserialize_with = "unique_map")]
     received: Map<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scan: Option<pages::Scan>,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +165,16 @@ impl Delivery {
     pub fn reply_count(&self) -> usize {
         self.received.len()
     }
+    // Service timestamps stay private. The local receive second alone cannot
+    // order a page where every message arrived in one commit.
+    pub(super) fn reply_order(&self) -> impl Iterator<Item = (&str, (u64, u32))> {
+        self.received.iter().filter_map(|(remote, local)| {
+            if self.transport != "slack" {
+                return None;
+            }
+            Some((local.as_str(), stamp(remote).ok()?))
+        })
+    }
     pub fn valid(&self, id: &str, t: &Team) -> bool {
         t.messages.get(id).is_some_and(|m| {
             m.from == OPERATOR
@@ -170,16 +184,22 @@ impl Delivery {
                     r.transport == self.transport
                         && r.binding(t, id, m).is_ok_and(|v| v == self.digest)
                 })
-        }) && match (&self.external_id, self.delivered) {
-            (Some(remote), Some(at)) => at >= self.submitted && remote_id(&self.transport, remote),
-            (None, None) => self.received.is_empty(),
-            _ => false,
-        } && self.received.iter().all(|(remote, local)| {
-            remote_id(&self.transport, remote)
-                && t.messages.get(local).is_some_and(|m| {
-                    m.from == self.agent && m.to == OPERATOR && m.reply_to.as_deref() == Some(id)
-                })
-        })
+        }) && self.valid_scan(id, t)
+            && match (&self.external_id, self.delivered) {
+                (Some(remote), Some(at)) => {
+                    at >= self.submitted && remote_id(&self.transport, remote)
+                }
+                (None, None) => self.received.is_empty(),
+                _ => false,
+            }
+            && self.received.iter().all(|(remote, local)| {
+                remote_id(&self.transport, remote)
+                    && t.messages.get(local).is_some_and(|m| {
+                        m.from == self.agent
+                            && m.to == OPERATOR
+                            && m.reply_to.as_deref() == Some(id)
+                    })
+            })
     }
 }
 
@@ -260,6 +280,7 @@ pub(super) fn claim(pool: &Pool, state: &Path, id: String, expect: String) -> Re
             delivered: None,
             external_id: None,
             received: Map::new(),
+            scan: None,
         };
         team.bus.deliveries.insert(id, row);
         Ok(true)
@@ -275,122 +296,158 @@ pub(super) fn observe(
     data: Observation,
     inbound: bool,
 ) -> Result<Value> {
-    let mut local_id = id.clone();
-    let mut echo = false;
+    let mut out = Value::Null;
     edit(pool, state, None, |t| {
-        let m = t.messages.get(&id).context("unknown message")?;
-        let target_thread = thread_parent(t, m)?.map(|r| r.remote.to_owned());
-        if inbound {
-            ensure!(
-                target_thread.is_none(),
-                "read replies from the original delivery"
-            );
-            // A thread read includes our own responses. A known response
-            // remains one outbound delivery, never a new inbound message.
-            if let Some(sent) = own_response(t, &id, &expect, &data)? {
-                local_id = sent;
-                echo = true;
-                return Ok(false);
-            }
-        }
-        ensure!(
-            !t.bus.deliveries.iter().any(|(key, d)| key != &id
-                && (d.external_id.as_ref() == Some(&data.external_id)
-                    || d.received.contains_key(&data.external_id))
-                && t.bus
-                    .routes
-                    .get(&d.agent)
-                    .is_some_and(|r| r.transport == data.transport
-                        && r.workspace == data.workspace
-                        && r.target == data.target)),
-            "service message already bound to another delivery"
-        );
-        let route = t.bus.routes.get_mut(&m.to).context("missing route")?;
-        let d = t
-            .bus
-            .deliveries
-            .get_mut(&id)
-            .context("no submitted delivery")?;
-        ensure!(
-            d.digest == expect
-                && route.transport == data.transport
-                && route.workspace == data.workspace
-                && route.target == data.target
-                && remote_id(&d.transport, &data.external_id),
-            "receipt does not match the pinned route"
-        );
-        let at = now();
-        if d.transport == "slack" {
-            // Slack timestamps have exact microsecond precision. Keep both
-            // fields as integers so adjacent messages cannot round together.
-            let stamp = |id: &str| -> Result<(u64, u32)> {
-                let (s, f) = id.split_once('.').context("invalid Slack timestamp")?;
-                Ok((s.parse()?, f.parse()?))
-            };
-            let sent = stamp(&data.external_id)?;
-            ensure!(
-                sent.0 >= d.submitted && sent.0 <= at.saturating_add(30),
-                "service receipt outside this submission"
-            );
-            if inbound {
-                ensure!(
-                    sent > stamp(d.external_id.as_deref().context("waiting for delivery")?)?,
-                    "reply must follow the root"
-                );
-            } else if let Some(root) = &target_thread {
-                ensure!(sent > stamp(root)?, "thread response precedes its root");
-            }
-        }
-        if inbound {
-            ensure!(
-                t.share_all
-                    && d.external_id.is_some()
-                    && data.thread == d.external_id
-                    && data.thread.as_ref() != Some(&data.external_id)
-                    && text_ok(&data.text),
-                "only a reply in the delivered thread can enter this mailbox"
-            );
-            if let Some(old) = d.received.get(&data.external_id) {
-                ensure!(t.messages[old].text == data.text, "reply changed");
-                local_id = old.clone();
-                return Ok(false);
-            }
-            local_id = format!(
-                "inbound-{}",
-                &hash(&("incoming-v1", &d.digest, &data.external_id))?[..48]
-            );
-            ensure!(
-                !t.messages.contains_key(&local_id),
-                "incoming identity conflict"
-            );
-            let msg = Message {
-                from: m.to.clone(),
-                to: OPERATOR.into(),
-                at,
-                acknowledged_at: None,
-                reply_to: Some(id),
-                text: data.text,
-                receipt: None,
-            };
-            d.received.insert(data.external_id, local_id.clone());
-            t.messages.insert(local_id.clone(), msg);
-        } else {
-            ensure!(
-                data.thread == target_thread && data.text == m.text,
-                "published message did not match"
-            );
-            if let Some(known) = &d.external_id {
-                ensure!(known == &data.external_id, "conflicting service receipt");
-                return Ok(false);
-            }
-            d.delivered = Some(at);
-            d.external_id = Some(data.external_id);
-        }
-        route.checked_at = Some(at);
-        Ok(true)
+        let applied = apply(t, &id, &expect, data, inbound, now())?;
+        out = json!({"version":1,"pool_sha256":t.pool_sha256,"id":applied.id,
+            "state":if applied.incoming {"received"} else {"delivered"}});
+        Ok(applied.changed)
     })?;
-    Ok(json!({"version":1,"pool_sha256":hash(pool)?,"id":local_id,
-        "state":if inbound && !echo {"received"}else{"delivered"}}))
+    Ok(out)
+}
+
+// Keep the integer and microsecond components separate. A float can
+// collapse two adjacent service IDs into the same pagination boundary.
+fn stamp(id: &str) -> Result<(u64, u32)> {
+    ensure!(remote_id("slack", id), "invalid Slack timestamp");
+    let (s, f) = id.split_once('.').context("invalid Slack timestamp")?;
+    Ok((s.parse()?, f.parse()?))
+}
+
+struct Applied {
+    id: String,
+    incoming: bool,
+    changed: bool,
+}
+
+// A single bridge observation and each row in a page use exactly the same
+// route checks, duplicate rules and outgoing-echo recognition.
+fn apply(
+    t: &mut Team,
+    id: &str,
+    expect: &str,
+    data: Observation,
+    inbound: bool,
+    at: u64,
+) -> Result<Applied> {
+    let m = t.messages.get(id).context("unknown message")?;
+    let target_thread = thread_parent(t, m)?.map(|r| r.remote.to_owned());
+    if inbound {
+        ensure!(
+            target_thread.is_none(),
+            "read replies from the original delivery"
+        );
+        // A thread read includes our own responses. A known response
+        // remains one outbound delivery, never a new inbound message.
+        if let Some(sent) = own_response(t, id, expect, &data)? {
+            return Ok(Applied {
+                id: sent,
+                incoming: false,
+                changed: false,
+            });
+        }
+    }
+    ensure!(
+        !t.bus.deliveries.iter().any(|(key, d)| key != id
+            && (d.external_id.as_ref() == Some(&data.external_id)
+                || d.received.contains_key(&data.external_id))
+            && t.bus
+                .routes
+                .get(&d.agent)
+                .is_some_and(|r| r.transport == data.transport
+                    && r.workspace == data.workspace
+                    && r.target == data.target)),
+        "service message already bound to another delivery"
+    );
+    let route = t.bus.routes.get_mut(&m.to).context("missing route")?;
+    let d = t
+        .bus
+        .deliveries
+        .get_mut(id)
+        .context("no submitted delivery")?;
+    ensure!(
+        d.digest == expect
+            && route.transport == data.transport
+            && route.workspace == data.workspace
+            && route.target == data.target
+            && remote_id(&d.transport, &data.external_id),
+        "receipt does not match the pinned route"
+    );
+    if d.transport == "slack" {
+        let sent = stamp(&data.external_id)?;
+        ensure!(
+            sent.0 >= d.submitted && sent.0 <= at.saturating_add(30),
+            "service receipt outside this submission"
+        );
+        if inbound {
+            ensure!(
+                sent > stamp(d.external_id.as_deref().context("waiting for delivery")?)?,
+                "reply must follow the root"
+            );
+        } else if let Some(root) = &target_thread {
+            ensure!(sent > stamp(root)?, "thread response precedes its root");
+        }
+    }
+    let local_id;
+    if inbound {
+        ensure!(
+            t.share_all
+                && d.external_id.is_some()
+                && data.thread == d.external_id
+                && data.thread.as_ref() != Some(&data.external_id)
+                && text_ok(&data.text),
+            "only a reply in the delivered thread can enter this mailbox"
+        );
+        if let Some(old) = d.received.get(&data.external_id) {
+            ensure!(t.messages[old].text == data.text, "reply changed");
+            return Ok(Applied {
+                id: old.clone(),
+                incoming: true,
+                changed: false,
+            });
+        }
+        local_id = format!(
+            "inbound-{}",
+            &hash(&("incoming-v1", &d.digest, &data.external_id))?[..48]
+        );
+        ensure!(
+            !t.messages.contains_key(&local_id),
+            "incoming identity conflict"
+        );
+        let msg = Message {
+            from: m.to.clone(),
+            to: OPERATOR.into(),
+            at,
+            acknowledged_at: None,
+            reply_to: Some(id.to_owned()),
+            text: data.text,
+            receipt: None,
+        };
+        d.received.insert(data.external_id, local_id.clone());
+        t.messages.insert(local_id.clone(), msg);
+    } else {
+        ensure!(
+            data.thread == target_thread && data.text == m.text,
+            "published message did not match"
+        );
+        if let Some(known) = &d.external_id {
+            ensure!(known == &data.external_id, "conflicting service receipt");
+            return Ok(Applied {
+                id: id.to_owned(),
+                incoming: false,
+                changed: false,
+            });
+        }
+        local_id = id.to_owned();
+        d.delivered = Some(at);
+        d.external_id = Some(data.external_id);
+    }
+    route.checked_at = Some(at);
+    Ok(Applied {
+        id: local_id,
+        incoming: inbound,
+        changed: true,
+    })
 }
 
 fn own_response(t: &Team, root: &str, expect: &str, data: &Observation) -> Result<Option<String>> {
@@ -436,11 +493,14 @@ pub(super) fn thread(pool: &Pool, state: &Path, id: &str) -> Result<Value> {
     let route = &team.bus.routes[&d.agent];
     let remote = d.external_id.as_ref().context("delivery not confirmed")?;
     ensure!(team.share_all, "team sharing disabled");
-    Ok(
-        json!({"version":1,"pool_sha256":team.pool_sha256,"id":id,"agent":d.agent,
+    let mut packet = json!({"version":1,"pool_sha256":team.pool_sha256,"id":id,"agent":d.agent,
         "transport":d.transport,"workspace":route.workspace,"target":route.target,
-        "external_id":remote,"expect":d.digest}),
-    )
+        "external_id":remote,"expect":d.digest});
+    if d.transport == "slack" {
+        packet["after"] = json!(d.position());
+        packet["page_sha256"] = json!(d.page_key()?);
+    }
+    Ok(packet)
 }
 
 pub(super) fn pending(pool: &Pool, state: &Path, id: &str) -> Result<Value> {

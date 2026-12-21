@@ -7,9 +7,11 @@ import {
 import { Brand, brandKey, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty, workerName } from './model'
 import { bytes } from './Storage'
+import { DeviceEditor } from './DeviceEditor'
 import type { ComputeSample } from './Compute'
 import { Dot, Empty, IconButton, Spin } from './ui'
 import type { App } from './useSpool'
+import type { InboxThread } from './types'
 import { useReport } from './useReport'
 import './bus.css'
 
@@ -19,14 +21,15 @@ export type BusReport={
   agents:{id:string; provider:string; channel:string; role:string; parent?:string; worker?:string; pending:number}[]
   routes:{agent:string; transport:string; state:string; checked_at?:number}[]
   devices:Device[]
-  deliveries:{id:string; agent:string; transport:string; state:string; at:number; replies?:number; thread_root?:string}[]
+  mailbox?:{messages:number; limit:number; remaining:number}
+  deliveries:{id:string; agent:string; transport:string; state:string; at:number; replies?:number; thread_root?:string; more?:boolean; checked_at?:number}[]
 }
 
 type Entry=BusReport['events'][number]
 type Agent=BusReport['agents'][number]
 type Receipt=BusReport['deliveries'][number]
 type Device={
-  agent:string; shared_by?:string[]; kind:string; host?:string; state:string; observed_at:number; platform?:string
+  agent:string; shared_by?:string[]; manual_shared_by?:string[]; kind:string; host?:string; state:string; observed_at:number; platform?:string
 } & Partial<Pick<ComputeSample,'cpu_threads'|'ram_total_bytes'|'disk_free_bytes'|'cpu_busy_bps'|
   'ram_available_bytes'|'memory_pressure'|'swap_used_bytes'|'swap_total_bytes'>>
 type People={agents:Map<string,Agent>; selected:string; choose:(agent:string)=>void}
@@ -112,12 +115,12 @@ function EventRow({event,people,delivery}:{event:Entry; people:People; delivery?
   </div>
 }
 
-type CheckResult={state:string; matched?:number; more?:boolean}
-type PageCheck={page:number; at:number; matched:number; more:boolean}
+type CheckResult={state:string; matched?:number; imported?:number; more?:boolean}
+type PageCheck={at:number; matched:number; imported:number; more:boolean}
 type ReplyState={last?:PageCheck; error?:string}
 type ReplyControls={
   shared:boolean; stale:boolean; now:number; active:string; results:Map<string,ReplyState>
-  read:(id:string,next:boolean)=>void; openInbox:()=>void
+  read:(id:string)=>void; openInbox:(row:Receipt)=>void
 }
 const slackThread=(d:Receipt)=>d.transport==='slack'&&d.thread_root==null&&(d.state==='delivered'||d.state==='acknowledged')
 function failureMessage(code:string){
@@ -129,7 +132,8 @@ function failureMessage(code:string){
     case 'channel_not_approved':case 'channel_not_found':case 'not_in_channel':case 'different_workspace':
     case 'unknown_sender':return 'Slack could not confirm access to the pinned destination.'
     case 'invalid_receipt':return 'The response could not be verified. Some replies may be missing.'
-    case 'restart_page':return 'The previous page expired. Start a new check.'
+    case 'page_changed':return 'Another reader updated this thread. Refresh Network to see the latest replies.'
+    case 'mailbox_full':return 'This page would exceed the local mailbox limit. No part of the page was imported.'
     case 'pool_changed':case 'local_hold':return 'Refresh the network and confirm sharing and delivery are still active.'
     case 'busy':return 'Another reply check is in progress.'
     default:return 'Could not check this thread. Local replies may be incomplete.'
@@ -138,24 +142,25 @@ function failureMessage(code:string){
 
 function SlackReplies({row,controls:c}:{row:Receipt;controls:ReplyControls}){
   const result=c.results.get(row.id)
-  const last=result?.last
+  const last=result?.last&&(row.checked_at??0)<=result.last.at?result.last:undefined
   const loading=c.active===row.id
-  const next=!!last?.more
+  const next=last?.more??row.more??false
+  const at=last?.at??row.checked_at
   return <div className="bsReplies">
     <div className="bsLine">
       <span>{row.replies==null?'Local replies unknown':formatNum(row.replies)+' local '+(row.replies===1?'reply':'replies')}</span>
-      {!!row.replies&&<button className="link" onClick={c.openInbox}><Inbox size={13}/>Open local inbox</button>}
+      {!!row.replies&&<button className="link" onClick={()=>c.openInbox(row)}><Inbox size={13}/>Open thread</button>}
     </div>
     {c.shared?<div className="bsReplyAction">
-      <button className="btn" disabled={c.stale||!!c.active} onClick={()=>c.read(row.id,next)}>
+      <button className="btn" disabled={c.stale||!!c.active} onClick={()=>c.read(row.id)}>
         <RefreshCw size={13} className={loading?'spin':''}/>{loading?'Checking…':next?'Check next page':'Check replies'}
       </button>
-      <span className="caption">{c.stale?'Resume a current network view to check Slack.':'Reads this Slack thread into the local inbox.'}</span>
+      <span className="caption">{c.stale?'Resume a current network view to check Slack.':next?'Continues from the saved position.':'Checks for new replies in this Slack thread.'}</span>
     </div>:<span className="caption">Reply checks require team sharing.</span>}
-    {c.shared&&last&&<p role="status" className="caption">
-      {(c.stale||c.now-last.at>300)&&<b className="warn">Stale · </b>}
-      Page {last.page} · {last.matched} matched · <time title={absolute(last.at)}>{elapsed(last.at,c.now)}</time>
-      {last.more&&<b className="warn"> · More replies available</b>}
+    {c.shared&&at!=null&&<p role="status" className="caption">
+      {(c.stale||c.now-at>300)&&<b className="warn">Stale · </b>}
+      {last?<>{last.imported} new · {last.matched} matched · </>:'Last checked '}<time title={absolute(at)}>{elapsed(at,c.now)}</time>
+      {next&&<b className="warn"> · More replies available</b>}
     </p>}
     {c.shared&&result?.error&&!loading&&<p role="alert" className="caption warn">{result.error}</p>}
   </div>
@@ -236,7 +241,7 @@ function DeviceMembers({row,people,label}:{row:Device; people:People; label:stri
   </>
 }
 
-function DeviceRow({row,people,now}:{row:Device; people:People; now:number}){
+function DeviceRow({row,people,now,edit}:{row:Device; people:People; now:number; edit?:()=>void}){
   const hosted=row.kind==='hosted'
   const Icon=hosted?Cloud:Monitor
   const platform=row.platform&&platforms.get(row.platform)
@@ -252,9 +257,12 @@ function DeviceRow({row,people,now}:{row:Device; people:People; now:number}){
     </div>
     <DeviceMembers row={row} people={people} label={label}/>
     {state==='observed'&&<Measurements row={row}/>}
-    <small title={absolute(row.observed_at)}>{focused?'Shared access · ':''}
-      {state==='reported'?'Reported access':state==='stale'?'Last sample':'Sampled'} · {elapsed(row.observed_at,now)}
-    </small>
+    <div className="bsLine">
+      <small title={absolute(row.observed_at)}>{focused?'Shared access · ':''}
+        {state==='reported'?'Reported access':state==='stale'?'Last sample':'Sampled'} · {elapsed(row.observed_at,now)}
+      </small>
+      {hosted&&<button className="link" disabled={!edit} aria-label={'Edit links for '+name(row.agent)} onClick={edit}>Edit links</button>}
+    </div>
   </div>
 }
 
@@ -268,18 +276,19 @@ function Slice<T>({rows,step,render,empty}:{rows:T[]; step:number; render:(row:T
   </>
 }
 
-type NetworkProps={app:App; openInbox:()=>void}
-export function Bus({app,openInbox}:NetworkProps){
+type NetworkProps={app:App; openInbox:(target:InboxThread)=>void; initialReceipts?:boolean}
+export function Bus({app,openInbox,initialReceipts}:NetworkProps){
   if(!app.session?.access.trusted)return <Empty title="Inspect a trusted pool" body="Review this factory to inspect its agent network."/>
-  return <NetworkView key={JSON.stringify([app.session.token,app.snapshot?.pool_sha256])} app={app} openInbox={openInbox}/>
+  return <NetworkView key={JSON.stringify([app.session.token,app.snapshot?.pool_sha256])} app={app} openInbox={openInbox} initialReceipts={initialReceipts}/>
 }
 
-function NetworkView({app,openInbox}:NetworkProps){
+function NetworkView({app,openInbox,initialReceipts=false}:NetworkProps){
   const {data,busy,error,load}=useReport<BusReport>(app,{op:'bus'},5000)
   const [paused,setPaused]=useState<BusReport|null>(null)
   const [person,setPerson]=useState('')
   const [kind,setKind]=useState('')
-  const [receipts,setReceipts]=useState(false)
+  const [receipts,setReceipts]=useState(initialReceipts)
+  const [editor,setEditor]=useState<{initial:BusReport; owner?:string}|null>(null)
   const [checks,setChecks]=useState(()=>new Map<string,ReplyState>())
   const [checking,setChecking]=useState('')
   const lock=useRef(false)
@@ -319,29 +328,30 @@ function NetworkView({app,openInbox}:NetworkProps){
   const title=receipts?'Delivery receipts':'Network events'
   const stale=frozen||!!error||delayed
   const shared=report.share_all===true&&data.share_all===true
-  async function read(id:string,next:boolean){
+  async function read(id:string){
     const row=ledger.get(id)
     const last=checks.get(id)?.last
     if(!row||!slackThread(row)||!shared||stale||!app.session?.access.trusted||!report||
-      lock.current||next!==!!last?.more)return
+      lock.current)return
     lock.current=true;setChecking(id)
     let result:ReplyState
     try{
-      const value=await app.call<CheckResult>({op:'slackReplies',poolSha256:report.pool_sha256,id,...(next?{next:true}:{})})
-      const matched=value.matched
+      const value=await app.call<CheckResult>({op:'slackReplies',poolSha256:report.pool_sha256,id})
+      const {matched,imported}=value
       if(value.state==='checked'&&matched!=null&&Number.isSafeInteger(matched)&&matched>=0&&matched<=15&&
+        imported!=null&&Number.isSafeInteger(imported)&&imported>=0&&imported<=matched&&
         typeof value.more==='boolean'&&(!value.more||matched>0)){
-        result={last:{page:next&&last?last.page+1:1,matched,more:value.more,at:Math.floor(Date.now()/1000)}}
+        result={last:{matched,imported,more:value.more,at:Math.floor(Date.now()/1000)}}
       }else{
-        result={last:['restart_page','pool_changed'].includes(value.state)?undefined:last,error:failureMessage(value.state)}
+        result={last:value.state==='pool_changed'?undefined:last,error:failureMessage(value.state)}
       }
     }catch{result={last,error:failureMessage('unavailable')}}
     setChecks(prev=>new Map(prev).set(id,result))
-    // Receipt counts come from local state. A repeated page can match
-    // previously imported replies, and a failed check may have saved some.
+    // Only a fresh local receipt determines how many replies can be opened.
     try{await load({op:'bus'})}finally{lock.current=false;setChecking('')}
   }
-  const controls={shared,stale,now:app.now,active:checking,results:checks,read,openInbox}
+  const controls:ReplyControls={shared,stale,now:app.now,active:checking,results:checks,read,
+    openInbox:row=>openInbox({root:row.id,agent:row.agent,pool:report.pool_sha256,session:app.session!.token})}
   return <section className="bs" aria-label="Agent network">
     <div className="bsHeader">
       <div className="bsHeading">
@@ -360,6 +370,9 @@ function NetworkView({app,openInbox}:NetworkProps){
       </button>
       <IconButton icon={RefreshCw} text="Refresh network" busy={busy} run={check}/>
     </div>
+    {report.mailbox&&report.mailbox.remaining<Math.max(15,report.mailbox.limit/10)&&
+      <p className="hint" role="status">Local mailbox · {formatNum(report.mailbox.remaining)} of {formatNum(report.mailbox.limit)} spaces left.
+        {' '}Each page must fit in full. Acknowledging a message keeps its history.</p>}
     {error&&<p className="errorBox" role="alert">Network refresh failed. Last available snapshot shown.</p>}
     {!error&&delayed&&!frozen&&<p className="hint" role="status">Last network update {elapsed(data.as_of,app.now)}. Counts reflect that snapshot.</p>}
     {missed&&<p className="hint" role="status">More events arrived than fit in the latest page. Resume to view the newest {data.events.length} events.</p>}
@@ -408,12 +421,17 @@ function NetworkView({app,openInbox}:NetworkProps){
             </div>}/>
         </section>
         <section>
-          <div className="bsSection"><Monitor size={16}/><h3>Devices</h3><span>{devices.length}</span></div>
+          <div className="bsSection"><Monitor size={16}/><h3>Devices</h3><span>{devices.length}</span>
+            <button className="link" disabled={stale} onClick={()=>setEditor({initial:report})}><Link2 size={13}/>Link computer</button>
+          </div>
           <Slice rows={devices} step={5} empty="No device claims or measurements."
-            render={d=><DeviceRow row={d} people={people} now={Math.max(app.now,data.as_of)} key={JSON.stringify([d.agent,d.kind,d.host])}/>}/>
+            render={d=><DeviceRow row={d} people={people} now={Math.max(app.now,data.as_of)} key={JSON.stringify([d.agent,d.kind,d.host])}
+              edit={stale?undefined:()=>setEditor({initial:report,owner:d.agent})}/>}/>
           {devices.length>0&&<p className="caption bsExplanation">Reported access is a team claim. Measurements appear for 45 seconds and apply to the whole device.</p>}
         </section>
       </aside>
     </div>
+    {editor&&<DeviceEditor {...editor} app={app} label={name} stale={stale||data.head!==editor.initial.head}
+      close={()=>setEditor(null)} refresh={check}/>}
   </section>
 }

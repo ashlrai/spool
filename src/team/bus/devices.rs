@@ -6,6 +6,9 @@ use std::collections::BTreeSet;
 
 #[derive(clap::Args)]
 pub(super) struct Sharing {
+    /// Reject an edit if activity changed since the reviewed bus status.
+    #[arg(long)]
+    expect_head: Option<u64>,
     /// Agent already associated with the hosted computer.
     #[arg(long)]
     owner: String,
@@ -32,6 +35,9 @@ pub(super) struct Device {
 
 #[derive(clap::Args)]
 pub(super) struct Options {
+    /// Reject a link if activity changed since the reviewed bus status.
+    #[arg(long)]
+    expect_head: Option<u64>,
     /// One or more agents known to use this machine.
     #[arg(long, value_delimiter = ',', required = true)]
     agent: Vec<String>,
@@ -161,6 +167,16 @@ impl Device {
         }
     }
 }
+// Compare inside the team lock. Even a valid preflight can race an operator
+// editing the same computer or a newly observed roster.
+fn reviewed(team: &Team, head: Option<u64>) -> Result<()> {
+    ensure!(
+        head.is_none_or(|n| n == team.bus.head),
+        "network changed, review the current computer links"
+    );
+    Ok(())
+}
+
 pub(super) fn register(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let sample = if opts.measurement {
         ensure!(
@@ -180,6 +196,7 @@ pub(super) fn register(pool: &Pool, state: &Path, opts: Options) -> Result<Value
         fleet::allowed(pool, h)?
     }
     edit(pool, state, None, |t| {
+        reviewed(t, opts.expect_head)?;
         let mut changed = false;
         for agent in opts.agent {
             ensure!(t.agents.contains_key(&agent), "unknown member");
@@ -233,6 +250,7 @@ pub(super) fn share(pool: &Pool, state: &Path, opts: Sharing) -> Result<Value> {
         "choose distinct additional agents"
     );
     edit(pool, state, None, |team| {
+        reviewed(team, opts.expect_head)?;
         ensure!(
             ids.iter().all(|a| team.agents.contains_key(a)),
             "unknown member"
@@ -250,6 +268,21 @@ pub(super) fn share(pool: &Pool, state: &Path, opts: Sharing) -> Result<Value> {
         Ok(true)
     })?;
     super::status(pool, state)
+}
+
+// In the operator directory only, distinguish manual links from automatic
+// roster membership. Editing a union must not turn transient bots into pins.
+pub(super) fn directory(t: &Team, at: u64) -> Vec<Value> {
+    let mut rows = inventory(t, at);
+    if let Some(device) = t.bus.devices.get("grok-bot:hosted")
+        && t.agents[&device.agent].provider == "grok"
+        && let Some(row) = rows
+            .iter_mut()
+            .find(|r| r["kind"] == "hosted" && r["agent"] == "grok-bot")
+    {
+        row["manual_shared_by"] = json!(device.shared_by);
+    }
+    rows
 }
 
 // Group hosts by the actual configured alias and hosted machines by their
@@ -278,4 +311,43 @@ pub(super) fn inventory(t: &Team, at: u64) -> Vec<Value> {
         rows.push(row);
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_keeps_automatic_members_out_of_the_editor_selection() {
+        let bot = "gb-0123456789abcdef0123456789abcdef";
+        let mut team: Team = serde_json::from_value(json!({
+            "version":1, "pool_sha256":"a".repeat(64), "revision":1, "share_all":true,
+            "memories":{}, "messages":{}, "agents":{
+                "grok-bot":{"id":"grok-bot","provider":"grok","channel":"grok-bot","role":"agent"},
+                "qa":{"id":"qa","provider":"example","channel":"mcp","role":"agent"}
+            },
+            "bus":{"head":1,"events":[],"routes":{},"deliveries":{},"devices":{
+                "grok-bot:hosted":{"agent":"grok-bot","reported_os":"linux","observed_at":1,"shared_by":["qa"]}
+            }}
+        })).unwrap();
+        let roster: crate::team::roster::Roster = serde_json::from_value(json!({
+            "version":1,"observed_at":now(),"state":"ok","source":"accessibility",
+            "hierarchy":"unknown","links":[],"members":[{"id":bot,"kind":"agent"}],"truncated":false
+        }))
+        .unwrap();
+        roster.merge(&mut team).unwrap();
+        let row = &directory(&team, now())[0];
+        assert_eq!(row["shared_by"], json!([bot, "qa"]));
+        assert_eq!(row["manual_shared_by"], json!(["qa"]));
+        assert!(inventory(&team, now())[0].get("manual_shared_by").is_none());
+        team.bus
+            .devices
+            .get_mut("grok-bot:hosted")
+            .unwrap()
+            .shared_by
+            .clear();
+        let updated = &directory(&team, now())[0];
+        assert_eq!(updated["shared_by"], json!([bot]));
+        assert_eq!(updated["manual_shared_by"], json!([]));
+    }
 }

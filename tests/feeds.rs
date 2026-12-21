@@ -272,7 +272,10 @@ fn bad_diagnostics_are_isolated_and_stop_during_a_check_closes_all_feeds() {
                 "good=two",
             ])
         });
-        let live = d.wait(|_| d.exists("ready"));
+        // The marker can appear while the status subprocess is returning a
+        // pre-scan snapshot. Read again once we know the checker is waiting.
+        d.wait(|_| d.exists("ready"));
+        let live = d.queue(&["status"]);
         assert_eq!(live["discovery"]["status"], "scanning");
         assert_eq!(live["feeds"]["good"]["jobs"], 1);
         assert_eq!(d.queue(&["stop"])["stop_requested"], true);

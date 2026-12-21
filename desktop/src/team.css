@@ -28,6 +28,10 @@
 .tmControls .iconButton{width:21px;height:21px}
 .tmControls select{font-size:12px;min-height:34px;padding:6px 10px}
 .tmNotice{font-size:12.5px;color:var(--good)}
+.tmStarter{display:flex;align-items:center;gap:7px 15px;flex-wrap:wrap;padding:12px 15px;
+  border:1px solid var(--tint-edge);border-radius:9px;background:var(--haze);font-size:12px;line-height:1.5}
+.tmStarter span{flex:1 1 230px}
+.tmStarter .link{gap:4px;font-size:12px}
 .tmRoster{line-height:1.5;color:var(--soft);font-size:12px}
 .tmRoster>b{color:var(--ink)}
 .tmList{border:1px solid var(--rule);border-radius:11px;min-width:0;overflow:hidden}
@@ -113,3 +117,7 @@ dialog.tmWork{width:min(610px,94vw)}
   .tmWorkLine:has(input) .tmCost{padding-left:27px}
   .tmWork .modalActions .secondary{flex-basis:100%}
 }
+
+.tmThread{font-size:13px;padding:10px 12px;border:1px solid var(--rule);border-radius:9px;overflow-wrap:anywhere}
+.tmThread .caption{min-width:0}
+.tmThread .link{flex-shrink:0}

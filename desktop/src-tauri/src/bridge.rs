@@ -15,6 +15,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "bridge/device.rs"]
+mod device;
 #[path = "bridge/slack.rs"]
 mod slack;
 
@@ -33,7 +35,7 @@ pub struct Bridge {
     refresh: Mutex<()>,
     maintenance: Mutex<()>,
     compute: Mutex<()>,
-    slack_pages: Mutex<slack::Pages>,
+    slack_reader: Mutex<()>,
 }
 
 fn path_str(path: &Path) -> Result<&str> {
@@ -59,7 +61,7 @@ impl Bridge {
             refresh: Mutex::new(()),
             maintenance: Mutex::new(()),
             compute: Mutex::new(()),
-            slack_pages: Mutex::default(),
+            slack_reader: Mutex::default(),
         }
     }
     fn current(&self) -> Result<MutexGuard<'_, Current>> {
@@ -90,10 +92,6 @@ impl Bridge {
         }
         let mut state = self.current()?;
         ws.save(&self.data)?;
-        self.slack_pages
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Reopen Spool to restore reply checks"))?
-            .clear();
         state.draft = None;
         state.pool = Some(ws.clone());
         Ok(json!(ws))
@@ -378,13 +376,17 @@ impl Bridge {
                 ws.trusted()?;
                 call(&["bus", "status"])
             }
-            Request::SlackReplies {
+            Request::BusDevice {
                 pool_sha256,
-                id,
-                next,
+                head,
+                link,
             } => {
                 ws.trusted()?;
-                slack::replies(&self.slack_pages, &pool_sha256, &id, next, call)
+                device::record(&pool_sha256, head, link, call)
+            }
+            Request::SlackReplies { pool_sha256, id } => {
+                ws.trusted()?;
+                slack::replies(&self.slack_reader, &pool_sha256, &id, call)
             }
             Request::Team {} => {
                 ws.trusted()?;

@@ -40,11 +40,19 @@ copy of the engine. React edits reload in the running dev window.
 1. In **Agents → Topology**, select a worker. Follow its links to the model,
    computer, allowance and provider tool. Check the evidence and its time.
 2. Open **Shared memory** to review the team audience and pending requests.
-   Select only the handoffs you want to run. Inspect their contents, workers
-   and budget before confirming a [batch](../docs/team-work.md).
+   The recipient picker shows who can answer, who can receive local mail
+   and when to set up a model. Select only the handoffs you want to run.
+   Inspect their contents, workers and budget before confirming a
+   [batch](../docs/team-work.md).
 3. Use **Network** to watch events, deliveries and shared computers. A
-   delivery confirms the transport accepted a message. A reply is a
-   separate event. Opening a receipt never retries a send.
+   delivery confirms the transport accepted a message. In **Deliveries**,
+   choose **Open thread** to see saved replies to one Slack message.
+   **Check replies** imports one page with the [dedicated Slack grant](../docs/bus.md#check-replies).
+   Progress survives a restart. Opening a receipt never retries a send.
+   Under **Devices**, choose **Link computer** to connect members to
+   an existing host or record a hosted session. **Edit links** updates
+   the members sharing a session. A link records reported access.
+   [Compute](../docs/compute.md) shows live measurements.
 4. Ask the **Leader** to explain a pause. Its [snapshot](../docs/lead.md)
    can include shared notes and pending messages for the leader. The
    selected provider can see that material. Check its advice against

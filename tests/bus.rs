@@ -309,6 +309,45 @@ fn hosted_compute_requires_a_fresh_bounded_observation_and_is_never_a_new_worker
 }
 
 #[test]
+fn reviewed_links_cannot_overwrite_new_device_or_team_activity() {
+    let s = Workspace::new();
+    let initial = s.ok("bus status");
+    let scope = initial["pool_sha256"].as_str().unwrap();
+    let head = &initial["head"];
+    let link = format!("bus --expect-pool {scope} device --expect-head {head}");
+    let linked = s.ok(&format!("{link} --agent assistant --hosted linux"));
+    s.deny(&format!("{link} --agent worker --host local"));
+    let share = format!(
+        "bus --expect-pool {scope} share --owner assistant --expect-head {}",
+        linked["head"]
+    );
+    let changed = s.ok(&format!("{share} --agent worker"));
+    s.deny(&format!("{share} --agent room"));
+    s.deny(&format!("{share} --clear"));
+    let status = s.ok("bus status");
+    assert_eq!(status["head"], changed["head"]);
+    assert_eq!(status["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(status["devices"][0]["shared_by"], json!(["worker"]));
+
+    let clear = format!(
+        "bus share --owner assistant --clear --expect-head {}",
+        status["head"]
+    );
+    s.input(
+        "team send --from operator --to worker --id pending",
+        json!({"text":"test"}),
+        true,
+    );
+    s.deny(&clear);
+    let latest = s.ok("bus status");
+    let done = s.ok(&format!(
+        "bus share --owner assistant --clear --expect-head {}",
+        latest["head"]
+    ));
+    assert!(done["devices"][0].get("shared_by").is_none());
+}
+
+#[test]
 fn sharing_computers_counts_physical_hosts_once_and_preserves_readings() {
     let s = Workspace::new();
     s.deny("bus share --owner assistant --agent room");

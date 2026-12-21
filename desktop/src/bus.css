@@ -110,3 +110,24 @@
 .bsReplyAction .caption{flex:1 1 148px}
 .bsReplies .caption{font-size:11.5px;overflow-wrap:anywhere;line-height:1.5}
 .bsReplies .caption.warn{color:var(--warn)}
+
+.bsSection{flex-wrap:wrap}
+.bsSection>.link,.bsDevice .link{font-size:11.5px;gap:4px;white-space:nowrap}
+.bsEditor .bsLine{display:flex;gap:10px;flex-wrap:wrap;font-size:12px}
+.bsPicker,.bsSummary{display:grid;gap:10px}
+.bsPicker .search{width:100%}
+.bsChoices{display:grid;max-height:clamp(122px,28vh,258px);overflow:auto;overscroll-behavior:contain;
+  border:1px solid var(--rule);border-radius:9px}
+.bsChoices label{display:flex;align-items:center;gap:9px;padding:10px 12px;font-size:12.5px;cursor:pointer}
+.bsChoices label+label{border-top:1px solid var(--rule)}
+.bsChoices label:has(input:checked){background:var(--haze)}
+.bsChoices label:has(input:disabled){background:var(--float);color:var(--soft);cursor:default}
+.bsChoices label:focus-within{box-shadow:inset 0 0 0 2px var(--tint-edge)}
+.bsChoices label>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.bsChoices small,.bsPicker .bsLine span{color:var(--soft);font-size:11.5px}
+.bsChoices label>small{flex-shrink:0}
+.bsChoices input{margin:0;accent-color:var(--brand);width:14px;height:14px;flex-shrink:0}
+.bsChoices p{padding:12px}
+.bsSummary{padding:14px 16px;border-radius:10px;background:var(--float);border:1px solid var(--rule);font-size:13px}
+.bsSummary p{font-size:12.5px;line-height:1.6;color:inherit}
+.bsSummary b{font-size:12px}

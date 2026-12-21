@@ -104,6 +104,12 @@ class Local:
         body = json.dumps(data).encode("utf-8") if data else b""
         completed = subprocess.run(argv, input=body, env=self.environment, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, timeout=10, check=False)
+        if completed.returncode == 1 and action == "receive-page":
+            item = decode(completed.stdout)
+            check(item.get("version") == 1 and item.get("pool_sha256") == self.scope
+                  and item.get("id") == msg and item.get("check_local_receipt") is True
+                  and item.get("state") in ("mailbox_full", "page_changed"))
+            raise Hold(item["state"])
         check(completed.returncode == 0, "local_hold")
         item = decode(completed.stdout)
         check(item.get("version") == 1 and item.get("pool_sha256") == self.scope, "pool_changed")
@@ -194,9 +200,14 @@ def stamp(value):
     return int(seconds), int(micros)
 
 
-def receive(local, token, msg, after):
+def receive(local, token, msg, after=None, replay=False):
     packet = local.call("thread", msg)
     root = packet["external_id"]
+    page_key = packet.get("page_sha256")
+    check(isinstance(page_key, str) and re.fullmatch(SCOPE, page_key) and "after" in packet)
+    replay = replay or after is not None
+    if not replay:
+        after = packet["after"]
     boundary = stamp(root)
     args = {"ts": root, "channel": packet["target"], "limit": 15}
     if after is not None:
@@ -225,9 +236,17 @@ def receive(local, token, msg, after):
     more = bool(data.get("has_more") or metadata.get("next_cursor"))
     # Never advertise a next page that would just request this page again.
     check(len(receipts) <= 15 and (not more or receipts))
-    for row in receipts:
-        local.call("receive", msg, packet["expect"], row)
+    # One engine transaction also checks the previous private cursor. A lost
+    # result or competing read cannot partially commit or rewind that cursor.
+    result = local.call("receive-page", msg, packet["expect"], {
+        "version": 1, "page_sha256": page_key, "replay": replay,
+        "after": after, "more": more, "rows": receipts,
+    })
+    imported = result.get("imported")
+    check(result.get("state") == "recorded" and result.get("id") == msg
+          and type(imported) is int and 0 <= imported <= len(receipts))
     return {"state": "checked", "matched": len(receipts), "more": more,
+            "imported": imported, "replay": replay,
             "after": receipts[-1]["external_id"] if receipts else after}
 
 
@@ -245,7 +264,9 @@ def main():
         cmd.add_argument("--sender", required=True)
         if action == "reconcile":
             cmd.add_argument("--timestamp", required=True)
-    actions.add_parser("replies").add_argument("--after")
+    page = actions.add_parser("replies").add_mutually_exclusive_group()
+    page.add_argument("--after")
+    page.add_argument("--replay", action="store_true")
     args = p.parse_args()
     try:
         local = Local(args)
@@ -258,7 +279,7 @@ def main():
         elif args.action == "reconcile":
             result = reconcile(local, token, args.id, args.expect, args.timestamp, args.sender)
         else:
-            result = receive(local, token, args.id, args.after)
+            result = receive(local, token, args.id, args.after, args.replay)
         print(json.dumps(result))
         return 0
     except Hold as err:

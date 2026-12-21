@@ -65,6 +65,14 @@ pub enum Artifact {
 }
 
 #[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum DeviceLink {
+    Connected { host: String, agents: Vec<String> },
+    Hosted { owner: String, platform: String },
+    Share { owner: String, agents: Vec<String> },
+}
+
+#[derive(Deserialize)]
 #[serde(
     tag = "op",
     rename_all = "camelCase",
@@ -95,11 +103,14 @@ pub enum Request {
         days: u16,
     },
     Bus {},
+    BusDevice {
+        pool_sha256: String,
+        head: u64,
+        link: DeviceLink,
+    },
     SlackReplies {
         pool_sha256: String,
         id: String,
-        #[serde(default)]
-        next: bool,
     },
     Team {},
     TeamInit {

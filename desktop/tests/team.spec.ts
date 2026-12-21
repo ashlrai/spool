@@ -191,6 +191,35 @@ test('stale or mismatched detail stays hidden and removal never reads an expired
   expect(errors).toEqual([])
 })
 
+test('the recipient picker explains who can answer before any handoff is queued',async({page})=>{
+  const {dialog,report,button,calls,errors}=await workspace(page,'team',{billing:'local'})
+  report.agents.push({id:'room',provider:'slack',channel:'slack',role:'agent',pending:0})
+  await button('Refresh team metadata').click()
+  await button('Local mailbox 3').click()
+  await button('New message').click()
+  const recipient=dialog.getByLabel('Recipient')
+  await recipient.selectOption('devin')
+  await expect(dialog).toContainText('review one local call with Devin for 3 units')
+  await recipient.selectOption('room')
+  await expect(dialog).toContainText('This contact has no enabled worker')
+  await recipient.selectOption('leader')
+  await expect(dialog).toContainText('next leader turn')
+  await button('Close private detail').click()
+  expect(calls).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('the picker warns about a disabled spending mode while keeping local mail available',async({page})=>{
+  const {button,dialog,calls,errors}=await workspace(page,'team',{billing:'subscription'})
+  await button('Members 3').click()
+  await button('Write to devin').click()
+  await expect(dialog).toContainText('This worker needs all-in access.')
+  await dialog.getByLabel('Message text').fill('Review this locally.')
+  await expect(dialog.getByRole('button',{name:/Send locally/})).toBeEnabled()
+  expect(calls).toEqual([])
+  expect(errors).toEqual([])
+})
+
 test('mail remains local and only the operator’s incoming messages offer reply or acknowledgement',async({page})=>{
   await page.setViewportSize({width:810,height:685})
   const {team,button,dialog,calls,errors}=await workspace(page)

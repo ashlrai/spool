@@ -49,13 +49,21 @@ export type Sheet =
   | {type:'challenge'; challenge:Challenge}
   | {type:'case'; item:Case; job?:string}
   | {type:'setup'; setup:Setup}
+export type DeviceLink =
+  | {kind:'connected';host:string;agents:string[]}
+  | {kind:'hosted';owner:string;platform:'linux'|'macos'|'windows'|'unknown'}
+  | {kind:'share';owner:string;agents:string[]}
+/** Only local identifiers travel from a delivery receipt to its inbox view. */
+export type InboxThread = {root:string; agent:string; pool:string; session:string}
+
 export type Operation =
   | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'}
   | {op:'snapshot';refresh:boolean}
   | {op:'analytics';days:number}
   | {op:'compute'|'integrations'|'upkeep'|'topology'|'accessReport';refresh:boolean}
   | {op:'team'|'teamSync'|'bus'}
-  | {op:'slackReplies';poolSha256:string;id:string;next?:boolean}
+  | {op:'busDevice';poolSha256:string;head:number;link:DeviceLink}
+  | {op:'slackReplies';poolSha256:string;id:string}
   | {op:'teamInit';shareAll:boolean}
   | {op:'teamSharing';shareAll:boolean;revision:number}
   | {op:'teamRemember';id:string;text:string;expect?:string;shareAll:boolean}

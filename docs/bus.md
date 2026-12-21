@@ -43,6 +43,12 @@ No delivery receipt proves that someone read a message or completed the work.
 
 ## Count computers once
 
+In the desktop app, open **Agents → Network → Devices → Link computer**.
+Select the computer and its members, review the links and save. For a hosted
+session, select its owner first. Use **Edit links** to change the other
+members sharing that session. A roster can supply automatic links. The
+editor shows these separately so they can follow future roster changes.
+
 A member can use a connected computer and a provider-hosted session.
 Record those relationships separately. Use only existing team IDs. A
 connected computer must be `local` or an approved SSH alias. These
@@ -54,6 +60,11 @@ spool bus device --agent qa --hosted linux
 spool bus share --owner qa --agent reviewer
 spool bus status
 ```
+
+For a reviewed change, pass the pool hash to `bus --expect-pool` and the
+`head` from that pool's `bus status` to `device --expect-head` or
+`share --expect-head`. Spool compares the head while holding the team lock.
+If activity advanced since review, reload the directory and review again.
 
 `share` replaces the additional member list. Use `--clear` to clear manual
 links. A [Grok Bot roster](grokbot.md) is linked automatically to a hosted
@@ -142,8 +153,11 @@ spool bus --expect-pool "$POOL_SHA" slack --id qa-1 reconcile \
 ### Check replies
 
 In **Agents → Network → Deliveries**, use **Check replies** on a delivered
-Slack root. If another page is available, choose **Check next page**. Open
-the operator inbox to read local copies. Only the selected thread is queried.
+Slack root. If another page is available, choose **Check next page**.
+**Open thread** shows local replies for that delivery, including earlier
+acknowledgements. Use **All replies for me** to return to the complete
+operator inbox. Opening a thread reads local metadata. Select one reply
+to see its body. Only the explicit check contacts Slack.
 Launch the trusted app with the dedicated authorization in its environment.
 The UI offers no send action on a delivery.
 
@@ -152,13 +166,35 @@ spool bus --expect-pool "$POOL_SHA" slack --id qa-1 replies
 spool team inbox --agent operator
 ```
 
-Only the original [conversation thread](https://docs.slack.dev/reference/methods/conversations.replies/)
-is requested. When `more` is true, pass the exact returned `after` string
-as `replies --after "$AFTER"`. Respect service rate limits. Each request
-asks for up to fifteen messages. `matched` counts thread replies checked on that page, including previously
-seen entries and your own confirmed responses. Repeat reads converge on one
-local message per service reply. Status reports the total recorded for a
-delivery. Edited messages, files, ambiguous ordering or a different
+Run the same `replies` command for each additional page. Spool reads at
+most fifteen replies from that [conversation thread](https://docs.slack.dev/reference/methods/conversations.replies/)
+and saves the last exact timestamp alongside the local replies. The
+position survives closing the app, including when `more` becomes false.
+Later checks start after that position. Respect the service's rate limits.
+
+| Receipt field | Meaning |
+| --- | --- |
+| `matched` | Replies checked, including previously seen messages and confirmed outbound replies. |
+| `imported` | New messages added to the operator inbox. |
+| `more` | The service reports at least one more page. |
+| `after` | Private local timestamp boundary. Keep it out of shared logs. |
+| `replay` | A historical page was requested explicitly. |
+
+To recheck older messages, use `replies --replay` for the first page
+or `replies --after "$AFTER"` for a page after a known timestamp.
+Each replay reads one page and can fill gaps. It leaves the saved
+incremental position unchanged. A team upgraded from an earlier version
+starts at the beginning once and recognizes its existing receipts.
+
+Spool commits the entire page and position together. Concurrent readers
+may see `page_changed` if another reader advanced first. Inspect
+`bus status` for `more`, `checked_at` and the number of replies on each
+root. A `mailbox_full` hold leaves every row in that page uncommitted.
+The `mailbox` section reports remaining message slots. The separate
+[team storage limit](team.md#storage-and-limits) also applies.
+Acknowledging a message preserves its record and uses the same slot.
+
+Edited messages, files, ambiguous ordering, a changed body or a different
 destination stop import. Inspect the service privately when an item
 cannot be represented. A reply cannot acknowledge the request, launch
 jobs or authorize another post.
@@ -204,6 +240,14 @@ bridge. The CLI provides a local protocol for recording evidence.
 3. Read `bus thread --id ID` to locate that one delivered root. For a
    genuine reply, include its own `external_id`, the root ID as `thread`
    and the matching destination and text on `bus receive --id ID --expect DIGEST`.
+
+The built-in Slack adapter uses `bus --expect-pool SHA receive-page --id ID --expect DIGEST`.
+Its private JSON input contains `version: 1`, the `page_sha256` from
+`bus thread`, the starting `after` timestamp or null, booleans `more` and
+`replay`, and zero to fifteen `rows` shaped like single reply receipts.
+The engine checks the root, route, previous position, strict timestamp
+order and duplicate content under the team lock. It accepts at most
+256 KiB for the whole page. A single `receive` never advances pagination.
 
 The local protocol checks the pinned identity and content. It relies on the
 bridge for provider authentication. A process with direct access as the

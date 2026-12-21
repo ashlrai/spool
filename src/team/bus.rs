@@ -24,6 +24,17 @@ pub(super) struct Bus {
 }
 
 impl Bus {
+    pub(super) fn ordered<'a>(&self, messages: &'a Map<Message>) -> Vec<(&'a String, &'a Message)> {
+        let order = self
+            .deliveries
+            .values()
+            .flat_map(delivery::Delivery::reply_order)
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut rows = messages.iter().collect::<Vec<_>>();
+        rows.sort_by_key(|(id, m)| order.get(id.as_str()).copied().unwrap_or((m.at, 0)));
+        rows
+    }
+
     pub fn validate(&self, pool: &Pool, team: &Team) -> Result<()> {
         ensure!(
             events::validate(&self.events, self.head)
@@ -127,6 +138,13 @@ enum Action {
         #[arg(long)]
         expect: String,
     },
+    /// Atomically import one Slack page from a pinned private bridge.
+    ReceivePage {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        expect: String,
+    },
 }
 
 fn input<T: serde::de::DeserializeOwned>() -> Result<T> {
@@ -157,6 +175,13 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         }
         Action::Receive { id, expect } => {
             delivery::observe(pool, state, id, expect, input()?, true)
+        }
+        Action::ReceivePage { id, expect } => {
+            ensure!(
+                opts.expect_pool.is_some(),
+                "a Slack page requires --expect-pool"
+            );
+            delivery::receive_page(pool, state, &id, &expect)
         }
     }
 }
@@ -194,11 +219,13 @@ fn status(pool: &Pool, state: &Path) -> Result<Value> {
             "at":ack.max(d.delivered).unwrap_or(d.submitted),"replies":d.reply_count()});
             if let Some(parent) = delivery::thread_parent(&t, &t.messages[id])? {
                 row["thread_root"] = json!(parent.local);
+            } else if d.transport == "slack" && d.delivered.is_some() {
+                d.scan_status(&mut row);
             }
             Ok(row)
         })
         .collect::<Result<_>>()?;
-    let devices = devices::inventory(&t, at);
+    let devices = devices::directory(&t, at);
     let events: Vec<_> = b
         .events
         .iter()
@@ -207,6 +234,7 @@ fn status(pool: &Pool, state: &Path) -> Result<Value> {
     Ok(
         json!({"version":1,"enabled":true,"share_all":t.share_all,"pool_sha256":t.pool_sha256,"as_of":at,"head":b.head,
         "oldest":if b.head==0{0}else{b.head-b.events.len() as u64+1},"agents":t.profiles(),
+        "mailbox":{"messages":t.messages.len(),"limit":state::MAX_MESSAGES,"remaining":state::MAX_MESSAGES.saturating_sub(t.messages.len())},
         "events":events,"routes":routes,"deliveries":deliveries,"devices":devices}),
     )
 }

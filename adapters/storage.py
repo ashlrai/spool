@@ -77,6 +77,17 @@ def stamp(info):
             info.st_mtime_ns, info.st_ctime_ns)
 
 
+def opening_stamp(info):
+    # CPython on Windows can return creation time in lstat().st_ctime_ns
+    # but metadata change time in fstat().st_ctime_ns. Use the explicit
+    # creation timestamp across that boundary. Once opened, every check
+    # and the reviewed cleanup plan retain the full descriptor stamp.
+    fields = stamp(info)
+    if WINDOWS and hasattr(info, "st_birthtime_ns"):
+        return (*fields[:-1], info.st_birthtime_ns)
+    return fields
+
+
 def owned(info, private):
     if not WINDOWS:
         require(info.st_uid == os.geteuid() and not info.st_mode & (0o077 if private else 0o022))
@@ -245,7 +256,7 @@ class Folder:
                 if lock:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             info = os.fstat(fd)
-            require(stamp(info) == stamp(initial))
+            require(opening_stamp(info) == opening_stamp(initial))
             yield fd, info
 
 

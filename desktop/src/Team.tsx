@@ -9,7 +9,7 @@ import { absolute, elapsed, formatNum, pretty, soloWriters, workerName } from '.
 import { Dot, Empty, IconButton, Spin } from './ui'
 import type { App } from './useSpool'
 import { useReport } from './useReport'
-import type { Operation } from './types'
+import type { InboxThread, Operation } from './types'
 import './team.css'
 
 type ReplyReceipt={run:string; writer:string; units:number; handoffs:number}
@@ -59,20 +59,21 @@ async function readEntry(app:App,pool:string,kind:'message'|'memory',id:string,l
   return value
 }
 
-export function Team({app,startInbox=false}:{app:App; startInbox?:boolean}){
+type TeamProps={app:App; thread?:InboxThread; back:()=>void}
+export function Team({app,thread,back}:TeamProps){
   if(!app.session?.access.trusted)return <Empty title="Inspect a trusted pool" body="Review this factory to manage local team memory."/>
-  return <TeamView key={JSON.stringify([app.session.token,app.snapshot?.pool_sha256])} app={app} startInbox={startInbox}/>
+  return <TeamView key={JSON.stringify([app.session.token,app.snapshot?.pool_sha256])} app={app} thread={thread} back={back}/>
 }
 
-function TeamView({app,startInbox}:{app:App; startInbox:boolean}){
+function TeamView({app,thread,back}:TeamProps){
   const {data,error,busy,load}=useReport<TeamReport>(app,{op:'team'},10000)
   const [receipt,setReceipt]=useState<{base:TeamReport; result:TeamReport}|null>(null)
   const report=receipt&&receipt.base===data?receipt.result:data
   const [share,setShare]=useState(false)
   const [scope,setScope]=useState<number|null>(null)
-  const [page,setPage]=useState<Page>(startInbox?'mail':'memory')
+  const [page,setPage]=useState<Page>(thread?'mail':'memory')
   const [query,setQuery]=useState('')
-  const [filter,setFilter]=useState(startInbox?'inbox':'all')
+  const [filter,setFilter]=useState(thread?'thread':'all')
   const [limit,setLimit]=useState(40)
   const [panel,setPanel]=useState<Panel|null>(null)
   const [review,setReview]=useState(false)
@@ -87,8 +88,10 @@ function TeamView({app,startInbox}:{app:App; startInbox:boolean}){
   const inbox=report.messages.filter(m=>pending(m)&&m.to===operator).length
   const match=(...fields:(string|undefined)[])=>fields.join(' ').toLowerCase().includes(query.trim().toLowerCase())
   const memories=report.memories.filter(m=>match(m.id,m.author,m.source)).sort((a,b)=>b.updated_at-a.updated_at)
+  const inThread=(m:Mail)=>thread&&thread.pool===report.pool_sha256&&m.id.startsWith('inbound-')&&
+    m.reply_to===thread.root&&m.from===thread.agent&&m.to===operator
   const mail=report.messages.filter(m=>match(m.id,m.from,m.to,m.reply_to)&&
-    (filter==='all'||(filter==='inbox'&&m.to===operator)||(filter==='sent'&&m.from===operator)||(filter==='pending'&&pending(m))))
+    (filter==='all'||(filter==='thread'&&inThread(m))||(filter==='inbox'&&m.to===operator)||(filter==='sent'&&m.from===operator)||(filter==='pending'&&pending(m))))
     .sort((a,b)=>b.at-a.at)
   const agents=report.agents.filter(a=>match(a.id,a.role,a.provider,a.parent,a.worker,a.channel))
   const total=page==='memory'?memories.length:page==='mail'?mail.length:agents.length
@@ -96,7 +99,7 @@ function TeamView({app,startInbox}:{app:App; startInbox:boolean}){
   const roster=report.roster
   const mac=navigator.platform.includes('Mac')
   const canWrite=report.share_all&&report.agents.some(a=>a.id!==operator)
-  const work=page==='mail'&&report.share_all?workOptions(app,report,members):[]
+  const work=page==='mail'&&filter!=='thread'&&report.share_all?workOptions(app,report,members):[]
   function change(view:Page,folder='all'){
     setPage(view);setQuery('');setFilter(folder);setLimit(40);setIssue('');setNotice('')
   }
@@ -191,6 +194,7 @@ function TeamView({app,startInbox}:{app:App; startInbox:boolean}){
           {query&&<IconButton icon={X} text="Clear metadata search" run={()=>setQuery('')}/>}
         </div>
         {page==='mail'&&<select aria-label="Local mailbox filter" value={filter} onChange={e=>{setFilter(e.target.value);setLimit(40)}}>
+          {thread&&<option value="thread">This Slack thread</option>}
           <option value="all">All messages</option><option value="inbox">For me</option>
           <option value="sent">Sent by me</option><option value="pending">Pending</option>
         </select>}
@@ -211,7 +215,18 @@ function TeamView({app,startInbox}:{app:App; startInbox:boolean}){
           {roster.truncated&&' · Partial roster'} · {absolute(roster.observed_at)}</span>:
           <span>{mac?'Read the visible Grok Bot sidebar on this Mac. Only opaque member IDs are recorded.':'The Grok Bot sidebar reader requires macOS.'}</span>}
       </div>}
-      {page==='mail'&&<p className="caption">{report.share_all?'Local delivery only. You can inspect all mail and acknowledge messages addressed to you.':'Sending is disabled in local-only mode. Review Sharing to enable the mailbox.'}</p>}
+      {page==='mail'&&thread&&filter==='thread'&&<div className="tmControls tmThread">
+        <button className="link" onClick={back}><ArrowLeft size={14}/>Deliveries</button>
+        <Brand id="slack" size={16}/><b>{alias(thread.agent)}</b>
+        <span className="caption">{formatNum(mail.length)} {mail.length===1?'reply':'replies'} · {thread.root}</span>
+        <div className="push"/><button className="link" onClick={()=>change('mail','inbox')}>All replies for me</button>
+      </div>}
+      {page==='mail'&&filter!=='thread'&&<p className="caption">{report.share_all?'Local delivery only. You can inspect all mail and acknowledge messages addressed to you.':'Sending is disabled in local-only mode. Review Sharing to enable the mailbox.'}</p>}
+      {page==='mail'&&app.snapshot&&Object.keys(app.snapshot.workers).every(id=>id==='search')&&
+        <div className="tmStarter">
+          <span>{app.snapshot.workers.search?'The offline search worker only solves its practice case.':'This factory has no enabled model.'} To get worker replies, create or open a factory with a local model.</span>
+          <button className="link" onClick={()=>app.open({type:'factory'})}>Set up a local model <ArrowUpRight size={14}/></button>
+        </div>}
       {!total?<Empty icon={page==='memory'?BookOpen:page==='mail'?Inbox:Users}
         title={query?'No matching metadata':page==='memory'?'No memories yet':page==='mail'?'No messages here':'No members reported'}
         body={query?'Try a different name or ID.':page==='memory'?'Save a decision, a constraint or a handoff for later.':
@@ -324,11 +339,8 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             {(!entry||duplicate)&&<p className={'caption'+(duplicate||id&&!validId(id)?' bad':'')}>
               {duplicate?'That ID exists. Open the existing memory to edit it.':
                 'Use 1–64 letters, digits, hyphens or underscores. Start with a letter or digit.'}</p>}</>:
-            <><label className="field">Recipient<select value={to} disabled={!!reply||working} data-focus={!to||undefined}
-              onChange={e=>setTo(e.target.value)}>
-              <option value="">Select a team member</option>
-              {recipients.map(a=><option key={a.id} value={a.id}>{a.id} · {pretty(a.role)}</option>)}
-            </select></label>{reply&&<p className="caption">Reply to {reply}</p>}</>}
+            <><Recipient app={app} agents={recipients} to={to} setTo={setTo} disabled={!!reply||working}/>
+              {reply&&<p className="caption">Reply to {reply}</p>}</>}
           <label className="field">{memory?'Memory text':'Message text'}
             <textarea rows={7} spellCheck={false} autoComplete="off" data-focus={!!entry||!!to||undefined}
               value={text} disabled={working} onChange={e=>setText(e.target.value)}/></label>
@@ -449,6 +461,34 @@ function workerBlock(app:App,worker:string,solo:Set<string>){
     !solo.has(worker)?'A solo route with a readiness check is required.':
     w.state==='blocked'||w.blocked||w.funding.paused||w.funding.funded<1||w.funding.free_slots<1?
       'Waiting for worker capacity. Refresh usage and probes to check again.':''
+}
+
+function Recipient({app,agents,to,setTo,disabled}:{
+  app:App; agents:Agent[]; to:string; setTo:(id:string)=>void; disabled:boolean
+}){
+  const s=app.snapshot!
+  const solo=new Set(soloWriters(s))
+  function route(agent:Agent){
+    if(agent.id==='leader')return ['Leader context','The next leader turn can include this pending handoff. Sending leaves it in the mailbox.']
+    const id=agent.worker
+    if(!id||!Object.hasOwn(s.workers,id))return ['Mailbox only','This contact has no enabled worker. A teammate can pick up the message locally.']
+    if(id==='search')return ['Practice only','The search worker solves a practice case. It cannot answer messages.']
+    const blocked=workerBlock(app,id,solo)
+    if(blocked)return ['Mailbox only',blocked]
+    const w=s.workers[id]
+    const cost=formatNum(w.units)+(w.units===1?' unit':' units')
+    return ['Worker reply','After sending, open the message in Sent by me to review one '+(w.remote||w.peer?'remote ':w.billing==='local'?'local ':'')+'call with '+alias(id)+' for '+cost+'.']
+  }
+  const choices=agents.map(agent=>({agent,info:route(agent)}))
+  const current=choices.find(c=>c.agent.id===to)
+  return <>
+    <label className="field">Recipient<select value={to} disabled={disabled} data-focus={!to||undefined}
+      onChange={e=>setTo(e.target.value)} aria-describedby="tm-recipient-hint">
+      <option value="">Select a team member</option>
+      {choices.map(({agent,info})=><option key={agent.id} value={agent.id}>{agent.id} · {info[0]}</option>)}
+    </select></label>
+    <p className="caption" id="tm-recipient-hint" role="status">{current?.info[1]??'Worker replies require separate approval. Sending queues a message locally.'}</p>
+  </>
 }
 
 function ReplyAction({mail,app,team,refresh,openReply}:ReplyProps&{mail:Mail}){

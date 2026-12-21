@@ -203,8 +203,13 @@ impl Team {
     pub fn status(&self) -> Value {
         let mut notes: Vec<_> = self.memories.iter().map(|(id, n)| n.metadata(id)).collect();
         notes.sort_by_key(|n| std::cmp::Reverse(n["revision"].as_u64()));
-        let mut messages: Vec<_> = self.messages.iter().map(|(id, m)| m.metadata(id)).collect();
-        messages.sort_by_key(|m| std::cmp::Reverse(m["at"].as_u64()));
+        let messages: Vec<_> = self
+            .bus
+            .ordered(&self.messages)
+            .into_iter()
+            .rev()
+            .map(|(id, m)| m.metadata(id))
+            .collect();
         let mut report = json!({"version":1,"pool_sha256":self.pool_sha256,"enabled":true,"share_all":self.share_all,
             "revision":self.revision,"agents":self.profiles(),"memories":notes,"messages":messages});
         if let Some(r) = &self.roster {
@@ -220,7 +225,7 @@ impl Team {
                 && self.revision > 0
                 && self.agents.len() <= 512
                 && self.memories.len() <= 512
-                && self.messages.len() <= 2048
+                && self.messages.len() <= MAX_MESSAGES
                 && self.agents.get(OPERATOR).is_some_and(|a| a.role == "human"
                     && a.channel == "desktop"
                     && a.parent.is_none())
@@ -322,6 +327,16 @@ impl Team {
 }
 
 const MAX_STATE: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_MESSAGES: usize = 2048;
+
+#[derive(Debug)]
+pub(super) struct MailboxFull;
+impl std::fmt::Display for MailboxFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("team storage limit reached (2,048 messages or 16 MiB), no changes saved")
+    }
+}
+impl std::error::Error for MailboxFull {}
 pub(super) fn directory(state: &Path, pool: &Pool, create: bool) -> Result<PathBuf> {
     let mut path = state.to_path_buf();
     for piece in ["", "team", &hash(pool)?] {
@@ -400,11 +415,12 @@ pub(super) fn edit(
         .checked_add(1)
         .context("team revision overflow")?;
     if f(&mut team)? {
+        ensure!(team.messages.len() <= MAX_MESSAGES, MailboxFull);
         before.record(&mut team)?;
         team.validate(pool)?;
         ensure!(
             serde_json::to_vec_pretty(&team)?.len() as u64 <= MAX_STATE,
-            "team state size limit reached"
+            MailboxFull
         );
         save(&root.join("state.json"), &team)?;
     } else {

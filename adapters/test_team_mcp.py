@@ -126,6 +126,8 @@ class Wire(unittest.TestCase):
         self.native.contribute = True
         bad = [
             ("brief", {"actor": "operator"}), ("brief", {"offset": True}), ("brief", {"offset": 513}),
+            ("inbox", {"offset": 2049}), ("inbox", {"offset": False}),
+            ("inbox", {"revision": True}), ("inbox", {"revision": 0}),
             ("brief", {"query": "--agent operator"}), ("brief", {"query": "upper\nlower"}),
             ("inbox", {"pool": "PRIVATE"}), ("send", {"id": "x", "text": "PRIVATE", "to": "alice"}),
             ("send", {"id": "x", "text": "PRIVATE", "to": "bob", "from": "operator"}),

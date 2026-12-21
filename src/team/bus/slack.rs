@@ -38,10 +38,14 @@ enum Action {
         #[arg(long)]
         timestamp: String,
     },
-    /// Read one page of replies to a delivered message without posting.
+    /// Read one page after the last committed reply, including after restart.
     Replies {
+        /// Replay one page after this exact timestamp, preserving the saved position.
         #[arg(long)]
         after: Option<String>,
+        /// Replay the first page without moving the saved position.
+        #[arg(long, conflicts_with = "after")]
+        replay: bool,
     },
 }
 
@@ -63,8 +67,11 @@ impl Action {
     fn args(&self) -> Result<Vec<&str>> {
         let (mut argv, review) = match self {
             Self::Check => return Ok(vec!["check"]),
-            Self::Replies { after } => {
+            Self::Replies { after, replay } => {
                 let mut args = vec!["replies"];
+                if *replay {
+                    args.push("--replay");
+                }
                 if let Some(after) = after {
                     ensure!(timestamp(after), "invalid Slack cursor");
                     args.extend(["--after", after]);
@@ -116,6 +123,8 @@ enum Receipt {
     },
     Checked {
         matched: u8,
+        imported: u8,
+        replay: bool,
         more: bool,
         after: Value,
     },
@@ -149,6 +158,8 @@ fn accepted(opts: &Options, scope: &str, result: transport::Output) -> Option<Va
                     | "pool_changed"
                     | "invalid_paths"
                     | "local_hold"
+                    | "mailbox_full"
+                    | "page_changed"
                     | "changed_body"
                     | "preview_changed"
                     | "message_too_long"
@@ -174,15 +185,24 @@ fn accepted(opts: &Options, scope: &str, result: transport::Output) -> Option<Va
             },
         ) => pool_sha256 == scope && *id == opts.id,
         (
-            Action::Replies { after: prior },
+            Action::Replies {
+                after: prior,
+                replay: requested,
+            },
             Receipt::Checked {
                 matched,
+                imported,
+                replay,
                 after,
                 more,
             },
         ) => {
-            if *matched == 0 {
-                !more && *after == json!(prior)
+            if imported > matched || *replay != (*requested || prior.is_some()) {
+                false
+            } else if *matched == 0 {
+                !more
+                    && (after.is_null() || after.as_str().is_some_and(timestamp))
+                    && (!replay || *after == json!(prior))
             } else {
                 // Canonical timestamps have no leading zero and exactly six
                 // fractional digits. Compare without floating-point rounding.

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -97,6 +98,22 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(before, set(self.root.rglob("*")))
         for sensitive in (str(self.root), STAMP, "devin", "providers"):
             self.assertNotIn(sensitive, json.dumps(first))
+
+    def test_windows_open_compares_like_timestamps_and_keeps_changes_in_the_plan(self):
+        fields = dict(st_dev=1, st_ino=2, st_nlink=1, st_mode=0o100600,
+                      st_size=88, st_mtime_ns=7, st_ctime_ns=3, st_birthtime_ns=3)
+        path = SimpleNamespace(**fields)
+        opened = SimpleNamespace(**dict(fields, st_ctime_ns=9))
+        with patch.object(storage, "WINDOWS", True):
+            self.assertEqual(storage.opening_stamp(path), storage.opening_stamp(opened))
+            self.assertNotEqual(storage.stamp(path), storage.stamp(opened))
+            for key in fields.keys() - {"st_ctime_ns"}:
+                changed = SimpleNamespace(**{**fields, key: fields[key] + 1})
+                self.assertNotEqual(storage.opening_stamp(path), storage.opening_stamp(changed), key)
+            del opened.st_birthtime_ns
+            self.assertEqual(storage.opening_stamp(opened), storage.stamp(opened))
+        with patch.object(storage, "WINDOWS", False):
+            self.assertNotEqual(storage.opening_stamp(path), storage.opening_stamp(opened))
 
     def test_only_local_windows_drive_roots_including_rust_canonical_paths(self):
         for path in (r"C:\Users\Test\.spool", r"\\?\D:\Users\Test\.spool"):

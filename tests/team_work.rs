@@ -377,7 +377,15 @@ fn missing_local_deliveries_are_restored_only_from_intact_completed_turns() {
     let state = f.state();
     let before = fs::read(&state).unwrap();
     let pass = f.ok(WORK);
+    assert_eq!(pass["verified"], 2, "{pass}");
     let rows = pass["results"].as_array().unwrap();
+    for key in ["one", "two"] {
+        assert!(
+            rows.iter()
+                .any(|row| row["message_id"] == key && row["status"] == "verified"),
+            "{pass}"
+        );
+    }
     let first = rows.iter().find(|row| row["message_id"] == "one").unwrap();
     let dir = f.path(".spool/runs").join(first["id"].as_str().unwrap());
     fs::write(dir.join("candidate/answer.json"), "PRIVATE_TAMPER").unwrap();

@@ -185,7 +185,7 @@ fn drain(
                 if current.share_all {
                     let cap = usize::from(opts.jobs)
                         .min(limit - report.attempted)
-                        .min(2048usize.saturating_sub(current.messages.len()));
+                        .min(state::MAX_MESSAGES.saturating_sub(current.messages.len()));
                     // A worker in flight may already own a ledger reservation.
                     // Count it exactly once and leave open slots available for
                     // independent accounts without waiting for a slow peer.

@@ -32,6 +32,8 @@ DIGEST = r"^[0-9a-f]{64}$"
 QUERY = r"^[A-Za-z0-9][A-Za-z0-9_-]*(?: [A-Za-z0-9][A-Za-z0-9_-]*){0,11}$"
 FIELDS = {
     "offset": dict(type="integer", minimum=0, maximum=512),
+    "revision": dict(type="integer", minimum=1, maximum=2**63 - 1,
+                     description="Require the revision from the first inbox page."),
     "query": dict(type="string", maxLength=128, pattern=QUERY, description="Up to 12 public search terms."),
     "id": dict(type="string", pattern=KEY),
     "to": dict(type="string", pattern=KEY, description="Recipient's local team ID."),
@@ -43,8 +45,8 @@ FIELDS = {
 TOOLS = {
     "spool_team_brief": ("brief", "Read shared team members and a ranked page of active project notes.",
                          (), ("offset", "query")),
-    "spool_team_inbox": ("inbox", "Read this agent's pending local handoffs without acknowledging them.",
-                         (), ()),
+    "spool_team_inbox": ("inbox", "Read pending handoffs. Continue with next_offset and the same revision.",
+                         (), ("offset", "revision")),
     "spool_team_send": ("send", "Leave a local team handoff. Reuse the same ID only for identical retries.",
                         ("id", "to", "text"), ("reply_to",)),
     "spool_team_remember": ("remember", "Add a shared project note or revise your own note with its prior digest.",
@@ -96,6 +98,8 @@ def tools(contribute):
             continue
         schema = dict(type="object", properties={k: FIELDS[k] for k in (*required, *optional)},
                       additionalProperties=False, required=list(required))
+        if op == "inbox":
+            schema["properties"]["offset"] = dict(FIELDS["offset"], maximum=2048)
         hints = dict(readOnlyHint=op in READS, openWorldHint=False)
         if op not in READS:
             hints.update(idempotentHint=True, destructiveHint=op in ("remember", "ack"))
@@ -110,14 +114,16 @@ def arguments(name, fields, actor):
         if key == "text":
             require(plain(value))
         elif key == "offset":
-            require(number(value, 0, 512))
+            require(number(value, 0, 2048 if op == "inbox" else 512))
+        elif key == "revision":
+            require(number(value, 1))
         else:
             require(matches(value, FIELDS[key]["pattern"]))
             if key == "query":
                 require(len(value) <= 128)
     argv = [op, "--from" if op == "send" else "--agent", actor]
     require(fields.get("to") != actor)
-    for key in ("id", "to", "reply_to", "expect", "offset", "query"):
+    for key in ("id", "to", "reply_to", "expect", "offset", "query", "revision"):
         if key in fields:
             argv.extend(["--" + key.replace("_", "-"), str(fields[key])])
     body = encode({"text": fields["text"]}) if "text" in fields else b""
@@ -177,8 +183,13 @@ def project(result, op, actor, scope, offset):
     page = dict(agent=actor, revision=revision, total=total)
     if op == "inbox":
         require(number(total, 0, 2048) and isinstance(result["messages"], list)
-                and len(result["messages"]) == min(total, 16))
+                and len(result["messages"]) == max(0, min(total - offset, 16)))
         page["messages"] = [message(m, actor) for m in result["messages"]]
+        end = offset + len(page["messages"])
+        nxt = result.get("next_offset")
+        require((nxt is None and end >= total)
+                or (number(nxt, offset + 1, total - 1) and nxt == end))
+        page["next_offset"] = nxt
     else:
         require(number(total, 0, 512) and isinstance(result["memories"], list)
                 and len(result["memories"]) == max(0, min(12, total - offset)))
@@ -245,7 +256,9 @@ class Native:
                 require(not cancelled.is_set() and time.monotonic() < end)
                 thread.join(timeout=0.05)
             require(output and not cancelled.is_set())
-            return project(decode(output[0]), command[0], self.actor, self.scope, fields.get("offset", 0))
+            page = project(decode(output[0]), command[0], self.actor, self.scope, fields.get("offset", 0))
+            require("revision" not in fields or page["revision"] == fields["revision"])
+            return page
         finally:
             if child.poll() is None:
                 child.kill()

@@ -930,7 +930,38 @@ impl Engine<'_> {
         choice: Option<Choice>,
         batch: Option<&str>,
     ) -> Result<Record> {
-        self.execute_inner(id, choice, batch, None)
+        self.with_run(id, choice.is_some(), |dir| {
+            self.execute_locked(dir, id, choice, batch, None)
+        })
+    }
+
+    /// Keep a single lock from snapshot publication or resume preflight through
+    /// execution. Fresh turns use the same bound checkpoint checks as resumes.
+    pub(crate) fn execute_turn(
+        &self,
+        id: &str,
+        choice: Option<Choice>,
+        binding: &str,
+        prepare: impl FnOnce() -> Result<()>,
+    ) -> Result<Record> {
+        self.with_run(id, choice.is_some(), |dir| {
+            prepare()?;
+            if let Some(c) = choice {
+                self.write_plan(dir, id, c, Some(binding))?;
+            }
+            match self.execute_locked(dir, id, None, Some(binding), None) {
+                Ok(record) => Ok(record),
+                Err(err) => {
+                    // A lost reply is a held charge, never an invitation to retry.
+                    let saved: Record = read(&dir.join("record.json"))?;
+                    if saved.status != "uncertain" || saved.batch_sha256.as_deref() != Some(binding)
+                    {
+                        return Err(err);
+                    }
+                    Ok(saved)
+                }
+            }
+        })
     }
 
     pub(crate) fn resume_queued(
@@ -939,28 +970,39 @@ impl Engine<'_> {
         id: &str,
         binding: Option<&str>,
     ) -> Result<Record> {
-        self.execute_inner(id, None, binding, Some(queue))
+        self.with_run(id, false, |dir| {
+            self.execute_locked(dir, id, None, binding, Some(queue))
+        })
     }
 
-    fn execute_inner(
+    fn with_run(
         &self,
+        id: &str,
+        fresh: bool,
+        run: impl FnOnce(&Path) -> Result<Record>,
+    ) -> Result<Record> {
+        let dir = run_dir(self.state, id)?;
+        let _lease = crate::upkeep::using_tools(self.state)?;
+        if fresh {
+            fs::create_dir_all(dir.parent().unwrap())?;
+            fs::create_dir(&dir).context("run directory exists, inspect status or resume")?;
+        }
+        let _guard = lock(&dir.join("lock"))?;
+        run(&dir)
+    }
+
+    fn execute_locked(
+        &self,
+        dir: &Path,
         id: &str,
         choice: Option<Choice>,
         batch: Option<&str>,
         queue: Option<&Queue>,
     ) -> Result<Record> {
-        let dir = run_dir(self.state, id)?;
-        let path = dir.join("record.json");
-        let _lease = crate::upkeep::using_tools(self.state)?;
-        if choice.is_some() {
-            fs::create_dir_all(dir.parent().unwrap())?;
-            fs::create_dir(&dir).context("run directory exists, inspect status or resume")?;
-        }
-        let _guard = lock(&dir.join("lock"))?;
         let mut rec = if let Some(c) = choice {
-            self.write_plan(&dir, id, c, batch)?
+            self.write_plan(dir, id, c, batch)?
         } else {
-            let previous: Record = read(&path)?;
+            let previous: Record = read(&dir.join("record.json"))?;
             ensure!(
                 previous.id == id
                     && previous.batch_sha256.as_deref() == batch
@@ -1005,7 +1047,7 @@ impl Engine<'_> {
                 rec.status = "already_passing".into();
             }
             rec.event(
-                &dir,
+                dir,
                 "baseline",
                 json!({"passed":passed,"snapshot_sha256":hash(&self.files)?,"hint_count":hint_count}),
             )?;
@@ -1026,11 +1068,7 @@ impl Engine<'_> {
             }
             self.verify_inputs()?;
             let units_before = rec.units;
-            let attempt = Attempt {
-                dir: &dir,
-                step,
-                queue,
-            };
+            let attempt = Attempt { dir, step, queue };
             let Some(reply) = self.attempt(attempt, &mut rec)? else {
                 break;
             };
@@ -1049,7 +1087,7 @@ impl Engine<'_> {
                 rec.hint_ids.insert(step, ids);
             }
             if passed {
-                let staged = tempfile::tempdir_in(&dir)?;
+                let staged = tempfile::tempdir_in(dir)?;
                 materialize(staged.path(), &files)?;
                 let dest = dir.join("candidate");
                 if dest.try_exists()? {
@@ -1074,7 +1112,7 @@ impl Engine<'_> {
             {
                 detail["retry"] = retry;
             }
-            rec.event(&dir, "check", detail)?;
+            rec.event(dir, "check", detail)?;
             if passed {
                 break;
             }

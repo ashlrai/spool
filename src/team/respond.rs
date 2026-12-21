@@ -168,7 +168,7 @@ pub(super) fn dispatch(
             .result(&reply));
     }
     ensure!(
-        msg.acknowledged_at.is_none() && team.messages.len() < 2048,
+        msg.acknowledged_at.is_none() && team.messages.len() < state::MAX_MESSAGES,
         "message already handled or mailbox full"
     );
     let recipient = team.agent(&msg.to)?;

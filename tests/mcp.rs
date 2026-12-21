@@ -339,6 +339,63 @@ fn modern_contributions_use_bound_sender_and_survive_only_while_the_team_is_shar
 }
 
 #[test]
+fn a_read_only_member_can_finish_a_busy_inbox_without_acknowledging_messages() {
+    let mut f = Fixture::new();
+    f.install();
+    f.init(true);
+    for n in 0..18 {
+        let mut cmd = f.cli(&[
+            "team",
+            "send",
+            "--from",
+            "operator",
+            "--to",
+            "alice",
+            "--id",
+            &format!("sample-{n:02}"),
+        ]);
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(br#"{"text":"One private local handoff."}"#)
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+    let mut server = f.server(&["--structured"]);
+    let first = server.call(1, "inbox", json!({}))["result"]["structuredContent"].clone();
+    assert_eq!(first["total"], 18);
+    assert_eq!(first["messages"].as_array().unwrap().len(), 16);
+    assert_eq!(first["next_offset"], 16);
+    let params = json!({"offset":first["next_offset"],"revision":first["revision"]});
+    let second = server.call(2, "inbox", params.clone())["result"]["structuredContent"].clone();
+    assert_eq!(second["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(second["next_offset"], Value::Null);
+    assert_eq!(second["revision"], first["revision"]);
+    let ids = [&first, &second]
+        .into_iter()
+        .flat_map(|p| p["messages"].as_array().unwrap())
+        .map(|m| m["id"].as_str().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids.len(), 18);
+    assert_eq!(f.get(&["team", "status"])["revision"], first["revision"]);
+    f.get(&["team", "ack", "--agent", "alice", "--id", "sample-00"]);
+    let stale = server.call(3, "inbox", params);
+    assert_eq!(stale["result"]["isError"], true);
+    assert!(stale["result"].get("structuredContent").is_none());
+    assert_eq!(
+        server.call(4, "inbox", json!({}))["result"]["structuredContent"]["total"],
+        17
+    );
+    server.finish();
+}
+
+#[test]
 fn serving_requires_a_live_sharing_decision_a_real_member_and_an_exact_pool_pin() {
     let mut f = Fixture::new();
     f.refused(&["mcp", "--agent", "alice", "--config"]);

@@ -59,6 +59,7 @@ class BridgeTests(unittest.TestCase):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         root = Path(home.name).resolve()
+        self.root = root
         p = root / "pool.json"
         p.write_text(json.dumps(dict(version=1, default="one", groups={"lab": dict(slots=1, limit=8, billing="local")},
                                      resources={"test": dict(group="lab", units=1, context_bytes=8096, command=["unused"])},
@@ -122,8 +123,8 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(self.posts)
         done = bus.publish(self.local, TOKEN, "issue", self.digest, USER)
         self.assertEqual(done["state"], "delivered")
-        for _ in range(2):
-            self.assertEqual(bus.receive(self.local, TOKEN, "issue", None)["matched"], 1)
+        self.assertEqual(bus.receive(self.local, TOKEN, "issue")["imported"], 1)
+        self.assertEqual(bus.receive(self.local, TOKEN, "issue", replay=True)["imported"], 0)
         self.assertEqual(self.run_spool("team inbox --agent operator")["total"], 1)
         self.assertEqual(self.posts, [BODY])
 
@@ -156,9 +157,9 @@ class BridgeTests(unittest.TestCase):
 
         with patch.object(bus, "api", side_effect=service):
             a = bus.receive(self.local, TOKEN, "issue", None)
-            b = bus.receive(self.local, TOKEN, "issue", a["after"])
-        self.assertEqual(a, dict(state="checked", more=True, after=first, matched=1))
-        self.assertEqual(b, dict(state="checked", more=False, after=second, matched=1))
+            b = bus.receive(self.local, TOKEN, "issue")
+        self.assertEqual(a, dict(state="checked", more=True, after=first, matched=1, imported=1, replay=False))
+        self.assertEqual(b, dict(state="checked", more=False, after=second, matched=1, imported=1, replay=False))
         self.assertEqual(requested[1]["oldest"], first)
         self.assertEqual(requested[1]["inclusive"], "false")
         self.assertEqual(self.run_spool("team inbox --agent operator")["total"], 2)
@@ -186,6 +187,153 @@ class BridgeTests(unittest.TestCase):
             api.assert_not_called()
         self.assertEqual(self.run_spool("team inbox --agent operator")["total"], 0)
         self.assertEqual(self.posts, [BODY])
+
+    def test_steady_reads_continue_after_restart_and_history_cannot_move_the_boundary(self):
+        bus.publish(self.local, TOKEN, "issue", self.digest, USER)
+        root = self.sent["ts"]
+        entries = [dict(ts=root[:-6] + str(100000+i), thread_ts=root, text=f"row-{i:02d}")
+                   for i in range(1, 35)]
+        requests = []
+        initial = self.run_spool("bus status")
+
+        def api(token, method, params):
+            if method != "conversations.replies":
+                return self.provider(token, method, params)
+            after = params.get("oldest", root)
+            requests.append(after)
+            self.assertEqual(params["ts"], root)
+            self.assertEqual(params["limit"], 15)
+            if "oldest" in params:
+                self.assertEqual(params["inclusive"], "false")
+            page = [r for r in entries if r["ts"] > after]
+            return dict(messages=[self.sent] + page[:15], has_more=len(page) > 15)
+
+        def read(after=None, replay=False):
+            client = bus.Local(SimpleNamespace(expect_pool=self.local.scope, pool=self.root / "pool.json", spool=BIN))
+            with patch.object(bus, "api", side_effect=api):
+                return bus.receive(client, TOKEN, "issue", after, replay)
+
+        for n, more in [(15, True), (15, True), (4, False)]:
+            page = read()
+            self.assertEqual((page["matched"], page["imported"], page["more"], page["replay"]),
+                             (n, n, more, False))
+            status = self.run_spool("bus status")
+            self.assertIs(status["deliveries"][0]["more"], more)
+            self.assertGreater(status["deliveries"][0]["checked_at"], 0)
+            for private in [BODY, ROUTE["workspace"], ROUTE["target"], page["after"], "row-"]:
+                self.assertNotIn(private, json.dumps(status))
+        self.assertEqual(requests, [root, entries[14]["ts"], entries[29]["ts"]])
+        final = entries[-1]["ts"]
+        saved = self.local.call("thread", "issue")
+        self.assertEqual(saved["after"], final)
+        self.assertEqual(read(replay=True)["imported"], 0)
+        self.assertEqual(read(entries[14]["ts"])["imported"], 0)
+        self.assertEqual(self.local.call("thread", "issue"), saved)
+        self.assertEqual(read(), dict(state="checked", matched=0, imported=0, after=final,
+                                      replay=False, more=False))
+        entries.append(dict(ts=root[:-6] + "100035", thread_ts=root, text="row-35"))
+        self.assertEqual(read()["imported"], 1)
+        self.assertEqual(requests[-2:], [final, final])
+        inbox = self.run_spool("team inbox --agent operator")
+        ordered = list(inbox["messages"])
+        while inbox["next_offset"] is not None:
+            inbox = self.run_spool(f'team inbox --agent operator --revision {inbox["revision"]} '
+                                   f'--offset {inbox["next_offset"]}')
+            ordered.extend(inbox["messages"])
+        self.assertEqual([m["text"] for m in ordered], [r["text"] for r in entries])
+        events = self.run_spool(f'bus events --after {initial["head"]}')["events"]
+        self.assertEqual([e["id"] for e in events if e["kind"] == "received"], [m["id"] for m in ordered])
+        self.assertEqual(len({m["id"] for m in ordered}), len(entries))
+
+    def test_a_page_is_one_commit_and_can_only_advance_from_its_own_snapshot(self):
+        bus.publish(self.local, TOKEN, "issue", self.digest, USER)
+        packet = self.local.call("thread", "issue")
+        root = self.sent["ts"]
+
+        def row(n, text=None):
+            return dict(ROUTE, thread=root, external_id=root[:-6] + str(100000+n),
+                        text=text or f"row-{n}")
+
+        def record(p, rows, **kw):
+            data = dict(version=1, page_sha256=p["page_sha256"], replay=False, more=False,
+                        after=p["after"], rows=rows)
+            data.update(kw)
+            return self.local.call("receive-page", "issue", self.digest, data)
+
+        # Exercise the complete 15 x 4096-byte page, including JSON escaping.
+        before = self.run_spool("team status")
+        rows = [row(n, "π" * 2048) for n in range(2, 17)]
+        self.assertEqual(record(packet, rows)["imported"], 15)
+        self.assertEqual(self.run_spool("team status")["revision"], before["revision"] + 1)
+        latest = self.local.call("thread", "issue")
+        state = self.root / ".spool" / "team" / self.local.scope / "state.json"
+        committed = state.read_bytes()
+        for p, page, extra, hold in [
+            (packet, [row(18)], {}, "page_changed"),
+            (latest, [row(18)], dict(after=None), "page_changed"),
+            (latest, [row(1), row(2, "changed")], dict(replay=True, after=None), "local_hold"),
+            (latest, [row(17), dict(row(18), target="C1111111111")], {}, "local_hold"),
+            (latest, [row(17), dict(row(18), thread=row(1)["external_id"])], {}, "local_hold"),
+            (latest, [row(17), row(17)], {}, "local_hold"),
+            (latest, [row(17), row(16)], {}, "local_hold"),
+            (latest, [row(17), list(row(18).values())], {}, "local_hold"),
+            (latest, [row(i) for i in range(17, 33)], {}, "local_hold"),
+            (latest, [], dict(more=True), "local_hold"),
+        ]:
+            with self.subTest(hold=hold), self.assertRaisesRegex(bus.Hold, hold):
+                record(p, page, **extra)
+            self.assertEqual(state.read_bytes(), committed)
+        # Filling a historical gap cannot move the incremental read position.
+        self.assertEqual(record(latest, [row(1)], replay=True, after=None)["imported"], 1)
+        self.assertEqual(self.local.call("thread", "issue"), latest)
+        self.assertEqual(self.run_spool("team inbox --agent operator")["messages"][0]["text"], "row-1")
+
+    def test_capacity_holds_the_whole_page_and_ack_does_not_delete_receipts(self):
+        bus.publish(self.local, TOKEN, "issue", self.digest, USER)
+        path = self.root / ".spool" / "team" / self.local.scope / "state.json"
+        team = json.loads(path.read_text())
+        old = team["messages"]["issue"]
+        for i in range(2046):
+            team["messages"][f"ack-{i}"] = dict(old, text="done", acknowledged_at=old["at"])
+        path.write_text(json.dumps(team))
+        before = path.read_bytes()
+        self.assertEqual(self.run_spool("bus status")["mailbox"]["remaining"], 1)
+        root = self.sent["ts"]
+        page = [dict(ts=root[:-6] + str(100000+i), thread_ts=root, text=f"row-{i}") for i in (1, 2)]
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": page}):
+            with self.assertRaisesRegex(bus.Hold, "mailbox_full"):
+                bus.receive(self.local, TOKEN, "issue")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertIsNone(self.local.call("thread", "issue")["after"])
+        self.assertEqual(self.run_spool("team inbox --agent operator")["total"], 0)
+
+    def test_cursor_needs_a_saved_receipt_and_revocation_during_read_prevents_import(self):
+        bus.publish(self.local, TOKEN, "issue", self.digest, USER)
+        self.assertEqual(bus.receive(self.local, TOKEN, "issue")["imported"], 1)
+        path = self.root / ".spool" / "team" / self.local.scope / "state.json"
+        saved = path.read_bytes()
+        altered = json.loads(saved)
+        root = self.sent["ts"]
+        missing = root[:-6] + "200001"
+        altered["bus"]["deliveries"]["issue"]["scan"]["after"] = missing
+        path.write_text(json.dumps(altered))
+        with self.assertRaisesRegex(bus.Hold, "local_hold"):
+            self.local.call("thread", "issue")
+        path.write_bytes(saved)
+
+        def revoke(token, method, params):
+            self.assertEqual(method, "conversations.replies")
+            revision = self.run_spool("team status")["revision"]
+            self.run_spool(f"team sharing local --revision {revision}")
+            return {"messages": [dict(ts=missing, thread_ts=root, text="PRIVATE_AFTER_REVOCATION")]}
+
+        with patch.object(bus, "connected", return_value=USER), patch.object(bus, "api", side_effect=revoke):
+            with self.assertRaisesRegex(bus.Hold, "local_hold"):
+                bus.receive(self.local, TOKEN, "issue")
+        self.assertNotIn(b"PRIVATE_AFTER_REVOCATION", path.read_bytes())
+        self.assertEqual(json.loads(path.read_bytes())["bus"]["deliveries"], json.loads(saved)["bus"]["deliveries"])
+        self.assertEqual(self.run_spool("team inbox --agent operator")["total"], 1)
 
 
 if __name__ == "__main__":

@@ -108,6 +108,16 @@ impl Fixture {
         fs::read_to_string(self.dir.path().join("calls")).unwrap_or_default()
     }
 
+    fn lock_turn(&self) -> fs::File {
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(self.dir.path().join(".spool/runs/turn/lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        lock
+    }
+
     fn command(&self, args: &[&str], input: &str, code: i32) -> Output {
         self.write("pool.json", &self.pool.to_string());
         let mut command = Command::new(env!("CARGO_BIN_EXE_spool"))
@@ -250,6 +260,20 @@ fn lost_reply_is_held_across_resume_and_never_replayed() {
     assert_eq!(result["units"], 1);
     assert!(result["action"].is_null() && result["answer"].is_null());
     let before = f.calls();
+    // A coordinator holding the run lock must still exclude us. A saved
+    // uncertain reply may only be returned after successful lock acquisition.
+    let lock = f.lock_turn();
+    let checkpoint = f.read(".spool/runs/turn/record.json");
+    let refused = f.cli(RESUME, "", 2);
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("another coordinator")
+    );
+    assert_eq!(f.read(".spool/runs/turn/record.json"), checkpoint);
+    assert_eq!(before, f.calls());
+    drop(lock);
     assert_eq!(f.cli(RESUME, "", 1), result);
     let held = f.cli(&["lead", "--history"], "", 0);
     assert_eq!(held["turns"][0]["status"], "uncertain");
@@ -428,12 +452,7 @@ fn resume_metadata_requires_an_idle_turn_with_matching_inputs_and_no_extra_grant
     assert_eq!(history()["resume"], json!({"allIn":true,"live":false}));
 
     // A second coordinator might already be resuming the paused checkpoint.
-    let lock = fs::File::options()
-        .read(true)
-        .write(true)
-        .open(f.dir.path().join(".spool/runs/turn/lock"))
-        .unwrap();
-    lock.try_lock().unwrap();
+    let lock = f.lock_turn();
     let active = history();
     assert_eq!(active["status"], "running");
     assert!(active["resume"].is_null());
@@ -674,6 +693,11 @@ fn paused_continuation_polls_the_same_authorized_pool_without_touching_other_col
     f.cli(&[again.as_slice(), &["--allow", "api"]].concat(), "", 2);
     assert_eq!(before, f.calls());
     fs::remove_file(f.dir.path().join("next.offline")).unwrap();
+    // A busy resume must fail before refreshing a subscription meter.
+    let lock = f.lock_turn();
+    f.cli(&again, "", 2);
+    assert_eq!(before, f.calls());
+    drop(lock);
     let result = f.cli(&again, "", 0);
     assert_eq!(result["writer"], "next");
     assert_eq!(result["units"], 2);

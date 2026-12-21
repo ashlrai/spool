@@ -137,19 +137,18 @@ impl Team {
         Ok(true)
     }
     fn pending(&self, actor: &str) -> Vec<(&String, &Message)> {
-        let mut pending: Vec<_> = self
-            .messages
-            .iter()
+        self.bus
+            .ordered(&self.messages)
+            .into_iter()
             .filter(|(_, m)| m.to == actor && m.acknowledged_at.is_none())
-            .collect();
-        pending.sort_by_key(|(_, m)| m.at);
-        pending
+            .collect()
     }
-    pub fn inbox(&self, actor: &str) -> Result<Value> {
+    pub fn inbox(&self, actor: &str, offset: usize) -> Result<Value> {
         self.agent(actor)?;
         let pending = self.pending(actor);
         let messages: Vec<_> = pending
             .iter()
+            .skip(offset)
             .take(16)
             .map(|(id, m)| {
                 let mut msg = m.metadata(id);
@@ -157,9 +156,11 @@ impl Team {
                 msg
             })
             .collect();
+        let end = offset + messages.len();
         Ok(
             json!({"version":1,"pool_sha256":self.pool_sha256,"revision":self.revision,
-            "agent":actor,"messages":messages,"total":pending.len()}),
+            "agent":actor,"messages":messages,"total":pending.len(),
+            "next_offset":(end<pending.len()).then_some(end)}),
         )
     }
 
