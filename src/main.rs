@@ -102,7 +102,7 @@ enum Command {
     /// Resolve a route without dispatching. --planner runs the configured planner.
     Plan {
         mission: PathBuf,
-        /// Compare eligible routes with recent verified queue durations before reset.
+        /// Compare recent verified durations and, with --all-in, forecast writer handoffs.
         #[arg(long, conflicts_with_all = ["action", "policy", "planner"])]
         forecast: bool,
         #[command(flatten)]
@@ -433,10 +433,28 @@ fn app(cli: Cli) -> Result<Value> {
     if refresh || (permissions.all_in && id.is_some()) {
         meter::refresh(&pool, state)?;
     }
+    // A probe can span a debit or reset. The preview must describe the same
+    // capacity and instant that selected its primary route.
+    let snapshot = if forecast {
+        Some((Ledger::load(state)?, now()))
+    } else {
+        None
+    };
     let choice = route
         .map(|r| {
             let policy: Option<Policy> = r.policy.as_deref().map(read).transpose()?;
-            e.choose(r.action.as_deref(), policy.as_ref(), r.planner)
+            if let Some((ledger, at)) = &snapshot {
+                e.choose_on(
+                    r.action.as_deref(),
+                    policy.as_ref(),
+                    r.planner,
+                    ledger,
+                    &mut Map::new(),
+                    *at,
+                )
+            } else {
+                e.choose(r.action.as_deref(), policy.as_ref(), r.planner)
+            }
         })
         .transpose()?;
     if let Some(id) = id {
@@ -456,8 +474,8 @@ fn app(cli: Cli) -> Result<Value> {
         if let Some(pace) = &c.pace {
             report["pace"] = json!(pace);
         }
-        if forecast {
-            report["forecast"] = queue::forecast(&e, &c)?;
+        if let Some((ledger, at)) = snapshot {
+            report["forecast"] = queue::forecast(&e, &c, &ledger, at)?;
         }
         Ok(report)
     }

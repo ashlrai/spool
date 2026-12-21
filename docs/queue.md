@@ -152,6 +152,50 @@ or future consumption. It never changes the plan, reserves capacity or
 runs a verifier. As with any live plan, `--live` probes worker readiness.
 Use automatic routing for this comparison.
 
+## Preview a writer quota stop
+
+With `--all-in --forecast`, the same preview includes `forecast.handoff`.
+It asks what happens if all readers finish on the first attempt and the
+selected writer then reports a quota stop. For a one-unit reviewer and
+two one-unit writers, the first action costs two units. A replacement
+writer needs one more. At a budget of two the alternative shows
+`units: 3`, `extra_units: 1` and a `mission_budget` reason. A budget of
+three covers the handoff if the accounts and windows have enough capacity.
+
+```sh
+spool plan mission.json --forecast --all-in --live | jq '.forecast.handoff'
+```
+
+* `writer`, `group`, `reviews`, `first_units` and `budget` describe the
+  first writer, its account, the number of reviews, total units charged
+  through the stop and the unchanged mission ceiling.
+* `alternatives` compares other writers by action ID. It considers only
+  actions eligible at the initial check. See the top-level `excluded`
+  for the others. Each row gives the total `units` through that handoff,
+  any `extra_units` above budget and the windows it `shares` with the
+  original writer. `reasons` is empty for a candidate.
+* `eligible_groups` lists distinct backup groups with at least one
+  candidate. Each option assumes it alone takes over. Two backups can
+  still depend on one another's limits. Never add their balances.
+* `recheck_by` is the earliest known expiry, reset or stale reading for
+  the first action and its candidates, in Unix seconds. An alternative's
+  own value covers that path alone. A missing deadline gives `null`.
+  A concurrent charge can change the answer sooner.
+
+| Reason | What the preview found |
+| --- | --- |
+| `same_account` | The same cooldown affects both writers. |
+| `shared_window` | Both writers rely on a common limit. The preview excludes this route from independent coverage even if a real handoff might still fit. |
+| `required_reviews` | The backup requires a different set or order of reviews. |
+| `mission_budget` | The completed reviews, stopped writer and successor exceed the budget. |
+| `capacity` | The successor cannot be staged after the original charges. |
+
+This is a snapshot at `forecast.as_of`. It adds no probes or reservations.
+A real handoff can consider newly available workers and must recheck
+capacity, grants, health and the actual size of the review briefs.
+Historical action durations describe fresh starts. They do not measure
+the time needed to recover from a stop.
+
 ## Control a shift
 
 | Command | Effect |

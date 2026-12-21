@@ -80,6 +80,46 @@ impl Fleet {
 }
 
 #[test]
+fn handoff_preview_expires_with_the_first_required_reading() {
+    let mut f = Fleet::new();
+    // The alternative's worker-specific reading will go stale before
+    // either account resets. An alias must not inflate backup coverage.
+    f.pool["windows"]["week"]["max_age_seconds"] = json!(120);
+    f.pool["groups"]["a"]["windows"] = json!(["short"]);
+    f.pool["resources"]["a"]["windows"] = json!(["week"]);
+    f.pool["actions"]["alias"] = json!({"writer":"a"});
+    f.cli(&["observe"]);
+    let root = f.root.path();
+    let file = root.join("job.json");
+    let mut job: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let ledger = root.join(".spool/capacity.json");
+    let snapshot = fs::read(&ledger).unwrap();
+    let preview = || f.cli(&["plan", "job.json", "--forecast", "--all-in"]);
+    let low = preview();
+    assert_eq!(low["action"], "b");
+    let handoff = &low["forecast"]["handoff"];
+    assert_eq!(handoff["eligible_groups"], json!([]));
+    assert_eq!(handoff["recheck_by"], f.at + 300);
+    assert_eq!(handoff["alternatives"]["a"]["recheck_by"], f.at + 120);
+    assert_eq!(handoff["alternatives"]["a"]["extra_units"], 1);
+
+    job["budget"] = json!(2);
+    fs::write(&file, job.to_string()).unwrap();
+    let funded = preview();
+    let handoff = &funded["forecast"]["handoff"];
+    assert_eq!(handoff["eligible_groups"], json!(["a"]));
+    assert_eq!(handoff["recheck_by"], f.at + 120);
+    assert_eq!(handoff["alternatives"]["a"]["reasons"], json!([]));
+    assert_eq!(
+        handoff["alternatives"]["alias"],
+        handoff["alternatives"]["a"]
+    );
+    assert_eq!(funded["next_reset"], f.at + 3500);
+    assert_eq!(fs::read(ledger).unwrap(), snapshot);
+    assert!(!root.join("calls").exists());
+}
+
+#[test]
 fn all_in_plan_and_queue_prefer_the_earliest_binding_balance() {
     let f = Fleet::new();
     f.cli(&["observe"]);

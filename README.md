@@ -154,6 +154,8 @@ from verified answers and checks the resulting syntax tree.
 
 With queue history, [preview expected completion times](docs/queue.md#estimate-which-routes-can-finish-before-a-reset)
 using `spool plan mission.json --forecast --all-in --live`.
+Even on an empty queue, `forecast.handoff` shows [which accounts can take over](docs/queue.md#preview-a-writer-quota-stop)
+if the first writer hits its limit. It counts completed reviews once.
 
 ## Build on verified changes
 

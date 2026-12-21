@@ -1077,3 +1077,202 @@ fn team_handoff_keeps_worker_grants_and_group_cooldowns() {
         assert_eq!(f.calls(), "review\nprimary\n");
     }
 }
+
+fn handoff_forecast(f: &Fixture) -> Value {
+    let plan = f.cli(
+        &["plan", "mission.json", "--all-in", "--forecast", "--live"],
+        0,
+    );
+    assert_eq!(plan["dispatched"], false);
+    assert_eq!(plan["action"], "team");
+    assert!(plan["forecast"]["actions"].is_object());
+    assert!(!f.dir.path().join("calls").exists());
+    plan["forecast"]["handoff"].clone()
+}
+
+#[test]
+fn forecast_charges_the_stopped_writer_and_reuses_the_review_once() {
+    let mut f = Fixture::mirrored_team();
+    f.mission["goal"] = json!("PRIVATE_GOAL");
+    fs::write(f.dir.path().join("code"), "PRIVATE_SOURCE").unwrap();
+    let plain = f.cli(&["plan", "mission.json", "--all-in"], 0);
+    assert!(plain.get("forecast").is_none());
+    let ordinary = f.cli(
+        &[
+            "plan",
+            "mission.json",
+            "--forecast",
+            "--allow",
+            "subscription,credit",
+        ],
+        0,
+    );
+    assert!(ordinary["forecast"]["actions"].is_object());
+    assert!(ordinary["forecast"].get("handoff").is_none());
+
+    let preview = handoff_forecast(&f);
+    assert_eq!(preview["writer"], "primary");
+    assert_eq!(preview["group"], "first");
+    assert_eq!(preview["reviews"], 1);
+    assert_eq!(preview["first_units"], 2);
+    assert_eq!(preview["budget"], 3);
+    assert_eq!(preview["eligible_groups"], json!(["second"]));
+    assert_eq!(preview.get("recheck_by"), Some(&Value::Null));
+    let next = &preview["alternatives"]["next"];
+    assert_eq!(next["writer"], "backup");
+    assert_eq!(next["group"], "second");
+    assert_eq!(next["units"], 3);
+    assert_eq!(next["extra_units"], 0);
+    assert_eq!(next["shares"], json!([]));
+    assert_eq!(next["reasons"], json!([]));
+    assert_eq!(next.get("recheck_by"), Some(&Value::Null));
+    assert!(!f.dir.path().join(".spool/capacity.json").exists());
+
+    let actual = f.run(0);
+    assert_eq!(actual["status"], "verified");
+    assert_eq!(actual["writer"], next["writer"]);
+    assert_eq!(actual["units"], next["units"]);
+    assert_eq!(actual["handoffs"], 1);
+    assert_eq!(f.calls(), "review\nprimary\nbackup\n");
+    assert_eq!(
+        f.cli(&["usage"], 0)["spent"],
+        json!({"cpu":1,"first":1,"second":1})
+    );
+}
+
+#[test]
+fn forecast_distinguishes_an_alias_from_an_independent_account() {
+    let mut f = Fixture::new();
+    f.pool["actions"]["same"] = json!({"writer":"primary"});
+    f.pool["actions"]["other_route"] = json!({"writer":"backup","readers":["review"]});
+    let preview = handoff_forecast(&f);
+    let alternatives = &preview["alternatives"];
+    assert_eq!(alternatives.as_object().unwrap().len(), 3);
+    assert!(alternatives.get("same").is_none());
+    assert!(alternatives.get("api").is_none());
+    assert_eq!(alternatives["alias"]["reasons"], json!(["same_account"]));
+    for name in ["next", "other_route"] {
+        assert_eq!(alternatives[name]["reasons"], json!([]));
+    }
+    assert_eq!(preview["eligible_groups"], json!(["second"]));
+
+    fs::write(f.dir.path().join("backup.offline"), "").unwrap();
+    let offline = handoff_forecast(&f);
+    assert_eq!(offline["alternatives"].as_object().unwrap().len(), 1);
+    assert_eq!(offline["eligible_groups"], json!([]));
+    f.mission["allow_resources"] = json!(["review", "primary"]);
+    assert_eq!(handoff_forecast(&f)["alternatives"], json!({}));
+}
+
+#[test]
+fn forecast_rejects_reordered_mandatory_reviews() {
+    let mut f = Fixture::mirrored_team();
+    f.add_long_review();
+    f.pool["resources"]["primary"]["context_bytes"] = json!(8192);
+    f.pool["actions"]["next"]["readers"] = json!(["review", "long"]);
+    f.mission["budget"] = json!(4);
+    let preview = handoff_forecast(&f);
+    assert_eq!(preview["reviews"], 2);
+    assert_eq!(preview["eligible_groups"], json!([]));
+    assert_eq!(
+        preview["alternatives"]["next"]["reasons"],
+        json!(["required_reviews"])
+    );
+}
+
+#[test]
+fn forecast_reports_the_missing_budget_in_units() {
+    let mut f = Fixture::mirrored_team();
+    f.pool["resources"]["review"]["units"] = json!(2);
+    f.pool["resources"]["primary"]["units"] = json!(3);
+    f.pool["resources"]["backup"]["units"] = json!(4);
+    // Both teams fit in isolation. Stopping the primary consumes five units.
+    f.mission["budget"] = json!(6);
+    let preview = handoff_forecast(&f);
+    assert_eq!(preview["first_units"], 5);
+    assert_eq!(preview["eligible_groups"], json!([]));
+    let next = &preview["alternatives"]["next"];
+    assert_eq!(next["units"], 9);
+    assert_eq!(next["extra_units"], 3);
+    assert_eq!(next["reasons"], json!(["mission_budget"]));
+    let actual = f.run(1);
+    assert_eq!(actual["status"], "failed");
+    assert_eq!(actual["units"], 5);
+    assert_eq!(f.calls(), "review\nprimary\n");
+}
+
+#[test]
+fn forecast_separates_shared_windows_from_post_stop_exhaustion() {
+    for units in [1, 2] {
+        let mut f = Fixture::mirrored_team();
+        let grant = json!({"kind":"expires","limit":units,"expires_at":4102444800_u64});
+        f.pool["windows"] = json!({"z":grant,"a":grant});
+        f.pool["groups"]["first"]["windows"] = json!(["z", "a"]);
+        f.pool["resources"]["primary"]["windows"] = json!(["a"]);
+        f.pool["groups"]["second"]["windows"] = json!(["a"]);
+        f.pool["resources"]["backup"]["windows"] = json!(["z"]);
+        let preview = handoff_forecast(&f);
+        assert_eq!(preview["eligible_groups"], json!([]));
+        let next = &preview["alternatives"]["next"];
+        assert_eq!(next["shares"], json!(["a", "z"]));
+        let reasons = next["reasons"].as_array().unwrap();
+        assert!(reasons.contains(&json!("shared_window")));
+        assert_eq!(reasons.contains(&json!("capacity")), units == 1);
+        // A shared grant is never an independent fallback. A second
+        // funded call may still succeed after actual dispatch rechecks.
+        let actual = f.run(if units == 1 { 1 } else { 0 });
+        assert_eq!(actual["units"], units + 1);
+        assert_eq!(actual["handoffs"], units - 1);
+    }
+}
+
+#[test]
+fn forecast_counts_the_readers_debit_against_a_standalone_successor() {
+    let mut f = Fixture::new();
+    f.pool["windows"] = json!({"grant":{"kind":"expires","limit":1,"expires_at":4102444800_u64}});
+    f.pool["groups"]["cpu"]["windows"] = json!(["grant"]);
+    f.pool["groups"]["second"]["windows"] = json!(["grant"]);
+    let preview = handoff_forecast(&f);
+    let next = &preview["alternatives"]["next"];
+    // Both actions fit before the review. Only the reader and backup
+    // share this grant, so the writer-to-writer intersection is empty.
+    assert_eq!(next["shares"], json!([]));
+    assert_eq!(next["reasons"], json!(["capacity"]));
+    assert_eq!(preview["eligible_groups"], json!([]));
+    let actual = f.run(1);
+    assert_eq!(actual["units"], 2);
+    assert_eq!(f.calls(), "review\nprimary\n");
+}
+
+#[test]
+fn forecast_rechecks_reader_expiry_and_backup_meter_freshness_without_polling() {
+    let mut f = Fixture::mirrored_team();
+    let at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    f.pool["groups"]["cpu"]["expires_at"] = json!(at + 600);
+    f.pool["groups"]["first"]["expires_at"] = json!(at + 1200);
+    f.pool["windows"] = json!({"meter":{"kind":"observed","limit":10,"max_age_seconds":120}});
+    f.pool["groups"]["second"]["windows"] = json!(["meter"]);
+    let sample = json!({"version":1,"observed_at":at,
+        "windows":{"meter":{"remaining_bps":10000,"reset_at":at+3600}}});
+    let polls = f.dir.path().join("polls");
+    f.pool["collectors"] = json!({"sample":{"windows":["meter"],
+        "command":["sh","-c",r#"echo poll >> "$0"; echo "$1""#,polls,sample.to_string()]}});
+    f.cli(&["usage", "--refresh"], 0);
+    let path = f.dir.path().join(".spool/capacity.json");
+    let ledger = fs::read(&path).unwrap();
+    let preview = handoff_forecast(&f);
+    assert_eq!(preview["recheck_by"], at + 120);
+    assert_eq!(preview["alternatives"]["next"]["recheck_by"], at + 120);
+    // A backup that cannot be funded still reports its own horizon,
+    // but the earliest applicable change is now the reader's expiry.
+    f.mission["budget"] = json!(2);
+    let limited = handoff_forecast(&f);
+    assert_eq!(limited["eligible_groups"], json!([]));
+    assert_eq!(limited["recheck_by"], at + 600);
+    assert_eq!(limited["alternatives"]["next"]["recheck_by"], at + 120);
+    assert_eq!(fs::read(path).unwrap(), ledger);
+    assert_eq!(fs::read_to_string(polls).unwrap(), "poll\n");
+}

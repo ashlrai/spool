@@ -135,6 +135,10 @@ there is budget for another attempt. A failed reading blocks the
 affected route. Passive meters need their own updates. These checks
 leave completed replies and existing charges intact.
 
+Before sending a job, [preview a writer quota stop](queue.md#preview-a-writer-quota-stop)
+with `spool plan mission.json --all-in --forecast --live`. The preview
+checks which backup writers fit after paying for the first dispatch.
+
 ## What a handoff preserves
 
 The initial action remains in `action`. The latest responding writer and

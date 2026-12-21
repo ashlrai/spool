@@ -1,5 +1,6 @@
 //! Optional read-only estimates. Never feed forecasts into authorization or
 //! placement. The queue has already checked eligibility for learned receipts.
+mod standby;
 use super::*;
 use crate::engine::{Choice, Engine};
 use std::collections::BTreeSet;
@@ -93,7 +94,12 @@ impl Samples {
     }
 }
 
-pub(crate) fn forecast(engine: &Engine<'_>, choice: &Choice) -> Result<Value> {
+pub(crate) fn forecast(
+    engine: &Engine<'_>,
+    choice: &Choice,
+    ledger: &Ledger,
+    at: u64,
+) -> Result<Value> {
     let queue = Queue {
         state: engine.state,
         dir: engine.state.join("queue"),
@@ -115,7 +121,6 @@ pub(crate) fn forecast(engine: &Engine<'_>, choice: &Choice) -> Result<Value> {
             && e.action.as_ref().is_some_and(|id| samples.contains_key(id))
     });
     entries.sort_unstable_by_key(|e| std::cmp::Reverse((e.updated_at, e.submitted_ns)));
-    let ledger = Ledger::load(engine.state)?;
     let mut skipped = unreadable.len();
     for e in entries.iter().take(LOOKBACK) {
         let Ok(family) = read::<Family>(&queue.path(&e.id).join("mission.json")) else {
@@ -141,18 +146,19 @@ pub(crate) fn forecast(engine: &Engine<'_>, choice: &Choice) -> Result<Value> {
             }
         }
     }
-    let at = now();
     let actions: Map<_> = samples
         .into_iter()
         .map(|(name, rows)| {
-            let reset = engine.deadline(&engine.pool.actions[&name], &ledger, at);
+            let reset = engine.deadline(&engine.pool.actions[&name], ledger, at);
             (name, rows.report(at, reset))
         })
         .collect();
-    Ok(
-        json!({"as_of":at, "minimum_verified":MIN_VERIFIED, "lookback":LOOKBACK,
-              "unreadable":skipped, "actions":actions}),
-    )
+    let mut result = json!({"as_of":at, "minimum_verified":MIN_VERIFIED, "lookback":LOOKBACK,
+              "unreadable":skipped, "actions":actions});
+    if engine.permissions.all_in {
+        result["handoff"] = standby::project(engine, choice, ledger, at)?;
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
