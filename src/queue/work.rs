@@ -1,5 +1,7 @@
 //! A local scheduler. Active workers own their frozen inputs. Operations on
 //! the queue lock are short, and the capacity ledger remains the final gate.
+mod placement;
+
 use super::*;
 use crate::{
     Permissions,
@@ -357,118 +359,6 @@ fn reserve_projection(ledger: &mut Ledger, pool: &Pool, e: &Entry, at: u64) {
     );
 }
 
-// Keep priority and FIFO admission order. When the head job has interchangeable
-// solo writers, prefer the placement that leaves the next peer runnable. A
-// later peer can break a remaining tie but cannot displace an earlier one.
-fn preserve_capacity(
-    queue: &Queue,
-    engine: &Engine,
-    entry: &Entry,
-    peers: &[Entry],
-    choice: &mut Choice,
-    ledger: &Ledger,
-    at: u64,
-) -> Result<()> {
-    const LIMIT: usize = 8;
-    let pool = engine.pool;
-    let selected = &pool.actions[&choice.action];
-    if peers.is_empty()
-        || !engine.permissions.all_in
-        || choice.learning.is_some()
-        || !selected.readers.is_empty()
-    {
-        return Ok(());
-    }
-    let billing = |a: &Action| &pool.groups[&pool.resources[&a.writer].group].billing;
-    let tied = pool
-        .actions
-        .iter()
-        .filter(|(id, a)| {
-            !choice.excluded.contains_key(*id)
-                && a.readers.is_empty()
-                && a.writer != selected.writer
-                && billing(a) == billing(selected)
-                && a.units(pool) == selected.units(pool)
-                && a.attempts(engine.mission) == selected.attempts(engine.mission)
-                && crate::pace::action(pool, ledger, at, a).spend_by
-                    == choice.pace.as_ref().and_then(|p| p.spend_by)
-        })
-        .map(|(id, _)| id);
-    let options: Vec<_> = std::iter::once(&choice.action)
-        .chain(tied)
-        .take(LIMIT)
-        .collect();
-    if options.len() == 1 {
-        return Ok(());
-    }
-    let mut projections: Vec<_> = options
-        .into_iter()
-        .map(|id| {
-            let mut claim = entry.clone();
-            claim.action = Some(id.clone());
-            let mut projection = ledger.clone();
-            reserve_projection(&mut projection, pool, &claim, at);
-            (id, projection)
-        })
-        .collect();
-    for peer in peers.iter().take(LIMIT) {
-        if peer.binding.is_some()
-            || !matches!(peer.status, Status::Queued | Status::Blocked)
-            || ledger.pending.contains_key(&peer.run)
-            || !run_dir(queue.state, &peer.run).is_ok_and(|d| matches!(d.try_exists(), Ok(false)))
-        {
-            continue;
-        }
-        // Only consult verified snapshots and already available probe results.
-        // Unknown alternatives could make an apparently scarce route plentiful.
-        let Ok(task) = Task::load(queue, peer.clone()) else {
-            continue;
-        };
-        let Ok(mut actions) = task.candidates(pool, engine.permissions) else {
-            continue;
-        };
-        if actions.len() > LIMIT
-            || (engine.permissions.live
-                && actions
-                    .iter()
-                    .flat_map(|a| a.readers.iter().chain([&a.writer]))
-                    .any(|id| !choice.observations.contains_key(id)))
-        {
-            continue;
-        }
-        actions.retain(|a| {
-            health::require(
-                &choice.observations,
-                engine.permissions,
-                a.readers.iter().chain([&a.writer]),
-            )
-            .is_ok()
-        });
-        let runnable = |projection: &Ledger| {
-            actions.iter().any(|a| {
-                let mut trial = projection.clone();
-                trial.stage_at(pool, &a.readers, at).is_ok()
-                    && trial
-                        .stage_at(pool, std::slice::from_ref(&a.writer), at)
-                        .is_ok()
-            })
-        };
-        let (fit, blocked): (Vec<_>, Vec<_>) = projections
-            .into_iter()
-            .partition(|(_, ledger)| runnable(ledger));
-        projections = if fit.is_empty() { blocked } else { fit };
-        if projections.len() == 1 {
-            break;
-        }
-    }
-    let winner = projections[0].0;
-    if winner != &choice.action {
-        choice.policy = hash(&("queue-peer-v1", &choice.policy, &choice.action, winner))?;
-        engine.update_choice(choice, winner.clone(), ledger, at);
-    }
-    Ok(())
-}
-
 fn prepare(
     queue: &Queue,
     pool: &Pool,
@@ -476,7 +366,7 @@ fn prepare(
     e: &Entry,
     ledger: &Ledger,
     cache: &mut Map<health::Observation>,
-    peers: &[Entry],
+    peers: placement::Lookahead,
 ) -> Result<Option<Task>> {
     let binding = opts.binding(e)?;
     if e.binding.as_ref().is_some_and(|v| v != &binding) {
@@ -540,7 +430,7 @@ fn prepare(
             queue.defer(e, Status::Held, "history_unavailable")?;
             return Ok(None);
         }
-        preserve_capacity(queue, &engine, e, peers, &mut choice, ledger, at)?;
+        peers.place(queue, &engine, &mut choice, ledger, at)?;
         choice.learn_retries = opts.learn
             && opts.permissions.all_in
             && pool.actions[&choice.action].readers.is_empty();
@@ -859,10 +749,9 @@ fn consume(
                         }
                         let wait = Wait::from_ledger(pool, &ledger, &actual);
                         checked.insert(e.id.clone(), wait);
-                        let peers = if active.len() + 1 < usize::from(opts.jobs) {
-                            jobs.as_slice()
-                        } else {
-                            &[]
+                        let peers = placement::Lookahead {
+                            entries: jobs.as_slice(),
+                            slots: usize::from(opts.jobs) - active.len(),
                         };
                         let Some(task) =
                             prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?

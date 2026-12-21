@@ -212,3 +212,44 @@ patch, copy the accepted array into the seed file, then run the local tests.
 ```sh
 python3 -m unittest discover -s examples/discover -v
 ```
+
+## Find competing jobs
+
+A worker can improve the scheduler's regression tests by finding a queue
+where individual jobs look runnable but several need the same slot. Each
+proposal is a short JSON array. For example, `[7, 3, 3]` allows A, B or C
+on the first job, then A or B on each of the next two. Each number is the
+sum of allowed writer bits, with A worth 1, B worth 2, C worth 4 and D
+worth 8.
+
+From the repository root, run the reviewed examples against offline
+workers and the actual queue.
+
+```sh
+python3 -m unittest discover -s examples/discover -p test_placement.py
+cargo test --locked --test placement
+```
+
+To preview the same four cases with a trusted pool, replace `codex` with
+an allowed writer. All four should be clean.
+
+```sh
+python3 examples/discover/placement.py target/placement-checks \
+  --seed examples/discover/placements.json --resource codex
+spool --pool /work/pool.json queue discover target/placement-checks/profile.json \
+  --id placement-checks --plan
+```
+
+Omit a seed entry in a new directory to request a fresh example. The
+checker enumerates legal assignments and compares the first choice of the
+older scheduler with the best placement in submission order. It checks
+that the conflict disappears after removing any later job or separating
+the shared workers. Cases cover overlapping allowlists, account aliases,
+a shared window and three different pairs competing across four jobs.
+Only the coordinator defines the worker commands and limits.
+
+Submitting the profile without `--plan` grants three units per new finding,
+up to 12 in total. Repeat `--resource` to allow other writers. Supplying
+three `--team-resource` flags sets aside `chain-mission.json` for a separate
+team run. That profile covers three jobs and grants up to nine units.
+Review each verified patch before adding its array to the regression set.

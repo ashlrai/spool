@@ -1,5 +1,7 @@
 //! Project a complete dispatch from one ledger snapshot. Planning and the
 //! operator's report share the arithmetic. Only Ledger::stage_at can spend.
+mod mix;
+
 use crate::{
     quota::Window,
     spec::{Action, Map, Pool},
@@ -98,7 +100,7 @@ fn hourly(funded: u64, seconds: u64) -> u64 {
     (u128::from(funded) * u128::from(seconds.min(3600))).div_ceil(u128::from(seconds)) as u64
 }
 
-fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer: &str) -> Pace {
+fn demand(pool: &Pool, readers: &[String], writer: &str) -> (Map<Demand>, Map<u64>) {
     let mut groups = Map::<Demand>::new();
     let mut windows = Map::<u64>::new();
     for (key, reader) in readers
@@ -122,6 +124,48 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
         }
     }
 
+    (groups, windows)
+}
+
+impl Demand {
+    // The writer can reuse a reader slot only after the readers finish.
+    fn slots(&self) -> u64 {
+        self.readers.max(1)
+    }
+}
+
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum Limit {
+    Account(String),
+    Slots(String),
+    Window(String),
+}
+
+/// Each entry describes the available balance and one whole attempt's
+/// demand. Hypothetical peers must share all three kinds of limits.
+pub(crate) fn costs(
+    pool: &Pool,
+    ledger: &Ledger,
+    at: u64,
+    action: &Action,
+) -> Vec<(Limit, u64, u64)> {
+    let source = Source::Live(ledger);
+    let (groups, windows) = demand(pool, &action.readers, &action.writer);
+    let mut costs = Vec::with_capacity(2 * groups.len() + windows.len());
+    for (id, d) in groups {
+        let (left, free, _) = source.group(pool, &id, at);
+        costs.push((Limit::Account(id.clone()), left, d.units));
+        costs.push((Limit::Slots(id), free, d.slots()));
+    }
+    for (id, units) in windows {
+        let (left, _) = source.window(pool, &id, at);
+        costs.push((Limit::Window(id), left, units));
+    }
+    costs
+}
+
+fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer: &str) -> Pace {
+    let (groups, windows) = demand(pool, readers, writer);
     let mut hard = None;
     let mut paused = false;
     let mut free_slots = u64::MAX;
@@ -129,9 +173,7 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
     for (id, demand) in groups {
         let (left, free, stopped) = source.group(pool, &id, at);
         paused |= stopped;
-        // Reader slots run concurrently. A writer in the same group uses
-        // one of those slots only after all readers have finished.
-        free_slots = free_slots.min(free / demand.readers.max(1));
+        free_slots = free_slots.min(free / demand.slots());
         hard = hard.into_iter().chain(pool.groups[&id].expires_at).min();
         accounts.insert(id, left / demand.units);
     }
@@ -229,7 +271,8 @@ pub(crate) fn add_report(pool: &Pool, data: &mut Value) {
         })
         .map(|(k, a)| (k.clone(), project(pool, source, at, &a.readers, &a.writer)))
         .collect();
-    data["pace"] = json!({"workers":workers,"actions":actions});
+    let mix = mix::project(pool, data, &workers, at);
+    data["pace"] = json!({"workers":workers,"actions":actions,"mix":mix});
 }
 
 #[cfg(test)]

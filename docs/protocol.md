@@ -22,7 +22,8 @@ spool trace another
 The default pool is `pool.json`. Pass `--pool PATH` to select another.
 Normal output is one JSON object. Trace emits one JSON object per event.
 `usage --watch` emits one object per poll. Add `--table` for text output.
-`usage --pace` adds [worker and action estimates](usage.md#plan-the-next-hour).
+`usage --pace` adds [worker and action estimates](usage.md#plan-the-next-hour)
+and a [joint hourly allocation](usage.md#combine-shared-allowances) in `pace.mix`.
 An all-in `plan` and its saved plan event include `pace` for the selected
 action. `next_reset` remains the earliest clock change across all its
 windows. Use `pace.spend_by` for the effective routing deadline.
@@ -65,6 +66,8 @@ Pass `--pool PATH` on each invocation. The default is `pool.json`.
    Use
    `queue patch ID` only after `verified`. Reserve IDs prefixed with
    `q-` for the queue. Resume bound jobs through `queue work`.
+   An all-in queue plan can include [placement evidence](queue.md#how-jobs-share-the-fleet)
+   under `detail.placement` when the scheduler evaluates competing jobs.
 
 [`queue discover PROFILE --id ID`](discovery.md) checks individual targets
 or complete missions and submits reproduced findings. To combine discovery

@@ -63,8 +63,8 @@ spool usage --table --refresh --pool my-pool/pool.json
 
 The table shows provider percentages, time to reset and remaining local
 units. Add `--pace` to see [which limits constrain each worker](docs/usage.md#plan-the-next-hour)
-and how much useful work to assign in the next hour. Omit `--table` for
-JSON. No model work is started.
+and a suggested mix for the next hour that counts shared allowances once.
+Omit `--table` for JSON. No model work is started.
 To enable Gemini for engineering tasks, [connect Antigravity](docs/providers.md#google-antigravity-cli).
 Both short and weekly balances constrain dispatch.
 [Claude Code](docs/providers.md#claude-code-with-a-weekly-plan) can also
@@ -97,6 +97,12 @@ command can use enabled subscriptions, credits and SSH peers.
 Start a [persistent queue](docs/queue.md) beside your trusted pool. Add
 missions from another terminal or [watch selected files](docs/watch.md).
 For a self-contained offline example, try the [two-attempt repair](docs/queue.md#see-a-repair-locally).
+
+If the first job can use any of three workers and the next two both need
+A or B, the [all-in queue](docs/queue.md#how-jobs-share-the-fleet) can send
+the first to C. That keeps all three busy without changing job order.
+You can [generate more scheduling cases](docs/discovery.md#find-competing-jobs)
+with Spool and run them against the real CLI.
 
 ```sh
 spool queue add mission.json --id parser-42

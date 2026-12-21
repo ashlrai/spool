@@ -50,6 +50,7 @@ with runtime validation and run `cargo test --locked --test schema`.
 | Live prerequisite checks | `src/health.rs`, `adapters/worker.py` |
 | Discovery and admission | `src/queue/discover.rs`, `tests/discover.rs` |
 | Shared allowances and scheduling | `src/pace.rs`, `tests/pace.rs` |
+| Hourly allocation and concurrent placement | `src/pace/mix.rs`, `src/queue/work/placement.rs`, `tests/placement.rs` |
 | Handoffs and meter refresh | `src/engine/handoff.rs`, `src/engine/refresh.rs`, `tests/handoff.rs`, `tests/agy.rs` |
 | Dependent repairs | `src/queue/advance.rs`, `tests/advance.rs` |
 | Verified Git patches | `src/patch.rs`, `tests/patch.rs` |

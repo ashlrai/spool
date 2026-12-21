@@ -87,6 +87,15 @@ fn pace_table(text: &mut String, pace: &Value, now: u64) {
              Next hour assumes an even pace until the deadline and rounds up.\n\
              Worker health is unchecked.",
         );
+        if let Some(calls) = pace["mix"]["calls"].as_object() {
+            let rows = calls
+                .iter()
+                .filter_map(|(id, n)| n.as_u64().filter(|n| *n > 0).map(|n| format!("{id} {n}")))
+                .collect::<Vec<_>>();
+            if !rows.is_empty() {
+                write!(text, "\n\nOne possible mix for the next hour\n{}\nShared limits counted once. No calls reserved.", rows.join("  ·  ")).unwrap();
+            }
+        }
     }
 }
 
@@ -210,6 +219,16 @@ mod tests {
     fn no_pace_rows_when_workers_and_actions_are_empty() {
         let report = json!({"as_of":100,"windows":{},"pace":{"workers":{},"actions":{}}});
         assert!(table(&report).ends_with("No workers or team actions to pace."));
+    }
+
+    #[test]
+    fn mix_lists_only_positive_allocations() {
+        let data = json!({"as_of":100,"windows":{},"pace":{
+            "workers":{"a":{},"b":{}},"actions":{},
+            "mix":{"calls":{"a":0,"b":4}}
+        }});
+        let text = table(&data);
+        assert!(text.ends_with("One possible mix for the next hour\nb 4\nShared limits counted once. No calls reserved."));
     }
 
     #[test]

@@ -219,6 +219,30 @@ The numbers are upper bounds in configured units. Real requests vary
 in size. This report does no health checks, makes no reservations and
 starts no work. Use `plan MISSION --all-in --live` for job eligibility.
 
+### Combine shared allowances
+
+`pace.mix.calls` gives one possible assignment for flexible jobs over the
+next hour. For example, two models each showing 39 calls against the same
+weekly budget might receive 39 and zero. Zero indicates a worker considered
+for the mix whose available target was taken by another writer or was too
+small for a whole call. The table shows only positive recommendations.
+
+Spool considers enabled solo subscription and credit writers with a free
+slot, a usable deadline and a positive target. It uses each writer once,
+even across multiple actions. Earlier deadlines come first, followed by
+larger hourly targets, more windows ending together, lower unit cost and
+worker ID. Busy or paused groups, teams, general API and local workers
+are outside this estimate.
+
+`pace.mix.groups` and `pace.mix.windows` show the hourly `budget` and
+`planned` debit in units for every applicable limit. Each dated limit gets
+one proportional target, rounded up to at least the cheapest whole call
+that fits. An undated limit keeps its remaining cap. A call must fit them
+all. Uneven costs can leave unused units. A slot can run multiple jobs
+sequentially. Timing, actual provider costs and task eligibility still
+matter. The queue can exceed these hourly targets on useful work, subject
+to the real balances and mission budgets.
+
 ## Supply another usage source
 
 Declare a trusted, read-only command under the pool's `collectors` key.

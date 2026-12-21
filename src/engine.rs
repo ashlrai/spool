@@ -72,6 +72,7 @@ pub struct Engine<'a> {
 
 pub struct Choice {
     pub learning: Option<serde_json::Value>,
+    pub placement: Option<serde_json::Value>,
     pub learn_retries: bool,
     pub next_reset: Option<u64>,
     pub pace: Option<pace::Pace>,
@@ -438,6 +439,7 @@ impl Engine<'_> {
             );
         }
         Ok(Choice {
+            placement: None,
             learning: None,
             learn_retries: false,
             next_reset: self.deadline(&pool.actions[&name], ledger, at),
@@ -778,6 +780,9 @@ impl Engine<'_> {
         });
         if let Some(pace) = c.pace {
             plan["pace"] = json!(pace);
+        }
+        if let Some(placement) = c.placement {
+            plan["placement"] = placement;
         }
         if c.learn_retries {
             plan["learn_retries"] = json!(true);

@@ -271,6 +271,11 @@ fn at_equal_hourly_targets_an_alias_can_use_a_second_expiring_allowance() {
     }
     assert_eq!(actions["a"]["expiring_windows"], 1);
     assert_eq!(actions["b"]["expiring_windows"], 2);
+    let mix = &usage["pace"]["mix"];
+    assert_eq!(mix["calls"], json!({"a":0,"b":2}));
+    assert_eq!(mix["groups"]["a"]["planned"], 2);
+    assert_eq!(mix["windows"]["week"], json!({"budget":2,"planned":2}));
+    assert_eq!(mix["windows"]["hour"], json!({"budget":3,"planned":2}));
     let plan = f.cli(&["plan", "job.json", "--all-in"]);
     assert_eq!(plan["action"], "b");
     assert_eq!(plan["pace"], actions["b"]);

@@ -65,13 +65,9 @@ disk. Never run a public, unauthenticated bridge into the queue.
 * Higher priority runs first, with older submissions first at equal
   priority. A blocked job yields to eligible siblings. The local ledger
   enforces shared account slots and allowance across aliases.
-* With spare concurrency, all-in can reserve a scarce worker for a later
-  job. For example, if the first repair can use A or B and the second can
-  only use A, the first can take B. This tie-break compares up to eight
-  eligible solo choices with the same [effective deadline](usage.md#plan-the-next-hour), billing class, unit cost
-  and attempt ceiling. It checks the next eight entries in order using
-  current probe results. It preserves an established learned preference.
-  This is a placement hint. The ledger still authorizes each dispatch.
+* With spare concurrency, the [all-in queue](#how-jobs-share-the-fleet)
+  considers the combined demand of upcoming jobs before choosing the
+  first writer.
 * The default is one drain with three concurrent jobs. `--jobs` accepts
   1–16. `--for-seconds` accepts 0–604800 and bounds the admission period.
   Already claimed missions can finish after the deadline. No daemon or
@@ -94,6 +90,39 @@ disk. Never run a public, unauthenticated bridge into the queue.
   Keep tools and any undeclared dependencies trusted and stable. If a
   pool changes, restore the matching version or review the changes and
   submit new work separately. A changed pool cannot adopt an old job.
+
+## How jobs share the fleet
+
+Suppose A, B and C have one slot and one unit each. The oldest job can
+use any of them. The next two each need A or B. Assigning the first to A
+leaves each later job the same B slot. Assigning it to C lets all three
+start. Spool projects the group, slot and window costs of whole attempts,
+including parallel readers, across the available queue slots. If a job
+can fit alongside earlier ones, later work cannot displace it. A job that
+cannot fit yields to the next one.
+
+This applies to unclaimed `queue work --all-in` jobs with spare concurrency.
+An established learned preference and a required team retain precedence.
+Spool compares up to eight solo writers in the same billing class with the
+same unit cost, attempt ceiling and [effective deadline](usage.md#plan-the-next-hour).
+There is one exception for subscriptions or credits. If the immediately
+following job can only draw on the exact same group, windows and units as
+the preferred writer, it can cover the earlier deadline. The flexible job
+can then move to another dated allowance in that class at equal or lower
+cost with the same attempt ceiling.
+
+The search reads up to eight upcoming entries, considers up to eight
+actions per peer and uses existing probe results. It merges equivalent
+balances. If a step would exceed 256 distinct balances or 512 individual
+limits, it keeps the previous complete result. Only the first job gets
+a claim. Placements are reconsidered as jobs start, complete or pause.
+Actual dispatch always checks current capacity again.
+
+When a comparison takes place, the first `plan` event exposes
+`detail.placement`. Look for `initial_action`, `choices`, `peers_examined`,
+`projected_jobs` including the first job, `free_slots` in the queue,
+`state_limit_reached` and `deadline_covered_by_peer`. The trace carries
+no other job's files, prompts or identity.
 
 ## Estimate which routes can finish before a reset
 

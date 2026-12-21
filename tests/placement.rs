@@ -229,3 +229,165 @@ fn forecast_uses_only_comparable_checked_runs_and_is_read_only() {
     f.pool["groups"]["a"]["limit"] = json!(21);
     assert_eq!(f.cli(&args)["forecast"]["actions"]["a"]["tasks"], 0);
 }
+
+fn wave() -> Fleet {
+    let mut f = Fleet::new();
+    for key in ["c", "d"] {
+        f.pool["groups"][key] = f.pool["groups"]["a"].clone();
+        f.pool["resources"][key] = f.pool["resources"]["a"].clone();
+        f.pool["resources"][key]["group"] = json!(key);
+        f.pool["resources"][key]["command"][4] = json!(key);
+        f.pool["actions"][key] = json!({"writer":key});
+    }
+    f
+}
+
+#[test]
+fn independently_checked_counterexamples_fit_as_a_wave() {
+    let examples: Value =
+        serde_json::from_str(include_str!("../examples/discover/placements.json")).unwrap();
+    for (case, masks) in examples.as_object().unwrap() {
+        let mut f = wave();
+        let jobs = masks.as_array().unwrap();
+        if case == "alias" {
+            f.pool["resources"]["d"]["group"] = json!("a");
+        }
+        let end = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600;
+        for group in f.pool["groups"].as_object_mut().unwrap().values_mut() {
+            group["expires_at"] = json!(end);
+        }
+        if case == "shared" {
+            f.pool["windows"] = json!({"cap":{"kind":"rolling","seconds":7200,"limit":1}});
+            for name in ["a", "c"] {
+                f.pool["groups"][name]["windows"] = json!(["cap"]);
+            }
+        }
+        for (i, mask) in jobs.iter().enumerate() {
+            let allow: Vec<_> = ["a", "b", "c", "d"]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(n, k)| (mask.as_u64().unwrap() & (1 << n) != 0).then_some(k))
+                .collect();
+            f.add(&format!("repair-{i}"), &allow);
+        }
+        let args = [
+            "queue", "work", "--jobs", "4", "--live", "--all-in", "--learn",
+        ];
+        let report = f.cli(&args);
+        assert_eq!(report["counts"], json!({"verified":jobs.len()}), "{case}");
+        assert_eq!(report["units"], jobs.len());
+        let plan = fs::read(f.dir.path().join(".spool/runs/q-repair-0/record.json")).unwrap();
+        let record: Value = serde_json::from_slice(&plan).unwrap();
+        let why = &record["events"][0]["detail"]["placement"];
+        assert_eq!(why["initial_action"], "a", "{case}");
+        assert_eq!(why["projected_jobs"], jobs.len(), "{case}");
+        assert_eq!(why["state_limit_reached"], false);
+        assert!(!why.to_string().contains("repair-"));
+        let snapshot = f.cli(&["usage"]);
+        assert_eq!(snapshot["pending"], json!({}));
+        assert!(
+            snapshot["spent"]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|v| *v == 1)
+        );
+        if case == "shared" {
+            assert_eq!(snapshot["windows"]["cap"]["remaining"], 0);
+        }
+        assert_eq!(f.cli(&args)["finished"], 0);
+        assert_eq!(snapshot["spent"], f.cli(&["usage"])["spent"]);
+        assert_eq!(
+            fs::read_to_string(f.dir.path().join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            jobs.len()
+        );
+    }
+}
+
+#[test]
+fn earlier_peers_take_precedence_when_the_whole_wave_cannot_fit() {
+    let f = wave();
+    f.add("first", &["a", "b", "c"]);
+    f.add("narrow", &["a"]);
+    f.add("next", &["b"]);
+    f.add("last", &["c"]);
+    let report = f.cli(&["queue", "work", "--jobs", "4", "--live", "--all-in"]);
+    assert_eq!(report["jobs"][0]["writer"], "c");
+    assert_eq!(report["jobs"][1]["writer"], "a");
+    assert_eq!(report["jobs"][2]["writer"], "b");
+    assert_eq!(report["jobs"][3]["status"], "blocked");
+    assert_eq!(report["units"], 3);
+}
+
+#[test]
+fn an_immediate_peer_can_cover_an_earlier_deadline() {
+    for case in [
+        "equal",
+        "cheaper",
+        "costlier",
+        "other-billing",
+        "unrelated",
+        "different-scope",
+        "shared-cap",
+    ] {
+        let mut f = Fleet::new();
+        f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
+        f.pool["groups"]["b"]["expires_at"] = json!(4_102_445_100_u64);
+        match case {
+            "cheaper" => {
+                f.pool["resources"]["a"]["units"] = json!(2);
+                f.pool["groups"]["a"]["limit"] = json!(2);
+            }
+            "costlier" => {
+                f.pool["resources"]["b"]["units"] = json!(2);
+                f.pool["groups"]["b"]["limit"] = json!(2);
+            }
+            "other-billing" => f.pool["groups"]["b"]["billing"] = json!("credit"),
+            "different-scope" => {
+                f.pool["windows"] =
+                    json!({"model":{"kind":"expires","limit":1,"expires_at":4_102_444_800_u64}});
+                f.pool["resources"]["alias"] = f.pool["resources"]["a"].clone();
+                f.pool["resources"]["a"]["windows"] = json!(["model"]);
+                f.pool["actions"]["alias"] = json!({"writer":"alias"});
+            }
+            "shared-cap" => {
+                f.pool["windows"] =
+                    json!({"shared":{"kind":"expires","limit":1,"expires_at":4_102_445_400_u64}});
+                for group in ["a", "b"] {
+                    f.pool["groups"][group]["windows"] = json!(["shared"]);
+                }
+            }
+            _ => {}
+        }
+        f.submit("flex", json!({"budget":2}));
+        let peer = match case {
+            "unrelated" => "b",
+            "different-scope" => "alias",
+            _ => "a",
+        };
+        f.submit("second", json!({"allow_resources":[peer],"budget":2}));
+        let report = f.drain();
+        let swap = matches!(case, "equal" | "cheaper");
+        assert_eq!(
+            report["jobs"][0]["writer"],
+            if swap { "b" } else { "a" },
+            "{case}"
+        );
+        if swap {
+            assert_eq!(report["counts"], json!({"verified":2}));
+            assert_eq!(report["jobs"][1]["writer"], "a");
+            let raw = fs::read(f.dir.path().join(".spool/runs/q-flex/record.json")).unwrap();
+            let record: Value = serde_json::from_slice(&raw).unwrap();
+            let plan = &record["events"][0]["detail"];
+            assert_eq!(plan["placement"]["deadline_covered_by_peer"], true);
+            assert_eq!(plan["pace"]["spend_by"], 4_102_445_100_u64);
+        }
+    }
+}
