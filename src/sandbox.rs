@@ -24,14 +24,11 @@ static PROVED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
 /// Each ends with code 7, which no check may end with, if it can see the file
 /// that `prove` puts in its folder. Unix and nearly every
 /// container image have sh. Windows has cmd, but its container may run Linux.
-const HARMLESS: &[&[&str]] = if cfg!(windows) {
-    &[
-        &["cmd", "/d", "/c", "if exist probe exit 7"],
-        &["sh", "-c", "test -r probe && exit 7"],
-    ]
-} else {
-    &[&["sh", "-c", "test -r probe && exit 7"]]
-};
+const HARMLESS: &[&[&str]] = &[
+    #[cfg(windows)]
+    &["cmd", "/d", "/c", "if exist probe exit 7"],
+    &["sh", "-c", "test -r probe && exit 7"],
+];
 
 /// Run one check in its fresh folder, inside the sandbox if the pool names one.
 pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) -> Result<Output> {
