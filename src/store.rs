@@ -642,7 +642,7 @@ pub fn tree_hash(dir: &Path) -> Result<String> {
 }
 
 pub fn settle(state: &Path, id: &str) -> Result<()> {
-    let dir = run_dir(state, id)?;
+    let dir = past_run(state, id)?;
     let _guard = lock(&dir.join("lock"))?;
     let mut record: Record = read(&dir.join("record.json"))?;
     let ledger = Ledger::load(state)?;

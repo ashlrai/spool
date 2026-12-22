@@ -320,6 +320,28 @@ fn a_failed_poll_does_not_block_the_local_cap_that_replaces_its_window() {
 }
 
 #[test]
+fn settle_and_status_say_the_same_about_a_run_that_does_not_exist() {
+    let f = Fixture::new("credit");
+    f.begin();
+    for args in [
+        &["status", "nope"][..],
+        &["settle", "nope", "--workers-stopped"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(args)
+            .current_dir(f.temp.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(
+            text.contains("there is no run called nope"),
+            "{args:?} {text}"
+        );
+    }
+}
+
+#[test]
 #[cfg(unix)]
 fn official_table_shapes_bind_depletion_to_exact_denomination_and_account() {
     // Exercise the real normalizer in a fresh process without loading a
