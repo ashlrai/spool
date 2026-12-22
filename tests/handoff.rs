@@ -1527,3 +1527,18 @@ fn an_unaffordable_incomplete_team_reports_budget_exhausted_after_solo_rejection
     assert_eq!(f.resume(1), out);
     assert_eq!(f.calls(), "review\nbackup\n");
 }
+
+#[test]
+fn an_unaffordable_backup_reports_budget_exhausted_after_solo_rejection() {
+    let mut f = Fixture::repeated_solo();
+    f.pool["resources"]["backup"]["units"] = json!(2);
+    f.mission["attempts"] = json!(1);
+    f.mission["budget"] = json!(2);
+    fs::write(f.dir.path().join("primary"), "edit").unwrap();
+    let out = f.run(1);
+    assert_eq!(out["status"], "failed");
+    assert_eq!(out["units"], 1);
+    assert!(f.invoke(&["trace", "live"], 0).contains("budget_exhausted"));
+    assert_eq!(f.resume(1), out);
+    assert_eq!(f.calls(), "primary\n");
+}

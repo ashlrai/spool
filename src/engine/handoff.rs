@@ -341,6 +341,7 @@ impl Engine<'_> {
 
         let mut pending: Vec<Vec<&str>> = Vec::new();
         let mut had_rejection = false;
+        let mut unaffordable: Option<u64> = None;
         let mut seen = BTreeSet::new();
         let mut cheapest = teams
             .iter()
@@ -369,6 +370,7 @@ impl Engine<'_> {
             }
             cheapest = cheapest.min(cost(key));
             if rec.units + cost(key) > budget {
+                unaffordable = Some(unaffordable.map_or(cost(key), |min| min.min(cost(key))));
                 continue;
             }
             // Only a standalone successor may trim optional briefs.
@@ -454,14 +456,16 @@ impl Engine<'_> {
             }
             Ok(false)
         };
-        let rejected_all = had_rejection && pending.is_empty();
+        let rejected_all = had_rejection && pending.is_empty() && unaffordable.is_none();
         let pending_min = pending
             .iter()
             .map(|keys| keys.iter().map(|key| cost(key)).sum::<u64>())
             .min();
         pending.retain(|keys| rec.units + keys.iter().map(|key| cost(key)).sum::<u64>() <= budget);
         let required = if pending.is_empty() {
-            pending_min.unwrap_or(cheapest)
+            pending_min
+                .or(unaffordable.filter(|_| had_rejection))
+                .unwrap_or(cheapest)
         } else {
             cheapest
         };
