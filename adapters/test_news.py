@@ -158,6 +158,7 @@ class NewsTests(unittest.TestCase):
         self.assertEqual(news.plain("a &lt; b &gt; c", 100), "a < b > c")
         self.assertEqual(news.plain("ok <!-- unclosed comment", 100), "ok")
         self.assertEqual(news.plain("ok <script>unclosed()", 100), "ok")
+        self.assertEqual(news.plain("ok <a href='https://evil.example/x", 100), "ok")
 
     def test_the_same_entry_has_the_same_name_and_an_edited_one_does_not(self):
         page = "## 2.0\n\n- One\n"
