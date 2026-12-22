@@ -336,7 +336,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         .context("missing pool directory")?
         .join(".spool");
     if !state.is_dir() {
-        return Ok(hold("local_hold"));
+        return Ok(hold("invalid_paths"));
     }
     let Ok(_lease) = crate::upkeep::using_tools(&state) else {
         return Ok(hold("local_hold"));
