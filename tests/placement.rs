@@ -3,7 +3,12 @@
 mod worker;
 
 use serde_json::{Value, json};
-use std::{fs, process::Command};
+use std::{
+    fs,
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
 
 const WORKER: &str = r#"
 import json, sys
@@ -342,6 +347,34 @@ fn earlier_peers_take_precedence_when_the_whole_wave_cannot_fit() {
     assert_eq!(report["jobs"][2]["writer"], "b");
     assert_eq!(report["jobs"][3]["status"], "blocked");
     assert_eq!(report["units"], 3);
+}
+
+#[test]
+fn a_pool_edit_ends_an_idle_shift() {
+    let mut f = Fleet::new();
+    let root = f.dir.path().to_path_buf();
+    fs::write(root.join("pool.json"), f.pool.to_string()).unwrap();
+    let mut shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&root)
+        .args(["queue", "work", "--all-in", "--for-seconds", "20"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The shift has read its pool once it owns the queue.
+    while !root.join(".spool/queue/worker.lock").exists() {
+        assert!(shift.try_wait().unwrap().is_none(), "shift ended early");
+        thread::sleep(Duration::from_millis(20));
+    }
+    f.pool["groups"]["a"]["limit"] = json!(2);
+    f.add("late", &[]);
+    let out = shift.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        format!("{out:?}").contains("pool changed, restart the queue"),
+        "{out:?}"
+    );
+    assert!(!root.join("calls").exists());
 }
 
 #[test]
