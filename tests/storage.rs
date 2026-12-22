@@ -26,19 +26,21 @@ if args[:3] != ["-I", "-S", "-"]:
 script, host = sys.stdin.read(), os.environ.get("COMPUTER", "local")
 file = root / f"disk-{host}.json"
 disk, now = json.loads(file.read_text()), int(time.time())
+free = disk.get("free", disk["left"])
 if "disk_available_bytes" in script:
     left = disk["left"]
     pressure = "critical" if left < 5 << 30 else "elevated" if left < 20 << 30 else "normal"
     print(json.dumps(dict(
         version=1, platform="linux", observed_at=now, sample_ms=250, cpu_threads=8, cpu_busy_bps=1000, load_1m=1.0,
         ram_total_bytes=1 << 36, ram_available_bytes=1 << 35, pressure="normal", memory_pressure="normal",
-        disk_total_bytes=1 << 40, disk_free_bytes=left, disk_available_bytes=left, disk_pressure=pressure)))
+        disk_total_bytes=1 << 40, disk_free_bytes=free, disk_available_bytes=left, disk_pressure=pressure)))
     sys.exit()
 with open(root / "sweeps", "a") as log:
     print(host, *args[3:], "after a call" if (root / "called").exists() else "before any call", file=log)
 while (root / "wait").exists():
     time.sleep(0.02)
-file.write_text(json.dumps(dict(left=disk["left"] + disk["frees"], frees=0)))
+free += disk.get("free_frees", disk["frees"])
+file.write_text(json.dumps(dict(left=disk["left"] + disk["frees"], free=free, frees=0)))
 kind = lambda size, freed: dict(items=3, bytes=size, removable=freed, freed=freed)
 print(json.dumps(dict(version=1, observed_at=now, complete=True, busy=False, refused={}, kinds=dict(
     checks=kind(62 << 30, disk["frees"]), caches=kind(0, 0), work=kind(0, 0), leftovers=kind(210 << 30, 0)))))
@@ -347,6 +349,39 @@ fn a_check_leaves_nothing_in_the_temp_folder_and_a_killed_run_can_be_told() {
         let note = fs::read_to_string(lock(&name)).unwrap();
         assert!(note.starts_with("Spool made this folder for one program"));
     }
+}
+
+#[test]
+fn a_full_disk_waits_until_space_is_free_and_not_only_available() {
+    let place = Place::new();
+    place.stand_ins();
+    let disk = json!({"left":GIB,"free":GIB,"frees":20 * GIB,"free_frees":0});
+    place.write("disk-local.json", disk.to_string());
+    place.disk("studio", 500, 0);
+    place.add("mine", "here");
+    let mut shift = place.work(&["--for-seconds", "60"]);
+    let file = place.path("pool/.spool/queue/storage.json");
+    let status = || {
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        let told: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        told["local"]["status"].clone()
+    };
+    until("cleaning", || status() == "cleaning");
+    until("sweep", || status() != "cleaning");
+    let text = fs::read_to_string(&file).unwrap();
+    let told: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(told["local"]["status"], "full");
+    assert!(
+        told["local"]["words"]
+            .as_str()
+            .unwrap()
+            .contains("until it has 2.1 GB."),
+        "{told}"
+    );
+    until("block", || place.job("mine").1 == "disk_full");
+    assert_eq!(place.job("mine").0, "blocked");
+    place.json("pool", &["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
 }
 
 #[test]
