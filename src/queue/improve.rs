@@ -612,8 +612,15 @@ impl Round<'_> {
         if open.len() >= self.program.backlog {
             return Ok(None);
         }
+        let writing = open.iter().filter(|c| c.state == State::Writing).count() as u64;
         let grant = u64::from(self.program.attempts) + 2;
-        if self.progress.granted.saturating_add(grant) > self.program.budget {
+        if self
+            .progress
+            .granted
+            .saturating_add(writing.saturating_mul(2))
+            .saturating_add(grant)
+            > self.program.budget
+        {
             return Ok(None);
         }
         let busy: BTreeSet<String> = open
