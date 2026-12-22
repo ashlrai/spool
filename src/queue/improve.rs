@@ -267,6 +267,10 @@ struct Progress {
     /// The last commit known to pass every check.
     #[serde(default)]
     sound: String,
+    /// So many of those that wait to land failed together. Half of them go
+    /// next, until it is clear which one is the cause.
+    #[serde(default)]
+    suspects: usize,
     #[serde(default)]
     delivery: ship::Delivery,
     #[serde(default)]
@@ -891,54 +895,70 @@ impl Round<'_> {
         Ok(moved)
     }
 
+    /// What was accepted lands all at once, with one run of the checks.
     fn land(&mut self) -> Result<bool> {
-        let Some(index) = self
-            .progress
-            .log
-            .iter()
-            .position(|c| c.state == State::Landing)
-        else {
-            return Ok(false);
+        let log = self.progress.log.iter().enumerate();
+        let waiting = log.filter(|(_, c)| c.state == State::Landing);
+        let waiting: Vec<_> = waiting.map(|(index, _)| index).collect();
+        let most = match self.progress.suspects {
+            0 => waiting.len(),
+            some => some.div_ceil(2).min(waiting.len()),
         };
-        let change = self.progress.log[index].clone();
-        let entry = self.q.get(&change.job)?;
-        let (before, after, brief) = self.q.verified(&entry)?;
-        let message = format!(
-            "{}\n\n{}\n\nReviewed by {}: {}\n\nSpool-Job: {}\nWritten-By: {}\n",
-            unlinked(
-                change
-                    .title
-                    .as_deref()
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or("Improve this area")
-            ),
-            unlinked(&line(&brief, 1200)),
-            change.judged_by.as_deref().unwrap_or("another worker"),
-            unlinked(change.why.as_deref().unwrap_or_default()),
-            change.job,
-            change.by.as_deref().unwrap_or("unknown"),
-        );
-        let patch = patch::diff(&before, &after)?;
-        let landed = self
+        let these = &waiting[..most];
+        if these.is_empty() {
+            return Ok(false);
+        }
+        let (mut changes, mut lines) = (vec![], vec![]);
+        for index in these {
+            let change = &self.progress.log[*index];
+            let entry = self.q.get(&change.job)?;
+            let (before, after, brief) = self.q.verified(&entry)?;
+            let message = format!(
+                "{}\n\n{}\n\nReviewed by {}: {}\n\nSpool-Job: {}\nWritten-By: {}\n",
+                unlinked(
+                    change
+                        .title
+                        .as_deref()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or("Improve this area")
+                ),
+                unlinked(&line(&brief, 1200)),
+                change.judged_by.as_deref().unwrap_or("another worker"),
+                unlinked(change.why.as_deref().unwrap_or_default()),
+                change.job,
+                change.by.as_deref().unwrap_or("unknown"),
+            );
+            changes.push((patch::diff(&before, &after)?, message));
+            let size = |files| crate::prove::size(files).0 as i64;
+            lines.push(size(&after) - size(&before));
+        }
+        let landing = self
             .tree
-            .land(&patch, &message, |commit| self.tree.failing(commit))?;
-        let lines = |files| crate::prove::size(files).0 as i64;
-        let change = &mut self.progress.log[index];
-        match landed {
-            Landing::Landed(commit) => {
-                self.progress.sound.clone_from(&commit);
-                change.commit = Some(commit);
-                change.lines = Some(lines(&after) - lines(&before));
-                change.state = State::Landed;
+            .land(&changes, |commit| self.tree.failing(commit))?;
+        match landing {
+            Landing::Landed(made) => {
+                for ((index, commit), lines) in these.iter().zip(made).zip(lines) {
+                    let change = &mut self.progress.log[*index];
+                    change.state = State::Overtaken;
+                    if let Some(commit) = commit {
+                        self.progress.sound.clone_from(&commit);
+                        change.commit = Some(commit);
+                        change.lines = Some(lines);
+                        change.state = State::Landed;
+                    }
+                }
+                self.progress.suspects = self.progress.suspects.saturating_sub(these.len());
             }
-            Landing::Overtaken => change.state = State::Overtaken,
-            Landing::Broke(failing) => {
+            Landing::Broke(failing) if these.len() == 1 => {
+                let change = &mut self.progress.log[these[0]];
                 change.state = State::Broke;
                 change.why = Some(format!(
                     "these checks failed with it: {}",
                     failing.join(", ")
                 ));
+                self.progress.suspects = 0;
             }
+            Landing::Broke(_) => self.progress.suspects = these.len(),
         }
         self.save()?;
         Ok(true)

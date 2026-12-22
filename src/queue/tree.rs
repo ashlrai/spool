@@ -179,15 +179,22 @@ impl Tree {
         Ok(self.git(&args, patch)?.success)
     }
 
-    /// Let the project's own tools put the files of a change in order, such as
-    /// a formatter. What they do to other files stays behind.
-    fn tidy(&self) -> Result<()> {
-        let args = ["diff", "--cached", "--name-only", "-z", "--diff-filter=d"];
+    /// Let the project's own tools put the files changed since a commit in
+    /// order, such as a formatter. What they do to other files does not count.
+    fn tidy(&self, since: &str) -> Result<()> {
+        let args = [
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--diff-filter=d",
+            since,
+        ];
         let names = self.git(&args, &[])?.stdout;
         let each = std::str::from_utf8(&names)?.split_terminator('\0');
         let changed = each.map(|name| (name.to_owned(), Default::default()));
         checks::tidy(&self.dir, &changed.collect())?;
-        let args = ["update-index", "-z", "--stdin"];
+        let args = ["update-index", "--remove", "-z", "--stdin"];
         ensure!(self.git(&args, &names)?.success, "cannot stage the change");
         Ok(())
     }
@@ -245,32 +252,39 @@ impl Tree {
 
     /// Apply, commit aside, check the exact commit, and only then move the
     /// branch. A change that fails is never on it, not even for a moment.
+    /// Several become a commit each and are checked once, all together.
     pub(super) fn land(
         &self,
-        patch: &[u8],
-        message: &str,
+        changes: &[(Vec<u8>, String)],
         check: impl FnOnce(&str) -> Result<Vec<String>>,
     ) -> Result<Landing> {
         let head = self.head()?;
         let outcome = (|| {
-            if !self.apply(patch)? {
-                return Ok(Landing::Overtaken);
+            let (mut last, mut made) = (head.clone(), vec![]);
+            for (patch, message) in changes {
+                let fits = self.apply(patch)?;
+                if fits {
+                    self.tidy(&last)?;
+                    let tree = self.text(&["write-tree"])?;
+                    let args = ["commit-tree", &tree, "-p", &last, "-F", "-"];
+                    let commit = self.git(&args, message.as_bytes())?;
+                    ensure!(commit.success, "cannot commit the change");
+                    last = String::from_utf8(commit.stdout)?.trim().to_owned();
+                }
+                made.push(fits.then(|| last.clone()));
+                // Nothing else stays, also not of one that does not fit.
+                self.text(&["read-tree", "--reset", "-u", &last])?;
+                self.text(&["clean", "-fdq"])?;
             }
-            self.tidy()?;
-            let tree = self.text(&["write-tree"])?;
-            let made = self.git(
-                &["commit-tree", &tree, "-p", &head, "-F", "-"],
-                message.as_bytes(),
-            )?;
-            ensure!(made.success, "cannot commit the change");
-            let commit = String::from_utf8(made.stdout)?.trim().to_owned();
-            let failing = check(&commit)?;
-            if !failing.is_empty() {
-                return Ok(Landing::Broke(failing));
+            if last != head {
+                let failing = check(&last)?;
+                if !failing.is_empty() {
+                    return Ok(Landing::Broke(failing));
+                }
+                let name = format!("refs/heads/{}", self.branch);
+                self.text(&["update-ref", &name, &last, &head])?;
             }
-            let name = format!("refs/heads/{}", self.branch);
-            self.text(&["update-ref", &name, &commit, &head])?;
-            Ok(Landing::Landed(commit))
+            Ok(Landing::Landed(made))
         })();
         self.text(&["reset", "--hard", "HEAD"])?;
         outcome
@@ -278,9 +292,8 @@ impl Tree {
 }
 
 pub(super) enum Landing {
-    Landed(String),
-    /// It no longer fits on top of what landed before it.
-    Overtaken,
-    /// What spoke against it, such as the checks that failed with it.
+    /// The commit of each. One without it no longer fits on what landed before.
+    Landed(Vec<Option<String>>),
+    /// None did. What spoke against them, such as the checks that failed.
     Broke(Vec<String>),
 }
