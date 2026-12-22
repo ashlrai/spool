@@ -352,7 +352,7 @@ impl News {
         let mine = used(pool);
         let mut findings: Vec<_> = self.findings.iter().filter(|f| !f.dismissed).collect();
         findings.sort_by_key(|f| std::cmp::Reverse(f.found_at));
-        json!({
+        let mut view = json!({
             "version":1, "checked_at":self.checked_at,
             "sources":SOURCES.iter().map(|s| {
                 let feed = self.sources.get(s.id);
@@ -372,7 +372,22 @@ impl News {
                 row["name"] = json!(known(&f.source).map(|s| s.name));
                 row
             }).collect::<Vec<_>>(),
-        })
+        });
+        // This worker's command doesn't say which program serves its model.
+        let unnamed: Vec<_> = pool
+            .resources
+            .iter()
+            .filter(|(_, r)| !r.disabled)
+            .filter(|(_, r)| r.command.iter().any(|a| a == "openai-compatible"))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        if !unnamed.is_empty() {
+            view["note"] = json!(format!(
+                "{} can't name its model server. Use --source to follow it, such as lm-studio",
+                unnamed.join(", ")
+            ));
+        }
+        view
     }
 }
 

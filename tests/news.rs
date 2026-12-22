@@ -275,6 +275,19 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
 }
 
 #[test]
+fn a_worker_that_hides_its_model_server_is_named() {
+    let f = Factory::new();
+    let status = f.json(&["news", "status"]);
+    assert!(status.get("note").is_none());
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    fs::write(path, pool.replace("\"ollama\"", "\"openai-compatible\"")).unwrap();
+    let status = f.json(&["news", "status"]);
+    let note = status["note"].as_str().unwrap();
+    assert!(note.contains("solo") && note.contains("--source"));
+}
+
+#[test]
 fn maintenance_pins_the_approved_mission_and_readers() {
     let f = Factory::new();
     let base = ["upkeep", "configure", "--news", "--news-reader"];
