@@ -230,13 +230,17 @@ def inspect(tool, exe, folder, deadline):
         args = [*prefix, *commands, "--help"]
         return help_fields(run(exe, args, folder, deadline), " ".join((tool, *commands)))
 
-    def optional(*commands):
-        try:
-            return help_for(*commands)
-        except (Invalid, OSError, FutureTimeout, ValueError, subprocess.SubprocessError):
-            return set(), set()
-
     flags, commands = help_for()
+
+    def optional(*path):
+        # Never request nested help for a command the top-level help omits.
+        try:
+            if path[0] in commands:
+                return help_for(*path)
+        except (Invalid, OSError, FutureTimeout, ValueError, subprocess.SubprocessError):
+            pass
+        return set(), set()
+
     evidence = []
     active = None
 
@@ -246,42 +250,39 @@ def inspect(tool, exe, folder, deadline):
         return found
 
     if tool == "codex":
-        command_flags, _ = optional("exec") if "exec" in commands else (set(), set())
+        command_flags, _ = optional("exec")
         local = record(bool(command_flags), "codex_exec")
         cloud = record("cloud" in command_flags, "codex_exec_cloud")
         record(cloud and "env" in command_flags, "codex_env")
         record("json" in command_flags, "codex_json")
         record("output-last-message" in command_flags, "codex_output_last_message")
-        if "agents" in commands:
-            cloud |= record("cloud" in optional("agents")[0], "codex_agents_cloud")
-        if "cloud" in commands:
-            cloud |= record("exec" in optional("cloud")[1], "codex_cloud_legacy")
+        cloud |= record("cloud" in optional("agents")[0], "codex_agents_cloud")
+        cloud |= record("exec" in optional("cloud")[1], "codex_cloud_legacy")
     elif tool == "claude":
         local = record("print" in flags, "claude_print")
         cloud = record("cloud" in flags, "claude_cloud")
         record("environment" in flags, "claude_environment")
         record("remote-control" in flags | commands, "claude_remote_control")
-        if "agents" in commands:
-            agent_flags, _ = optional("agents")
-            if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
-                try:
-                    profile = Path.home() / ".claude"
-                    if not profile.is_symlink() and profile.is_dir():
-                        body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
-                                   limit=256 * 1024, profile=profile)
-                        active = active_count(body)
-                except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
-                    pass
+        agent_flags, _ = optional("agents")
+        if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
+            try:
+                profile = Path.home() / ".claude"
+                if not profile.is_symlink() and profile.is_dir():
+                    body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
+                               limit=256 * 1024, profile=profile)
+                    active = active_count(body)
+            except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
+                pass
     elif tool == "devin":
         local = record("print" in flags, "devin_print")
         cloud = record("cloud" in flags, "devin_cloud")
-        if "cloud" in commands and record("drs" in optional("cloud")[1], "devin_drs"):
+        if record("drs" in optional("cloud")[1], "devin_drs"):
             record("blueprint-list" in optional("cloud", "drs")[1], "devin_blueprints")
     else:
         local = record("single" in flags, "grok_single")
         # Older versions treat unrecognized words as prompt text. Only
         # request nested help when the command table explicitly lists cloud.
-        cloud = record(int(version.split(".")[0]) >= 2 and "cloud" in commands
+        cloud = record(int(version.split(".")[0]) >= 2
                        and "send" in optional("cloud")[1], "grok_cloud")
     return {"state": "ok", "cli_version": version, "local": local, "cloud": cloud,
             "evidence": sorted(evidence), "active_local": active}
