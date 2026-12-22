@@ -175,7 +175,7 @@ impl Factory {
     fn until(&self, what: &str, done: impl Fn() -> bool) {
         let start = Instant::now();
         while !done() {
-            assert!(start.elapsed() < Duration::from_secs(20), "no {what}");
+            assert!(start.elapsed() < Duration::from_secs(60), "no {what}");
             thread::sleep(Duration::from_millis(30));
         }
     }

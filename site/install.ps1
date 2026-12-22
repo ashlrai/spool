@@ -31,7 +31,10 @@
     $tag = $found[3].Value
     Write-Output "Downloading Spool $($tag.Substring(1))"
     Invoke-WebRequest "$from/download/$tag/$($found[2].Value)" -OutFile "$room\spool.exe" -UseBasicParsing
-    if ((Get-FileHash "$room\spool.exe").Hash -ne $found[1].Value) {
+    # Get-FileHash is missing where a newer PowerShell has started an older one.
+    $bytes = [IO.File]::ReadAllBytes("$room\spool.exe")
+    $sum = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-'
+    if ($sum -ne $found[1].Value) {
       throw 'The download does not match its checksum. Nothing was installed.'
     }
     & "$room\spool.exe" --version | Out-Null
