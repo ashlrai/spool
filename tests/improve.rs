@@ -401,6 +401,40 @@ fn the_one_that_breaks_the_others_is_found_in_halves_and_left_out() {
     assert_eq!(passed, 2);
 }
 
+/// The four are on the branch when somebody commits to the project as well.
+fn four_meet(theirs: &str, whole: &str) -> Factory {
+    let f = four_wait("import a, b, c, d");
+    assert_eq!(f.pass()["landed"], 4);
+    fs::write(f.root().join("app/a.py"), theirs).unwrap();
+    let count = format!("\nopen({:?}, 'a').write('x')\n", f.root().join("passed"));
+    fs::write(f.root().join("app/whole.py"), whole.to_owned() + &count).unwrap();
+    f.commit("By somebody else");
+    fs::write(f.root().join("passed"), "").unwrap();
+    f.pass();
+    f
+}
+
+#[test]
+fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
+    let theirs = "def value():\n    return 0 * 7\n";
+    for (whole, lost, runs) in [
+        ("import a, b, c, d", "a", 1),
+        // Together they fail. The first two pass, the third alone does not.
+        ("import a, b, c, d\nassert c.value() == 0", "ac", 3),
+    ] {
+        let f = four_meet(theirs, whole);
+        assert_eq!(f.git(&["show", "spool/improve:a.py"]), theirs.trim());
+        for name in ["b", "c", "d"] {
+            let code = f.git(&["show", &format!("spool/improve:{name}.py")]);
+            assert_eq!(code.contains("return 1"), !lost.contains(name), "{name}");
+        }
+        let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
+        assert_eq!(said.matches("Left-out: ").count(), lost.len(), "{said}");
+        let passed = fs::read_to_string(f.root().join("passed")).unwrap().len();
+        assert_eq!(passed, runs);
+    }
+}
+
 const LONG: &str = "def mean(rows):\n    total = 0\n    for row in rows:\n        total += row\n    return total / len(rows)\n";
 
 /// A factory about to ask for less code, whose worker answers with this.
