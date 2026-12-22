@@ -454,6 +454,17 @@ fn worker_file_linked_to_a_pin_is_refused_before_checking() {
 }
 
 #[test]
+fn duplicate_repair_hint_is_named_before_checking() {
+    let r = Repo::new();
+    let hints = ["--hint", "tuple-assert=foo", "--hint", "tuple-assert=bar"];
+    let refused = r.repair(&hints, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("tuple-assert"), "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn bad_repair_resource_is_named_before_checking() {
     let r = Repo::new();
     let unknown = r.repair(&["--resource", "ghost"], 2);

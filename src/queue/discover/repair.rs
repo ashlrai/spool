@@ -90,7 +90,7 @@ impl Options {
             let (id, text) = hint.split_once('=').context("expected --hint ID=TEXT")?;
             ensure!(
                 hints.insert(id.into(), text.into()).is_none(),
-                "duplicate repair hint"
+                "duplicate repair hint {id:?}"
             );
         }
         if hints.is_empty() && self.failure_line.is_some() {
