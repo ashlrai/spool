@@ -34,7 +34,7 @@
     {
       "id": "journeys",
       "run": ["python3", "-B", "tests/journeys.py", "target/debug/spool"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**"],
+      "needs": ["README.md", "Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**"],
       "first": ["python3", "-B", "tests/rust.py", "build"],
       "keep": ["target"]
     },

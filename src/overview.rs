@@ -17,7 +17,7 @@ pub struct Options {
     pub id: Option<String>,
     /// Include the queue's job receipts in the same JSON snapshot.
     #[arg(long, conflicts_with = "table")]
-    jobs: bool,
+    pub jobs: bool,
     /// Show a compact operator view instead of JSON.
     #[arg(long)]
     pub table: bool,

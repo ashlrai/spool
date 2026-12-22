@@ -26,19 +26,23 @@ spool up spool-demo
 ```
 
 The last command takes a few seconds, needs no account and stays on your
-computer. Two ways of working compete on three small bugs: a quick writer alone,
-and a writer who may ask two readers first. Spool keeps the way that fixed more
-and uses it on a new bug. This prints the fix:
-
-```sh
-spool patch spool-demo/next/mission.json --id next --pool spool-demo/pool.json
-```
+computer. This is what it prints:
 
 ```diff
+Spool tried two ways to fix three small bugs.
+
+  One quick writer            fixed 1 of 3 for 3 units
+  Two readers and a writer    fixed 3 of 3 for 7 units
+
+It kept the second way and used it on a new bug. The test passed:
+
  def solve(times):
 -    return min((t for t in times if t >= 0), default=0)
 +    return max((t for t in times if t >= 0), default=0)
 ```
+
+In a terminal, every command prints text for you. In a pipe it prints JSON for
+your agents.
 
 ## Connect what you have
 
@@ -48,7 +52,7 @@ Spool uses the tools you are already signed in to. Name yours:
 spool init factory --all-in --track claude-cli,codex,agy --connect claude,codex,agy
 cd factory
 spool access --refresh
-spool usage --table --refresh
+spool usage --refresh
 ```
 
 The first command contacts nobody and lists the steps that are left. The last

@@ -1,7 +1,7 @@
 //! Export a verified result for review. All Git operations use disposable files.
 use crate::{
     spec::{MAX, Map, Mission, hash, materialize, read, source_path},
-    store::{Ledger, Record, run_dir, tree_hash},
+    store::{Ledger, Record, past_run, share, tree_hash},
     transport::{Output, invoke_git},
 };
 use anyhow::{Context, Result, ensure};
@@ -106,6 +106,18 @@ pub(crate) fn verified(
     with_verified(state, mission_path, id, |before, after| Ok((before, after)))
 }
 
+/// The changed lines alone, for a person.
+pub(crate) fn changed_lines(state: &Path, mission_path: &Path, id: &str) -> Result<String> {
+    let patch = with_verified(state, mission_path, id, |before, after| {
+        diff(&before, &after)
+    })?;
+    let patch = String::from_utf8(patch)?;
+    let lines = patch
+        .split_once("\n@@")
+        .and_then(|(_, rest)| rest.split_once('\n'));
+    Ok(lines.context("no changed lines")?.1.into())
+}
+
 pub fn emit(state: &Path, mission_path: &Path, id: &str) -> Result<()> {
     let patch = with_verified(state, mission_path, id, |before, after| {
         diff(&before, &after)
@@ -122,7 +134,7 @@ fn with_verified<T>(
     id: &str,
     build: impl FnOnce(Map<String>, Map<String>) -> Result<T>,
 ) -> Result<T> {
-    let dir = run_dir(state, id)?;
+    let dir = past_run(state, id)?;
     ensure!(
         dir.canonicalize()? == dir,
         "run directory contains a symlink"
@@ -130,7 +142,7 @@ fn with_verified<T>(
     let lock = dir.join("lock");
     regular(&lock)?;
     let guard = fs::File::open(lock)?;
-    guard.try_lock_shared().context("run is busy")?;
+    share(&guard).context("run is busy")?;
     let path = dir.join("record.json");
     regular(&path)?;
     let rec: Record = read(&path)?;

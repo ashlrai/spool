@@ -32,6 +32,7 @@ mod queue;
 mod quota;
 mod remote;
 mod report;
+mod show;
 mod spec;
 mod storage;
 mod store;
@@ -66,6 +67,9 @@ struct Cli {
     /// Let computers sleep while agents work. Spool keeps them awake by default.
     #[arg(long, global = true)]
     allow_sleep: bool,
+    /// Print JSON in a terminal too. Everywhere else it is always JSON.
+    #[arg(long, global = true)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -401,11 +405,18 @@ fn app(cli: Cli) -> Result<Value> {
     {
         return upkeep::standalone(opts, &cli.pool);
     }
-    let path = cli.pool.canonicalize()?;
+    let path = cli.pool.canonicalize().with_context(|| {
+        let name = cli.pool.display();
+        format!(
+            "cannot open {name}. Make a factory with `spool init FOLDER`, or name yours with --pool"
+        )
+    })?;
     ensure!(path.is_file(), "expected a pool file");
     let state = &path.parent().unwrap().join(".spool");
     match &cmd {
         Command::Patch { mission, id } => {
+            // Name what was typed. A file inside the mission can be private.
+            spec::find(mission)?;
             patch::emit(state, mission, id)?;
             return Ok(Value::Null);
         }
@@ -414,7 +425,7 @@ fn app(cli: Cli) -> Result<Value> {
             return Ok(Value::Null);
         }
         Command::Status(overview::Options { id: Some(id), .. }) => {
-            let dir = run_dir(state, id)?;
+            let dir = past_run(state, id)?;
             let rec: Record = read(&dir.join("record.json"))?;
             let mut summary = rec.summary(&dir)?;
             let ledger = Ledger::load(state)?;
@@ -790,24 +801,32 @@ fn main() -> std::process::ExitCode {
 }
 
 fn serve() -> std::process::ExitCode {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     let bus = matches!(cli.command, Command::Bus(_));
     let queue = matches!(cli.command, Command::Queue { .. });
     // A paused improvement pass finished on purpose. It is not a failed job.
     let improve = matches!(cli.command, Command::Improve { .. });
-    let table = matches!(cli.command, Command::Usage { table: true, .. });
-    let overview = matches!(
-        cli.command,
-        Command::Status(overview::Options { table: true, .. })
-    );
+    let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
+    let text: Option<fn(&Value) -> String> = match &mut cli.command {
+        // These two can be asked for in a pipe too.
+        Command::Usage { table, .. } => {
+            *table |= person;
+            table.then_some(report::table)
+        }
+        Command::Status(options) => {
+            options.table |= person && options.id.is_none() && !options.jobs;
+            options.table.then_some(overview::table)
+        }
+        Command::Activity(_) if person => Some(activity::table),
+        _ => None,
+    };
+    let text = text.or(person.then_some(show::text));
     match app(cli) {
         Ok(result) => {
-            if overview {
-                println!("{}", overview::table(&result));
-            } else if table {
-                println!("{}", report::table(&result));
-            } else if !result.is_null() {
-                println!("{result}");
+            match text {
+                _ if result.is_null() => {}
+                Some(text) => println!("{}", text(&result)),
+                None => println!("{result}"),
             }
             if result["status"] == "error" {
                 2.into()
@@ -822,6 +841,10 @@ fn serve() -> std::process::ExitCode {
             } else {
                 0.into()
             }
+        }
+        Err(err) if person => {
+            eprintln!("spool: {err:#}");
+            2.into()
         }
         Err(err) => {
             eprintln!("{}", json!({"error":format!("{err:#}")}));

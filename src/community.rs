@@ -6,7 +6,7 @@ use crate::{
     Permissions,
     engine::Engine,
     patch, queue,
-    spec::{Map, Mission, Pool, hash, read},
+    spec::{Map, Mission, Pool, find, hash, read},
     store::save,
     transport::object,
 };
@@ -267,11 +267,11 @@ fn numbers(data: &[u8]) -> Option<Numbers> {
 fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> {
     // Reuse Spool's locked, settled reconstruction, then require a single
     // known fixture and replay it. Only canonical numbers leave this function.
-    let path = pool.canonicalize()?;
+    let path = find(pool)?;
     ensure!(path.is_file(), "expected a pool file");
     let state = path.parent().unwrap().join(".spool");
     let edits: Map<String> = if let Some(file) = mission {
-        let (before, after) = patch::verified(&state, &file.canonicalize()?, &job)?;
+        let (before, after) = patch::verified(&state, &find(&file)?, &job)?;
         ensure!(
             before.len() == 1 && before.values().all(|v| v == "[]\n"),
             "expected one fresh community fixture"

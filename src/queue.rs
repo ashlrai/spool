@@ -233,7 +233,7 @@ impl Snapshot {
     }
 
     pub(crate) fn capture(path: &Path, pool: &Pool) -> Result<Self> {
-        let path = path.canonicalize()?;
+        let path = find(path)?;
         let parent = path.parent().context("missing parent")?;
         Self::frozen(read(&path)?, parent, pool)
     }
@@ -396,6 +396,7 @@ impl Queue<'_> {
 
     fn get_at(&self, id: &str, snapshot: Option<&Ledger>) -> Result<Entry> {
         validate_id(id)?;
+        ensure!(self.has_job(id)?, "there is no job called {id}");
         ensure!(
             self.path(id).symlink_metadata()?.is_dir()
                 && self.receipt(id).symlink_metadata()?.is_file(),
@@ -637,7 +638,7 @@ impl Queue<'_> {
         note: &str,
         project: Option<[&Path; 3]>,
     ) -> Result<Value> {
-        let path = mission.canonicalize()?;
+        let path = find(mission)?;
         let mut mission: Mission = read(&path)?;
         ensure!(
             (project.is_some() || !tests.is_empty())

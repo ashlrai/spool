@@ -90,7 +90,7 @@ export type LeadFocus = {id:string;revision:number;sha256:string;poolSha256:stri
 export type Turn = {id:string;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
 export type History = {turns:Turn[];unreadable:number}
 export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
-export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;command:string;contacts:string[]}[]}
+export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}
 export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean;followModels?:boolean}
 export type Sheet =
   | {type:'access'|'work'|'add'|'command'|'route'|'phone'}

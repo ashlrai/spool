@@ -194,7 +194,7 @@ export function SetupGuide({app,setup}:{app:App;setup:Setup}){
         </div>}
       {setup.steps.length>0&&<p>Use these commands with the Spool CLI. Complete any install step before refreshing a new collector.</p>}
       {setup.steps.map(step=><div key={step.id} className="codeBlock"><div className="between">
-        <b>{step.id.replaceAll('-',' ')}</b><IconButton text="Copy step" icon={Copy} run={()=>app.copy(step.command)}/></div>
+        <b>{step.why}</b><IconButton text="Copy step" icon={Copy} run={()=>app.copy(step.command)}/></div>
         <code>{step.command}</code><small>{step.contacts.length?'Contacts '+step.contacts.join(', '):'Runs locally'}</small></div>)}
     </div>
     <div className="modalActions"><button className="btn" onClick={app.close}>Open fleet</button>

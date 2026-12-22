@@ -24,9 +24,11 @@ The default pool is `pool.json`. Pass `--pool PATH` to select another.
 it calls again. A call that already runs finishes. The choice is kept in the
 state folder, so the pool file does not change. A worker that the pool file
 disables can only be enabled there.
-Normal output is one JSON object. Trace emits one JSON object per event, and
+In a pipe, a command prints one JSON object. In a terminal it prints text for
+people, and `--json` prints the JSON there too. Pass it if you are an agent
+whose shell is a terminal. Trace emits one JSON object per event, and
 each `dispatch` has its [calls and their steps](live.md#follow-a-call-step-by-step).
-`usage --watch` emits one object per poll. Add `--table` for text output.
+`usage --watch` emits one object per poll. Add `--table` for text in a pipe.
 `usage --pace` adds [worker and action estimates](usage.md#plan-the-next-hour)
 and a [joint hourly allocation](usage.md#combine-shared-allowances) in `pace.mix`.
 An all-in `plan` and its saved plan event include `pace` for the selected

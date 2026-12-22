@@ -549,13 +549,55 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
             "offline demo failed"
         );
     }
+    let change = crate::patch::changed_lines(&state, &next, "next").ok();
     Ok(json!({
+        "summary":story(&root, model, &report, r.status == "verified", change),
         "directory":root,"status":r.status,
         "check":if live {"reference_text"} else {"python_cases"},
         "control":report["control"],"challenger":report["challenger"],
         "promoted":report["promoted"],"report":out.join("report.json"),
         "next":r.summary(&run_dir(&state,"next")?)?
     }))
+}
+
+/// What happened, for a person.
+fn story(
+    root: &Path,
+    model: Option<&str>,
+    report: &Value,
+    fixed: bool,
+    change: Option<String>,
+) -> String {
+    let names = match model {
+        None => ["One quick writer", "Two readers and a writer"],
+        Some(model) => ["A small script", model],
+    };
+    let mut out = "Spool tried two ways to fix three small bugs.\n\n".to_owned();
+    for (name, side) in names
+        .iter()
+        .zip([&report["control"], &report["challenger"]])
+    {
+        let (done, tasks, units) = (&side["verified"], &side["tasks"], &side["units"]);
+        out += &format!("  {name:<26}  fixed {done} of {tasks} for {units} units\n");
+    }
+    out += match report["promoted"] == true {
+        true => "\nIt kept the second way",
+        false => "\nThe second was no better, so it kept the first",
+    };
+    out += " and used it on a new bug. ";
+    out += if fixed {
+        "The test passed:\n\n"
+    } else {
+        "That one is still broken.\n\n"
+    };
+    for line in change.iter().flat_map(|c| c.lines()) {
+        out += &format!("{line}\n");
+    }
+    out + &format!(
+        "\nPrint it as a Git patch:\n  {}\n  spool patch next/mission.json --id next\n\n\
+         Connect the agents you have:\n  spool init factory --all-in --track claude-cli,codex,agy --connect claude,codex,agy",
+        crate::init::cd(root)
+    )
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
