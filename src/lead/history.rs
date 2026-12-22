@@ -42,7 +42,7 @@ pub(super) fn verify_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<
             && terminal(r)
             && proof == json!({"version":1,"sha256":hash(r)?})
             && fs::read(dir.join("record.json"))? == serde_json::to_vec_pretty(r)?,
-        "leader receipt changed"
+        "leader receipt changed; start again under a new --id"
     );
     Ok(())
 }

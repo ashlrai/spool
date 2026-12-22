@@ -2310,3 +2310,19 @@ fn resume_reports_a_missing_leader_run_clearly() {
     );
     assert!(f.calls().is_empty());
 }
+
+#[test]
+fn resume_explains_what_to_do_when_a_leader_receipt_changed() {
+    let f = Fixture::new();
+    f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    f.write(
+        ".spool/runs/turn/lead-completion.json",
+        r#"{"version":1,"sha256":"changed"}"#,
+    );
+    let err = f.cli(RESUME, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("leader receipt changed"), "{message}");
+    assert!(message.contains("under a new --id"), "{message}");
+    assert_eq!(f.calls(), calls);
+}
