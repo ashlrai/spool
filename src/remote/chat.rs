@@ -897,7 +897,11 @@ impl Server {
                 .consult(message.text, &device)
                 .unwrap_or_else(|err| short(&err));
             done.store(true, Ordering::Release);
-            line.send(&message.chat, &text, &message.id);
+            // It may have been unlinked meanwhile. Then the answer is not for it.
+            let still = server.linked(line.service, Some(&message.sender));
+            if still.is_some_and(|d| d.id == device.id) {
+                line.send(&message.chat, &text, &message.id);
+            }
         });
     }
 

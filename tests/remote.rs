@@ -22,6 +22,9 @@ request = json.load(sys.stdin)
 with (root / "goals").open("a") as log:
     print(json.dumps([request["goal"], request["files"]]), file=log)
 if "answer.json" in request["files"]:
+    deadline = time.monotonic() + 20
+    while (root / "think").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
     edits = {"answer.json": json.dumps(dict(answer="Two jobs are ready.", action="queue"))}
 else:
     (root / "started").touch()
@@ -870,6 +873,40 @@ fn a_stranger_who_keeps_writing_is_recorded_once() {
     let seen = fs::read(factory.root().join(".spool/chat/telegram.seen")).unwrap();
     let seen: Vec<String> = serde_json::from_slice(&seen).unwrap();
     assert_eq!(seen.len(), 2, "the hint and the link: {seen:?}");
+}
+
+#[test]
+fn a_chat_unlinked_while_the_leader_thinks_never_gets_the_answer() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    assert!(added.status.success());
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap();
+    factory.serve(&["--leader", "solo", "--live", "--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    assert!(chat.ask(code).contains("linked to"));
+    let token = factory.join();
+
+    let think = factory.root().join("think");
+    fs::write(&think, "").unwrap();
+    chat.write("7", Chat::now(), "What is next?");
+    factory.until("question", || factory.root().join("goals").exists());
+    assert!(chat.ask("unlink").contains("no longer linked"));
+    fs::remove_file(&think).unwrap();
+    factory.until("answer", || {
+        let (status, leader) = factory.get("/api/leader", &token);
+        status == 200 && leader["asking"].is_null()
+    });
+
+    // A whole second answer takes longer than sending the first one would.
+    let ask = json!({"message":"And after that?"});
+    assert_eq!(factory.post("/api/leader", &token, ask).0, 200);
+    let replies = chat.replies();
+    assert_eq!(replies.len(), 2, "the link and the unlink: {replies:?}");
 }
 
 #[test]
