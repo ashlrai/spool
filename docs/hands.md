@@ -74,8 +74,9 @@ at once for all your agents, in every project, and so does `spool hands stop`.
 It stays that way until you allow it again there or with `spool hands resume`.
 
 Every action is written down before it happens: when, which worker, which app,
-which control and which menu item, never what was typed. `spool trace ID` shows
-it between the other events of a run. The last picture stays with the run as
+which control and which menu item, never what was typed. The app shows it between
+the [steps of a call](live.md#follow-a-call-step-by-step), and `spool trace ID`
+between the other events of a run. The last picture stays with the run as
 `hands.png`.
 
 ## What it never does

@@ -232,6 +232,20 @@ test('details lead from a team to an agent, its account and its allowances witho
   expect(errors).toEqual([])
 })
 
+test('a model kept in a folder goes by its name, and its details still tell where it is',async({page})=>{
+  const kept='/home/someone/hub/models--lab--small--4bit/snapshots/0f1e2d3c'
+  const {errors,spot,sheet,open}=await boot(page,s=>{
+    fleet(s)
+    const local={...s.workers.cli,billing:'local' as const,model:kept}
+    s.workers={kept:local,file:{...local,model:'C:\\models\\tiny.gguf'},third:{...local,model:'lab/large'}}
+  })
+  for(const name of [/^small--4bit, /,/^tiny\.gguf, /,/^lab\/large, /])await expect(spot(name)).toBeVisible()
+  await visit(page,'Resources')
+  await open('kept')
+  await expect(sheet.getByText('small--4bit',{exact:true})).toHaveAttribute('title',kept)
+  expect(errors).toEqual([])
+})
+
 test('sixty agents fit one map with one tab stop, arrow keys and a filter',async({page})=>{
   await page.setViewportSize({width:840,height:650})
   const {errors,map,spot}=await boot(page,s=>{
@@ -277,6 +291,10 @@ test('in a large fleet a tool has one card that says where it runs and how many 
   await expect(codex).toHaveAccessibleName('Codex, on 5 computers, 13 of 15 ready, 1 limited, 1 needs sign-in')
   await expect(codex.locator('em.warn')).toHaveText('2')
   await expect(spot(/^Claude Code/)).toHaveAccessibleName('Claude Code, on 5 computers, 2 jobs, 1 of 15 working')
+  // A narrow map has room for one number. The state is never cut, and the title says all of it.
+  await expect(codex.locator('small em')).toHaveText('13 ready')
+  await expect(codex).toHaveAttribute('title','Codex, 13 of 15 ready, 1 limited, 1 needs sign-in')
+  expect(await map.locator('small em').evaluateAll(list=>list.filter(e=>e.getBoundingClientRect().right>e.parentElement!.getBoundingClientRect().right+.5).length)).toBe(0)
   // All of it fits on a screen, and no two cards of a column touch.
   await expect(page.getByRole('button',{name:'Show the whole map'})).toHaveCount(0)
   const cards=await map.locator('[data-spot]').evaluateAll(list=>list.map(e=>e.getBoundingClientRect()).map(r=>({column:r.left,top:r.top,end:r.bottom})))

@@ -1,82 +1,31 @@
-.analytics {
-  --an-reader:var(--link-strong);
-  font-variant-numeric:tabular-nums;
-}
-@supports(color:color-mix(in srgb,red 50%,blue)){
-  .analytics {--an-reader:color-mix(in srgb,var(--brand) 46%,var(--paper))}
-}
+.analytics {font-variant-numeric:tabular-nums}
+.analytics .sectionHead {margin-bottom:3px}
+.analytics .sectionHead+.caption {margin:0;max-width:80ch}
+.analytics section>.sectionHead+.caption {margin-bottom:12px}
 .analytics .intro {flex-wrap:wrap}
 .anTools {display:flex;align-items:center;gap:6px}
 .anTools select {font-size:12.5px;padding:6px 8px;min-height:32px;color:var(--text)}
 .anPartial {display:flex;align-items:center;gap:8px;background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:9px 12px;font-size:12px}
 
-.anTrend {
-  --ink-bar:var(--brand);
-  --base-bar:var(--an-reader);
-  border:1px solid var(--rule);
-  border-radius:12px;
-  background:var(--paper);
-}
-.anMetric-verified {--ink-bar:var(--good)}
-@supports(color:color-mix(in srgb,red 50%,blue)){
-  .anTrend {--an-tint:color-mix(in srgb,var(--ink-bar) 5%,var(--paper))}
-  .anMetric-verified {--base-bar:color-mix(in srgb,var(--good) 42%,var(--paper))}
-}
-.anMetric-units {--ink-bar:var(--teal)}
-.anMetric-latency {--ink-bar:var(--brand);--base-bar:var(--an-reader)}
-.anMetrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--rule)}
-/* Safari knows cqi from 16 on. Before that it takes the plain size in front. */
-.anMetrics button {
-  position:relative;display:flex;align-items:start;gap:1px;flex-direction:column;
-  border-radius:0;min-height:87px;padding:11px 17px;padding-inline:clamp(12px,2cqi,23px);text-align:left;
-  font-size:12px;font-weight:520;color:var(--soft);font-variant-numeric:tabular-nums;
-}
-.anMetrics button:first-child {border-top-left-radius:11px}
-.anMetrics button:last-child {border-top-right-radius:11px}
-.anMetrics button+button {border-left:1px solid var(--rule)}
-.anMetrics button[aria-pressed=true] {color:var(--ink-bar);background:var(--an-tint,var(--float))}
-.anMetrics button[aria-pressed=true]::after {
-  content:"";position:absolute;bottom:-1px;height:2px;left:0;right:0;background:var(--ink-bar)
-}
-.anMetrics button:hover {background:var(--float)}
-.anMetrics button:focus-visible {z-index:1}
-.anMetrics strong {font-size:20px;font-size:clamp(17px,2.65cqi,23px);font-weight:590;line-height:1.2;letter-spacing:-.6px}
-.anMetrics small {font-size:11px;font-weight:440;line-height:1.3}
-.anReadout {display:flex;align-items:center;gap:15px;padding:13px 18px 16px;flex-wrap:wrap;font-size:12px;color:var(--soft)}
-.anReadout b {margin-right:auto}
-.anReadout span {display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
-.anReadout i {background:var(--ink-bar);width:8px;height:8px;border-radius:2px}
-.anReadout span+span i {background:var(--base-bar)}
-.anPlot {
-  display:grid;grid-template-columns:minmax(28px,max-content) minmax(0,1fr);gap:8px 12px;
-  padding:0 23px 12px 12px;color:var(--soft);font-size:11px;
-}
-.anAxis {display:flex;flex-direction:column;text-align:right;justify-content:space-between;margin:-8px 0}
-.anCursor {height:130px;height:clamp(105px,15cqi,160px);cursor:crosshair;position:relative;touch-action:pan-y}
-.anCursor:focus-visible {border-radius:3px}
-.anCursor svg {width:100%;height:100%;overflow:visible}
-.anGuides {stroke:var(--rule);fill:none;stroke-dasharray:3 3}
-.anBand {fill:var(--ink-bar);opacity:.08}
-.anBase {fill:var(--base-bar)}
-.anInk {fill:var(--ink-bar)}
-.anLine {stroke:var(--ink-bar);stroke-width:1;stroke-dasharray:2 2;opacity:.8}
-.anDates {grid-column:2;position:relative;height:17px}
-.anDates span {position:absolute;transform:translateX(-50%);white-space:nowrap}
-.anDates.anDense span:first-child {transform:translateX(-25%)}
-.anDates.anDense span:last-child {transform:translateX(-75%)}
+.anResults {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid var(--rule);border-radius:12px}
+.anResults section {display:flex;flex-direction:column;min-width:0;padding:15px 18px 12px}
+.anResults section+section {border-left:1px solid var(--rule)}
+.anResults h2 {font-size:12.5px;font-weight:540;letter-spacing:0;color:var(--soft)}
+.anResults b {font-variant-numeric:normal}
+.anResults section>b {margin:3px 0 5px;font-size:30px;font-weight:590;letter-spacing:-1px;line-height:1.15}
+.anResults small {font-size:14px;font-weight:500;letter-spacing:0;color:var(--soft)}
+.anResults section>p {font-size:12.5px}
+.anResults .bars {margin-top:auto;padding-top:15px}
 
 .anCompare {display:flex;flex-direction:column;gap:12px;min-width:0}
 .anCompare .filterRow {align-items:center}
-.anCompare .tableWrap+.caption {margin-top:0}
-.anCompare .caption svg {display:inline;vertical-align:-2px}
-.anCompare .anGap {font-size:12px}
 .anCompare .tableWrap {width:100%;background:var(--paper)}
 .anCompare th,.anCompare td {padding-inline:clamp(8px,1.3cqi,16px);text-align:right}
 .anCompare th button {min-height:22px;gap:3px;color:inherit}
 .anCompare th[aria-sort] button,.anCompare th button:hover {color:var(--ink)}
 .anCompare th[aria-sort] button svg {color:var(--brand)}
 .anCompare .anCol-name {text-align:left;padding-left:9px}
-.anCompare .anCol-verified span {color:var(--soft)}
+.anCompare .anCol-rate span {color:var(--soft)}
 .anCompare tbody tr:hover:not(:has(.anMore)),.anCompare .anOpen {background:var(--float)}
 .anCompare .anOpen .anExpand svg,.anCoverage[open] summary svg:last-child {transform:rotate(90deg)}
 .anIdentity,.anShare {display:flex;align-items:center}
@@ -86,11 +35,9 @@
 .anName {min-width:0;justify-content:start;color:var(--ink);height:24px}
 .anName:hover {color:var(--brand)}
 .anName .inlineName {max-width:100%;overflow:hidden}
-.anHistory {color:var(--soft)}
 .anShare {gap:10px;justify-content:end}
-.anShare>span {display:flex;overflow:hidden;background:var(--hover);width:60px;width:clamp(36px,7cqi,100px);height:6px;border-radius:5px}
-.anShare i {height:100%;background:var(--brand)}
-.anShare i+i {background:var(--an-reader)}
+.anShare .meterBar {width:clamp(36px,9vw,110px)}
+.anShare b {min-width:4ch}
 .anCompare .anMore {padding:0;white-space:normal;text-align:left;background:var(--float)}
 .anDetails {padding:14px 18px 15px}
 .anDetails strong {font-size:13px;overflow-wrap:anywhere}
@@ -99,7 +46,7 @@
 .anDetails dt {color:var(--soft)}
 .anDetails dd {margin:0;color:var(--ink);white-space:nowrap}
 .anDetails p,.anCoverage p {font-size:12px}
-.anCompare>.btn {align-self:center}
+.anCompare>.btn {align-self:start}
 
 .anCoverage {border-top:1px solid var(--rule);color:var(--soft);font-size:12px}
 .anCoverage summary {display:flex;align-items:center;gap:8px;cursor:pointer;padding:13px 0;list-style:none}
@@ -111,39 +58,22 @@
 .anBreakdown>div:nth-child(3) {border-top:1px solid var(--rule);margin-top:6px;padding-top:9px}
 .anBreakdown span {text-align:right}
 
-@container(max-width:950px) {
-  .anCompare .anCol-handoffs {display:none}
+@container(max-width:755px) {
+  .anResults {grid-template-columns:minmax(0,1fr)}
+  .anResults section+section {border-left:0;border-top:1px solid var(--rule)}
+  .anCompare .anCol-name {max-width:180px}
   .anDetails dl {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
-@container(max-width:755px) {
-  .anCompare .anCol-p95_ms {display:none}
-  .anCompare .anCol-name {max-width:180px}
-  .anReadout {padding-inline:12px}
-  .anMetrics button {padding-inline:10px}
-}
-@container(max-width:640px) {
-  .anCompare .anCol-units,.anDates .anMinor {display:none}
-  .anShare>span {display:none}
+@container(max-width:600px) {
+  .anCompare .anCol-p50_ms,.anShare .meterBar {display:none}
   .anCompare .anCol-name {max-width:155px}
-  .anReadout {gap:6px 11px}
-  .anDetails dl {gap:8px 16px}
-  .anDetails dl div {flex-direction:column;gap:1px}
-}
-@container(max-width:540px) {
-  .anCompare .anCol-p50_ms {display:none}
   .anCompare .search {width:100%}
-  .anMetrics {grid-template-columns:repeat(2,minmax(0,1fr))}
-  .anMetrics button {min-height:73px;padding-block:8px}
-  .anMetrics button:nth-child(2) {border-top-right-radius:11px}
-  .anMetrics button:nth-child(3) {border-left:0}
-  .anMetrics button:nth-child(n+3) {border-top:1px solid var(--rule);border-radius:0}
-  .anReadout {font-size:11px}
-  .anReadout b {flex-basis:100%}
-  .anPlot {padding-right:15px}
+}
+@container(max-width:440px) {
   .anCompare th,.anCompare td {padding-inline:5px}
-  .anCompare .anCol-name {max-width:120px;padding-left:3px}
-  .anIdentity {gap:2px}
-  .anHistory {display:none}
+  .anCompare .anCol-name {max-width:150px;padding-left:3px}
+  .anCompare th button {white-space:normal;text-align:right}
+  .anCompare td.anCol-rate span {display:none}
   .anBreakdown>div {grid-template-columns:repeat(3,1fr);gap:2px 6px}
   .anBreakdown strong {grid-column:1/-1}
   .anBreakdown span {text-align:left}

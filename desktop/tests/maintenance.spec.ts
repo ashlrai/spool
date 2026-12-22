@@ -1,6 +1,6 @@
 import { type Locator, type Page } from '@playwright/test'
 import { test as base, expect, visit } from './app'
-import type { Maintenance, News, Operation, Snapshot, Workspace } from '../src/types'
+import type { Job, Maintenance, News, Operation, Snapshot, Workspace } from '../src/types'
 import type { ComputeSample } from '../src/Compute'
 
 // Drive the shipped views at the Tauri boundary. No underlying command,
@@ -66,7 +66,9 @@ function factory(){
       case 'bootstrap':return workspace
       case 'catalog':return {open:0,covered:0,challenges:[]}
       case 'history':return {turns:[],unreadable:0}
-      case 'snapshot':return snapshot
+      case 'snapshot':
+        if(state.lost&&req.refresh)throw Error('Connection lost')
+        return snapshot
       case 'models':{
         if(!req.qualify)return models
         if(state.changed)throw Error('Model changed, review the current candidate')
@@ -86,6 +88,8 @@ function factory(){
           releases:p?.spoolCli?releases:null,checked:req.refresh?{...header,machines,releases}:undefined}
       }
       case 'news':return state.news
+      case 'describe':return {family:'repair',goal:'Return 0 for an empty list.',files:['mean.py'],writable:['mean.py'],resources:null,attempts:3,budget:3,guards:0}
+      case 'notes':return {notes:[]}
       case 'newsCheck':return state.news={...state.news,checked_at:now,unread:3,sources:[
         {id:'codex',name:'Codex',used:true,url:'https://learn.chatgpt.com/docs/changelog',read_at:now,failing:false,unread:2,latest:{title:'Codex CLI Release: 0.179.0',at:now-86400*4,url:'https://learn.chatgpt.com/docs/changelog'}},
         {id:'claude-code',name:'Claude Code',used:true,url:'https://code.claude.com/docs/en/changelog',read_at:now,failing:false,unread:1,latest:{title:'2.1.354',at:null,url:'https://code.claude.com/docs/en/changelog'}},
@@ -351,6 +355,17 @@ test('storage tells what takes the space and frees it on one computer when asked
   await expect(page.getByRole('alert')).toContainText('Cleaning did not finish on This computer')
 })
 
+test('a live check that fails by itself stays quiet, and one a person asked for says why',async({page,fixture})=>{
+  fixture.workspace.access.autoRefresh=fixture.lost=true
+  await page.goto('/')
+  const refresh=button(page,'Refresh usage and probes')
+  await expect.poll(()=>fixture.calls.filter(c=>c.op==='snapshot'&&c.refresh).length).toBe(1)
+  await expect(refresh.locator('.spin')).toHaveCount(0)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await refresh.click()
+  await expect(page.getByRole('alert')).toContainText('Connection lost')
+})
+
 test('a disk that holds jobs back is named on the first page',async({page,fixture})=>{
   const words='The disk of this computer has 1.1 GB left, and cleaning did not help enough.'
   fixture.snapshot.queue.storage={local:{status:'full',words}}
@@ -375,6 +390,60 @@ test('a queue with thousands of jobs shows the newest and more on request',async
   await page.getByRole('button',{name:/^Verified/}).click()
   await expect(rows).toHaveCount(50)
   await expect(rows.first()).toContainText('job-1')
+})
+
+test('each state of a job says what it means and what to do',async({page,fixture})=>{
+  const {snapshot:s,snapshot:{queue}}=fixture
+  const job=(id:string,status:string,more:Partial<Job>={}):Job=>({id,run:'q-'+id,priority:0,status,action:null,writer:null,handoffs:0,units:0,
+    submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool,...more})
+  queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should be free in about 4 minutes.'}),
+    job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route'}),job('no-space','blocked',{reason:'disk_full'}),
+    job('odd-check','held',{reason:'execution_error'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),
+    job('left','queued',{pool_sha256:'9'.repeat(64)}),job('old','verified',{pool_sha256:'9'.repeat(64)})]
+  queue.counts={queued:2,paused:1,blocked:2,held:1,interrupted:1,failed:1,verified:1}
+  queue.other_pool_pending=1
+  await page.goto('/')
+  await visit(page,'Work queue')
+  const rows=page.locator('table.jobs tbody tr'), row=(id:string)=>rows.filter({has:page.getByRole('button',{name:id,exact:true})})
+  await expect(page.getByText('The queue is not running. 6 jobs wait for it.')).toBeVisible()
+  for(const [id,why] of [['later','should be free in about 4 minutes'],['no-room','No account has room for it now.'],['nobody','No agent may or can take it now.'],
+    ['no-space','The computers that could take it have no space left.'],['odd-check','The check itself broke.'],['cut-off','The queue stopped in the middle.'],
+    ['left','The pool changed after it was added, so nobody takes it.']])await expect(row(id)).toContainText(why)
+  // Nothing to explain: the word for its state says it all.
+  for(const id of ['next','no-luck','done'])await expect(row(id).locator('small')).toBeEmpty()
+  // Home counts the same jobs. One that an earlier pool left behind is among them.
+  await page.getByRole('button',{name:/^Review/}).click()
+  await expect(rows).toHaveText([/odd-check/,/left/])
+  await expect(page.getByRole('button',{name:/^Review/})).toHaveText('Review'+2)
+  await page.getByRole('button',{name:/^All/}).click()
+  await expect(row('old')).toHaveCount(0)
+  await page.getByLabel('Earlier jobs').check()
+  await expect(row('old')).toHaveCount(1)
+  // The sheet also says what to do, and offers it.
+  const sheet=page.getByRole('dialog')
+  for(const [id,then,...offers] of [['next','It starts when you run the queue.','Cancel job','Run queue'],['no-room','It goes on when you run the queue.','Cancel job','Run queue'],
+    ['odd-check','Repair it, then try again.','Try again','Cancel job'],['left','Cancel it, and add it again if you still want it.','Cancel job'],
+    ['no-luck','Read its trace, then add it again with a clearer goal or a larger budget.']]){
+    await row(id).getByRole('button').click()
+    await expect(sheet.locator('.hint')).toContainText(then)
+    await expect(sheet.locator('.modalActions .btn')).toHaveText([...offers.filter(o=>o!=='Run queue'),'Close',...offers.filter(o=>o==='Run queue')])
+    await page.keyboard.press('Escape')
+  }
+  // One that is over needs no advice. Why its agent got it stands with the rest about the job.
+  await row('done').getByRole('button').click()
+  await expect(sheet).toContainText('Why this agentOnly local can start this job now.')
+  await expect(sheet.locator('.hint')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await page.getByLabel('Earlier jobs').uncheck()
+  queue.jobs=[job('old','verified',{pool_sha256:'9'.repeat(64)})]
+  await button(page,'Refresh usage and probes').click()
+  await expect(page.getByText('Nothing since the pool changed')).toBeVisible()
+  await button(page,'Show earlier jobs').click()
+  await expect(row('old')).toHaveCount(1)
+  // A narrow page, such as with larger text, leaves out what the sheet has and needs no sideways scroll.
+  await page.setViewportSize({width:480,height:800})
+  await expect(row('old').locator('td:visible')).toHaveText(['old','Verified',/ago|now/,''])
+  expect(await page.locator('.tableWrap').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(2)
 })
 
 test('a maintenance receipt tells what was freed, and an older one does not guess',async({page,fixture})=>{

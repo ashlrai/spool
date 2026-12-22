@@ -82,6 +82,11 @@ test('the item says what the window shows, and each row opens its place',async({
   await expect(main.getByRole('heading',{level:1})).toHaveText('Usage')
   await choose(idle.rows[0])
   await expect(main.getByRole('heading',{level:1})).toHaveText('Queue')
+
+  // From Home, only what needs a person is shown.
+  await page.getByRole('button',{name:'Home',exact:true}).click()
+  await main.getByRole('button',{name:'1 job needs your review.'}).click()
+  await expect(main.locator('tbody .rowButton')).toHaveText(['broken-check'])
 })
 
 test('the item never offers to pause a pool that nobody trusted',async({page,native})=>{

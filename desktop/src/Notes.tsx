@@ -47,13 +47,12 @@ function Delivery({note:n,status}:{note:Note;status:string}){
 }
 
 export function NoteList({app,job:j,notes,failure}:{app:App;job:Job;notes?:Notes;failure:string}){
-  if(failure)return <div className="errorBox">{failure}</div>
-  if(!notes)return <Spin text="Reading notes…"/>
+  if(!notes)return failure?<div className="errorBox" role="alert">{failure}</div>:<Spin text="Reading notes…"/>
   if(!notes.notes.length)return <Empty icon={MessageSquareText} title="No notes yet" body="Write one below to steer the agents on this job."/>
-  return <ol className="notes">{notes.notes.map(n=><li key={n.id}>
+  return <>{failure&&<div className="errorBox" role="alert">{failure}</div>}<ol className="notes">{notes.notes.map(n=><li key={n.id}>
     <p className="noteText">{n.text}</p>
     <div className="between"><Delivery note={n} status={j.status}/><time title={absolute(n.at)}>{elapsed(n.at,app.now)}</time></div>
-  </li>)}</ol>
+  </li>)}</ol></>
 }
 
 /** `send` says what to tell once the engine took the text. */

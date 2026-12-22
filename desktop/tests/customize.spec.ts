@@ -1,8 +1,9 @@
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Locator, type Page } from '@playwright/test'
-import { visit } from './app'
-import { createFleet, test } from './native'
+import { soon, visit } from './app'
+import { answer, createFleet, test } from './native'
+import type { Snapshot } from '../src/types'
 
 const button=(page:Page,name:string)=>page.getByRole('button',{name,exact:true})
 const rail=(page:Page)=>page.getByRole('navigation',{name:'Factory'})
@@ -23,6 +24,8 @@ test('the sidebar collapses, stays collapsed and never traps a small window',asy
   expect(await width()).toBeGreaterThan(150)
   await button(page,'Collapse sidebar').click()
   expect(await width()).toBeLessThan(80)
+  // An icon alone does not say what it is for.
+  expect(await page.locator('.rail button, .topbar .iconButton').evaluateAll(all=>all.filter(b=>!(b as HTMLElement).title).map(b=>b.ariaLabel))).toEqual([])
   await page.reload()
   await expect(button(page,'Expand sidebar')).toBeVisible()
   await page.keyboard.press('Control+b')
@@ -47,9 +50,11 @@ test('places, tabs, Home panels, prompts and color can be rearranged and reset',
   await panel.getByRole('button',{name:'Hide Models',exact:true}).click()
   await expect(panel.getByRole('button',{name:'Hide Home',exact:true})).toBeDisabled()
   await expect.poll(()=>names(page)).toEqual(['Home','Live','Resources','Work'])
-  await panel.getByRole('button',{name:'Move Recent work up',exact:true}).click()
+  // What came out stands first, the map of all agents last.
+  await expect.poll(()=>headings(page)).toEqual(['Recent work','Resource pool','Fleet map'])
+  await panel.getByRole('button',{name:'Move Resource pool up',exact:true}).click()
   await panel.getByRole('button',{name:'Hide Fleet map',exact:true}).click()
-  await expect.poll(()=>headings(page)).toEqual(['Recent work','Resource pool'])
+  await expect.poll(()=>headings(page)).toEqual(['Resource pool','Recent work'])
   await panel.getByRole('button',{name:'Verdigris',exact:true}).click()
   await expect(page.locator('html')).toHaveAttribute('data-accent','verdigris')
   await panel.getByRole('button',{name:'Dim',exact:true}).click()
@@ -58,7 +63,7 @@ test('places, tabs, Home panels, prompts and color can be rearranged and reset',
   await expect(page.locator('.suggestions')).toContainText('What is stuck?')
   await shot(page,'customize-dim')
   await page.reload()
-  await expect.poll(()=>headings(page)).toEqual(['Recent work','Resource pool'])
+  await expect.poll(()=>headings(page)).toEqual(['Resource pool','Recent work'])
   await expect(page.locator('html')).toHaveAttribute('data-shade','dim')
   await visit(page,'Everything')
   await expect(page.locator('.tabs button')).toHaveText(['Usage','Everything','Compute','Connections'])
@@ -165,7 +170,64 @@ test('a damaged saved layout falls back without hiding a page',async({page,nativ
   await native.load(page)
   await expect.poll(async()=>[...await names(page)].sort()).toEqual(['Home','Insights','Live','Resources','Work'])
   await expect(page.locator('html')).toHaveAttribute('data-accent','indigo')
-  await expect.poll(()=>headings(page)).toEqual(['Resource pool','Recent work'])
+  await expect.poll(()=>headings(page)).toEqual(['Recent work','Resource pool'])
+})
+
+test('Home starts with results, and an order that somebody chose stays',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  // The older version saved its own order for everybody.
+  await page.addInitScript(()=>{if(!localStorage.getItem('spool.layout'))localStorage.setItem('spool.layout',JSON.stringify(
+    {accent:'walnut',overview:{order:['map','allowances','work'],hidden:[]}}))})
+  await page.setViewportSize({width:1440,height:930})
+  await native.load(page)
+  await expect.poll(()=>headings(page)).toEqual(['Recent work','Resource pool','Fleet map'])
+  await expect(page.locator('html')).toHaveAttribute('data-accent','walnut')
+  await button(page,'Customize').click()
+  await button(page,'Move Fleet map up').click()
+  await button(page,'Move Fleet map up').click()
+  await button(page,'Move Recent work down').click()
+  await expect.poll(()=>headings(page)).toEqual(['Fleet map','Resource pool','Recent work'])
+  await page.reload()
+  await expect.poll(()=>headings(page)).toEqual(['Fleet map','Resource pool','Recent work'])
+})
+
+test('Home counts what came out since the person left',async({page,native})=>{
+  createFleet(native.root)
+  native.cli('queue','add','mission.json','--id','job')
+  const {token}=await native.trust()
+  const s=await native.invoke<Snapshot>({token,request:{op:'snapshot',refresh:false}}), now=Date.now()/1000
+  s.queue.jobs=([['verified',1],['failed',2],['verified',-1],['verified',-30]] as const).map(([status,hours],i)=>
+    ({...s.queue.jobs[0],id:'job-'+i,status,updated_at:now+hours*3600}))
+  await page.clock.install()
+  await native.load(page)
+  await answer(page,'snapshot',s)
+  const summary=page.locator('.summary')
+  await soon(page,expect=>expect(summary).toHaveText('In the last24 hoursVerified2Failed1'))
+  await page.mouse.move(400,400)
+  await page.mouse.move(410,400)
+  await page.clock.fastForward('03:00:00')
+  await expect(summary).toHaveText(/^Since you left3h.* agoVerified1Failed1$/)
+  // Neither coming back nor opening the app again starts the count anew.
+  await page.mouse.move(420,400)
+  await page.reload()
+  await answer(page,'snapshot',s)
+  await soon(page,expect=>expect(summary).toHaveText(/^Since you left3h.* agoVerified1Failed1$/))
+  await summary.getByRole('button',{name:'Failed'}).click()
+  await expect(page.locator('table.jobs tbody tr')).toHaveCount(1)
+})
+
+test('the leader says who gets a message, and all that goes with it, before it is sent',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  await native.load(page)
+  const leader=page.getByRole('complementary',{name:'Leader'}), note=leader.locator('.disclosure summary'), rest=leader.getByText('No code, goals')
+  await expect(note).toHaveText(/^Goes to .+ or its stand-ins, with data on your fleet and any notes you share with a team\. Details$/)
+  await expect(rest).toBeHidden()
+  await note.focus()
+  await page.keyboard.press('Enter')
+  await expect(rest).toBeVisible()
+  await expect(leader.locator('.disclosure')).toContainText('project notes, pending leader handoffs and a network summary')
 })
 
 test('fleet map threads meet their cards at every width',async({page,native})=>{
@@ -196,6 +258,9 @@ test('fleet map threads meet their cards at every width',async({page,native})=>{
 // checks that nothing is left for the system to paint.
 test('lists and empty boxes look the same on every system',async({page,native})=>{
   createFleet(native.root)
+  native.cli('queue','add','mission.json','--id','before-the-change')
+  const file=join(native.root,'pool.json')
+  writeFileSync(file,readFileSync(file,'utf8').replace('"limit":100,','"limit":99,'))
   await native.trust(true)
   await native.load(page)
   await expect(page.locator('html')).toHaveCSS('font-family',/-webkit-system-font, system-ui/)
@@ -211,7 +276,7 @@ test('lists and empty boxes look the same on every system',async({page,native})=
   await page.keyboard.press('Escape')
   await button(page,'Switch theme').click()
   for(const [name,box] of [
-    ['Queue',page.getByLabel('Include previous revisions')],
+    ['Queue',page.getByLabel('Earlier jobs')],
     ['Shared memory',page.getByRole('radio',{name:/All connected workers/})],
   ] as const){
     await visit(page,name)
@@ -223,7 +288,7 @@ test('lists and empty boxes look the same on every system',async({page,native})=
   // Read from a picture. An engine may brighten the color it is given, and a
   // white tick would vanish on it.
   await visit(page,'Queue')
-  const tick=page.getByLabel('Include previous revisions')
+  const tick=page.getByLabel('Earlier jobs')
   await tick.check()
   await page.mouse.move(0,0)
   const [drawn,given]=await page.evaluate(async png=>{
@@ -287,10 +352,6 @@ test('Safari 15.4 lays out its pages without the features it lacks',async({page,
     expect(time.right).toBeLessThanOrEqual(now.left)
   }
   await visit(page,'Analytics')
-  const calls=page.locator('.anMetrics button').first()
-  await expect(calls).toHaveCSS('padding-left','17px')
-  await expect(calls).not.toHaveCSS('background-color','rgba(0, 0, 0, 0)')
-  await expect(calls.locator('strong')).toHaveCSS('font-size','20px')
-  await expect(page.locator('.anCursor')).toHaveCSS('height','130px')
-  await expect(page.locator('.anShare>span').first()).toHaveCSS('width','60px')
+  await expect(page.locator('.anResults section')).toHaveCount(2)
+  expect(await page.locator('main').evaluate(e=>e.scrollWidth<=e.clientWidth)).toBe(true)
 })

@@ -74,9 +74,9 @@
 .bsMetric+.bsMetric i{background:var(--teal)}
 .bsExplanation{background:var(--float);padding:10px 15px;font-size:11.5px}
 .bsDirectory .bsExplanation{border-top:1px solid var(--rule)}
-.bsMore,.bsNone{padding:13px 16px;text-align:left}
+.bsNone{padding:13px 16px;text-align:left}
 .bsNone{border-top:1px solid var(--rule)}
-.bsMore{width:100%;border-top:1px solid var(--rule);border-radius:0;outline-offset:-3px}
+.bsRows .more,.bsDirectory .more{margin:12px 15px}
 @container bus (max-width:720px){
   .bsGrid{display:block}
   .bsDirectory{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:14px;align-items:start}

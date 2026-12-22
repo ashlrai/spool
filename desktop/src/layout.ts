@@ -19,14 +19,14 @@ export const numbered:Page[]=['overview','live','queue','agents','usage','change
 const quiet:Page[]=['routes','memory','network']
 export const owners={anthropic:'Anthropic',openai:'OpenAI',google:'Google',xai:'xAI',cognition:'Cognition',zai:'Z.ai',other:'Other providers',local:'Local models',computers:'Your computers'} as const
 export type Owner=keyof typeof owners
-export const panels=['map','allowances','work'] as const
+export const panels=['work','allowances','map'] as const
 export type Panel=typeof panels[number]
-export const panelNames:Record<Panel,string>={map:'Fleet map',allowances:'Resource pool',work:'Recent work'}
+export const panelNames:Record<Panel,string>={work:'Recent work',allowances:'Resource pool',map:'Fleet map'}
 export const accents=['indigo','woad','verdigris','cochineal','walnut','graphite'] as const
 export type Accent=typeof accents[number]
 export type Theme='light'|'dim'|'dark'
 type Order<T>={order:T[];hidden:T[]}
-export type Layout={night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:'left'|'right';leader:number|null;accent:Accent;roomy:boolean;
+export type Layout={version:2;night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:'left'|'right';leader:number|null;accent:Accent;roomy:boolean;
   nav:Order<Place>;tabs:Order<Page>;overview:Order<Panel>;resources:Order<Owner>&{grid:boolean;map:boolean}}
 export const leaderRange=[280,620] as const
 export const starters=['What should run next?','Which limits could block work?','Summarize this factory.']
@@ -60,11 +60,13 @@ export function clean(value:unknown):Layout{
   const v=upgrade((value&&typeof value==='object'?value:{}) as Partial<Layout>)
   const width=typeof v.leader==='number'&&Number.isFinite(v.leader)?v.leader:null
   const prompts=Array.isArray(v.prompts)?v.prompts.filter(x=>typeof x==='string').map(x=>x.slice(0,200)).slice(0,promptLimit):starters
+  // Results come before the map now. Who never chose an order gets the new one.
+  const overview=v.version!==2&&String(v.overview?.order)==='map,allowances,work'?{...v.overview,order:[...panels]}:v.overview
   return {
-    night:v.night==='dark'?'dark':'dim',prompts,rail:v.rail==='open'||v.rail==='mini'?v.rail:null,side:v.side==='left'?'left':'right',
+    version:2,night:v.night==='dark'?'dark':'dim',prompts,rail:v.rail==='open'||v.rail==='mini'?v.rail:null,side:v.side==='left'?'left':'right',
     leader:width===null?null:Math.round(Math.min(leaderRange[1],Math.max(leaderRange[0],width))),
     accent:accents.includes(v.accent as Accent)?v.accent as Accent:'indigo',roomy:v.roomy!==false,
-    nav:arrange(v.nav,placeIds,'home'),tabs:arrange(v.tabs??{hidden:quiet},placeIds.flatMap(id=>pagesOf[id])),overview:arrange(v.overview,panels),
+    nav:arrange(v.nav,placeIds,'home'),tabs:arrange(v.tabs??{hidden:quiet},placeIds.flatMap(id=>pagesOf[id])),overview:arrange(overview,panels),
     resources:{...arrange(v.resources,Object.keys(owners) as Owner[]),grid:v.resources?.grid===true,map:v.resources?.map===true},
   }
 }

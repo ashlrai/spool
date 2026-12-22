@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, BookOpen, ChevronDown, Cpu, Gauge, Link2, Newspaper, RefreshCw, ShieldAlert, Sparkles, Wrench, X, type LucideIcon } from 'lucide-react'
 import { absolute, elapsed, soloWriters, workerName } from './model'
-import { IconButton, ResourceName, Spin, WorkerMark } from './ui'
+import { IconButton, ResourceName, Spin, useMore, WorkerMark } from './ui'
 import { Phrase } from './Reading'
 import type { App } from './useSpool'
 import type { Finding, News } from './types'
@@ -39,7 +39,7 @@ export function WhatsNew({app,locked}:{app:App;locked:boolean}){
   const {call}=app
   const [news,setNews]=useState<News>()
   const [busy,setBusy]=useState<'check'|'read'|''>(''),[error,setError]=useState(''),[said,say]=useState('')
-  const [all,setAll]=useState(false)
+  const [shown,more]=useMore(4,Infinity)
   const alive=useRef(true)
   const act=useCallback(async(what:typeof busy,work:()=>Promise<News>)=>{
     if(what){setBusy(what);setError('');say('')}
@@ -59,7 +59,7 @@ export function WhatsNew({app,locked}:{app:App;locked:boolean}){
   },[act,call])
   const workers=app.snapshot?soloWriters(app.snapshot):[]
   const readers=[...new Set([...app.leaders,...workers])].slice(0,16)
-  const shown=all?news?.findings:news?.findings.slice(0,4)
+  const findings=news?.findings.slice(0,shown)
   const followed=news?.sources.filter(s=>s.read_at)??[]
   const failing=followed.filter(s=>s.failing)
   return <section className="news" aria-label="What’s new">
@@ -79,10 +79,10 @@ export function WhatsNew({app,locked}:{app:App;locked:boolean}){
           {busy==='read'?<Spin text="Reading…"/>:<><BookOpen size={14}/>Read them</>}</button>
       </div>}
       {said&&<div className="upMessage" role="status">{said}</div>}
-      {shown?.length?<ul className="newsList">{shown.map(f=><Item key={f.id} app={app} f={f}
+      {findings?.length?<ul className="newsList">{findings.map(f=><Item key={f.id} app={app} f={f}
         dismiss={()=>void act('',()=>call<News>({op:'newsDismiss',id:f.id}))}/>)}</ul>:
-        !news.unread&&!said&&<p className="caption">{news.checked_at?'Nothing upstream needs you.':'Spool can follow the official changelogs of every tool your workers use, and tell you what is worth acting on.'}</p>}
-      {news.findings.length>4&&<button className="link" onClick={()=>setAll(!all)}>{all?'Show fewer':`Show all ${news.findings.length}`}</button>}
+        !news.unread&&!said&&<p className="caption">{news.checked_at?'Nothing new needs you.':'Spool can follow the official changelogs of every tool your workers use, and tell you what is worth acting on.'}</p>}
+      {more(news.findings.length)}
       {!!followed.length&&<details className="newsSources"><summary><ChevronDown size={14}/>{followed.length} official {followed.length===1?'source':'sources'}
         {!!failing.length&&<span className="warn">{failing.length} unavailable</span>}</summary>
         <ul>{followed.map(s=><li key={s.id}><ResourceName id={s.id}>{s.name}</ResourceName>

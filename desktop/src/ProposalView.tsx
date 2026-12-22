@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Archive, Bot, CheckCheck, Copy, Download, FileDiff, FileUp, FolderOpen, Plus, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import { Brand, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty } from './model'
-import { CheckRow, Dot, Empty, IconButton, Spin, openDialog } from './ui'
+import { CheckRow, Dot, Empty, IconButton, Spin, openDialog, useMore } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 import type { TeamReport } from './Team'
@@ -34,7 +34,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
   const [manual,setManual]=useState('')
   const [saveStatus,setSaveStatus]=useState<'cancelled'|'unconfirmed'|number|null>(null)
   const selection=useRef<HTMLTextAreaElement>(null)
-  const [limit,setLimit]=useState(40)
+  const [shown,more]=useMore(40)
   const box=useRef<HTMLDialogElement>(null)
   const lock=useRef(false)
   const mounted=useRef(true)
@@ -193,7 +193,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
     {busy&&!data?<Spin text="Reading proposal metadata…"/>:ready&&(!rows.length?
       <Empty icon={FileDiff} title="No proposals yet" body="Choose a trusted mission to preview the goal, files and allowed edits. Nothing is sent automatically."/>:
       <div className="tmList">
-        {rows.slice(0,limit).map(row=>{
+        {rows.slice(0,shown).map(row=>{
           const a=member(row.agent)
           const mark=identityMark(a?.provider,a?.worker)??(a?.channel==='mcp'?'mcp':null)
           return <div className="proposalRow" key={row.id}>
@@ -215,7 +215,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
           </div>
         })}
       </div>)}
-    {ready&&rows.length>limit&&<button className="link" onClick={()=>setLimit(limit+40)}>Show more proposals</button>}
+    {ready&&more(rows.length)}
     {ready&&rows.some(row=>row.status==='checking')&&<p className="caption">Refresh to see whether checks finished. If a check was interrupted, close the proposal and use a new ID.</p>}
     {panel&&<dialog key={panel.kind} ref={box} aria-label={titles[panel.kind]} className={'tmDialog proposalDialog'+(packet||review?' wide':'')}
       onCancel={e=>{e.preventDefault();if(!working)show(null)}} onKeyDown={e=>e.stopPropagation()}>

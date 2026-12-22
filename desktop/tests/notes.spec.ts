@@ -99,7 +99,7 @@ test('a job whose call broke off says when it goes on, takes a note and can be c
   await page.getByRole('button',{name:/^Active\s?\d/}).click()
   await row('broken-off').getByRole('button').click()
   const dialog=page.getByRole('dialog',{name:'broken-off'})
-  await expect(dialog).toContainText(/An agent call broke off, and the agent may still work. Start the queue to go on with this job in (1m|\d+s) at the latest./)
+  await expect(dialog).toContainText('An agent call broke off, and the agent may still work. It goes on when you run the queue.')
   // Its agent may still work, so nothing else may happen to it but a note.
   await expect(dialog.getByRole('button',{name:'Cancel job'})).toHaveCount(0)
   await dialog.getByLabel('Note to this job’s agents').fill('Keep the newline.')

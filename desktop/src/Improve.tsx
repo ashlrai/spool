@@ -1,10 +1,12 @@
-import { useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react'
-import { ArrowRight } from 'lucide-react'
-import { elapsed } from './model'
+import { useState, type FormEvent, type ReactNode } from 'react'
+import { ArrowRight, ChevronRight, Copy } from 'lucide-react'
+import { Bars, type Bar } from './Bars'
+import { count, elapsed, formatNum } from './model'
+import { Phrase } from './Reading'
 import type { Operation } from './types'
 import { useReport, type Report } from './useReport'
 import type { App } from './useSpool'
-import { Empty, MetricBar, Spin, WorkerLabel } from './ui'
+import { Empty, MetricBar, Spin, useMore, WorkerLabel } from './ui'
 import './improve.css'
 
 type Change={job:string;area:string;angle:string;at:number;state:string;title?:string;why?:string;by?:string;judged_by?:string;commit?:string}
@@ -18,121 +20,126 @@ type Loop=Report&{
   open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;trouble?:string|null
 }
 
-const totals:[keyof Loop,string][]=[['landed','Landed'],['refused','Refused'],['nothing','No change'],['broke','Failed checks'],['overtaken','Overtaken'],['granted_units','Calls'],['lines','Lines of code']]
+const steps:[string,string,string][]=[
+  ['writing','Being written','One agent makes a small change and a test that proves it.'],
+  ['judging','In review','An agent on another account says land or refuse, and why.'],
+  ['landing','Being checked','Every check of the project runs with it.'],
+]
+const RUN='spool improve run improve.json --for-seconds 21600'
+const GUIDE='https://github.com/ashlrai/spool/blob/main/docs/improve.md'
 
 function areaOk(value:string,known:string[]){
   if(known.length)return known.includes(value)
   return value.length>0&&value.length<=32&&!value.startsWith('-')&&/^[\w-]+$/.test(value)
 }
+const tries=(row:Loop)=>row.landed+row.refused+row.nothing+row.broke+row.overtaken
 function started(row:Loop){
-  return row.paused||row.waiting>0||row.open.length>0||row.areas.length>0||totals.some(([key])=>Number(row[key])>0)
+  return row.paused||row.waiting>0||row.open.length>0||row.areas.length>0||tries(row)>0||row.granted_units>0
 }
-function doing(row:Loop){
-  if(row.paused)return 'Paused. Work already out can finish. New requests wait until you continue.'
-  if(row.running)return 'Looking for the next change.'
-  if(row.waiting)return row.waiting+' '+(row.waiting===1?'idea':'ideas')+' waiting. The loop is not running. Start it with spool improve run.'
-  if(row.areas.length>0&&row.areas.every(item=>item.resting))return 'Every area is resting. It starts again when the files in an area change.'
-  return 'The loop is not running. Start it with spool improve run.'
-}
-function checks(d:Delivery){
-  if(d.stage==='checking')return d.why||'Running'
-  if(d.stage==='failing')return d.why||'Failed'
-  if(d.stage==='closed')return 'Closed'
-  if((d.merged??0)>0&&(d.stage??'idle')==='idle')return 'Passed'
-  return 'Not started'
-}
-const signed=(n:number)=>n>0?'+'+n:n<0?'\u2212'+-n:'0'
 function when(at:number){return new Date(at*1000).toISOString()}
-function short(value?:string){return value?value.slice(0,7):''}
-// One bar for each hour, or for each day once there are more than two. An empty one shows a pause.
+
+/** What landed today and yesterday where the reader is. The record keeps only the newest changes. */
+function lately({landings,landed}:Loop,now:number):[number,string]{
+  const day=new Date(now*1000);day.setHours(0,0,0,0)
+  const today=day.getTime()/1000;day.setDate(day.getDate()-1)
+  const before=day.getTime()/1000, times=landings.map(row=>row.at), kept=landed>times.length?Math.min(...times):0
+  const here=times.filter(at=>at>=today).length, there=kept>=before?0:times.filter(at=>at>=before&&at<today).length
+  const all=landed>here+there?' '+count(landed,'change')+' so far.':''
+  if(here)return [here,(kept>=today?'At least ':'')+count(here,'change')+' landed today'+(there?' and '+formatNum(there)+' yesterday':'')+'.'+all]
+  if(there)return [0,'Nothing has landed today. Yesterday it was '+formatNum(there)+'.'+all]
+  return [0,landed?'Nothing has landed today or yesterday.'+all:'Nothing has landed yet.']
+}
+/** How all tries ended so far. */
+function ends(row:Loop){
+  const all=tries(row), list=([[row.refused,row.refused===1?'was refused':'were refused'],[row.nothing,row.nothing===1?'failed its own test':'failed their own test'],
+    [row.broke,'broke another check'],[row.overtaken,'no longer fit what landed before']] as [number,string][]).filter(([n])=>n>0).map(([n,text])=>formatNum(n)+' '+text)
+  const last=list.pop()
+  return Math.round(row.landed*100/all)+'% of all tries landed: '+formatNum(row.landed)+' of '+formatNum(all)+'.'+(last?' '+(list.length?list.join(', ')+' and ':'')+last+'.':'')
+}
+/** One bar for each hour, or for each day once there are more than two. An empty one shows a pause. */
 function barsOf(rows:Change[]){
-  if(!rows.length)return []
   const times=rows.map(row=>row.at)
   const first=new Date(Math.min(...times)*1000), last=Math.max(...times)*1000
-  const hours=last-first.getTime()<2*864e5
+  const hours=last-first.getTime()<2*864e5, bars:Bar[]=[]
   if(hours)first.setMinutes(0,0,0);else first.setHours(0,0,0,0)
-  const bars:{key:string;label:string;count:number}[]=[]
   for(const at=first;at.getTime()<=last;){
     const start=at.getTime()/1000
-    const day=at.toLocaleDateString(undefined,{month:'short',day:'numeric'})
-    const hour=at.toLocaleTimeString(undefined,{hour:'numeric'})
+    const day=at.toLocaleDateString(undefined,{month:'short',day:'numeric'}), hour=at.toLocaleTimeString(undefined,{hour:'numeric'})
     if(hours)at.setHours(at.getHours()+1);else at.setDate(at.getDate()+1)
-    const count=times.filter(time=>time>=start&&time<at.getTime()/1000).length
-    bars.push({key:hours?day+', '+hour:day,label:hours?hour:day,count})
+    const value=times.filter(time=>time>=start&&time<at.getTime()/1000).length
+    bars.push({at:hours?day+', '+hour:day,tick:hours?hour:day,value,says:[formatNum(value)+' landed']})
   }
-  return bars.slice(-60)
+  return {each:hours?'hour':'day',bars:bars.slice(-60)}
 }
 
-function Rates({label,rows,workers=false}:{label:string;rows:(Worker&{missing?:string|null})[];workers?:boolean}){
+/** The way of a change, and what is on it now. */
+function Flow({row,today}:{row:Loop;today:number}){
+  const {waits}=row.delivery
+  return <ol className="imFlow" aria-label="The way of a change">
+    {steps.map(([state,label,says])=>{
+      const areas=row.open.filter(item=>item.state===state).map(item=>item.area)
+      return <li key={state} className={areas.length?'now':''}><h2>{label}<ChevronRight size={14}/></h2><b>{areas.length}</b><p>{says}</p>
+        {areas.length>0&&<small title={areas.join(', ')}>{areas.slice(0,3).join(', ')}{areas.length>3&&' and '+(areas.length-3)+' more'}</small>}</li>})}
+    <li className={today?'done':''}><h2>Landed today</h2><b>{today}</b><p>It is a commit of its own, and the next change builds on it.</p>
+      {!!waits?.length&&<small>{waits.length} {waits.length===1?'waits':'wait'} to go out</small>}</li>
+  </ol>
+}
+/** Why it does not go on by itself, and what to do about that. */
+function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
+  const {stage,why}=row.delivery, stuck=stage==='failing'||stage==='closed'||(why&&stage!=='checking')
+  return <div className="imHolds" role="status">
+    {row.trouble&&<p className="hint warn">{row.trouble}. Run <code>spool check</code> in the project to see why. Spool tries again every five minutes.</p>}
+    {stuck&&<p className="hint warn">Nothing goes out to GitHub for now. {why?why.replace(/^./,c=>c.toUpperCase()).replace(/\.?$/,'. '):''}{stage==='failing'?<>The next request asks for a repair, which goes on top of {link||'the same pull request'}.</>
+      :stage==='closed'?'The next change that lands opens a new pull request with all of them.':'Spool tries again every five minutes.'}</p>}
+    {row.paused&&row.running&&<p className="hint">Work already out still finishes, and what was accepted still lands. Nothing new is asked for until you continue.</p>}
+    {!row.running&&<p className="hint">{row.waiting>0&&(row.waiting===1?'1 idea waits. ':row.waiting+' ideas wait. ')}The loop is not running, so nothing moves on. {row.paused?'Continue first, then run':'Run'} this beside improve.json: <code>{RUN}</code> <button type="button" className="link" onClick={()=>void app.copy(RUN)}>Copy</button></p>}
+    {row.running&&!row.open.length&&!row.paused&&row.areas.length>0&&row.areas.every(area=>area.resting)&&<p className="hint">Every area rests, because no question found anything new. An area wakes up when its files change or you send an idea.</p>}
+  </div>
+}
+
+function Rates({label,says,rows,workers=false}:{label:string;says:string;rows:(Worker&{missing?:string|null})[];workers?:boolean}){
+  const [shown,more]=useMore(12,60)
   return <section aria-label={label}><div className="sectionHead"><h2>{label}</h2><span className="secondary">Landed of tried</span></div>
-    {rows.length?<ul className="imRates">{rows.map(({id,landed,closed,missing})=><li key={id}>
-      {workers?<WorkerLabel id={id}/>:<span>{id}</span>}
+    <p className="caption">{rows.length?says:'No agent has finished a change yet.'}</p>
+    <ul className="imRates">{rows.slice(0,shown).map(({id,landed,closed,missing})=><li key={id}>
+      {workers?<WorkerLabel id={id}/>:<span title={id}>{id}</span>}
       {closed?<><MetricBar value={landed*100/closed}/><b>{landed} of {closed}</b></>:<b className="secondary">None yet</b>}
       {missing&&<small>Waits for {missing}, which the project does not have</small>}
-    </li>)}</ul>:<p className="caption">No worker has finished a change.</p>}
+    </li>)}</ul>{more(rows.length)}
   </section>
-}
-function Chart({rows}:{rows:Change[]}){
-  const bars=barsOf(rows)
-  const [focus,setFocus]=useState(Infinity)
-  const refs=useRef<(HTMLButtonElement|null)[]>([])
-  if(!bars.length)return <p className="caption">The chart fills after a change is committed.</p>
-  const index=Math.min(focus,bars.length-1)
-  const max=Math.max(...bars.map(bar=>bar.count))
-  function move(event:KeyboardEvent,next:number){
-    event.preventDefault()
-    const at=Math.max(0,Math.min(bars.length-1,next))
-    setFocus(at)
-    refs.current[at]?.focus()
-  }
-  function keys(event:KeyboardEvent){
-    if(event.key==='ArrowRight'||event.key==='ArrowDown')move(event,index+1)
-    else if(event.key==='ArrowLeft'||event.key==='ArrowUp')move(event,index-1)
-    else if(event.key==='Home')move(event,0)
-    else if(event.key==='End')move(event,bars.length-1)
-  }
-  return <div className="imChart" role="group" aria-label="Landed changes over time" onKeyDown={keys}>
-    {bars.map((bar,at)=><button type="button" key={bar.key} ref={el=>{refs.current[at]=el}} tabIndex={at===index?0:-1}
-      aria-label={bar.key+', '+bar.count+' landed'}>
-      <b>{bar.count||''}</b>
-      <i className="imBar" aria-hidden style={{height:Math.max(2,Math.round(bar.count/max*64))+'px'} as CSSProperties}/>
-      <span>{bar.label}</span>
-    </button>)}
-  </div>
 }
 function Commit({value}:{value?:string}){
-  return value?<code title={value}>{short(value)}</code>:<span className="secondary">None</span>
+  return value?<code title={value}>{value.slice(0,7)}</code>:<span className="secondary">None</span>
 }
-// The newest first, and the rest once asked for.
-const SHOWN=8
-function Changes({label,rows,now,refused=false}:{label:string;rows:Change[];now:number;refused?:boolean}){
-  const [all,setAll]=useState(false)
-  const list=[...rows].reverse().slice(0,all?undefined:SHOWN)
-  return <section aria-label={label}><div className="sectionHead"><h2>{label}</h2><span className="secondary">{rows.length}</span></div>
-    {list.length?<ul className="imList">{list.map(row=><li key={row.job+row.at+row.state}>
-      <div><b>{row.title||row.job}</b><time dateTime={when(row.at)}>{elapsed(row.at,now)}</time></div>
-      <p><span>{row.area}</span><span>by <WorkerLabel id={row.by}/></span>
-        <span>{row.judged_by?<>{refused?'refused by':'reviewed by'} <WorkerLabel id={row.judged_by}/></>:'not reviewed'}</span>
-        {row.commit&&<Commit value={row.commit}/>}</p>
-      {refused&&<p className="imWhy">{row.why||'No reason recorded'}</p>}
-    </li>)}</ul>:<p className="caption">{refused?'Nothing has been refused.':'Nothing has landed.'}</p>}
-    {rows.length>SHOWN&&<button type="button" className="link imMore" aria-expanded={all} onClick={()=>setAll(!all)}>{all?'Show fewer':'Show all '+rows.length}</button>}
+/** The newest first. The words of the reviewer are one click away. */
+function Changes({label,says,rows,now,refused=false}:{label:string;says:string;rows:Change[];now:number;refused?:boolean}){
+  const [shown,more]=useMore(refused?4:8,40)
+  const list=[...rows].sort((a,b)=>b.at-a.at).slice(0,shown)
+  return <section aria-label={label}><div className="sectionHead"><h2>{label}</h2></div>
+    <p className="caption">{says}</p>
+    {list.length>0&&<ul className="imList">{list.map(row=><li key={row.job}><details>
+      <summary><ChevronRight size={14}/><b>{row.title||row.job}</b><time dateTime={when(row.at)}>{elapsed(row.at,now)}</time>
+        <span><span>{row.area}</span><span>by <WorkerLabel id={row.by}/></span>
+          <span>{row.judged_by?<>{refused?'refused by':'reviewed by'} <WorkerLabel id={row.judged_by}/></>:'not reviewed'}</span>
+          {row.commit&&<Commit value={row.commit}/>}</span></summary>
+      <p>{row.why||'No reason recorded'}</p></details>
+    </li>)}</ul>}{more(rows.length)}
   </section>
 }
-const steps=[['writing','Writing'],['judging','In review'],['landing','Landing']]
-function Now({row}:{row:Loop}){
-  return <div className="imNow" role="status">
-    {row.paused||!row.open.length?doing(row):<dl>{steps.map(([state,label])=>{
-      const list=row.open.filter(item=>item.state===state)
-      return list.length>0&&<div key={state}><dt>{label} <b>{list.length}</b></dt><dd>{list.map(item=><span key={item.job}>{item.area}</span>)}</dd></div>
-    })}</dl>}
-    {row.trouble&&<p className="warnText">{row.trouble}. It is tried again every five minutes.</p>}
-  </div>
-}
-function Waits({delivery:{waits,last},now}:{delivery:Delivery;now:number}){
-  if(!waits)return null
-  return <p className="caption">{waits.length?waits.length+(waits.length===1?' change waits':' changes wait')+' to go out.':'Nothing waits to go out.'}
-    {last&&last.titles.length>0&&' The last '+last.titles.length+' went out '+elapsed(last.at,now).toLowerCase()+'.'}</p>
+/** From the branch to a release, once the loop may go that far. */
+function Delivery({delivery:d,link,now}:{delivery:Delivery;link:ReactNode;now:number}){
+  const {waits,last}=d, sent=!!link||!!d.merged||!!waits
+  const checks=d.stage==='checking'?d.why||'Running':d.stage==='failing'?d.why||'Failed':d.stage==='closed'?'Closed':d.merged?'Passed':'Not started'
+  return <section aria-label="Delivery"><div className="sectionHead"><h2>Delivery</h2></div>
+    {sent?<><p className="caption">{waits&&(waits.length?count(waits.length,'change')+(waits.length===1?' waits':' wait')+' to go out.':'Nothing waits to go out.')}
+        {last&&last.titles.length>0&&' The last '+last.titles.length+' went out '+elapsed(last.at,now).toLowerCase()+'.'}</p>
+      <dl className="imDelivery">
+        <div className={link?'done':''}><dt>Pull request</dt><dd>{link||'None yet'}</dd></div>
+        <div className={d.stage==='failing'?'bad':d.stage==='checking'?'now':d.merged?'done':''}><dt>Checks</dt><dd>{checks}</dd></div>
+        <div className={d.merged?'done':''}><dt>Merged</dt><dd>{d.merged?<>{count(d.merged,'pull request')} {d.commit&&<Commit value={d.commit}/>}</>:'Not merged'}</dd></div>
+        <div className={d.released?'done':d.then?'now':''}><dt>Released</dt><dd>{d.released?<Commit value={d.released}/>:d.then?'Running the release':'Not released'}</dd></div>
+      </dl></>:<p className="caption">What landed waits on a branch of its own until you merge it. Add <code>ship</code> to improve.json, and Spool opens a pull request, merges it when its checks pass and runs your release.</p>}
+  </section>
 }
 
 export function Improve({app}:{app:App}){
@@ -167,61 +174,49 @@ export function Improve({app}:{app:App}){
     if(!ready||acting)return
     void mutate({op:'improveIdea',area:chosen,text:text.trim()},row=>{setText('');if(row.noted)setNote('It goes first for '+row.noted+'.')})
   }
-  const bare=!!shown&&!started(shown)
-  const delivery=shown?.delivery??{}
-  const link=delivery.url&&/^https?:\/\//.test(delivery.url)?delivery.url:''
+  const url=shown?.delivery.url, link=url&&<Phrase app={app} text={'['+(shown.delivery.number?'pull request '+shown.delivery.number:url)+']('+url+')'}/>
+  const [today,says]=shown?lately(shown,app.now):[0,''], {each,bars}=shown?.landings.length?barsOf(shown.landings):{each:'',bars:[]}
+  const best=bars.reduce((a,b)=>b.value>a.value?b:a,bars[0])
   return <div className="view improve">
     <div className="intro"><div><h1>Improve</h1>
-      <p>{shown?'Recorded '+elapsed(shown.as_of,app.now).toLowerCase():'The improvement loop for this pool'}</p></div>
-      <div className="imActions">
-        <button type="button" className="btn" aria-label="Refresh improvement record" disabled={!trusted||report.busy||acting} onClick={()=>void report.load({op:'improve'})}>Refresh</button>
-        <button type="button" className="btn" aria-pressed={!!shown?.paused} disabled={!shown||acting} onClick={()=>shown&&void mutate({op:'improveHold',paused:!shown.paused})}>{shown?.paused?'Continue':'Pause'}</button>
-      </div></div>
+      <p>Agents improve this project on their own, one small change at a time.{shown&&started(shown)&&(shown.paused?' Paused now.':shown.running?' Running now.':' Not running now.')}</p></div>
+      {shown&&started(shown)&&<button type="button" className="btn" aria-pressed={shown.paused} disabled={acting} onClick={()=>void mutate({op:'improveHold',paused:!shown.paused})}>{shown.paused?'Continue':'Pause'}</button>}</div>
     {report.error&&<div className="errorBox" role="alert">{report.error} Run spool improve status. If the record is damaged, move .spool/improve aside and start again.</div>}
     {formError&&<div className="errorBox" role="alert">{formError}</div>}
-    {!shown&&!report.error&&<Spin text="Reading the improvement record."/>}
-    {shown&&<>
-      {(!bare||shown.paused)&&<Now row={shown}/>}
-      {bare&&<Empty title="Nothing is improving yet" body="Add improve.json beside the pool, then run spool improve run. An idea typed below waits at the front until the loop starts."/>}
-      {!bare&&<>
-        <div className="imStats" aria-label="Totals">{totals.map(([key,label])=><div key={label}><span>{label}</span><b>{key==='lines'?signed(shown.lines):Number(shown[key])}</b></div>)}</div>
-        <section aria-label="Delivery"><div className="sectionHead"><h2>Delivery</h2></div>
-          <dl className="imDelivery">
-            <div className={link?'done':''}><dt>Pull request</dt><dd>{link?<a href={link} target="_blank" rel="noreferrer">{delivery.number?'Pull request '+delivery.number:link}</a>:'None yet'}</dd></div>
-            <div className={delivery.stage==='failing'?'bad':delivery.stage==='checking'?'now':delivery.merged?'done':''}><dt>Checks</dt><dd>{checks(delivery)}</dd></div>
-            <div className={delivery.merged?'done':''}><dt>Merged</dt><dd>{delivery.merged?<>{delivery.merged} merged {delivery.commit&&<Commit value={delivery.commit}/>}</>:'Not merged'}</dd></div>
-            <div className={delivery.released?'done':delivery.then?'now':''}><dt>Released</dt><dd>{delivery.released?<Commit value={delivery.released}/>:delivery.then?'Running the release':'Not released'}</dd></div>
-          </dl>
-          <Waits delivery={delivery} now={app.now}/>
-          {!link&&<p className="caption">Add ship to improve.json to open a pull request, merge when checks pass, and run the release.</p>}
-        </section>
-        {shown.issues&&<section aria-label="Issues"><div className="sectionHead"><h2>Issues</h2><span className="secondary">{shown.issues.open.length}</span></div>
-          {shown.issues.why&&<p className="caption warnText">{shown.issues.why}</p>}
-          {shown.issues.open.length>0&&<div className="tableWrap"><table aria-label="Issues"><thead><tr><th>Issue</th><th>Title</th><th>State</th></tr></thead>
-            <tbody>{shown.issues.open.map(item=><tr key={item.id}><td>{'#'+item.id}</td><td title={item.title}>{item.title}</td><td>{item.status}</td></tr>)}</tbody></table></div>}
-        </section>}
-        <section><div className="sectionHead"><h2>Landed over time</h2></div><Chart rows={shown.landings}/></section>
-      </>}
-      <form className="imForm" onSubmit={send}>
-        <div className="sectionHead"><h2>Your idea</h2></div>
-        <label className="imField"><span>Area</span>
-          {ids.length?<select value={chosen} onChange={event=>setArea(event.target.value)}>{ids.map(id=><option key={id}>{id}</option>)}</select>
-            :<input value={area} maxLength={32} autoCapitalize="off" autoCorrect="off" spellCheck={false} onChange={event=>setArea(event.target.value)}/>}
-        </label>
-        <label className="imField"><span>Idea</span>
-          <textarea value={text} maxLength={2000} onChange={event=>setText(event.target.value)}/>
-        </label>
-        <div className="imActions"><button className="btn primary" disabled={!ready||acting}>Put this idea first</button></div>
-        {note&&<p className="imNoted" role="status">{note}</p>}
-        <p className="caption">It is asked before the usual questions for that area.</p>
-      </form>
-      {!bare&&<>
-        <div className="imSplit"><Changes label="Landed" rows={shown.landings} now={app.now}/><Changes label="Refused" rows={shown.refusals} now={app.now} refused/></div>
-        <div className="imRateGroups">
-          <Rates label="Areas" rows={shown.areas}/>
-          <Rates label="Workers" rows={shown.workers} workers/>
-        </div>
-      </>}
+    {!shown?!report.error&&<Spin text="Reading the improvement record."/>:!started(shown)?<Empty title="Nothing improves this project yet"
+      body="Describe what to improve in improve.json beside the pool, name the checks of the project in checks.json, and use workers on two accounts. Then run spool improve run improve.json.">
+      <button className="btn" onClick={()=>app.copy(GUIDE)}><Copy size={14}/>Copy link to an example</button></Empty>:<>
+      <Holds row={shown} link={link} app={app}/>
+      <Flow row={shown} today={today}/>
+      <Changes label="Landed" says={says+(shown.landings.length?' Open one to read why it was accepted.':'')} rows={shown.landings} now={app.now}/>
+      {tries(shown)>0&&<section aria-label="How it goes"><div className="sectionHead"><h2>How it goes</h2></div>
+        <p className="caption">{ends(shown)}{shown.lines!==0&&' What landed '+(shown.lines>0?'added ':'removed ')+count(Math.abs(shown.lines),'line')+' of code.'}
+          {bars.length>1&&' The best '+each+' was '+best.at+', with '+formatNum(best.value)+'.'}</p>
+        {bars.length>1&&<Bars name="Landed changes over time" bars={bars}/>}</section>}
+      <Delivery delivery={shown.delivery} link={link} now={app.now}/>
+      <Changes label="Refused" says={shown.refusals.length?'The reason goes into the next request, so that the same idea does not come back.':'Nothing has been refused.'} rows={shown.refusals} now={app.now} refused/>
+      {shown.issues&&<section aria-label="Issues"><div className="sectionHead"><h2>Issues</h2><span className="secondary">{shown.issues.open.length}</span></div>
+        {shown.issues.why&&<p className="caption warnText">{shown.issues.why}</p>}
+        {shown.issues.open.length>0&&<div className="tableWrap"><table aria-label="Issues"><thead><tr><th>Issue</th><th>Title</th><th>State</th></tr></thead>
+          <tbody>{shown.issues.open.map(item=><tr key={item.id}><td>{'#'+item.id}</td><td title={item.title}>{item.title}</td><td>{item.status}</td></tr>)}</tbody></table></div>}
+      </section>}
+    </>}
+    {shown&&<form className="imForm" onSubmit={send}>
+      <div className="sectionHead"><h2>Your idea</h2></div>
+      <p className="caption">It goes first, ahead of the loop's own questions about that area.{!shown.running&&' Until the loop runs, it waits here.'}</p>
+      <label className="imField"><span>Area</span>
+        {ids.length?<select value={chosen} onChange={event=>setArea(event.target.value)}>{ids.map(id=><option key={id}>{id}</option>)}</select>
+          :<input value={area} maxLength={32} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="The id of an area in improve.json" onChange={event=>setArea(event.target.value)}/>}
+      </label>
+      <label className="imField"><span>Idea</span>
+        <textarea value={text} maxLength={2000} onChange={event=>setText(event.target.value)}/>
+      </label>
+      <div><button className="btn primary" disabled={!ready||acting}>Put this idea first</button></div>
+      {note&&<p className="imNoted" role="status">{note}</p>}
+    </form>}
+    {shown&&started(shown)&&<>
+      <Rates label="Workers" says="Whose changes landed." rows={shown.workers} workers/>
+      <Rates label="Areas" says="Where the changes landed. An area rests when no question finds anything new in it." rows={[...shown.areas].sort((a,b)=>Number(!!b.missing)-Number(!!a.missing)||b.landed-a.landed||b.closed-a.closed)}/>
     </>}
   </div>
 }

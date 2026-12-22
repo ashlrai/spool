@@ -1,11 +1,18 @@
 .summary{display:flex;align-items:stretch;flex-shrink:0}
-.summary button{position:relative;align-items:flex-start;flex-direction:column;gap:3px;min-width:76px;padding:4px clamp(13px,1.5vw,23px)}
+.summary>*{position:relative;display:flex;align-items:flex-start;flex-direction:column;gap:3px;min-width:76px;padding:4px clamp(13px,1.5vw,23px)}
 .summary button::before{position:absolute;content:"";left:0;top:12%;height:76%;width:1px;background:var(--rule)}
-.summary button:first-child::before{display:none}
 .summary button:last-child{padding-right:5px}
 .summary button:hover{background:var(--float)}
-.summary span{font-size:11.5px;color:var(--soft);white-space:nowrap}
-.summary b{font-size:20px;font-weight:590;letter-spacing:-.7px;line-height:1.2}
+.summary span{font-size:11.5px;color:var(--soft)}
+.summary b{font-size:20px;font-weight:590;letter-spacing:-.7px;line-height:1.2;color:var(--ink)}
+.summary :is(span,b){white-space:nowrap}
+.summary p b{color:var(--soft);font-weight:500}
+/* What needs a person is one block, however much it is. */
+.needs .noticeRow{border-radius:0}
+.needs .noticeRow+.noticeRow{border-top:1px solid var(--rule)}
+.needs .noticeRow:first-child{border-top-left-radius:9px;border-top-right-radius:9px}
+.needs .noticeRow:last-child{border-bottom-left-radius:9px;border-bottom-right-radius:9px}
+.needs .noticeRow:focus-visible{outline-offset:-2px}
 .challengeList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
 .challengeList>button,.communityIntro{border:1px solid var(--rule);border-radius:12px;padding:17px;align-items:stretch;text-align:left;display:flex;flex-direction:column;background:var(--paper);gap:10px}
 .challengeList>button{justify-content:start}
@@ -15,24 +22,18 @@
 .challengeList b{font-size:14px}
 .communityIntro{flex-direction:row;gap:14px;color:var(--brand);background:var(--haze);border-color:var(--tint-edge)}
 .communityIntro h3{margin-bottom:3px}
-.timeline{border:1px solid var(--rule);border-radius:12px;padding:16px 19px}
-.timeline .sectionHead{font-size:12px}
-.bins{display:grid;grid-template-columns:repeat(48,1fr);gap:3px;height:78px;align-items:end;margin:12px 0 6px;border-bottom:1px solid var(--rule);
-  background-image:linear-gradient(var(--rule) 1px,transparent 1px);background-size:100% 50%}
-.bins>div{height:100%;display:flex;justify-content:flex-end;flex-direction:column;background:linear-gradient(0deg,var(--edge) 2px,transparent 2px)}
-.bins>div:hover{background:var(--haze)}
-.bins i{background:#e98478;border-radius:2px 2px 0 0}
-.bins i:last-child{background:#3fa891}
+.timeline{border:1px solid var(--rule);border-radius:12px;padding:15px 19px 12px}
+.timeline .sectionHead{margin-bottom:6px}
+.timeline .barsDraw{height:64px}
 .mixList{display:flex;flex-direction:column;gap:12px;margin:20px 0 14px}
 .mixList>div{display:grid;grid-template-columns:minmax(96px,21%) 1fr 92px;gap:12px;align-items:center}
 .mixList b{text-align:right}
 .mixList .meterBar span{background:var(--brand)}
 @container(max-width:720px){
- .summary{width:100%}.summary button{flex:1}
- .summary button:first-child{padding-left:0}
+ .summary>:first-child{padding-left:0}
 }
 @container(max-width:520px){
- .summary button{padding:3px 7px;min-width:0}
+ .summary>*{padding:3px 12px;min-width:0}
  .summary span{font-size:10px}
  .summary b{font-size:17px}
 }

@@ -267,6 +267,36 @@ fn the_next_request_carries_what_was_measured_on_the_same_files() {
 }
 
 #[test]
+fn the_totals_outlast_the_log_and_a_change_is_dated_when_it_ends() {
+    let f = Factory::new();
+    f.turns(1);
+    let file = f.root().join(".spool/improve/main/progress.json");
+    let mut old: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let asked = &mut old["log"][0];
+    asked["at"] = json!(1);
+    let row = |n: usize| {
+        json!({"job":format!("improve-main-mean-{}", 1000 + n), "area":"mean", "angle":"defect", "at":1,
+            "state":if n.is_multiple_of(4) { "refused" } else { "landed" }, "lines":-2})
+    };
+    let mut log: Vec<_> = (0..400).map(row).collect();
+    log.push(asked.take());
+    old["log"] = json!(log);
+    fs::write(&file, old.to_string()).unwrap();
+    f.turns(1);
+    let done = f.pass();
+    // The oldest one, a refusal, left the log and is still counted.
+    assert_eq!(
+        (&done["landed"], &done["refused"]),
+        (&json!(301), &json!(100))
+    );
+    assert_eq!(done["refusals"].as_array().unwrap().len(), 99);
+    let last = &done["landings"][300];
+    let gained = last["lines"].as_i64().unwrap();
+    assert_eq!(done["lines"], json!(gained - 800));
+    assert!(last["at"].as_u64().unwrap() > 1, "{last}");
+}
+
+#[test]
 fn a_worktree_whose_folder_was_deleted_comes_back_with_all_that_landed() {
     let f = Factory::new();
     assert_eq!(f.round()["landed"], 1);

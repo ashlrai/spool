@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowRight, CalendarClock, ChevronDown, History, LoaderCircle, MonitorCog, Play, RefreshCw, ShieldCheck, SlidersHorizontal } from 'lucide-react'
-import { absolute, elapsed, pretty, until } from './model'
+import { absolute, count, elapsed, pretty, until } from './model'
 import { bytes } from './Storage'
 import type { Maintenance } from './types'
 import { CheckRow, Dot, Empty, Host, Mark, ResourceName, Spin } from './ui'
@@ -63,7 +63,6 @@ function ToolName({id}:{id:string}){
 function State({state,text}:{state:string;text?:string}){
   return <span className={'status '+tone(state)}><Dot tone={tone(state)}/>{text??states[state]??pretty(state)}</span>
 }
-function count(n:number,label:string){return n+' '+label+(n===1?'':'s')}
 function hostsOf(report:Report){return ['local',...Object.keys(report.machines).filter(h=>h!=='local').sort()]}
 function prior(item:Inventory){return item?.scan_failed?item.previous:item}
 function hostName(host:string){return host==='local'?'This computer':host}
@@ -197,12 +196,12 @@ function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administratio
     {p?<div className="upFacts">
       <div><small>Scope</small><b>{scopeSummary(p)}</b><small>{p.hosts.map(hostName).join(' · ')}</small></div>
       <div><small>Frequency</small><b>{interval(p.interval_hours)}</b></div>
-      <div><small>Last run</small><b title={last?absolute(last.at):undefined}>{last?elapsed(last.at,now):'No runs'}</b></div>
+      <div><small>Last run</small><b title={last?absolute(last.at):undefined}>{last?elapsed(last.at,now):'Never'}</b></div>
       <div><small>{last?.retry?'Next retry':'Next run'}</small>
         <b title={active&&next?absolute(next):undefined}>{!active?'Off':running?'In progress':next==null?'—':next<=now?'When idle':'In '+until(next,now)}</b>
       </div>
     </div>:<p>Choose the tools and machines Spool can maintain when the factory is idle.</p>}
-    {p&&!active&&<p className="upAttention">The saved policy has no approval on this device. Review the scope to enable automatic runs here.</p>}
+    {p&&!active&&<p className="upAttention">Saved, but not yet allowed on this computer. Review the scope to let it run here.</p>}
     {active&&<p className="caption">Runs while Spool is open and the factory is idle.{p.qualify?' Model qualification uses live provider capacity.':''}{p.source?' Desktop builds use attested source.':''}</p>}
     {last?.retry&&<p className="upAttention">Part of the last run was unavailable. Spool schedules another attempt after 15 minutes.</p>}
     {last&&<Receipt last={last}/>}
@@ -426,7 +425,7 @@ function Board({app}:Props){
   const locked=!!busy||running||app.pendingOp
   return <div className="view updatesView">
     <div className="intro">
-      <div><h1>Updates</h1><p>What changed upstream, and what Spool keeps current for you.</p></div>
+      <div><h1>Updates</h1><p>What is new in the tools your agents use, and what Spool keeps up to date.</p></div>
       <button className="btn" disabled={locked||mismatch} onClick={()=>void load('check')}>
         <RefreshCw className={busy==='check'?'spin':''} size={15}/>{busy==='check'?'Checking…':'Check for updates'}
       </button>

@@ -1,6 +1,6 @@
 import { FileCode, ShieldAlert } from 'lucide-react'
 import { Brand } from './brands'
-import { formatNum, plain } from './model'
+import { commandLine, duration, formatNum } from './model'
 import { Markdown, ReadButton } from './Reading'
 import type { App } from './useSpool'
 
@@ -92,10 +92,10 @@ export function Transfer({packet:p}:{packet:Packet}){
   </div>
 }
 
-function Argv({label,command:c}:{label:string;command:Command}){
+function Argv({label,of:c}:{label:string;of:Command}){
   return <div className="proposalCommand">
-    <div className="between"><h3>{label}</h3><small>{formatNum(c.timeout_ms)} ms timeout</small></div>
-    <pre>{plain(JSON.stringify(c.verify))}</pre>
+    <div className="between"><h3>{label}</h3><small>at most {duration(c.timeout_ms/1000)}</small></div>
+    <pre>{commandLine(c.verify)}</pre>
   </div>
 }
 
@@ -115,10 +115,10 @@ export function ProposalReview({review:r}:{review:Review}){
         <span key={i} className={line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'insert':line.startsWith('-')?'remove':''}>
           {line}{i<lines.length-1?'\n':''}</span>)}</pre>
     </div>
-    <Argv label="Verifier arguments" command={r}/>
-    {r.guards.map((guard,i)=><Argv key={i} label={'Guard '+(i+1)+' arguments'} command={guard}/>)}
+    <Argv label="Check" of={r}/>
+    {r.guards.map((guard,i)=><Argv key={i} label={'Guard '+(i+1)} of={guard}/>)}
     <div className="proposalProof">
-      <h3>Verifier files · {files.length}</h3>
+      <h3>Files of the checks</h3>
       {files.map(([path,hash])=><div key={path}><b>{path}</b><code>{hash}</code></div>)}
     </div>
     <details className="proposalPins">

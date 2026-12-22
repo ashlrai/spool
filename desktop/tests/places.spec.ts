@@ -38,6 +38,21 @@ test('five places hold every page, and each old number key still leads to its pa
   await expect.poll(()=>tabs(page)).toEqual(['Everything','Usage','Models','Compute','Connections'])
 })
 
+test('a screen reader hears which result of the search the arrow keys are on',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  await native.load(page)
+  await page.getByRole('button',{name:'Search and commands'}).click()
+  const box=page.getByRole('combobox',{name:'Search views, agents and jobs'}), chosen=page.getByRole('option',{selected:true})
+  await box.fill('resources')
+  await expect(chosen).toHaveText(/^Everything/)
+  await page.keyboard.press('ArrowDown')
+  await expect(chosen).toHaveText(/^Usage/)
+  await expect(box).toHaveAttribute('aria-activedescendant',(await chosen.getAttribute('id'))!)
+  // The results are one step for the Tab key, not sixty.
+  await expect(page.locator('#commands [tabindex="0"]')).toHaveCount(0)
+})
+
 test('an arrangement saved by the older version moves to the places and their tabs',async({page,native})=>{
   createFleet(native.root)
   await native.trust(true)
