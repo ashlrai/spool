@@ -69,6 +69,7 @@ pub(super) fn project(root: &Path) -> Result<Packet> {
         agents: vec![],
         memories: vec![],
     };
+    let mut seen = BTreeSet::new();
     for (filename, source) in PROJECT_FILES {
         let path = root.join(filename);
         match path.symlink_metadata() {
@@ -80,6 +81,10 @@ pub(super) fn project(root: &Path) -> Result<Packet> {
             .and_then(|bytes| Ok(String::from_utf8(bytes)?))
             .with_context(|| format!("{filename} must be a regular UTF-8 file up to 64 KiB"))?;
         let mut remaining = text.trim_start_matches('\u{feff}').trim();
+        // Projects often keep one copy of the same instructions per agent.
+        if !seen.insert(remaining.to_owned()) {
+            continue;
+        }
         let mut part = 1;
         while !remaining.is_empty() {
             let mut end = remaining.len().min(4096);

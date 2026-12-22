@@ -1027,6 +1027,32 @@ fn project_import_names_the_file_it_cannot_read() {
 }
 
 #[test]
+fn project_import_takes_identical_files_once_however_many_copies_exist() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("docs")).unwrap();
+    let count = |preview: &Value| preview["memories"].as_array().unwrap().len();
+    let body = "Run the tests.\n".repeat(600);
+    f.write("docs/AGENTS.md", &body);
+    let single = count(&f.ok(&["project", "docs"]));
+    assert!(single > 1);
+    f.write("docs/CLAUDE.md", "Keep changes small.\n");
+    let distinct = f.ok(&["project", "docs"]);
+    assert_eq!(count(&distinct), single + 1);
+    f.ok(&[
+        "project",
+        "docs",
+        "--expect",
+        distinct["preview_sha256"].as_str().unwrap(),
+    ]);
+    f.write("docs/CLAUDE.md", &body);
+    f.write("docs/GEMINI.md", &body);
+    let copies = f.ok(&["project", "docs"]);
+    assert_eq!(count(&copies), single);
+    assert_eq!(copies["removed"], json!(["project-claude-01"]));
+}
+
+#[test]
 fn an_offline_worker_is_checked_once_however_many_requests_are_queued() {
     let mut checks = Vec::new();
     for count in [1, 3] {
