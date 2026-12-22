@@ -280,6 +280,38 @@ fn a_mistake_with_a_closed_error_stream_still_returns_the_error_code() {
 }
 
 #[test]
+fn activity_says_when_a_run_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), true, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let mut folders = vec![dir.path().to_path_buf()];
+    let mut runs = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path.file_name() == Some(std::ffi::OsStr::new("runs")) {
+                    runs.push(path.clone());
+                }
+                folders.push(path);
+            }
+        }
+    }
+    assert!(!runs.is_empty(), "the demo made no runs");
+    for folder in runs {
+        let bad = folder.join("bad");
+        fs::create_dir_all(&bad).unwrap();
+        fs::write(bad.join("record.json"), "{").unwrap();
+    }
+    let pool = dir.path().join("demo").join("pool.json");
+    let pool = ["--pool", pool.to_str().unwrap()];
+    let with = |args: &[&'static str]| [&pool[..], args].concat();
+    let (code, shown) = run(dir.path(), true, &with(&["activity"]));
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains("Unreadable runs"), "{shown}");
+}
+
+#[test]
 fn a_closed_error_stream_still_returns_the_error_code() {
     let dir = tempfile::tempdir().unwrap();
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
