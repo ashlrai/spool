@@ -941,6 +941,12 @@ fn serve() -> std::process::ExitCode {
             } else {
                 json!({"error":why}).to_string()
             };
+            // Only stdout may be a pipe. JSON leaves some hidden characters as they are.
+            let why = if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+                show::plain(&why)
+            } else {
+                why
+            };
             let _ = writeln!(std::io::stderr().lock(), "{why}");
             2.into()
         }

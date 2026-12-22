@@ -111,7 +111,7 @@ fn words_from_elsewhere_cannot_steer_the_terminal() {
             "plan.json",
             json!({"version":1,"missions":["job.json"],"budget":1}).to_string(),
         ),
-        ("odd.json", json!({"\u{1b}[2J":1}).to_string()),
+        ("odd.json", json!({"\u{1b}[2J\u{202e}":1}).to_string()),
     ] {
         fs::write(dir.path().join(name), text).unwrap();
     }
@@ -134,7 +134,11 @@ fn words_from_elsewhere_cannot_steer_the_terminal() {
         ),
         (
             &["queue", "add", "odd.json", "--id", "odd"],
-            "field `\u{fffd}[2J`",
+            "field `\u{fffd}[2J\u{fffd}`",
+        ),
+        (
+            &["queue", "add", "odd.json", "--id", "odd", "--json"],
+            "field `\\u001b[2J\u{fffd}`",
         ),
         (&patch, shown),
         (&plan, shown),
@@ -142,6 +146,9 @@ fn words_from_elsewhere_cannot_steer_the_terminal() {
         let (_, shown) = run(true, args);
         assert!(shown.contains(said), "{shown:?}");
     }
+    // So does a program that reads the error.
+    let (_, piped) = run(false, &["queue", "add", "odd.json", "--id", "odd"]);
+    assert!(piped.contains("[2J\u{202e}`"), "{piped:?}");
     // Git needs every byte.
     for args in [&patch[..], &plan] {
         let (_, piped) = run(false, args);
