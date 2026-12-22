@@ -1105,8 +1105,11 @@ fn local_outcomes_break_ties_only_when_supported_by_real_terminal_checks() {
     assert_eq!(learning["preferred"], "b");
     assert_eq!(learning["evidence"]["actions"]["a"]["verified"], 0);
     assert_eq!(learning["evidence"]["actions"]["b"]["verified"], 2);
-    let history = fs::read_to_string(q.root().join(".spool/outcomes.json")).unwrap();
-    assert!(!history.contains("PRIVATE_") && !history.contains("study"));
+    let why = win["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("b usually delivers this kind of job sooner ("),
+        "{why}"
+    );
     q.add("study-only-a", &["a"], 1);
     q.json(&["work", "--learn", "--live"]);
     q.status("study-only-a", "failed", 1);
@@ -1296,25 +1299,25 @@ fn checkpoint_stop_keeps_verified_and_uncertain_calls_in_their_final_states() {
 }
 
 #[test]
-fn history_damage_holds_only_decisions_that_need_the_tie_breaker() {
+fn a_damaged_run_is_left_out_of_what_agents_needed() {
     let q = Queue::new();
-    q.add("tied", &["a", "b"], 1);
-    q.add("single", &["a"], 0);
-    let history = q.root().join(".spool/outcomes.json");
-    fs::write(&history, b"PRIVATE_BAD_HISTORY").unwrap();
+    for (id, action) in [("study-a", "a"), ("study-b", "b")] {
+        q.add(id, &[action], 1);
+    }
     q.json(&["work", "--learn"]);
-    q.status("tied", "held", 0);
-    assert_eq!(q.json(&["status", "tied"])["reason"], "history_unavailable");
-    q.status("single", "verified", 1);
+    // Without its own run, b counts as untried and the default decides.
+    fs::write(
+        q.root().join(".spool/runs/q-study-b/record.json"),
+        b"PRIVATE_DAMAGE",
+    )
+    .unwrap();
+    q.add("study-next", &["a", "b"], 0);
+    q.json(&["work", "--learn"]);
+    let next = q.json(&["status", "study-next"]);
     assert_eq!(
-        q.json(&["status", "single"])["reason"],
-        "history_write_failed"
+        (&next["writer"], &next["learned"]),
+        (&json!("a"), &json!(false))
     );
-    fs::remove_file(history).unwrap();
-    q.json(&["retry", "tied"]);
-    q.json(&["work", "--learn"]);
-    q.status("tied", "verified", 1);
-    assert_eq!(q.calls(), "single a\ntied a\n");
 }
 
 #[test]
@@ -1345,6 +1348,8 @@ fn only_an_untouched_bound_plan_can_bridge_an_interrupted_claim() {
     fs::write(&receipt, &unclaimed).unwrap();
     q.json(&["work"]);
     q.status("before", "verified", 1);
+    let why = &q.json(&["status", "before"])["why"];
+    assert_eq!(why, "Only a can start this job now.");
     assert_eq!(q.calls(), "before a\n");
     // A completed checkpoint is never treated as a fresh plan.
     fs::write(receipt, &unclaimed).unwrap();

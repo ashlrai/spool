@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     Permissions,
     awake::Awake,
-    engine::{Choice, Engine},
+    engine::{Choice, Desk, Engine, Running, Waits},
     health, meter, outcomes,
     storage::Keeper,
 };
@@ -34,7 +34,8 @@ pub struct Options {
     /// Refresh relevant meters on placement, after spending, at resets and once a minute.
     #[arg(long)]
     refresh: bool,
-    /// Learn from completed jobs to break routing ties and, in all-in mode, rank solo retries.
+    /// Prefer agents that lately delivered checked results of a kind of job sooner, wait for a
+    /// busy one when it would still be first and, in all-in mode, rank solo retries.
     #[arg(long)]
     learn: bool,
     /// Confirm one return per subscription period across two fresh polls. Repeat per window.
@@ -305,10 +306,7 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     e.set(status, reason);
     // A telemetry storage error cannot void a verified repair or cause replay.
     if options.learn && matches!(status, Status::Verified | Status::Failed) {
-        match outcomes::record(engine.state, engine.pool, engine, rec) {
-            Ok(accepted) => e.evidence_recorded = accepted,
-            Err(_) => e.reason = Some("history_write_failed".into()),
-        }
+        e.evidence_recorded = outcomes::proof(engine.pool, engine, rec).is_some();
         if options.permissions.all_in {
             match outcomes::recovery::record(engine, rec) {
                 Ok(true) => e.recovery_recorded = Some(true),
@@ -356,6 +354,7 @@ impl Queue<'_> {
         }
         if current.status != new.status
             || current.reason != new.reason
+            || current.why != new.why
             || admission.is_some()
             || current.units != new.units
         {
@@ -367,6 +366,7 @@ impl Queue<'_> {
     fn defer(&self, old: &Entry, status: Status, why: &str) -> Result<()> {
         let mut next = old.clone();
         next.set(status, Some(why));
+        next.why = None;
         self.replace(old, &next, None, None)?;
         Ok(())
     }
@@ -374,9 +374,19 @@ impl Queue<'_> {
 
 struct Slot<'a> {
     entry: Entry,
+    family: String,
     releases_at_start: usize,
     resume_group: Option<String>,
     handle: thread::ScopedJoinHandle<'a, Entry>,
+}
+
+// Counted from the claim, so a job in its second try soon looks overdue.
+fn running(slot: &Slot, history: &outcomes::History, ledger: &Ledger, at: u64) -> Option<Running> {
+    Some(Running {
+        groups: ledger.pending.get(&slot.entry.run)?.groups.clone(),
+        past: at.saturating_sub(slot.entry.updated_at) * 1000,
+        usual: history.usual(&slot.family, slot.entry.action.as_ref()?, at)?,
+    })
 }
 
 fn reserve_projection(queue: &Queue, ledger: &mut Ledger, pool: &Pool, e: &Entry, at: u64) {
@@ -494,7 +504,9 @@ fn prepare(
                 && rec.events[0]["run"] == e.run
                 && rec.events[0]["detail"]["action"] == rec.action
             {
-                task.entry.learned = !rec.events[0]["detail"]["learning"].is_null();
+                let plan = &rec.events[0]["detail"];
+                task.entry.learned = !plan["learning"].is_null();
+                task.entry.why = plan["why"].as_str().map(str::to_owned);
                 task.entry.action = Some(rec.action);
                 task.entry.binding = Some(binding);
                 task.entry.set(Status::Running, None);
@@ -525,13 +537,23 @@ fn prepare(
             queue.defer(e, Status::Blocked, why)?;
             cache
                 .blocked
-                .insert(e.id.clone(), Blocked::new(&engine, ledger, at));
+                .insert(e.id.clone(), Blocked::new(&engine, ledger, at, at + 30));
             return Ok(None);
         };
-        if opts.learn && engine.rank_queue_choice(&mut choice, ledger, at).is_err() {
-            // Do not let damaged optional history starve unrelated jobs.
-            queue.defer(e, Status::Held, "history_unavailable")?;
-            return Ok(None);
+        if let Some(costs) = cache.history.costs(pool, &task.mission.family, at) {
+            engine.rank_queue_choice(&mut choice, &costs, ledger, at)?;
+            let desk = &mut cache.desk;
+            if let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)? {
+                let mut next = e.clone();
+                next.set(Status::Queued, None);
+                next.why = Some(waits.why.clone());
+                queue.replace(e, &next, None, None)?;
+                *desk.waiting.entry(waits.group.clone()).or_default() += waits.work;
+                let mut blocked = Blocked::new(&engine, ledger, at, waits.until);
+                blocked.waits = Some(waits);
+                cache.blocked.insert(e.id.clone(), blocked);
+                return Ok(None);
+            }
         }
         peers.place(queue, &engine, &mut choice, ledger, at)?;
         choice.learn_retries = opts.learn
@@ -539,6 +561,7 @@ fn prepare(
             && pool.actions[&choice.action].readers.is_empty();
         task.entry.action = Some(choice.action.clone());
         task.entry.learned = choice.learning.is_some();
+        task.entry.why = Some(choice.why.clone());
         fs::create_dir_all(dir.parent().unwrap())?;
         let stage = tempfile::tempdir_in(dir.parent().unwrap())?;
         let rec = engine.write_plan(stage.path(), &e.run, choice, Some(&binding))?;
@@ -561,12 +584,16 @@ struct Checks {
     // Positive observations are shared only within one placement snapshot.
     live: Map<health::Observation>,
     blocked: Map<Blocked>,
+    history: outcomes::History,
+    desk: Desk,
 }
 
 // For unclaimed work, only changes to a possible recipient can lift a block.
 // Include projected debits and slots. An already-passing peer releases its
 // slot without changing the durable ledger at all.
 struct Blocked {
+    /// Set when the job could start, but waits for a quicker agent.
+    waits: Option<Waits>,
     until: u64,
     off: BTreeSet<String>,
     full: BTreeSet<String>,
@@ -597,7 +624,7 @@ impl Blocked {
         )
     }
 
-    fn new(engine: &Engine, ledger: &Ledger, at: u64) -> Self {
+    fn new(engine: &Engine, ledger: &Ledger, at: u64, latest: u64) -> Self {
         let pool = engine.pool;
         let mut groups = Map::new();
         let mut windows = Map::new();
@@ -621,8 +648,9 @@ impl Blocked {
             .chain(groups.keys().filter_map(|id| ledger.paused_until(id, at)))
             .chain(groups.keys().filter_map(|id| pool.groups[id].expires_at))
             .filter(|&end| end > at)
-            .fold(at.saturating_add(30), u64::min);
+            .fold(latest, u64::min);
         Self {
+            waits: None,
             until,
             off: ledger.off.clone(),
             full: ledger.full.clone(),
@@ -998,6 +1026,8 @@ fn consume(
                     };
                     let mut ledger = project(&observed, &active);
                     cache.live.clear();
+                    cache.desk.waiting.clear();
+                    let mut learned = !opts.learn;
                     let interrupted = || -> Result<bool> {
                         Ok((timed && Instant::now() >= end)
                             || cancelled.load(Ordering::Acquire)
@@ -1036,13 +1066,13 @@ fn consume(
                             }
                         }
                         let at = now();
-                        if e.status == Status::Blocked
-                            && !ledger.pending.contains_key(&e.run)
-                            && cache
-                                .blocked
-                                .get(&e.id)
-                                .is_some_and(|wait| !wait.changed(pool, &ledger, at))
+                        if !ledger.pending.contains_key(&e.run)
+                            && let Some(wait) = cache.blocked.get(&e.id)
+                            && !wait.changed(pool, &ledger, at)
                         {
+                            if let Some(Waits { group, work, .. }) = &wait.waits {
+                                *cache.desk.waiting.entry(group.clone()).or_default() += work;
+                            }
                             continue;
                         }
                         if e.status == Status::Paused
@@ -1053,6 +1083,16 @@ fn consume(
                             continue;
                         }
                         cache.blocked.remove(&e.id);
+                        if !learned {
+                            // Without readable runs, the usual order decides.
+                            let live = opts.permissions.live;
+                            let _ = cache.history.refresh(queue.state, &digest, live, at);
+                            learned = true;
+                        }
+                        cache.desk.running = active
+                            .iter()
+                            .filter_map(|slot| running(slot, &cache.history, &ledger, at))
+                            .collect();
                         let peers = placement::Lookahead {
                             entries: jobs.as_slice(),
                             slots: usize::from(opts.jobs) - active.len(),
@@ -1109,6 +1149,7 @@ fn consume(
                         reserve_projection(queue, &mut ledger, pool, &task.entry, now());
                         active.push(Slot {
                             entry: task.entry.clone(),
+                            family: task.mission.family.clone(),
                             releases_at_start: releases,
                             resume_group,
                             handle: scope.spawn(move || {

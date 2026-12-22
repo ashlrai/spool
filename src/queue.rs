@@ -159,6 +159,9 @@ struct Entry {
     evidence_recorded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery_recorded: Option<bool>,
+    /// Why its first agent got the job, or what the job waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
 }
 
 impl Entry {
@@ -873,6 +876,7 @@ impl Queue<'_> {
             learned: false,
             evidence_recorded: false,
             recovery_recorded: None,
+            why: None,
         };
         save(&stage.path().join("receipt.json"), &e)?;
         rename(stage.path(), &self.path(&id))?;

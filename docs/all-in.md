@@ -124,9 +124,11 @@ or credits. It then considers the default, cost and action ID.
 For otherwise equivalent solo routes of the same billing class, unit
 cost and attempt limit, a larger target for the next hour can break
 the tie. At equal targets a model that draws on an additional window
-ending then gets priority. A learned preference or a queued job that
-needs a specific worker can still change placement. The targets never
-limit throughput or authorize new work.
+ending then gets priority. A queued job that needs a specific worker can
+still change placement. With `--learn`, an agent that is
+[more than twice as slow](queue.md#learn-who-delivers-sooner) as the best
+one goes after the others, even if its allowance resets sooner. The targets
+never limit throughput or authorize new work.
 
 After a reader finishes or a writer confirms a stop, Spool rechecks
 collectors when another eligible writer shares the charged allowance.

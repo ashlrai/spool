@@ -3,7 +3,7 @@ import { ArrowRight, Check, Clipboard, Copy, Download, FileDiff, GitFork, ListTo
 import { Brand } from './brands'
 import { inventory, kinds, linksOf, nodeStates, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, otherCapabilities, percent, plain, pretty, recent, runName, shortId, targetLabel, targetReady, tones, until, usedPercent, views, workerName, workerState } from './model'
+import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, named, otherCapabilities, percent, plain, pretty, recent, runName, shortId, targetLabel, targetReady, tones, until, usedPercent, views, workerName, workerState } from './model'
 import { hostIn, hostName, services } from './names'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
@@ -140,6 +140,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
       </div>
       {j.pending&&j.status!=='running'&&<div className="hint">This job has an outstanding reservation. Confirm that the worker stopped before manual settlement.</div>}
       {j.reason&&<p className="hint">{pretty(j.reason)}</p>}
+      {j.why&&<p className="hint">{named(j.why,app.snapshot!)}</p>}
       {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading receipt…"/>:
       tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
         <div className="statement"><Markdown app={app} text={details.goal} title="Goal"/></div>

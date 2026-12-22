@@ -20,6 +20,10 @@ export function workerName(id:string){
   if(id.endsWith('-qwen')&&id.length>5)return 'Qwen · '+pretty(id.slice(0,-5))
   return id
 }
+/** A sentence from Spool, with each agent called by the name the app shows. */
+export function named(text:string,s:Snapshot){
+  return text.replace(/[\w-]+/g,id=>Object.hasOwn(s.workers,id)||Object.hasOwn(s.actions,id)?workerName(id):id)
+}
 export function meterName(id:string){return Object.hasOwn(labels,id)?labels[id]:id}
 export function displayName(ws:Workspace){return ws.name==='pool'?'My factory': /-\d{16,}$/.test(ws.name)?'Practice factory':ws.name}
 export function shortId(id:string){return id.replace(/([a-f0-9]{8})[a-f0-9]{25,}/g,'$1…')}

@@ -340,36 +340,51 @@ receipt cannot export a change. Validate the permitted paths and parse
 the values as untrusted data. The [corpus collector](corpus.md) checks
 each proposed example again before it writes a new seed file.
 
-## Learn from accepted and rejected edits
+## Learn who delivers sooner
 
-`--learn` lets local evidence choose among eligible initial actions with
-equal expiry and billing priority. Every tied action needs at least two
-distinct tasks from this mission family, pool and live mode. A unique
-highest verification rate wins. Ties and missing evidence use the usual
-deterministic order. No extra model calls are made for exploration.
+With `--learn`, the last day decides who gets a job. Spool takes the latest 20
+calls of each action for that `family` of jobs and adds up the time they took.
+A call counts also when the agent stopped, gave an unusable answer or failed the
+check. It then costs one average result on top, because somebody has to do the
+job again. Dividing by the checked results shows what one of them takes. Each
+action starts with one average result, so that a single call decides little.
 
-A qualifying outcome needs a failing baseline, confirmed replies from a
-single action and a changed candidate that passed verification or exhausted
-its attempts. Successful candidates are checked against the stored tree.
-Handoffs, ambiguous exits, unchanged final edits and passing baselines
-supply no vote. The local `.spool/outcomes.json` file retains up to 512
-rows of digests, outcomes and counts. Repeated task/action pairs retain
-their first vote while present. Treat digests as private. Full source and
-replies stay in the queue and run directories.
+* An action that needs more than twice as long as the best one goes after the
+  others. Among the rest the [usual order](all-in.md#which-account-goes-first)
+  decides. An allowance that resets soon still goes first, unless its agent is
+  that much slower.
+* A job waits for a busy agent that should still deliver before the free one it
+  would go to. Spool counts what is left of the current call and the jobs that
+  already wait for that agent. A call that takes longer than usual is expected to
+  take as long again, so nothing waits forever for one that hangs. Jobs wait only
+  for calls of their own `queue work`.
+* An action without a recent call counts as quick as the best one, so it gets a
+  chance. One that kept failing gets another when waiting for the others would
+  take longer, or when its calls are a day old.
+* None of this moves a job to a paid API. Permissions, limits and readiness count
+  as always.
 
-Inspect `learned` on a job and `detail.learning` on its plan event to see
-the evidence and original choice. `evidence_recorded` includes eligible
-duplicates. This heuristic can reflect differences in task difficulty.
-Use [paired experiments](protocol.md#compare-retry-limits) to evaluate
-a change before relying on it widely.
+Without a checked result for this family, the usual order decides. Only runs with
+the same pool revision and live mode count. Left out are quota pauses, declined
+calls, calls without a known end, calls that got a note, and everything after
+the first check of a job, which had its feedback.
+
+Each job says in one sentence why its first agent got it or what it waits for.
+Read `why` in `spool queue status ID`, or open the job in the app. `spool plan`
+shows the same for the usual order. The `plan` event of the run keeps the
+numbers in `detail.learning`, next to the `default_action` that the usual order
+would have taken. `learned` is true if some action went after the others for
+what it needed. `evidence_recorded` marks a result that the
+[forecast](#estimate-which-routes-can-finish-before-a-reset) can use.
+
+Some jobs take longer than others of their family, and then an agent looks
+slower than it is. To compare two versions of Spool on your own jobs, replay
+them. Each agent gets a stand-in that takes as long and ends as the agent did.
+No agent is asked, and the folder with your pool stays as it is.
 
 ```sh
-cargo test --locked --test queue local_outcomes_break_ties
+python3 bench/replay.py /work/factory old/spool target/debug/spool --speed 20
 ```
-
-The test runs four checked training jobs, then verifies that the next job
-uses the better writer. It also checks the resource allowlist and the
-separation of live and offline history.
 
 ## Learn when to switch writers
 
@@ -401,7 +416,7 @@ Spool reconstructs the checked files and charges from completed traces.
 A checked self-correction by A on attempt two or a failed takeover
 withdraws the preference, even if another attempt later fixes the job.
 An early success by B cannot reinforce the rule that selected B.
-Mixed runs never count as wins for either writer's initial placement.
+What follows a failed check never counts for who goes first.
 
 * The first failed `check` event saves `detail.retry` with the recommended
   action, recovery count and history digest. Resume uses that decision.

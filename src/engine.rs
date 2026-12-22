@@ -2,11 +2,14 @@ mod handoff;
 mod refresh;
 
 use crate::{
-    feedback, health, pace,
+    feedback, health,
+    outcomes::Costs,
+    pace,
     queue::{Queue, notes::Note},
     sandbox,
     spec::*,
     store::*,
+    trace::{long, many},
     transport::{invoke, worker},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -191,7 +194,50 @@ pub struct Engine<'a> {
     pub verifier: Map<String>,
 }
 
+/// An action that needs more than this many times as long as the best one goes
+/// after the others. Closer than that, the usual order decides.
+const SLOW: u64 = 2;
+
+/// A call of this consumer: the accounts it holds, how long it runs and how
+/// long such a call usually takes, in milliseconds.
+pub(crate) struct Running {
+    pub(crate) groups: Vec<String>,
+    pub(crate) past: u64,
+    pub(crate) usual: u64,
+}
+
+impl Running {
+    /// A call that already took longer than usual may well take as long
+    /// again, so nothing waits forever for one that hangs.
+    fn left(&self) -> u64 {
+        if self.past < self.usual {
+            self.usual - self.past
+        } else {
+            self.past
+        }
+    }
+}
+
+/// What a consumer knows about its own calls, and how many milliseconds of
+/// work already wait for each account.
+#[derive(Default)]
+pub(crate) struct Desk {
+    pub(crate) running: Vec<Running>,
+    pub(crate) waiting: Map<u64>,
+}
+
+/// A job that waits for this account: the milliseconds of work it adds to it,
+/// when to decide again at the latest, and why.
+pub(crate) struct Waits {
+    pub(crate) group: String,
+    pub(crate) work: u64,
+    pub(crate) until: u64,
+    pub(crate) why: String,
+}
+
 pub struct Choice {
+    /// Why this action, in one sentence for the person who asks.
+    pub why: String,
     pub compute: Option<serde_json::Value>,
     pub learning: Option<serde_json::Value>,
     pub placement: Option<serde_json::Value>,
@@ -352,39 +398,159 @@ impl Engine<'_> {
             self.permissions.all_in && !included,
         )
     }
-    pub fn rank_queue_choice(&self, choice: &mut Choice, ledger: &Ledger, at: u64) -> Result<()> {
-        let priority = self.priority(&self.pool.actions[&choice.action], ledger, at);
-        let tied: Vec<_> = self
-            .pool
+
+    fn paid(&self, action: &Action) -> bool {
+        action
+            .readers
+            .iter()
+            .chain([&action.writer])
+            .any(|key| self.pool.groups[&self.pool.resources[key].group].billing == "api")
+    }
+
+    // Among otherwise eligible routes, draw down the earliest expiring
+    // allowance first. A pin always outranks this heuristic.
+    fn order(&self, id: &String, ledger: &Ledger, at: u64) -> ((bool, u64, bool), bool, u64) {
+        let a = &self.pool.actions[id];
+        let other = *id != self.pool.default;
+        (self.priority(a, ledger, at), other, a.units(self.pool))
+    }
+
+    fn next(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> Option<&String> {
+        let free = self.pool.actions.keys();
+        free.filter(|id| !excluded.contains_key(*id))
+            .min_by_key(|id| self.order(id, ledger, at))
+    }
+
+    fn first(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> &String {
+        let id = self.next(excluded, ledger, at);
+        self.pace_tie(id.unwrap_or(&self.pool.default), excluded, ledger, at)
+    }
+
+    // What sets this action apart from the one that would be next.
+    fn reason(&self, id: &String, excluded: &Map<String>, ledger: &Ledger, at: u64) -> String {
+        if let Some(first) = self.next(excluded, ledger, at).filter(|first| *first != id) {
+            return format!("{id} has more allowance to use up soon than {first}.");
+        }
+        let mut others = excluded.clone();
+        others.insert(id.clone(), String::new());
+        let Some(next) = self.next(&others, ledger, at) else {
+            return format!("Only {id} can start this job now.");
+        };
+        let ((late, end, extra), other, units) = self.order(id, ledger, at);
+        let ((next_late, next_end, next_extra), _, next_units) = self.order(next, ledger, at);
+        if (late, end) != (next_late, next_end) {
+            format!("{id} goes first because its allowance resets soonest.")
+        } else if extra != next_extra {
+            format!("{id} draws on a plan that is already paid for, {next} does not.")
+        } else if !other {
+            format!("{id} is the usual first choice.")
+        } else if units != next_units {
+            format!(
+                "{id} costs {}, {next} costs {next_units}.",
+                many(units, "unit")
+            )
+        } else {
+            format!("{id} and {next} suit this job equally, and {id} comes first by name.")
+        }
+    }
+
+    /// An action that lately needed more than twice as long as the best for
+    /// each checked result of this kind of job goes after the others. Among
+    /// the rest the usual order decides. This never moves work to a paid API.
+    pub(crate) fn rank_queue_choice(
+        &self,
+        choice: &mut Choice,
+        costs: &Costs,
+        ledger: &Ledger,
+        at: u64,
+    ) -> Result<()> {
+        let pool = self.pool;
+        let mut out = choice.excluded.clone();
+        let actions = pool.actions.iter();
+        let paid = actions.filter(|(id, a)| **id != choice.action && self.paid(a));
+        out.extend(paid.map(|(id, _)| (id.clone(), String::new())));
+        let free = pool.actions.keys().filter(|id| !out.contains_key(*id));
+        let free: Vec<_> = free.collect();
+        let best = free.iter().map(|id| costs.ms[*id]).min().unwrap_or(0);
+        let slow: Vec<_> = free
+            .into_iter()
+            .filter(|id| costs.ms[*id] > best * SLOW)
+            .collect();
+        let Some(slowest) = slow.iter().max_by_key(|id| (costs.ms[**id], **id)) else {
+            return Ok(());
+        };
+        out.extend(slow.iter().map(|id| ((*id).clone(), String::new())));
+        let id = self.first(&out, ledger, at).clone();
+        let usual = choice.action.clone();
+        let other = if usual == id { *slowest } else { &usual };
+        let (quick, slow) = (costs.told(&id), costs.told(other));
+        choice.why = if costs.delivers(&id) {
+            format!(
+                "{id} usually delivers this kind of job sooner ({quick}) than {other} ({slow})."
+            )
+        } else {
+            format!("{id} gets a try at this kind of job before {other} ({slow}).")
+        };
+        choice.policy = hash(&("queue-tries-v1", &choice.policy, &costs.evidence, &id))?;
+        choice.learning = Some(json!({"evidence":costs.evidence, "default_action":usual,
+            "preferred":id}));
+        self.update_choice(choice, id, ledger, at);
+        Ok(())
+    }
+
+    /// A busy agent that would still deliver before the chosen one, although
+    /// its current call and what already waits for it come first. Needs a
+    /// call of this consumer to end, so that nothing waits on a stranger.
+    pub(crate) fn worth_waiting(
+        &self,
+        choice: &Choice,
+        costs: &Costs,
+        ledger: &Ledger,
+        at: u64,
+        desk: &Desk,
+    ) -> Result<Option<Waits>> {
+        let pool = self.pool;
+        let sizes = InputSizes::minimum(self.mission, &self.files)?;
+        let mut idle = ledger.clone();
+        idle.pending.clear();
+        let free = &choice.action;
+        let now = costs.ms[free];
+        let best = pool
             .actions
             .iter()
             .filter(|(id, a)| {
-                !choice.excluded.contains_key(*id) && self.priority(a, ledger, at) == priority
+                choice.excluded.contains_key(*id) && !self.paid(a) && costs.delivers(id)
             })
-            .map(|(id, _)| id.clone())
-            .collect();
-        if tied.len() < 2 {
-            return Ok(());
-        }
-        let history = crate::outcomes::History::load(self.state, self.pool, self.permissions.live)?;
-        if let Some(rank) = history.ranking(&self.mission.family, &tied)? {
-            ensure!(
-                tied.contains(&rank.preferred),
-                "history returned an ineligible route"
-            );
-            choice.policy = hash(&(
-                "queue-history-v1",
-                &choice.policy,
-                &rank.digest,
-                &rank.preferred,
-            ))?;
-            choice.learning = Some(
-                json!({"history_sha256":rank.digest,"evidence":rank.evidence,
-                "default_action":choice.action,"preferred":rank.preferred}),
-            );
-            self.update_choice(choice, rank.preferred, ledger, at);
-        }
-        Ok(())
+            .filter_map(|(id, a)| {
+                let group = &pool.resources[&a.writer].group;
+                let queued = desk.waiting.get(group).copied().unwrap_or(0);
+                let after = queued / u64::from(pool.groups[group].slots) + costs.ms[id];
+                let calls = desk.running.iter().filter(|r| r.groups.contains(group));
+                let call = calls.min_by_key(|r| r.left())?;
+                // Until then nothing changes, unless a call ends.
+                let turn = now.saturating_sub(after).max(call.usual);
+                Some((
+                    call.left() + after,
+                    id,
+                    group,
+                    turn.saturating_sub(call.past),
+                ))
+            })
+            .filter(|(done, id, ..)| {
+                // Only a taken slot may stand in the way.
+                *done < now && self.eligible(id, idle.clone(), at, sizes).is_ok()
+            })
+            .min();
+        Ok(best.map(|(done, id, group, still)| Waits {
+            group: group.clone(),
+            work: costs.ms[id],
+            until: at + still.div_ceil(1000),
+            why: format!(
+                "Waits for {id}, which is busy but should deliver in about {}, sooner than {free}, which is free ({}).",
+                long(done),
+                costs.told(free)
+            ),
+        }))
     }
 
     // Within the same billing class, effective deadline and cost, put
@@ -541,24 +707,17 @@ impl Engine<'_> {
                 excluded.insert(id.clone(), err.to_string());
             }
         }
+        let pin = match (forced, planner, policy) {
+            (Some(_), ..) => Some("was asked for by name"),
+            (_, true, _) => Some("is what the planner chose"),
+            (.., Some(_)) => Some("is where the policy sends this kind of job"),
+            _ => None,
+        };
         let mut compute = None;
         let (name, revision) = if let Some(selection) = pinned {
             selection
         } else {
-            let free = pool.actions.keys().filter(|k| !excluded.contains_key(*k));
-            // Among otherwise eligible routes, draw down the earliest
-            // expiring allowance first. A pin always outranks this heuristic.
-            let id = free
-                .min_by_key(|id| {
-                    let a = &pool.actions[*id];
-                    (
-                        self.priority(a, ledger, at),
-                        *id != &pool.default,
-                        a.units(pool),
-                    )
-                })
-                .unwrap_or(&pool.default);
-            let mut id = self.pace_tie(id, &excluded, ledger, at);
+            let mut id = self.first(&excluded, ledger, at);
             // Prefer a less loaded machine only for otherwise equivalent
             // solo local routes. Explicit pins, expiring plans, learned
             // preferences, job scope and peer scarcity all take precedence.
@@ -605,6 +764,11 @@ impl Engine<'_> {
             );
         }
         Ok(Choice {
+            why: match (pin, &compute) {
+                (Some(pin), _) => format!("{name} {pin}."),
+                (_, Some(_)) => format!("{name} runs on the least busy computer."),
+                _ => self.reason(&name, &excluded, ledger, at),
+            },
             policy: if let Some(evidence) = &compute {
                 hash(&("compute-v1", &revision, evidence))?
             } else {
@@ -1028,7 +1192,7 @@ impl Engine<'_> {
             hint_ids: Default::default(),
         };
         let mut plan = json!({
-            "action":record.action, "learning":c.learning,
+            "action":record.action, "why":c.why, "learning":c.learning,
             "all_in":self.permissions.all_in, "next_reset":c.next_reset,
             "policy_sha256":record.policy_sha256, "pool_sha256":record.pool_sha256,
             "input_sha256":record.input_sha256, "excluded":c.excluded,
