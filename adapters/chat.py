@@ -11,6 +11,7 @@ import email
 import email.policy
 from email.message import EmailMessage
 from email.utils import getaddresses, make_msgid, parsedate_to_datetime
+from functools import lru_cache
 from html.parser import HTMLParser
 import http.client
 import imaplib
@@ -47,6 +48,7 @@ def say(**row):
     print(json.dumps(row), flush=True)
 
 
+@lru_cache(maxsize=1)
 def trust():
     """Verify every certificate, without SSLKEYLOGFILE."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

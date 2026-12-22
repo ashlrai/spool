@@ -501,6 +501,16 @@ class ChatTests(unittest.TestCase):
         chat.deliver(fake, dict(chat="1", text="hi"), ended)
         self.assertEqual(fake.tries, 1)
 
+    def test_trust_loads_root_certificates_once(self):
+        if hasattr(chat.trust, "cache_clear"):
+            chat.trust.cache_clear()
+            self.addCleanup(chat.trust.cache_clear)
+        _, on = through((200, {}), (200, {}), (200, {}))
+        with on, patch.object(chat.ssl, "SSLContext", wraps=chat.ssl.SSLContext) as make:
+            for _ in range(3):
+                chat.call("api.telegram.org", "GET", "/bot/getMe", {})
+        self.assertEqual(make.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
