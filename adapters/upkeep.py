@@ -1390,9 +1390,18 @@ def parse(argv):
         "--tool", choices=NAMES, action="append", help="Select a tool. Repeat to check several."
     )
     parser.add_argument("--apply", action="store_true", help="Update one named installation")
-    parser.add_argument("--expect-current")
-    parser.add_argument("--expect-available")
-    parser.add_argument("--claude-channel", choices=("latest", "stable"), default="latest")
+    parser.add_argument(
+        "--expect-current", help="Require this installed version from --check before --apply"
+    )
+    parser.add_argument(
+        "--expect-available", help="Require this target version from --check before --apply"
+    )
+    parser.add_argument(
+        "--claude-channel",
+        choices=("latest", "stable"),
+        default="latest",
+        help="Native Claude Code release channel (default: latest)",
+    )
     args = parser.parse_args(argv)
     if args.apply and len(args.tool or []) != 1:
         parser.exit(
