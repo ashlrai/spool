@@ -228,7 +228,9 @@ impl Policy {
         if !path.try_exists()? {
             return Ok(None);
         }
-        Ok(Some(read(&path)?))
+        // It only times and reports passes. A damaged receipt, or one from a
+        // newer Spool, must not stop the pass that would replace it.
+        Ok(read(&path).ok())
     }
     fn next(&self, state: &Path) -> Result<u64> {
         Ok(self.last(state)?.map_or(0, |last| {
