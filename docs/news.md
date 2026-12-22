@@ -15,19 +15,30 @@ spool news status
 A check reads public pages over HTTPS and nothing else. It uses no account and
 no worker, and sends no information about your computer. By default it follows
 the tools your enabled workers use. Add `--all` to include what Spool itself is
-built on, or name some with `--source`.
+built on, or name some with `--source`. A `local` worker doesn't say which
+program serves its model, so name that one: `--source lm-studio,codex`.
 
 | Followed | Page |
 | --- | --- |
 | Claude Code, Claude API | [Changelog](https://code.claude.com/docs/en/changelog), [release notes](https://platform.claude.com/docs/en/release-notes/overview) |
 | Codex, OpenAI API | [Changelog](https://learn.chatgpt.com/docs/changelog), [API changelog](https://developers.openai.com/api/docs/changelog) |
-| Gemini CLI, Gemini API | [Releases](https://github.com/google-gemini/gemini-cli/releases), [changelog](https://aistudio.google.com/docs/changelog) |
-| Grok Build, Grok API | [What's new](https://docs.grok.com/build/whats-new), [release notes](https://docs.grok.com/developers/release-notes) |
-| Devin CLI, Cursor, GLM, Ollama | [Devin](https://docs.devin.ai/cli/changelog/stable), [Cursor](https://cursor.com/changelog), [Z.AI](https://docs.z.ai/release-notes/new-released), [Ollama](https://github.com/ollama/ollama/releases) |
-| MCP, Tailscale, Slack, Discord, Tauri | [MCP](https://github.com/modelcontextprotocol/modelcontextprotocol/releases), [Tailscale](https://tailscale.com/changelog), [Slack](https://docs.slack.dev/changelog), [Discord](https://docs.discord.com/developers/change-log), [Tauri](https://github.com/tauri-apps/tauri/releases) |
+| Gemini CLI, Antigravity CLI, Gemini API | [Releases](https://github.com/google-gemini/gemini-cli/releases), [Antigravity](https://antigravity.google/docs/changelog?tab=cli), [API changelog](https://aistudio.google.com/docs/changelog) |
+| Grok Build, Grok API | [Changelog](https://grok.com/product/build/changelog), [release notes](https://docs.grok.com/developers/release-notes) |
+| Devin CLI, Cursor, GLM | [Devin](https://docs.devin.ai/cli/changelog/stable), [Cursor](https://cursor.com/changelog), [Z.AI](https://docs.z.ai/release-notes/new-released) |
+| OpenCode, Qwen Code, Kimi Code | [OpenCode](https://opencode.ai/changelog), [Qwen Code](https://github.com/QwenLM/qwen-code/blob/main/CHANGELOG.md), [Kimi Code](https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/release-notes/changelog.md) |
+| GitHub Copilot CLI, Goose, Aider | [Copilot](https://github.com/github/copilot-cli/blob/main/changelog.md), [Goose](https://github.com/aaif-goose/goose/releases), [Aider](https://github.com/Aider-AI/aider/releases) |
+| Ollama, LM Studio, vLLM | [Ollama](https://github.com/ollama/ollama/releases), [LM Studio](https://lmstudio.ai/changelog/lmstudio), [vLLM](https://github.com/vllm-project/vllm/releases) |
+| MLX, MLX LM | [MLX](https://github.com/ml-explore/mlx/releases), [MLX LM](https://github.com/ml-explore/mlx-lm/releases) |
+| Agent Client Protocol, MCP | [ACP](https://agentclientprotocol.com/updates), [MCP](https://github.com/modelcontextprotocol/modelcontextprotocol/releases) |
+| Tailscale, Slack, Discord, Tauri | [Tailscale](https://tailscale.com/changelog), [Slack](https://docs.slack.dev/changelog), [Discord](https://docs.discord.com/developers/change-log), [Tauri](https://github.com/tauri-apps/tauri/blob/dev/crates/tauri/CHANGELOG.md) |
+
+llama.cpp is left out. It has no changelog, only a list of builds, more than ten
+a day.
 
 The first check starts with the last two weeks. After that you see only what is
-new. Alpha, beta and nightly releases on GitHub are left out.
+new. Early versions such as betas, nightly builds and release candidates are left
+out. An entry dated only by month counts as the end of that month, or as today
+while it lasts.
 
 ## Have a worker read it
 
