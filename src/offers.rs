@@ -211,27 +211,15 @@ impl Evidence {
         if !self.matched {
             return "unmatched";
         }
-        if let Some(end) = self.weekly_expires_at {
-            if end <= at {
-                return if self.boost_until.is_some_and(|t| t > at) {
-                    "boost"
-                } else {
-                    "expired"
-                };
-            }
-            if let Some(t) = self.ready_since {
-                return if self.observed_at >= t + 30 {
-                    "ready"
-                } else {
-                    "confirming"
-                };
-            }
-            return "available";
-        }
-        if self.boost_until.is_some_and(|t| t > at) {
-            "boost"
-        } else {
-            "none"
+        match self.weekly_expires_at {
+            Some(end) if end > at => match self.ready_since {
+                Some(t) if self.observed_at >= t + 30 => "ready",
+                Some(_) => "confirming",
+                None => "available",
+            },
+            _ if self.boost_until.is_some_and(|t| t > at) => "boost",
+            Some(_) => "expired",
+            None => "none",
         }
     }
 }
