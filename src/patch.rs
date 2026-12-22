@@ -88,15 +88,14 @@ fn inputs(mission_path: &Path, expected: &str) -> Result<(Mission, Map<String>)>
         base.join(&mission.root).symlink_metadata()?.is_dir(),
         "invalid mission root"
     );
+    // The run could read these files, so a failure now is a change too.
+    let changed = "mission, inputs or verifier changed; restore them or run again with a new --id";
     for file in &mission.verify_files {
-        regular(&base.join(file))?;
+        regular(&base.join(file)).context(changed)?;
     }
-    let before = mission.snapshot(base)?;
-    let verifier = mission.verifier(base)?;
-    ensure!(
-        hash(&(&mission, &before, &verifier))? == expected,
-        "mission, inputs or verifier changed; restore them or run again with a new --id"
-    );
+    let before = mission.snapshot(base).context(changed)?;
+    let verifier = mission.verifier(base).context(changed)?;
+    ensure!(hash(&(&mission, &before, &verifier))? == expected, changed);
     Ok((mission, before))
 }
 

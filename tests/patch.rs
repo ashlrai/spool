@@ -191,6 +191,27 @@ fn changed_inputs_say_how_to_continue() {
 }
 
 #[test]
+fn missing_inputs_say_how_to_continue() {
+    let tmp = project();
+    let root = tmp.path();
+    for file in ["expected", "pinned.txt"] {
+        let path = root.join(file);
+        let original = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        let out = spool(root, "patch");
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty(), "partial patch emitted");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("restore them or run again with a new --id"),
+            "{file}: {error}"
+        );
+        fs::write(&path, original).unwrap();
+        assert!(spool(root, "patch").status.success());
+    }
+}
+
+#[test]
 fn refuses_unverified_runs_and_mismatched_receipts() {
     let tmp = project();
     let root = tmp.path();
