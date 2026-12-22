@@ -237,13 +237,24 @@ class Fixture(unittest.TestCase):
             with self.assertRaises(hosted.Stop):
                 hosted.reservation(args, body + b"\n", meter_key, self.key)
             for diff in (dict(pending={}), dict(unavailable=[WINDOW]), dict(spent={GROUP: 0}),
+                         dict(spent={GROUP: True}),
                          dict(pending={run: pending, "another": pending}),
                          dict(pending={run: dict(pending, step=3)}),
+                         dict(pending={run: dict(pending, total_units=True)}),
+                         dict(usage={WINDOW: dict(usage, used=True)}),
                          *(dict(usage={WINDOW: dict(usage, observation=dict(observation, **item))})
                            for item in [dict(observed_at=NOW-301), dict(observed_at=NOW+1),
-                                        dict(last_charge_at=NOW-121), dict(local_units=0), dict(reset_at=NOW)])):
+                                        dict(last_charge_at=NOW-121), dict(local_units=0),
+                                        dict(local_units=True), dict(reset_at=NOW)])):
                 (self.state / "capacity.json").write_bytes(hosted.canonical(dict(ledger, **diff)))
                 with self.subTest(diff=diff), self.assertRaises(hosted.Stop):
+                    hosted.reservation(args, body, meter_key, self.key)
+            (self.state / "capacity.json").write_bytes(hosted.canonical(ledger))
+            for bad in (dict(record, units=True),
+                        dict(record, events=[start, dict(event, detail=dict(event["detail"], units=True))]),
+                        dict(record, events=[start, dict(event, detail=dict(event["detail"], worker_units={RESOURCE: True}))])):
+                (folder / "record.json").write_bytes(hosted.canonical(bad))
+                with self.subTest(bad=bad), self.assertRaises(hosted.Stop):
                     hosted.reservation(args, body, meter_key, self.key)
 
     def test_scope_fails_closed(self):
