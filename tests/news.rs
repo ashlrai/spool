@@ -154,6 +154,28 @@ fn a_worker_reads_once_and_only_its_small_form_is_kept() {
 }
 
 #[test]
+fn a_reading_with_invisible_characters_is_refused() {
+    // JSON escapes: an accent, a zero-width space, a direction override, a tag letter.
+    for (summary, kept) in [
+        (r"Caf\u00e9", true),
+        (r"A flag\u200b", false),
+        (r"A flag\u202e", false),
+        (r"A flag\udb40\udc41", false),
+    ] {
+        let f = Factory::new();
+        f.arrive(&[("ollama", "v0.40", "A flag.")]);
+        f.answer(json!([{"change":0,"kind":"fix","summary":"FLAG","advice":"Go.","spool":false}]));
+        let path = f.root().join("reading");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(path, text.replace("FLAG", summary)).unwrap();
+        let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
+        assert_eq!(out.status.success(), kept, "{summary}");
+        let status = f.json(&["news", "status"]);
+        assert_eq!(status["unread"], u8::from(!kept));
+    }
+}
+
+#[test]
 fn an_improvement_needs_a_test_that_fails_without_it() {
     let f = Factory::new();
     f.arrive(&[("ollama", "v0.40", "A --stream flag.")]);
