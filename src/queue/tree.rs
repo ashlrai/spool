@@ -69,9 +69,17 @@ impl Tree {
                 "cannot create `{branch}`. Commit your project first, and check that no other worktree uses it"
             );
         }
+        let on = tree.git(&["symbolic-ref", "-q", "--short", "HEAD"], &[])?;
+        let on = String::from_utf8_lossy(&on.stdout);
+        let on = match on.trim() {
+            "" => "no branch",
+            on => on,
+        };
+        // Only a person can have done this, so what is there may be theirs.
         ensure!(
-            tree.text(&["symbolic-ref", "--short", "HEAD"])? == branch,
-            "Spool's own worktree is on another branch"
+            on == branch,
+            "Spool's own worktree is on {on}, not on `{branch}`. Save what you need from {}, delete that folder and run this again",
+            tree.dir.display()
         );
         // Git leaves this behind when it is interrupted, and then refuses to
         // go on. Nobody else works here, so it is not in use.

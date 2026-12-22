@@ -309,6 +309,31 @@ fn a_worktree_whose_folder_was_deleted_comes_back_with_all_that_landed() {
 }
 
 #[test]
+fn a_worktree_on_another_branch_says_how_to_go_on() {
+    let f = Factory::new();
+    f.pass();
+    let tree = f.root().join(".spool/improve/main/tree");
+    let dir = tree.to_str().unwrap();
+    let follow = |said: &str, branch: &str| {
+        let out = f.run(&["improve", "run", "improve.json"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(said) && err.contains("delete that folder"),
+            "{err}"
+        );
+        // Doing what it says is enough.
+        fs::remove_dir_all(&tree).unwrap();
+        f.pass();
+        let on = f.git(&["-C", dir, "symbolic-ref", "--short", "HEAD"]);
+        assert_eq!(on, branch);
+    };
+    f.git(&["-C", dir, "checkout", "-q", "--detach"]);
+    follow("is on no branch, not on `spool/improve`", "spool/improve");
+    f.program(json!({"branch":"spool/next"}));
+    follow("is on spool/improve, not on `spool/next`", "spool/next");
+}
+
+#[test]
 fn a_lock_that_an_interrupted_git_left_behind_does_not_stop_the_loop() {
     let f = Factory::new();
     assert_eq!(f.round()["landed"], 1);
