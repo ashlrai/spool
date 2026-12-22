@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import ctypes
 import errno
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -1306,6 +1307,30 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Stop, "download_limit"):
                 self.download("https://github.com/example", updater.MIB)
         self.assertLess(clock, 120)
+
+    def test_a_dropped_download_connection_is_a_network_error(self):
+        class Dropped:
+            status = 200
+
+            def __init__(self):
+                self.sent = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read1(self, size):
+                if not self.sent:
+                    self.sent = True
+                    return b"partial"
+                raise http.client.IncompleteRead(b"partial", 128 * 1024)
+
+        with patch.object(updater, "build_opener") as opener:
+            opener.return_value.open.return_value = Dropped()
+            with self.assertRaisesRegex(updater.Stop, "network_error"):
+                self.download("https://github.com/example", updater.MIB)
 
     def test_non_https_and_unknown_redirects_are_rejected(self):
         for url in ("http://github.com/example", "https://other.invalid/a", "https://github.com@other.invalid/a"):
