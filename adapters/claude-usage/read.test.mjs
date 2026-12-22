@@ -340,6 +340,19 @@ test("accept absolute resets only, truncating fractions before the freshness che
   }
 });
 
+test("a limit nobody has used yet has no reset, and still gives work", () => {
+  const unused = { percent: 0, resets_at: null };
+  const limits = [{ ...week, ...unused }, { ...short, ...unused }];
+  const full = { remaining_bps: 10000, reset_at: 1300 };
+  assert.deepEqual(observation(report(limits), { dual: true }, 1000).windows,
+    { "claude-week": full, "claude-short": full });
+  // Without a reset, any use is unclear.
+  for (const percent of [0.1, 100, null, undefined]) {
+    assert.throws(() => weeklyReading({ percent, resets_at: null }, 1000));
+  }
+  assert.throws(() => weeklyReading({ percent: 0, resets_at: undefined }, 1000));
+});
+
 test("reject missing, duplicate, malformed, stale and unmapped readings", () => {
   for (const limits of [
     [],
