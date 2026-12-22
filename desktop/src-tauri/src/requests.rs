@@ -186,6 +186,29 @@ pub enum Request {
     ChatRemove {
         service: String,
     },
+    Keys {},
+    KeyAdd {
+        name: String,
+        hosts: Vec<String>,
+        open: bool,
+        secret: String,
+    },
+    KeyImport {
+        clean: bool,
+    },
+    KeyForget {
+        name: String,
+    },
+    AccountAdd {
+        name: String,
+        owners: Vec<String>,
+        email: String,
+        // True asks for the file, false takes the key away, null changes nothing.
+        ssh_key: Option<bool>,
+    },
+    AccountForget {
+        name: String,
+    },
     PeerSetup {
         pool_sha256: String,
         host: String,
