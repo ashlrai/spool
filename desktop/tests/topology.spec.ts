@@ -86,6 +86,7 @@ async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true){
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
+    if(r.op==='keys'&&trusted)return {keys:[],accounts:[]}
     if(r.op!=='topology'&&r.op!=='integrations'){errors.push(r.op);return null}
     calls.push(r)
     if(r.op==='integrations')return null

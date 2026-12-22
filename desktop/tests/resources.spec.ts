@@ -5,7 +5,7 @@ import { visit } from './app'
 import { createFleet, nativeBridge, test } from './native'
 
 const row=(page:Page,name:string)=>page.locator('.rsRow',{has:page.getByRole('button',{name,exact:true})})
-const groups=(page:Page)=>page.locator('.rsGroup').evaluateAll(all=>all.map(x=>x.getAttribute('aria-label')))
+const groups=(page:Page)=>page.locator('.rsGroup:not(.rsVault)').evaluateAll(all=>all.map(x=>x.getAttribute('aria-label')))
 const shown=(page:Page)=>page.locator('.rsName').allTextContents()
 async function shot(page:Page,name:string){
   const root=process.env.SPOOL_TEST_SHOTS
@@ -127,7 +127,7 @@ test('groups are moved by keyboard or mouse, hidden and kept, as a list or a gri
   await page.reload()
   await visit(page,'Everything')
   await expect.poll(()=>groups(page)).toEqual(['Local models','Google','Anthropic','Your computers'])
-  await expect(page.locator('.rsGrid')).toBeVisible()
+  await expect(page.locator('.rsGrid').first()).toBeVisible()
   await shot(page,'resources-grid')
   await page.getByRole('button',{name:'Show OpenAI'}).click()
   await expect.poll(()=>groups(page)).toEqual(['Local models','Google','Anthropic','OpenAI','Your computers'])

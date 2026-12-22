@@ -85,6 +85,11 @@ now** reads usage and sign-ins again and looks for what is installed on each
 computer. That may start MCP servers you have set up. Spool shows the name of
 a key and never its value.
 
+Below them are your [keys and accounts](../docs/vault.md), kept by
+`spool vault` and `spool account`. Add a key, import a `.env` file, forget a
+key, or give an organization an account of its own. A key goes in once, and the
+app has no way to read it back. Signing in to an account takes a terminal.
+
 On the map, a thread runs from Spool to a computer, the tool on it and the
 model the tool calls. It moves only during a call. Select a card to see its
 accounts. In the list, drag a provider by its heading to move it, or hide it.

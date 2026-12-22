@@ -34,12 +34,12 @@ pub struct Add {
     /// host before it to tell two apart: gitlab.com/acme.
     #[arg(long = "owner", required = true, value_delimiter = ',')]
     owners: Vec<String>,
-    /// Commit with this address.
+    /// Commit with this address. An empty one takes it away.
     #[arg(long)]
     email: Option<String>,
-    /// Reach Git with this SSH key.
+    /// Reach Git with this SSH key. An empty path takes it away.
     #[arg(long)]
-    ssh_key: Option<PathBuf>,
+    ssh_key: Option<String>,
 }
 
 #[derive(Args)]
@@ -83,6 +83,31 @@ const TOOLS: &[(&str, &str)] = &[
     ("KUBECONFIG", "kube/config"),
     ("NPM_CONFIG_USERCONFIG", "npm/npmrc"),
 ];
+
+/// What a tool writes below the account when somebody signs in. glab is not
+/// here, because it has one sign-in for the whole computer.
+#[rustfmt::skip]
+const SIGN_INS: &[(&str, &str, &str)] = &[
+    ("gh", "gh/hosts.yml", "user: "),
+    ("aws", "aws/config", "login_session"),
+    ("aws", "aws/config", "sso_start_url"),
+    ("aws", "aws/credentials", "aws_access_key_id"),
+    ("az", "azure/azureProfile.json", "\"tenantId\""),
+    ("docker", "docker/config.json", "\"auth\""),
+    ("gcloud", "gcloud/configurations/config_default", "\naccount = "),
+    ("kubectl", "kube/config", " context:"),
+    ("npm", "npm/npmrc", ":_auth"),
+];
+
+/// The tools with a sign-in below this account. Nobody is asked, so a sign-in
+/// that has ended since can be among them.
+fn signed_in(base: &Path) -> Vec<&'static str> {
+    let says = |file, word| fs::read_to_string(base.join(file)).is_ok_and(|t| t.contains(word));
+    let found = SIGN_INS.iter().filter(|(_, file, word)| says(file, *word));
+    let mut tools: Vec<_> = found.map(|(tool, ..)| *tool).collect();
+    tools.dedup();
+    tools
+}
 
 /// Variables a tool takes a sign-in from, ahead of the account's own.
 pub(crate) fn signs_in(name: &str) -> bool {
@@ -137,6 +162,13 @@ impl Account {
             Some((h, o)) => h == host && o == owner,
             None => o == owner,
         })
+    }
+
+    /// Why no program can act as this account. Without its key, ssh would go
+    /// on and offer another one.
+    fn problem(&self) -> Option<String> {
+        let gone = self.ssh_key.as_ref().filter(|k| !k.is_file())?;
+        Some(format!("cannot find {}", gone.display()))
     }
 }
 
@@ -328,9 +360,10 @@ pub fn act(options: As) -> Result<Value> {
         command.env(format!("GIT_CONFIG_KEY_{i}"), key);
         command.env(format!("GIT_CONFIG_VALUE_{i}"), value);
     }
+    if let Some(problem) = account.problem() {
+        bail!(problem);
+    }
     if let Some(key) = &account.ssh_key {
-        // Without it ssh would go on and offer another key.
-        ensure!(key.is_file(), "cannot find {}", key.display());
         let key = key.to_str().context("expected a UTF-8 path")?;
         // An open connection to share was made with another key.
         command.env(
@@ -363,9 +396,9 @@ pub fn run(action: Action) -> Result<Value> {
             );
             let ssh_key = add
                 .ssh_key
-                .map(|key| {
-                    key.canonicalize()
-                        .with_context(|| format!("cannot find {}", key.display()))
+                .map(|key| match key.as_str() {
+                    "" => Ok(PathBuf::new()),
+                    key => fs::canonicalize(key).with_context(|| format!("cannot find {key}")),
                 })
                 .transpose()?;
             ensure!(
@@ -385,8 +418,8 @@ pub fn run(action: Action) -> Result<Value> {
                 let (email, key) = old.map(|a| (a.email, a.ssh_key)).unwrap_or_default();
                 let account = Account {
                     owners,
-                    email: add.email.or(email),
-                    ssh_key: ssh_key.or(key),
+                    email: add.email.or(email).filter(|e| !e.is_empty()),
+                    ssh_key: ssh_key.or(key).filter(|k| k != Path::new("")),
                 };
                 let shown = json!({"account": add.name, "owners": account.owners, "email": account.email,
                     "next": format!("sign in with: spool as {} -- gh auth login", add.name)});
@@ -395,11 +428,14 @@ pub fn run(action: Action) -> Result<Value> {
             })
         }
         Action::List => {
-            let all = load()?;
+            let (all, dir) = (load()?, home()?.join("accounts"));
             let list: Vec<_> = all
                 .accounts
                 .iter()
-                .map(|(n, a)| json!({"account": n, "owners": a.owners, "email": a.email, "ssh_key": a.ssh_key}))
+                .map(|(n, a)| {
+                    json!({"account": n, "owners": a.owners, "email": a.email, "ssh_key": a.ssh_key,
+                    "signed_in": signed_in(&dir.join(n)), "problem": a.problem()})
+                })
                 .collect();
             Ok(json!({"accounts": list}))
         }

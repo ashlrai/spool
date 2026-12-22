@@ -21,6 +21,12 @@
 .rsGroup[data-drop]::after{content:"";position:absolute;left:0;right:0;top:-1px;height:2px;background:var(--brand)}
 .rsGroup[data-drop=after]::after{top:auto;bottom:-1px}
 .rsGroup>.link{margin:9px 16px 11px}
+.rsVault>header{cursor:default}
+.rsVault>header .btn{min-height:25px;padding-block:2px}
+.rsVault h2,.rsVault .caption{white-space:nowrap}
+.rsVault .caption{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rsList .rsVault>p{padding:11px 16px 12px}
+.ksName:not(:placeholder-shown){text-transform:uppercase}
 .rsGroup ul{list-style:none;margin:0;padding:0}
 .rsRow{display:grid;align-items:center;gap:0 14px;cursor:pointer;line-height:1.35;
   grid-template-columns:minmax(0,1.15fr) minmax(0,1.15fr) minmax(0,1.25fr) minmax(94px,.85fr) 68px}
@@ -78,4 +84,5 @@
 .rsSlim .rsList .rsRow{column-gap:10px;grid-template-columns:minmax(0,1.65fr) minmax(0,1.35fr) minmax(98px,1fr) minmax(98px,1fr) 62px}
 .rsSlim .rsList .rsBar{display:none}
 .rsSlim .rsList .rsLeft{column-gap:0}
-@media(max-width:600px){.rsSlim .rsList .rsRow{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 68px;gap:6px 12px;padding:10px 12px}.rsList .rsLeft{order:1}.rsList .rsState{order:1}.rsList .rsActs{grid-column:3;grid-row:1}}
+@media(max-width:600px){.rsSlim .rsList .rsRow{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 68px;gap:6px 12px;padding:10px 12px}.rsList .rsLeft{order:1}.rsList .rsState{order:1}.rsList .rsActs{grid-column:3;grid-row:1}
+  .rsVault :is(.rsWho,.rsState){grid-column:1/3}}
