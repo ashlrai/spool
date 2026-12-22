@@ -265,6 +265,15 @@ class VaultTests(unittest.TestCase):
             self.assertIsInstance(vault.connect(host), http.client.HTTPSConnection)
         self.assertNotIsInstance(vault.connect("localhost:8124"), http.client.HTTPSConnection)
 
+    def test_the_root_certificates_are_not_loaded_for_every_request(self):
+        context = vault.ssl.SSLContext
+        real = context.load_default_certs
+        with patch.object(context, "load_default_certs", autospec=True, side_effect=real) as load:
+            for host in ("api.example.com", "api.example.com", "api.other.dev"):
+                vault.connect(host).close()
+        # An earlier test may have loaded them already.
+        self.assertLessEqual(load.call_count, 1)
+
     def test_a_service_that_is_down_says_so_without_details(self):
         with patch.object(vault, "connect", side_effect=OSError(SECRET)):
             reply = self.ask(Authorization=TICKET)
