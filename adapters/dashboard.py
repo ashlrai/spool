@@ -141,7 +141,8 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
                 start = date_time(received, zone)
                 require(start <= now)
                 if expires != "-":
-                    require(start < date_time(expires, zone))
+                    end = date_time(expires, zone)
+                    require(start < end and (state != "Expired" or end <= now))
                 matched = True
                 continue
             require(state == "Active")

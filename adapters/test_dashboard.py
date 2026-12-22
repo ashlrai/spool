@@ -238,3 +238,19 @@ class Dashboard(unittest.TestCase):
         for value in ["1,20", "-$1.23", "$4.3", "$20,19.50", "USD 50", "1/3", "$1E2"]:
             with self.assertRaises(ValueError):
                 D["dollars"](value)
+
+    def test_expired_grants_must_expire_by_observation_time(self):
+        active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]
+        for expires in ("Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST"):
+            expired = ["Nov 1, 2029", "Expired", "$0.00 / $120.00", expires]
+            self.assertEqual(
+                D["grants"]("openai", [expired, active], ZONE, NOW, None)[0], 4500
+            )
+            with self.assertRaises(D["NoEligibleGrant"]):
+                D["grants"]("openai", [expired], ZONE, NOW, None)
+        for expires in ("Jan 1, 2030, 12:01 PM EST", "Jan 5, 2030"):
+            expired = ["Nov 1, 2029", "Expired", "$0.00 / $120.00", expires]
+            for table in ([expired], [expired, active]):
+                with self.assertRaises(ValueError) as raised:
+                    D["grants"]("openai", table, ZONE, NOW, None)
+                self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
