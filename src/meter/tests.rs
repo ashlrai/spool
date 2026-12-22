@@ -113,6 +113,24 @@ fn a_grant_switch_requires_a_fresh_poll_without_racing_work_or_readings() -> Res
 }
 
 #[test]
+fn only_a_source_that_took_too_long_is_late() -> Result<()> {
+    let source = |program: &str| Collector {
+        command: ["python3", "-I", "-S", "-c", program]
+            .map(Into::into)
+            .into(),
+        env: vec![],
+        windows: vec!["one".into()],
+    };
+    let second = Duration::from_secs(1);
+    assert!(fetch(&source("import time; time.sleep(30)"), second)?.is_none());
+    assert!(fetch(&source("raise SystemExit(75)"), LIMIT)?.is_none());
+    for program in ["raise SystemExit(1)", "print('{}')"] {
+        assert!(fetch(&source(program), LIMIT).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn a_collector_cannot_supply_positional_grant_evidence() {
     let raw = serde_json::to_vec(&json!({
         "version":1,"observed_at":100,

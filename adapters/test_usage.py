@@ -197,7 +197,7 @@ print(json.dumps(%r))
             ("--map", "secondary=../bad"),
             ("--limit-id", "codex", "--limit-id", "other"),
             ("--timeout", "0"),
-            ("--timeout", "16"),
+            ("--timeout", "31"),
         ):
             self.reject(PRIVATE, *CODEX, "--fetch", *extra)
         self.reject(PRIVATE, *CLAUDE, "--fetch")
@@ -274,12 +274,12 @@ time.sleep(10)
     def test_fetch_timeout_says_what_happened_and_what_to_do(self):
         self.fake_cli("agy", "time.sleep(10)")
         result = self.invoke({}, *AGY, "--fetch", "--timeout", "1")
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 75)
         self.assertEqual(result.stdout, b"")
         self.assertEqual(
             result.stderr.strip(),
             b"No observation. The CLI did not answer before the deadline. Check that it is "
-            b"online and signed in, then retry with --timeout up to 15.",
+            b"online and signed in.",
         )
 
     def test_claude_only_selected_fields_and_exact_rounding(self):

@@ -161,7 +161,7 @@ Never work the numbers out from a countdown. To take a reading back, write
 ## Your own source
 
 A program under `collectors` in `pool.json` can read any other account. It gets `PATH`, a
-temp folder and the variables in `env`, has 20 seconds and prints one object:
+temp folder and the variables in `env`, has 45 seconds and prints one object:
 
 ```json
 {"version": 1, "observed_at": 1893456000, "windows": {"plan": {"remaining_bps": 6250, "reset_at": 1893474000}}}
@@ -177,5 +177,6 @@ temp folder and the variables in `env`, has 20 seconds and prints one object:
 
 6250 is 62.5 percent. The time is that of the reading, not before the program started,
 and all windows of a source come from the same one. If it fails, its windows give no work
-until the next good reading. Numbers from elsewhere go in the same form to `spool
-observe`.
+until the next good reading. If it only takes too long or ends with exit code 75, the
+last reading counts until it is `max_age_seconds` old. Numbers from elsewhere go in the
+same form to `spool observe`.

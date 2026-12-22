@@ -42,12 +42,15 @@ if role == "collect":
     elif mode == "malformed":
         print('{"version":"PRIVATE_PAYLOAD"}')
         sys.exit(0)
-    elif mode == "slow-failure":
+    elif mode == "late":
+        sys.exit(75)
+    elif mode in ("slow", "slow-failure"):
         (root / "paused").touch()
         deadline = time.monotonic() + 8
         while not (root / "release").exists() and time.monotonic() < deadline:
             time.sleep(0.01)
-        sys.exit(1)
+        if mode == "slow-failure":
+            sys.exit(1)
     print(json.dumps(sample))
     if mode == "slow-disabled":
         time.sleep(2.1)
@@ -150,7 +153,11 @@ impl Fixture {
     }
 
     fn fail_during(&self, concurrent: impl FnOnce()) {
-        self.mode("slow-failure");
+        self.reject_during("slow-failure", concurrent);
+    }
+
+    fn reject_during(&self, mode: &str, concurrent: impl FnOnce()) {
+        self.mode(mode);
         thread::scope(|scope| {
             let slow = scope.spawn(|| self.cli(&["usage", "--refresh"], "", 1));
             let start = Instant::now();
@@ -459,6 +466,44 @@ fn failed_refresh_blocks_cached_capacity_until_recovery_and_allows_local_fallbac
         fs::read_to_string(f.dir.path().join("polls")).unwrap(),
         "ok\noffline\nok\n"
     );
+}
+
+#[test]
+fn a_late_source_changes_nothing_until_its_last_reading_is_too_old() {
+    let f = Fixture::new();
+    f.cli(&["usage", "--refresh"], "", 0);
+    f.mode("late");
+    let late = f.cli(&["usage", "--refresh"], "", 1);
+    assert_eq!(late["collectors"], json!({"provider":false}));
+    assert_eq!(late["windows"]["account"]["remaining"], 5);
+    assert_eq!(late["windows"]["account"]["error"], Value::Null);
+    assert_eq!(f.run("goes-on", true), "remote");
+
+    let path = f.dir.path().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for id in ["account", "day"] {
+        let at = &mut ledger["usage"][id]["observation"]["observed_at"];
+        *at = json!(at.as_u64().unwrap() - 600);
+    }
+    fs::write(path, ledger.to_string()).unwrap();
+    let old = f.cli(&["usage", "--refresh"], "", 1);
+    assert_eq!(old["windows"]["account"]["error"], "collector unavailable");
+    assert_eq!(f.run("elsewhere", true), "local");
+}
+
+#[test]
+fn a_call_that_began_after_a_reading_does_not_close_its_account() {
+    let mut f = Fixture::new();
+    f.sample["observed_at"] = json!(now() - 5);
+    f.cli(&["observe"], &f.sample.to_string(), 0);
+    f.reject_during("slow", || {
+        // The ledger counts whole seconds.
+        thread::sleep(Duration::from_millis(1100));
+        assert_eq!(f.run("charged", false), "remote");
+    });
+    let account = &f.usage()["windows"]["account"];
+    assert_eq!(account["error"], Value::Null);
+    assert_eq!(account["remaining"], 3);
 }
 
 #[test]
