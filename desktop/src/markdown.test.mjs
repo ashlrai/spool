@@ -139,3 +139,42 @@ test('very long and hostile text stays fast', () => {
     assert.ok(took < 2000, JSON.stringify(text.slice(0, 12)) + ' took ' + took.toFixed() + ' ms')
   }
 })
+
+// The same numbers each time, so what went wrong once goes wrong again.
+test('odd text is read to its end and loses no letter', () => {
+  let state = 5
+  const below = n => {
+    state = Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0
+    return ((state ^ state >>> 13) >>> 0) % n
+  }
+  const pick = from => from[below(from.length)]
+  // Only small letters are counted. What may go, such as a line break in a table, has none.
+  const valid = ['# one ##\n\ntwo **three *four*** and _five_\nsix\n---\n', '- a\n  - [ ] b\n\n    c\n- [X] d\n\n1. e\n2) f\n', '> g\n> > h\ni\n\n***\n',
+    '| j | k |\n|:-:|--:|\n| `l` \\| m | n<BR>o |\n', '```ts p\n\tq\n\n```\n~~~\nr\n', '    s\n\n      t\n', '[u [v]](https://w.dev/(x)) ![y](z.png)<https://a.dev>, https://b.dev/c).\n', '`` d`e `` ~~f~~ \\*g\\* \\``h`\n']
+  const pieces = ['*', '**', '_', '~~', '`', '```', '~~~', '[', ']', '](', '(', ')', '<', '>', '!', '|', '|-|', '---', '===', '- ', '1. ', '# ', '> ', '\n', '\n\n', '\r', ' ', '    ', '\t', '\\',
+    '<BR>', 'https://', '\0', '\u00a0', '\u2028', '\ud800', '😀', 'é', 'ab']
+  const text = () => {
+    let text = below(8) ? pick(valid) : ''
+    for (let left = 1 + below(text ? 4 : 12); left; left--) {
+      const at = below(text.length + 1), other = pick(valid), from = below(other.length)
+      text = text.slice(0, at) + pick([pick(pieces), other.slice(from, from + below(20)), pick(pieces).repeat(below(9))]) + text.slice(at + below(3) * below(9))
+    }
+    return text
+  }
+  const letters = node => typeof node === 'string' ? node : Array.isArray(node) ? node.map(letters).join('') :
+    ['info', 'text', 'children', 'to', 'items', 'blocks', 'rows'].map(key => node[key] ? letters(node[key]) : '').join('')
+  let given
+  try {
+    ends(() => {
+      for (let n = 0; n < 20_000; n++) {
+        given = text()
+        const found = letters(parse(given))
+        let at = 0
+        for (const c of given.match(/[a-z]/g) ?? []) assert.ok(at = found.indexOf(c, at) + 1, 'lost ' + c)
+      }
+    })
+  } catch (error) {
+    error.message += ' in ' + JSON.stringify(given)
+    throw error
+  }
+})

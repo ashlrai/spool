@@ -133,6 +133,7 @@
     "src/community/cases.rs",
     "src/compute/tests.rs",
     "src/meter/tests.rs",
+    "src/odd.rs",
     "src/offers/tests.rs",
     "src/quota/tests.rs",
     "src/team/bus/delivery/pages.rs",
