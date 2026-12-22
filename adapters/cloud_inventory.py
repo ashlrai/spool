@@ -148,10 +148,18 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None):
         if child.returncode is None:
             try:
                 if WINDOWS:
-                    child.kill()
+                    # kill() alone ends a shim's cmd.exe but not its node child.
+                    taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/taskkill.exe"
+                    try:
+                        subprocess.run([str(taskkill), "/T", "/F", "/PID", str(child.pid)],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=2, check=False,
+                                       creationflags=subprocess.CREATE_NO_WINDOW)
+                    finally:
+                        child.kill()
                 else:
                     os.killpg(child.pid, signal.SIGKILL)
-            except OSError:
+            except (OSError, subprocess.TimeoutExpired):
                 pass
             try:
                 child.wait(timeout=0.3)
