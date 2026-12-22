@@ -752,3 +752,16 @@ fn invalid_observe_windows_fail_before_creating_state() {
     }
     assert!(!f.dir.path().join(".spool").exists());
 }
+
+#[test]
+fn invalid_observe_readings_fail_before_creating_state() {
+    let f = Fixture::new();
+    let mut bad_bps = f.sample.clone();
+    bad_bps["windows"]["day"]["remaining_bps"] = json!(10001);
+    let mut future = f.sample.clone();
+    future["observed_at"] = json!(now() + 3600);
+    for invalid in [bad_bps, future] {
+        f.cli(&["observe"], &invalid.to_string(), 2);
+    }
+    assert!(!f.dir.path().join(".spool").exists());
+}

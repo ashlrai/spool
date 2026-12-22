@@ -185,6 +185,9 @@ pub fn observe(pool: &Pool, state: &Path, withdraw_on_conflict: bool) -> Result<
             .all(|id| matches!(pool.windows.get(id), Some(Window::Observed { .. }))),
         "expected observed windows"
     );
+    if !state.exists() && !withdraw_on_conflict {
+        sample.apply(pool, &mut Ledger::load(state)?, now(), None)?;
+    }
     fs::create_dir_all(state)?;
     // Dashboard reports can be structurally valid yet disagree about the
     // active period. Withdraw the complete source in the same transaction,
