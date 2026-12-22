@@ -99,7 +99,11 @@ def fetch():
         size = response.length
         require(size is None or 0 < size <= MAX_BYTES)
         raw = response.read(MAX_BYTES + 1)
-        require(size is None or len(raw) == size)
+        if size is not None and len(raw) != size:
+            # A bounded read returns early without an error when the server hangs up.
+            raise QuotaError(
+                "The quota response was cut short. Check your connection and try again."
+            )
         return raw
     finally:
         connection.close()

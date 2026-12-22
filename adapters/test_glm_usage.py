@@ -356,6 +356,15 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), "--fetch")
         self.assertEqual(self.connection.close.call_count, 8)
 
+    def test_connection_closed_mid_response_says_it_was_cut_short(self):
+        data = envelope(SHORT, WEEK)
+        self.response.length = len(json.dumps(data).encode()) + 1
+        for windows in (False, True):
+            with self.subTest(windows=windows), patch.object(glm_usage, "WINDOWS", windows):
+                self.invoke(data, "--fetch", *MAPS, reason="cut short")
+        self.assertEqual(self.connection.request.call_count, 2)
+        self.assertEqual(self.connection.close.call_count, 2)
+
     def test_isolated_cli_stdin_display(self):
         snapshot = envelope(dict(SHORT, nextResetTime=None))
         child = subprocess.run(
