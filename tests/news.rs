@@ -846,6 +846,28 @@ fn reverting_an_edit_does_not_make_a_read_entry_unread() {
 }
 
 #[test]
+fn an_unknown_finding_is_named_before_the_first_check() {
+    let improve = [
+        "news",
+        "improve",
+        "none",
+        "--mission",
+        "improve.json",
+        "--test-file",
+        "check.py",
+    ];
+    for args in [&["news", "dismiss", "none"][..], &improve[..]] {
+        // Each command has to meet a factory that has never run anything.
+        let f = Factory::new();
+        assert!(!f.root().join(".spool").exists());
+        let out = f.run(args);
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("finding not found"), "{args:?}: {err}");
+    }
+}
+
+#[test]
 fn a_reading_with_an_uppercase_web_link_is_refused() {
     let f = Factory::new();
     f.arrive(&[("ollama", "v0.40", "A flag.")]);

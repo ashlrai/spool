@@ -694,6 +694,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
 }
 
 fn improve(pool: &Pool, state: &Path, id: &str, with: &Template) -> Result<Value> {
+    fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
     let mut news = News::load(state)?;
     let f = news
@@ -782,6 +783,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         } => read(pool, state, &resource, &permissions),
         Action::Improve { id, with } => improve(pool, state, &id, &with),
         Action::Dismiss { id } => {
+            fs::create_dir_all(state)?;
             let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
             let mut news = News::load(state)?;
             let f = news.findings.iter_mut().find(|f| f.id == id);
