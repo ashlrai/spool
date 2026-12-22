@@ -969,10 +969,8 @@ impl Queue<'_> {
         ensure!(self.idle(&e)?, "its agent may still work");
         // A shift can die between the end of a run and its receipt.
         ensure!(
-            retry
-                || e.status != Status::Running
-                || self.record(&e).is_none_or(|rec| rec.status != "verified"),
-            "its change is verified already, the next shift records it"
+            retry || e.status != Status::Running || self.record(&e).is_none_or(|rec| rec.open()),
+            "its run has ended already, the next shift records it"
         );
         if !retry {
             return Ok(serde_json::to_value(self.give_up(&e, None)?)?);
