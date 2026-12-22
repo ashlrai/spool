@@ -90,7 +90,7 @@ impl Lab {
             assert!(out.stdout.is_empty());
             let error = String::from_utf8(out.stderr).unwrap();
             assert!(!error.contains("PRIVATE_") && !error.contains("CASE_"));
-            Value::Null
+            Value::String(error)
         } else {
             assert!(out.stderr.is_empty());
             serde_json::from_slice(&out.stdout).unwrap()
@@ -230,6 +230,35 @@ fn a_changed_verification_receipt_cannot_label_a_new_review_verified() {
     t.with_pin("patch", pin, 2);
     let row = t.row();
     t.with_pin("close", row["close_sha256"].as_str().unwrap(), 0);
+    t.clean();
+}
+
+#[test]
+fn an_interrupted_check_says_to_wait_or_close() {
+    let t = Lab::new();
+    t.stage("CASE_CORRECT\n");
+    let state = t.path(".spool/team").join(&t.scope).join("state.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    data["proposals"]["sample"]["status"] = json!("checking");
+    data["proposals"]["sample"]["review_sha256"] = json!("a".repeat(64));
+    fs::write(state, data.to_string()).unwrap();
+    let review = t.proposal(REVIEW, None, 2);
+    let verify = t.with_pin("verify", &"b".repeat(64), 2);
+    let patch = t.with_pin("patch", &"b".repeat(64), 2);
+    let assert_next = |err: &Value| {
+        let text = err.as_str().unwrap();
+        assert!(text.contains("a check is in progress"), "{text}");
+        assert!(text.contains("close this proposal if it stopped"), "{text}");
+    };
+    assert_next(&review);
+    assert_next(&verify);
+    assert_next(&patch);
+    let row = t.row();
+    assert_eq!(row["status"], "checking");
+    assert_eq!(
+        t.with_pin("close", row["close_sha256"].as_str().unwrap(), 0)["status"],
+        "closed"
+    );
     t.clean();
 }
 

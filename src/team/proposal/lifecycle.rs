@@ -288,6 +288,10 @@ impl Hub<'_> {
         let p = original.proposals.get(id).context("unknown proposal")?;
         let offer = assigned(&original, id, &p.agent)?;
         ensure!(
+            p.status != Status::Checking,
+            "a check is in progress; wait, or close this proposal if it stopped"
+        );
+        ensure!(
             ready.contains(&p.status),
             "no submission ready for this step"
         );
