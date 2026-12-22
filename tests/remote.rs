@@ -1027,6 +1027,12 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     assert!(noted.contains("Noted. The next agent call on fix-auth"));
     let notes = factory.json(&["queue", "notes", "fix-auth"]);
     assert_eq!(notes["notes"][0]["text"], "Keep the newline on GitHub");
+    // A note may start on the line below the job. It asks no agent.
+    let noted = chat.ask("note fix-auth\nLeave the tests alone");
+    assert!(noted.contains("Noted. The next agent call on fix-auth"));
+    let notes = factory.json(&["queue", "notes", "fix-auth"]);
+    assert!(notes.to_string().contains("Leave the tests alone"));
+    assert!(!factory.root().join("goals").exists());
     assert!(chat.ask("pause").contains("Paused"));
     assert!(chat.ask("status").contains("is paused"));
     assert_eq!(chat.ask("resume"), "Resumed");

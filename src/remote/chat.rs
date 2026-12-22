@@ -604,11 +604,16 @@ fn order(text: &str) -> Order {
         ["stop"] => Order::Control("checkpoint"),
         ["cancel", _] => Order::Job("cancel", written[1].into()),
         ["retry", _] => Order::Job("retry", written[1].into()),
-        ["note", _, _, ..] => {
-            // The note keeps its own spacing and every later line.
+        ["note", _, ..] => {
+            // The note keeps its own spacing and every later line. It may
+            // start on one.
             let rest = text.trim().trim_start_matches('/').trim_start()[4..].trim_start();
             let (id, note) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            Order::Note(id.into(), note.trim().into())
+            if note.trim().is_empty() {
+                Order::Ask
+            } else {
+                Order::Note(id.into(), note.trim().into())
+            }
         }
         ["mute"] => Order::Mute(true),
         ["unmute"] => Order::Mute(false),
@@ -1221,6 +1226,11 @@ mod tests {
             ("should I cancel fix-auth?", Order::Ask),
             ("cancel", Order::Ask),
             ("note", Order::Ask),
+            ("note fix-auth", Order::Ask),
+            (
+                "note fix-auth\nkeep it",
+                Order::Note("fix-auth".into(), "keep it".into()),
+            ),
             ("what is the status of fix-auth", Order::Ask),
             ("", Order::Ask),
         ] {
