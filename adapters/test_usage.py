@@ -515,6 +515,10 @@ time.sleep(10)
         bucket["remaining_fraction"] = 0
         self.check(data, *GOOGLE, short=0)
 
+    def test_rfc3339_lowercase_designator_keeps_the_utc_instant(self):
+        bucket = {"remaining_fraction": 1, "reset_time": STAMP[:-1].lower() + "z"}
+        self.check({"quota": {"bucket": bucket}}, *GOOGLE, short=10000)
+
     def test_agy_exact_named_group_and_window(self):
         data = agy()
         self.check(data, *AGY, "--map", "weekly=week", short=9876, week=100)
