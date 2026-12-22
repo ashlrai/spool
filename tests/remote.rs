@@ -322,6 +322,7 @@ fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
     for path in [
         "/",
         "/app.js",
+        "/markdown.mjs",
         "/app.css",
         "/app.webmanifest",
         "/spool.svg",
@@ -346,6 +347,156 @@ fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
         .map(|_| TcpStream::connect(("127.0.0.1", factory.port)).unwrap())
         .collect();
     assert_eq!(factory.get("/api/state", "").0, 401);
+}
+
+#[test]
+fn a_phone_sees_every_plan_and_computer_and_why_a_reading_is_missing() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let pool = factory.root().join("pool.json");
+    let mut plans: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    let mut worker = plans["resources"]["solo"].clone();
+    for (id, group) in [
+        ("codex", "openai"),
+        ("claude", "anthropic"),
+        ("grok", "xai"),
+    ] {
+        worker["group"] = json!(group);
+        plans["resources"][id] = worker.clone();
+        plans["groups"][group] =
+            json!({"billing":"subscription","slots":1,"limit":400,"windows":[]});
+    }
+    plans["resources"]["grok"]["host"] = json!("studio");
+    let meter = json!({"kind":"observed","limit":100,"max_age_seconds":1});
+    plans["windows"] = json!({"codex-primary":meter,"claude-week":meter});
+    plans["groups"]["openai"]["windows"] = json!(["codex-primary"]);
+    plans["groups"]["anthropic"]["windows"] = json!(["claude-week"]);
+    plans["collectors"] = json!({"codex":{"command":["false"],"windows":["codex-primary"]}});
+    fs::write(&pool, plans.to_string()).unwrap();
+    // One plan was read a moment too long ago. The other one never was.
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let mut observe = factory
+        .command(&["observe"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let read = json!({"claude-week":{"remaining_bps":2800,"reset_at":at + 90_000}});
+    let read = json!({"version":1,"observed_at":at,"windows":read});
+    write!(observe.stdin.take().unwrap(), "{read}").unwrap();
+    assert!(observe.wait().unwrap().success());
+    let hash = factory.json(&["status"])["pool_sha256"].clone();
+    let sample = json!({"version":1,"platform":"macos","observed_at":at,"sample_ms":250,"cpu_threads":8,
+        "cpu_busy_bps":1200,"ram_total_bytes":64,"ram_available_bytes":32,"disk_total_bytes":900,
+        "disk_free_bytes":500,"pressure":"normal","memory_pressure":"normal"});
+    let samples = json!({"machines":{"local":{"scan_failed":false,"trend":[sample]}}});
+    let kept = factory.root().join(".spool/inventory");
+    fs::create_dir_all(&kept).unwrap();
+    let file = kept.join(format!("compute-{}.json", hash.as_str().unwrap()));
+    fs::write(&file, samples.to_string()).unwrap();
+    factory.until("old reading", || {
+        let row = &factory.get("/api/state", &token).1["allowances"]["claude-week"];
+        row["error"].is_string()
+    });
+
+    let (_, state) = factory.get("/api/state", &token);
+    let old = &state["allowances"]["claude-week"];
+    assert_eq!(old["observed_remaining_bps"], 2800);
+    assert_eq!(
+        (&old["observed_at"], &old["reads"]),
+        (&json!(at), &json!(false))
+    );
+    let never = &state["allowances"]["codex-primary"];
+    assert_eq!(
+        (&never["observed_at"], &never["reads"]),
+        (&Value::Null, &json!(true))
+    );
+    // A plan nobody can read is there too, with the limit it was given here.
+    assert_eq!(state["workers"]["grok"]["group"], "xai");
+    assert_eq!(state["workers"]["grok"]["peer"], "studio");
+    assert_eq!(state["groups"]["xai"]["remaining"], 400);
+    assert_eq!(state["computers"]["local"]["disk_free_bytes"], 500);
+    assert_eq!(state["computers"]["studio"], json!({"failed":false}));
+    let text = state.to_string();
+    assert!(!text.contains("worker.py") && !text.contains(factory.root().to_str().unwrap()));
+
+    // A damaged history of the computers does not take the page down.
+    fs::write(&file, "{").unwrap();
+    factory.until("page without samples", || {
+        let (status, state) = factory.get("/api/state", &token);
+        assert_eq!(status, 200);
+        state["computers"]["local"] == json!({"failed":false})
+    });
+}
+
+#[test]
+fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let improve = || factory.get("/api/state", &token).1["improve"].clone();
+    assert_eq!(improve(), Value::Null);
+
+    // The loop's own branch: one change went out and the next one waits.
+    let home = factory.root().join(".spool/improve/main");
+    fs::create_dir_all(home.join("tree")).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(home.join("tree"))
+            .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    for title in ["Start", "Keep the last line"] {
+        git(&["commit", "-q", "--allow-empty", "-m", title]);
+    }
+    let main = "refs/remotes/origin/main";
+    git(&["update-ref", main, "HEAD"]);
+    let out = git(&["rev-parse", "HEAD"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "Name a lost file"]);
+    let private = factory.root().to_str().unwrap();
+    let record = |there: &str| {
+        let delivery = json!({"stage":"checking","at":1,"commit":out,"number":7,"merged":1,"released":out,
+            "url":"https://github.com/acme/app/pull/7","why":private,"last":[out,5],"there":there});
+        let all = json!({"serial":2,"granted":4,"areas":{},"log":[],"delivery":delivery});
+        fs::write(home.join("progress.json"), all.to_string()).unwrap();
+    };
+    record(main);
+    factory.until("shipping", || improve().is_object());
+    let seen = improve();
+    let last = json!({"titles":["Keep the last line"],"at":5,"released":true});
+    assert_eq!(
+        (&seen["waits"], &seen["last"]),
+        (&json!(["Name a lost file"]), &last)
+    );
+    assert_eq!(
+        (&seen["running"], &seen["trouble"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(
+        (&seen["stage"], &seen["number"]),
+        (&json!("checking"), &json!(7))
+    );
+    // The reason can name a private path. It is only told that there is one.
+    assert!(!seen.to_string().contains(private));
+
+    let hold = |token: &str, on: bool| factory.post("/api/improve", token, json!({"paused":on}));
+    assert_eq!(hold("", true).0, 401);
+    assert_eq!(hold(&token, true), (200, json!({"paused":true})));
+    assert!(home.join("paused").exists());
+    assert_eq!(improve()["paused"], true);
+    assert_eq!(hold(&token, false).0, 200);
+    assert_eq!(improve()["paused"], false);
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    assert!(log.contains("\"improve-pause\"") && log.contains("\"improve-continue\""));
+
+    // A loop that keeps its changes to itself has no news for a phone.
+    record("");
+    factory.until("silence", || improve().is_null());
 }
 
 #[test]

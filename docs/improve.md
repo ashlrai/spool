@@ -98,7 +98,8 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
 Nobody is asked for approval. What stays is proof: the change's own test, a
 second opinion and the project's checks. Those are what keep a fast loop from
 building on something broken. To step in, close the pull request, push to its
-branch, or run `spool queue stop`.
+branch, or run `spool queue stop`. A [paired phone](phone.md) shows what was
+released last and what waits, and can pause the loop.
 
 It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 [account](vault.md#the-right-account-for-each-organization) you added for that
