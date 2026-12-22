@@ -548,6 +548,11 @@ fn a_rejected_recovery_window_is_named_on_the_command_line() {
     args.extend([flag, "week", flag, "week"]);
     let twice = text(&args);
     assert!(twice.contains("duplicate recovery window week"), "{twice}");
+    // An unattached collected window is named too.
+    f.pool["resources"]["a"]["windows"] = json!([]);
+    f.prepare("window", 1);
+    let unattached = text(&["queue", "work", "--all-in", "--live", flag, "week"]);
+    assert!(unattached.contains("window week has none"), "{unattached}");
     assert_eq!(f.calls(), "");
 }
 

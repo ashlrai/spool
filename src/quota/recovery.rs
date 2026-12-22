@@ -129,10 +129,10 @@ impl Policy {
         scopes
     }
 
-    fn subscriptions(pool: &Pool, accounts: &BTreeSet<&String>) -> Result<()> {
+    fn subscriptions(pool: &Pool, window: &str, accounts: &BTreeSet<&String>) -> Result<()> {
         ensure!(
             !accounts.is_empty(),
-            "recovery needs an attached subscription"
+            "recovery needs an attached subscription; window {window} has none"
         );
         for id in accounts {
             ensure!(
@@ -148,7 +148,11 @@ impl Policy {
     pub(crate) fn supported_windows(pool: &Pool) -> Vec<&String> {
         Self::scopes(pool)
             .into_iter()
-            .filter_map(|(id, accounts)| Self::subscriptions(pool, &accounts).is_ok().then_some(id))
+            .filter_map(|(id, accounts)| {
+                Self::subscriptions(pool, id, &accounts)
+                    .is_ok()
+                    .then_some(id)
+            })
             .collect()
     }
 
@@ -172,7 +176,7 @@ impl Policy {
                     format!("{need}, not {id}; available: {supported:?}")
                 }
             })?;
-            Self::subscriptions(pool, &accounts)?;
+            Self::subscriptions(pool, id, &accounts)?;
             groups.insert(id.clone(), accounts.into_iter().cloned().collect());
         }
         Ok(Self {
