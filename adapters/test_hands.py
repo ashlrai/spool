@@ -10,6 +10,7 @@ import time
 import unittest
 
 import storage
+from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
 
 WORKER = Path(__file__).with_name("worker.py")
@@ -49,8 +50,8 @@ class HandsTests(unittest.TestCase):
         self.repo.mkdir()
         self.bin = self.home / "bin"
         self.bin.mkdir()
-        for name in ("claude", "codex", "grok"):
-            (self.bin / name).write_text(AGENT.replace("PYTHON", sys.executable))
+        for name in ("claude", "codex", "grok", *["bwrap"] * (not LOCAL)):
+            (self.bin / name).write_text(NO_FENCE if name == "bwrap" else AGENT.replace("PYTHON", sys.executable))
             (self.bin / name).chmod(0o755)
         self.git("init", "-q")
         (self.repo / "sum.py").write_text("old\n")
@@ -63,7 +64,7 @@ class HandsTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, text=True).stdout
 
-    def start(self, do, agent="grok", role="writer", options=(), env={}, apps=None, **more):
+    def start(self, do, agent="grok", role="writer", options=(), env={}, apps=None, worker=WORKER, **more):
         request = dict(version=1, role=role, goal=f"Fix it. DO:{do}END", files={"sum.py": "a - b\n", "new.py": ""},
                        briefs=[], writable=["sum.py", "new.py"], feedback="", **more)
         env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g", **env)
@@ -72,7 +73,7 @@ class HandsTests(unittest.TestCase):
         seen = self.home / "seen.json"
         seen.unlink(missing_ok=True)
         done = subprocess.run(
-            [sys.executable, "-I", WORKER, agent, "--allow-remote", "--project", self.repo, *options],
+            [sys.executable, "-I", worker, agent, "--allow-remote", "--project", self.repo, *options],
             input=json.dumps(request), env=env, capture_output=True, text=True, timeout=60)
         self.seen = json.loads(seen.read_text()) if seen.exists() else None
         return done
@@ -134,6 +135,7 @@ class HandsTests(unittest.TestCase):
             for part in parts:
                 self.assertIn(part, " ".join(self.seen["argv"]))
             self.assertNotIn("apps", " ".join(self.seen["argv"]) + self.seen["said"])
+            self.assertNotIn('"run" tool', self.seen["said"])
             # Grok's windows can share a background service, which goes on after the call.
             self.assertEqual(self.seen["env"].get("GROK_SHARED_DAEMON"), "0" if agent == "grok" else None)
 
@@ -155,6 +157,65 @@ class HandsTests(unittest.TestCase):
         self.assertEqual(given, 'mcp_servers={apps={command="/opt/my spool",args=["--pool", "/a \\"b\\"/pool.json", '
                          f'"hands", "--worker", "w", "--in", "{room}", "serve"],default_tools_approval_mode="approve"}}}}')
         self.assertIn("--ignore-user-config", self.seen["argv"])
+
+    @unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
+    def test_a_shell_in_the_fence_stands_beside_the_agents_own_tools(self):
+        self.work("pathlib.Path('new.py').write_text('x')", "claude")
+        plain = self.seen["argv"]
+        use = """
+server = json.loads(argv[argv.index('--mcp-config') + 1])['mcpServers']['shell']
+command = 'echo made > new.py; cp new.py "$TMPDIR/picture"; cp new.py "$HOME/outside"; ls "$TMPDIR"'
+call = dict(jsonrpc='2.0', id=1, method='tools/call', params=dict(name='run', arguments=dict(command=command)))
+with subprocess.Popen([server['command'], *server['args']], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as shell:
+    print(json.dumps(call), file=shell.stdin, flush=True)
+    pathlib.Path(os.environ['HOME'], 'answer.json').write_text(shell.stdout.readline())
+"""
+        code, reply = self.work(use, "claude", options=("--shell",))
+        self.assertEqual((code, reply["edits"]), (0, {"new.py": "made\n"}))
+        self.assertIn("picture", json.loads((self.home / "answer.json").read_text())["result"]["content"][0]["text"])
+        self.assertEqual((self.home / "outside").exists(), not LOCAL)
+        # It is one more server. Nothing about the agent's own sandbox changes.
+        argv = self.seen["argv"]
+        at = argv.index("--mcp-config")
+        self.assertEqual(argv[at + 2:at + 4], ["--allowedTools", "mcp__shell"])
+        self.assertEqual(argv[:at] + argv[at + 4:], plain)
+        self.assertIn('Use the "run" tool', self.seen["said"])
+
+    @unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
+    def test_the_shell_and_the_apps_work_together(self):
+        do, apps = "pathlib.Path('new.py').write_text('x')", ["/opt/spool", "hands"]
+        for agent in "claude", "codex":
+            with self.subTest(agent):
+                self.assertEqual(self.work(do, agent, apps=apps, options=("--shell", "--timeout", "700"))[0], 0)
+                argv, room, env = self.seen["argv"], self.seen["cwd"], self.seen["env"]
+                both = {"apps": [*apps, "--in", room, "serve"],
+                        "shell": [*FENCE, "--write", room, "--write", env["TMPDIR"], "--local", "--serve"]}
+                self.assertIn('The "apps" tools', self.seen["said"])
+                self.assertIn('Use the "run" tool', self.seen["said"])
+                if agent == "claude":
+                    told = {name: {"command": words[0], "args": words[1:], "alwaysLoad": True} for name, words in both.items()}
+                    self.assertEqual(json.loads(argv[argv.index("--mcp-config") + 1]), {"mcpServers": told})
+                    self.assertEqual(argv[argv.index("--allowedTools") + 1], "mcp__apps,mcp__shell")
+                    continue
+                given = next(word for word in argv if word.startswith("mcp_servers="))
+                told = ['%s={command=%s,args=%s,default_tools_approval_mode="approve"' % (name, json.dumps(words[0]), json.dumps(words[1:]))
+                        for name, words in both.items()]
+                start, names = given[:-2].split(",tool_timeout_sec=700,env_vars=")
+                self.assertEqual(start, "mcp_servers={" + "},".join(told))
+                # Names only, and none of a key.
+                self.assertLessEqual({"PATH", "TMPDIR", "RUSTFLAGS"}, set(json.loads(names)))
+                self.assertNotIn("XAI_API_KEY", names)
+
+    def test_without_its_fence_there_is_no_shell_and_no_agent(self):
+        alone = self.home / "worker.py"
+        shutil.copy(WORKER, alone)
+        done = self.start("pass", "claude", options=("--shell",), worker=alone)
+        self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (68, "worker_stopped"))
+        self.assertIn("the fence does not start. It needs", done.stderr)
+        self.assertIsNone(self.seen)
+        for options, state in (("--shell",), "settings_missing"), ((), "cli_present"):
+            done = self.start("pass", "claude", options=(*options, "--probe"), worker=alone)
+            self.assertEqual(json.loads(done.stdout)["evidence"], state)
 
     def test_an_agent_that_cannot_be_given_only_apps_is_refused(self):
         self.assertEqual(self.work("pass", "grok", apps=["spool"]), (1, None))
@@ -267,6 +328,21 @@ pathlib.Path(os.environ['HOME'], 'lock.json').write_text(json.dumps([lock.read()
         brief = self.work(do, options=options)[1]["brief"]
         self.assertTrue(brief.endswith("\n\nAlso changed, but not kept: made.txt"), brief)
 
+    def test_a_carried_build_is_newer_than_the_files_it_was_made_from(self):
+        (self.repo / ".gitignore").write_text("built\n")
+        (self.repo / "sum.py").write_text("a - b\n")  # The request has the same text.
+        self.git("add", ".gitignore", "sum.py")
+        self.git("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "Second")
+        (self.repo / "built").write_text("x")
+        look = """
+names, made = ('.gitignore', 'sum.py', 'tool.py', 'new.py'), os.stat('built').st_mtime_ns
+pathlib.Path(os.environ['HOME'], 'older').write_text(' '.join(name for name in names if os.stat(name).st_mtime_ns <= made))
+pathlib.Path('new.py').write_text('x')
+"""
+        self.assertEqual(self.work(look, options=("--carry", "built"))[0], 0)
+        # The original has another tool.py by now, and new.py only the request.
+        self.assertEqual((self.home / "older").read_text(), ".gitignore sum.py")
+
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
         given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "SPOOL_KEYS": "2"}
         setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'
@@ -361,6 +437,10 @@ pathlib.Path(os.environ['HOME'], 'lock.json').write_text(json.dumps([lock.read()
             done = subprocess.run([sys.executable, "-I", WORKER, "grok", "--allow-remote", *options],
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr), (1, "--setup and --carry need --project\n"))
+        for agent, *project in ("claude",), ("codex",), ("grok", "--project", str(self.repo)):
+            done = subprocess.run([sys.executable, "-I", WORKER, agent, "--allow-remote", "--shell", *project],
+                                  input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stderr), (1, "--shell needs --project with Claude Code or Codex\n"))
 
 
 def load_tests(loader, tests, pattern):
