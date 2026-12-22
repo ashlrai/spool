@@ -437,6 +437,27 @@ fn relay_names_a_member_that_cannot_take_it_and_says_what_to_pick() {
 }
 
 #[test]
+fn relay_names_a_source_that_is_not_a_slack_reply_and_says_where_to_look() {
+    let s = Workspace::new();
+    let (scope, _) = s.relay_source();
+    for source in ["thread", "missing"] {
+        let args = format!("bus --expect-pool {scope} relay --source {source} --agent qa");
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(s.0.path())
+            .args(args.split_ascii_whitespace())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let message =
+            format!("{source} is not a confirmed Slack reply, see team inbox --agent operator");
+        assert!(stderr.contains(&message), "{stderr}");
+    }
+    assert_eq!(s.ok("team inbox --agent qa")["total"], 0);
+}
+
+#[test]
 fn relay_rejects_reserved_names_and_damaged_source_or_copy() {
     let s = Workspace::new();
     let (scope, source) = s.relay_source();
