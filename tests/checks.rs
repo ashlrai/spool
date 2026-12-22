@@ -147,6 +147,18 @@ fn a_check_cannot_pass_on_files_nobody_said_it_uses() {
 }
 
 #[test]
+fn a_failure_that_had_every_file_is_tried_only_once_more() {
+    let repo = Repo::new(each(), &[("one.sh", "echo 1\n")]);
+    let runs = repo.0.path().join("runs");
+    let text = format!("echo ran >> {}\nsh one.sh\nexit 1\n", runs.display());
+    repo.write("test_one.sh", &text);
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok, "{said}");
+    // The first try, and the last with nothing beside it.
+    assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 2);
+}
+
+#[test]
 fn a_flaky_pass_is_reported_and_has_to_be_earned_again() {
     let repo = Repo::new(
         json!([{"id":"flaky","run":["sh","flaky.sh"],"needs":["*.sh"]}]),
