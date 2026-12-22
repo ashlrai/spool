@@ -460,6 +460,29 @@ fn failed_refresh_blocks_cached_capacity_until_recovery_and_allows_local_fallbac
 }
 
 #[test]
+fn usage_table_names_a_failed_collector() {
+    let f = Fixture::new();
+    f.usage(); // Writes pool.json.
+    for (mode, code) in [("offline", 1), ("ok", 0)] {
+        f.mode(mode);
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.dir.path())
+            .args(["usage", "--refresh", "--table"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{stdout} {stderr}");
+        assert_eq!(
+            stdout.contains("Collector provider failed. No new readings from it."),
+            code == 1,
+            "{stdout}"
+        );
+        assert!(!stdout.contains("PRIVATE_"), "leaked collector data");
+    }
+}
+
+#[test]
 fn collector_must_return_exactly_its_own_fresh_valid_readings() {
     let f = Fixture::new();
     // The stale sample is younger than max_age_seconds but predates this poll.

@@ -197,6 +197,13 @@ pub fn table(report: &Value) -> String {
             }
         }
     }
+    if let Some(collectors) = report["collectors"].as_object() {
+        for (id, ok) in collectors {
+            if *ok == false {
+                write!(text, "\nCollector {id} failed. No new readings from it.").unwrap();
+            }
+        }
+    }
     if let Some(pace) = report.get("pace").filter(|p| p.is_object()) {
         pace_table(&mut text, pace, now);
     }
