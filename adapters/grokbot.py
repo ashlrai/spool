@@ -6,6 +6,7 @@ The public packet has only scoped opaque member IDs and explicit relationships.
 """
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -79,7 +80,8 @@ def observe():
             print("roster reader found no Apple developer tools; run xcode-select --install, then retry",
                   file=sys.stderr)
             return empty("unsupported")
-        with SWIFT.open("rb") as helper:
+        # The path may have become a link during the tools check. Never run its target.
+        with open(SWIFT, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW)) as helper:
             result = subprocess.run(["/usr/bin/swift", "-"], stdin=helper, stdout=subprocess.PIPE,
                                     timeout=25, check=True, **options)
         return validate(result.stdout, int(time.time()))
