@@ -67,10 +67,16 @@ impl Feedback {
                 );
                 // A cut object would look like the whole previous edit.
                 if writer.len() > LIMIT {
+                    let short = "Previous proposal failed. Try a different edit. \
+                                 Previous edits were too long to include.";
                     writer = format!(
-                        "Previous proposal failed. Try a different edit. Previous edits were too long to include. Files edited: {}",
+                        "{short} Files edited: {}",
                         serde_json::to_string(&edits.keys().collect::<Vec<_>>())?
                     );
+                    // A cut list would look like all the edited files.
+                    if writer.len() > LIMIT {
+                        writer = short.into();
+                    }
                 }
                 Self {
                     reader: "Previous proposal failed. Try a different approach.".into(),
