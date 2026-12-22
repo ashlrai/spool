@@ -133,11 +133,13 @@ pub fn worker(
     };
     let work = Folder::new()?;
     let mut command = command(&argv, work.path(), &env)?;
+    // Its own folder also holds its temporary files, so it needs no second one.
+    work.lend(&mut command)?;
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }
     let Some(steps) = steps else {
-        return run(command, input, timeout_ms, limit);
+        return watch(command, input, timeout_ms, limit);
     };
     let (told, tells) = {
         let _turn = turn();
@@ -145,7 +147,7 @@ pub fn worker(
     };
     command.env(crate::trace::ASK, "1").stderr(tells);
     let all_read = crate::trace::record(told, steps, crate::trace::secrets(r));
-    let out = supervise(command, input, timeout_ms, limit);
+    let out = watch(command, input, timeout_ms, limit);
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.
     let _ = all_read.recv_timeout(std::time::Duration::from_secs(1));
@@ -305,6 +307,11 @@ fn supervise(mut command: Command, input: &[u8], timeout_ms: u64, limit: usize) 
     if let Some(folder) = &folder {
         folder.lend(&mut command)?;
     }
+    watch(command, input, timeout_ms, limit)
+}
+
+/// The caller has already lent the command a folder.
+fn watch(command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
     #[cfg(unix)]
     {
         unix::run(command, input, timeout_ms, limit)

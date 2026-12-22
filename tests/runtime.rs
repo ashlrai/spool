@@ -859,6 +859,33 @@ fn a_disappearing_allocation_can_resume_without_billing_the_lost_slot() {
     assert_eq!(receipt["units"], 1);
 }
 
+#[test]
+fn each_worker_call_and_probe_makes_only_one_folder() {
+    let mut p = Project::new();
+    // The worker counts the separate folders that Spool made for it.
+    let script = r#"
+        set -eu
+        cwd=$(pwd -P)
+        temp=$(cd "$TMPDIR" && pwd -P)
+        case "$temp/" in
+            "$cwd"/*) echo 1 >> "$1/folders" ;;
+            *) echo 2 >> "$1/folders" ;;
+        esac
+        if [ "${3-}" = --probe ]; then
+            printf '%s' "$2"
+        else
+            printf '%s' '{"brief":"fixed","edits":{"code":"new"}}'
+        fi"#;
+    p.pool["resources"]["a"]["probe"] = json!(true);
+    p.pool["resources"]["a"]["command"] = json!(["sh", "-c", script, "worker", p.root(), READY]);
+    p.out(&["run", "m.json", "--id", "test", "--live"], 0);
+    // Two probes and one dispatch.
+    assert_eq!(
+        fs::read_to_string(p.root().join("folders")).unwrap(),
+        "1\n1\n1\n"
+    );
+}
+
 /// Windows starts a program with 1 MB of stack.
 #[test]
 fn every_command_fits_the_smallest_stack() {
