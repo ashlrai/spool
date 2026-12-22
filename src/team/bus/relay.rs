@@ -104,7 +104,7 @@ fn review<'a>(team: &'a Team, revision: u64, source: &str, agent: &str) -> Resul
     let (original, thread) = delivery::confirmed_inbound(team, source)?;
     ensure!(
         eligible(member, original),
-        "select a shared MCP member without a worker"
+        "{agent} cannot take relays, pick or import another mcp member without a worker"
     );
     let id = copy_id(team, source, agent)?;
     let existing = team.messages.get(&id);
