@@ -51,7 +51,8 @@ class SourceBuild:
         r"brand/spool-(?:mark\.svg|app-icon\.png)|"
         r"adapters/claude-usage/package(?:-lock)?\.json|bench/[^/]+\.py|bench/tasks/[^/]+\.json|"
         r"examples/(?:community/cases|discover/returns)\.json|"
-        r"desktop/src/.*\.(?:ts|tsx|css|mjs)|desktop/public/.*\.(?:svg|txt)|"
+        r"desktop/src/.*\.(?:ts|tsx|css|mjs|json)|desktop/public/.*\.(?:svg|txt)|"
+        r"desktop/src-tauri/icons/[^/]+\.png|"
         r"desktop/src-tauri/(?:src|examples)/.*\.rs)"
     )
     MAX = 32 * 1024 * 1024

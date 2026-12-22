@@ -40,6 +40,7 @@ class Trouble(Exception):
     def __init__(self, state, wait=15):
         super().__init__(state)
         self.wait = wait
+        self.rest = None
 
 
 def say(**row):
@@ -102,6 +103,18 @@ def pieces(text, size):
         text = text[cut:].lstrip()
     if text:
         yield text
+
+
+def post_pieces(text, size, post):
+    """Post each piece. A failure carries the text that was not sent yet."""
+    rest = text.strip()
+    for part in pieces(text, size):
+        try:
+            post(part)
+        except Trouble as e:
+            e.rest = rest
+            raise
+        rest = rest[len(part):].lstrip()
 
 
 class Telegram:
@@ -175,9 +188,9 @@ class Telegram:
         yield from found
 
     def send(self, chat, text, _reply):
-        for part in pieces(text, 4000):
-            self.api("sendMessage", chat_id=int(chat), text=part,
-                     link_preview_options={"is_disabled": True})
+        post_pieces(text, 4000, lambda part: self.api(
+            "sendMessage", chat_id=int(chat), text=part,
+            link_preview_options={"is_disabled": True}))
 
     def typing(self, chat):
         self.api("sendChatAction", chat_id=int(chat), action="typing")
@@ -227,9 +240,9 @@ class Discord:
                            text=m["content"], cursor=str(self.after))
 
     def send(self, chat, text, _reply):
-        for part in pieces(text, 1900):
-            self.api("POST", f"/channels/{chat}/messages",
-                     dict(content=part, allowed_mentions={"parse": []}, flags=4))
+        post_pieces(text, 1900, lambda part: self.api(
+            "POST", f"/channels/{chat}/messages",
+            dict(content=part, allowed_mentions={"parse": []}, flags=4)))
 
     def typing(self, chat):
         self.api("POST", f"/channels/{chat}/typing", {})
@@ -295,10 +308,12 @@ class Slack:
                            at=int(float(m["ts"])), text=text, cursor=self.after)
 
     def send(self, chat, text, _reply):
-        for part in pieces(text, 3500):
+        def post(part):
             part = part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             self.api("chat.postMessage", channel=chat, text=part, mrkdwn=False,
                      unfurl_links=False, unfurl_media=False)
+
+        post_pieces(text, 3500, post)
 
     def typing(self, _chat):
         pass
@@ -599,11 +614,12 @@ def deliver(link, row, ended):
         if confirm:
             confirm(row["ack"])
         return None
+    text = row.get("text")
     for _ in range(3):
         try:
             if row.get("typing"):
                 return link.typing(row["chat"])
-            return link.send(row["chat"], row["text"], row.get("reply") or "")
+            return link.send(row["chat"], text, row.get("reply") or "")
         except Trouble as e:
             # Sending twice is worse than not sending, so only a service
             # that said "later" is asked again.
@@ -611,6 +627,8 @@ def deliver(link, row, ended):
                 return None
             if ended.wait(e.wait):
                 return None
+            # Parts that already arrived are not sent again.
+            text = e.rest or text
         except STRANGE:
             return None
     return None

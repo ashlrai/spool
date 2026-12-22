@@ -145,10 +145,7 @@ impl Engine {
 
     fn prepare(&self, pool: Option<&Path>, args: &[&str], bare: bool) -> Result<Command> {
         let mut cmd = command(&self.0, args, pool.is_some_and(Path::is_absolute) && bare);
-        // One case that can be published, also when all of them are solved.
-        #[cfg(test)]
-        cmd.env("SPOOL_REOPEN_CASE", "alias-3");
-        // Nor may a test find the keys of the person who runs it.
+        // A test may not find the keys of the person who runs it.
         #[cfg(test)]
         if let Some(dir) = pool.and_then(Path::parent) {
             cmd.env("XDG_CONFIG_HOME", dir.join("config"));

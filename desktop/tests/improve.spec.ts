@@ -119,11 +119,11 @@ test('delivery follows the record from a pull request through a release',async({
     {job:'improve-main-mean-1',area:'mean',angle:'defect',at:1700000000,state:'landed',title:'Return zero for an empty list',by:'ann',judged_by:'bob',commit},
     {job:'improve-main-mean-2',area:'mean',angle:'failure',at:1700086400,state:'landed',title:'Say when the list is missing',by:'ann',judged_by:'bob',commit},
   ]
-  const save=(delivery:Record<string,unknown>)=>{
+  const save=(delivery:Record<string,unknown>,more={})=>{
     const dir=join(native.root,'.spool','improve','main')
     mkdirSync(dir,{recursive:true})
     writeFileSync(join(dir,'progress.json'),JSON.stringify({serial:1,granted:3,areas:{
-      mean:{source:'abc',next:1,tried:1,asked_at:1},spare:{source:'',next:0,tried:0,asked_at:0}},log,sound:'',delivery}))
+      mean:{source:'abc',next:1,tried:1,asked_at:1},spare:{source:'',next:0,tried:0,asked_at:0,missing:'src/gone.py'}},log,sound:'',delivery,...more}))
   }
   save({stage:'checking',at:1700086400,commit,asked:0,number:7,url:'https://github.com/acme/app/pull/7',merged:0})
   await native.load(page)
@@ -136,6 +136,7 @@ test('delivery follows the record from a pull request through a release',async({
   await expect(page.getByText('Add ship to improve.json')).toHaveCount(0)
   await expect(list(page,'Landed').first()).toContainText('Say when the list is missing') // The newest one.
   await expect(list(page,'Areas',/spare/)).toContainText('None yet')
+  await expect(list(page,'Areas',/spare/)).toContainText('Waits for src/gone.py')
   const best=list(page,'Areas',/mean/)
   await expect(best).toContainText('2 of 2')
   await expect(best.locator('.meterBar')).not.toHaveClass(/tight|urgent/) // Full is good here.
@@ -157,6 +158,11 @@ test('delivery follows the record from a pull request through a release',async({
   save({stage:'checking',at:1700086400,commit,asked:0,number:7,url:'https://github.com/acme/app/pull/7',why:'Linux has not answered.',merged:0})
   await refresh()
   await expect(field(page,'Checks')).toHaveText('Linux has not answered.')
+  const now=page.locator('.imNow')
+  await expect(now).not.toContainText('nothing lands')
+  save({stage:'idle',at:1700086400,commit,asked:0,merged:0},{trouble:'These checks fail without any new change, so nothing lands: unit'})
+  await refresh()
+  await expect(now).toContainText('so nothing lands: unit. It is tried again')
   save({stage:'failing',at:1700086400,commit,asked:0,number:7,url:'https://github.com/acme/app/pull/7',why:'Windows failed on GitHub',merged:0})
   await refresh()
   await expect(field(page,'Checks')).toHaveText('Windows failed on GitHub')

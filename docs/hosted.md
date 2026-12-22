@@ -5,8 +5,8 @@ four numbers. Two scripts can give one of them to an agent in the cloud of Grok 
 and check the answer on your computer. The agent gets the public text of the challenge and
 nothing of yours.
 
-Run them in a checkout of Spool, with an open one from the list in place of CHALLENGE. If
-all are covered, there is nothing to do here. This shows the request and contacts nobody:
+Run them in a checkout of Spool, with an open one from the list in place of CHALLENGE. This
+shows the request and contacts nobody:
 
 ```sh
 spool community list

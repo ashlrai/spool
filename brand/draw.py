@@ -3,7 +3,7 @@
 
 Standing up, the thread in front is an S. Lying down, it is the "oo" in the
 name. Run this after a change, so no file is ever an older drawing.
-Needs rsvg-convert for the app icon.
+Needs rsvg-convert for the app icon and the pictures in the menu bar.
 """
 import math
 from pathlib import Path
@@ -11,7 +11,7 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 DESKTOP = HERE.parent / "desktop"
-DYE, INK, WASH, LIGHT = "#3f4bd1", "#171a3d", "#a2afff", "#f2f4fa"
+DYE, INK, WASH, LIGHT, MID = "#3f4bd1", "#171a3d", "#a2afff", "#f2f4fa", "#5a68dd"
 TILE = f'<path fill="{DYE}" d="M128 6C28 6 6 28 6 128s22 122 122 122 122-22 122-122S228 6 128 6Z"/>'
 
 
@@ -75,13 +75,30 @@ def head(w, h):
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" fill="none" role="img" aria-label="Spool">'
 
 
+def png(path, svg):
+    subprocess.run(["rsvg-convert", "-o", str(path)], input=svg.encode(), check=True)
+
+
+def menu_bar():
+    """The mark lying down, at the size a menu bar shows on a sharp screen.
+
+    The dot says without a color that something waits for a person. A Mac takes
+    only the shape. Windows and Linux show this color, which is clear on a
+    light and on a dark bar.
+    """
+    loop = Loop(22, 22, 8, 19.8, lying=True).draw(5.2, MID, MID, 1.7, "o")
+    dot = f'<circle cx="39" cy="5" r="4.5" fill="{MID}"/>'
+    for name, sign in {"menu-bar": "", "menu-bar-waits": dot}.items():
+        png(DESKTOP / f"src-tauri/icons/{name}.png", head(44, 44) + loop + sign + "</svg>")
+
+
 def main():
     tile = TILE + mark(128, 128, "#fff", "#8f9bff")
     files = {
         "spool-mark.svg": head(256, 256) + tile + "</svg>\n",
         "spool-mark-mono.svg": head(104, 186) + mark(52, 93, INK, INK) + "</svg>\n",
     }
-    colors = {"": (INK, DYE, WASH), "-dark": (LIGHT, WASH, "#5a68dd"), "-mono": (INK, INK, INK)}
+    colors = {"": (INK, DYE, WASH), "-dark": (LIGHT, WASH, MID), "-mono": (INK, INK, INK)}
     for name, inks in colors.items():
         letters, width = word(*inks)
         files[f"spool-wordmark{name}.svg"] = head(width, 204) + letters + "</svg>\n"
@@ -95,7 +112,8 @@ def main():
     # macOS icons sit on a grid, where the tile takes 824 of 1024.
     icon = (f'<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">'
             f'<g transform="translate(79.7 79.7) scale(3.377)">{tile}</g></svg>')
-    subprocess.run(["rsvg-convert", "-o", str(HERE / "spool-app-icon.png")], input=icon.encode(), check=True)
+    png(HERE / "spool-app-icon.png", icon)
+    menu_bar()
 
 
 if __name__ == "__main__":

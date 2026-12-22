@@ -736,11 +736,10 @@ fn open_demo(app: &Bridge) -> Result<Value> {
     app.handle("", request(json!({"op":"demo","challenge":id})))
 }
 
-/// The engine opens one again for these tests, in a debug build.
 fn open_case(catalog: &Value) -> Result<String> {
     let mut rows = catalog["challenges"].as_array().unwrap().iter();
     let row = rows.find(|r| r["status"] == "open");
-    let row = row.context("Run npm run prepare:engine -- --debug")?;
+    let row = row.context("No open challenge")?;
     Ok(row["id"].as_str().unwrap().to_owned())
 }
 
@@ -769,12 +768,7 @@ fn public_demo_exports_a_checked_patch_without_a_workspace() -> Result<()> {
             env!("CARGO_MANIFEST_DIR"),
             "/../../examples/community/cases.json"
         ))
-        .lines()
-        .map(|line| match line.starts_with(&format!("  \"{id}\": ")) {
-            true => format!("  \"{id}\": null,\n"),
-            false => format!("{line}\n"),
-        })
-        .collect::<String>(),
+        .replace("\r\n", "\n"),
     )?;
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     assert!(
@@ -1190,5 +1184,50 @@ fn proposal_bridge_requires_native_files_and_an_exact_single_review() -> Result<
     );
     assert!(!root.path().join("closed.json").exists());
     assert_eq!(fs::read_to_string(item)?, "original\n");
+    Ok(())
+}
+
+#[test]
+fn the_menu_bar_lives_on_what_the_window_reads_and_reads_only_without_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let line = |app: &Bridge| app.glance().unwrap().rows[0].text.clone();
+    let later = |app: &Bridge| {
+        app.look.lock().unwrap().asked = Instant::now().checked_sub(glance::EVERY).unwrap();
+    };
+    assert_eq!(line(&app), "No factory is open");
+    let ws = local_workspace(root.path(), &app)?;
+    app.item.set(thread::current()).unwrap();
+    later(&app);
+    app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    // The thread that draws need not wait for its next look.
+    let started = Instant::now();
+    thread::park_timeout(Duration::from_secs(60));
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(!app.unattended());
+    // No engine answers now, so this is what the window read.
+    let engine = std::mem::replace(&mut app.engine, Engine(root.path().join("gone")));
+    assert_eq!(line(&app), "Nothing is running");
+    later(&app);
+    assert_eq!(line(&app), glance::LOST);
+    app.engine = engine;
+    later(&app);
+    assert_eq!(line(&app), "Nothing is running");
+    // Nobody else keeps the readings current now, except a shift.
+    assert!(app.unattended());
+    let shift = app.worker.lock().unwrap();
+    assert!(!app.unattended());
+    drop(shift);
+
+    // Turned off, it reads nothing.
+    app.handle("", Request::MenuBar { on: Some(false) })?;
+    later(&app);
+    assert_eq!(app.glance(), None);
+    assert!(!app.unattended());
+    assert!(app.look.lock().unwrap().asked.elapsed() >= glance::EVERY);
+    app.handle("", Request::MenuBar { on: Some(true) })?;
+    // Facts of a pool that changed since the person chose it are not shown.
+    fs::write(&ws.file, b"{}")?;
+    assert_eq!(line(&app), glance::LOST);
     Ok(())
 }

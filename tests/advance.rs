@@ -260,6 +260,36 @@ fn only_one_root_and_file_selection_can_cross_stages() {
 }
 
 #[test]
+fn a_spent_budget_does_not_repeat_the_checks() {
+    let d = Example::new();
+    let mut p = d.get("plan.json");
+    p["budget"] = json!(1);
+    let again = p["missions"][1].clone();
+    p["missions"].as_array_mut().unwrap().push(again);
+    d.set("plan.json", p);
+    d.advance();
+    assert_eq!(d.drain()["units"], 1);
+    assert_eq!(d.advance()["status"], "budget_exhausted");
+    // The fourth check really fails, so any recheck contradicts this record.
+    let path = ".spool/queue/plans/fix.json";
+    let mut history = d.get(path);
+    assert_eq!(history["promotions"][0]["passing"], json!([0, 2]));
+    history["promotions"][0]["passing"] = json!([0, 2, 3]);
+    d.set(path, history);
+    let rechecks = (0..3)
+        .filter(|_| {
+            let out = d
+                .cmd(&["advance", "plan.json", "--id", "fix"])
+                .output()
+                .unwrap();
+            !out.status.success()
+        })
+        .count();
+    assert_eq!(rechecks, 0);
+    assert_eq!(d.advance()["status"], "budget_exhausted");
+}
+
+#[test]
 fn missing_mission_root_names_the_missing_path() {
     let d = Example::new();
     let mut mission = d.get("balance.json");

@@ -179,6 +179,8 @@ class Linux:
             parts = line.split()
             if len(parts) == 2 and parts[0] in ("pswpin", "pswpout") and parts[1].isdigit():
                 counters[parts[0]] = pages(int(parts[1]), self.page)
+                if len(counters) == 2:
+                    break
         return cpu, counters.get("pswpin"), counters.get("pswpout")
 
     def memory(self):

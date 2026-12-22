@@ -82,6 +82,7 @@ One check for each of four languages:
 | `fix` | How to repair what it finds. |
 | `first` | A build that the whole group shares. It runs once, before the checks. |
 | `keep` | Folders to hold on to between runs, such as `target`. |
+| `from` | Another group whose build these checks use, such as the program in it. `needs` then lists only what they read themselves. |
 | `env` | Variables to pass on. Only `PATH` and a temp folder are there by themselves. |
 | `on` | The systems it is for: `linux`, `macos` or `windows`. |
 | `cores`, `seconds` | How many cores one of them keeps busy, and how long it may take. |
@@ -129,7 +130,8 @@ for by themselves, so splitting them is up to you.
 - **One build for all.** For tests that need a build, name it in `first` and the
   folder it fills in `keep`. A change to one test then runs that one, and a change
   to anything else in `needs` runs them all. Groups with the same `first`, `keep`
-  and `needs` share one build.
+  and `needs` share one build. A group that only uses what another one built names
+  that one in `from`, and lists in `needs` what it reads itself.
 
   ```json
   { "id": "tests", "each": "tests/{name}.rs", "needs": ["Cargo.*", "src/**", "tests/**"],

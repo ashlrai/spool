@@ -38,11 +38,13 @@ class SourceTests(unittest.TestCase):
 
     def test_everything_the_code_embeds_is_in_the_archive(self):
         root = Path(__file__).resolve().parents[1]
-        embeds = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"')
+        embeds = re.compile(r'include_(str|bytes|image)!\(\s*"([^"]+)"')
         names = set()
         for file in [*root.glob("src/**/*.rs"), *root.glob("desktop/src-tauri/src/**/*.rs")]:
-            for name in embeds.findall(file.read_text(encoding="utf-8")):
-                names.add((file.parent / name).resolve().relative_to(root).as_posix())
+            for kind, name in embeds.findall(file.read_text(encoding="utf-8")):
+                # Tauri looks for a picture from the folder of the manifest.
+                base = root / "desktop/src-tauri" if kind == "image" else file.parent
+                names.add((base / name).resolve().relative_to(root).as_posix())
         self.assertIn("adapters/worker.py", names)
         self.assertEqual([name for name in sorted(names) if not Builder.allowed(name)], [])
 

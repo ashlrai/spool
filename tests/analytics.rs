@@ -322,6 +322,23 @@ fn a_record_last_saved_before_the_window_is_not_read() {
 }
 
 #[test]
+fn only_a_record_with_a_call_in_the_window_looks_up_its_leader() {
+    let p = Fleet::new();
+    let midnight = p.now / DAY * DAY;
+    // Each lookup of a damaged marker adds one to the unreadable count.
+    for i in 0..4 {
+        let id = format!("run_{i}");
+        let at = if i == 0 { p.now } else { midnight - 1 };
+        let path = p.save(&id, &one(&id, &p.current, at));
+        fs::create_dir(path.join("lead.json")).unwrap();
+    }
+    let r = p.analytics(&["--days", "1"]);
+    assert_eq!(r["coverage"]["unreadable"], 1);
+    assert_eq!(r["coverage"]["records"], 3);
+    assert_eq!(r["workload"]["calls"], 0);
+}
+
+#[test]
 fn separates_leader_and_qualification_receipts_from_user_work() {
     let p = Fleet::new();
     let lead = p.save("team", &one("team", &p.current, p.now));

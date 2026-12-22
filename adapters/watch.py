@@ -143,6 +143,9 @@ class Mission:
                 )
             except subprocess.TimeoutExpired:
                 return None, 124
+            except BlockingIOError:
+                # The process limit is transient. No child started, so the next tick can retry.
+                return None, os.EX_TEMPFAIL
             finally:
                 pins.check()
             if result.returncode:

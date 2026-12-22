@@ -28,7 +28,7 @@ rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-tauri = { version = "2", features = [], optional = true }
+tauri = { version = "2", features = ["tray-icon"], optional = true }
 tempfile = "3"
 
 # A change should be tried in seconds. For a debugger, set

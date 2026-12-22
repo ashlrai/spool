@@ -11,13 +11,15 @@
 mod issues;
 mod ship;
 use super::{
-    tree::{Landing, Tree},
+    tree::{Tree, Trial},
     *,
 };
 use crate::{checks, transport};
 pub(super) use issues::unlinked;
 use std::{
     collections::BTreeSet,
+    sync::mpsc::{Receiver, channel},
+    thread::{JoinHandle, sleep, spawn},
     time::{Duration, Instant},
 };
 
@@ -58,6 +60,8 @@ const SIMPLIFY: &str = "simplify";
 const VERDICT: &str = "verdict.json";
 const DIFF: &str = "change.diff";
 const LOG: usize = 400;
+/// How long to wait when the checks fail without any new change.
+const RETRY: Duration = Duration::from_secs(300);
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -123,7 +127,7 @@ pub struct Program {
     /// Workers who may judge a change. Always on another account than its writer.
     #[serde(default)]
     judges: Vec<String>,
-    /// Changes in progress at once.
+    /// Changes being written or judged at once.
     #[serde(default = "backlog")]
     #[schemars(range(min = 1, max = 32))]
     backlog: usize,
@@ -284,10 +288,9 @@ struct Progress {
     /// The last commit known to pass every check.
     #[serde(default)]
     sound: String,
-    /// So many of those that wait to land failed together. Half of them go
-    /// next, until it is clear which one is the cause.
-    #[serde(default)]
-    suspects: usize,
+    /// Why nothing can land at the moment, whatever it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trouble: Option<String>,
     #[serde(default)]
     delivery: ship::Delivery,
     #[serde(default)]
@@ -305,6 +308,9 @@ struct Track {
     /// Waiting ideas. The operator's own come first.
     #[serde(default)]
     ideas: Vec<Idea>,
+    /// A file it names that the project does not have, or not yet.
+    #[serde(default)]
+    missing: Option<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -452,6 +458,18 @@ pub(super) fn title(brief: &str) -> String {
     line(first.trim().trim_end_matches('.'), 72)
 }
 
+/// Accepted changes while their checks run. That takes minutes, and everything
+/// else goes on meanwhile.
+struct Flight {
+    base: String,
+    /// The job behind each change, and the lines the project gains with it.
+    changes: Vec<(String, i64)>,
+    made: Vec<Option<String>>,
+    trial: JoinHandle<Result<Trial>>,
+    /// Closes when the trial is over.
+    over: Receiver<()>,
+}
+
 struct Round<'a> {
     q: &'a Queue<'a>,
     pool: &'a Pool,
@@ -459,6 +477,9 @@ struct Round<'a> {
     tree: Tree,
     dir: PathBuf,
     progress: Progress,
+    flight: Option<Flight>,
+    /// Nothing takes off before.
+    grounded: Option<Instant>,
 }
 
 impl Round<'_> {
@@ -472,18 +493,16 @@ impl Round<'_> {
         format!("{kind}-{name}-{area}-{}", self.progress.serial)
     }
 
-    fn source(&self, area: &Area) -> Result<String> {
+    /// What an area is made of, or the first of its files that is not there.
+    fn source(&self, area: &Area) -> Result<std::result::Result<String, String>> {
         let mut files = Map::new();
         for name in area.files.iter().chain(&area.tests) {
-            let text = fs::read_to_string(self.tree.dir.join(name)).with_context(|| {
-                format!(
-                    "area {} names a file that isn't in the last commit: {name}",
-                    area.id
-                )
-            })?;
+            let Ok(text) = fs::read_to_string(self.tree.dir.join(name)) else {
+                return Ok(Err(name.clone()));
+            };
             files.insert(name.clone(), text);
         }
-        hash(&files)
+        hash(&files).map(Ok)
     }
 
     /// Whether the budget has this much left after judging what is being written.
@@ -506,7 +525,9 @@ impl Round<'_> {
             .iter()
             .filter(|c| c.state.open())
             .collect();
-        if open.len() >= self.program.backlog {
+        // What only waits to land keeps nobody busy.
+        let out = open.iter().filter(|c| c.state != State::Landing);
+        if out.count() >= self.program.backlog {
             return Ok(None);
         }
         if !self.affords(u64::from(self.program.attempts) + 2) {
@@ -529,6 +550,15 @@ impl Round<'_> {
             }
             let source = self.source(area)?;
             let track = self.progress.areas.entry(area.id.clone()).or_default();
+            let missing = source.as_ref().err().cloned();
+            if let Some(name) = missing.as_ref().filter(|_| track.missing != missing) {
+                let id = &area.id;
+                eprintln!("area {id} waits for a file that the project does not have: {name}");
+            }
+            track.missing = missing;
+            let Ok(source) = source else {
+                continue;
+            };
             if track.source != source {
                 track.source = source;
                 track.tried = 0;
@@ -657,12 +687,14 @@ impl Round<'_> {
             SIMPLIFY => vec![],
             _ => area.tests.clone(),
         };
+        let mut read = area.read.clone();
+        read.retain(|name| self.tree.dir.join(name).is_file());
         let mission = Mission {
             version: 1,
             family: "improve".into(),
             goal: self.goal(next),
             root: self.tree.dir.clone(),
-            files: [&area.files[..], &area.tests, &area.read].concat(),
+            files: [&area.files[..], &area.tests, &read].concat(),
             writable: [&area.files[..], &tests].concat(),
             verify: area.test.clone(),
             verify_files: vec![],
@@ -932,22 +964,14 @@ impl Round<'_> {
         Ok(moved)
     }
 
-    /// What was accepted lands all at once, with one run of the checks.
-    fn land(&mut self) -> Result<bool> {
-        let log = self.progress.log.iter().enumerate();
-        let waiting = log.filter(|(_, c)| c.state == State::Landing);
-        let waiting: Vec<_> = waiting.map(|(index, _)| index).collect();
-        let most = match self.progress.suspects {
-            0 => waiting.len(),
-            some => some.div_ceil(2).min(waiting.len()),
-        };
-        let these = &waiting[..most];
-        if these.is_empty() {
-            return Ok(false);
+    /// Everything accepted so far takes off together, for one run of the checks.
+    fn depart(&mut self) -> Result<()> {
+        if self.grounded.is_some_and(|until| Instant::now() < until) {
+            return Ok(());
         }
-        let (mut changes, mut lines) = (vec![], vec![]);
-        for index in these {
-            let change = &self.progress.log[*index];
+        let (mut changes, mut patches) = (vec![], vec![]);
+        let waiting = self.progress.log.iter();
+        for change in waiting.filter(|c| c.state == State::Landing) {
             let entry = self.q.get(&change.job)?;
             let (before, after, brief) = self.q.verified(&entry)?;
             let message = format!(
@@ -965,40 +989,84 @@ impl Round<'_> {
                 change.job,
                 change.by.as_deref().unwrap_or("unknown"),
             );
-            changes.push((patch::diff(&before, &after)?, message));
+            patches.push((patch::diff(&before, &after)?, message));
             let size = |files| crate::prove::size(files).0 as i64;
-            lines.push(size(&after) - size(&before));
+            changes.push((change.job.clone(), size(&after) - size(&before)));
         }
-        let landing = self
-            .tree
-            .land(&changes, |commit| self.tree.failing(commit))?;
-        match landing {
-            Landing::Landed(made) => {
-                for ((index, commit), lines) in these.iter().zip(made).zip(lines) {
-                    let change = &mut self.progress.log[*index];
-                    change.state = State::Overtaken;
-                    if let Some(commit) = commit {
-                        self.progress.sound.clone_from(&commit);
-                        change.commit = Some(commit);
-                        change.lines = Some(lines);
-                        change.state = State::Landed;
-                    }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let (base, made) = (self.tree.head()?, self.tree.aside(&patches)?);
+        let (open, over) = channel::<()>();
+        let (tree, at, commits) = (self.tree.clone(), base.clone(), made.clone());
+        let trial = spawn(move || {
+            let _open = open;
+            tree.trial(&at, &commits)
+        });
+        self.flight = Some(Flight {
+            base,
+            changes,
+            made,
+            trial,
+            over,
+        });
+        Ok(())
+    }
+
+    /// Start checking what waits to land, or take in how that went. With
+    /// `wait` it stays until it knows.
+    fn land(&mut self, wait: bool) -> Result<bool> {
+        if self.flight.is_none() {
+            self.depart()?;
+        }
+        let over = |flight: &mut Flight| wait || flight.trial.is_finished();
+        let Some(flight) = self.flight.take_if(over) else {
+            return Ok(false);
+        };
+        let trial = flight.trial.join();
+        let trial = trial.map_err(|_| anyhow!("the checks of a landing ended early"))??;
+        if let (Trial::Passed, Some(last)) = (&trial, flight.made.iter().flatten().last()) {
+            self.tree.advance(&flight.base, last)?;
+            self.progress.sound.clone_from(last);
+        }
+        self.progress.trouble = None;
+        let rows = flight.changes.into_iter().zip(flight.made).enumerate();
+        for (index, ((job, lines), commit)) in rows {
+            let change = self.progress.log.iter_mut().find(|c| c.job == job);
+            let change = change.context("missing change")?;
+            match &trial {
+                Trial::Passed if commit.is_some() => {
+                    change.state = State::Landed;
+                    change.commit = commit;
+                    change.lines = Some(lines);
                 }
-                self.progress.suspects = self.progress.suspects.saturating_sub(these.len());
+                Trial::Passed => change.state = State::Overtaken,
+                Trial::Broke(first, failing) if *first == index => {
+                    change.state = State::Broke;
+                    let failing = failing.join(", ");
+                    change.why = Some(format!("these checks failed with it: {failing}"));
+                }
+                _ => {}
             }
-            Landing::Broke(failing) if these.len() == 1 => {
-                let change = &mut self.progress.log[these[0]];
-                change.state = State::Broke;
-                change.why = Some(format!(
-                    "these checks failed with it: {}",
-                    failing.join(", ")
-                ));
-                self.progress.suspects = 0;
-            }
-            Landing::Broke(_) => self.progress.suspects = these.len(),
+        }
+        if let Trial::Unsound(failing) = trial {
+            let failing = failing.join(", ");
+            let said =
+                format!("These checks fail without any new change, so nothing lands: {failing}");
+            eprintln!("{said}. Trying again in five minutes");
+            self.progress.trouble = Some(said);
+            self.grounded = Some(Instant::now() + RETRY);
         }
         self.save()?;
         Ok(true)
+    }
+
+    /// Nothing moved. The end of a landing ends the rest early.
+    fn rest(&self, time: Duration) {
+        match &self.flight {
+            Some(flight) => _ = flight.over.recv_timeout(time),
+            None => sleep(time),
+        }
     }
 
     /// With a check that already fails, every change would look like the cause.
@@ -1007,7 +1075,7 @@ impl Round<'_> {
         if self.progress.sound == head {
             return Ok(());
         }
-        let failing = self.tree.failing(&head)?;
+        let failing = self.tree.failing(&head, &[])?;
         ensure!(
             failing.is_empty(),
             "the project's last commit fails its own checks, so no change could pass them: {}. Run `spool check`",
@@ -1103,10 +1171,11 @@ fn view(
             "id":id, "angles_tried":t.tried, "angles":ANGLES.len(), "ideas":t.ideas.len(),
             "landed":progress.log.iter().filter(|c| c.area == *id && c.state == State::Landed).count(),
             "closed":progress.log.iter().filter(|c| c.area == *id && !c.state.open()).count(),
-            "resting":t.ideas.is_empty() && t.tried >= ANGLES.len(),
+            "missing":t.missing,
+            "resting":t.missing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len(),
         })).collect::<Vec<_>>(),
         "branch":program.map(|p| &p.branch), "delivery":progress.delivery.view(&tree),
-        "issues":progress.tracker.view(),
+        "issues":progress.tracker.view(), "trouble":progress.trouble,
     }))
 }
 
@@ -1182,6 +1251,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         progress: load(&dir)?,
         dir,
         program,
+        flight: None,
+        grounded: None,
     };
     if opts.plan {
         let mut next = vec![];
@@ -1237,8 +1308,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         while !queue.paused()? && !held && p.ask()?.is_some() {
             moved = true;
         }
-        moved |= p.land()?;
-        moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
+        let time_is_up = Instant::now() >= end;
+        moved |= p.land(time_is_up)?;
+        // A delivery can move the branch, so it goes between two landings.
+        if p.flight.is_none() {
+            moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
+        }
         // What the latest merges left out has not landed after all.
         let left = p.tree.left_out("-9")?;
         for change in &mut p.progress.log {
@@ -1257,7 +1332,6 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         let busy = p.progress.delivery.open()
             || p.progress.tracker.sorting()
             || p.progress.log.iter().any(|c| c.state.open());
-        let time_is_up = Instant::now() >= end;
         // With nothing left to do, the next issue can still come in.
         if !moved && !busy && !held && (time_is_up || p.program.issues.is_none()) {
             break "resting";
@@ -1267,9 +1341,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         if !moved {
             let rest = Duration::from_secs(opts.interval_seconds);
-            std::thread::sleep(rest.min(end.saturating_duration_since(Instant::now())));
+            p.rest(rest.min(end.saturating_duration_since(Instant::now())));
         }
     };
+    if p.flight.is_some() {
+        p.land(true)?;
+    }
     if status != "stopped" {
         ship::finish(&p.dir, &mut p.progress, &mut watch);
         // What landed last is not still being worked on.

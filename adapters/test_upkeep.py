@@ -294,6 +294,22 @@ class UpkeepTests(unittest.TestCase):
             ):
                 u.ensure_stopped(install, self.root)
 
+    def test_unsupported_tools_are_manual_without_a_process_scan(self):
+        def lookup(tool, _):
+            return u.Install(tool, "1.0.0", "app", u.MAC_APPS / (u.APPS[tool][0] + ".app"))
+
+        with (
+            patch.object(u, "discover", side_effect=lookup),
+            patch.object(u, "release", return_value="1.1.0"),
+            patch.object(u, "process_images", return_value=["/bin/sh"]) as scan,
+        ):
+            rows = self.cli("--check", "--tool", "chrome", "--tool", "chatgpt", "--tool", "lm-studio")
+        self.assertEqual(len(rows), 3)
+        for row in rows.values():
+            self.assertEqual((row["state"], row["detail"]), ("manual", "use_vendor_updater"))
+            self.assertEqual(row["available"], "1.1.0")
+        self.assertEqual(scan.call_count, 0)
+
     def test_process_starting_during_preflight_blocks_the_update(self):
         with (
             patch.object(u, "process_images", side_effect=[["/usr/bin/python3"], ["claude"]]),
