@@ -770,10 +770,9 @@ fn dotenv(line: &str) -> Option<(&str, &str)> {
     let line = line.trim();
     let line = line.strip_prefix("export ").unwrap_or(line);
     let (name, value) = line.split_once('=')?;
-    let value = value.trim();
     let quoted = ['"', '\'']
         .iter()
-        .find_map(|q| Some(value.strip_prefix(*q)?.split_once(*q)?.0));
+        .find_map(|q| Some(value.trim().strip_prefix(*q)?.split_once(*q)?.0));
     let value = quoted.unwrap_or_else(|| value.split(" #").next().unwrap_or_default().trim());
     Some((name.trim(), value))
 }
