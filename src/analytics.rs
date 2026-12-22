@@ -619,13 +619,6 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
         let result = (|| -> Result<bool> {
             let dir = runs.join(&id);
             ensure!(dir.symlink_metadata()?.is_dir());
-            let lead = match dir.join("lead.json").symlink_metadata() {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-                meta => {
-                    ensure!(meta?.is_file());
-                    true
-                }
-            };
             let file = queue::open_receipt(&dir.join("record.json"))?;
             bytes.clear();
             left -= size + 1;
@@ -634,6 +627,16 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             let receipt: Receipt = serde_json::from_slice(&bytes)?;
             let previous = receipt.pool_sha256 != report.pool_sha256;
             let calls = receipt.calls(&id, (!previous).then_some(pool))?;
+            let interval = report.since..=report.as_of;
+            // The marker only decides where calls in the window are counted.
+            let lead = calls.iter().any(|c| interval.contains(&c.at))
+                && match dir.join("lead.json").symlink_metadata() {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                    meta => {
+                        ensure!(meta?.is_file());
+                        true
+                    }
+                };
             Ok(report.include(calls, previous, lead, receipt.qualification(&control)))
         })();
         match result {
