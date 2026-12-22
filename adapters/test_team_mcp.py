@@ -314,6 +314,20 @@ print(json.dumps(packet))
         self.assertEqual(cmd, ["send", "--from", "alice", "--id", "r1", "--to", "bob", "--reply-to", "q1"])
         self.assertEqual(m.decode(body), {"text": "PRIVATE\n--pool"})
 
+    def test_send_cannot_use_a_relay_id_that_blocks_the_recipient(self):
+        self.native.contribute = True
+        relay = "relay-" + "f" * 48
+        with self.assertRaises(ValueError):
+            m.message({"id": relay, "from": "alice", "to": "bob", "at": 1, "text": "hi"}, "bob")
+        listing, refused = self.exchange(request(1, "tools/list"), call(2, "send", id=relay, to="bob", text="hi"))
+        self.assertTrue(refused["result"]["isError"])
+        self.native.call.assert_not_called()
+        [send] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_send"]
+        self.assertIn("reserved", send["description"])
+        allowed = self.exchange(call(3, "ack", id=relay),
+                                call(4, "send", id="answer", to="bob", reply_to=relay, text="hi"))
+        self.assertEqual([p["result"]["isError"] for p in allowed], [False] * 2)
+
     def test_refused_self_send_points_to_the_published_rule(self):
         self.native.contribute = True
         listing, refused = self.exchange(request(1, "tools/list"), call(2, "send", id="x", to="alice", text="hi"))
