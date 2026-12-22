@@ -498,6 +498,63 @@ fn a_failed_update_hold_clears_even_when_a_newer_release_is_available() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_held_update_is_checked_once_in_each_maintenance_pass() {
+    let f = Factory::new();
+    let page = |state: &str, installed: &str, available: &str| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        json!({"version":1,"observed_at":now,"platform":"linux","tools":{"claude":{
+            "current":installed,"available":available,"manager":"npm","state":state,"detail":"checked"}}})
+        .to_string()
+    };
+    let upkeep = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .arg("upkeep")
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        serde_json::from_slice::<Value>(&out.stdout).expect(&err)
+    };
+    f.json(&["upkeep", "configure", "--tool", "claude"]);
+    serve_changelog(f.root(), &page("failed", "1.9.0", "1.9.0"));
+    let failed = upkeep(&[
+        "apply",
+        "--tool",
+        "claude",
+        "--expect-current",
+        "1.9.0",
+        "--expect-available",
+        "1.10.0",
+    ]);
+    assert_eq!(failed["status"], "failed", "{failed}");
+
+    // From here on every run of the adapter leaves a line.
+    let runs = f.root().join("runs");
+    let pass = |page: &str| {
+        let script = format!(
+            "#!/bin/sh\necho run >> '{}'\necho '{page}'\n",
+            runs.display()
+        );
+        fs::write(f.root().join("python3"), script).unwrap();
+        let done = upkeep(&["maintain"]);
+        assert_eq!(done["status"], "complete", "{done}");
+        let count = fs::read_to_string(&runs).unwrap().lines().count();
+        let action = &done["last"]["updates"]["local"]["actions"][0];
+        (action["status"].clone(), count)
+    };
+    for n in 1..=3 {
+        let held = pass(&page("available", "1.9.0", "1.10.0"));
+        assert_eq!(held, (json!("held"), n));
+    }
+    // The same single check is enough to see that somebody repaired it.
+    let repaired = pass(&page("available", "1.10.0", "1.12.0"));
+    assert_eq!(repaired, (json!("observed"), 4));
+}
+
 #[test]
 fn a_worker_that_hides_its_model_server_is_named() {
     let f = Factory::new();

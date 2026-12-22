@@ -292,6 +292,7 @@ pub fn apply(
     tool: &str,
     current: &str,
     target: &str,
+    seen: Option<&Tool>,
 ) -> Result<Value> {
     fleet::allowed(pool, host)?;
     let tools = [tool.to_owned()];
@@ -315,9 +316,15 @@ pub fn apply(
         );
         if matches!(last.status.as_str(), "started" | "failed" | "unknown") {
             // Only fresh evidence that the exact target or a newer version is
-            // installed can clear an interrupted write.
-            let report = check(state, pool, host, &tools)?;
-            let row = &report.tools[tool];
+            // installed can clear an interrupted write. A maintenance pass
+            // has just seen it, so it does not ask the provider again.
+            let report;
+            let row = if let Some(row) = seen {
+                row
+            } else {
+                report = check(state, pool, host, &tools)?;
+                &report.tools[tool]
+            };
             let installed = row
                 .current
                 .as_deref()
