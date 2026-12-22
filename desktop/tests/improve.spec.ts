@@ -69,6 +69,10 @@ function field(page:Page,name:string){
   return page.locator('.imDelivery > div').filter({has:page.locator('dt',{hasText:new RegExp('^'+name+'$')})}).locator('dd')
 }
 
+function list(page:Page,name:string,text?:RegExp){
+  return page.getByRole('region',{name,exact:true}).getByRole('listitem').filter({hasText:text})
+}
+
 test('an untrusted pool asks for review before the loop can be steered',async({page,native})=>{
   createFleet(native.root)
   await native.load(page)
@@ -130,21 +134,22 @@ test('delivery follows the record from a pull request through a release',async({
   await expect(field(page,'Merged')).toHaveText('Not merged')
   await expect(field(page,'Released')).toHaveText('Not released')
   await expect(page.getByText('Add ship to improve.json')).toHaveCount(0)
-  await expect(page.getByRole('table',{name:'Landed'})).toContainText('Say when the list is missing')
-  await expect(page.getByRole('table',{name:'Areas'}).getByRole('row',{name:/spare/})).toContainText('None yet')
-  const best=page.getByRole('table',{name:'Areas'}).getByRole('row',{name:/mean/})
+  await expect(list(page,'Landed').first()).toContainText('Say when the list is missing') // The newest one.
+  await expect(list(page,'Areas',/spare/)).toContainText('None yet')
+  const best=list(page,'Areas',/mean/)
   await expect(best).toContainText('2 of 2')
   await expect(best.locator('.meterBar')).not.toHaveClass(/tight|urgent/) // Full is good here.
   const chart=page.getByRole('group',{name:'Landed changes over time'})
   const buttons=chart.getByRole('button')
-  await expect(buttons).toHaveCount(2)
-  const labels=await buttons.evaluateAll(all=>all.map(el=>el.getAttribute('aria-label')).sort())
-  expect(labels).toEqual(['2023-11-14, 1 landed','2023-11-15, 1 landed'])
-  await buttons.nth(1).focus()
+  // A day apart, and still by the hour. The hours between have an empty bar.
+  await expect(buttons).toHaveCount(25)
+  const counts=await buttons.evaluateAll(all=>all.map(el=>el.getAttribute('aria-label')!.split(', ').at(-1)))
+  expect(counts.filter(text=>text!=='0 landed')).toEqual(['1 landed','1 landed'])
+  await buttons.nth(24).focus()
   await page.keyboard.press('ArrowLeft')
-  await expect(buttons.nth(0)).toBeFocused()
+  await expect(buttons.nth(23)).toBeFocused()
   await page.keyboard.press('End')
-  await expect(buttons.nth(1)).toBeFocused()
+  await expect(buttons.nth(24)).toBeFocused()
   await page.keyboard.press('Home')
   await expect(buttons.nth(0)).toBeFocused()
   expect(await page.locator('main').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThan(3)
@@ -173,6 +178,38 @@ test('delivery follows the record from a pull request through a release',async({
   await expect(field(page,'Released')).toHaveText(released.slice(0,7))
 })
 
+test('a long record starts with the newest, and says what is under way and what waits',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust()
+  const tree=join(native.root,'.spool','improve','main','tree')
+  mkdirSync(tree,{recursive:true})
+  git(tree,'init','-q','-b','spool/improve')
+  const made=(title:string)=>git(tree,'commit','-q','--allow-empty','-m',title)
+  made('Start');made('Went out')
+  git(tree,'update-ref','refs/remotes/origin/main','HEAD')
+  made('Waits');made('Waits too')
+  const last=execFileSync('git',['rev-parse','HEAD~2'],{cwd:tree,encoding:'utf8'}).trim()
+  // Eleven, one every five hours, so more than two days.
+  const log=Array.from({length:11},(_,n)=>({job:'improve-main-mean-'+n,area:'mean',angle:'defect',at:1700000000+n*18000,state:'landed',title:'Change '+n,by:'ann',judged_by:'bob'}))
+  const open=[['writing','mean'],['writing','spare'],['judging','parse'],['landing','print']].map(([state,area],n)=>({job:'improve-main-'+area+'-'+(20+n),area,angle:'defect',at:1700300000,state}))
+  writeFileSync(join(tree,'..','progress.json'),JSON.stringify({serial:30,granted:3,areas:{},log:[...log,...open],sound:'',
+    delivery:{stage:'idle',at:1700000000,commit:last,asked:0,merged:1,last:[last,1700000000],there:'refs/remotes/origin/main'},
+    tracker:{issues:{12:{title:'Read a list',status:'In line for mean.',text:''}}}}))
+  await native.load(page)
+  await visit(page,'Improve')
+  const now=page.locator('.imNow')
+  await expect(now.locator('dl>div')).toHaveText(['Writing 2meanspare','In review 1parse','Landing 1print'])
+  await expect(page.getByRole('region',{name:'Delivery'})).toContainText('2 changes wait to go out. The last 1 went out')
+  await expect(page.getByRole('group',{name:'Landed changes over time'}).getByRole('button')).toHaveCount(3)
+  await expect(list(page,'Landed')).toHaveCount(8)
+  await expect(list(page,'Landed').first()).toContainText('Change 10')
+  await page.getByRole('button',{name:'Show all 11'}).click()
+  await expect(list(page,'Landed')).toHaveCount(11)
+  await page.getByRole('button',{name:'Show fewer'}).click()
+  await expect(list(page,'Landed')).toHaveCount(8)
+  await expect(page.getByRole('table',{name:'Issues'}).getByRole('row',{name:/#12/})).toContainText('In line for mean.')
+})
+
 test('a scripted loop shows what landed, what was refused, and takes an idea',async({page,native})=>{
   test.setTimeout(90_000)
   plant(native.root)
@@ -195,25 +232,23 @@ test('a scripted loop shows what landed, what was refused, and takes an idea',as
   await native.load(page)
   await visit(page,'Improve')
   await expect(page.locator('.imNow')).toHaveText('The loop is not running. Start it with spool improve run.')
-  const row=page.getByRole('table',{name:'Landed'}).getByRole('row').nth(1)
+  const row=list(page,'Landed').first()
   await expect(row).toContainText(landed.title)
   await expect(row).toContainText(landed.area)
-  await expect(row).toContainText(landed.by)
-  await expect(row).toContainText(landed.judged_by)
+  await expect(row).toContainText(new RegExp(`by ${landed.by}.*reviewed by ${landed.judged_by}`))
   await expect(row.locator('code')).toHaveText(landed.commit.slice(0,7))
   await expect(row.locator('code')).toHaveAttribute('title',landed.commit)
   await expect(row.locator('time')).toHaveAttribute('dateTime',new Date(landed.at*1000).toISOString())
-  await expect(page.getByRole('table',{name:'Refused'}).getByRole('row').nth(1)).toContainText(refused.why)
+  await expect(list(page,'Refused').first()).toContainText(refused.why)
   for(const area of status.areas){
     const rate=area.closed?`${area.landed} of ${area.closed}`:'None yet'
-    await expect(page.getByRole('table',{name:'Areas'}).getByRole('row',{name:new RegExp(area.id)})).toContainText(rate)
+    await expect(list(page,'Areas',new RegExp(area.id))).toContainText(rate)
   }
   for(const worker of status.workers){
-    await expect(page.getByRole('table',{name:'Workers'}).getByRole('row',{name:new RegExp(worker.id)})).toContainText(`${worker.landed} of ${worker.closed}`)
+    await expect(list(page,'Workers',new RegExp(worker.id))).toContainText(`${worker.landed} of ${worker.closed}`)
   }
-  const days=new Set(status.landings.map((item:{at:number})=>new Date(item.at*1000).toISOString().slice(0,10)))
   const chart=page.getByRole('group',{name:'Landed changes over time'})
-  await expect(chart.getByRole('button')).toHaveCount(days.size)
+  await expect(chart.getByRole('button')).toHaveCount(1)
   await expect(chart.getByRole('button').first()).toHaveAccessibleName(/1 landed/)
   const box=page.getByRole('region',{name:'Delivery'})
   await expect(box).toContainText('None yet')
