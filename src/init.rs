@@ -748,30 +748,21 @@ pub fn init(options: Options) -> Result<Value> {
     crate::meter::configure(&mut pool, &root.join("usage.py"), &track)?;
     let claude_cli = pool.collectors.contains_key("claude");
     let fable = pool.windows.contains_key("fable");
-    if claude_cli && connect.iter().any(|id| id == "opus") {
-        let mut worker = pool.resources["claude"].clone();
-        worker.command.extend(["--model".into(), "opus".into()]);
-        pool.resources.insert("opus".into(), worker);
-        pool.actions.insert(
-            "opus".into(),
-            Action {
-                writer: "opus".into(),
-                ..pool.actions["claude"].clone()
-            },
-        );
-    }
-    if claude_cli && fable {
-        let mut worker = pool.resources["claude"].clone();
-        worker.windows.push("fable".into());
-        worker.command.extend(["--model".into(), "fable".into()]);
-        pool.resources.insert("fable".into(), worker);
-        pool.actions.insert(
-            "fable".into(),
-            Action {
-                writer: "fable".into(),
-                ..pool.actions["claude"].clone()
-            },
-        );
+    for (id, wanted) in [
+        ("opus", connect.iter().any(|id| id == "opus")),
+        ("fable", fable),
+    ] {
+        if claude_cli && wanted {
+            let mut worker = pool.resources["claude"].clone();
+            if id == "fable" {
+                worker.windows.push(id.into());
+            }
+            worker.command.extend(["--model".into(), id.into()]);
+            pool.resources.insert(id.into(), worker);
+            let mut action = pool.actions["claude"].clone();
+            action.writer = id.into();
+            pool.actions.insert(id.into(), action);
+        }
     }
     if fable || !pool.groups["claude"].windows.is_empty() {
         // A general worker must not select Fable through the CLI default,
