@@ -511,6 +511,18 @@ class Integrations(unittest.TestCase):
             finally:
                 os.close(held)
 
+    @unittest.skipIf(os.name == "nt", "process groups are Unix only")
+    def test_helper_holding_the_output_does_not_lose_the_answer(self):
+        program = (
+            "import subprocess, sys\n"
+            "subprocess.Popen([sys.executable, '-I', '-S', '-c', 'import time; time.sleep(30)'])\n"
+            "print('done')\n"
+        )
+        with tempfile.TemporaryDirectory() as cwd:
+            command = [sys.executable, "-I", "-S", "-c", program]
+            raw = scan.run_cli(command, cwd, {}, scan.time.monotonic() + 5)
+        self.assertEqual(raw, b"done\n")
+
     def test_windows_only_allows_native_executables(self):
         with (
             patch("integrations.WINDOWS", True),

@@ -8,7 +8,7 @@ Single file so the Rust binary can supply it over stdin. Never echo provider
 diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 """
 
-from concurrent.futures import Future, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from contextlib import suppress
 import json
 import os
@@ -389,8 +389,14 @@ def run_cli(command, cwd, env, deadline, found=None):
             require(len(raw) <= LIMIT and child.wait(timeout=1) == 0)
             return raw
 
-    job = task(read)
+    job, exited = task(read), task(child.wait)
     try:
+        # A helper can hold the output open after its CLI has answered and exited.
+        timeout = max(0, deadline - time.monotonic())
+        wait([job, exited], timeout=timeout, return_when=FIRST_COMPLETED)
+        if not WINDOWS and exited.done() and not job.done():
+            with suppress(OSError):
+                os.killpg(child.pid, signal.SIGKILL)
         return job.result(timeout=max(0, deadline - time.monotonic()))
     finally:
         if child.poll() is None:
