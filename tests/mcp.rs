@@ -627,6 +627,20 @@ fn malformed_frames_are_bounded_and_the_next_ping_is_still_delivered() {
         assert!(response["id"].is_null());
         assert_eq!(response["error"]["code"], -32700);
     }
+    // A readable ID lets the client settle its refused request without waiting.
+    for (frame, id) in [
+        (
+            json!({"jsonrpc":"2.0","id":43,"method":"ping","trace":true}),
+            json!(43),
+        ),
+        (json!({"jsonrpc":"2.0","id":43,"result":{}}), Value::Null),
+    ] {
+        s.write(frame);
+        let raw = s.frames.recv_timeout(TIMEOUT).unwrap();
+        let response: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(response["id"], id);
+        assert_eq!(response["error"]["code"], -32600);
+    }
     assert_eq!(s.request(44, "ping", json!({}))["result"], json!({}));
     s.finish();
 }

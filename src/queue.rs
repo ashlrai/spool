@@ -629,15 +629,12 @@ impl Queue<'_> {
             &existing.identity == identity && existing.priority == priority,
             "ID belongs to a different submission"
         );
-        let mut v = if identity.team_sha256.is_some() {
-            self.view(
-                &existing,
-                &Ledger::load(self.state)?,
-                self.consumer_active()?,
-            )?
-        } else {
-            serde_json::to_value(existing)?
-        };
+        // A crash can leave the receipt behind its run and reservation.
+        let mut v = self.view(
+            &existing,
+            &Ledger::load(self.state)?,
+            self.consumer_active()?,
+        )?;
         v["duplicate"] = json!(true);
         v["accepted"] = json!(true);
         Ok(v)

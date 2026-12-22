@@ -52,7 +52,7 @@ pub struct Options {
     #[arg(long, requires = "expect")]
     install: bool,
     /// The review_sha256 from --check on this peer.
-    #[arg(long, requires = "install")]
+    #[arg(long, requires = "install", conflicts_with = "check")]
     expect: Option<String>,
     /// Refuse a changed pool before connecting.
     #[arg(long)]

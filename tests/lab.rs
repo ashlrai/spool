@@ -69,6 +69,26 @@ fn incomplete_panels_are_rejected_before_any_dispatch() {
 }
 
 #[test]
+fn a_task_that_already_passes_is_rejected_before_training_is_charged() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(run(root, false, 20, false).status.success());
+    let ledger = root.join(".spool/capacity.json");
+    let before = fs::read(&ledger).unwrap();
+    fs::write(root.join("test/answer"), "pass").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["experiment", "spec.json", "--out", "again"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("already passes"), "{err}");
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+    assert!(!root.join("again").exists());
+}
+
+#[test]
 fn paired_report_accounts_for_training_and_confirmation() {
     let root = tempfile::tempdir().unwrap();
     let out = run(root.path(), false, 4, false);

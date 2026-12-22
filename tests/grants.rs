@@ -303,6 +303,23 @@ fn withdrawal_preserves_the_prior_identity_until_a_fresh_complete_table() {
 }
 
 #[test]
+fn a_failed_poll_does_not_block_the_local_cap_that_replaces_its_window() {
+    let f = Fixture::new("subscription");
+    f.observe(f.at, f.first, 4100, None, true);
+    // The state after a first poll that failed: a block and no reading.
+    f.update(f.ledger(), |l| {
+        l["usage"] = json!({});
+        l["unavailable"] = json!(["credit"]);
+        l["failures"] = json!({"credit":{"at":f.at,"passive":false}});
+    });
+    assert_eq!(f.usage()["windows"]["credit"]["remaining"], 0);
+    f.update(f.temp.path().join("pool.json"), |p| {
+        p["windows"]["credit"] = json!({"kind":"monthly","limit":100});
+    });
+    assert_eq!(f.usage()["windows"]["credit"]["remaining"], 100);
+}
+
+#[test]
 #[cfg(unix)]
 fn official_table_shapes_bind_depletion_to_exact_denomination_and_account() {
     // Exercise the real normalizer in a fresh process without loading a

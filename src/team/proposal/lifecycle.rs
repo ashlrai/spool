@@ -204,6 +204,17 @@ impl Hub<'_> {
         expect: Option<&str>,
     ) -> Result<Value> {
         let before = get(self.pool, self.state)?;
+        // Never ask for a review of a packet that validate() must refuse.
+        ensure!(before.proposals.len() < 2048, "too many proposal receipts");
+        ensure!(
+            before
+                .proposals
+                .values()
+                .filter(|p| p.status != Status::Closed)
+                .count()
+                < 16,
+            "close an earlier proposal before sharing another"
+        );
         let (offer, pin) = Offer::create(self.pool, &before, path, target)?;
         let Some(expected) = expect else {
             return Ok(

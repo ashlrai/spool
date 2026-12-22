@@ -286,6 +286,40 @@ fn relabeling_a_message_or_an_agent_cannot_change_the_approved_files() {
 }
 
 #[test]
+fn a_full_pool_refuses_a_preview_that_could_never_be_shared() {
+    let t = Lab::new();
+    let preview = |id: &str, code: i32| {
+        t.proposal(
+            &["offer", "mission.json", "--id", id, "--agent", "peer"],
+            None,
+            code,
+        )
+    };
+    for n in 0..16 {
+        let id = format!("open{n}");
+        let offer = preview(&id, 0);
+        let pin = offer["offer_sha256"].as_str().unwrap();
+        t.get(&[
+            "offer",
+            "mission.json",
+            "--id",
+            &id,
+            "--agent",
+            "peer",
+            "--expect",
+            pin,
+        ]);
+    }
+    preview("extra", 2);
+    let row = t.row();
+    let id = row["id"].as_str().unwrap();
+    let pin = row["close_sha256"].as_str().unwrap();
+    t.get(&["close", "--id", id, "--expect", pin]);
+    assert!(preview("extra", 0)["offer_sha256"].is_string());
+    t.clean();
+}
+
+#[test]
 fn disabling_sharing_revokes_pending_packets_even_after_reenable() {
     let t = Lab::new();
     let review = t.stage("CASE_CORRECT\n");

@@ -209,6 +209,12 @@ fn preflight(
             task.id,
             choice.excluded
         );
+        // A passing source gives no evidence and would abort a paid panel.
+        ensure!(
+            !engine(pool, state, &offline, task).check(&task.files)?,
+            "task {} already passes",
+            task.id
+        );
     }
     let peak = pool
         .actions

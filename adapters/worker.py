@@ -690,6 +690,7 @@ def validate_usage(usage):
     for key in (
         "input_tokens", "output_tokens", "total_tokens", "prompt_tokens",
         "completion_tokens", "prompt_eval_count", "eval_count",
+        "cache_creation_input_tokens", "cache_read_input_tokens",
     ):
         if key in usage:
             require(type(usage[key]) is int and 0 <= usage[key] < 2**64, "invalid token usage")
@@ -704,7 +705,16 @@ def api_result(provider, data, *, strict=False):
         if strict:
             require(all(b["type"] in ("text", "thinking", "redacted_thinking") for b in data["content"]))
         content = "".join(block["text"] for block in data["content"] if block["type"] == "text")
-        return content, usage_total(data["usage"], "input_tokens", "output_tokens")
+        usage = data["usage"]
+        validate_usage(usage)
+        tokens = usage_total(usage, "input_tokens", "output_tokens")
+        if tokens is not None:
+            tokens += sum(
+                usage.get(name, 0)
+                for name in ("cache_creation_input_tokens", "cache_read_input_tokens")
+            )
+            require(tokens < 2**64, "invalid token usage")
+        return content, tokens
     if provider == "ollama":
         require(data["done"] is True and data.get("done_reason", "stop") == "stop")
         message = data["message"]
