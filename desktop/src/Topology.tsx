@@ -89,12 +89,14 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
   function say({column,rows}:Spot){
     const [row]=rows,mode=bestMode(rows),same=rows.filter(r=>r.mode===mode),all=same.length===rows.length
     const jobs=currentJobs(s).filter(j=>rows.some(r=>j.calling?.workers.includes(r.worker!)))
-    if(column===2)return {mode,state:'',text:''}
-    const state=!column&&mode!=='working'?'':all?stateOf(row):same.length+(slim?' ':' of '+rows.length+' ')+same[0].state.toLowerCase()
-    if(!column)return {mode,state,text:state?'':agents(rows.length)}
+    if(column===2)return {mode,state:'',brief:'',text:''}
+    const state=!column&&mode!=='working'?'':all?stateOf(row):same.length+' of '+rows.length+' '+same[0].state.toLowerCase()
+    // Two numbers do not fit on a card of a narrow map.
+    const brief=width<900?state.replace(/ of \d+/,''):state
+    if(!column)return {mode,state,brief,text:state?'':agents(rows.length)}
     const bad=rows.filter(r=>tones[r.mode]==='warn'&&r.mode!==mode)
     const left=row.left?.old||row.mode==='signin'?'':row.left?.share==null?row.left?.text??'No limit set':row.left.text+' left'
-    return {mode,state,bad,text:jobs.length>1?jobs.length+' jobs':jobs.length?jobName(jobs[0].id):rows.length===1?left:all?agents(rows.length):'',
+    return {mode,state,brief,bad,text:jobs.length>1?jobs.length+' jobs':jobs.length?jobName(jobs[0].id):rows.length===1?left:all?agents(rows.length):'',
       since:jobs.length===1?'for '+duration(s.as_of-jobs[0].calling!.at):''}
   }
   function keys(e:KeyboardEvent){
@@ -124,16 +126,16 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
         <button className="tpSpool" style={{top:mid}} onClick={onQueue} aria-label={'Spool, '+nextStatus(s).toLowerCase()+'. Open the queue'}>
           <Mark size={38}/><small>{nextStatus(s)}</small></button>
         {spots.map((n,i)=>{
-          const {mode,state,text,since,bad=[]}=say(n),on=new Set(n.rows.map(r=>r.host)),look=tally(bad)
+          const {mode,state,brief,text,since,bad=[]}=say(n),on=new Set(n.rows.map(r=>r.host)),look=tally(bad)
           const [first]=n.rows,own=first.kind==='local',Icon=n.column===2?Cpu:n.column===1?Box:n.name==='This computer'?Laptop:Server
           // A local server has no maker. The model it runs has one.
           const maker=n.column===2?brandKey(n.name)??(own?brandKey(first.mark):null):null
           return <button key={n.key} data-spot={i} tabIndex={i===Math.min(active,spots.length-1)?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded(n.rows)}
             style={{left:at(n).x,top:n.y,width:at(n).width}} aria-pressed={!!query&&query===n.query}
             aria-label={[n.name,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look].filter(Boolean).join(', ')}
-            title={[n.name,text,since,look].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
+            title={[n.name,state,text,since,look].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
             {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} size={20}/>:maker?<Brand id={maker} size={17}/>:<Icon size={17}/>}
-            <span><b>{n.name}</b>{(state||text)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{state}</em>}{text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
+            <span><b>{n.name}</b>{(state||text)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{brief}</em>}{text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
             {look&&<em className="warn"><CircleAlert size={12}/>{bad.length}</em>}
           </button>
         })}

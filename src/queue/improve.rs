@@ -17,7 +17,7 @@ use super::{
 use crate::{checks, transport};
 pub(super) use issues::unlinked;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::mpsc::{Receiver, channel},
     thread::{JoinHandle, sleep, spawn},
     time::{Duration, Instant},
@@ -288,6 +288,9 @@ struct Progress {
     granted: u64,
     areas: Map<Track>,
     log: Vec<Change>,
+    /// How many the log no longer has ended each way, and their lines.
+    #[serde(default)]
+    past: BTreeMap<State, (usize, i64)>,
     /// The last commit known to pass every check.
     #[serde(default)]
     sound: String,
@@ -337,7 +340,7 @@ struct Next {
     text: &'static str,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum State {
     Writing,
@@ -364,6 +367,7 @@ struct Change {
     job: String,
     area: String,
     angle: String,
+    /// When it came to this state.
     at: u64,
     state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -386,6 +390,13 @@ struct Change {
     /// Lines of code the project gained with it. Fewer than zero is good news.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lines: Option<i64>,
+}
+
+impl Change {
+    fn turn(&mut self, state: State) {
+        self.state = state;
+        self.at = now();
+    }
 }
 
 #[derive(Deserialize)]
@@ -802,7 +813,7 @@ impl Round<'_> {
         self.progress.log[index].title = Some(title(&brief));
         self.progress.log[index].by = Some(writer);
         if judges.is_empty() {
-            self.progress.log[index].state = State::Refused;
+            self.progress.log[index].turn(State::Refused);
             self.progress.log[index].why =
                 Some("No worker on another account could judge it.".into());
             return self.save();
@@ -849,7 +860,7 @@ impl Round<'_> {
             "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next.",
         );
         self.progress.log[index].judge = Some(job.clone());
-        self.progress.log[index].state = State::Judging;
+        self.progress.log[index].turn(State::Judging);
         self.question(job, "review", goal, files, form, judges)
     }
 
@@ -911,11 +922,11 @@ impl Round<'_> {
         let change = &mut self.progress.log[index];
         change.judged_by = entry.writer.clone();
         change.why = Some(line(&said.reason, 600));
-        change.state = if said.verdict == "land" {
+        change.turn(if said.verdict == "land" {
             State::Landing
         } else {
             State::Refused
-        };
+        });
         // One judge's remark can start the next round, but never crowd it out.
         if let Some(text) = said.next.map(|n| line(&n, 300)).filter(|n| n.len() > 20) {
             let ideas = &mut self.progress.areas.entry(area).or_default().ideas;
@@ -957,12 +968,12 @@ impl Round<'_> {
                 }
                 (state, _) => {
                     let change = &mut self.progress.log[index];
-                    change.state = if state == State::Writing {
-                        State::Nothing
+                    if state == State::Writing {
+                        change.turn(State::Nothing);
                     } else {
                         change.why = Some("Its review was never finished.".into());
-                        State::Refused
-                    };
+                        change.turn(State::Refused);
+                    }
                     self.save()?;
                 }
             }
@@ -1042,13 +1053,13 @@ impl Round<'_> {
             let change = change.context("missing change")?;
             match &trial {
                 Trial::Passed if commit.is_some() => {
-                    change.state = State::Landed;
+                    change.turn(State::Landed);
                     change.commit = commit;
                     change.lines = Some(lines);
                 }
-                Trial::Passed => change.state = State::Overtaken,
+                Trial::Passed => change.turn(State::Overtaken),
                 Trial::Broke(first, failing) if *first == index => {
-                    change.state = State::Broke;
+                    change.turn(State::Broke);
                     let failing = failing.join(", ");
                     change.why = Some(format!("these checks failed with it: {failing}"));
                 }
@@ -1137,7 +1148,10 @@ fn view(
     all: bool,
 ) -> Result<Value> {
     let log = &progress.log;
-    let count = |s: State| log.iter().filter(|c| c.state == s).count();
+    let past = |s: State| progress.past.get(&s).map_or(0, |(n, _)| *n);
+    let count = |s: State| past(s) + log.iter().filter(|c| c.state == s).count();
+    let lines = log.iter().filter_map(|c| c.lines);
+    let lines = lines.chain(progress.past.values().map(|(_, lines)| *lines));
     let mut recent: Vec<_> = log.iter().filter(|c| !c.state.open()).collect();
     let older = show::latest(&mut recent, |c| Some(c.at));
     recent.reverse();
@@ -1182,7 +1196,7 @@ fn view(
         "landed":count(State::Landed), "refused":count(State::Refused),
         "nothing":count(State::Nothing), "broke":count(State::Broke),
         "overtaken":count(State::Overtaken), "granted_units":progress.granted,
-        "lines":log.iter().filter_map(|c| c.lines).sum::<i64>(),
+        "lines":lines.sum::<i64>(),
         "open":log.iter().filter(|c| c.state.open()).map(row).collect::<Vec<_>>(),
         "recent":recent.into_iter().map(row).collect::<Vec<_>>(),
         "workers":workers.iter().map(|(id, (landed, closed))| json!({"id":id, "landed":landed, "closed":closed})).collect::<Vec<_>>(),
@@ -1364,7 +1378,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         let extra = p.progress.log.len().saturating_sub(LOG);
         if extra > 0 && p.progress.log[..extra].iter().all(|c| !c.state.open()) {
-            p.progress.log.drain(..extra);
+            for change in p.progress.log.drain(..extra) {
+                let (count, lines) = p.progress.past.entry(change.state).or_default();
+                *count += 1;
+                *lines += change.lines.unwrap_or(0);
+            }
         }
         p.save()?;
         if queue.stop_generation()? != generation {

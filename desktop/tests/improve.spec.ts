@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Page } from '@playwright/test'
-import { visit } from './app'
+import { soon, visit } from './app'
 import { createFleet, test } from './native'
 
 const python=process.platform==='win32'?'python':'python3'
@@ -69,6 +69,13 @@ function field(page:Page,name:string){
   return page.locator('.imDelivery > div').filter({has:page.locator('dt',{hasText:new RegExp('^'+name+'$')})}).locator('dd')
 }
 
+const step=(page:Page,name:string)=>page.getByRole('list',{name:'The way of a change'}).getByRole('listitem').filter({hasText:name})
+/** A record with these changes. More goes beside them. */
+function record(root:string,log:object[],more={}){
+  const dir=join(root,'.spool','improve','main')
+  mkdirSync(dir,{recursive:true})
+  writeFileSync(join(dir,'progress.json'),JSON.stringify({serial:30,granted:3,areas:{},log,sound:'',...more}))
+}
 function list(page:Page,name:string,text?:RegExp){
   return page.getByRole('region',{name,exact:true}).getByRole('listitem').filter({hasText:text})
 }
@@ -87,14 +94,19 @@ test('an empty record says how to start',async({page,native})=>{
   await native.trust()
   await native.load(page)
   await visit(page,'Improve')
-  await expect(page.getByText('improve.json')).toBeVisible()
-  await expect(page.getByText('spool improve run')).toBeVisible()
-  await expect(page.getByRole('button',{name:'Pause',exact:true})).toBeEnabled()
+  const empty=page.getByRole('main').locator('.empty')
+  await expect(empty).toContainText('improve.json beside the pool')
+  await expect(empty).toContainText('spool improve run improve.json')
+  // The app opens no browser, so a link is copied.
+  await page.getByRole('button',{name:'Copy link to an example'}).click()
+  await expect(page.locator('.toast')).toContainText('Copied')
+  await expect(page.getByRole('button',{name:'Pause',exact:true})).toHaveCount(0) // There is nothing to pause.
+  await expect(page.getByText('Until the loop runs, it waits here.')).toBeVisible()
   await page.getByLabel('Area',{exact:true}).fill('mean')
   await page.getByLabel('Idea').fill('Skip empty rows')
   await page.getByRole('button',{name:'Put this idea first'}).click()
   await expect(page.getByText('It goes first for mean.')).toBeVisible()
-  await expect(page.locator('.imNow')).toContainText('1 idea waiting')
+  await expect(page.getByRole('status').filter({hasText:'1 idea waits.'})).toContainText('The loop is not running')
   expect(native.cli('improve','status').waiting).toBe(1)
 })
 
@@ -119,69 +131,92 @@ test('delivery follows the record from a pull request through a release',async({
     {job:'improve-main-mean-1',area:'mean',angle:'defect',at:1700000000,state:'landed',title:'Return zero for an empty list',by:'ann',judged_by:'bob',commit},
     {job:'improve-main-mean-2',area:'mean',angle:'failure',at:1700086400,state:'landed',title:'Say when the list is missing',by:'ann',judged_by:'bob',commit},
   ]
-  const save=(delivery:Record<string,unknown>,more={})=>{
-    const dir=join(native.root,'.spool','improve','main')
-    mkdirSync(dir,{recursive:true})
-    writeFileSync(join(dir,'progress.json'),JSON.stringify({serial:1,granted:3,areas:{
-      mean:{source:'abc',next:1,tried:1,asked_at:1},spare:{source:'',next:0,tried:0,asked_at:0,missing:'src/gone.py'}},log,sound:'',delivery,...more}))
-  }
+  const save=(delivery:Record<string,unknown>,more={})=>record(native.root,log,{delivery,areas:{
+    mean:{source:'abc',next:1,tried:1,asked_at:1},spare:{source:'',next:0,tried:0,asked_at:0,missing:'src/gone.py'}},...more})
   save({stage:'checking',at:1700086400,commit,asked:0,number:7,url:'https://github.com/acme/app/pull/7',merged:0})
+  await page.clock.install()
   await native.load(page)
   await visit(page,'Improve')
-  const link=page.getByRole('link',{name:'Pull request 7'})
-  await expect(link).toHaveAttribute('href','https://github.com/acme/app/pull/7')
+  const link=page.getByRole('region',{name:'Delivery'}).getByRole('button',{name:'pull request 7'})
+  await expect(link).toHaveAttribute('title','Copy https://github.com/acme/app/pull/7')
   await expect(field(page,'Checks')).toHaveText('Running')
   await expect(field(page,'Merged')).toHaveText('Not merged')
   await expect(field(page,'Released')).toHaveText('Not released')
-  await expect(page.getByText('Add ship to improve.json')).toHaveCount(0)
+  await expect(page.getByRole('region',{name:'Delivery'})).not.toContainText('improve.json')
   await expect(list(page,'Landed').first()).toContainText('Say when the list is missing') // The newest one.
   await expect(list(page,'Areas',/spare/)).toContainText('None yet')
   await expect(list(page,'Areas',/spare/)).toContainText('Waits for src/gone.py')
   const best=list(page,'Areas',/mean/)
   await expect(best).toContainText('2 of 2')
   await expect(best.locator('.meterBar')).not.toHaveClass(/tight|urgent/) // Full is good here.
-  const chart=page.getByRole('group',{name:'Landed changes over time'})
-  const buttons=chart.getByRole('button')
-  // A day apart, and still by the hour. The hours between have an empty bar.
-  await expect(buttons).toHaveCount(25)
-  const counts=await buttons.evaluateAll(all=>all.map(el=>el.getAttribute('aria-label')!.split(', ').at(-1)))
-  expect(counts.filter(text=>text!=='0 landed')).toEqual(['1 landed','1 landed'])
-  await buttons.nth(24).focus()
-  await page.keyboard.press('ArrowLeft')
-  await expect(buttons.nth(23)).toBeFocused()
-  await page.keyboard.press('End')
-  await expect(buttons.nth(24)).toBeFocused()
-  await page.keyboard.press('Home')
-  await expect(buttons.nth(0)).toBeFocused()
+  // A day apart, and still by the hour. The hours between are empty.
+  const chart=page.getByRole('slider',{name:'Landed changes over time'})
+  await expect(chart).toHaveAttribute('aria-valuemax','25')
+  await expect(chart).toHaveAttribute('aria-valuetext',/, 1 landed$/)
+  await chart.press('ArrowLeft')
+  await expect(chart).toHaveAttribute('aria-valuetext',/, 0 landed$/)
+  await chart.press('Home')
+  await expect(chart).toHaveAttribute('aria-valuenow','1')
+  await expect(chart).toHaveAttribute('aria-valuetext',/, 1 landed$/)
+  await chart.press('End')
+  await expect(chart).toHaveAttribute('aria-valuenow','25')
   expect(await page.locator('main').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThan(3)
-  const refresh=()=>page.getByRole('button',{name:'Refresh improvement record'}).click()
-  save({stage:'checking',at:1700086400,commit,asked:0,number:7,url:'https://github.com/acme/app/pull/7',why:'Linux has not answered.',merged:0})
-  await refresh()
-  await expect(field(page,'Checks')).toHaveText('Linux has not answered.')
-  const now=page.locator('.imNow')
-  await expect(now).not.toContainText('nothing lands')
+  const says=(name:string,text:string|RegExp)=>soon(page,expect=>expect(field(page,name)).toHaveText(text))
+  const holds=page.locator('.imHolds')
+  const sent={at:1700086400,commit,asked:0,number:7,url:'https://github.com/acme/app/pull/7',merged:0}
+  save({stage:'checking',...sent,why:'Linux has not answered.'})
+  await says('Checks','Linux has not answered.')
+  await expect(holds).not.toContainText('Nothing goes out')
   save({stage:'idle',at:1700086400,commit,asked:0,merged:0},{trouble:'These checks fail without any new change, so nothing lands: unit'})
-  await refresh()
-  await expect(now).toContainText('so nothing lands: unit. It is tried again')
-  save({stage:'failing',at:1700086400,commit,asked:0,number:7,url:'https://github.com/acme/app/pull/7',why:'Windows failed on GitHub',merged:0})
-  await refresh()
-  await expect(field(page,'Checks')).toHaveText('Windows failed on GitHub')
-  save({stage:'failing',at:1700086400,commit,asked:0,merged:0})
-  await refresh()
-  await expect(field(page,'Checks')).toHaveText('Failed')
-  save({stage:'closed',at:1700086400,commit,asked:0,merged:0})
-  await refresh()
-  await expect(field(page,'Checks')).toHaveText('Closed')
+  await soon(page,expect=>expect(holds).toContainText('so nothing lands: unit. Run spool check in the project to see why.'))
+  // Held up: the top of the page says so, and what happens next.
+  save({stage:'failing',...sent,why:'Windows failed on GitHub'})
+  await says('Checks','Windows failed on GitHub')
+  await expect(holds).toContainText('Nothing goes out to GitHub for now. Windows failed on GitHub. The next request asks for a repair, which goes on top of pull request 7.')
+  await expect(holds.getByRole('button',{name:'pull request 7'})).toHaveAttribute('title','Copy '+sent.url)
+  save({stage:'failing',at:1700086400,commit,asked:0,merged:1})
+  await says('Checks','Failed')
+  await expect(holds).toContainText('on top of the same pull request')
+  save({stage:'closed',...sent,why:'Closed on GitHub without merging.'})
+  await says('Checks','Closed')
+  await expect(holds).toContainText('without merging. The next change that lands opens a new pull request')
   save({stage:'idle',at:1700086400,commit,asked:0,merged:1,then:released})
-  await refresh()
-  await expect(field(page,'Checks')).toHaveText('Passed')
-  await expect(field(page,'Merged')).toContainText('1 merged')
+  await says('Checks','Passed')
+  await expect(holds).not.toContainText('Nothing goes out')
+  await expect(field(page,'Merged')).toContainText('1 pull request')
   await expect(field(page,'Merged').locator('code')).toHaveAttribute('title',commit)
   await expect(field(page,'Released')).toHaveText('Running the release')
+  save({stage:'idle',at:1700086400,commit,asked:0,merged:1,then:released,why:'the follow-up failed: see shipped.log'})
+  await soon(page,expect=>expect(holds).toContainText('The follow-up failed: see shipped.log. Spool tries again every five minutes.'))
   save({stage:'idle',at:1700086400,commit,asked:0,merged:1,released})
-  await refresh()
+  await says('Released',released.slice(0,7))
   await expect(field(page,'Released').locator('code')).toHaveAttribute('title',released)
-  await expect(field(page,'Released')).toHaveText(released.slice(0,7))
+})
+
+test('the page says what landed today, and what the record no longer holds',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust()
+  await page.clock.install({time:new Date(2026,2,10,12)})
+  const noon=new Date(2026,2,10,12).getTime()/1000
+  const row=(n:number,at:number,state='landed')=>({job:'improve-main-mean-'+n,area:'mean',angle:'defect',at,state,title:'Change '+n,by:'ann',judged_by:'bob',why:'Reason '+n})
+  const today=[row(1,noon-9000),row(2,noon-7200),row(3,noon-3600)]
+  record(native.root,[row(4,noon-86400),...today,row(5,noon-60,'refused'),row(6,noon-50,'nothing')])
+  await native.load(page)
+  await visit(page,'Improve')
+  const landed=page.getByRole('region',{name:'Landed'})
+  await expect(step(page,'Landed today').locator('b')).toHaveText('3')
+  await expect(landed).toContainText('3 changes landed today and 1 yesterday.')
+  await expect(page.getByRole('region',{name:'How it goes'})).toContainText('67% of all tries landed: 4 of 6. 1 was refused and 1 failed its own test.')
+  const last=list(page,'Landed').first()
+  await expect(last.getByText('Reason 3')).toBeHidden()
+  await last.getByText('Change 3').click()
+  await expect(last.getByText('Reason 3')).toBeVisible()
+  // Only the newest changes are kept. Those before them are only counted.
+  record(native.root,today,{past:{landed:[400,-90]}})
+  await soon(page,expect=>expect(landed).toContainText('At least 3 changes landed today. 403 changes so far.'))
+  await expect(page.getByRole('region',{name:'How it goes'})).toContainText('What landed removed 90 lines of code.')
+  await page.clock.fastForward(2*86400_000)
+  await soon(page,expect=>expect(landed).toContainText('Nothing has landed today or yesterday. 403 changes so far.'))
 })
 
 test('a long record starts with the newest, and says what is under way and what waits',async({page,native})=>{
@@ -200,21 +235,23 @@ test('a long record starts with the newest, and says what is under way and what 
   const start=new Date(2023,10,14,1).getTime()/1000
   const log=Array.from({length:11},(_,n)=>({job:'improve-main-mean-'+n,area:'mean',angle:'defect',at:start+n*18000,state:'landed',title:'Change '+n,by:'ann',judged_by:'bob'}))
   const open=[['writing','mean'],['writing','spare'],['judging','parse'],['landing','print']].map(([state,area],n)=>({job:'improve-main-'+area+'-'+(20+n),area,angle:'defect',at:1700300000,state}))
-  writeFileSync(join(tree,'..','progress.json'),JSON.stringify({serial:30,granted:3,areas:{},log:[...log,...open],sound:'',
+  record(native.root,[...log,...open],{
     delivery:{stage:'idle',at:1700000000,commit:last,asked:0,merged:1,last:[last,1700000000],there:'refs/remotes/origin/main'},
-    tracker:{issues:{12:{title:'Read a list',status:'In line for mean.',text:''}}}}))
+    tracker:{issues:{12:{title:'Read a list',status:'In line for mean.',text:''}}}})
   await native.load(page)
   await visit(page,'Improve')
-  const now=page.locator('.imNow')
-  await expect(now.locator('dl>div')).toHaveText(['Writing 2meanspare','In review 1parse','Landing 1print'])
+  await expect(step(page,'Being written')).toContainText(/2.*mean, spare$/)
+  await expect(step(page,'In review')).toContainText(/1.*parse$/)
+  await expect(step(page,'Being checked')).toContainText(/1.*print$/)
+  await expect(step(page,'Landed today')).toContainText('2 wait to go out')
   await expect(page.getByRole('region',{name:'Delivery'})).toContainText('2 changes wait to go out. The last 1 went out')
-  await expect(page.getByRole('group',{name:'Landed changes over time'}).getByRole('button')).toHaveCount(3)
+  await expect(page.getByRole('slider',{name:'Landed changes over time'})).toHaveAttribute('aria-valuemax','3')
   await expect(list(page,'Landed')).toHaveCount(8)
   await expect(list(page,'Landed').first()).toContainText('Change 10')
-  await page.getByRole('button',{name:'Show all 11'}).click()
+  // The button goes away with the last rows, so a keyboard goes on at the first of them.
+  await page.getByRole('button',{name:'Show 3 more'}).press('Enter')
   await expect(list(page,'Landed')).toHaveCount(11)
-  await page.getByRole('button',{name:'Show fewer'}).click()
-  await expect(list(page,'Landed')).toHaveCount(8)
+  await expect(list(page,'Landed').nth(8).locator('summary')).toBeFocused()
   await expect(page.getByRole('table',{name:'Issues'}).getByRole('row',{name:/#12/})).toContainText('In line for mean.')
 })
 
@@ -239,7 +276,7 @@ test('a scripted loop shows what landed, what was refused, and takes an idea',as
   await native.trust()
   await native.load(page)
   await visit(page,'Improve')
-  await expect(page.locator('.imNow')).toHaveText('The loop is not running. Start it with spool improve run.')
+  await expect(page.locator('.imHolds')).toContainText('The loop is not running, so nothing moves on. Run this beside improve.json: spool improve run improve.json')
   const row=list(page,'Landed').first()
   await expect(row).toContainText(landed.title)
   await expect(row).toContainText(landed.area)
@@ -255,19 +292,12 @@ test('a scripted loop shows what landed, what was refused, and takes an idea',as
   for(const worker of status.workers){
     await expect(list(page,'Workers',new RegExp(worker.id))).toContainText(`${worker.landed} of ${worker.closed}`)
   }
-  const chart=page.getByRole('group',{name:'Landed changes over time'})
-  await expect(chart.getByRole('button')).toHaveCount(1)
-  await expect(chart.getByRole('button').first()).toHaveAccessibleName(/1 landed/)
-  const box=page.getByRole('region',{name:'Delivery'})
-  await expect(box).toContainText('None yet')
-  await expect(box).toContainText('Not started')
-  await expect(box).toContainText('Not merged')
-  await expect(box).toContainText('Not released')
-  await expect(box).toContainText('Add ship to improve.json')
+  // One hour has nothing to compare with, so there is no chart yet.
+  await expect(page.getByRole('slider')).toHaveCount(0)
+  await expect(page.getByRole('region',{name:'Delivery'})).toContainText('Add ship to improve.json')
+  await expect(page.locator('.imDelivery')).toHaveCount(0)
   await expect(page.locator('.improve')).not.toContainText('spool/improve')
-  const stat=(label:string)=>page.getByLabel('Totals').locator('div',{has:page.locator('span',{hasText:label})}).locator('b')
-  await expect(stat('Landed')).toHaveText('1')
-  await expect(stat('Refused')).toHaveText('1')
+  await expect(page.getByRole('region',{name:'How it goes'})).toContainText('50% of all tries landed: 1 of 2. 1 was refused.')
   expect(await page.locator('main').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThan(3)
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
   const colors=()=>page.locator('.improve h1').evaluate(el=>({ink:getComputedStyle(el).color,paper:getComputedStyle(document.body).backgroundColor}))
@@ -278,10 +308,6 @@ test('a scripted loop shows what landed, what was refused, and takes an idea',as
   expect(second.ink).not.toBe(second.paper)
   expect(second.paper).not.toBe(first.paper)
   expect(second.ink).not.toBe(first.ink)
-  await page.emulateMedia({reducedMotion:'no-preference'})
-  await expect.poll(()=>page.locator('.imBar').first().evaluate(el=>getComputedStyle(el).animationName)).toBe('imRise')
-  await page.emulateMedia({reducedMotion:'reduce'})
-  await expect.poll(()=>page.locator('.imBar').first().evaluate(el=>getComputedStyle(el).animationName)).toBe('none')
   await shot(page,'improve')
   await page.getByRole('combobox',{name:/^Area/}).selectOption('mean')
   await page.getByLabel('Idea').fill('Skip rows that are empty instead of failing.')

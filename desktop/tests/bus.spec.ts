@@ -171,9 +171,9 @@ test('receipt stages retain their exact meaning without reading bodies, IDs or p
   await expect(view).not.toContainText('hidden-')
   await button('Deliveries 3').click()
   const receipts=view.getByRole('region',{name:'Delivery receipts'})
-  await expect(receipts).toContainText('Service acceptance is unconfirmed and retry is held')
+  await expect(receipts).toContainText('the service has not confirmed it. Spool does not send it again on its own')
   await expect(receipts).toContainText('The recipient may not have read it')
-  await expect(receipts).toContainText('acknowledged the message locally')
+  await expect(receipts).toContainText('The recipient confirmed that it has the message')
   await expect(receipts).toContainText('Unknown member')
   await expect(view).toContainText('1 awaiting a service receipt')
   await expect(view).not.toContainText('hidden-')
@@ -205,7 +205,7 @@ test('a paused timeline holds its snapshot during reads, warns on missed events 
 
 test('an untrusted network performs no discovery',async({page})=>{
   const {polls,errors}=await mailbox(page,'untrusted')
-  await expect(page.getByText('Inspect a trusted pool')).toBeVisible()
+  await expect(page.locator('main').getByRole('button',{name:'Review access'})).toBeVisible()
   expect(polls).toEqual([])
   expect(errors).toEqual([])
 })
@@ -215,6 +215,8 @@ test('an uninitialized network explains team setup without claiming a live strea
   await expect(page.getByText('No team network yet')).toBeVisible()
   await expect(view).toHaveCount(0)
   expect(polls.length).toBeGreaterThan(0)
+  await page.getByRole('button',{name:'Set up a team'}).click()
+  await expect(page.getByRole('region',{name:'Team workspace'})).toBeVisible()
   expect(errors).toEqual([])
 })
 
@@ -595,7 +597,7 @@ test('drafts outlive queue events and one explicit private Slack review cannot r
   await button('Refresh network').click()
   await button('1 awaiting review').click()
   await expect(button('Deliveries 2')).toBeVisible()
-  await expect(view).toContainText('Local draft. Nothing has been sent')
+  await expect(view).toContainText('A draft on this computer. Nothing was sent yet.')
   await page.clock.fastForward(5300)
   expect(reads).toEqual([])
   for(const value of [packet.id,packet.text,packet.target,packet.expect])await expect(view).not.toContainText(value)

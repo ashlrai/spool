@@ -18,6 +18,7 @@ const PATH: &str = "spool-home/worker.py";
 // Add the previous public file's digest when changing adapters/worker.py.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "82466b9262d96fae16d695bb69bbf1574ce62548f72b008c7d6ec649bc3eceb3", // f3098ea
     "ea2e1986bb1d5d8e6aee934a0789c58907e450d60cda76ddb451683f838ac62a", // 72d9d46
     "02ccf7d074d30d507ed1c791ec3f3a33ea6960aa7d6abe56e396ab2f081b8fa2", // e4736d2
     "bddf559cf7d61f18a6773686cb12fa23e0e1f9485a3df00467152c61eb10b683", // 424e99f

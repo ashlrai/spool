@@ -177,6 +177,20 @@ class StepTests(unittest.TestCase):
         steps.feed({"event": "result", "result": {}})
         self.assertEqual(steps.open, {})
 
+    def test_a_command_in_the_shell_of_the_fence_is_a_command(self):
+        given = {"command": "npx playwright test --key hunter2", "seconds": 60}
+        call = dict(id="a", type="mcp_tool_call", server="shell", tool="run", arguments=given)
+        for agent, lines in (
+            ("claude", [use("a", "mcp__shell__run", **given), back("a", True)]),
+            ("codex", [item("started", status="in_progress", **call), item("completed", status="failed", **call)]),
+        ):
+            with self.subTest(agent):
+                steps = worker.Steps()
+                for line in lines:
+                    steps.feed(line)
+                ended = next(step for step in steps.changed if step["target"])
+                self.assertEqual((ended["kind"], ended["target"], ended["failed"]), ("testing", "npx playwright test", True))
+
     def test_a_shell_line_becomes_a_kind_and_a_plain_name(self):
         cases = {
             "bash -lc 'cd /x && cargo test --locked foo 2>&1 | tail -20'": ("testing", "cargo test"),

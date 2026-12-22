@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, ChartGantt, Check, CircleSlash, Coffee, Hand, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
-import { absolute, duration, runName, time, workerName } from './model'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
+import { absolute, currentJobs, duration, runName, time, workerName } from './model'
 import { openTrace } from './Trace'
-import { Empty, IconButton, Spin, WorkerLabel, WorkerMark } from './ui'
+import { Empty, Spin, useWidth, WorkerLabel } from './ui'
 import './live.css'
 import type { App } from './useSpool'
 import type { Activity, ActivityCall, ActivityRun, Awake } from './types'
 
 const spans=[15,60,360,1440] as const
 const spanName=(m:number)=>m<60?m+' min':m<1440?m/60+(m===60?' hour':' hours'):'1 day'
+const inLast=(m:number)=>'the last '+spanName(m).replace(/^1 /,'')
 const ROW=24, PAD=10, MAX_ROWS=5
+const steps=[5,10,15,30,60,120,180,360]
 
 /** Follows the record while agents work, and only glances at it otherwise. */
 function useActivity(app:App,minutes:number){
@@ -46,25 +48,36 @@ function kind(run:ActivityRun,c:ActivityCall):Kind{
   return check?check.kind as Kind:'replied'
 }
 type Item=ActivityCall&{run:ActivityRun;kind:Kind;row:number}
-type Lane={worker:string;items:Item[];rows:number;top:number;height:number}
+type Lane={worker:string;items:Item[];top:number;height:number}
 
-function arrange(data:Activity,now:number,span:number):{lanes:Lane[];height:number}{
+const keyOf=({run,step,role,worker}:Item)=>run.run+step+role+worker
+/** `least` is the time that a short call takes up on the screen. `kept` holds the
+ * row of each call, as nothing should move when an older one leaves. */
+function arrange(data:Activity,now:number,least:number,kept:Map<string,number>):{lanes:Lane[];height:number}{
+  const idle=(l:Lane)=>Number(l.items.every(i=>(i.end??now)<now-600))
   const by=new Map<string,Item[]>()
   for(const run of data.runs)for(const c of run.calls)
     by.set(c.worker,[...by.get(c.worker)??[],{...c,run,kind:kind(run,c),row:0}])
-  const latest=(items:Item[])=>Math.max(...items.map(i=>i.end??now+1))
   const lanes=[...by].map(([worker,items])=>{
     items.sort((a,b)=>a.start-b.start)
     // Calls that overlap get their own rows, whether an agent has several
     // slots or two short calls would be drawn on top of each other.
     const ends:number[]=[]
     for(const item of items){
-      let row=ends.findIndex(end=>end<=item.start)
-      if(row<0)row=ends.length<MAX_ROWS?ends.length:ends.indexOf(Math.min(...ends))
-      ends[row]=item.end==null?Infinity:Math.max(item.end,item.start+span*.014);item.row=row
+      const key=keyOf(item),free=(row:number)=>!(ends[row]>item.start)
+      let row=kept.get(key)??0
+      if(!free(row)){
+        for(row=0;!free(row);)row++
+        // A call at work always has a row of its own, as its name stands there.
+        const first=Math.min(...ends.slice(0,MAX_ROWS))
+        if(row>=MAX_ROWS&&item.end!=null&&first<Infinity)row=ends.indexOf(first)
+      }
+      ends[row]=item.end==null?Infinity:Math.max(item.end,item.start+least)
+      kept.set(key,item.row=row)
     }
-    return {worker,items,rows:ends.length,top:0,height:ends.length*ROW+PAD*2}
-  }).sort((a,b)=>latest(b.items)-latest(a.items)||a.worker.localeCompare(b.worker))
+    return {worker,items,top:0,height:ends.length*ROW+PAD*2}
+    // By name, so a lane stays where it is. Only one that did nothing for ten minutes goes down.
+  }).sort((a,b)=>idle(a)-idle(b)||workerName(a.worker).localeCompare(workerName(b.worker)))
   let height=0
   for(const lane of lanes){lane.top=height;height+=lane.height}
   return {lanes,height}
@@ -74,18 +87,21 @@ const nameOf=(run:ActivityRun)=>runName(run.run)
 function openJob(app:App,run:ActivityRun){
   if(run.job&&app.snapshot?.queue.jobs.some(j=>j.id===run.job)&&app.requireTrust())app.open({type:'job',id:run.job})
 }
-const clock=(seconds:number)=>{const n=Math.max(0,Math.floor(seconds));return Math.floor(n/60)+':'+String(n%60).padStart(2,'0')}
+const clock=(seconds:number)=>{
+  const n=Math.max(0,Math.floor(seconds)), two=(n:number)=>String(n).padStart(2,'0'), m=Math.floor(n/60)
+  return (m<60?m:Math.floor(m/60)+':'+two(m%60))+':'+two(n%60)
+}
 const took=(c:ActivityCall)=>c.elapsed_ms!=null&&c.elapsed_ms<60_000?(c.elapsed_ms/1000).toFixed(1)+'s':duration((c.end??c.start)-c.start)
 
-function NowCards({app,data}:{app:App;data:Activity}){
-  const open=data.runs.flatMap(run=>run.calls.filter(c=>c.outcome==='working').map(c=>({run,c})))
-  if(!open.length)return null
-  return <div className="nowCards" aria-label="Working now">{open.map(({run,c})=><article key={run.run+c.step+c.worker}>
-    <WorkerMark id={c.worker} size={30}/>
-    <div><b>{workerName(c.worker)}<time>{clock(app.now-c.start)}</time></b><p>{c.role==='reader'&&'Reviewing '}{nameOf(run)}{c.step>1&&', attempt '+c.step}</p></div>
-    <IconButton text="Show its steps" icon={ChartGantt} run={()=>openTrace(app,run.run,c)}/>
-    {run.job&&<button className="btn" onClick={()=>openJob(app,run)}><Hand size={14}/>Steer</button>}
-  </article>)}</div>
+/** One call at work: on what and for how long. It opens the steps, and beside it is the way to steer. */
+function NowCall({app,run,c,children}:{app:App;run:ActivityRun;c:ActivityCall;children?:React.ReactNode}){
+  const name=nameOf(run), role=c.role==='reader'?'Reviewing ':'', took=clock(app.now-c.start)
+  const what=role+name+(c.step>1?', attempt '+c.step:''), end=Math.max(name.lastIndexOf('-'),name.length-12)
+  return <><button className="nowCall" title={what} aria-label={workerName(c.worker)+', '+what+', '+took+'. Show its steps'} onClick={()=>openTrace(app,run.run,c)}>
+      {/* Jobs of a series differ in their last part, so what is before it gives way. */}
+      {children}<span className="nowName"><span>{role+name.slice(0,end)}</span>{name.slice(end)}</span><time>{took}</time></button>
+    {run.job&&<button className="iconButton" title="Steer with a note" aria-label={'Steer '+name} onClick={()=>{
+      openJob(app,run);requestAnimationFrame(()=>document.querySelector<HTMLElement>('.noteBar textarea')?.focus())}}><MessageSquarePlus size={15}/></button>}</>
 }
 
 /** The apps that agents use right now, and one button that ends it at once. */
@@ -93,27 +109,41 @@ function Hands({app,data}:{app:App;data:Activity}){
   const stopped=data.hands_stopped
   const used=new Set(data.runs.filter(r=>r.calls.some(c=>c.outcome==='working'&&c.start<=(r.hands?.at??0))).map(r=>r.hands!.app))
   if(!stopped&&!used.size)return null
-  return <p className="handsNow">{stopped?'Agents can’t use apps, because you stopped it.':'Working in the background with '+[...used].join(', ')+'.'}
+  return <p className="handsNow">{stopped?'Agents can’t use apps, because you stopped it.':'Working in the background with '+new Intl.ListFormat('en').format(used)+'.'}
     <button className="btn" onClick={()=>void app.control(stopped?'handsResume':'handsStop')}>{stopped?'Allow apps again':'Stop using apps'}</button></p>
 }
 
-/** The Overview shows the same cards, but only while something is running. */
+const FEW=6
+/** Home shows who works now, the longest first. The rest is on Live. */
 export function WorkingNow({app}:{app:App}){
   const {data}=useActivity(app,15)
-  return data?<><Hands app={app} data={data}/><NowCards app={app} data={data}/></>:null
+  const calls=data?.runs.flatMap(run=>run.calls.map(c=>({run,c})))??[]
+  const open=calls.filter(({c})=>c.outcome==='working').sort((a,b)=>a.c.start-b.c.start)
+  // So that what is below does not jump, a call has its place before it is read,
+  // and leaves it empty for two minutes.
+  const places=Math.min(FEW,data?calls.filter(({c})=>(c.end??app.now)>app.now-120).length:currentJobs(app.snapshot!).filter(j=>j.calling).length)
+  return <>{data&&<Hands app={app} data={data}/>}
+    <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{open.length>FEW&&<span className="secondary">{open.length} agents</span>}<span className="push"/>
+      <button className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all <ArrowRight size={14}/></button></div>
+      <ul className="nowList">{open.slice(0,FEW).map(({run,c})=><li key={run.run+c.step+c.role+c.worker}><NowCall app={app} run={run} c={c}><WorkerLabel id={c.worker}/></NowCall></li>)}
+        {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</ul>
+      {data&&!places&&<p className="caption">No agent has a call right now.</p>}</section></>
 }
 
 function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
   const now=Math.max(app.now,data.as_of), start=now-minutes*60
-  const {lanes,height}=useMemo(()=>arrange(data,now,minutes*60),[data,now,minutes])
+  const [plot,width]=useWidth<HTMLDivElement>(600,20)
+  const kept=useRef(new Map<string,number>()).current
+  const {lanes,height}=useMemo(()=>arrange(data,now,minutes*480/width,kept),[data,now,minutes,width,kept])
   const [tip,setTip]=useState<{item:Item;x:number;y:number}>()
-  const plot=useRef<HTMLDivElement>(null)
+  const [stop,setStop]=useState('')
   const x=(at:number)=>Math.min(100,Math.max(0,(at-start)/(minutes*60)*100))
-  const every=minutes*60/(minutes===15?5:minutes===60?6:minutes===360?6:8)
+  const every=60*(steps.find(m=>m/minutes*width>=64)??minutes)
   const ticks:number[]=[]
-  // Whole local clock times, in every timezone with a round offset.
+  // Whole local clock times, in every timezone with a round offset, that have room for
+  // half a label on the left and keep clear of Now.
   const zone=new Date().getTimezoneOffset()*60
-  for(let t=Math.ceil((start-zone)/every)*every+zone;t<now;t+=every)ticks.push(t)
+  for(let t=Math.ceil((start-zone)/every)*every+zone;t<now;t+=every)if(x(t)*width>2600&&x(t)*width<(width-64)*100)ticks.push(t)
   const hover=(item:Item,el:HTMLElement)=>{
     const box=plot.current!.getBoundingClientRect(), mark=el.getBoundingClientRect()
     setTip({item,x:Math.min(box.width-120,Math.max(120,mark.left+mark.width/2-box.left)),y:mark.top-box.top})
@@ -127,28 +157,40 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
       return a.item.worker===b.item.worker?[]:[{key:run.run+b.item.start,path:'M'+x(a.item.end??now)+' '+(a.top+10)+'H'+x(b.item.start)+'V'+(b.top+(a.top<b.top?0:20))}]
     })
   })
-  return <div className="lanes">
-    <div className="laneNames">{lanes.map(l=><div key={l.worker} style={{height:l.height}}><WorkerLabel id={l.worker}/></div>)}</div>
-    <div className="lanePlot" ref={plot} style={{height}} onPointerLeave={()=>setTip(undefined)}>
-      {ticks.filter(t=>x(t)>2).map(t=><i className="tick" key={t} style={{left:x(t)+'%'}}/>)}
-      {lanes.map(l=><i className="rule" key={l.worker} style={{top:l.top+l.height}}/>)}
+  // One stop for the Tab key, however many calls there are. The arrow keys move in it.
+  const at=Math.max(0,bars.findIndex(b=>keyOf(b.item)===stop))
+  function keys(e:KeyboardEvent){
+    const here=bars[at].item, lane=lanes.findIndex(l=>l.items.includes(here)), items=lanes[lane].items, i=items.indexOf(here)
+    const near=(l?:Lane)=>l&&[...l.items].sort((a,b)=>Math.abs(a.start-here.start)-Math.abs(b.start-here.start))[0]
+    const next=({ArrowLeft:items[i-1],ArrowRight:items[i+1],ArrowUp:near(lanes[lane-1]),ArrowDown:near(lanes[lane+1]),Home:items[0],End:items.at(-1)} as Record<string,Item|undefined>)[e.key]
+    if(!next)return
+    e.preventDefault()
+    plot.current!.querySelectorAll<HTMLElement>('.call')[bars.findIndex(b=>b.item===next)].focus()
+  }
+  const open=bars.filter(b=>b.item.end==null)
+  return <div className={'lanes'+(open.length||app.snapshot?.queue.consumer_active?' withNow':'')}>
+    <div className="laneHead"><div className="laneTimes">{ticks.map(t=><time key={t} style={{left:x(t)+'%'}}>{time(t)}</time>)}<time className="nowTime">Now</time></div></div>
+    <div className="laneBody">{lanes.slice(1).map(l=><i className="rule" key={l.worker} style={{top:l.top}}/>)}
+    <div className="laneNames">{lanes.map(l=><div key={l.worker} style={{height:l.height}} title={workerName(l.worker)}><WorkerLabel id={l.worker}/></div>)}</div>
+    <div className="lanePlot" ref={plot} style={{height}} role="group" aria-label={'Calls of '+inLast(minutes)+'. The arrow keys move between them.'} onKeyDown={keys} onPointerLeave={()=>setTip(undefined)}>
+      {ticks.map(t=><i className="tick" key={t} style={{left:x(t)+'%'}}/>)}
       <svg viewBox={'0 0 100 '+height} preserveAspectRatio="none" aria-hidden>{moves.map(m=>
         <path key={m.key} d={m.path} vectorEffect="non-scaling-stroke"/>)}</svg>
-      {lanes.flatMap(l=>l.items.map(item=>{
-        const from=x(item.start), to=item.end==null?100:x(item.end)
-        return <button key={item.run.run+item.step+item.role} className={'call '+item.kind}
-          style={{...(item.end==null?{right:0}:{left:'min('+from+'%, 100% - 6px)'}),width:'max(6px, calc('+(to-from)+'% - 2px))',top:l.top+PAD+item.row*ROW}}
+      {bars.map(({item,top},i)=>{
+        const from=x(item.start), to=item.end==null?100:x(item.end), key=keyOf(item)
+        return <button key={key} className={'call '+item.kind} tabIndex={i===at?0:-1}
+          style={{...(item.end==null?{right:0}:{left:'min('+from+'%, 100% - 6px)'}),width:'max(6px, calc('+(to-from)+'% - 2px))',top:top-2}}
           aria-label={workerName(item.worker)+', '+nameOf(item.run)+', '+kinds[item.kind].label}
-          onPointerEnter={e=>hover(item,e.currentTarget)} onFocus={e=>hover(item,e.currentTarget)} onBlur={()=>setTip(undefined)}
+          onPointerEnter={e=>hover(item,e.currentTarget)} onFocus={e=>{setStop(key);hover(item,e.currentTarget)}} onBlur={()=>setTip(undefined)}
           onClick={()=>openTrace(app,item.run.run,item)}><span>{item.notes>0&&<MessageSquareText size={11}/>}</span></button>
-      }))}
+      })}
       {tip&&<div className="callTip" role="tooltip" style={{left:tip.x,top:tip.y}}>
         <b>{tip.item.end==null?clock(now-tip.item.start):took(tip.item)}</b> {kinds[tip.item.kind].label}
         <span>{workerName(tip.item.worker)} {tip.item.role==='reader'?'reviewing':'writing'} {nameOf(tip.item.run)}, attempt {tip.item.step}</span>
         <span>{time(tip.item.start)}{tip.item.notes>0&&', with '+(tip.item.notes===1?'your note':tip.item.notes+' notes')}</span>
       </div>}
     </div>
-    <div className="laneTimes">{ticks.filter(t=>x(t)>2&&x(t)<87).map(t=><time key={t} style={{left:x(t)+'%'}}>{time(t)}</time>)}<time className="nowTime">Now</time></div>
+    <ul className="laneNow" aria-label="Working now">{open.map(({item,top})=><li key={keyOf(item)} style={{top}}><NowCall app={app} run={item.run} c={item}/></li>)}</ul></div>
   </div>
 }
 
@@ -158,25 +200,30 @@ function Legend({data}:{data:Activity}){
     const Icon=kinds[k].icon;return <span key={k}><i className={'call '+k}/><Icon size={12}/>{kinds[k].label}</span>})}</div>
 }
 
-type Line={key:string;at:number;step:number;icon:typeof Check;tone:string;run:ActivityRun;call?:ActivityCall;text:React.ReactNode}
+type Line={key:string;at:number;step:number;icon:typeof Check;tone:string;run:ActivityRun;call?:ActivityCall;by?:ActivityCall;text:React.ReactNode}
+const noteOf=(c:ActivityCall)=>c.notes>0&&<em>with {c.notes===1?'your note':c.notes+' notes'}</em>
 function story(data:Activity):Line[]{
   const lines:Line[]=[]
   for(const run of data.runs){
     const job=<b>{nameOf(run)}</b>
     for(const c of run.calls){
       const who=<WorkerLabel id={c.worker}/>, k=kind(run,c)
-      const note=c.notes>0&&<em>with {c.notes===1?'your note':c.notes+' notes'}</em>
-      lines.push({key:run.run+c.step+c.role+c.worker,at:c.end??c.start,step:c.step,run,call:c,icon:k==='passed'||k==='failed'?MessageSquareText:kinds[k].icon,
-        tone:k==='working'?'blue':k==='lost'?'bad':'dim',
-        text:c.outcome==='working'?<>{who} is {c.role==='reader'?'reviewing':'working on'} {job} {note}</>:
-          c.outcome==='replied'?<>{who} {c.role==='reader'?'reviewed':'proposed a change to'} {job} in {took(c)} {note}</>:
+      // The timeline names who works, and a check says who wrote what it judged.
+      if(k==='working'||k==='passed'||k==='failed')continue
+      const note=noteOf(c)
+      lines.push({key:run.run+c.step+c.role+c.worker,at:c.end??c.start,step:c.step,run,call:c,icon:kinds[k].icon,
+        tone:k==='lost'?'bad':'dim',
+        text:c.outcome==='replied'?<>{who} {c.role==='reader'?'reviewed':'proposed a change to'} {job} in {took(c)} {note}</>:
           c.outcome==='quota'?<>{who} ran out of quota on {job}</>:c.outcome==='declined'?<>{who} declined {job}</>:
           c.outcome==='rejected'?<>{who} sent an answer for {job} that could not be used{c.why&&': '+c.why}</>:c.outcome==='stopped'?<>{who} ended without an answer on {job}{c.why&&': '+c.why}</>:<>Lost contact with {who} on {job}</>})
     }
-    for(const m of run.marks)lines.push({key:run.run+m.kind+m.at+m.step,at:m.at,step:m.step,run,
+    for(const m of run.marks){
+      const by=m.kind==='passed'||m.kind==='failed'?run.calls.find(c=>c.step===m.step&&kind(run,c)===m.kind):undefined
+      lines.push({key:run.run+m.kind+m.at+m.step,at:m.at,step:m.step,run,by,call:by,
       icon:m.kind==='passed'?Check:m.kind==='failed'?X:m.kind==='paused'?Pause:ArrowRight,tone:m.kind==='passed'?'good':m.kind==='failed'?'warn':'dim',
-      text:m.kind==='passed'?<>{job} passed its checks</>:m.kind==='failed'?<>{job} failed its checks on attempt {m.step}</>:
+      text:m.kind==='passed'?<>{job} passed its checks {by&&noteOf(by)}</>:m.kind==='failed'?<>{job} failed its checks on attempt {m.step} {by&&noteOf(by)}</>:
         m.kind==='paused'?<>{job} paused</>:<>{job} moved from <WorkerLabel id={m.from}/> to <WorkerLabel id={m.worker}/></>})
+    }
   }
   // Quick attempts end in the same second. The later one goes on top, and a
   // check above the reply it judges.
@@ -203,21 +250,20 @@ export function Live({app}:{app:App}){
   const working=data?data.runs.reduce((n,r)=>n+r.calls.filter(c=>c.outcome==='working').length,0):0
   const calls=data?data.runs.reduce((n,r)=>n+r.calls.length,0):0
   return <div className="view liveView">
-    <div className="intro"><div><h1>Live</h1><p role="status">{!data?'Reading recent work…':working?(working===1?'1 agent is':working+' agents are')+' working now':
+    <div className="intro"><div><h1>Live</h1><p role="status">{!data?failure?'No reading yet.':'Reading recent work…':working?(working===1?'1 agent is':working+' agents are')+' working now':
       app.snapshot?.queue.consumer_active?'The queue is open. No agent has a call right now.':'Nothing is running.'}</p></div>
       <AwakeChip awake={app.snapshot?.queue.awake}/></div>
-    {failure&&<div className="errorBox">{failure}</div>}
+    {failure&&<div className="errorBox" role="alert">{failure} Spool keeps trying.{data&&' Below is the last reading.'}</div>}
     {!data?!failure&&<Spin text="Reading recent work…"/>:<>
       <Hands app={app} data={data}/>
-      <NowCards app={app} data={data}/>
       <section><div className="sectionHead"><h2>Agents</h2><span className="secondary">{calls===1?'1 call':calls+' calls'}</span><span className="push"/>
-        <div className="segmented" aria-label="Time range">{spans.map(m=><button key={m} aria-pressed={minutes===m} onClick={()=>setMinutes(m)}>{spanName(m)}</button>)}</div></div>
-        {calls?<div className="lanePanel"><Lanes app={app} data={data} minutes={minutes}/><Legend data={data}/></div>:
-          <Empty icon={Radio} title={'No agent calls in the last '+spanName(minutes)} body="Run the queue and every call appears here as it happens. Open one to steer it."/>}
-        {(data.truncated||data.unreadable>0)&&<p className="caption">{data.truncated&&'Only the most recent runs are shown. '}{data.unreadable>0&&data.unreadable+(data.unreadable===1?' run':' runs')+' could not be read.'}</p>}</section>
+        <div className="segmented" role="group" aria-label="Time range">{spans.map(m=><button key={m} aria-pressed={minutes===m} onClick={()=>setMinutes(m)}>{spanName(m)}</button>)}</div></div>
+        {calls?<div className="lanePanel"><Lanes key={minutes} app={app} data={data} minutes={minutes}/><Legend data={data}/></div>:
+          <Empty icon={Radio} title={'No agent calls in '+inLast(minutes)} body="Run the queue and every call appears here as it happens. Open one to steer it."/>}
+        {(calls>0&&data.truncated||data.unreadable>0)&&<p className="caption">{calls>0&&data.truncated&&'Only the most recent runs are shown. '}{data.unreadable>0&&data.unreadable+(data.unreadable===1?' run':' runs')+' could not be read.'}</p>}</section>
       {lines.length>0&&<section><div className="sectionHead"><h2>What happened</h2></div>
         <ol className="story">{lines.slice(0,more?200:14).map(l=>{const Icon=l.icon
-          const row=<><i className={'storyIcon '+l.tone}><Icon size={13}/></i><span>{l.text}</span><time title={absolute(l.at)}>{time(l.at)}</time></>
+          const row=<><i className={'storyIcon '+l.tone}><Icon size={13}/></i><span>{l.text}</span>{l.by&&<small><WorkerLabel id={l.by.worker}/>{took(l.by)}</small>}<time title={absolute(l.at)}>{time(l.at)}</time></>
           return <li key={l.key}>{l.call||l.run.job?<button onClick={()=>l.call?openTrace(app,l.run.run,l.call):openJob(app,l.run)}>{row}</button>:<div>{row}</div>}</li>})}</ol>
         {lines.length>14&&!more&&<button className="btn" onClick={()=>setMore(true)}>Show {Math.min(200,lines.length)-14} more</button>}</section>}
     </>}

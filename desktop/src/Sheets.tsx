@@ -3,7 +3,7 @@ import { ArrowRight, Check, Clipboard, Copy, Download, FileDiff, GitFork, ListTo
 import { Brand } from './brands'
 import { inventory, kinds, linksOf, nodeStates, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, named, otherCapabilities, percent, plain, pretty, recent, runName, shortId, targetLabel, targetReady, tones, until, usedPercent, views, waits, workerName, workerState } from './model'
+import { absolute, count, currentJobs, duration, elapsed, formatNum, jobName, jobSays, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, recent, runName, shortId, targetLabel, targetReady, tones, until, usedPercent, views, waits, workerName, workerState } from './model'
 import { hostIn, hostName, services } from './names'
 import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
@@ -68,7 +68,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
       <Detail label="Group"><ResourceName id={w.group}>{w.group}, {pretty(w.billing).toLowerCase()}</ResourceName></Detail>
       {near.length>0&&<Detail label="Shares limits with"><WorkerNames ids={near}/></Detail>}
       {!!capabilities.length&&<Detail label="Capabilities">{capabilities.join(', ')}</Detail>}
-      {(w.model||w.channel)&&<Detail label="Model"><code>{w.model||'Awaiting qualification'}</code>{w.channel&&' · '+w.channel}</Detail>}
+      {(w.model||w.channel)&&<Detail label="Model"><code title={w.model??undefined}>{w.model?modelName(w.model):'Awaiting qualification'}</code>{w.channel&&' · '+w.channel}</Detail>}
       <Detail label="Context">{formatNum(w.context_bytes)} bytes per request</Detail>
       <Detail label="Cost">{w.units} {w.units===1?'unit':'units'} per call</Detail>
       <Detail label="Group slots">{w.funding.free_slots} of {w.slot_limit} free</Detail>
@@ -127,8 +127,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
     if(out){app.close();app.tell('Saved '+out.file)}
   })
   const community=details?.family==='community-pace'||j.id.startsWith('community-')
-  const leftOff=j.status==='interrupted'?'The queue stopped in the middle. ':j.status==='uncertain'&&
-    'An agent call broke off'+(j.pending?', and the agent may still work. ':'. ')
+  const s=app.snapshot!, says=jobSays(s,j), why=named(j.why??'',s)
   return <Modal app={app} title={jobName(j.id)} wide>
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/>
@@ -141,25 +140,19 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         <button disabled={!j.binding} aria-pressed={tab==='trace'} onClick={()=>setTab('trace')}>Trace</button>
         {j.status==='verified'&&<button aria-pressed={tab==='diff'} onClick={()=>setTab('diff')}><FileDiff size={14}/>Patch</button>}
       </div>
-      {leftOff?<p className="hint">{leftOff}{j.pending&&!j.until?
-        <>Once the agent has stopped, run <code>spool settle {j.run} --workers-stopped</code>.</>:
-        (app.snapshot!.queue.consumer_active?'The queue goes on':'Start the queue to go on')+' with this job'
-          +((j.until??0)>app.now?' in '+until(j.until!,app.now)+' at the latest.':'.')}</p>:
-        j.reason&&<p className="hint">{pretty(j.reason)}</p>}
-      {j.why&&<p className="hint">{named(j.why,app.snapshot!)}</p>}
-      {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading receipt…"/>:
+      {says&&<p className="hint">{says}{j.pending&&(outdated(s,j)||j.status==='uncertain'&&!j.until)&&<> Once its agent has stopped, <code>spool settle {j.run} --workers-stopped</code> gives it up.</>}</p>}
+      {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading the job…"/>:
       tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
         <div className="statement"><Markdown app={app} text={details.goal} title="Goal"/></div>
         <Detail label="Job ID"><code>{j.id}</code></Detail>
         {j.revises&&<Detail label="Revises"><code>{j.revises}</code></Detail>}
-        <Detail label="Family">{details.family}</Detail>
-        <Detail label="Writable">{details.writable.join(', ')}</Detail>
-        <Detail label="Resources">{details.resources?.length?<WorkerNames ids={details.resources}/>:'All eligible workers'}</Detail>
-        <Detail label="Budget">{j.units} of {details.budget} units · up to {details.attempts} attempts</Detail>
+        <Detail label="Kind of work">{details.family}</Detail>
+        <Detail label="May change">{details.writable.join(', ')}</Detail>
+        <Detail label="Agents">{details.resources?.length?<WorkerNames ids={details.resources}/>:'Any that can do it'}</Detail>
+        {why&&!says.includes(why)&&<Detail label="Why this agent">{why}</Detail>}
+        <Detail label="Budget">{j.units} of {count(details.budget,'unit')} · up to {count(details.attempts,'attempt')}</Detail>
         <Detail label="Updated">{absolute(j.updated_at)}</Detail>
-        <Detail label="Evidence">{j.evidence_recorded?'Recorded':j.learned?'Learned':'No learning receipt'}</Detail>
-        {j.candidate_sha256&&<Detail label="Candidate"><code>{j.candidate_sha256}</code></Detail>}
-        <Detail label="Pool revision"><code>{j.pool_sha256}</code></Detail>
+        {j.candidate_sha256&&<Detail label="Hash of the change"><code>{j.candidate_sha256}</code></Detail>}
       </>}
     </div>
     {takesNotes(j)&&!community&&<NoteBar app={app} job={j} notes={notes} sent={n=>{setNotes(n);setTab('notes')}}/>}
@@ -169,9 +162,11 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         const item=await call<Case>({op:'export',id:j.id});app.open({type:'case',item,job:j.id})
       })}><GitFork size={15}/>Public case</button>}
       {j.status==='verified'&&<button className="btn primary" disabled={app.pendingOp} onClick={save}><Download size={15}/>Save patch</button>}
-      {j.status==='held'&&!j.pending&&<button className="btn" onClick={()=>app.control('retry',j.id)}>Reconsider held job</button>}
+      {j.status==='held'&&!j.pending&&<button className="btn" onClick={()=>app.control('retry',j.id)}>Try again</button>}
       {[...waits,'held'].includes(j.status)&&!j.pending&&<button className="btn" onClick={()=>app.control('cancel',j.id)}>Cancel job</button>}
       {j.status!=='verified'&&<button className="btn" onClick={app.close}>Close</button>}
+      {!s.queue.consumer_active&&!outdated(s,j)&&waits.includes(j.status)&&
+        <button className="btn primary" onClick={()=>app.open({type:'work'})}>{s.queue.paused?'Allow new work':'Run queue'}</button>}
     </div>
   </Modal>
 }
@@ -260,7 +255,8 @@ function CommandMenu({app}:{app:App}){
   ].filter((a:Command)=>{const text=[a.name,a.note,a.also].join(' ').toLowerCase();return value.toLowerCase().split(/\s+/).every(word=>text.includes(word))}).slice(0,60) as Command[]
   return <Modal app={app} title="Search and commands">
     <div className="body">
-      <label className="search wideSearch"><Search size={16}/><input type="search" aria-label="Search views, agents and jobs" placeholder="Search views, agents and jobs…" data-focus value={value} onChange={e=>{setValue(e.target.value);setIndex(0)}}
+      <label className="search wideSearch"><Search size={16}/><input type="search" aria-label="Search views, agents and jobs" placeholder="Search views, agents and jobs…" data-focus value={value}
+        role="combobox" aria-expanded={list.length>0} aria-controls="commands" aria-activedescendant={list.length?'option-'+index:undefined} onChange={e=>{setValue(e.target.value);setIndex(0)}}
         onKeyDown={e=>{
           // The same key press must not reach the button that gets focus back.
           if(e.key==='Enter'){e.preventDefault();list[index]?.run()}
@@ -269,7 +265,7 @@ function CommandMenu({app}:{app:App}){
             document.getElementById('option-'+next)?.scrollIntoView({block:'nearest'})
           }
         }}/></label>
-      <div className="commands">{list.map((item,i)=><button type="button" key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
+      <div className="commands" id="commands" role="listbox" aria-label="Results">{list.map((item,i)=><button type="button" role="option" aria-selected={index===i} tabIndex={-1} key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
         {item.worker?<WorkerMark id={item.worker} size={20}/>:item.name==='Settings'?<Settings2 size={15}/>:item.job?<ListTodo size={15}/>:<ArrowRight size={15}/>}<span>{item.name}</span>{item.note&&<small>{item.note}</small>}
         {item.key&&<Kbd command>{item.key}</Kbd>}</button>)}</div>
       {!list.length&&<Empty title="No matches" body="Try a worker name or job ID."/>}

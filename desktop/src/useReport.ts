@@ -46,3 +46,10 @@ export function useReport<T extends Report>(app:App,op:Operation|null,interval=0
   },[token,key,trusted,load,interval])
   return {data:data?.pool_sha256===hash?data:null,error,busy,load}
 }
+
+/** The last report of this pool, so that a page stays in place while the next one loads. */
+export function useKept<T extends Report>(data:T|null,hash:string){
+  const [kept,setKept]=useState(data)
+  if(data&&data!==kept)setKept(data)
+  return data??(kept?.pool_sha256===hash?kept:null)
+}

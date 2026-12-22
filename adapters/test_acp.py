@@ -11,7 +11,7 @@ import tempfile
 import time
 import unittest
 
-from test_fence import MAC, fence_starts
+from test_fence import MAC, NO_FENCE, fence_starts
 import together
 
 WORKER = Path(__file__).with_name("worker.py")
@@ -108,8 +108,8 @@ class AnyAgentTests(unittest.TestCase):
         self.repo.mkdir()
         self.program("agent", AGENT)
         self.program("takes-a-task", COMMAND)
-        if not FENCE:  # The protocol is worth testing without bubblewrap too.
-            self.program("bwrap", '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n')
+        if not FENCE:
+            self.program("bwrap", NO_FENCE)
         for args in ("init", "-q"), ("add", "-A"), ("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "First"):
             (self.repo / "sum.py").write_text("old\n")
             (self.repo / "tool.py").write_text("helper\n")

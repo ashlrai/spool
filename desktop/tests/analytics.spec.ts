@@ -1,0 +1,98 @@
+import { expect } from '@playwright/test'
+import { visit } from './app'
+import { createFleet, test } from './native'
+import type { AnalyticsReport } from '../src/Analytics'
+import type { TraceSummary } from '../src/types'
+
+const DAY=86400
+/** One job that passed today, by the engine itself. */
+async function job(native:Parameters<Parameters<typeof test>[2]>[0]['native']){
+  createFleet(native.root)
+  native.cli('queue','add','mission.json','--id','one')
+  const {token}=await native.trust()
+  await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+}
+const day=(at:number)=>new Date(at*1000).toLocaleDateString(undefined,{month:'short',day:'numeric',timeZone:'UTC'})
+
+test('a first day says what came out, without a chart that repeats it',async({page,native})=>{
+  await job(native)
+  await native.load(page)
+  await visit(page,'Analytics')
+  const passed=page.locator('.anResults section',{hasText:'Jobs that passed'}), costs=page.locator('.anResults section',{hasText:'What one of them costs'})
+  await expect(passed.locator('b').first()).toHaveText('100%')
+  await expect(passed).toContainText(/1 of 1 job passed the check\. There is nothing before \w+ \d+ in this period to compare it with\./)
+  await expect(costs.locator('b').first()).toHaveText('1 unit')
+  await expect(page.getByRole('slider')).toHaveCount(0)
+  await expect(page.locator('.anCompare')).toContainText('Local model brought 1 of 1 job through the check.')
+  await page.getByLabel('Period').selectOption('1')
+  await expect(passed).toContainText('Choose a longer period to see whether it gets better.')
+})
+
+test('it says who delivers, what a job costs and whether both get better',async({page,native})=>{
+  await job(native)
+  let first=0
+  await native.load(page,async(request,said)=>{
+    if(request.op!=='analytics')return said
+    const r=said as AnalyticsReport, one=r.workload, days=[[10,4,20],[0,0,0],[10,6,20],[10,5,20],[10,8,12],[10,9,12],[10,10,12]]
+    first=r.trend[0].day_start
+    const stats=(writer_runs:number,verified:number,units:number)=>({...one,runs:writer_runs,writer_runs,verified,units,calls:units})
+    return {...r,trend:days.map(([jobs,ok,units],i)=>({...stats(jobs,ok,units),day_start:first+i*DAY})),workload:stats(60,42,96),
+      workers:{agy:stats(40,25,70),claude:stats(18,15,20),local:stats(2,2,6)}}
+  })
+  await visit(page,'Analytics')
+  const [passed,costs]=[page.locator('.anResults section').first(),page.locator('.anResults section').last()]
+  await expect(passed).toContainText('70%') // From here on the first day is known.
+  await expect(passed).toContainText('70%42 of 60 jobs passed the check. Since '+day(first+4*DAY)+' it is 90%, before that it was 50%.')
+  await expect(costs).toContainText('Since '+day(first+4*DAY)+' it is 1.3, before that it was 4.')
+  await expect(page.locator('.anCompare')).toContainText('Antigravity brought 25 of 42 jobs through the check. Claude passed most often, with 83% of its jobs.')
+  // Every number of a chart is there for a keyboard and a screen reader.
+  const chart=page.getByRole('slider',{name:'Jobs that passed over time'})
+  await expect(chart).toHaveAttribute('aria-valuetext',day(first+6*DAY)+', 10 passed, 0 did not')
+  await chart.press('Home')
+  await expect(chart).toHaveAttribute('aria-valuetext',day(first)+', 4 passed, 6 did not')
+  await expect(passed.locator('.barsSay')).toHaveText(day(first)+'4 passed6 did not')
+  await page.getByRole('slider',{name:'Units for each job that passed over time'}).press('Home')
+  await expect(costs.locator('.barsSay')).toHaveText(day(first)+'5 units for each')
+  const rows=page.getByRole('table',{name:'Workers'}).locator('tbody tr')
+  await expect(rows).toHaveText([/Antigravity.*25.*63% of 40.*2\.8/,/Claude.*15.*83% of 18.*1\.3/,/Local model.*2.*100% of 2.*3/])
+  // The cheapest comes first.
+  await page.getByRole('button',{name:'Units for each'}).click()
+  await expect(rows.first()).toContainText('Claude')
+  await page.getByRole('button',{name:'Details for Claude'}).click()
+  await expect(page.locator('.anDetails')).toContainText('Usual answer')
+  // On a narrow page, such as with larger text, all of it fits and the days do not run into each other.
+  await page.setViewportSize({width:480,height:800})
+  expect(await page.locator('.anCompare .tableWrap').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(2)
+  await expect(passed.locator('.barsTicks span:visible')).toHaveText([0,2,4,6].map(i=>day(first+i*DAY)))
+})
+
+test('the page stays while another period loads',async({page,native})=>{
+  await job(native)
+  let go=()=>{}
+  const wait=new Promise<void>(done=>{go=done})
+  await native.load(page,async(request,said)=>{if(request.op==='analytics'&&request.days===30)await wait;return said})
+  await visit(page,'Analytics')
+  const rows=page.getByRole('table',{name:'Workers'}).locator('tbody tr')
+  await expect(rows).toHaveCount(1)
+  const period=page.getByLabel('Period')
+  await period.focus()
+  await period.selectOption('30')
+  await expect(page.locator('.analytics')).toHaveAttribute('aria-busy','true')
+  await expect(rows).toHaveCount(1)
+  await expect(period).toBeFocused()
+  go()
+  await expect(page.locator('.analytics')).toHaveAttribute('aria-busy','false')
+  await expect(rows).toHaveCount(1)
+})
+
+test('where time goes says who lost the most of it, whatever a worker is called',async({page,native})=>{
+  await job(native)
+  await native.load(page,async(request,said)=>{
+    if(request.op!=='traceSummary')return said
+    const spent=(ms:number)=>({calls:3,traced:3,ms,time:{thinking:ms},untold_ms:0}), lost=(worker:string,kind:TraceSummary['waste'][number]['kind'],ms:number)=>({kind,worker,target:null,count:1,ms,runs:[]})
+    return {...said as TraceSummary,runs:3,workers:{agy:spent(240_000),constructor:spent(120_000)},
+      waste:[lost('agy','reread',100_000),lost('constructor','no_answer',50_000),lost('constructor','failed_check',40_000),lost('agy','bad_answer',30_000)]} satisfies TraceSummary
+  })
+  await visit(page,'Analytics')
+  await expect(page.locator('main')).toContainText('2m of 6m went into calls without a useful answer and changes that failed the checks. constructor lost the most, 1m 30s of its 2m.')
+})

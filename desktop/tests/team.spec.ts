@@ -197,6 +197,21 @@ test('private memory edits use the revealed digest and enforce UTF-8 limits',asy
   expect(errors).toEqual([])
 })
 
+test('a long list shows its start, and a keyboard goes on at the first new row',async({page})=>{
+  const {team,button,report}=await workspace(page)
+  report.memories=Array.from({length:43},(_,i)=>({...report.memories[0],id:'decision-'+i,updated_at:1e9-i}))
+  await button('Refresh team metadata').click()
+  const rows=team.getByRole('button',{name:/^Read memory/})
+  await expect(rows).toHaveCount(40)
+  await button('Show 3 more').press('Enter')
+  await expect(rows).toHaveCount(43)
+  await expect(rows.nth(40)).toBeFocused()
+  await expect(team.getByRole('button',{name:/^Show/})).toHaveCount(0)
+  // Another search starts at the top again.
+  await team.getByRole('textbox',{name:'Search memories'}).fill('decision')
+  await expect(rows).toHaveCount(40)
+})
+
 test('names in a column start at one line, whatever mark they have',async({page})=>{
   const {team}=await workspace(page)
   const names=team.locator('.tmIdentity>span')

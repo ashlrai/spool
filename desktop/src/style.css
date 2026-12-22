@@ -195,7 +195,10 @@ tr:has(.rowButton):hover{background:var(--float)}
 .rowButton{color:var(--ink);display:inline-block;padding-block:1px;max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:left;white-space:nowrap;vertical-align:middle}
 .rowButton:focus-visible{outline-offset:0}
 .rowButton:hover{color:var(--brand)}
+.jobs th:nth-last-child(3),.jobs .number{text-align:right}
 .jobs td:last-child{color:var(--quiet);padding-left:1px}
+.jobs small{display:block;color:var(--soft);white-space:normal;font-size:12px;line-height:17px}
+.jobs small:empty{display:none}
 .barCell{display:flex;align-items:center;gap:12px}
 .barCell b{min-width:53px;text-align:right;color:var(--text);font-weight:490}
 .meterBar{height:6px;width:100%;min-width:36px;overflow:hidden;background:var(--hover);border-radius:10px}
@@ -229,8 +232,10 @@ tr:has(.rowButton):hover{background:var(--float)}
 @container(max-width:720px){th,td{padding-left:10px;padding-right:10px}.intro{align-items:flex-start}
   .intro:has(.summary){flex-direction:column}.view{gap:18px}.jobs td:first-child{max-width:145px}
 }
+/* The sheet of a job has what goes here. */
+@container(max-width:450px){.jobs :is(th,td){padding-left:7px;padding-right:7px}.jobs :is(th,td):is(:nth-last-child(3),:nth-last-child(4)){display:none}.filterRow .segmented{overflow:auto;max-width:100%}}
 @media(max-width:680px){:root{--pad:14px;--bar:53px}.shell.mini{--rail:51px}.mini .rail{padding:0 7px}.topbar .railToggle{display:none}.topbar{gap:4px}.topbar .systemState,.topbar .divider{display:none}
   .topbar .btn{padding:5px 8px}.topbar h2{font-size:13px}.view{padding-top:18px}.btn{font-size:12px}.topbar .iconButton{width:27px}}
 @media(max-width:495px){.topbar h2{display:none}.topbar .btn{gap:3px}.topbar .push{display:none}.topbar{justify-content:space-between}
-  .topbar .btn svg:last-child{display:none}.search{width:100%}.intro{flex-wrap:wrap}.filterRow .segmented{overflow:auto;max-width:100%}}
+  .topbar .btn svg:last-child{display:none}.search{width:100%}.intro{flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

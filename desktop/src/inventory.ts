@@ -1,6 +1,6 @@
 import { identityMark, workerMarks } from './brands/catalog'
 import { owners, type Owner } from './layout'
-import { formatNum, limitedUntil, meterName, modeOf, modes, otherCapabilities, percent, pretty, targetLabel, time, usedPercent, workerName, workerState, type Mode } from './model'
+import { formatNum, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, percent, pretty, targetLabel, time, usedPercent, workerName, workerState, type Mode } from './model'
 import { hostName, nameOf } from './names'
 import type { Snapshot, TopologyNode, TopologyReport, Worker, WorkerInfo } from './types'
 
@@ -49,8 +49,8 @@ function workers(s:Snapshot):Row[]{
   return [...Object.entries(s.workers),...Object.entries(s.disabled_workers)].map(([id,w])=>{
     const on=Object.hasOwn(s.workers,id)?s.workers[id]:null
     const kind=kindOf(w),mark=workerMarks(id,w.provider??w.tool,w.model).tool??id,tool=toolOf(id,w)
-    const state=on?workerState(s,id,on):'Off',owner=w.billing==='local'||kind==='local'?'local':makers[identityMark(w.provider,id)??'']??'other'
-    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model:w.model,detail:w.model??(on?.channel?'Awaiting qualification':null),
+    const model=w.model&&modelName(w.model),state=on?workerState(s,id,on):'Off',owner=w.billing==='local'||kind==='local'?'local':makers[identityMark(w.provider,id)??'']??'other'
+    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,detail:model??(on?.channel?'Awaiting qualification':null),
       mode:modeOf(state),state,until:on&&state==='Limited'?limitedUntil(s,on):null,left:leftOf(s,w),worker:id,disabled:!on,
       words:[id,w.group,...on?otherCapabilities(on):[],on?.target?.accelerator??'',on?.channel??'']}
   })

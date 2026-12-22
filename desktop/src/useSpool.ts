@@ -103,7 +103,8 @@ export function useSpool(){
     const updated=await call<History>({op:'history'})
     if(epoch.current===generation)setHistory(updated)
   },[call,session])
-  const pull=useCallback(async(refresh=false)=>{
+  // Nobody waits for a live check that the timer began. If it fails, the age of the last one says enough.
+  const pull=useCallback(async(refresh=false,asked=true)=>{
     if(!session||active.current!==token)return
     const generation=epoch.current
     if(refresh){
@@ -120,8 +121,8 @@ export function useSpool(){
       if(refresh)setRefreshAt(result.as_of)
     }catch(e){
       if(generation===epoch.current){
-        if(refresh)report(e)
-        else setReadError(errorText(e))
+        if(!refresh)setReadError(errorText(e))
+        else if(asked)report(e)
       }
     }finally{
       if(refresh){refreshingRef.current=false;setRefreshing(false)}
@@ -138,7 +139,7 @@ export function useSpool(){
       checking=true
       if(!document.hidden){
         await pull()
-        if(!done && session?.access.autoRefresh && !workingRef.current && seconds()-lastLive.current>=60)void pull(true)
+        if(!done && session?.access.autoRefresh && !workingRef.current && seconds()-lastLive.current>=60)void pull(true,false)
       }
       checking=false
       if(!done)timer=setTimeout(tick,workingRef.current||asking.current?1300:3500)
@@ -199,7 +200,7 @@ export function useSpool(){
   const control=(action:Control,id?:string)=>perform(async()=>{
     if(!requireTrust())return
     await call({op:'control',action,id});await pull();close()
-    tell(({pause:'Admissions paused. In-flight calls can finish.',resume:'Admissions reopened.',checkpoint:'Stopping at the next confirmed checkpoint.',drain:'Draining current jobs.',retry:'Job returned to the queue.',cancel:'Job canceled.',
+    tell(({pause:'New work is paused. Jobs at work go on.',resume:'New work may start again.',checkpoint:'The queue stops once the agents have answered.',drain:'The queue stops once the jobs at work are done.',retry:'The job is in the queue again.',cancel:'Job cancelled.',
       handsStop:'Agents can no longer use apps.',handsResume:'Agents may use their apps again.'})[action])
   })
   const turn=(id:string,on:boolean)=>perform(async()=>{

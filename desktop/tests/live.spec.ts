@@ -3,12 +3,17 @@ import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { soon } from './app'
-import { createFleet, test } from './native'
-import type { Activity } from '../src/types'
+import { answer, createFleet, test } from './native'
+import type { Activity, ActivityCall, ActivityRun } from '../src/types'
 
 const shot=(page:Page,name:string)=>process.env.SPOOL_TEST_SHOTS?
   page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,name+'.png')}):Promise.resolve()
 const live=(page:Page)=>page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Live',exact:true})
+const now=()=>Math.floor(Date.now()/1000)
+/** One run with one call. Without an end its agent is still at work. */
+const run=(name:string,worker:string,start:number,end:number|null=null,more:Partial<ActivityCall>={}):ActivityRun=>({run:'q-'+name,job:name,status:'running',units:1,marks:[],
+  calls:[{worker,role:'writer',step:1,start,end,elapsed_ms:end&&(end-start)*1000,notes:0,outcome:end?'replied':'working',...more}]})
+const show=(page:Page,runs:ActivityRun[])=>answer(page,'activity',{as_of:now(),since:0,runs,unreadable:0,truncated:false,hands_stopped:false} satisfies Activity)
 
 test('the live view shows a call as it happens, how it ended, and opens the job',async({page,native})=>{
   createFleet(native.root)
@@ -19,11 +24,11 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   await page.clock.install()
   await native.load(page)
   await live(page).click()
-  await expect(page.getByText('No agent calls in the last 1 hour')).toBeVisible()
+  await expect(page.getByText('No agent calls in the last hour')).toBeVisible()
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await expect.poll(()=>existsSync(join(native.root,'holding'))).toBe(true)
 
-  const card=page.getByLabel('Working now').locator('article')
+  const card=page.getByLabel('Working now').getByRole('listitem')
   await soon(page,expect=>expect(card).toContainText('held-job'))
   await expect(page.getByRole('status').first()).toContainText('1 agent is working now')
   // The window gets every field of every call, not the short report for agents.
@@ -41,8 +46,11 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   await bar.hover()
   await expect(page.getByRole('tooltip')).toContainText('Working now')
   await shot(page,'live-working')
-  await card.getByRole('button',{name:'Steer'}).click()
-  await expect(page.getByRole('dialog').getByLabel('Note to this job’s agents')).toBeVisible()
+  await card.getByRole('button',{name:'Steer held-job'}).click()
+  await expect(page.getByRole('dialog').getByLabel('Note to this job’s agents')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await card.getByRole('button',{name:/^Local model, held-job, \d+:\d\d\. Show its steps$/}).click()
+  await expect(page.getByRole('dialog').getByRole('heading',{name:'Attempt 1'})).toBeVisible()
   await page.keyboard.press('Escape')
   // A window that reloads during work must come back to the same factory.
   await page.reload()
@@ -61,6 +69,9 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   const story=page.locator('.story')
   await expect(story.locator('li').first()).toContainText('held-job passed its checks')
   await expect(story).toContainText('held-job failed its checks on attempt 1')
+  // Each result says whose work it was, and no line repeats it.
+  await expect(story.locator('li',{hasText:'Local model'})).toHaveCount(2)
+  await expect(story.locator('li')).toHaveCount(2)
   await shot(page,'live-done')
   // The feed carries what happened, never what was said.
   const [run]=(await feed()).runs
@@ -77,7 +88,7 @@ test('Live names the app that agents use, and one press stops them all',async({p
   await native.load(page)
   await live(page).click()
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
-  await expect(page.getByLabel('Working now').locator('article')).toContainText('held-job',{timeout:20_000})
+  await expect(page.getByLabel('Working now').getByRole('listitem')).toContainText('held-job',{timeout:20_000})
   const line=page.locator('.handsNow'), state=join(native.root,'.spool')
   const stop=join(native.root,'..','config','spool','hands.stop')
   await expect(line).toHaveCount(0)
@@ -113,4 +124,87 @@ test('Overview shows who is working only while work runs',async({page,native})=>
   rmSync(join(native.root,'hold'))
   await work
   await soon(page,expect=>expect(page.getByLabel('Working now')).toHaveCount(0))
+})
+
+test('forty agents at work stand in the timeline, each beside its own bar',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust()
+  await page.setViewportSize({width:1280,height:860})
+  await native.load(page)
+  const workers=['agy','claude','codex','fable','local'], long='rename-the-settings-of-the-notification-service-in-every-package'
+  const work=(n:number)=>Array.from({length:n},(_,i)=>({...run(i?'job-'+i:long+'-7',workers[i%5],now()-30-i*60),...(i<2&&{hands:{app:['Demo','Numbers'][i],at:now(),actions:1}})}))
+  await show(page,work(1))
+  await live(page).click()
+  const plot=page.locator('.lanePlot'), names=page.getByLabel('Working now').getByRole('listitem'), top=async()=>(await plot.boundingBox())!.y
+  await expect(names).toHaveCount(1)
+  // However long the name, its end stays, as jobs of a series differ there.
+  const name=names.getByTitle(long+'-7')
+  await expect(name).toBeVisible()
+  const [box,end]=await Promise.all([name,name.locator('.nowName')].map(l=>l.evaluate(el=>el.getBoundingClientRect().right)))
+  expect(end).toBeLessThan(box)
+  const one=await top()
+  await show(page,[...work(40),run('short','local',now()-20,now()-10)])
+  await expect(names).toHaveCount(40,{timeout:15_000})
+  expect(await top()).toBe(one)
+  const [labels,bars,[short]]=await Promise.all([names,plot.locator('.call.working'),plot.getByRole('button',{name:/, short,/})].map(l=>l.evaluateAll(all=>all.map(el=>{const b=el.getBoundingClientRect();return b.y+b.height/2}))))
+  expect(new Set(labels).size).toBe(40)
+  labels.forEach((y,i)=>expect(Math.abs(y-bars[i]),'call '+i).toBeLessThan(3))
+  // What has ended covers none of them.
+  expect(bars).not.toContain(short)
+  await expect(page.locator('.handsNow')).toContainText('with Demo and Numbers.')
+  // A reading that fails leaves the last one in its place.
+  await answer(page,'activity','The runs could not be read.',true)
+  await expect(page.getByRole('alert')).toHaveText('The runs could not be read. Spool keeps trying. Below is the last reading.',{timeout:15_000})
+  await expect(names).toHaveCount(40)
+  await shot(page,'live-forty')
+})
+
+test('a call keeps its row when an older one leaves, and the arrow keys go from call to call',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust()
+  await native.load(page)
+  const at=now(), old=run('old','local',at-3500,at-3000), next=run('next','local',at-3400,at-2000), last=run('last','local',at-1000,at-500), other=run('other','codex',at-900,at-400)
+  await show(page,[old,next,last,other])
+  await live(page).click()
+  const call=(name:string)=>page.locator('.lanePlot').getByRole('button',{name:new RegExp(', '+name+',')})
+  const y=async()=>(await call('next').boundingBox())!.y-(await page.locator('.lanePlot').boundingBox())!.y
+  await expect(call('old')).toBeVisible()
+  const row=await y()
+  await show(page,[next,last,other])
+  await expect(call('old')).toHaveCount(0,{timeout:15_000})
+  expect(await y()).toBe(row)
+  // One stop for the Tab key. It is where the arrow keys went last.
+  await expect(page.locator('.lanePlot [tabindex="0"]')).toHaveCount(1)
+  await call('next').focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(call('last')).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await expect(call('other')).toBeFocused()
+  await expect(page.getByRole('tooltip')).toContainText('Codex writing other')
+  await expect(call('other')).toHaveAttribute('tabindex','0')
+})
+
+test('Home lists the six longest calls, keeps their places for a while and leads to the rest',async({page,native})=>{
+  createFleet(native.root)
+  writeFileSync(join(native.root,'hold'),'')
+  native.cli('queue','add','mission.json','--id','held-job')
+  const {token}=await native.trust()
+  await native.load(page)
+  const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+  const calls=(open:number)=>Array.from({length:9},(_,i)=>run('job-'+i,'local',now()-100-i*60,i<open?null:now()-5))
+  await show(page,calls(9))
+  const list=page.getByRole('region',{name:'Working now'}), rows=list.getByRole('listitem')
+  await expect(rows).toHaveCount(6,{timeout:15_000})
+  await expect(rows.first()).toContainText('job-8')
+  await expect(list).toContainText('9 agents')
+  // What an agent has right now is not repeated under Recent work.
+  await expect(page.locator('table.jobs')).toHaveCount(0)
+  const height=async()=>(await list.boundingBox())!.height, before=await height()
+  await show(page,calls(2))
+  await expect(rows).toHaveCount(2,{timeout:15_000})
+  expect(await height()).toBe(before)
+  await list.getByRole('button',{name:'View all'}).click()
+  await expect(live(page)).toHaveAttribute('aria-current','page')
+  rmSync(join(native.root,'hold'))
+  await work
 })

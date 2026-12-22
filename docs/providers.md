@@ -179,9 +179,9 @@ agent changed other files too, its summary names them.
   **read** what your account can read, and its provider sees what it reads. Use an
   account or a computer that holds only what it may see.
 - MCP servers of Claude Code, Codex and Grok stay off, because they act outside
-  the copy. The one exception is Spool's own, for the [Mac apps](hands.md) that a
-  worker may use. Codex skips your `config.toml` for the same reason, so name its
-  model with `--model`.
+  the copy. Only Spool's own are there: for the [Mac apps](hands.md) that a worker may
+  use, and for [a shell that starts a browser](#let-it-test-in-a-browser). Codex skips
+  your `config.toml` for the same reason, so name its model with `--model`.
 - Variables that end in `KEY`, `TOKEN`, `SECRET` or `PASSWORD` are not passed on,
   so an agent on a plan stays on the plan.
 - Give its jobs at least ten minutes in [`timeout_ms`](protocol.md#the-mission).
@@ -208,7 +208,8 @@ For Python, let it make a new environment:
 one with real keys.
 
 - `--carry` takes a path inside the project that is not in Git. Repeat it for each one. No
-  link in it may lead out of the project.
+  link in it may lead out of the project. A build that you carry, such as `target`, still
+  counts, because files that are the same keep the time they have in your project.
 - `--setup` is run by `/bin/sh` once the files of the job are in place. It may take 300
   seconds, or what `--setup-timeout` says, up to an hour. This is part of the time of the
   call. What it leaves running is ended.
@@ -223,6 +224,23 @@ one with real keys.
 - Nothing that the two add becomes part of the answer.
 - For a worker with a `host`, the command has to be one word without spaces or quotes. Give
   it the path of a script on that computer.
+
+### Let it test in a browser
+
+On a Mac, the sandboxes of Claude Code and Codex stop Chromium. With `--shell`, either one
+gets a second shell where it starts:
+
+```json
+"--project", "/absolute/path/to/repository", "--at", "main", "--shell"
+```
+
+- Commands in it run in [a fence](../adapters/fence.py) of Spool's own. They write only in
+  the copy and a temporary folder. They have no network, and on this computer they reach
+  only servers that they started themselves.
+- WebKit does not start in it. For Playwright, that means `--browser chromium`.
+- What you set up in the agent does not count in there, such as folders it must not read.
+- On Linux it needs a [bubblewrap](https://github.com/containers/bubblewrap) that knows
+  `--bind-fd`.
 
 ## Use any other agent
 

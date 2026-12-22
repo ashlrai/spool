@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowRight, ArrowUp, Check, CircleCheck, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
-import { displayName, meterName, plain, soloWriters, waits, workerName } from './model'
+import { commandLine, count, displayName, meterName, soloWriters, waitingJobs, workerName } from './model'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
-import { Markdown } from './Reading'
+import { Markdown, Phrase } from './Reading'
 import type { App } from './useSpool'
 import type { Draft, Setup, StarterProvider } from './types'
 
@@ -246,10 +246,11 @@ export function LeaderOrder({app}:{app:App}){
 export function AddJob({app}:{app:App}){
   return <Modal app={app} title="New job">
     <div className="body">
-      <RadioItem icon={FileCode} title="Open mission" description="Preview a mission JSON, worker scope, verifier and spending limit." onClick={()=>app.preview({op:'chooseMission'})}/>
-      <RadioItem icon={ShieldCheck} title="Preview starter job" description="Use the mission.json beside this pool." onClick={()=>app.preview({op:'firstMission'})}/>
-      <RadioItem icon={Users} title="Take a public challenge" description="Contribute a regression test for Spool’s scheduler." onClick={()=>app.navigate('community')}/>
-      <p>For an existing repository, run <code>spool queue repair --help</code> to queue a failing check directly from your terminal.</p>
+      <p>A mission file says what to change, which files an agent may touch and which check decides. <Phrase app={app} text="[Copy link to an example](https://github.com/ashlrai/spool/blob/main/docs/queue.md)"/></p>
+      <RadioItem icon={FileCode} title="Open mission" description="Choose the file. You see all of it before an agent gets the job." onClick={()=>app.preview({op:'chooseMission'})}/>
+      <RadioItem icon={ShieldCheck} title="Preview starter job" description="The file mission.json beside this pool." onClick={()=>app.preview({op:'firstMission'})}/>
+      <RadioItem icon={Users} title="Take a public challenge" description="Write a test for Spool that nobody has written yet." onClick={()=>app.navigate('community')}/>
+      <p>A check fails in one of your projects? <code>spool queue repair --help</code> shows how to hand it over in one command.</p>
     </div>
   </Modal>
 }
@@ -269,15 +270,14 @@ export function Review({app,draft:d}:{app:App;draft:Draft}){
         {d.handoff?<Detail label="Bound job"><code>{d.id}</code></Detail>:
           <div className="inputRow"><label className="field">Job ID<input required pattern="[a-z0-9_][a-z0-9_\-]{0,93}" value={id} onChange={e=>setId(e.target.value)} data-focus/></label>
             <label className="field">Priority<input type="number" min={0} max={255} required value={priority} onChange={e=>setPriority(Number(e.target.value))}/></label></div>}
-        <Detail label="Family">{d.family}</Detail><Detail label="Ceiling">{d.budget} units · {d.attempts} attempts</Detail>
-        <Detail label="Workers">{d.resources?.length?<WorkerNames ids={d.resources}/>:'Any eligible worker'}</Detail>
+        <Detail label="Kind of work">{d.family}</Detail><Detail label="Budget">{count(d.budget,'unit')} · up to {count(d.attempts,'attempt')}</Detail>
+        <Detail label="Agents">{d.resources?.length?<WorkerNames ids={d.resources}/>:'Any that can do it'}</Detail>
         <Detail label="Source folder"><code>{d.root}</code></Detail>
-        <Detail label="Shared files">{d.files.join(', ')}</Detail><Detail label="Writable">{d.writable.join(', ')}</Detail>
-        <Detail label="Verifier"><code>{plain(JSON.stringify(d.verify))}</code></Detail>
-        {d.guardCommands.map((cmd,i)=><Detail key={i} label={'Guard '+(i+1)}><code>{plain(JSON.stringify(cmd))}</code></Detail>)}
-        {!!d.verifyFiles.length&&<Detail label="Verifier files">{d.verifyFiles.join(', ')}</Detail>}
-        <Detail label="Input SHA-256"><code>{d.inputHash}</code></Detail>
-        <CheckRow title="I trust this mission and its checks" detail="Workers receive these files. Checks run with your OS permissions. An active consumer may start immediately." checked={confirmed} onChange={setConfirmed}/>
+        <Detail label="May read">{d.files.join(', ')}</Detail><Detail label="May change">{d.writable.join(', ')}</Detail>
+        <Detail label="Check"><code>{commandLine(d.verify)}</code></Detail>
+        {d.guardCommands.map((cmd,i)=><Detail key={i} label={'Guard '+(i+1)}><code>{commandLine(cmd)}</code></Detail>)}
+        {!!d.verifyFiles.length&&<Detail label="Files of the check">{d.verifyFiles.join(', ')}</Detail>}
+        <CheckRow title="I trust this mission and its checks" detail="The agent gets these files. The checks run on this computer and may do whatever you may. If the queue is running, the job can start at once." checked={confirmed} onChange={setConfirmed}/>
       </div>
       <div className="modalActions"><button type="button" className="btn" onClick={app.close}>Cancel</button>
         <button className="btn primary" disabled={!confirmed||app.pendingOp}><Check size={15}/>Queue job</button></div>
@@ -290,26 +290,26 @@ export function WorkControls({app}:{app:App}){
   const s=app.snapshot!, q=s.queue, busy=app.working||q.consumer_active
   if(busy)return <Modal app={app} title="Stop the queue">
     <div className="body">
-      <RadioItem icon={Server} title="Checkpoint and stop" description="Let reserved calls return and save progress before any new call." onClick={()=>app.control('checkpoint')}/>
-      <RadioItem icon={Gauge} title="Finish current jobs" description="Finish claimed jobs and stop picking up new work." onClick={()=>app.control('drain')}/>
-      <p>New admissions are independent. Use Pause admissions in the queue to stop new claims without ending the consumer.</p>
+      <RadioItem icon={Server} title="Stop after this step" description="Agents at work give their answer, and Spool saves how far each job is. It goes on from there next time." onClick={()=>app.control('checkpoint')}/>
+      <RadioItem icon={Gauge} title="Finish the jobs at work" description="They go on until they are done. No other job starts." onClick={()=>app.control('drain')}/>
+      <p>To hold back new jobs for a while and keep the queue running, choose Pause new work on the Queue page.</p>
     </div>
   </Modal>
-  if(q.paused)return <Modal app={app} title="Reopen admissions">
-    <div className="body"><p>Allow the queue to claim jobs again. You can start a consumer after admissions reopen.</p></div>
-    <div className="modalActions"><button className="btn primary" onClick={()=>app.control('resume')}>Resume admissions</button></div>
+  if(q.paused)return <Modal app={app} title="Allow new work">
+    <div className="body"><p>New work is paused, so no job starts. Allow it, then run the queue.</p></div>
+    <div className="modalActions"><button className="btn primary" onClick={()=>app.control('resume')}>Allow new work</button></div>
   </Modal>
   return <Modal app={app} title="Run queue">
     <form onSubmit={e=>{e.preventDefault();void app.work(jobs,seconds)}}>
       <div className="body">
-        <p>The engine serves all eligible jobs in this pool, including interrupted work at confirmed checkpoints. A job whose call broke off goes on once its agent has ended.</p>
-        <Detail label="Access">{s.all_in?'All-in · subscriptions, credits, SSH and local':'Local workers only'}</Detail>
-        <Detail label="Backlog">{waits.reduce((n,state)=>n+(q.counts[state]??0),0)} waiting · {q.ready_plans} plans ready</Detail>
+        <p>Agents take the jobs that wait, and go on with those that stopped in the middle. Each change counts only once it passes the check of its job.</p>
+        <Detail label="Waiting">{count(waitingJobs(s),'job')}{q.ready_plans>0&&' and '+count(q.ready_plans,'plan')}</Detail>
+        <Detail label="Agents">{s.all_in?'All that are ready: subscriptions, credits, other computers and local models':'Local models only'}</Detail>
         <div className="inputRow"><label className="field">Accept work<select value={seconds} onChange={e=>setSeconds(Number(e.target.value))}>
-          <option value={0}>Drain available jobs</option><option value={900}>15 minutes</option><option value={3600}>1 hour</option>
-          <option value={14400}>4 hours</option><option value={28800}>8 hours</option><option value={86400}>24 hours</option></select></label>
-          <label className="field">Parallel jobs<input type="number" required min={1} max={16} value={jobs} onChange={e=>setJobs(Number(e.target.value))}/></label></div>
-        <p>Checks live worker readiness and learns from verified outcomes. Each job keeps its own budget, files and checker. Starting this queue can use account allowances.</p>
+          <option value={0}>Until no job can start</option><option value={900}>For 15 minutes</option><option value={3600}>For 1 hour</option>
+          <option value={14400}>For 4 hours</option><option value={28800}>For 8 hours</option><option value={86400}>For 24 hours</option></select></label>
+          <label className="field">Jobs at a time<input type="number" required min={1} max={16} value={jobs} onChange={e=>setJobs(Number(e.target.value))}/></label></div>
+        <p>{s.all_in?'This can use up allowances of your accounts. ':''}No job gets more than its own budget.</p>
       </div>
       <div className="modalActions"><button type="button" className="btn" onClick={()=>app.open({type:'access'})}>Review access</button>
         <button className="btn primary" disabled={app.refreshing||!!app.readError}><Play size={14}/>Start queue</button></div>

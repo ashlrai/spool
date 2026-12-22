@@ -2,7 +2,7 @@ import { expect, type Page } from '@playwright/test'
 import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { visit } from './app'
-import { createFleet, test } from './native'
+import { answer, createFleet, test } from './native'
 import type { Trace } from '../src/types'
 
 const shot=(page:Page,name:string)=>process.env.SPOOL_TEST_SHOTS?
@@ -27,6 +27,8 @@ test('a call opens from Live step by step, and grows while it runs',async({page,
   await expect(steps.getByRole('option')).toHaveCount(6)
   await expect(row(/^Testing/)).toContainText('python3 unittest')
   await expect(row(/^Testing/)).not.toContainText('Failed')
+  // Its newest step can be far below, so the line of the call names it too.
+  await expect(dialog.locator('.traceCall summary')).toContainText('Working now: testing python3 unittest')
   // The open step reaches the end of the track, and its time goes on.
   const before=await row(/^Testing/).locator('time').textContent()
   await expect(row(/^Testing/).locator('time')).not.toHaveText(before!)
@@ -117,6 +119,34 @@ test('a call that ended without an answer says why',async({page,native})=>{
   // The next attempt did the job.
   await expect(calls).toHaveCount(2)
   await expect(calls.last()).not.toContainText('Ended without an answer')
+})
+
+test('what an agent did in an app stands between its other steps',async({page,native})=>{
+  createFleet(native.root)
+  native.cli('queue','add','mission.json','--id','app-job')
+  const {token}=await native.trust()
+  await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+  await native.load(page)
+  const start=1_800_000_000, act=(at:number,did:string,more={})=>({event:'hands',at:start+at,detail:{worker:'local',did,app:'Demo',...more}})
+  await answer(page,'trace',[
+    {event:'route',seq:1,at:start,run:'q-app-job',detail:{step:1},calls:[{worker:'local',role:'writer',step:1,start,end:start+30,elapsed_ms:30_000,notes:0,outcome:'replied',tokens:null,truncated:false,steps:[
+      {n:1,kind:'thinking',at:0,end:4000},{n:2,kind:'reading',at:4000,end:6000,target:'mcp__apps__open'},
+      {n:3,kind:'command',at:6000,end:9000,target:'press',failed:true},{n:4,kind:'testing',at:9000,end:20_000,target:'python3 unittest'}]}]},
+    act(4,'open'),act(6,'press',{control:'button "Add"'}),act(8,'press',{failed:'It is grayed out.'}),act(25,'picture'),
+    {event:'reply',seq:2,at:start+30,run:'q-app-job',detail:{step:1}},{event:'check',seq:3,at:start+33,run:'q-app-job',detail:{step:1,passed:true}},
+  ])
+  await visit(page,'Queue')
+  await page.locator('table.jobs button',{hasText:'app-job'}).click()
+  const dialog=page.getByRole('dialog'), steps=dialog.getByRole('option')
+  await dialog.getByRole('button',{name:'Trace'}).click()
+  // The tool calls it was done with give way. What has no such call keeps its place in time.
+  await expect(steps.locator('.stepName')).toHaveText(['Thinking','Using Demoopen','Using Demopress button "Add"Failed','Testingpython3 unittest','Using Demotake a picture'])
+  await expect(steps.locator('time')).toHaveText(['4 s','2 s','3 s','11 s','—'])
+  await expect(steps.nth(2)).toHaveAccessibleName(/^Using Demo, press button "Add"\. 3 s\. From 6 s to 9 s, 10% of the call\. Failed: It is grayed out\.$/)
+  await shot(page,'trace-apps')
+  await expect(dialog.getByRole('heading',{name:/Attempt 1\s*Passed/})).toContainText('checks took 3s')
+  await dialog.locator('.record>summary').click()
+  await expect(dialog.locator('.events>details>summary')).toContainText(['Check','Reply','Using Demotake a picture','Using Demopress','Using Demopress button "Add"','Using Demoopen','Route'])
 })
 
 test('Analytics shows where the time went and what was done again, down to the run',async({page,native})=>{

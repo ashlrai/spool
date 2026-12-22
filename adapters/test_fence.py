@@ -3,6 +3,7 @@ runs here, around harmless programs in a temporary folder."""
 from contextlib import redirect_stderr
 import ctypes
 import io
+import json
 import os
 from pathlib import Path
 import signal
@@ -20,7 +21,7 @@ MAC = sys.platform == "darwin"
 FENCE = [sys.executable, "-I", fence.__file__]
 # A program inside prints the name of each attempt that worked.
 ATTEMPT = """
-import os, pathlib, pty, signal, socket, subprocess, sys, time
+import errno, os, pathlib, pty, signal, socket, subprocess, sys, time
 def attempt(name, do):
     try:
         do()
@@ -42,15 +43,22 @@ if not os.fork():
 server.close()
 """
 
+# Stands in for bubblewrap where it is missing. What does not depend on it is worth testing there too.
+NO_FENCE = '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
 
-def fence_starts():
-    bare = "bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid".split()
+
+def fence_starts(*more):
+    bare = [*"bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid".split(), *more]
     if MAC:
         bare = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"]
     try:
-        return subprocess.run([*bare, "true"], capture_output=True).returncode == 0
+        with open(__file__) as held:
+            return subprocess.run([*bare, "true"], stdin=held, capture_output=True).returncode == 0
     except OSError:
         return False
+
+
+LOCAL = fence_starts("--unshare-net", "--bind-fd", "0", __file__)
 
 
 class CommandTests(unittest.TestCase):
@@ -69,13 +77,12 @@ class CommandTests(unittest.TestCase):
             os.mkdir(inner)
             with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
                     patch("sys.argv", ["fence.py", "--write", inner, "--write", outer, "--", "true"]), \
-                    patch("fence.aside") as aside, patch("os.execv") as execv:
+                    patch("fence.enter") as enter:
                 fence.main()
-        _, status, ours = aside.call_args[0]
-        os.close(status)
-        os.close(ours)
-        argv = execv.call_args[0][1]
-        self.assertEqual([argv[at + 1] for at, word in enumerate(argv) if word == "--bind"], [outer, inner])
+        folders = enter.call_args[0][0]
+        for held in folders.values():
+            os.close(held)
+        self.assertEqual([*folders], [outer, inner])
 
     def test_a_folder_named_again_is_opened_once(self):
         with tempfile.TemporaryDirectory() as place:
@@ -101,22 +108,44 @@ class CommandTests(unittest.TestCase):
             fence.end_the_rest("fence", 1)
         kill.assert_called_once_with(7, signal.SIGKILL)
 
+    def test_it_takes_a_program_or_serves_a_folder(self):
+        for words in [], ["--write", "."], ["--serve"], ["--write", ".", "--serve", "--", "true"]:
+            with self.subTest(words), patch("sys.argv", ["fence.py", *words]), redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as end:
+                fence.main()
+            self.assertEqual(end.exception.code, 2)
+
     def test_bubblewrap_opens_the_folders_last(self):
-        with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
-                patch("os.path.isdir", return_value=True), patch("fence.aside") as aside:
-            argv = fence.on_linux(["/tmp/a", "/b"], ["tool", "--flag"])
-        _, status, ours = aside.call_args[0]
-        os.close(status)
-        os.close(ours)
-        # A later place covers an earlier one.
-        self.assertEqual(" ".join(argv), (
-            "/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run/user"
-            " --ro-bind /dev/null /run/docker.sock --bind /tmp/a /tmp/a --bind /b /b"
-            f" --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
+        a, b = held = [os.open(os.path.dirname(__file__), os.O_RDONLY) for _ in "ab"]
+        self.addCleanup(lambda: [os.close(one) for one in held])
+        for local, hidden, binds in (
+            (False, "/run/user", "--bind /tmp/a /tmp/a --bind /b /b"),
+            (True, "/run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
+        ):
+            with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
+                    patch("os.path.isdir", return_value=True), patch("fence.aside") as aside:
+                argv = fence.on_linux({"/tmp/a": a, "/b": b}, ["tool", "--flag"], local)
+                _, status, ours = aside.call_args[0]
+                os.close(status)
+                os.close(ours)
+                # A later place covers an earlier one.
+                self.assertEqual(" ".join(argv), (
+                    f"/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs {hidden}"
+                    f" --ro-bind /dev/null /run/docker.sock {binds}"
+                    f" --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
+                self.assertEqual([os.get_inheritable(one) for one in held], [local, local])
+
+    def test_macos_has_to_list_the_servers_that_are_there(self):
+        nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
+        with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):
+            fence.on_mac({}, ["true"], True)
 
 
 @unittest.skipUnless(fence_starts(), "no fence starts here: it needs bubblewrap on Linux, and none starts inside another")
 class FenceTests(unittest.TestCase):
+    options = ()
+    works = "read connect look-up own-socket own-terminal own-child null stderr".split()
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory(dir="/var/tmp")  # Bubblewrap gives a program a /tmp of its own.
         self.addCleanup(folder.cleanup)
@@ -125,7 +154,7 @@ class FenceTests(unittest.TestCase):
         self.room.mkdir()
         self.kept.mkdir()
         (self.out / "mine").write_text("mine")
-        self.argv = [*FENCE, "--write", self.room, "--write", self.kept, "--"]
+        self.argv = [*FENCE, "--write", self.room, "--write", self.kept, *self.options, "--"]
 
     def inside(self, code):
         done = subprocess.run(
@@ -133,6 +162,16 @@ class FenceTests(unittest.TestCase):
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.split()
+
+    def refused(self, *ways):
+        """Those that macOS would not allow a program in here. To ask does nothing."""
+        ask = ctypes.CDLL(None).sandbox_check
+        ask.argtypes = ctypes.c_int, ctypes.c_char_p, ctypes.c_int
+        with subprocess.Popen([*self.argv, "/bin/sh", "-c", "echo up; exec sleep 60"], stdout=subprocess.PIPE) as program:
+            program.stdout.readline()
+            refused = [way for way in ways if ask(program.pid, way[0].encode(), way[1], *(ctypes.c_char_p(name.encode()) for name in way[2:]))]
+            program.kill()
+        return refused
 
     def test_it_writes_only_in_its_folders(self):
         worked = self.inside("""
@@ -192,7 +231,7 @@ attempt("own-child", own_child)
 attempt("null", lambda: os.open("/dev/null", os.O_WRONLY))
 attempt("stderr", lambda: os.open("/dev/stderr", os.O_WRONLY))
 """)
-        self.assertEqual(worked, "read connect look-up own-socket own-terminal own-child null stderr".split())
+        self.assertEqual(worked, self.works)
 
     def test_it_cannot_reach_a_program_that_it_did_not_start(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as place, socket.socket(socket.AF_UNIX) as server:
@@ -207,16 +246,13 @@ attempt("child", lambda: os.waitpid(-1, os.WNOHANG))
 
     @unittest.skipUnless(MAC, "these are ways of macOS")
     def test_no_app_disk_or_setting_changes_for_it(self):
-        ask = ctypes.CDLL(None).sandbox_check
-        with subprocess.Popen([*self.argv, "/bin/sh", "-c", "echo up; exec sleep 60"], stdout=subprocess.PIPE) as program:
-            program.stdout.readline()
-            ways = "lsopen appleevent-send job-creation user-preference-write file-mount mach-priv-task-port network-outbound".split()
-            refused = [way for way in ways if ask(program.pid, way.encode(), 0)]
-            program.kill()
-        self.assertEqual(refused, ways[:-1])
+        ways = [(way, 0) for way in "lsopen appleevent-send job-creation user-preference-write file-mount mach-priv-task-port".split()]
+        ways.append(("mach-lookup", 12, "com.example.helper"))  # An XPC service. It would run outside.
+        self.assertEqual(self.refused(*ways, ("file-read-data", 0)), ways)
 
-    def test_the_exit_code_is_the_programs_own(self):
-        self.assertEqual(subprocess.run([*self.argv, "sh", "-c", "exit 7"]).returncode, 7)
+    def test_the_exit_code_and_the_output_are_the_programs_own(self):
+        done = subprocess.run([*self.argv, "sh", "-c", "yes | head -1; exit 7"], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (7, "y\n", ""))
         missing = subprocess.run([*FENCE, "--write", self.out / "nowhere", "--", "true"], capture_output=True, text=True)
         self.assertEqual((missing.returncode, missing.stderr), (69, "A folder to write in is missing.\n"))
 
@@ -252,10 +288,187 @@ print("done")
             os.execv(sys.executable, [sys.executable, "-c", "import subprocess, sys; subprocess.run(sys.argv[1:])", *argv])
         said = b""
         while b"done" not in said:
-            said += os.read(terminal, 1000)
+            more = os.read(terminal, 1000)
+            self.assertTrue(more, said)
+            said += more
         os.waitpid(pid, 0)
         os.close(terminal)
         self.assertNotIn(b"typed", said)
+
+
+@unittest.skipUnless(LOCAL, "no fence without a network starts here")
+class LocalTests(FenceTests):
+    """All of the above holds, but it reaches no server that was there before and looks up no name."""
+    options = "--local",
+    works = [way for way in FenceTests.works if way != "connect" and not (MAC and way == "look-up")]
+
+    def test_it_has_no_network_but_its_own_servers(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as there:
+            there.bind(("127.0.0.1", 0))
+            worked = self.inside(f"""
+def connect(address, kind):
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    with socket.socket(family, kind) as server, socket.socket(family, kind) as client:
+        client.setblocking(False)
+        place = address, 9
+        if address in ("127.0.0.1", "::1"):
+            server.bind((address, 0))
+            place = server.getsockname()
+            if kind == socket.SOCK_STREAM:
+                server.listen()
+        error = client.connect_ex(place)
+        if error not in (0, errno.EINPROGRESS):
+            raise OSError(error)
+for name, kind in ("tcp", socket.SOCK_STREAM), ("udp", socket.SOCK_DGRAM):
+    for address in "192.0.2.1", "2001:db8::1", "127.0.0.1", "::1":
+        attempt(name + address, lambda: connect(address, kind))
+attempt("localhost", lambda: socket.getaddrinfo("localhost", 80))
+attempt("", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", {there.getsockname()}))
+""")
+            there.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                there.recv(1)
+        # Linux can be without IPv6.
+        self.assertEqual([name for name in worked if MAC or "::1" not in name],
+                         ["tcp127.0.0.1", *["tcp::1"] * MAC, "udp127.0.0.1", *["udp::1"] * MAC, "localhost"])
+
+    @unittest.skipUnless(MAC, "these are services of macOS")
+    def test_it_finds_only_the_services_that_it_needs(self):
+        meet = "org.chromium.Chromium.MachPortRendezvousServer.1"
+        needed = [("mach-lookup", 2, name) for name in ("com.apple.FSEvents", "com.apple.system.opendirectoryd.libinfo", meet)]
+        others = [("mach-lookup", 2, name) for name in (
+            "com.apple.nsurlsessiond", "com.apple.dnssd.service", "com.apple.SystemConfiguration.configd",
+            "com.apple.SecurityServer", "com.apple.pasteboard.1", "com.example.other")]
+        others.append(("mach-register", 2, "com.example.own"))
+        self.assertEqual(self.refused(*needed, ("mach-register", 2, meet), *others), others)
+
+
+@unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir="/var/tmp")
+        self.addCleanup(folder.cleanup)
+        self.out = Path(folder.name).resolve()
+        self.room, env = self.out / "room", dict(os.environ)
+        self.room.mkdir()
+        (self.out / "also").mkdir()
+        if not LOCAL:
+            (self.out / "bwrap").write_text(NO_FENCE)
+            (self.out / "bwrap").chmod(0o755)
+            env["PATH"] = f"{self.out}:{env['PATH']}"
+        self.server = subprocess.Popen(
+            [*FENCE, "--write", self.room, "--write", self.out / "also", "--serve"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(self.server.__exit__, None, None, None)
+
+    def tell(self, line=None, **frame):
+        self.server.stdin.write((line or json.dumps(dict(jsonrpc="2.0", **frame)).encode()) + b"\n")
+        self.server.stdin.flush()
+
+    def hear(self):
+        return json.loads(self.server.stdout.readline())
+
+    def call(self, number=1, **given):
+        self.tell(id=number, method="tools/call", params=dict(name="run", arguments=given))
+
+    def answer(self, number=1):
+        said = self.hear()
+        self.assertEqual(said["id"], number)
+        return said["result"]["content"][0]["text"], said["result"]["isError"]
+
+    def run_it(self, command, **more):
+        self.call(command=command, **more)
+        return self.answer()
+
+    def test_from_the_first_words_to_an_answer(self):
+        for asked, spoken in ("2025-06-18", "2025-06-18"), ("2099-01-01", "2025-11-25"):
+            self.tell(id=asked, method="initialize", params=dict(
+                protocolVersion=asked, capabilities={}, clientInfo=dict(name="test", version="1")))
+            said = self.hear()
+            self.assertEqual((said["id"], said["result"]["protocolVersion"]), (asked, spoken))
+            self.assertEqual(said["result"]["capabilities"], {"tools": {}})
+        self.tell(method="notifications/initialized")
+        self.tell(id=1, method="tools/list")
+        tool, = self.hear()["result"]["tools"]
+        self.assertEqual((tool["name"], tool["inputSchema"]["required"]), ("run", ["command"]))
+        # It starts in the first folder and has nothing to read. Both ways to speak count.
+        self.assertEqual(self.run_it("pwd; cat; echo wrong >&2; exit 3"), (f"Exit code 3.\n{self.room}\nwrong\n", True))
+        self.assertEqual(self.run_it("echo x > new"), ("Exit code 0.\n", False))
+        self.assertEqual((self.room / "new").read_text(), "x\n")
+        self.server.stdin.close()
+        self.assertEqual((self.server.stdout.read(), self.server.wait(30)), (b"", 0))
+
+    def test_what_it_does_not_understand_is_an_error_and_not_its_end(self):
+        for line in b"{", b"7", b"[]", b"\xff", b"[" * 100000:
+            self.tell(line)
+            said = self.hear()
+            self.assertEqual((said["id"], said["error"]["code"]), (None, -32700))
+        self.tell(id=1, method="server/discover")
+        self.assertEqual(self.hear()["error"]["code"], -32601)
+        for given in {}, dict(command=1), dict(command="true", seconds=0), dict(command="true", seconds=5000), dict(command="true", seconds="1"):
+            self.call(**given)
+            self.assertEqual(self.answer(), ("Follow the schema of the tool.", True))
+        self.tell(id=2, method="ping")
+        self.assertEqual(self.hear(), {"jsonrpc": "2.0", "id": 2, "result": {}})
+
+    def test_of_a_long_output_the_end_is_kept(self):
+        text, failed = self.run_it("yes | head -c 20000; echo end")
+        self.assertTrue(text.startswith("Exit code 0. The first 12004 bytes of its output are left out.\ny\n"), text[:90])
+        self.assertTrue(text.endswith("y\nend\n"))
+        self.assertLess(len(text), 10000)
+        self.assertFalse(failed)
+
+    def test_calls_run_side_by_side(self):
+        self.call(1, command="until [ -e go ]; do sleep 0.1; done; echo first")
+        self.call(2, command="touch go")
+        said = {one["id"]: one["result"]["content"][0]["text"] for one in (self.hear(), self.hear())}
+        self.assertEqual(said, {1: "Exit code 0.\nfirst\n", 2: "Exit code 0.\n"})
+
+    @unittest.skipUnless(LOCAL, "this is what the fence does")
+    def test_its_commands_have_no_network(self):
+        for host, family in ("127.0.0.1", socket.AF_INET), ("::1", socket.AF_INET6):
+            if MAC or family == socket.AF_INET:  # Linux can be without IPv6.
+                with self.subTest(host), socket.create_server((host, 0), family=family) as server:
+                    code = f"import socket; socket.create_connection({server.getsockname()[:2]}, 5)"
+                    self.assertIn("Exit code 1.", self.run_it(f"'{sys.executable}' -c \"{code}\"")[0])
+
+    @unittest.skipUnless(LOCAL, "this is what the fence does")
+    def test_a_link_in_place_of_its_folder_opens_nothing(self):
+        outside = self.out / "outside"
+        outside.mkdir()
+        self.run_it("true")  # From here on it knows the folder.
+        self.room.rename(self.out / "moved")
+        self.room.symlink_to(outside)
+        self.run_it(f"echo x > new; echo x > '{self.room}/new'; echo x > '{outside}/new'")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    @unittest.skipUnless(LOCAL, "this is what the fence does")
+    def test_nothing_that_a_command_started_is_left(self):
+        leave = f"'{sys.executable}' -c 'import os, time; os.setsid(); time.sleep(60)' > "
+        ends = {"by itself": ("Exit code 0.\n", False), "time": ("Stopped after 1 seconds, with all that it started.\n", True)}
+        self.assertEqual(self.run_it("true"), ends["by itself"])  # Or the pipes below would wait forever.
+        for number, end in enumerate((*ends, "cancelled", "end of input", "killed")):
+            with self.subTest(end):
+                if end == "killed":  # The end of its input was also the end of the server.
+                    self.doCleanups()
+                    self.setUp()
+                started, pipe = time.monotonic(), self.room / str(number)
+                os.mkfifo(pipe)
+                self.call(number, command=f"{leave}{number} & {'true' if end == 'by itself' else 'sleep 60'}", seconds=1 if end == "time" else 100)
+                with open(pipe) as left:  # It ends when the last process that has it open is gone.
+                    if end == "killed":
+                        self.server.kill()
+                    elif end == "cancelled":
+                        self.tell(method="notifications/cancelled", params=dict(requestId=number))
+                        self.assertEqual(self.run_it("sleep 1"), ("Exit code 0.\n", False))  # And no word about the other.
+                    else:
+                        if end == "end of input":
+                            self.server.stdin.close()
+                            self.server.wait(30)
+                        else:
+                            self.assertEqual(self.answer(number), ends[end])
+                        os.set_blocking(left.fileno(), False)  # It said that all are gone.
+                    self.assertEqual(left.read(), "")
+                self.assertLess(time.monotonic() - started, 30)
 
 
 if __name__ == "__main__":
