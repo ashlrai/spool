@@ -1019,6 +1019,24 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
 }
 
 #[test]
+fn a_windows_program_suffix_does_not_hide_the_provider() {
+    let mut p = Pool::new();
+    for (program, provider) in [
+        ("/usr/local/bin/goose", json!("goose")),
+        ("C:\\tools\\goose.exe", json!("goose")),
+        ("C:\\tools\\cursor-agent.cmd", json!("cursor-cli")),
+        ("C:\\tools\\other.exe", Value::Null),
+    ] {
+        p.config["resources"]["local"]["command"] =
+            json!(["python3", "PRIVATE_path/worker.py", "acp", "--", program]);
+        p.save();
+        let route = &p.ok(&["integrations"])["routes"]["local"];
+        assert_eq!(route["kind"], "cli", "{program}");
+        assert_eq!(route["provider"], provider, "{program}");
+    }
+}
+
+#[test]
 fn shared_topology_windows_do_not_keep_one_workers_provider() {
     let mut p = Pool::new();
     let single = p.ok(&["topology"]);
