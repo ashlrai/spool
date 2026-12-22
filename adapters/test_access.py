@@ -176,6 +176,19 @@ class Readiness(unittest.TestCase):
                     access.run(self.root, "codex", args, folder, time.monotonic()+2)
             start.assert_not_called()
 
+    def test_unreadable_path_entry_does_not_hide_later_executables(self):
+        blocked = self.root / "blocked"
+        exe = self.stub("codex")
+
+        def is_file(path):
+            if path.parent == blocked:
+                raise PermissionError(13, "Permission denied")
+            return os.path.isfile(path)
+
+        with patch.object(access, "SEARCH", (blocked, self.root)), patch.object(Path, "is_file", is_file):
+            self.assertEqual(access.executable("codex"), exe)
+            self.assertIsNone(access.executable("claude"))
+
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
             (self.root / "codex.cmd").touch()
