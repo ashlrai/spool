@@ -90,14 +90,11 @@ impl Disk {
         !self.full() && left >= enough
     }
 
-    fn enough(&self) -> u64 {
-        (self.total / 10).min(10 * GIB)
-    }
-
     /// What is short, and how much of it lets jobs start again.
     fn short(&self) -> (u64, u64) {
-        if self.available < self.enough() {
-            (self.available, self.enough())
+        let enough = (self.total / 10).min(10 * GIB);
+        if self.available < enough {
+            (self.available, enough)
         } else {
             (self.free, (self.total / 100).min(2 * GIB))
         }
