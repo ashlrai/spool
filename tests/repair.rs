@@ -362,6 +362,24 @@ fn repeated_repairs_read_no_other_jobs_and_run_no_checks() {
 }
 
 #[test]
+fn reordered_repair_files_reuse_the_submitted_job() {
+    for flag in ["--write", "--context"] {
+        let r = Repo::new();
+        r.write("notes.txt", "notes\n");
+        let plan = r.repair(&[flag, "src/handoff.py", flag, "notes.txt"], 0);
+        assert_eq!(plan["state"], "finding");
+        let job = plan["job"].as_str().unwrap();
+        let submit = [flag, "src/handoff.py", flag, "notes.txt", "--submit", job];
+        assert_eq!(r.repair(&submit, 0)["state"], "queued");
+        let checks = r.read("count").lines().count();
+        let swapped = r.repair(&[flag, "notes.txt", flag, "src/handoff.py"], 0);
+        assert_eq!(swapped["state"], "duplicate", "{flag}");
+        assert_eq!(swapped["job"], job);
+        assert_eq!(r.read("count").lines().count(), checks);
+    }
+}
+
+#[test]
 fn paused_and_overlapping_work_do_not_issue_a_new_grant() {
     let r = Repo::new();
     let a = r.repair(&[], 0);

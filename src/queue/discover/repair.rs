@@ -51,6 +51,10 @@ pub struct Options {
 impl Options {
     fn mission(mut self, pool: &Pool) -> Result<Mission> {
         let root = self.root.canonicalize().context("invalid repair root")?;
+        // Option order has no meaning and must not fund the same repair twice.
+        for names in [&mut self.write, &mut self.context, &mut self.resource] {
+            names.sort();
+        }
         let mut resources = BTreeSet::new();
         for key in &self.resource {
             ensure!(resources.insert(key), "duplicate repair resource {key:?}");
