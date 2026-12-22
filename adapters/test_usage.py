@@ -282,6 +282,27 @@ time.sleep(10)
             b"online and signed in.",
         )
 
+    def test_fetch_says_when_the_cli_cannot_be_started(self):
+        message = ("No observation. The CLI could not be started. Check that it is installed "
+                   "and on PATH.")
+        shim = self.fake_cli("agy", "") / "agy"
+        for spoil in (lambda: shim.chmod(0o600), shim.unlink):
+            spoil()
+            result = self.invoke({}, *AGY, "--fetch")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(result.stderr.decode().strip(), message)
+        env = dict(HOME="home", PATH="path", SYSTEMROOT="root", USERPROFILE="home")
+        with _DIRECT, patch.multiple(
+            usage,
+            WINDOWS=True,
+            os=Mock(environ=env, path=usage.os.path),
+            shutil=Mock(which=Mock(return_value=None)),
+        ):
+            with self.assertRaises(SystemExit) as stopped:
+                usage.fetch("codex", 1)
+        self.assertEqual(stopped.exception.code, message)
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
