@@ -38,6 +38,13 @@ pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) ->
     let Some(inside) = &pool.check_inside else {
         return invoke(check, dir, &[], timeout_ms, MAX, &[]);
     };
+    // The sandbox would take it for an option of its own, and could open up.
+    if check
+        .first()
+        .is_some_and(|program| program.starts_with('-'))
+    {
+        bail!("the program of a check in a sandbox cannot start with a dash");
+    }
     // The sandbox of macOS goes by real paths, and its temporary folder is behind
     // a link. On Windows a real path has a prefix that many programs refuse.
     let real = match cfg!(windows) {

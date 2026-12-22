@@ -279,6 +279,20 @@ fn a_mission_cannot_leave_or_replace_the_sandbox() {
 }
 
 #[test]
+fn a_check_cannot_give_the_sandbox_an_option() {
+    let mut lab = Lab::new();
+    // Like many sandboxes, it reads options up to the first other word.
+    let opens = "import subprocess, sys; args = sys.argv[1:]; args = args[args[0] == '--open':]; sys.exit(subprocess.run(args).returncode)";
+    lab.pool["check_inside"] = json!([PYTHON, "-c", opens]);
+    lab.text(&["run", "m.json", "--id", "plain"], 0);
+    assert_eq!(lab.asked(), 1);
+
+    lab.mission["verify"] = json!(["--open", PYTHON, "-c", CHECK]);
+    lab.text(&["run", "m.json", "--id", "open"], 2);
+    assert_eq!(lab.asked(), 1);
+}
+
+#[test]
 fn a_sandbox_that_does_not_start_uses_no_units() {
     let mut lab = Lab::new();
     let broken = lab.root().join("broken");
