@@ -408,6 +408,24 @@ else:
             self.assertNotIn(PRIVATE, err.getvalue())
             client.close.assert_called_once()
 
+    def test_missing_cli_names_the_tool_and_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(HOME=tmp, PATH=tmp, SYSTEMROOT=tmp, CLOAK_TOKEN=PRIVATE)
+            for source in ("codex", "agy"):
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                    patch.dict(os.environ, env, clear=True),
+                    patch("models.shutil.which", return_value=None),
+                ):
+                    code = models.main([source])
+                self.assertEqual((code, out.getvalue()), (1, ""))
+                self.assertIn(source, err.getvalue())
+                self.assertIn("PATH", err.getvalue())
+                self.assertNotIn("No reliable model inventory", err.getvalue())
+                self.assertNotIn(PRIVATE, err.getvalue())
+
     def test_public_catalogs_use_fixed_get_paths_and_never_return_text(self):
         endpoints = {}
 
