@@ -162,15 +162,16 @@ impl Tree {
         self.text(&["log", "--merges", trailer, range])
     }
 
-    /// What the changes in this range say about themselves, without those
-    /// that were left out.
-    pub(super) fn made(&self, range: &str) -> Result<Vec<String>> {
+    /// The changes in this range and what they say about themselves, without
+    /// those that were left out.
+    pub(super) fn made(&self, range: &str) -> Result<Vec<(String, String)>> {
         let left = self.left_out(range)?;
         let form = "--format=%H%n%s%n%n%b";
         let all = self.text(&["log", "--no-merges", "--reverse", "-z", form, range])?;
         let made = all.split('\0').filter_map(|c| c.split_once('\n'));
         let made = made.filter(|(commit, _)| !left.contains(commit));
-        Ok(made.map(|(_, text)| text.trim().to_owned()).collect())
+        let row = |(commit, text): (&str, &str)| (commit.to_owned(), text.trim().to_owned());
+        Ok(made.map(row).collect())
     }
 
     pub(super) fn apply(&self, patch: &[u8]) -> Result<bool> {

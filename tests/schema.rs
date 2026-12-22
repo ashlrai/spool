@@ -45,6 +45,13 @@ fn pool_limits_match_worker_admission() {
 }
 
 #[test]
+fn the_label_for_issues_is_as_long_as_github_allows() {
+    let label = |bound: &str| format!("/properties/issues/{bound}");
+    let (min, max) = (label("minLength"), label("maxLength"));
+    check_bounds("improvement", &[(&min, 1), (&max, 50)]);
+}
+
+#[test]
 fn mission_limits_match_snapshot_validation() {
     check_bounds(
         "mission",
