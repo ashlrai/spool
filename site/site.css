@@ -151,6 +151,10 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .pair {display: grid; grid-template-columns: 1fr 1fr; gap: 72px; padding-inline: var(--edge)}
 .pair > div {display: grid; align-content: start; gap: 22px}
 .phone img {width: 292px; margin-top: 26px; border: 9px solid #171a3d; border-radius: 44px}
+@media (prefers-color-scheme: dark) {
+  .phone img {border-color: #0b0c10}
+  .ink {filter: brightness(0) invert(1)}
+}
 .keys ol {position: relative; display: grid; gap: 44px; margin: 30px 0 0; padding: 0; list-style: none}
 .keys ol::before {content: ""; position: absolute; left: 49px; top: 50px; bottom: 50px; width: 14px; background: linear-gradient(var(--behind) 50%, var(--dye) 50%)}
 .keys li {position: relative; display: flex; align-items: center; gap: 28px; font-size: 18px; font-weight: 500}
@@ -189,3 +193,5 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   footer {margin-top: 110px}
 }
 .copy .button {display: block; margin: 0 22px; padding: .5em .9em; font-size: 15px}
+
+.lost main {display: grid; align-content: center; justify-items: start; gap: 28px; min-height: 100vh; padding: 100px var(--edge) 60px}

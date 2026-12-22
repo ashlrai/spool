@@ -125,3 +125,10 @@ test('all declared marks are local, attributed, and contain only static SVG geom
     }
   }
 })
+
+test('black logos turn white on the phone in the dark', () => {
+  const own = path => readFileSync(new URL('../../../src/' + path, import.meta.url), 'utf8')
+  const served = Array.from(own('remote.rs').matchAll(/"([a-z-]+)\.svg" => include_bytes/g), m => m[1])
+  const turned = own('remote/page/app.css').match(/\.mark:is\(([^)]+)\)\{filter/)[1]
+  assert.equal(turned, served.filter(key => brandTones[key] === 'mono').map(key => '.' + key).join(','))
+})

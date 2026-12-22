@@ -11,7 +11,7 @@ MARKS, SITE = ROOT / "desktop/public/brands", ROOT / "site"
 CELL, ROW = 64, 8
 
 
-def main():
+def picture():
     names = re.findall(r'data-mark="([a-z0-9-]+)"', (SITE / "index.html").read_text())
     cells, views = [], []
     for i, name in enumerate(names):
@@ -31,11 +31,9 @@ def main():
         cells.append(f'<svg x="{i % ROW * CELL}" y="{i // ROW * CELL}" width="{CELL}" height="{CELL}" '
                      f'viewBox="{box}"{rule}{fill}>{body.replace("currentColor", "#000").strip()}</svg>')
     size = ROW * CELL, (len(names) + ROW - 1) // ROW * CELL
-    (SITE / "logos.svg").write_text(
-        f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
-        f'width="{size[0]}" height="{size[1]}">{"".join(views)}{"".join(cells)}</svg>\n')
-    print(len(names), "marks", (SITE / "logos.svg").stat().st_size, "bytes")
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+            f'width="{size[0]}" height="{size[1]}">{"".join(views)}{"".join(cells)}</svg>\n')
 
 
 if __name__ == "__main__":
-    main()
+    (SITE / "logos.svg").write_text(picture())
