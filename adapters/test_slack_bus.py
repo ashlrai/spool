@@ -106,6 +106,18 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.decode(body)
 
+    def test_missing_or_non_string_message_fields_hold_as_invalid_receipt(self):
+        for row in (dict(text=BODY), dict(ts=1700000000, text=BODY)):
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.proof(dict(ROUTE, text=BODY), row)
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id="1700000000.000001",
+                      thread=None, text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        local = SimpleNamespace(call=lambda *a, **kw: packet)
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"ok": True}):
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.receive(local, TOKEN, "issue")
+
     def test_untrusted_service_bodies_never_enter_mail_or_trigger_redirects(self):
         with self.assertRaises(bus.Hold):
             bus.decode(b'{"ok":true,"ok":false}')
