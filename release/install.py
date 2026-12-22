@@ -922,10 +922,12 @@ class Installer:
         path = self.destination
         self.tree(path.parent)
         folder = self.transaction(pending["slot"])
-        directory(folder)
         old = active["payload"] if active else None
         actual = fingerprint(path)
         if actual != old:
+            # An interrupted journal write can leave no folder, but then
+            # the destination never changed and needs nothing from it.
+            directory(folder)
             require(actual == pending["payload"], "recovery_conflict")
             if self.kind == "desktop":
                 require(not desktop_running(), "desktop_running")
@@ -950,6 +952,7 @@ class Installer:
         # A crashed transaction may contain unfamiliar files. Only remove
         # known leftovers whose identity still matches the journal.
         with contextlib.suppress(OSError, Stop):
+            directory(folder)
             for name in ("Spool.app", "spool", "spool.exe", "unconfirmed", "previous"):
                 child = folder / name
                 if exists(child) and fingerprint(child) in (old, pending["payload"]):

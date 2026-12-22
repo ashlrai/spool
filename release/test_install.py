@@ -949,6 +949,30 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
         self.assertFalse(self.calls)
 
+    def test_recovery_after_an_interrupted_journal_write_needs_no_transaction_folder(self):
+        self.install("v1.0.0")
+        self.release("v1.1.0")
+        self.app().run("stage", self.tag)
+        app = self.app()
+        original = updater.os.replace
+
+        def interrupted(source, destination):
+            original(source, destination)
+            if destination == app.record:
+                raise KeyboardInterrupt
+
+        with patch.object(updater.os, "replace", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                app.run("install", self.tag)
+        self.assertTrue(self.app().run("status", None)["pending"])
+        self.assertFalse(list(app.destination.parent.glob(".spool-update-*")))
+        result = self.app().run("recover", None)
+        self.assertEqual((result["status"], result["installed"]), ("recovered", "1.0.0"))
+        self.assertTrue(result["managed"])
+        self.assertFalse(result["pending"])
+        self.assertEqual(app.destination.read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
+        self.assertEqual(self.app().run("install", self.tag)["installed"], "1.1.0")
+
     def test_recovery_refuses_a_foreign_replacement(self):
         path = self.interrupt(PowerLoss())
         path.write_bytes(b"unexpected")
