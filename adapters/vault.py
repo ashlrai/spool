@@ -128,26 +128,23 @@ class Door(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def body(self):
-        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
-            while size := int(self.rfile.readline(100).split(b";")[0], 16):
-                while size:
-                    data = self.rfile.read(min(size, CHUNK))
-                    if not data:
-                        raise ConnectionError
-                    size -= len(data)
-                    yield data
-                self.rfile.readline(100)
-            while self.rfile.readline(CHUNK).strip():
-                pass
-            return
-        left = int(self.headers.get("Content-Length") or 0)
-        while left > 0:
-            data = self.rfile.read(min(left, CHUNK))
+    def take(self, size):
+        while size:
+            data = self.rfile.read(min(size, CHUNK))
             if not data:
                 raise ConnectionError
-            left -= len(data)
+            size -= len(data)
             yield data
+
+    def body(self, chunked):
+        if not chunked:
+            yield from self.take(int(self.headers.get("Content-Length") or 0))
+            return
+        while size := int(self.rfile.readline(100).split(b";")[0], 16):
+            yield from self.take(size)
+            self.rfile.readline(100)
+        while self.rfile.readline(CHUNK).strip():
+            pass
 
     def say(self, status, why):
         data = json.dumps({"error": f"Spool vault: {why}"}).encode()
@@ -215,7 +212,7 @@ class Door(BaseHTTPRequestHandler):
             elif length:
                 upstream.putheader("Content-Length", str(int(length)))
             upstream.endheaders()
-            for data in self.body():
+            for data in self.body(chunked):
                 upstream.send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
             if chunked:
                 upstream.send(b"0\r\n\r\n")
