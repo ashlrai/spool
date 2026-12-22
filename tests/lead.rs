@@ -13,6 +13,10 @@ import json, pathlib, sys, time
 root = pathlib.Path(__file__).parent
 key = sys.argv[1]
 with (root/'calls').open('a', encoding='utf-8') as out:
+    if sys.platform == 'win32':
+        # Two probes run at once, and here one line could replace the other.
+        import msvcrt
+        msvcrt.locking(out.fileno(), msvcrt.LK_LOCK, 1)
     print(key + ('.probe' if '--probe' in sys.argv else ''), file=out)
 if key == 'meter':
     now = int(time.time())

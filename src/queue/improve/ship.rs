@@ -283,7 +283,7 @@ impl Hub<'_> {
         }
         self.tree.take(&self.there())?;
         let head = self.tree.head()?;
-        let failing = self.tree.failing(&head)?;
+        let failing = self.tree.failing(&head, &[])?;
         ensure!(
             failing.is_empty(),
             "with the latest commits from {} these checks fail: {}",

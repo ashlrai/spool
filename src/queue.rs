@@ -17,7 +17,7 @@ pub use discover::Discovery;
 pub(crate) use discover::retry_scope;
 
 use crate::{patch, spec::*, store::*};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{

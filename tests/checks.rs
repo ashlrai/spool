@@ -307,8 +307,8 @@ fn groups_can_be_picked_and_kept_to_one_system() {
 }
 
 #[test]
-fn a_second_try_finds_the_build_it_shares() {
-    let build = json!(["sh", "-c", "mkdir out; echo yes > out/built"]);
+fn a_second_try_uses_the_build_that_is_there() {
+    let build = json!(["sh", "-c", "mkdir out && echo yes > out/built"]);
     let repo = Repo::new(
         json!([
             {"id":"a","run":["cat","out/built"],"needs":["*.test"],"first":build,"keep":["out"]},
@@ -330,19 +330,18 @@ fn a_second_try_finds_the_build_it_shares() {
 }
 
 #[test]
-fn a_second_try_builds_again_in_a_folder_without_the_build() {
-    // Another run can have taken the folder that holds it.
+fn a_build_can_be_asked_for_by_itself() {
     let repo = Repo::new(
-        json!([{"id":"b","run":["sh","x.test"],"needs":["*.test"],"keep":["out"],
-            "first":["sh","-c","mkdir -p out; echo yes > out/built"]}]),
-        &[],
+        json!([{"id":"b","each":"{name}.test","run":["false"],"needs":["*.test"],
+            "first":["cat","x.test","y.test"],"keep":["out"]}]),
+        &[("x.test", ""), ("y.test", "")],
     );
-    let seen = repo.0.path().join("seen");
-    let text = "cat out/built || exit 1; test -e SEEN && exit 0; touch SEEN; rm -r out; exit 1\n";
-    repo.write("x.test", &text.replace("SEEN", seen.to_str().unwrap()));
-    let (ok, said) = repo.check(&[]);
-    assert!(ok, "{said}");
-    assert_eq!(said["unsteady"][0]["id"], "b");
+    let (ok, said) = repo.check(&["--only", "b: first"]);
+    assert_eq!((ok, &said["ran"]), (true, &json!(0)), "{said}");
+    fs::remove_file(repo.root().join("y.test")).unwrap();
+    let (ok, said) = repo.check(&["--only", "b: first"]);
+    let failed = &said["failed"][0]["id"];
+    assert_eq!((ok, failed), (false, &json!("b: first")), "{said}");
 }
 
 #[test]
