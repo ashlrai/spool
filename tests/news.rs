@@ -390,6 +390,28 @@ fn disabled_updates_stop_only_the_automatic_update_of_spool() {
 }
 
 #[test]
+fn nobody_stops_working_for_a_pair_that_cannot_match() {
+    let mut rests = 0;
+    for finish in [false, true] {
+        for _ in 0..3 {
+            // The staged desktop is a download, but a source build is wanted.
+            let report = self_update::maintain(true, true, finish, || {
+                rests += 1;
+                Ok(tempfile::tempfile()?)
+            });
+            assert_eq!(report["deferred"], "waiting_for_matching_pair", "{report}");
+        }
+    }
+    assert_eq!(rests, 0);
+    // A matching pair still asks for rest, once.
+    self_update::maintain(true, false, true, || {
+        rests += 1;
+        Ok(tempfile::tempfile()?)
+    });
+    assert_eq!(rests, 1);
+}
+
+#[test]
 fn spool_replaces_itself_only_while_nobody_works() {
     for finish in [false, true] {
         let busy = self_update::maintain(false, false, finish, || anyhow::bail!("busy"));

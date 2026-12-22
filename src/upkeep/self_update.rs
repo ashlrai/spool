@@ -242,6 +242,11 @@ fn target(v: &Value, source: bool) -> Option<(&str, &str)> {
     .then_some((version, sha))
 }
 
+/// The one release both halves can reach, if there is one.
+fn pair<'a>(binary: &'a Value, app: &Value, source: bool) -> Option<(&'a str, &'a str)> {
+    target(binary, false).filter(|t| Some(*t) == target(app, source))
+}
+
 fn finish_pair(
     mut binary: Value,
     mut app: Value,
@@ -251,8 +256,7 @@ fn finish_pair(
     let cli_staged = binary["staged"].is_string();
     let app_staged = app["staged"].is_string();
     if cli_staged || app_staged {
-        let Some(destination) = target(&binary, false).filter(|t| Some(*t) == target(&app, source))
-        else {
+        let Some(destination) = pair(&binary, &app, source) else {
             return json!({"cli":binary,"desktop":app,"deferred":"waiting_for_matching_pair"});
         };
         let (version, commit) = destination;
@@ -307,8 +311,15 @@ pub fn maintain(
     } else {
         Value::Null
     };
-    if disabled || !(binary["staged"].is_string() || app["staged"].is_string()) {
+    if disabled
+        || !(binary["staged"].is_string() || app["staged"].is_string())
+        || (!desktop && target(&binary, false).is_none())
+    {
         return json!({"cli":binary,"desktop":app});
+    }
+    // Nobody has to stop for a pair that cannot be exchanged yet.
+    if desktop && pair(&binary, &app, source).is_none() {
+        return json!({"cli":binary,"desktop":app,"deferred":"waiting_for_matching_pair"});
     }
     let Ok(_rest) = rest() else {
         return json!({"cli":binary,"desktop":app,"deferred":"busy"});
