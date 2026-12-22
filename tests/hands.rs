@@ -246,6 +246,15 @@ fn a_refusal_on_the_command_line_is_plain_text() {
 }
 
 #[test]
+fn text_to_find_can_start_with_a_dash_on_the_command_line() {
+    let project = Project::new();
+    for text in ["-5 %", "--total"] {
+        let (_, _, why) = project.spool(&["hands", "--worker", "maker", "see", "Mail", text]);
+        assert_eq!(why, "\"Mail\" is not one of your apps: Demo, Notes\n");
+    }
+}
+
+#[test]
 fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
     let part = |role: &str, value: &str| view::Part {
         role: role.into(),
