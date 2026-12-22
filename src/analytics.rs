@@ -637,8 +637,11 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             let previous = receipt.pool_sha256 != report.pool_sha256;
             let mut calls = receipt.calls(&id, (!previous).then_some(pool))?;
             calls.retain(|c| (report.since..=report.as_of).contains(&c.at));
+            let qualification = receipt.qualification(&control);
             // The marker only decides where calls in the window are counted.
+            // The receipt alone already decides that for a qualification.
             let lead = !calls.is_empty()
+                && !qualification
                 && match dir.join("lead.json").symlink_metadata() {
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
                     meta => {
@@ -646,7 +649,7 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                         true
                     }
                 };
-            Ok(report.include(calls, previous, lead, receipt.qualification(&control)))
+            Ok(report.include(calls, previous, lead, qualification))
         })();
         match result {
             Ok(true) => {}

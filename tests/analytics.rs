@@ -340,6 +340,25 @@ fn only_a_record_with_a_call_in_the_window_looks_up_its_leader() {
 }
 
 #[test]
+fn a_qualification_does_not_look_up_its_leader() {
+    let p = Fleet::new();
+    // Each lookup of a damaged marker adds one to the unreadable count.
+    for c in ["a", "b", "c"] {
+        let id = format!("model-{}", c.repeat(64));
+        let mut q = one(&id, &p.current, p.now);
+        q["events"][2]["detail"]["family"] = json!("model-qualification");
+        fs::create_dir(p.save(&id, &q).join("lead.json")).unwrap();
+    }
+    let path = p.save("ordinary", &one("ordinary", &p.current, p.now));
+    fs::create_dir(path.join("lead.json")).unwrap();
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 1);
+    assert_eq!(r["coverage"]["records"], 3);
+    assert_eq!(r["qualifications"]["calls"], 3);
+    assert_eq!(r["workload"]["calls"], 0);
+}
+
+#[test]
 fn separates_leader_and_qualification_receipts_from_user_work() {
     let p = Fleet::new();
     let lead = p.save("team", &one("team", &p.current, p.now));
