@@ -385,6 +385,37 @@ fn settling_a_run_whose_record_was_deleted_frees_its_slot_without_a_refund() {
 
 #[test]
 #[cfg(unix)]
+fn settling_takes_the_lock_before_it_looks_for_the_record() {
+    let f = Fixture::new("credit");
+    f.begin();
+    f.update(f.ledger(), |l| {
+        l["pending"]["held"] =
+            json!({"groups":["shared"],"step":1,"role":"writer","total_units":1});
+    });
+    let dir = f.temp.path().join(".spool/runs/held");
+    fs::create_dir_all(&dir).unwrap();
+    let lock = fs::File::create(dir.join("lock")).unwrap();
+    lock.lock().unwrap();
+    // A link to itself makes any look at the record fail, so the error tells
+    // which came first. What is seen without the lock can be out of date.
+    std::os::unix::fs::symlink("record.json", dir.join("record.json")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["settle", "held", "--workers-stopped"])
+        .current_dir(f.temp.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        text.contains("another coordinator holds the lock"),
+        "{text}"
+    );
+    let ledger: Value = serde_json::from_slice(&fs::read(f.ledger()).unwrap()).unwrap();
+    assert_eq!(ledger["pending"]["held"]["total_units"], 1);
+}
+
+#[test]
+#[cfg(unix)]
 fn official_table_shapes_bind_depletion_to_exact_denomination_and_account() {
     // Exercise the real normalizer in a fresh process without loading a
     // browser, account, URL, or collector from this computer.
