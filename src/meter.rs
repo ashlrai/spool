@@ -63,13 +63,24 @@ struct Unavailable {
 
 fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     ensure!(bytes.len() <= MAX_BYTES, "observation exceeds 64 KiB");
+    // A sender that failed closes the pipe early. Say so, not that its format is wrong.
+    ensure!(
+        !bytes.trim_ascii().is_empty(),
+        "invalid observation: no input, check the program that sends it"
+    );
     // Serde also accepts a positional array for a struct. The wire format
     // requires named fields and must not echo arbitrary payloads on error.
     ensure!(
         bytes.trim_ascii_start().starts_with(b"{"),
         "invalid observation"
     );
-    let invalid = |_| anyhow::anyhow!("invalid observation");
+    let invalid = |error: serde_json::Error| {
+        anyhow::Error::msg(if error.is_eof() {
+            "invalid observation: input ended early, check the program that sends it"
+        } else {
+            "invalid observation"
+        })
+    };
     let sample = serde_json::from_slice(bytes).map_err(invalid)?;
     // Both passive and collected readings must be named objects too.
     // Keep the typed parse above to reject duplicate field names.

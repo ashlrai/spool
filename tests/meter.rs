@@ -884,6 +884,29 @@ fn a_reading_newer_than_a_slow_disabled_snapshot_restores_its_window() {
 }
 
 #[test]
+fn an_empty_or_cut_off_observation_says_what_happened() {
+    let f = Fixture::new();
+    f.usage(); // Writes pool.json.
+    let sample = f.sample.to_string();
+    let cut = &sample[..sample.len() - 1];
+    for (input, reason) in [("", "no input"), (cut, "input ended early")] {
+        let mut stdin = tempfile::tempfile().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        stdin.rewind().unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.dir.path())
+            .arg("observe")
+            .stdin(stdin)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+    }
+    assert!(!f.dir.path().join(".spool").exists());
+}
+
+#[test]
 fn invalid_observe_windows_fail_before_creating_state() {
     let f = Fixture::new();
     for bad_id in ["unknown", "month"] {
