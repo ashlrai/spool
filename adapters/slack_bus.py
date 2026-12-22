@@ -222,19 +222,16 @@ def proof(packet, row, reply=False):
     check(isinstance(message, str) and message.strip() and len(message.encode("utf8")) <= 4096)
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
-    thread = None
+    thread = packet.get("thread")
     if reply:
-        thread = packet.get("thread")
-        if thread is None:
-            thread = packet["external_id"]
-        check(row.get("thread_ts") == thread and stamp != thread)
+        thread = packet["external_id"] if thread is None else thread
     else:
-        thread = packet.get("thread")
         check(message == packet["text"], "changed_body")
-        if thread is None:
-            check(row.get("thread_ts") in (None, stamp))
-        else:
-            check(re.fullmatch(STAMP, thread) and row.get("thread_ts") == thread and thread != stamp)
+        check(thread is None or re.fullmatch(STAMP, thread))
+    if thread is None:
+        check(row.get("thread_ts") in (None, stamp))
+    else:
+        check(row.get("thread_ts") == thread and stamp != thread)
     item = {"transport": "slack", "workspace": packet["workspace"], "target": packet["target"],
             "external_id": stamp, "thread": thread, "text": message}
     if row.get("user") is not None:
