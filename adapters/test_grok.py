@@ -327,6 +327,19 @@ print(commands[tuple(sys.argv[2:])])
             self.assertEqual(len(self.calls), 5)
             self.assertEqual(sum(body is not None for _, _, body in self.calls), 1)
 
+    def test_repeated_status_reads_each_receipt_once_and_never_saves_again(self):
+        _, launch, check = self.params()
+        with patch("grok.exchange", side_effect=self.provider):
+            self.invoke(launch)
+            with (
+                patch("grok.save_once") as save,
+                patch("grok.read_record", wraps=grok.read_record) as read,
+            ):
+                for _ in range(3):
+                    self.assertEqual(self.invoke(check)["run_id"], RUN)
+                save.assert_not_called()
+                self.assertEqual(read.call_count, 6)
+
     def test_reviewed_receipt_survives_template_change_without_dispatching_again(self):
         _, launch, check = self.params()
         with patch("grok.exchange", side_effect=self.provider):

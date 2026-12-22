@@ -586,8 +586,8 @@ def status(root, key, usage, out):
     request = approved["request"]
     agent_id = request["agentId"]
     base = "/v1/agents/" + agent_id
-    run_id = run_record(root, key, agent_id)
-    if run_id is None:
+    known = run_id = run_record(root, key, agent_id)
+    if known is None:
         # Recover by the exact supplied agent identity. Never adopt a later
         # follow-up, browse an account's agents or issue another POST.
         latest = verify_agent(exchange(BUILD, base), request)
@@ -601,7 +601,8 @@ def status(root, key, usage, out):
         run_id = latest
     reply = exchange(BUILD, base + "/runs/" + run_id)
     state = verify_run(reply, agent_id, run_id)
-    confirm(root, key, agent_id, run_id)
+    if known is None:
+        confirm(root, key, agent_id, run_id)
     info = dict(
         version=1,
         plan_sha256=key,
