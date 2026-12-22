@@ -58,6 +58,11 @@ Its value is taken out of whatever the program prints into a pipe, but the
 program itself can do anything with it. With `--with`, a program gets only the
 keys you name.
 
+`spool vault list` shows every key by name: where it may go, how a program gets it
+and when one last used it. The [app](../desktop/README.md) shows the same under
+**Resources**, next to your accounts. You can add, replace, import and forget keys
+there. It has no way to show you a value.
+
 ## One vault for everything
 
 Keys are per person, not per project. A worker in your pool that lists
@@ -94,6 +99,11 @@ Keys that aren't for an account come along as stand-ins, except those that sign
 in to a tool, such as `GITHUB_TOKEN`. Variables of the surrounding shell that are named
 like a key or belong to one of these tools are left behind, and so are Git settings from
 `GIT_CONFIG_COUNT`. Others come along, even with a password inside: `DATABASE_URL`.
+
+`spool account list` shows which tools have a sign-in in the files of an account. It
+does not ask the services, so one that has ended since is still listed. To change an
+account, add it again. Its email address and SSH key stay as they are unless you give
+new ones, and `--email ''` or `--ssh-key ''` takes one away.
 
 It works for MCP servers as well. Put `spool` in front of the server's command:
 
