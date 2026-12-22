@@ -42,14 +42,14 @@ fn each(cmd: Command, path: &str, change: &impl Fn(Command, &str) -> Command) ->
     })
 }
 
-/// The first examples of a command, or of the commands below it.
+/// The examples of a command, or of the commands below it.
 fn examples(path: &str) -> Vec<&'static str> {
     let fits = |line: &&str| {
         let line = &line[line.find("spool ").unwrap_or(0)..];
         let mut words = line.split(' ').filter(|word| !word.starts_with('-'));
         path.split(' ').all(|name| words.next() == Some(name))
     };
-    EXAMPLES.lines().filter(fits).take(3).collect()
+    EXAMPLES.lines().filter(fits).collect()
 }
 
 /// The command line with groups and examples. Making it takes longer than
@@ -61,7 +61,9 @@ fn helpful(person: bool) -> Command {
     let cmd = each(cmd, "spool", &|cmd, path| {
         let more = cmd.get_after_help().map(|text| format!("{text}\n\n"));
         let more = more.unwrap_or_default();
-        let lines = examples(path).join("\n  ");
+        let mut lines = examples(path);
+        lines.truncate(3);
+        let lines = lines.join("\n  ");
         // In a pipe a missing command is a mistake like any other.
         let help = person && cmd.is_arg_required_else_help_set();
         cmd.after_help(format!("{more}{head}For example:{head:#}\n  {lines}"))

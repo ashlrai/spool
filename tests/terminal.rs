@@ -225,6 +225,18 @@ fn two_wrong_letters_in_a_command_still_lead_to_the_closest_one() {
 }
 
 #[test]
+fn a_mistake_in_an_option_shows_an_example_of_that_option() {
+    let dir = tempfile::tempdir().unwrap();
+    // Many examples of other team commands come before the first with it.
+    let (code, shown) = run(dir.path(), false, &["team", "--expect-pool"]);
+    assert_eq!(code, 2, "{shown}");
+    let wrong = serde_json::from_str::<Value>(&shown).unwrap();
+    let example = "spool team --expect-pool=DIGEST promote --id ask \
+                   --mission mission.json --revision 1";
+    assert_eq!(wrong["example"], example, "{shown}");
+}
+
+#[test]
 fn fixed_routes_do_not_offer_all_in() {
     let dir = tempfile::tempdir().unwrap();
     for name in ["experiment", "cycle"] {
