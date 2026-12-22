@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -60,24 +61,26 @@ precondition(!plain.contains("set index") && !dedicated.contains("set index"))
 precondition(!raise.contains("reload") && raise.contains("set index of w to 1"))
 precondition([raise,dedicated].allSatisfy { $0.contains("(count of tabs of w) is not 1") })
 
-precondition((try? PanelAction([])) == .read)
-precondition((try? PanelAction(["--open"])) == .open)
 precondition((try? PanelAction(["--reload"])) == .reload)
 precondition((try? PanelAction(["--open","--reload"])) == .focusAndReload)
 precondition((try? PanelAction(["--redeem-free","15","5"])) == .redeemFree(deadline:15,remaining:5))
-for flags in [["--reload","--open"],["--reload","--reload"],["--reload","--redeem-free","1","2"],
+for flags in [[],["--open"],["--reload","--open"],["--reload","--reload"],["--reload","--redeem-free","1","2"],
               ["--open","--reload","--redeem-free"],["--redeem-free","1","--reload"],["--reload",route]] {
     precondition((try? PanelAction(flags)) == nil)
 }
 
 typealias Screen = RenderedUsage<Int>
-let old = Screen(area:1,panel:2)
-let fresh = Screen(area:3,panel:4)
+func screen(_ area: Int, _ panel: Int, _ value: String = "9%") -> Screen {
+    Screen(area:area,panel:panel,data:Data(value.utf8))
+}
+let old = screen(1,2)
+let fresh = screen(3,4)
+let later = screen(3,4,"12%")
 
 func simulate(_ timeline: [UsageTab], _ pages: [Screen?] = [], previous: Screen? = old,
-              accepted: Bool = true, attempts: Int = 1, expected: Int? = nil) {
+              accepted: Bool = true, attempts: Int = 1, expected: Screen? = nil) {
     var index = 0, reads = 0, calls = 0
-    let result: Int? = try? refreshed(selected:{
+    let result = try? refreshed(selected:{
         guard index < timeline.count else { throw PanelError.unavailable }
         defer { index += 1 }
         return timeline[index]
@@ -91,44 +94,58 @@ func simulate(_ timeline: [UsageTab], _ pages: [Screen?] = [], previous: Screen?
     }, read:{ url in
         precondition(url == route && reads < pages.count)
         defer { reads += 1 }
-        return pages[reads].map { ($0,reads) }
+        return pages[reads]
     }, pause:{ index < timeline.count })
-    precondition(calls == attempts && result == expected && reads == pages.count)
+    precondition(calls == attempts && result == expected?.data && reads == pages.count)
 }
-simulate([tab,tab,busy,tab,tab],[fresh],expected:0)
-simulate([tab,tab,tab,tab,tab,tab],[nil,old,fresh],expected:2)
+let twice = [tab,tab,tab,tab,tab,tab]
+simulate([tab,tab,busy,tab,tab,tab,tab],[fresh,fresh],expected:fresh)
+simulate([tab,tab]+twice,[nil,old,fresh,fresh],expected:fresh)
+// A page that is still loading shows other values, or none, for a moment.
+simulate(twice+[tab,tab],[fresh,later,later],expected:later)
+simulate(twice+[tab,tab,tab],[fresh,nil,fresh,fresh],expected:fresh)
+simulate(twice+[tab],[fresh,nil,fresh])
+simulate(twice,[fresh,later])
+simulate(twice,[fresh,screen(5,4)])
+simulate(twice,[fresh,screen(3,5)])
 simulate([busy],attempts:0)
 simulate([tab],previous:nil,attempts:0)
 simulate([tab,tab],accepted:false)
 simulate([tab,tab,busy,busy])
-simulate([tab,tab,busy,tab],[old])
-simulate([tab,tab,tab],[Screen(area:1,panel:4)])
-simulate([tab,tab,tab],[Screen(area:3,panel:2)])
+simulate([tab,tab,tab,tab],[old,old])
+simulate([tab,tab,tab,tab],[screen(1,4),screen(1,4)])
+simulate([tab,tab,tab,tab],[screen(3,2),screen(3,2)])
 simulate([tab,tab,tab,tab],[nil,nil])
-for changed in others {
+for changed in others + [busy] {
     simulate([tab,changed],attempts:0)
-    simulate([tab,tab,changed])
     simulate([tab,tab,tab,changed],[fresh])
+    simulate([tab,tab,tab,tab,tab,changed],[fresh,fresh])
 }
-simulate([tab,busy],attempts:0)
-simulate([tab,tab,tab,busy],[fresh])
+for changed in others {
+    simulate([tab,tab,changed])
+    simulate([tab,tab,tab,tab,changed],[fresh])
+}
 simulate([tab,tab] + Array(repeating:busy,count:64) + [tab,tab])
 
-func opening(_ timeline: [UsageTab?], reads: Int, success: Bool) {
+func opening(_ timeline: [UsageTab?], _ pages: [Screen?], expected: Screen? = nil) {
     var offset = 0, samples = 0
-    let value: Bool? = try? opened(target:others[2], lookup:{
+    let value = try? opened(target:others[2], lookup:{
         defer { offset += 1 }
         return offset < timeline.count ? timeline[offset] : nil
-    }, read:{ _ in samples += 1; return true }, pause:{})
-    precondition(samples == reads && (value == true) == success)
+    }, read:{ _ in
+        defer { samples += 1 }
+        return pages[samples]
+    }, pause:{})
+    precondition(samples == pages.count && value == expected?.data)
 }
-opening([nil,busy,tab,tab],reads:1,success:true)
-opening([others[2],others[2]],reads:1,success:true)
-opening([others[0]],reads:0,success:false)
-opening([others[1]],reads:0,success:false)
-opening([tab,busy],reads:1,success:false)
-opening([tab,others[0]],reads:1,success:false)
-opening([],reads:0,success:false)
+opening([nil,busy,tab,tab,tab,tab],[fresh,fresh],expected:fresh)
+opening([others[2],others[2],tab,tab,tab,tab],[fresh,later,later],expected:later)
+opening([tab,tab],[fresh])
+opening([others[0]],[])
+opening([others[1]],[])
+opening([tab,busy],[fresh])
+opening([tab,others[0]],[fresh])
+opening([],[])
 print("ok")
 """
 
@@ -166,8 +183,6 @@ func makeTab(_ url: String, tab: String = "37", loading: Bool = false) throws ->
     try UsageTab(window:"22",tab:tab,url:url,loading:loading,site:.grok)
 }
 let target = try makeTab(url)
-let busy = try makeTab(url,loading:true)
-let other = try makeTab(url,tab:"38")
 let claude = try UsageTab(window:"22",tab:"37",url:UsageSite.claude.urls[0],loading:false)
 precondition((try? UsageTab(window:"22",tab:"37",url:url,loading:false)) == nil)
 for wrong in UsageSite.claude.urls + [url+"/",url+"#a",url+"?x",url+"\n","https://grok.com/",
@@ -190,7 +205,7 @@ for script in [find,create,reload,try target.raiseScript()] {
 for script in [find,reload] {
     for phrase in ["set index","set URL","make new","activate"] { precondition(!script.contains(phrase)) }
 }
-let wrongOpen: Bool? = try? opened(target:target,lookup:{ claude },read:{ _ in true },pause:{})
+let wrongOpen = try? opened(target:target,lookup:{ claude },read:{ _ in RenderedUsage(area:1,panel:2) },pause:{})
 precondition(wrongOpen == nil)
 
 final class Node {
@@ -260,6 +275,7 @@ invalid(bar,"AXSubrole",["AXProgressIndicator",nil])
 invalid(bar,"AXDescription",["Used",nil])
 invalid(bar,"AXValue",["1","2% used",nil])
 invalid(bar,"AXValueDescription",["1","2% used",nil])
+for node in [area,main,panel,bar] { invalid(node,kAXElementBusyAttribute,["busy"]) }
 invalid(reset,"AXValue",["Resets today",line+" extra","Resets Dec 28, 2026 (PT)",
                          "Resets Dec 0, 2026 (UTC)","Resets Xxx 2, 2026 (UTC)",nil])
 for (parent,node) in [(nav,button),(main,panel),(panel,bar),(panel,reset),(panel,credits),
@@ -281,29 +297,7 @@ for value in ["0% used","29% used","100% used"] {
 area.items.append(Node("AXGroup","",Array(repeating:unrelated,count:513)))
 precondition(result() == nil)
 
-typealias Screen = RenderedUsage<Int>
-let fresh = Screen(area:1,panel:2)
-let data = try JSONSerialization.data(withJSONObject:captured)
-func confirmation(_ timeline: [UsageTab], screen: Screen = fresh, rows: Data = data) -> Data? {
-    var offset = 0
-    return try? confirmedPanel(tab:target,first:(fresh,data),selected:{
-        defer { offset += 1 }
-        return timeline[offset]
-    },read:{ (screen,rows) },pause:{})
-}
-let stable = [target,target,target]
-precondition(confirmation(stable) == data)
-precondition(confirmation(stable,rows:Data()) == nil)
-precondition(confirmation(stable,screen:Screen(area:3,panel:2)) == nil)
-precondition(confirmation(stable,screen:Screen(area:1,panel:3)) == nil)
-for changed in [other,busy,claude] {
-    for i in stable.indices {
-        var race = stable
-        race[i] = changed
-        precondition(confirmation(race) == nil)
-    }
-}
-FileHandle.standardOutput.write(data)
+FileHandle.standardOutput.write(try panelData(captured))
 """
 
 
@@ -327,11 +321,10 @@ for bad in [flags,flags+["--open"],flags+["--reload",label],flags+["--reload","-
             ["--grant","claude","--reload"],["--grant",url,"--reload"]] {
     precondition((try? PanelAction(bad)) == nil)
 }
-func make(_ address: String, _ id: String = "2") throws -> UsageTab {
-    try UsageTab(window:"1",tab:id,url:address,loading:false,site:site)
+func make(_ address: String) throws -> UsageTab {
+    try UsageTab(window:"1",tab:"2",url:address,loading:false,site:site)
 }
 let tab = try make(url)
-let other = try make(url,"3")
 for bad in [url+"/",url+"?a",url+"#x",url.replacingOccurrences(of:"https:",with:"http:"),
             UsageSite.claude.urls[0],UsageSite.grok.urls[0],(openAI ? UsageSite.anthropic : .openai).urls[0]] {
     precondition((try? make(bad)) == nil)
@@ -432,7 +425,14 @@ precondition(grantField(AXValueCreate(.cfRange,&single),"AXColumnIndexRange") ==
 precondition(grantField(AXValueCreate(.cfRange,&merged),"AXRowIndexRange") == "invalid")
 precondition(grantField(NSNumber(value:3),"AXTitle") == nil)
 invalid(active.items[0].items[0],"AXValue",["Loading…","...",String(repeating:"a",count:257),"Trial\u{200B}"])
-invalid(active.items[3].items[0],"AXValue",["-","Feb 30…","tomorrow"])
+let expiry = active.items[3].items[0]
+invalid(expiry,"AXValue",["-","Feb 30…","tomorrow","Feb 1, 2030, 9:45 AM GMT+","Feb 1, 2030, 9:45 AM +1"])
+// Outside North America a browser writes the offset.
+for zone in ["EST","GMT+1","GMT-3:30"] {
+    expiry.fields["AXValue"] = "Feb 1, 2030, 9:45 AM " + zone
+    precondition(capture()?.first?[3].hasSuffix(zone) == true)
+}
+expiry.fields["AXValue"] = first[3]
 invalid(headers.items[2].items[0],"AXValue",["Changed"])
 if openAI {
     invalid(active.items[1].items[0],"AXValue",["Pending","active","Active…"])
@@ -442,7 +442,9 @@ if openAI {
     invalid(info,"AXDescription",["Filters",nil])
     invalid(info,"AXRole",["AXButton"])
 }
-for node in [main,table,active,money,money.items[0]] { invalid(node,"AXBusy",["busy"]) }
+for node in [main,table,active,money,money.items[0]] { invalid(node,kAXElementBusyAttribute,["busy"]) }
+precondition(grantField(kCFBooleanTrue,kAXElementBusyAttribute) == "busy")
+precondition(grantField(kCFBooleanFalse,kAXElementBusyAttribute) == nil)
 for extra in [table,button,Node("AXButton",[],"Next page"),Node("AXLink",[],"Show more"),
               Node("AXLandmarkNavigation",[],"Pagination"),Node("AXPopUpButton",[],"Filters"),
               Node("AXDialog")] {
@@ -477,25 +479,86 @@ table.items = complete
 precondition(capture() == expected)
 let result = try panelData(try capture().unwrap())
 precondition((try? panelData([[String(repeating:"a",count:8192)]])) == nil)
-let fresh = RenderedUsage(area:1,panel:2)
-func accepted(_ selected: UsageTab, _ panel: Int, _ value: Data) -> Data? {
-    try? confirmedPanel(tab:tab,first:(fresh,result),selected:{selected},
-                        read:{ (RenderedUsage(area:1,panel:panel),value) },pause:{})
-}
-precondition(accepted(tab,2,result) == result)
-precondition(accepted(tab,3,result) == nil && accepted(tab,2,Data()) == nil && accepted(other,2,result) == nil)
 FileHandle.standardOutput.write(result)
+"""
+
+
+# Elements of made-up processes are only keys here. These two functions replace
+# the ones that ask macOS, so no permission, app or window is involved.
+CLAUDE_FIXTURE = r"""
+var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000)
+func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? { fields[node]?[key] as CFTypeRef? }
+func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { [page] }
+
+func node(_ role: String, _ values: [String:Any] = [:], _ items: [AXUIElement] = []) -> AXUIElement {
+    let me = AXUIElementCreateApplication(900_001 + pid_t(fields.count))
+    fields[me] = values.merging(["AXRole":role,"AXChildren":items]) { $1 }
+    for item in items { fields[item]!["AXParent"] = me }
+    return me
+}
+func card(_ name: String, _ used: String, _ reset: String) -> AXUIElement {
+    let bar = node("AXLevelIndicator",["AXSubrole":"AXMeter","AXDescription":name,"AXValueDescription":used])
+    return node("AXGroup",[:],[bar] + [name,used,reset].map { node("AXStaticText",["AXValue":$0]) })
+}
+func rows(_ cards: [[String]], _ others: [AXUIElement] = []) -> [[String]]? {
+    let dialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
+        node("AXHeading",["AXTitle":"Usage"]),node("AXGroup",[:],cards.map { card($0[0],$0[1],$0[2]) })] + others)
+    page = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[dialog])
+    return (try? View(at:UsageSite.claude.urls[0]))?.rows.sorted { $0[0] > $1[0] }
+}
+let week = ["This week","70% used","Resets Friday 6:00 PM"]
+let credit = ["Claude Duet credit","$3.48 / $15 USD used","Resets Fri 6:00 PM"]
+let day = ["24-hour limit","$3.21 / $20 USD used","Resets at 9:08 AM"]
+precondition(rows([day,credit,week]) == [week,credit,day])
+// Duet can show no reset before its first use. Never lend it another meter's.
+let unused = [day[0],"$0 / $20 USD used",""]
+precondition(rows([unused,credit,week]) == [week,credit,unused])
+precondition(rows([week,[credit[0],"Unlimited",credit[2]]]) == [week,[credit[0],"",credit[2]]])
+for bad in [["This week","70% used",""],["This week","70%",week[2]],["This week","",week[2]]] {
+    precondition(rows([bad,credit,day]) == nil)
+}
+for fable in [["Fable","5% used",""],["Fable","",week[2]]] { precondition(rows([week,fable]) == nil) }
+precondition(rows([week,["Extra usage","2% used",""]]) == [week])
+precondition(rows([week,week]) == nil && rows([credit,day]) == nil)
+// A page that says it is loading can show 0% before the real number.
+fields = [:]
+_ = rows([week])
+for node in fields.keys where ["AXApplicationDialog","AXMeter"].contains(text(node,"AXSubrole")) {
+    fields[node]![kAXElementBusyAttribute] = false
+    precondition((try? View()) != nil)
+    fields[node]![kAXElementBusyAttribute] = true
+    precondition((try? View()) == nil)
+    fields[node]![kAXElementBusyAttribute] = nil
+}
+// The end of a free reset, as Chrome writes it in each place.
+let end = 1798185540
+for (zone,label) in [("America/New_York","Dec 25, 2:59 AM EST"),("Europe/Berlin","Dec 25, 8:59 AM GMT+1"),
+                     ("Asia/Kolkata","Dec 25, 1:29 PM GMT+5:30"),("Europe/London","Dec 25, 7:59 AM GMT"),
+                     ("Europe/London","Dec 25, 7:59 AM GMT+0")] {
+    let place = TimeZone(identifier:zone)!
+    precondition(shows(label,end,in:place) && !shows(label,end+60,in:place))
+    let reset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":true])
+    let offer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset"],
+                     [reset] + ["Weekly reset","Expires "+label].map { node("AXStaticText",["AXValue":$0]) })
+    let banner = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"2x usage and a free reset"],[
+        node("AXStaticText",["AXValue":"As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by "+label+"."])])
+    precondition(rows([week],[offer,banner]) == [week])
+    let view = try View()
+    precondition(view.expiration == label && view.deadline == label && view.buttons == [reset])
+}
+_ = rows([week,credit,unused])
+FileHandle.standardOutput.write(try panelData(View().payload()))
 """
 
 
 @unittest.skipUnless(sys.platform == "darwin", "macOS Swift fixture")
 class ClaudePanel(unittest.TestCase):
-    def run_fixture(self, code, *flags, data=b""):
+    def run_fixture(self, code, *flags, data=b"", source=SOURCE):
         options = dict(cwd="/", env={"PATH": "/usr/bin:/bin"}, capture_output=True)
         if subprocess.run(["/usr/bin/xcode-select", "--print-path"], timeout=2, **options).returncode:
             self.skipTest("No selected Apple developer tools")
         swift = ["/usr/bin/swift", "-D", "SPOOL_RELOAD_TEST"]
-        source = SOURCE + "\n" + code
+        source += "\n" + code
         if flags:
             with tempfile.TemporaryDirectory() as tmp:
                 script = Path(tmp) / "panel.swift"
@@ -509,6 +572,16 @@ class ClaudePanel(unittest.TestCase):
 
     def test_exact_reload_and_racing_tabs_without_chrome(self):
         self.assertEqual(self.run_fixture(FIXTURE), b"ok\n")
+
+    def test_week_survives_an_unused_duet_but_not_a_loading_page(self):
+        native = r"(?s)\nfunc (?:attr|areas)\(.*?\n}\n"
+        self.assertEqual(len(re.findall(native, SOURCE)), 2)
+        output = self.run_fixture(CLAUDE_FIXTURE, source=re.sub(native, "\n", SOURCE))
+        offers = runpy.run_path(str(Path(__file__).with_name("offers.py")))
+        panel = json.loads(output) | {"timezone": "America/New_York"}
+        reading = offers["parse"](panel, 1797879600)
+        self.assertEqual((reading["remaining_bps"], reading["reset_at"]), (3000, 1798239600))
+        self.assertEqual(reading["duet"], {})
 
     def test_grok_only_matches_verified_weekly_usage_in_a_stable_tab(self):
         output = self.run_fixture(GROK_FIXTURE, "--grok", "--reload",

@@ -50,6 +50,15 @@ def timestamp(local, zone):
     return epoch
 
 
+def zone_names(local, zone):
+    # A browser writes EST, but GMT+1 or GMT+5:30 outside North America.
+    # Only newer ones write GMT as GMT+0.
+    local = local.replace(tzinfo=zone)
+    offset = local.strftime("%z")
+    offset = f"GMT{offset[0]}{int(offset[1:3])}:{offset[3:]}".removesuffix(":00")
+    return local.tzname(), offset, offset.removesuffix("+0")
+
+
 def date_time(value, zone):
     # Credit pages may display only the date. Stop at the start of that
     # date rather than assuming the grant can be used throughout it.
@@ -57,9 +66,9 @@ def date_time(value, zone):
         # If midnight is skipped or repeated, fold=0 is the date's first instant.
         day = datetime.strptime(value, "%b %d, %Y")
         return int(day.replace(tzinfo=zone, fold=0).timestamp())
-    clock, abbreviation = value.rsplit(" ", 1)
+    clock, shown = value.rsplit(" ", 1)
     local = datetime.strptime(clock, "%b %d, %Y, %I:%M %p")
-    require(local.replace(tzinfo=zone).tzname() == abbreviation)
+    require(shown in zone_names(local, zone))
     return timestamp(local, zone)
 
 

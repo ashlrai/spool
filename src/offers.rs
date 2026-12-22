@@ -368,16 +368,8 @@ fn swift(args: &[&str]) -> Result<Vec<u8>> {
         "Use the browser reader on this platform"
     );
     let dir = tempfile::tempdir()?;
-    let mut argv = vec!["/usr/bin/swift".to_owned(), "-".into()];
-    argv.extend(args.iter().map(|s| s.to_string()));
-    let result = transport::invoke(
-        &argv,
-        dir.path(),
-        PANEL.as_bytes(),
-        35_000,
-        8192,
-        &["HOME".into(), "TMPDIR".into(), "DEVELOPER_DIR".into()],
-    )?;
+    let args = [&["-"], args].concat();
+    let result = transport::swift(&args, dir.path(), PANEL.as_bytes(), 35_000, 8192)?;
     ensure!(
         result.success,
         "Open the Claude Usage dialog in Chrome and check Accessibility access"

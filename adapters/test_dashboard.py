@@ -283,6 +283,24 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read("Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST")
 
+    def test_outside_north_america_a_browser_writes_the_offset(self):
+        for name, month, clock, shown in (
+            ("Europe/London", 2, "2:23 PM", "GMT"),
+            ("Europe/London", 2, "2:23 PM", "GMT+0"),
+            ("Europe/Lisbon", 2, "2:23 PM", "GMT"),
+            ("Europe/Berlin", 2, "3:23 PM", "GMT+1"),
+            ("Europe/Berlin", 7, "4:23 PM", "GMT+2"),
+            ("Asia/Kolkata", 2, "7:53 PM", "GMT+5:30"),
+            ("America/St_Johns", 2, "10:53 AM", "GMT-3:30"),
+        ):
+            time = datetime.datetime(2030, month, 4, 14, 23, tzinfo=ZoneInfo("UTC"))
+            label = f"{time:%b} 4, 2030, {clock} "
+            with self.subTest(name=name, shown=shown):
+                self.assertEqual(D["date_time"](label + shown, ZoneInfo(name)), time.timestamp())
+                for other in ("GMT+3", "GMT-1", "GMT+5", "GMT+10", "GMT+", "EST"):
+                    with self.assertRaises(ValueError):
+                        D["date_time"](label + other, ZoneInfo(name))
+
     def test_clock_and_currency_ambiguity_fail_closed(self):
         for value in [
             "Mar 10, 2030, 2:35 AM EST",

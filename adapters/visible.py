@@ -54,18 +54,18 @@ _CAPTURE = r"""
     let previous = null, count = 0, node;
     while ((node = walker.nextNode())) {
         if (++count > 3000) return '';
-        const el = node.parentElement;
-        if (!el || el.closest('script,style,noscript,form,input,select,textarea,button,[contenteditable],[hidden],[aria-hidden="true"]')) {
-            previous = null;
-            continue;
-        }
-        if (node.length > 160) { previous = null; continue; }
+        const el = node.parentElement, line = node.data.trim();
+        if (!el || !line) continue;
         const range = document.createRange();
         range.selectNodeContents(node);
         const rects = range.getClientRects();
-        // Wrapped text may be the real label of the next amount.
-        if (rects.length > 1) previous = null;
-        if (rects.length !== 1) continue;
+        if (!rects.length) continue;
+        // Any other text may be the real label of the next amount, even if it
+        // is wrapped, covered or faded and cannot be read itself.
+        const prior = previous;
+        previous = null;
+        if (rects.length > 1 || node.length > 160 ||
+            el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[aria-hidden="true"]')) continue;
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
@@ -79,10 +79,6 @@ _CAPTURE = r"""
         }
         if (hidden) continue;
         for (let p = el; p && !shown.has(p); p = p.parentElement) shown.add(p);
-        const line = node.data.trim();
-        if (!line) continue;
-        const prior = previous;
-        previous = null;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
         if (!match) {
             previous = {text:line.replace(/:$/, ''), el:el, rect:r};
@@ -101,10 +97,12 @@ _CAPTURE = r"""
 
 # Dashboard profiles deliberately have a separate URL list. The Claude new
 # chat page must never be a valid target for the general-purpose line reader.
+# Claude opens the same dialog at three addresses.
 _PROFILES = {
     "anthropic": ("https://platform.claude.com/spending/billing", 5),
     "openai": ("https://platform.openai.com/settings/organization/billing/credit-grants", 4),
-    "claude": ("https://claude.ai/new", 3),
+    "claude": ("https://claude.ai/new https://claude.ai/new#settings/usage"
+               " https://claude.ai/settings/usage", 3),
 }
 _LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
 _DASHBOARD = r"""
@@ -187,20 +185,22 @@ _METERS = r"""
             .some(h => visible(h) && h.closest('[role="dialog"]') === d && text(h) === 'Usage'));
     if (dialogs.length !== 1) return '';
     const dialog = dialogs[0];
+    if (dialog.closest('[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
     for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
         if (!visible(meter) || meter.closest('[role="dialog"]') !== dialog) continue;
         const percent = clean(meter.getAttribute('aria-valuetext') || '');
         let p = meter;
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;
-            if (!p || p === dialog || !dialog.contains(p) ||
+            // An element around two meters does not say whose name and reset it shows.
+            if (!p || p === dialog || p.querySelectorAll('div[role="meter"]').length !== 1 ||
                 p.querySelector('input,textarea,select,[contenteditable]')) break;
             if (!visible(p)) continue;
             const lines = p.innerText.split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
             const resets = lines.filter(line => /^Resets\s/.test(line));
             if (names.length === 1 && resets.length === 1) {
-                if (!percent || p.querySelectorAll('div[role="meter"]').length !== 1) return '';
+                if (!percent) return '';
                 rows.push([names[0], percent, resets[0]]);
                 break;
             }
@@ -214,25 +214,25 @@ _JXA = r"""
 ObjC.import('AppKit');
 function run(argv) {
     const scripts = FIXED_PROGRAMS;
-    const chrome = argv[0] === 'chrome', url = argv[1], label = argv[2];
+    const chrome = argv[0] === 'chrome', urls = argv[1].split(' '), label = argv[2];
     const bundle = chrome ? 'com.google.Chrome' : 'com.apple.Safari';
     function foreground() {
         return ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier) === bundle;
     }
-    if (!foreground() || !Object.prototype.hasOwnProperty.call(scripts, url)) return '';
+    if (!foreground()) return '';
     const app = Application(bundle);
     if (!app.running()) return '';
     function current() {
         const win = app.windows[0];
-        const tab = chrome ? win.activeTab : win.currentTab;
-        if (!foreground() || tab.url() !== url) throw Error();
-        return {tab:tab, window:win.id(), index:chrome ? tab.id() : tab.index()};
+        const tab = chrome ? win.activeTab : win.currentTab, url = tab.url();
+        if (!foreground() || !urls.includes(url)) throw Error();
+        return {tab:tab, url:url, window:win.id(), index:chrome ? tab.id() : tab.index()};
     }
     const before = current();
-    const text = chrome ? before.tab.execute({javascript:scripts[url]}) :
-                          app.doJavaScript(scripts[url], {in:before.tab});
+    const text = chrome ? before.tab.execute({javascript:scripts[before.url]}) :
+                          app.doJavaScript(scripts[before.url], {in:before.tab});
     const after = current();
-    if (before.window !== after.window || before.index !== after.index ||
+    if (before.url !== after.url || before.window !== after.window || before.index !== after.index ||
         typeof text !== 'string' || !text || text.length > 8192) return '';
     const data = JSON.parse(text);
     PROJECT_RESULT
@@ -268,9 +268,10 @@ def _fixed_programs():
                            else ["Name", "Remaining balance", None, "Expires on", "Date granted"])
                 body = _TABLE.replace("HEADERS", json.dumps(headers))
                 body = body.replace("ACCOUNT_CHECK", _BUTTONS if account else "")
-            page = _DASHBOARD.replace("COLLECT_ROWS", body).replace("EXPECTED_URL", json.dumps(url))
+            page = _DASHBOARD.replace("COLLECT_ROWS", body)
             programs[source, account] = _JXA.replace("PROJECT_RESULT", _ROWS).replace(
-                "FIXED_PROGRAMS", json.dumps({url: page}))
+                "FIXED_PROGRAMS", json.dumps(
+                    {u: page.replace("EXPECTED_URL", json.dumps(u)) for u in url.split()}))
     return programs
 
 

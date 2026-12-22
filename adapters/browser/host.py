@@ -1,5 +1,6 @@
 """One bounded Chrome native message. No network, model calls or raw logging."""
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -44,7 +45,7 @@ def receive(stream):
 
 
 def reading(data, profile, zone):
-    source, rows = data["source"], data["rows"]
+    source, rows, at = data["source"], data["rows"], data["observed_at"]
     width = {"anthropic": 5, "openai": 4, "claude": 3, "grok": 3}[source]
     require(isinstance(rows, list) and 1 <= len(rows) <= 32)
     for row in rows:
@@ -57,6 +58,9 @@ def reading(data, profile, zone):
         )
     if source in ("claude", "grok"):
         require(sorted(row[0] for row in rows) == sorted(profile["windows"]))
+        # Claude's page names no zone. It shows the time of this computer.
+        there = datetime.fromtimestamp(at, ZoneInfo(zone)).replace(tzinfo=None)
+        require(source == "grok" or there == datetime.fromtimestamp(at))
     else:
         # The rendered organization check happens in the isolated reader.
         # Neither account labels nor destination IDs come from the message.
@@ -75,7 +79,7 @@ def reading(data, profile, zone):
         source,
         rows,
         ZoneInfo(zone),
-        data["observed_at"],
+        at,
         [f"{k}={v}" for k, v in profile["windows"].items()],
         profile["grant"],
         profile.get("account"),

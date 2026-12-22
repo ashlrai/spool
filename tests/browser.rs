@@ -75,6 +75,7 @@ impl Reader {
         cmd.current_dir(&self.root)
             .env_clear()
             .env("HOME", self.root.join("home"))
+            .env("TZ", "UTC")
             .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin");
         cmd
     }
@@ -683,6 +684,28 @@ fn native_rows_update_only_bound_windows_and_withdraw_unreliable_readings() {
     }
     assert_eq!(missing["windows"]["g-week"]["remaining"], 75);
     assert!(!fs::read_to_string(f.ledger()).unwrap().contains("PRIVATE_"));
+}
+
+#[test]
+fn a_reset_without_a_zone_needs_the_time_zone_of_this_computer() {
+    let f = Reader::new();
+    let mut profile = read(&f.root.join("profile.json"));
+    profile["timezone"] = json!("Asia/Kolkata");
+    save(&f.root.join("profile.json"), profile);
+    f.cli(PREPARE, 0);
+    f.link("register", "chrome", ID, 0);
+    let rows = json!([
+        ["This week", "38% used", "Resets at 6:00 PM"],
+        [
+            "24-hour limit",
+            "$3.00 / $10.00 USD used",
+            "Resets at 6:00 PM"
+        ]
+    ]);
+    f.message(report("claude", now(), rows), false);
+    assert_eq!(f.cli(&["usage"], 0)["windows"]["c-week"]["remaining"], 0);
+    // Grok's page names UTC, so it stays readable.
+    f.message(grok(now()), true);
 }
 
 #[test]

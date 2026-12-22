@@ -27,7 +27,8 @@ chmod 600 browser.json
 ```
 
 - `account` is the text of the account button on that page, letter by letter, and `grant`
-  the name of the credit. `timezone` is the one the page uses for its dates.
+  the name of the credit. `timezone` is the one the page uses for its dates. For Claude it
+  has to be the one of your computer.
 - `interval` is in minutes. It has to be shorter than a reading counts, which is five.
 - Leave out what you do not have. A limit that a program already reads cannot be here too.
 
@@ -121,7 +122,7 @@ anything.
   the page is in English with US dollars.
 - An exclamation mark on the extension means that a source failed. Its tooltip says which.
   If you use one of its tabs yourself, it lets go of that page until you switch it off and
-  on.
+  on or start Chrome again.
 - With the browser closed, the last reading counts until it is five minutes old.
 - More rows than the page shows at once, or two credits that end at the same time, cannot
   be read.
