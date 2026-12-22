@@ -1,0 +1,319 @@
+//! Turn finished jobs into commits on one branch, in the order you give. Each
+//! is checked together with all that landed before it. What does not go with
+//! the others is left out, and the answer says why.
+use super::{
+    improve::{line, title},
+    tree::{Landing, Tree},
+    *,
+};
+use crate::{Permissions, checks, engine::Engine, init::cd, transport};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Verified jobs of one repository, in the order they should land.
+    #[arg(required = true, value_name = "JOB", value_delimiter = ',')]
+    jobs: Vec<String>,
+    /// The branch that gets a commit for each job. Never the one you work on.
+    #[arg(long, default_value = "spool/ready")]
+    branch: String,
+    /// Build on this branch or commit instead of the one you have checked out.
+    #[arg(long, value_name = "COMMIT")]
+    onto: Option<String>,
+    /// Only say which jobs change the same files.
+    #[arg(long)]
+    plan: bool,
+}
+
+/// A verified change, with its files named from the top of the repository.
+struct Job {
+    entry: Entry,
+    mission: Mission,
+    /// Where the mission's file names start, on disk and in the repository.
+    root: PathBuf,
+    prefix: String,
+    /// The same for every worktree of one repository.
+    home: PathBuf,
+    before: Map<String>,
+    after: Map<String>,
+    brief: String,
+}
+
+impl Queue<'_> {
+    /// The files of a verified job before and after it, and what its writer
+    /// said about the change.
+    pub(super) fn verified(&self, entry: &Entry) -> Result<(Map<String>, Map<String>, String)> {
+        self.check_verified(entry)?;
+        let mission = self.path(&entry.id).join("mission.json");
+        let (before, after) = patch::verified(self.state, &mission, &entry.run)?;
+        let record: Record = read(&run_dir(self.state, &entry.run)?.join("record.json"))?;
+        let step = record
+            .events
+            .last()
+            .and_then(|e| e["detail"]["step"].as_u64());
+        let step = format!("{}-writer-", step.context("missing attempt")?);
+        let brief = record
+            .replies
+            .iter()
+            .find(|(key, _)| key.starts_with(&step))
+            .map(|(_, reply)| reply.brief.clone())
+            .unwrap_or_default();
+        Ok((before, after, brief))
+    }
+}
+
+impl Job {
+    fn load(queue: &Queue, entry: Entry) -> Result<Self> {
+        let (before, after, brief) = queue.verified(&entry)?;
+        let Snapshot { mission, root, .. } = queue.frozen(&entry)?;
+        let root = find(&root)?;
+        let prefix = transport::project_git(&root, &["rev-parse", "--show-prefix"], &[], None)?;
+        ensure!(
+            prefix.success,
+            "{} is not in a Git repository",
+            root.display()
+        );
+        let prefix = String::from_utf8(prefix.stdout)?;
+        let prefix = prefix.trim_end_matches('\n').to_owned();
+        let changed = |files: &Map<String>| {
+            let new = files
+                .iter()
+                .filter(|(name, _)| before[*name] != after[*name]);
+            new.map(|(name, text)| (format!("{prefix}{name}"), text.clone()))
+                .collect()
+        };
+        Ok(Self {
+            home: checks::home(&root)?,
+            before: changed(&before),
+            after: changed(&after),
+            entry,
+            mission,
+            root,
+            prefix,
+            brief,
+        })
+    }
+
+    fn message(&self) -> String {
+        let (id, writer) = (&self.entry.id, self.entry.writer.as_deref());
+        let said = match line(&self.brief, 1200) {
+            brief if brief.is_empty() => format!("Land {id}"),
+            brief => format!("{}\n\n{brief}", title(&self.brief)),
+        };
+        let writer = writer.unwrap_or("unknown");
+        format!("{said}\n\nSpool-Job: {id}\nWritten-By: {writer}\n")
+    }
+
+    /// The job's own check, on its files as they are in the worktree now.
+    fn passes(&self, queue: &Queue, pool: &Pool, tree: &Tree) -> Result<bool> {
+        let mut mission = self.mission.clone();
+        mission.root = tree.dir.join(&self.prefix);
+        for name in &mission.files {
+            let there = mission.root.join(name).is_file();
+            ensure!(there, "{}{name} is not committed", self.prefix);
+        }
+        let files = mission.snapshot(&tree.dir)?;
+        let engine = Engine {
+            pool,
+            state: queue.state,
+            permissions: &Permissions::default(),
+            verifier: mission.verifier(&tree.dir)?,
+            mission: &mission,
+            files: Map::new(),
+        };
+        engine.check(&files)
+    }
+
+    /// The list of the answer this job belongs to, and what it says there.
+    /// `gone` names the commits whose changes are not on the branch any more.
+    fn land(
+        &self,
+        queue: &Queue,
+        pool: &Pool,
+        tree: &Tree,
+        base: &str,
+        gone: &str,
+    ) -> Result<(&'static str, Value)> {
+        let id = &self.entry.id;
+        // A job can start from a file that nobody committed.
+        for name in self.after.keys() {
+            let there = tree.dir.join(name).is_file();
+            ensure!(there, "{name} is not committed");
+        }
+        let (mut there, mut tried) = (false, String::new());
+        let patch = patch::diff(&self.before, &self.after)?;
+        let landing = tree.land(&patch, &self.message(), |commit| {
+            tried = commit.to_owned();
+            // The same change can have come another way. An empty commit would
+            // only claim that it landed twice.
+            let same = tree.git(&["diff-tree", "--quiet", "HEAD", commit], &[])?;
+            there = same.success;
+            if there || !tree.planned(commit)? && !self.passes(queue, pool, tree)? {
+                return Ok(vec!["its own check".into()]);
+            }
+            tree.broken(commit, "HEAD")
+        })?;
+        Ok(match landing {
+            Landing::Landed(commit) => {
+                let change = title(&self.brief);
+                ("landed", json!({"id":id,"change":change,"commit":commit}))
+            }
+            Landing::Broke(_) if there => ("already_there", json!(id)),
+            Landing::Broke(checks) => {
+                let row = json!({"id":id,"checks":checks,"tried":tried});
+                ("left_out_by_checks", row)
+            }
+            Landing::Overtaken => {
+                let mut files = vec![];
+                for name in self.after.keys() {
+                    let one = |all: &Map<String>| Map::from([(name.clone(), all[name].clone())]);
+                    let part = patch::diff(&one(&self.before), &one(&self.after))?;
+                    if !tree.fits(&part, "HEAD")? {
+                        files.push(name);
+                    }
+                }
+                // It fits before the job that is in its way, and not after.
+                let mut with = None;
+                for (commit, job) in landed(tree, &format!("{base}..HEAD"))? {
+                    if !gone.contains(&commit)
+                        && tree.fits(&patch, &format!("{commit}^"))?
+                        && !tree.fits(&patch, &commit)?
+                    {
+                        with = Some(job);
+                        break;
+                    }
+                }
+                let row = json!({"id":id,"files":files,"with":with});
+                ("left_out_by_conflict", row)
+            }
+        })
+    }
+}
+
+/// The commits of this range that came from jobs, oldest first, with their job.
+fn landed(tree: &Tree, range: &str) -> Result<Vec<(String, String)>> {
+    let who = "--format=%H %(trailers:key=Spool-Job,valueonly,separator=%x20)";
+    let log = tree.text(&["log", "--reverse", "--grep=^Spool-Job: ", who, range])?;
+    let rows = log.lines().filter_map(|row| row.split_once(' '));
+    Ok(rows
+        .map(|(commit, id)| (commit.to_owned(), id.to_owned()))
+        .collect())
+}
+
+/// Which jobs change the same files. No others can be in conflict.
+fn plan(jobs: &[Job], left_out: Vec<Value>) -> Value {
+    let mut files = BTreeMap::<_, Vec<_>>::new();
+    for job in jobs {
+        for name in job.after.keys() {
+            files.entry(name).or_default().push(&job.entry.id);
+        }
+    }
+    files.retain(|_, ids| ids.len() > 1);
+    let alone = jobs.iter().map(|job| &job.entry.id);
+    let alone: Vec<_> = alone
+        .filter(|id| !files.values().flatten().any(|other| other == id))
+        .collect();
+    let shared: Vec<_> = files
+        .iter()
+        .map(|(file, jobs)| json!({"file":file,"jobs":jobs}))
+        .collect();
+    json!({"version":1,"status":"plan","alone":alone,"shared":shared,"left_out":left_out})
+}
+
+pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
+    let (mut jobs, mut left_out, mut named) = (vec![], vec![], BTreeSet::new());
+    for id in opts.jobs.iter().filter(|id| named.insert(*id)) {
+        match Job::load(queue, queue.get(id)?) {
+            Ok(job) => jobs.push(job),
+            Err(error) => left_out.push(json!({"id":id,"reason":format!("{error:#}")})),
+        }
+    }
+    let Some(first) = jobs.first() else {
+        return Ok(json!({"version":1,"landed":[],"left_out":left_out}));
+    };
+    if let Some(other) = jobs.iter().find(|job| job.home != first.home) {
+        bail!(
+            "{} and {} belong to different repositories. Land them apart",
+            first.entry.id,
+            other.entry.id
+        );
+    }
+    if opts.plan {
+        return Ok(plan(&jobs, left_out));
+    }
+    // What is checked out here counts, also for a job from another worktree.
+    // Outside of the repository it is what the first job came from.
+    let here = Path::new(".");
+    let near = checks::home(here).is_ok_and(|home| home == first.home);
+    let repo = if near { here } else { &first.root };
+    let name = opts.onto.as_deref().unwrap_or("HEAD");
+    let args = ["rev-parse", "--verify", &format!("{name}^{{commit}}")];
+    let base = transport::project_git(repo, &args, &[], None)?;
+    ensure!(base.success, "there is no commit called {name}");
+    let base = String::from_utf8(base.stdout)?.trim().to_owned();
+
+    let place = hash(&(&first.home, &opts.branch))?;
+    let dir = queue.state.join("land").join(&place[..16]);
+    fs::create_dir_all(&dir)?;
+    let dir = dir.canonicalize()?;
+    let _guard = lock(&dir.join("lock")).context("jobs are landing on this branch already")?;
+    let tree = Tree::open(dir.join("tree"), repo, &opts.branch, &base, false)?;
+    let answer = land(queue, pool, &tree, &base, &jobs, left_out);
+    // Git keeps you from a branch that another worktree has checked out.
+    let dir = tree.dir.to_str().context("expected a UTF-8 path")?;
+    let args = ["worktree", "remove", "--force", dir];
+    transport::project_git(repo, &args, &[], None)?;
+    let mut answer = answer?;
+    if answer["commit"] != answer["onto"] {
+        let go = if near {
+            String::new()
+        } else {
+            cd(&first.root) + "; "
+        };
+        answer["next"] = json!(format!("{go}git log -p {name}..{}", opts.branch));
+    }
+    Ok(answer)
+}
+
+fn land(
+    queue: &Queue,
+    pool: &Pool,
+    tree: &Tree,
+    base: &str,
+    jobs: &[Job],
+    mut left_out: Vec<Value>,
+) -> Result<Value> {
+    let lost = tree.take(base)?;
+    let gone = tree.left_out("HEAD")?;
+    let mut known = BTreeMap::from_iter(landed(tree, "HEAD")?);
+    for commit in lost {
+        let id = known.remove(&commit).unwrap_or(commit);
+        if jobs.iter().all(|job| job.entry.id != id) {
+            left_out.push(json!({"id":id,"reason":"does not fit your newest commits any more"}));
+        }
+    }
+    known.retain(|commit, _| !gone.contains(commit));
+    let mut out = json!({"version":1,"branch":tree.branch,"onto":base,"landed":[],
+        "already_there":[],"left_out":left_out,"left_out_by_checks":[],"left_out_by_conflict":[]});
+    for (n, job) in jobs.iter().enumerate() {
+        let id = &job.entry.id;
+        let (list, row) = if known.values().any(|there| there == id) {
+            ("already_there", json!(id))
+        } else {
+            eprintln!("Landing {id}, {} of {}", n + 1, jobs.len());
+            // One that cannot be tried says nothing about the others.
+            let row = job.land(queue, pool, tree, base, &gone);
+            row.unwrap_or_else(|error| {
+                let reason = format!("{error:#}");
+                ("left_out", json!({"id":id,"reason":reason}))
+            })
+        };
+        out[list].as_array_mut().expect("a list").push(row);
+    }
+    let head = tree.head()?;
+    if out["landed"] != json!([]) {
+        out["failing"] = json!(tree.failing(&head)?);
+    }
+    out["commit"] = json!(head);
+    Ok(out)
+}

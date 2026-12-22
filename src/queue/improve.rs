@@ -8,8 +8,11 @@
 //! Your checkout is never touched. Nothing leaves your computer unless the
 //! program says `ship`, and then nobody is asked again.
 mod ship;
-use super::*;
-use crate::{checks, store::Record, transport};
+use super::{
+    tree::{Landing, Tree},
+    *,
+};
+use crate::{checks, transport};
 use std::{
     collections::BTreeSet,
     time::{Duration, Instant},
@@ -363,7 +366,7 @@ pub fn check_verdict() -> Result<Value> {
 }
 
 /// One plain line. A worker's words become a commit title or part of a request.
-fn line(text: &str, max: usize) -> String {
+pub(super) fn line(text: &str, max: usize) -> String {
     let words: Vec<_> = text
         .split_whitespace()
         .map(|w| w.chars().filter(|c| !c.is_control()).collect::<String>())
@@ -385,7 +388,7 @@ fn line(text: &str, max: usize) -> String {
 }
 
 /// The first sentence, as a commit title.
-fn title(brief: &str) -> String {
+pub(super) fn title(brief: &str) -> String {
     let first = brief
         .split_inclusive(['.', '\n'])
         .scan(String::new(), |all, part| {
@@ -396,225 +399,6 @@ fn title(brief: &str) -> String {
         .find(|s| s.ends_with('\n') || s.trim_end().chars().count() > 24)
         .unwrap_or_else(|| brief.to_owned());
     line(first.trim().trim_end_matches('.'), 72)
-}
-
-struct Tree {
-    dir: PathBuf,
-    branch: String,
-}
-
-impl Tree {
-    fn git(&self, args: &[&str], input: &[u8]) -> Result<transport::Output> {
-        transport::project_git(&self.dir, args, input, None)
-    }
-    fn text(&self, args: &[&str]) -> Result<String> {
-        let out = self.git(args, &[])?;
-        ensure!(
-            out.success,
-            "git {} failed in the improvement branch",
-            args[0]
-        );
-        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
-    }
-
-    /// A worktree of Spool's own, on its own branch. Everything in it is a
-    /// commit, so an interrupted round is undone by returning to the last one.
-    fn open(dir: PathBuf, repo: &Path, branch: &str) -> Result<Self> {
-        let named =
-            transport::project_git(repo, &["check-ref-format", "--branch", branch], &[], None)?;
-        ensure!(named.success, "`branch` is not a valid branch name");
-        let head =
-            transport::project_git(repo, &["symbolic-ref", "-q", "--short", "HEAD"], &[], None)?;
-        ensure!(
-            String::from_utf8_lossy(&head.stdout).trim() != branch,
-            "`branch` is checked out in your project. Choose a branch for Spool alone"
-        );
-        let tree = Self {
-            dir,
-            branch: branch.into(),
-        };
-        if !tree.dir.join(".git").exists() {
-            let full = format!("refs/heads/{branch}");
-            let known = transport::project_git(
-                repo,
-                &["show-ref", "--verify", "--quiet", &full],
-                &[],
-                None,
-            )?;
-            let dir = tree.dir.to_str().context("expected a UTF-8 path")?;
-            let args = if known.success {
-                vec!["worktree", "add", dir, branch]
-            } else {
-                vec!["worktree", "add", "-b", branch, dir, "HEAD"]
-            };
-            ensure!(
-                transport::project_git(repo, &args, &[], None)?.success,
-                "cannot create the improvement branch. Commit your project first, and check that no other worktree uses `{branch}`"
-            );
-        }
-        ensure!(
-            tree.text(&["symbolic-ref", "--short", "HEAD"])? == branch,
-            "the improvement worktree is on another branch"
-        );
-        tree.text(&["reset", "--hard", "HEAD"])?;
-        tree.follow(repo)?;
-        Ok(tree)
-    }
-
-    /// Carry on from the project's newest commit, before or after a merge.
-    fn follow(&self, repo: &Path) -> Result<()> {
-        let base = transport::project_git(repo, &["rev-parse", "HEAD"], &[], None)?;
-        ensure!(base.success, "commit your project first");
-        self.take(String::from_utf8(base.stdout)?.trim())
-    }
-
-    /// Add another line of work to the branch. It moves once, to a commit that
-    /// passed its checks, and keeps its history, so it can always be pushed.
-    fn take(&self, base: &str) -> Result<()> {
-        let within = |a: &str, b: &str| {
-            Ok::<_, anyhow::Error>(
-                self.git(&["merge-base", "--is-ancestor", a, b], &[])?
-                    .success,
-            )
-        };
-        if within(base, "HEAD")? {
-            return Ok(());
-        }
-        let to = match within("HEAD", base)? {
-            true => Ok(base.to_owned()),
-            false => self.join(base),
-        };
-        // Also ends a merge that was only tried.
-        self.text(&["reset", "--hard", "HEAD"])?;
-        self.text(&["reset", "--hard", &to?])?;
-        Ok(())
-    }
-
-    /// Both lines of work as one commit. Where they do not go together, the
-    /// changes here are put on top of `base` one by one, and those that no
-    /// longer fit or break a check there are left out.
-    fn join(&self, base: &str) -> Result<String> {
-        let head = self.head()?;
-        let commit = |tree: &str, note: &str| {
-            let message = format!("Merge the project's latest commits\n\n{note}");
-            let args = ["commit-tree", tree, "-p", &head, "-p", base, "-F", "-"];
-            let made = self.git(&args, message.as_bytes())?;
-            ensure!(made.success, "cannot commit the merge");
-            Ok::<_, anyhow::Error>(String::from_utf8(made.stdout)?.trim().to_owned())
-        };
-        if self
-            .git(&["merge", "--no-commit", "--no-ff", base], &[])?
-            .success
-        {
-            let both = commit(&self.text(&["write-tree"])?, "")?;
-            if self.failing(&both)?.is_empty() {
-                return Ok(both);
-            }
-        }
-        let failing = self.failing(base)?;
-        ensure!(
-            failing.is_empty(),
-            "the project's latest commits fail its own checks: {}",
-            failing.join(", ")
-        );
-        let range = format!("{base}..{head}");
-        let left = self.left_out(&range)?;
-        let mut tree = self.text(&["rev-parse", &format!("{base}^{{tree}}")])?;
-        let mut note = String::new();
-        let own = self.text(&["rev-list", "--reverse", "--no-merges", &range])?;
-        for change in own.lines().filter(|c| !left.contains(c)) {
-            self.text(&["read-tree", "--reset", "-u", &tree])?;
-            let patch = self.git(&["diff-tree", "-p", "--binary", change], &[])?;
-            if self.apply(&patch.stdout)? {
-                let next = self.text(&["write-tree"])?;
-                if self.failing(&commit(&next, "")?)?.is_empty() {
-                    tree = next;
-                    continue;
-                }
-            }
-            note.push_str(&format!("Left-out: {change}\n"));
-        }
-        commit(&tree, &note)
-    }
-
-    /// The commits that merges in this range left out.
-    fn left_out(&self, range: &str) -> Result<String> {
-        let trailer = "--format=%(trailers:key=Left-out,valueonly)";
-        self.text(&["log", "--merges", trailer, range])
-    }
-
-    /// What the changes in this range say about themselves, without those
-    /// that were left out.
-    fn made(&self, range: &str) -> Result<Vec<String>> {
-        let left = self.left_out(range)?;
-        let form = "--format=%H%n%s%n%n%b";
-        let all = self.text(&["log", "--no-merges", "--reverse", "-z", form, range])?;
-        let made = all.split('\0').filter_map(|c| c.split_once('\n'));
-        let made = made.filter(|(commit, _)| !left.contains(commit));
-        Ok(made.map(|(_, text)| text.trim().to_owned()).collect())
-    }
-
-    fn apply(&self, patch: &[u8]) -> Result<bool> {
-        let args = ["apply", "--3way", "--index", "--whitespace=nowarn", "-"];
-        Ok(self.git(&args, patch)?.success)
-    }
-
-    fn head(&self) -> Result<String> {
-        self.text(&["rev-parse", "HEAD"])
-    }
-
-    /// Every check of the project on one exact commit. Returns those that fail.
-    fn failing(&self, commit: &str) -> Result<Vec<String>> {
-        let memory = checks::home(&self.dir)?;
-        let jobs = checks::jobs();
-        let out = checks::run_all(
-            &self.dir,
-            Some(commit),
-            None,
-            &memory,
-            jobs,
-            Default::default(),
-        )?;
-        let rows = out["failed"].as_array().context("missing result")?;
-        Ok(rows
-            .iter()
-            .filter_map(|r| r["id"].as_str().map(str::to_owned))
-            .collect())
-    }
-
-    /// Apply, commit aside, check the exact commit, and only then move the
-    /// branch. A change that fails is never on it, not even for a moment.
-    fn land(&self, patch: &[u8], message: &str) -> Result<Landing> {
-        let head = self.head()?;
-        let outcome = (|| {
-            if !self.apply(patch)? {
-                return Ok(Landing::Overtaken);
-            }
-            let tree = self.text(&["write-tree"])?;
-            let made = self.git(
-                &["commit-tree", &tree, "-p", &head, "-F", "-"],
-                message.as_bytes(),
-            )?;
-            ensure!(made.success, "cannot commit the improvement");
-            let commit = String::from_utf8(made.stdout)?.trim().to_owned();
-            let failing = self.failing(&commit)?;
-            if !failing.is_empty() {
-                return Ok(Landing::Broke(failing));
-            }
-            let name = format!("refs/heads/{}", self.branch);
-            self.text(&["update-ref", &name, &commit, &head])?;
-            Ok(Landing::Landed(commit))
-        })();
-        self.text(&["reset", "--hard", "HEAD"])?;
-        outcome
-    }
-}
-
-enum Landing {
-    Landed(String),
-    Overtaken,
-    /// The checks that failed with it.
-    Broke(Vec<String>),
 }
 
 struct Round<'a> {
@@ -895,28 +679,8 @@ impl Round<'_> {
         })
     }
 
-    fn verified(&self, entry: &Entry) -> Result<(Map<String>, Map<String>, String)> {
-        self.q.check_verified(entry)?;
-        let mission = self.q.path(&entry.id).join("mission.json");
-        let (before, after) = patch::verified(self.q.state, &mission, &entry.run)?;
-        let record: Record =
-            read(&crate::store::run_dir(self.q.state, &entry.run)?.join("record.json"))?;
-        let step = record
-            .events
-            .last()
-            .and_then(|e| e["detail"]["step"].as_u64());
-        let step = format!("{}-writer-", step.context("missing attempt")?);
-        let brief = record
-            .replies
-            .iter()
-            .find(|(key, _)| key.starts_with(&step))
-            .map(|(_, reply)| reply.brief.clone())
-            .unwrap_or_default();
-        Ok((before, after, brief))
-    }
-
     fn judge(&mut self, index: usize, entry: &Entry) -> Result<()> {
-        let (before, after, brief) = self.verified(entry)?;
+        let (before, after, brief) = self.q.verified(entry)?;
         let change = self.progress.log[index].clone();
         let writer = entry.writer.clone().context("missing writer")?;
         let group = &self.pool.resources[&writer].group;
@@ -1009,7 +773,7 @@ impl Round<'_> {
     }
 
     fn hear(&mut self, index: usize, entry: &Entry) -> Result<()> {
-        let (before, after, _) = self.verified(entry)?;
+        let (before, after, _) = self.q.verified(entry)?;
         let said = verdict(after[VERDICT].as_bytes(), &before[DIFF]).context("invalid verdict")?;
         let area = self.progress.log[index].area.clone();
         let change = &mut self.progress.log[index];
@@ -1073,7 +837,7 @@ impl Round<'_> {
         };
         let change = self.progress.log[index].clone();
         let entry = self.q.get(&change.job)?;
-        let (before, after, brief) = self.verified(&entry)?;
+        let (before, after, brief) = self.q.verified(&entry)?;
         let message = format!(
             "{}\n\n{}\n\nReviewed by {}: {}\n\nSpool-Job: {}\nWritten-By: {}\n",
             change
@@ -1087,7 +851,10 @@ impl Round<'_> {
             change.job,
             change.by.as_deref().unwrap_or("unknown"),
         );
-        let landed = self.tree.land(&patch::diff(&before, &after)?, &message)?;
+        let patch = patch::diff(&before, &after)?;
+        let landed = self
+            .tree
+            .land(&patch, &message, |commit| self.tree.failing(commit))?;
         let lines = |files| crate::prove::size(files).0 as i64;
         let change = &mut self.progress.log[index];
         match landed {
@@ -1177,6 +944,7 @@ fn view(
     let tree = Tree {
         dir: dir.join("tree"),
         branch: String::new(),
+        strict: true,
     };
     // The operator's own, not those a reviewer had.
     let taken = progress.areas.values().flat_map(|t| &t.ideas);
@@ -1280,7 +1048,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let dir = dir.canonicalize()?;
     let _guard = lock(&dir.join("lock")).context("this program is already running")?;
     let queue = Queue::new(state);
-    let tree = Tree::open(dir.join("tree"), &repo, &program.branch)?;
+    let tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
+    tree.follow(&repo)?;
     let mut p = Round {
         q: &queue,
         pool,

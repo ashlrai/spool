@@ -178,6 +178,10 @@ fn short(value: &Value, unit: Option<Unit>) -> Option<String> {
         Value::Null => String::new(),
         Value::Bool(yes) => if *yes { "yes" } else { "no" }.into(),
         Value::String(s) if s.contains('\n') => return None,
+        // Git knows a commit by its first letters too.
+        Value::String(s) if s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            s[..12].into()
+        }
         Value::String(s) => s.clone(),
         Value::Number(n) => match (n.as_u64(), unit) {
             (Some(n), _) if n == u64::from(u32::MAX) => "no limit".into(),
@@ -386,6 +390,12 @@ Jobs
         assert!(wide.ends_with("1 more with --json"), "{wide}");
         let many = json!({"jobs": vec![json!({"id": "a"}); ROWS + 2]});
         assert!(page(&many, 80).ends_with("  a\n  and 2 more"));
+    }
+
+    #[test]
+    fn a_commit_goes_by_its_first_letters() {
+        let result = json!({"commit": "0123456789abcdef".repeat(3)[..40]});
+        assert_eq!(page(&result, 80), "Commit  0123456789ab");
     }
 
     #[test]
