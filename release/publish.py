@@ -1,0 +1,156 @@
+"""Release what is on main, start to finish: a version, its checks, the
+packages of every system and the public page. Nobody has to approve a step.
+Run it again at any time. It carries on where it stopped, and does nothing
+when everything on main is already released.
+"""
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "release"))
+from spool_release import PLATFORMS, REPO, ReleaseError, api, check_versions, require, run  # noqa: E402
+
+# Two files per system, the source, the checksums and the provenance.
+ASSETS = 2 * len(PLATFORMS) + 3
+VERSIONED = ("Cargo.toml", "Cargo.lock", "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock",
+             "desktop/src-tauri/tauri.conf.json", "desktop/package.json", "desktop/package-lock.json",
+             "docs/releases.md")
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def version(root):
+    found = re.search(r'^version = "([0-9.]+)"$', (root / "Cargo.toml").read_text(encoding="utf-8"), re.M)
+    return found[1]
+
+
+def bump(root, new):
+    """Write one version everywhere it is stated, and nowhere else."""
+    old = version(root)
+    for name in VERSIONED:
+        path = root / name
+        text = path.read_text(encoding="utf-8")
+        if name.endswith("lock"):
+            text = re.sub(rf'(name = "(?:ashlr-spool|spool-desktop)"\nversion = ")[0-9.]+"', rf'\g<1>{new}"', text)
+        elif name.endswith("Cargo.toml"):
+            text = text.replace(f'\nversion = "{old}"', f'\nversion = "{new}"', 1)
+        elif name.endswith(".md"):
+            text = text.replace(f"tag=v{old}\n", f"tag=v{new}\n")
+        else:
+            # Its own version comes first, and in the lock file twice.
+            text = text.replace(f'"version": "{old}"', f'"version": "{new}"', 2 if "lock" in name else 1)
+        path.write_text(text, encoding="utf-8")
+    check_versions("v" + new, root)
+
+
+def successor(old):
+    major, minor, patch = old.split(".")
+    return f"{major}.{minor}.{int(patch) + 1}"
+
+
+def releases():
+    return api("/releases?per_page=100")
+
+
+def tagged(tag):
+    """The commit a tag on GitHub names, or None."""
+    rows = run("git", "ls-remote", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}").splitlines()
+    return rows[-1].split()[0] if rows else None
+
+
+def wait(what, look, minutes):
+    """Look until there is an answer. Only a run that ended well is one."""
+    say(f"Waiting for {what}")
+    end = time.monotonic() + minutes * 60
+    while time.monotonic() < end:
+        row = look()
+        if row and row["status"] == "completed":
+            require(row["conclusion"] == "success", f"{what} ended with {row['conclusion']}: {row['html_url']}")
+            return row
+        time.sleep(20)
+    raise ReleaseError(f"{what} took more than {minutes} minutes.")
+
+
+def newest(workflow, sha, event):
+    rows = api(f"/actions/workflows/{workflow}/runs?branch=main&event={event}&head_sha={sha}&per_page=1")
+    return next(iter(rows["workflow_runs"]), None)
+
+
+def notes(tag, before, given):
+    if given:
+        words = Path(given).read_text(encoding="utf-8").strip()
+    else:
+        range_ = f"{before}..{tag}" if before else tag
+        titles = run("git", "log", "--no-merges", "--format=%s", range_).splitlines()
+        words = "## What changed\n\n" + "\n".join(f"- {t}" for t in titles if not t.startswith("Spool v"))[:20000]
+    return words
+
+
+def publish(given):
+    run("git", "fetch", "--quiet", "--tags", "origin", "main", timeout=300)
+    head = run("git", "rev-parse", "origin/main")
+    require(run("git", "rev-parse", "HEAD") == head, "Run this in a checkout of the newest main.")
+    require(not run("git", "status", "--porcelain", "--untracked-files=no"), "Commit or undo your changes first.")
+    known = {r["tag_name"]: r for r in releases()}
+    public = [r["tag_name"] for r in releases() if not r["draft"] and not r["prerelease"]]
+    before = public[0] if public else None
+    if before and tagged(before) == head:
+        return say(f"{before} is already released, and nothing changed since.")
+    tag = "v" + version(ROOT)
+    release = known.get(tag)
+    at = tagged(tag)
+    if (release and not release["draft"]) or (at and at != head):
+        # That version is taken. A tag never moves to other source.
+        new = successor(version(ROOT))
+        while tagged("v" + new):
+            new = successor(new)
+        bump(ROOT, new)
+        tag, release, at = "v" + new, known.get("v" + new), None
+        run("git", "add", "--", *VERSIONED)
+        run("git", "commit", "--quiet", "-m", f"Spool {tag}")
+        run("git", "push", "--quiet", "origin", "HEAD:main", timeout=300)
+        head = run("git", "rev-parse", "HEAD")
+    say(f"Releasing {tag} from {head[:12]}")
+    if not release:
+        wait("the checks on main", lambda: newest("ci.yml", head, "push"), 90)
+        if not at:
+            run("git", "tag", "-m", f"Spool {tag}", tag, head)
+            run("git", "push", "--quiet", "origin", f"refs/tags/{tag}", timeout=300)
+        begun = newest("release.yml", head, "workflow_dispatch")
+        if not begun or begun["conclusion"] not in (None, "success"):
+            last = begun["id"] if begun else 0
+            run("gh", "workflow", "run", "release.yml", "--repo", REPO, "--ref", "main", "-f", f"tag={tag}")
+
+            def look():
+                row = newest("release.yml", head, "workflow_dispatch")
+                return row if row and row["id"] != last else None
+        else:
+            def look():
+                return newest("release.yml", head, "workflow_dispatch")
+        wait("the packages", look, 90)
+        release = next((r for r in releases() if r["tag_name"] == tag), None)
+    require(release and release["draft"], f"Expected a draft of {tag}.")
+    require(len(release["assets"]) == ASSETS, f"{tag} has {len(release['assets'])} files instead of {ASSETS}.")
+    body = notes(tag, before, given) + "\n\n---\n\n" + (release["body"] or "")
+    subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest", "--notes-file", "-"],
+                   input=body.encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
+    say(f"Published https://github.com/{REPO}/releases/tag/{tag}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--notes", metavar="FILE", help="Markdown to lead the release page with")
+    options = parser.parse_args()
+    try:
+        publish(options.notes)
+    except ReleaseError as error:
+        sys.exit(f"Release stopped. {error}")
+    except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
+        sys.exit(f"Release stopped ({type(error).__name__}). Run it again to carry on.")
