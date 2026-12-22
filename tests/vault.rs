@@ -905,3 +905,29 @@ fn a_pasted_http_address_keeps_only_its_host() {
     );
     assert_eq!(added["hosts"], json!(["localhost:8124"]));
 }
+
+#[test]
+fn an_ambient_git_ssh_command_does_not_reach_an_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    good(
+        spool(home, &["account", "add", "work", "--owner", "acme"])
+            .output()
+            .unwrap(),
+    );
+    let mut command = spool(
+        home,
+        &[
+            "as",
+            "work",
+            "--",
+            "sh",
+            "-c",
+            "echo \"[$GIT_SSH][$GIT_SSH_COMMAND]\"",
+        ],
+    );
+    command
+        .env("GIT_SSH", "/tmp/other-ssh")
+        .env("GIT_SSH_COMMAND", "ssh -i /tmp/other-key");
+    assert_eq!(text(command.output().unwrap()), "[][]\n");
+}

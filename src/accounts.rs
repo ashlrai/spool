@@ -363,6 +363,8 @@ pub fn act(options: As) -> Result<Value> {
     if let Some(problem) = account.problem() {
         bail!(problem);
     }
+    command.env_remove("GIT_SSH");
+    command.env_remove("GIT_SSH_COMMAND");
     if let Some(key) = &account.ssh_key {
         let key = key.to_str().context("expected a UTF-8 path")?;
         // An open connection to share was made with another key.
