@@ -299,6 +299,7 @@ def assemble(tag, sha, platforms, output):
     report = "".join(f"{checks[name]}  {name}\n" for name in sorted(checks))
     (output / "SHA256SUMS").write_bytes(report.encode("ascii"))
     print(report, end="")
+    return checks
 
 
 def verify_asset(path, bundle, sha, checksum):
@@ -333,7 +334,7 @@ def check_draft(tag, expected):
 
 def draft(tag, sha, target):
     output = target / "release-assets"
-    assemble(tag, sha, target / "platforms", output)
+    checks = assemble(tag, sha, target / "platforms", output)
     assets = sorted(output.iterdir())
     provenance = target / "provenance"
     require(provenance.is_dir() and not provenance.is_symlink(), "Missing provenance artifact.")
@@ -342,7 +343,7 @@ def draft(tag, sha, target):
     digest(sources[0])
     bundle = output / f"spool-{tag}.intoto.jsonl"
     shutil.copyfile(sources[0], bundle)
-    expected = {p.name: digest(p) for p in [*assets, bundle]}
+    expected = {**checks, **{p.name: digest(p) for p in (output / "SHA256SUMS", bundle)}}
     # Use only the current run's bundle. No indexing delay or fallback to older attestations.
     for asset in assets:
         verify_asset(asset, bundle, sha, expected[asset.name])

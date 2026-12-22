@@ -449,6 +449,13 @@ exit "$RESULT"
             release.draft(TAG, SHA, self.root)
         self.assertIsNone(self.uploaded)
 
+    def test_a_draft_hashes_each_staged_file_only_when_staged_and_before_the_upload(self):
+        with patch.object(release, "digest", wraps=release.digest) as digest:
+            release.draft(TAG, SHA, self.root)
+        read = [c.args[0] for c in digest.call_args_list]
+        self.assertEqual({name: read.count(self.root / "release-assets" / name) for name in self.uploaded},
+                         dict.fromkeys(self.uploaded, 2))
+
     def test_stale_or_skipped_verification_cannot_authorize_a_draft(self):
         for key, value in [("head_sha", MOVED), ("status", "queued"), ("conclusion", "failure"),
                            ("head_branch", "fork"), ("event", "pull_request"), ("path", "other.yml")]:
