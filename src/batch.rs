@@ -409,6 +409,33 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             })
             .collect()
     };
+    // A paused child may already have some or all reader briefs.
+    // Watch each stage independently. Only the engine can decide
+    // which unfinished work to admit when a resource becomes free.
+    let handoffs = |jobs: &BTreeSet<usize>, started: &Map<String>| -> Vec<_> {
+        let mut watched = BTreeSet::new();
+        for &i in jobs {
+            let original = &pool.actions[&started[&tasks[i].run]];
+            let backups = pool
+                .actions
+                .values()
+                .filter(|a| all_in && a.accepts_reviews_from(original))
+                .map(|a| &a.writer);
+            watched.extend(
+                original
+                    .readers
+                    .iter()
+                    .chain([&original.writer])
+                    .chain(backups)
+                    .filter(|key| allowed(i, key)),
+            );
+        }
+        watched
+            .into_iter()
+            .filter(|key| granted(key))
+            .map(|key| (&[] as &[String], key))
+            .collect()
+    };
     while !remaining.is_empty()
         || !resuming.is_empty()
         || (!paused.is_empty() && !waiting.is_zero())
@@ -416,7 +443,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         wave += 1;
         if refresh
             && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL)
-            && (!resuming.is_empty() || !paused.is_empty() || !candidates(&remaining).is_empty())
+            && (!handoffs(&resuming, &manifest.started).is_empty()
+                || !handoffs(&paused, &manifest.started).is_empty()
+                || !candidates(&remaining).is_empty())
         {
             crate::meter::refresh(pool, state)?;
             refreshed = Some(Instant::now());
@@ -470,45 +499,23 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             }
         }
         if chosen.is_empty() {
-            // Waiting cannot help when no unstarted job has a granted action
-            // within its mission's allowed resources.
-            if waiting.is_zero() || (paused.is_empty() && candidates(&remaining).is_empty()) {
+            // Waiting cannot help when no remaining or paused job has a granted
+            // action or resource within its mission's allowed resources.
+            let pending = candidates(&remaining);
+            let handoffs = handoffs(&paused, &manifest.started);
+            if waiting.is_zero() || (pending.is_empty() && handoffs.is_empty()) {
                 break;
             }
             let snapshot = summary(&batch, options, &mut results, &manifest.binding);
             save(&dir.join("report.json"), &snapshot)?;
-            // A paused child may already have some or all reader briefs.
-            // Watch each stage independently. Only the engine can decide
-            // which unfinished work to admit when a resource becomes free.
-            let mut watched = BTreeSet::new();
-            for &i in &paused {
-                let original = &pool.actions[&manifest.started[&tasks[i].run]];
-                let backups = pool
-                    .actions
-                    .values()
-                    .filter(|a| all_in && a.accepts_reviews_from(original))
-                    .map(|a| &a.writer);
-                watched.extend(
-                    original
-                        .readers
-                        .iter()
-                        .chain([&original.writer])
-                        .chain(backups)
-                        .filter(|key| allowed(i, key)),
-                );
-            }
             // wait_for_capacity only detects blocked -> available changes
             // after this snapshot. A short cooldown can expire during the
             // worker's join and checkpoint writes, before waiting even starts.
-            let just_reset = watched.iter().any(|key| {
+            let just_reset = handoffs.iter().any(|&(_, key)| {
                 projection
-                    .paused_until(&pool.resources[*key].group, attempted_at)
+                    .paused_until(&pool.resources[key].group, attempted_at)
                     .is_some_and(|end| end <= at)
             });
-            let handoffs = watched
-                .into_iter()
-                .filter(|key| granted(key))
-                .map(|key| ([].as_slice(), key));
             // A sibling may also have released a slot before this snapshot.
             // Recheck once, then wait for a capacity transition.
             let interval = if just_reset || (siblings_finished && !paused.is_empty()) {
@@ -525,7 +532,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                 state,
                 &projection,
                 at,
-                candidates(&remaining).into_iter().chain(handoffs),
+                pending.into_iter().chain(handoffs),
                 waiting.min(interval),
             )?;
             waiting = waiting.saturating_sub(elapsed);
