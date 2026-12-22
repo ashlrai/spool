@@ -1,6 +1,6 @@
 //! The part of a shift that watches the disks of its computers. It frees space
 //! when it gets short, and holds new jobs back where that did not help.
-use super::{Disk, folder::base, name, size, tidy};
+use super::{Disk, folder::base, name, place, size, tidy};
 use crate::{
     Permissions,
     fleet::LOCAL,
@@ -180,7 +180,12 @@ fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>) -> Hold {
     );
     match takes {
         Ok(takes) if takes.is_empty() => {}
-        Ok(takes) => words += &format!(" What takes the space: {takes}."),
+        Ok(takes) => {
+            words += &format!(
+                " What takes the space: {takes}. Run spool storage{} to see what can go.",
+                place(host)
+            );
+        }
         Err(_) => words += " Check the connection and Python there.",
     }
     Hold {
