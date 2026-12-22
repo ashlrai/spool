@@ -179,6 +179,19 @@ impl Tree {
         Ok(self.git(&args, patch)?.success)
     }
 
+    /// Let the project's own tools put the files of a change in order, such as
+    /// a formatter. What they do to other files stays behind.
+    fn tidy(&self) -> Result<()> {
+        let args = ["diff", "--cached", "--name-only", "-z", "--diff-filter=d"];
+        let names = self.git(&args, &[])?.stdout;
+        let each = std::str::from_utf8(&names)?.split_terminator('\0');
+        let changed = each.map(|name| (name.to_owned(), Default::default()));
+        checks::tidy(&self.dir, &changed.collect())?;
+        let args = ["update-index", "-z", "--stdin"];
+        ensure!(self.git(&args, &names)?.success, "cannot stage the change");
+        Ok(())
+    }
+
     /// Whether a patch fits on some commit. Nothing of it stays behind.
     pub(super) fn fits(&self, patch: &[u8], commit: &str) -> Result<bool> {
         let there = self.text(&["read-tree", "--reset", "-u", commit]);
@@ -243,6 +256,7 @@ impl Tree {
             if !self.apply(patch)? {
                 return Ok(Landing::Overtaken);
             }
+            self.tidy()?;
             let tree = self.text(&["write-tree"])?;
             let made = self.git(
                 &["commit-tree", &tree, "-p", &head, "-F", "-"],

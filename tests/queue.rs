@@ -619,6 +619,28 @@ fn without_a_list_of_checks_each_job_has_to_pass_its_own() {
 }
 
 #[test]
+fn a_formatter_has_the_last_word_on_the_files_of_a_change_and_on_no_others() {
+    let p = Project::new();
+    let tidy = "for f in *.py docs/*.py; do sed 's/ *$//' $f > new; cat new > $f; done; rm new";
+    let plan = json!({"version":1,"groups":[{"id":"style","needs":["*.py"],
+        "run":["sh","-c","! grep ' $' *.py"],"fix":["sh","-c",tidy]}]});
+    p.write("checks.json", &plan.to_string());
+    p.write("docs/names.py", "MEAN = 'mean'  \n");
+    p.commit("Look at the style");
+    let top = [("sums.py", "max(rows)", "max(rows, default=None)  ")];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("top", "app", &top, claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["top"]);
+    assert_eq!(done["landed"][0]["id"], "top", "{done}");
+    let sums = p.git(&["show", "spool/ready:sums.py"]) + "\n";
+    let tidied = SUMS.replace("max(rows)", "max(rows, default=None)");
+    assert_eq!(sums, tidied);
+    let changed = p.git(&["diff", "--name-only", "main", "spool/ready"]);
+    assert_eq!(changed, "sums.py");
+}
+
+#[test]
 fn a_plan_names_the_jobs_that_change_the_same_files_and_changes_nothing() {
     let p = Project::new();
     p.four();
