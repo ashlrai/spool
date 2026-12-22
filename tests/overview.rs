@@ -862,6 +862,24 @@ fn doctor_never_probes_workers_whose_group_has_spent_its_limit() {
 }
 
 #[test]
+fn doctor_never_probes_workers_whose_group_has_expired() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["cash"]["billing"] = json!("credit");
+    f.pool["groups"]["cash"]["expires_at"] = json!(1);
+    let live = ["doctor", "--live", "--allow", "credit"];
+    let report = f.cli(&live);
+    assert!(f.root().join("cpu.probe").exists());
+    assert!(!f.root().join("api.probe").exists());
+    let worker = &report["resources"]["api"];
+    assert!(worker["blocked"].is_string());
+    assert!(worker["observation"].is_null());
+    // The same worker is probed while its group is still valid.
+    f.pool["groups"]["cash"]["expires_at"] = json!(4102444800u64);
+    f.cli(&live);
+    assert!(f.root().join("api.probe").exists());
+}
+
+#[test]
 fn live_status_never_probes_workers_whose_group_has_spent_its_limit() {
     let mut f = Fleet::new();
     f.pool["groups"]["shared"]["billing"] = json!("local");
