@@ -107,9 +107,13 @@ impl Focus {
             .get(&self.id)
             .context("unknown focus message")?;
         ensure!(
-            msg.acknowledged_at.is_none()
-                && msg.relay.is_none()
-                && digest(msg.text.as_bytes()) == self.sha256,
+            msg.acknowledged_at.is_none(),
+            "message {} was already acknowledged, select a pending one or ask {} to resend",
+            self.id,
+            msg.from
+        );
+        ensure!(
+            msg.relay.is_none() && digest(msg.text.as_bytes()) == self.sha256,
             "review a pending local message"
         );
         let author = team.agent(&msg.from)?;

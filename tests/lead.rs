@@ -2247,6 +2247,26 @@ fn focus_names_a_missing_team_lock_before_any_call() {
 }
 
 #[test]
+fn focus_explains_an_acknowledged_message_before_any_call() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("old", "operator", "leader", None, "Handled request");
+    f.send("new", "operator", "leader", None, "Pending request");
+    f.cli(&["team", "ack", "--agent", "leader", "--id", "old"], "", 0);
+    let err = f.cli(LEAD, &f.focus("old").to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("message old was already acknowledged"),
+        "{message}"
+    );
+    assert!(message.contains("ask operator to resend"), "{message}");
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
+    let out = f.cli(LEAD, &f.focus("new").to_string(), 0);
+    assert_eq!(out["status"], "verified");
+}
+
+#[test]
 fn an_unknown_leader_resource_is_named_before_any_call() {
     let f = Fixture::new();
     let args = ["lead", "--id", "turn", "--resource", "absent"];
