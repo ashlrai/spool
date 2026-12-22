@@ -48,7 +48,7 @@ def packet(args, action, reviewed=None):
     if action == "claim":
         cmd.extend(["--expect", args.expect])
     completed = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, env={}, timeout=10, check=False)
+                               stderr=subprocess.DEVNULL, cwd="/", env={}, timeout=10, check=False)
     check(completed.returncode == 0, "local_hold")
     check(len(completed.stdout) <= 32 * 1024)
     try:

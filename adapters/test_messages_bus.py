@@ -81,6 +81,13 @@ class PacketTests(unittest.TestCase):
                 self.assertNotIn("PRIVATE", stdout.getvalue())
                 self.assertEqual(runner.call_count, 1)
 
+    def test_engine_never_runs_in_the_callers_directory(self):
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
+        for action, reviewed in [("preview", None), ("claim", self.row)]:
+            with patch.object(bus.subprocess, "run", return_value=output) as runner:
+                self.assertEqual(bus.packet(self.args, action, reviewed), self.row)
+            self.assertEqual(runner.call_args[1].get("cwd"), "/")
+
     def test_no_contact_or_shell_targets(self):
         for alias in ["-arg", "user@example.invalid", "+15550000", "1234", "A", "  name",
                       "", "../name", "name;", "a\n", "a/b", "x" * 65]:
