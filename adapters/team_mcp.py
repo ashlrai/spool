@@ -160,6 +160,9 @@ def arguments(name, fields, actor, proposal=None):
     op, _, required, optional = TOOLS[name]
     require(set(required) <= fields.keys() <= set(required + optional))
     for key, value in fields.items():
+        if key in ("offset", "revision") and isinstance(value, float) and value.is_integer():
+            # JSON Schema counts 16.0 as an integer. The CLI needs plain digits.
+            fields[key] = value = int(value)
         if key == "text":
             require(plain(value))
         elif key == "offset":
