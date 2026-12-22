@@ -308,6 +308,25 @@ fn selected_workers_poll_only_their_own_inventories() {
 }
 
 #[test]
+fn inventories_of_disabled_workers_are_not_polled() {
+    let mut f = Setup::new();
+    let mut source = f.1["model_sources"]["lab"].clone();
+    source["command"][5] = json!("OTHER");
+    f.1["model_sources"]["other"] = source;
+    let mut spare = f.1["resources"]["worker"].clone();
+    spare["follow"]["source"] = json!("other");
+    spare["disabled"] = json!(true);
+    f.1["resources"]["spare"] = spare;
+    f.1["actions"]["spare"] = json!({"writer":"spare"});
+    let r = f.run("models --refresh");
+    assert_eq!(r["tracks"]["worker"]["candidate"], "example-1", "{r}");
+    assert_eq!(f.events().matches("inventory").count(), 1);
+    f.1["resources"]["spare"]["disabled"] = json!(false);
+    f.run("models --refresh");
+    assert_eq!(f.events().matches("inventory").count(), 3);
+}
+
+#[test]
 fn lost_evidence_is_replaced_by_one_new_qualification() {
     let f = Setup::new();
     let first = f.run("models --refresh --qualify --live");
