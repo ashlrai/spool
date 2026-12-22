@@ -118,7 +118,7 @@ pub struct Program {
     #[serde(default)]
     #[schemars(length(max = 4096))]
     aim: String,
-    #[schemars(length(min = 1, max = 64))]
+    #[schemars(length(min = 1, max = 256))]
     areas: Vec<Area>,
     /// Workers who may judge a change. Always on another account than its writer.
     #[serde(default)]
@@ -173,6 +173,10 @@ struct Area {
     /// Tests for this area alone. Runs inside a clean copy of the project.
     #[schemars(length(min = 1))]
     test: Vec<String>,
+    /// What a worker has to be able to do to change it. Each is one of the
+    /// `capabilities` in your pool.
+    #[serde(default)]
+    requires: Vec<String>,
     /// Tell its agents what was measured on all recent runs, not only on work in
     /// these files. For code that itself runs agents.
     #[serde(default)]
@@ -194,12 +198,12 @@ impl Program {
         );
         let command = |c: &Vec<String>| crate::spec::command_ok(c);
         ensure!(
-            (1..=64).contains(&p.areas.len())
+            (1..=256).contains(&p.areas.len())
                 && (1..=32).contains(&p.backlog)
                 && (1..=8).contains(&p.attempts)
                 && (1000..=1_800_000).contains(&p.timeout_ms)
                 && p.aim.len() <= 4096,
-            "a program needs 1–64 areas, a backlog of 1–32 and 1–8 attempts"
+            "a program needs 1–256 areas, a backlog of 1–32 and 1–8 attempts"
         );
         if let Some(ship) = &p.ship {
             ship.check()?;
@@ -229,6 +233,15 @@ impl Program {
                     && all.iter().collect::<BTreeSet<_>>().len() == all.len(),
                 "area {} must name each file once, relative to the project",
                 a.id
+            );
+            let able = |r: &crate::spec::Resource| {
+                a.requires.iter().all(|need| r.capabilities.contains(need))
+            };
+            ensure!(
+                solo(pool).any(|(_, r)| able(r)),
+                "no worker in the pool has the `capabilities` that area {} requires: {}",
+                a.id,
+                a.requires.join(", ")
             );
         }
         ensure!(
@@ -650,7 +663,7 @@ impl Round<'_> {
             budget: u32::from(self.program.attempts),
             timeout_ms: self.program.timeout_ms,
             attempts: self.program.attempts,
-            requires: vec![],
+            requires: area.requires.clone(),
             allow_resources: vec![],
             last_time: String::new(),
             revision: None,

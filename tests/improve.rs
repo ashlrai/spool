@@ -578,6 +578,33 @@ fn a_program_that_could_judge_itself_is_refused() {
     );
 }
 
+#[test]
+fn an_area_goes_only_to_a_worker_that_can_do_what_it_requires() {
+    let f = Factory::new();
+    let pool = fs::read(f.root().join("pool.json")).unwrap();
+    let program = fs::read(f.root().join("improve.json")).unwrap();
+    for able in ["ann", "bob"] {
+        let mut pool: Value = serde_json::from_slice(&pool).unwrap();
+        pool["resources"][able]["capabilities"] = json!(["browser"]);
+        fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+        let mut areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+        areas[0]["requires"] = json!(["browser"]);
+        f.program(json!({"areas":areas,"branch":format!("spool/{able}")}));
+        f.json(&["improve", "run", "improve.json", "--id", able]);
+        f.json(&["queue", "work", "--live"]);
+        assert_eq!(f.asked(false).last().unwrap()["by"], able);
+
+        areas[0]["requires"] = json!(["browser", "wings"]);
+        f.program(json!({"areas":areas}));
+        let out = f.run(&["improve", "run", "improve.json", "--id", able]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains("requires: browser, wings"),
+            "{err}"
+        );
+    }
+}
+
 /// Stands in for GitHub: one bare repository, one pull request, the checks
 /// named in `ci` and the open issues in `issues`. It lists those with the label,
 /// one on a page, merges for real and closes what the merged text says it does.

@@ -59,6 +59,10 @@ spool improve run improve.json --for-seconds 21600
 `git log main..spool/improve`, or see what was refused and why with
 `spool improve status`.
 
+Some parts need a worker that can try things out, such as a page in an app. Give
+the workers that [use their own tools](providers.md#let-an-agent-use-its-own-tools)
+`"capabilities": ["tools"]` in the pool and that area `"requires": ["tools"]`.
+
 Have an idea of your own? It goes first:
 
 ```sh
