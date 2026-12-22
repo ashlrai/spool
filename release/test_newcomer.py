@@ -213,6 +213,13 @@ class PersonTests(unittest.TestCase):
         self.installer = ""
         self.assertEqual(list(self.tried()), ["install"])
 
+    def test_an_installer_that_exits_0_and_leaves_nothing_names_the_path(self):
+        self.installer = ""
+        failed = self.tried()
+        self.assertEqual(list(failed), ["install"])
+        self.assertIn("It exited 0, and nothing is at ~/.local/bin/spool", failed["install"])
+        self.assertIn("The line has to put the program there.", failed["install"])
+
     def test_an_older_version_is_named_with_the_newest(self):
         self.program = PROGRAM.replace("9.8.7", "9.8.6")
         failed = self.tried()
