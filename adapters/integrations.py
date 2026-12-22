@@ -419,6 +419,8 @@ def scan(cli, binary, keys, deadline):
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
+            # Scratch files must not land in the shared system temp directory.
+            env.update(TMPDIR=cwd, TEMP=cwd, TMP=cwd)
             # Older CLIs can mistake an unknown subcommand for a prompt.
             help_text = run_cli([binary, "--help"], cwd, env, deadline)
             command = rb"app-server" if rpc else rb"plugin(?:\|plugins)?"
