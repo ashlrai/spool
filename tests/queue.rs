@@ -2206,6 +2206,7 @@ fn notes_are_refused_when_no_agent_could_use_them() {
     m["family"] = json!("community-pace");
     fs::write(path, m.to_string()).unwrap();
     q.invoke(&["add", "community/m.json", "--id", "community"], 0);
+    assert_eq!(q.notes("community")["open"], false);
     let refused = q.note("community", "PRIVATE_NOTE", 2);
     assert!(
         refused["error"]
