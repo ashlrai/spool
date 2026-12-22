@@ -340,6 +340,24 @@ print(json.dumps(packet))
         self.assertNotIn("PRIVATE", str(failure))
         self.assertNotIn("structuredContent", failure["result"])
 
+    def test_failed_reads_say_nothing_changed_and_writes_stay_unconfirmed(self):
+        self.native.contribute = True
+        self.native.call.side_effect = ValueError()
+        brief, inbox, page, send = self.exchange(
+            call(1, "brief"), call(2, "inbox"), call(3, "inbox", offset=16, revision=7),
+            call(4, "send", id="x", to="bob", text="hi"))
+        self.native.proposal = "repair"
+        assigned, submit = self.exchange(
+            proposal(5, "request"), proposal(6, "submit", request_sha256=SCOPE, edits={"a": "b"}))
+        for packet in (brief, inbox, page, assigned):
+            self.assertTrue(packet["result"]["isError"])
+            self.assertIn("Nothing read or changed", packet["result"]["content"][0]["text"])
+            self.assertNotIn("unconfirmed", packet["result"]["content"][0]["text"])
+        self.assertIn("without offset or revision", page["result"]["content"][0]["text"])
+        for packet in (send, submit):
+            self.assertTrue(packet["result"]["isError"])
+            self.assertIn("unconfirmed", packet["result"]["content"][0]["text"])
+
     def test_bound_native_response_projection(self):
         envelope = dict(version=1, pool_sha256=SCOPE, revision=7, agent="alice", total=1, extra="PRIVATE")
         agent = dict(id="alice", role="agent", channel="local", provider="custom", pending=1,

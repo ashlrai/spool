@@ -415,10 +415,11 @@ class Server:
                 message = ("Proposal unconfirmed. Check the assigned request and its local receipt."
                            if self.proposal is not None else
                            "Team operation unconfirmed. Check access, pool revision and the local record.")
+                if self.catalog[name]["annotations"]["readOnlyHint"]:
+                    message = "Nothing read or changed. Check access and pool."
                 if "revision" in fields:
-                    # Only inbox pages pin a revision. Repeating a stale one cannot succeed.
-                    message = ("Inbox page not read. Nothing changed by this call. The inbox may have moved on. "
-                               "Start again without offset or revision. If that fails, check access.")
+                    # Only the inbox pins a revision. A stale one cannot succeed.
+                    message += " If the inbox moved on, start again without offset or revision."
                 value = tool_error(message)
             with self.lock:
                 del self.pending[request_id]
