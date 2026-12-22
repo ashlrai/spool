@@ -68,7 +68,10 @@ def decode(raw):
         raise Stop("invalid")
 
     require(0 < len(raw) <= MAX)
-    result = json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_constant=invalid)
+    try:
+        result = json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_constant=invalid)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        raise Stop("invalid") from None
     require(isinstance(result, dict))
     return result
 
