@@ -335,6 +335,11 @@ fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
         assert!(matches!(status, 401 | 404), "{path}: {status}");
     }
     assert_eq!(factory.raw("nonsense\r\n\r\n").0, 400);
+    let oversized = format!(
+        "GET / HTTP/1.1\r\n{host}X-Pad: {}\r\n\r\n",
+        "a".repeat(16 * 1024)
+    );
+    assert_eq!(factory.raw(&oversized).0, 431);
     // A client that connects and says nothing must not hold anyone else up.
     let _silent: Vec<_> = (0..8)
         .map(|_| TcpStream::connect(("127.0.0.1", factory.port)).unwrap())

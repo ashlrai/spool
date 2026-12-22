@@ -54,6 +54,9 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, Option<u16>> {
     };
     let head = loop {
         if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            if at > MAX_HEAD {
+                return Err(Some(431));
+            }
             break at;
         }
         if raw.len() > MAX_HEAD {
