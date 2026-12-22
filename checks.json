@@ -69,7 +69,7 @@
       "id": "installer",
       "each": "release/test_{name}.py",
       "run": ["python3", "-I", "-S", "-O", "-m", "unittest", "discover", "-s", "release", "-p", "test_{name}.py"],
-      "needs": ["LICENSE", "release/**", "docs/releases.md", "docs/signing.md", "adapters/**", "src/**", "tests/*.py", "Cargo.*", ".github/**", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
+      "needs": ["LICENSE", "release/**", "site/install.*", "docs/releases.md", "docs/signing.md", "adapters/**", "src/**", "tests/*.py", "Cargo.*", ".github/**", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
     },
     {
       "id": "bundle",
