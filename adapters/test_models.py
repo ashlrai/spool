@@ -432,6 +432,20 @@ else:
             with self.assertRaises(ValueError):
                 models.candidates(key, "Try this: " + PAGES[key][1][0])
 
+    def test_closed_standard_output_is_reported_as_a_write_failure(self):
+        out = io.StringIO()
+        out.close()
+        err = io.StringIO()
+        with (
+            redirect_stdout(out),
+            redirect_stderr(err),
+            patch("models.cli", return_value=[{"id": "gpt-6.2-sol", "channels": []}]),
+        ):
+            code = models.main(["codex"])
+        self.assertEqual(code, 1)
+        self.assertIn("standard output", err.getvalue())
+        self.assertNotIn("No reliable model inventory", err.getvalue())
+
     def test_invalid_args_and_sizes_never_invoke_sources(self):
         with patch("models.task") as task, patch("models.cli") as cli:
             for args in [

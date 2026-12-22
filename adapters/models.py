@@ -404,9 +404,14 @@ def main(args):
                 require(re.fullmatch("[1-9][0-9]{0,4}", args[2]) and int(args[2]) <= 65535)
                 port = int(args[2])
             data = {"models": task(local, args[0], port).result(timeout=5)}
-        print(
-            json.dumps(dict(version=1, observed_at=int(time.time()), **data), separators=(",", ":"))
+        output = json.dumps(
+            dict(version=1, observed_at=int(time.time()), **data), separators=(",", ":")
         )
+        try:
+            print(output, flush=True)
+        except (OSError, ValueError):
+            print("Could not write the model inventory to standard output.", file=sys.stderr)
+            return 1
         return 0
     except Exception:
         print(
