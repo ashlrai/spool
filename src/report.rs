@@ -299,6 +299,27 @@ mod tests {
     }
 
     #[test]
+    fn usage_table_escapes_control_characters_in_names_and_errors() {
+        let name = "x\n\u{1b}[2J";
+        let text = table(&json!({
+            "as_of":100,
+            "windows":{(name):{"remaining":0,"error":"bad\u{9b}2J"}},
+            "groups":{(name):{"paused_until":160}},
+            "collectors":{(name):false},
+            "pace":{
+                "workers":{(name):{"limiting_windows":[name]}},"actions":{},
+                "mix":{"calls":{(name):1}}
+            }
+        }));
+        assert!(
+            !text.chars().any(|c| c.is_control() && c != '\n'),
+            "{text:?}"
+        );
+        assert_eq!(text.matches(r"x\n\u{1b}[2J").count(), 6, "{text:?}");
+        assert!(text.contains(r"bad\u{9b}2J"), "{text:?}");
+    }
+
+    #[test]
     fn no_pace_rows_when_workers_and_actions_are_empty() {
         let report = json!({"as_of":100,"windows":{},"pace":{"workers":{},"actions":{}}});
         assert!(table(&report).ends_with("No workers or team actions to pace."));
