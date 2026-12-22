@@ -538,6 +538,13 @@ impl Mission {
             !self.writable.is_empty() && self.files.len() <= 512,
             "writable must select at least one input file"
         );
+        // A name reaches requests and messages, where it must stay on one line.
+        for name in self.files.iter().chain(&self.writable) {
+            ensure!(
+                !name.chars().any(char::is_control),
+                "file name {name:?} has a control character. Rename the file or remove it"
+            );
+        }
         for name in &self.writable {
             ensure!(
                 self.files.contains(name),

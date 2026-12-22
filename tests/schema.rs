@@ -412,6 +412,22 @@ fn rust_names_a_writable_entry_that_is_not_an_input_file() {
 }
 
 #[test]
+#[cfg(unix)]
+fn rust_rejects_control_characters_in_mission_file_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "pool.json", &pool());
+    for (name, code) in [("plain name", 0), ("file\nforged", 2), ("file\u{1b}[2J", 2)] {
+        fs::write(root.join(name), "input").unwrap();
+        let mut m = mission();
+        m["files"] = json!([name]);
+        m["writable"] = json!([name]);
+        write(root, "mission.json", &m);
+        cli(root, &["queue", "inspect", "mission.json"], code);
+    }
+}
+
+#[test]
 fn rust_accepts_observed_identifiers_and_rejects_invalid_window_names() {
     use std::time::{SystemTime, UNIX_EPOCH};
     let tmp = tempfile::tempdir().unwrap();
