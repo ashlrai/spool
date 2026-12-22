@@ -245,14 +245,17 @@ impl Vault {
         Ok(Self { home, list })
     }
 
-    /// Change the list while nobody else can.
+    /// Change the list while nobody else can. Written only if it did change.
     fn edit<T>(change: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let home = home()?;
         fs::create_dir_all(home.join("vault"))?;
         let _held = lock(&home.join("vault.lock"))?;
         let mut vault = Self::open()?;
+        let before = json!(vault.list);
         let done = change(&mut vault)?;
-        vault.save()?;
+        if json!(vault.list) != before {
+            vault.save()?;
+        }
         Ok(done)
     }
 
