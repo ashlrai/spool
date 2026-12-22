@@ -280,6 +280,23 @@ fn selected_workers_poll_only_their_own_inventories() {
 }
 
 #[test]
+fn lost_evidence_is_replaced_by_one_new_qualification() {
+    let f = Setup::new();
+    let first = f.run("models --refresh --qualify --live");
+    let run = first["checks"]["worker"]["run"].as_str().unwrap();
+    fs::remove_file(f.path().join(".spool/runs").join(run).join("record.json")).unwrap();
+    assert!(f.run("models")["tracks"]["worker"]["model"].is_null());
+    let again = f.run("models --qualify --live");
+    assert_eq!(again["checks"]["worker"]["status"], "verified", "{again}");
+    assert_eq!(again["tracks"]["worker"]["model"], "example-1");
+    assert_eq!(
+        f.run("models --qualify --live")["checks"]["worker"]["status"],
+        "already_checked"
+    );
+    assert_eq!(f.events().matches("call ").count(), 2);
+}
+
+#[test]
 fn tracked_worker_rejects_model_flag_as_program() {
     let mut f = Setup::new();
     f.1["resources"]["worker"]["command"] = json!(["--model", "legacy"]);
