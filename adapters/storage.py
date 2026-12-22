@@ -392,7 +392,8 @@ class Storage:
                 if row.active or row.key != was[0] or row.used > was[1] or not row.fits(aside):
                     raise PermissionError(name)
             except OSError:
-                os.rename(aside, name)
+                if not os.path.lexists(name):
+                    os.rename(aside, name)
                 return 0
             clear(aside)
             return row.bytes
