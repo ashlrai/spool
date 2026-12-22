@@ -478,6 +478,28 @@ class Integrations(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scan.run_cli(command, cwd, {}, time.monotonic() - 1)
 
+    @unittest.skipIf(os.name == "nt", "process groups and named pipes are Unix only")
+    def test_helpers_left_by_a_finished_cli_are_stopped(self):
+        program = (
+            "import subprocess, sys\n"
+            "subprocess.Popen([sys.executable, '-I', '-S', '-c', 'import time; time.sleep(10)'],\n"
+            "    stdin=subprocess.DEVNULL, stdout=open('held', 'w'), stderr=subprocess.DEVNULL)\n"
+            "print('done')\n"
+        )
+        with tempfile.TemporaryDirectory() as cwd:
+            path = os.path.join(cwd, "held")
+            os.mkfifo(path)
+            held = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                command = [sys.executable, "-I", "-S", "-c", program]
+                raw = scan.run_cli(command, cwd, {}, scan.time.monotonic() + 5)
+                self.assertEqual(raw, b"done\n")
+                # The pipe reaches its end only once the helper is gone.
+                os.set_blocking(held, True)
+                self.assertEqual(scan.task(os.read, held, 1).result(timeout=3), b"")
+            finally:
+                os.close(held)
+
     def test_windows_only_allows_native_executables(self):
         with (
             patch("integrations.WINDOWS", True),
