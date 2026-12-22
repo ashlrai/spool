@@ -168,7 +168,7 @@ export function inline(text:string,links=true):Inline[]{
       const link=links&&LINK.exec(text)
       if(link){
         put({type:'link',to:link[2].replace(/^<|>$/g,''),children:inline(link[1]||(c==='!'?'Image':link[2]),false)})
-        at=LINK.lastIndex
+        at=m.index+link[0].length
       }else put(s)
     }else if(/^<?http/i.test(s)){
       // The full stop, or the bracket around an address, is not part of it.

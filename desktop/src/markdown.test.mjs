@@ -59,6 +59,11 @@ test('links hold their address and a sentence keeps its full stop', () => {
   reads('[x] and [y]', '[x] and [y]')
 })
 
+test('a link can hold brackets', () => {
+  ends(() => reads('[[]]()', link('', '[]')))
+  ends(() => reads('[![ci](a.png)](https://a.dev) [[1]](b)', link('https://a.dev', '![ci](a.png)'), ' ', link('b', '[1]')))
+})
+
 test('only a plain web address can leave the app', () => {
   assert.equal(webLink('https://a.dev'), 'https://a.dev/')
   assert.equal(webLink('HTTP://a.dev/x'), 'http://a.dev/x')
