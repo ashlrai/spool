@@ -201,7 +201,7 @@ impl Evidence {
     fn state(&self, at: u64) -> &str {
         if let Some(c) = &self.claim
             && (self.weekly_expires_at.is_none() || self.weekly_expires_at == Some(c.expires_at))
-            && c.reset_at > at
+            && (c.reset_at > at || self.weekly_expires_at.is_some_and(|end| end > at))
         {
             return &c.status;
         }
