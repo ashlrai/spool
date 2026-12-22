@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Laptop, RefreshCw, Server, Terminal } from 'lucide-react'
 import { Brand } from './brands'
 import { PeerSetup } from './PeerSetup'
 import { absolute, elapsed, workerName, workerState } from './model'
-import type { Snapshot, StarterProvider } from './types'
-import { Dot, Empty, IconButton, Spin } from './ui'
+import { hostName, services, type Service } from './names'
+import type { Snapshot } from './types'
+import { Dot, Empty, IconButton, Spin, useWidth } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 
@@ -12,19 +13,7 @@ type SignIn={state:'signed_in'|'signed_out'|'unknown'|'missing';evidence:'status
 type HostReport={scan_failed:boolean;fresh:boolean;observed_at?:number;platform?:string;providers:Record<string,SignIn>}
 export type AccessReport={version:1;pool_sha256:string;as_of:number;machines:Record<string,HostReport>}
 
-// Commands are reviewed literals. Never put a host, account, worker name
-// or any other report field on the clipboard or into a shell command.
-type Service={id:StarterProvider|'grok'|'gemini'; label:string; mark:string; source?:string; login:string; remote?:string}
-const services:Service[]=[
-  {id:'codex',label:'Codex',mark:'codex',source:'codex login status',login:'codex login',remote:'codex login --device-auth'},
-  {id:'claude',label:'Claude Code',mark:'claude-code',source:'claude auth status',login:'claude auth login'},
-  {id:'devin',label:'Devin',mark:'devin',source:'devin auth status',login:'devin auth login'},
-  {id:'grok',label:'Grok Build',mark:'grok',login:'grok login',remote:'grok login --device-auth'},
-  {id:'agy',label:'Antigravity',mark:'antigravity',source:'agy login --status',login:'agy login',remote:'agy login --no-browser'},
-  {id:'gemini',label:'Gemini CLI',mark:'gemini-cli',login:'gemini'},
-]
 const systems=new Map([['linux','Linux'],['macos','macOS'],['windows','Windows']])
-const machine=(host:string)=>host==='local'?'This computer':host
 const status={
   yes:{name:'Signed in',tone:'good',detail:'The CLI confirmed a sign-in on this machine.'},
   no:{name:'Signed out',tone:'warn',detail:'The CLI reported no active sign-in.'},
@@ -115,13 +104,7 @@ function SignIns({app}:{app:App}){
   const {data,error,busy,load}=useReport<AccessReport>(app,{op:'accessReport',refresh:false},30000)
   const [service,setService]=useState(services[0])
   const [host,setHost]=useState('local')
-  const [width,setWidth]=useState(0)
-  const frame=useRef<HTMLElement>(null)
-  useEffect(()=>{
-    const watcher=new ResizeObserver(([box])=>setWidth(box.contentRect.width))
-    watcher.observe(frame.current!)
-    return ()=>watcher.disconnect()
-  },[])
+  const [frame,width]=useWidth<HTMLElement>(0)
   const fleet=app.session!.access.allIn
   const machines=Object.entries(data?.machines??{}).filter(([id])=>fleet||id==='local')
     .sort(([a],[b])=>Number(b==='local')-Number(a==='local')||a.localeCompare(b))
@@ -133,7 +116,7 @@ function SignIns({app}:{app:App}){
   const outcome=current&&result(current[1],service,app.now)
   const routes=error?[]:linkedWorkers(machines,service,app.snapshot!,app.now)
   const alternatives=routes.filter(route=>route.host!==current?.[0])
-  const other=alternatives.find(r=>r.state==='Ready')??alternatives.find(r=>r.state==='Eligible')??alternatives[0]
+  const other=alternatives.find(r=>r.state==='Ready')??alternatives[0]
   const checked=current?.[1].observed_at
   const command=(outcome===status.yes||outcome===status.no)&&service.source
   // A sign-in can suggest a local tracking profile. It never identifies
@@ -159,7 +142,7 @@ function SignIns({app}:{app:App}){
       <>
         {machines.length>columns&&<div className="amPage">
           <select aria-label="Sign-in machine" value={current[0]} onChange={event=>setHost(event.target.value)}>
-            {machines.map(([id])=><option key={id} value={id}>{machine(id)}</option>)}
+            {machines.map(([id])=><option key={id} value={id}>{hostName(id)}</option>)}
           </select>
           <span className="push"/><span>{start+1}–{start+visible.length} of {machines.length}</span>
           <IconButton icon={ChevronLeft} text="Previous machines" run={()=>setHost(machines[start-columns][0])} disabled={!start}/>
@@ -171,7 +154,7 @@ function SignIns({app}:{app:App}){
               {visible.map(([id,m])=>{
                 const Icon=id==='local'?Laptop:Server
                 return <th key={id} scope="col">
-                  <div className="amName"><Icon size={15}/><b title={machine(id)}>{machine(id)}</b></div>
+                  <div className="amName"><Icon size={15}/><b title={hostName(id)}>{hostName(id)}</b></div>
                   <small title={absolute(m.observed_at??null)}>
                     {m.platform&&systems.has(m.platform)&&systems.get(m.platform)+' · '}
                     {m.observed_at?elapsed(m.observed_at,app.now):'No check yet'}</small>
@@ -184,7 +167,7 @@ function SignIns({app}:{app:App}){
                 const value=result(m,s,app.now)
                 return <td key={id}>
                   <button className={'amCell '+value.tone} aria-pressed={s===service&&current[0]===id}
-                    aria-label={s.label+' · '+machine(id)+' · '+value.name} title={value.detail}
+                    aria-label={s.label+' · '+hostName(id)+' · '+value.name} title={value.detail}
                     onClick={()=>{setService(s);setHost(id)}}>
                     <Dot tone={value.tone}/>{value.name}
                   </button>
@@ -214,9 +197,9 @@ function SignIns({app}:{app:App}){
               <span>Already signed in on <b>{other.host==='local'?'this computer':other.host}</b>. Inspect its worker before starting another sign-in.</span>
             </p>}
             {routes.length?routes.map(route=>
-              <button key={route.id} className="amRoute" aria-label={'Inspect '+route.id+' on '+machine(route.host)}
+              <button key={route.id} className="amRoute" aria-label={'Inspect '+route.id+' on '+hostName(route.host)}
                 onClick={()=>app.open({type:'agent',id:route.id})}>
-                <span><b>{route.label}</b>{!route.label.endsWith(' · '+machine(route.host))&&' · '+machine(route.host)}</span>
+                <span><b>{route.label}</b>{!route.label.endsWith(' · '+hostName(route.host))&&' · '+hostName(route.host)}</span>
                 <small>{route.state}</small><ArrowUpRight size={14}/>
               </button>):starter?<div className="amStarter">
                 <p>No worker in this pool uses this sign-in. Start with usage tracking in a new folder.</p>

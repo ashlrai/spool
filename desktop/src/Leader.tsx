@@ -10,7 +10,7 @@ import { Dot, IconButton, Mark, WorkerMark } from './ui'
 import { Markdown } from './Reading'
 
 const actions:Record<Exclude<Action,'none'>,string>={
-  status:'Open overview',queue:'Open work queue',usage:'Inspect usage',agents:'Inspect agents',changes:'Review changes',
+  status:'Open Home',queue:'Open the queue',usage:'Inspect usage',agents:'See every agent',changes:'Review changes',
   refresh:'Refresh readings',pause:'Pause admissions',resume:'Open admissions',checkpoint:'Stop at checkpoint',drain:'Drain queue',
 }
 

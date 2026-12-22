@@ -46,9 +46,34 @@ copy of the engine. React edits reload in the running dev window.
   directory controlled by your OS user. Read the worker and verifier
   commands before trusting a pool. Review any changed configuration again.
 
+## Find your way
+
+The sidebar has five places.
+
+- **Home** says what is happening and what needs you, with a map of the fleet.
+- **Live** follows the work while it runs.
+- **Work** holds the queue and the changes that came out of it.
+- **Resources** holds every account, its usage, models, computers and connections.
+- **Insights** holds the analytics and the improvement loop.
+
+`Cmd+K` finds any page, agent or job by name. Settings also leads to
+**Updates** and **Contribute**. A dot on its icon means an update waits.
+
+**Resources** opens on every subscription, CLI, API key, local model, SDK and
+persistent agent that Spool knows, grouped by provider. A row shows the
+computer it is on, its model, what is left and whether it can work now. Turn
+an agent off or on in place, or make it the leader's first choice. **Check
+now** reads usage and sign-ins again and looks for what is installed on each
+computer. That may start MCP servers you have set up. Spool shows the name of
+a key and never its value.
+
+On the map, a thread runs from Spool to a computer, the tool on it and the
+model the tool calls. It moves only during a call. Select a card to see its
+accounts. Drag a provider by its heading to move it, or hide it.
+
 ## Follow organization credits
 
-On a trusted Mac, open **Usage → Grants**. Inspect each provider’s
+On a trusted Mac, open **Resources → Usage → Grants**. Inspect each provider’s
 [private mapping](../docs/browser.md#refresh-organization-grants-on-macos)
 and check its dedicated Chrome window. You can enable monitoring for
 OpenAI or Anthropic independently. An inactive grant, an expired reading
@@ -58,9 +83,10 @@ also supports Chrome on Linux.
 
 ## Follow a handoff
 
-1. In **Agents → Topology**, select a worker. Follow its links to the model,
-   computer, allowance and provider tool. Check the evidence and its time.
+1. In **Resources**, open an agent. Follow its links to the model, computer,
+   allowance and provider tool. Check the evidence and its time.
 2. Open **Shared memory** to review the team audience and pending requests.
+   This page, **Network** and **Routes** are at the end of **Resources**.
    The recipient picker shows who can answer, who can receive local mail
    and when to set up a model. Select only the handoffs you want to run.
    Inspect their contents, workers and budget before confirming a
@@ -85,13 +111,13 @@ also supports Chrome on Linux.
 4. Ask the **Leader** to explain a pause. Its [snapshot](../docs/lead.md)
    can include shared notes and pending messages for the leader. The
    selected provider can see that material. Check its advice against
-   **Usage**, **Compute** and **Work queue** before acting on it.
-5. In **Agents → Shared memory → Code proposals**, [choose a mission](../docs/proposals.md)
+   **Usage**, **Compute** and the queue in **Work** before acting on it.
+5. In **Shared memory → Code proposals**, [choose a mission](../docs/proposals.md)
    and share the selected files with one teammate. Inspect their response,
    verify it locally and save a patch to a new file.
-6. Open **Changes** to review a verified queue patch. A mailbox answer only
+6. Open **Work → Changes** to review a verified queue patch. A mailbox answer only
    passes a format check. Engineering missions run their own verifier.
-   Open **Improve** to watch the improvement loop, including what landed,
+   Open **Insights → Improve** to watch the improvement loop, including what landed,
    what was refused, and whether a change was merged and released.
 
 ![The Network tab shows route activity, receipts and device evidence beside the leader conversation. All data is synthetic.](../docs/images/network.png)
@@ -105,10 +131,11 @@ watch **Trace**. See [note limits](../docs/queue.md#steer-a-job-with-a-note).
 
 ## Arrange the window
 
-Open **Customize** in the sidebar. Pick Light, Dim or Dark, an accent color
-and roomy or compact spacing. Drag pages and Overview panels into order, or
-use the arrow buttons. Hidden pages stay reachable from Search. You can
-also write up to six quick prompts for the leader.
+Open **Customize** at the foot of the sidebar. Pick Light, Dim or Dark, an
+accent color and roomy or compact spacing. Drag places, tabs, providers and
+Home panels into order, or use the arrow buttons. What you hide stays
+reachable from Search. You can also write up to six quick prompts for the
+leader. An arrangement from an older version is carried over.
 
 Collapse the sidebar with `Cmd+B`, or `Ctrl+B` on Windows and Linux. Drag
 the leader's edge to resize it and double-click to reset. These choices are

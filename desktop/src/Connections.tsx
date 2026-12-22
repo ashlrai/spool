@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight, Boxes, Cable, ChevronDown, ChevronRight, CircleAlert, CodeXml,
-  Download, Globe, Layers3, LoaderCircle, Monitor, Network, Plug, Puzzle, RefreshCw, Search,
-  Settings2, Terminal, Users, X, type LucideIcon,
+  Download, Layers3, LoaderCircle, Monitor, Network, Plug, Puzzle, RefreshCw, Search,
+  Settings2, Terminal, X, type LucideIcon,
 } from 'lucide-react'
-import { Brand, brandKey, identityMark } from './brands'
-import { absolute, agentColor, elapsed, meterName, pretty, workerName, workerState } from './model'
+import { Brand, brandKey } from './brands'
+import { hostName, nameOf } from './names'
+import { absolute, elapsed, pretty } from './model'
 import type { Snapshot } from './types'
 import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel } from './ui'
 import type { App } from './useSpool'
@@ -27,13 +28,9 @@ type Machine = {
   connectors:Inventory|null; scan_failed:boolean
   software:Software|{scan_failed:true; previous?:Software|null}|null
 }
-type Route = {
-  host:string; enabled:boolean; kind:'cli'|'local_api'|'api'|'worker'|'external'; provider:string|null
-  group:string; billing:string; probe:boolean; capabilities:string[]; windows:string[]; model:string|null
-}
 export type ConnectionReport = {
   version:number; as_of:number; pool_sha256:string
-  machines:Record<string,Machine>; routes:Record<string,Route>
+  machines:Record<string,Machine>
 }
 type Props = {
   data:ConnectionReport|null; snapshot:Snapshot; busy:boolean; onRefresh:()=>void
@@ -42,11 +39,11 @@ type Props = {
 
 const groups = {
   app: 'Apps', plugin: 'Plugins', mcp: 'MCP servers', sdk: 'SDKs',
-  worker: 'Workers', api: 'APIs', cli: 'Command-line tools', desktop: 'Desktop apps',
+  cli: 'Command-line tools', desktop: 'Desktop apps',
 }
 type Kind = keyof typeof groups
 const symbols:Record<Kind,LucideIcon> = {
-  app:Layers3, plugin:Puzzle, mcp:Cable, sdk:CodeXml, worker:Users, api:Globe, cli:Terminal, desktop:Monitor,
+  app:Layers3, plugin:Puzzle, mcp:Cable, sdk:CodeXml, cli:Terminal, desktop:Monitor,
 }
 const origins:Record<SourceId, {title:string; kind:Kind; provider:string}> = {
   codex_apps: {title:'Codex app',kind:'app',provider:'codex'},
@@ -56,25 +53,7 @@ const origins:Record<SourceId, {title:string; kind:Kind; provider:string}> = {
   python_sdks: {title:'Python SDK',kind:'sdk',provider:'python'},
   node_sdks: {title:'Node.js SDK',kind:'sdk',provider:'nodejs'},
 }
-const names = new Map(Object.entries({
-  'codex-apps':'Codex Apps', github:'GitHub', gitlab:'GitLab', gmail:'Gmail', 'google-drive':'Google Drive',
-  'google-calendar':'Google Calendar', 'google-contacts':'Google Contacts', 'google-docs':'Google Docs',
-  'google-maps':'Google Maps', 'google-sheets':'Google Sheets', 'google-slides':'Google Slides',
-  'google-workspace':'Google Workspace', 'microsoft-teams':'Microsoft Teams', posthog:'PostHog',
-  'cloudflare-docs':'Cloudflare Docs', 'openai-docs':'OpenAI Docs', 'chrome-devtools':'Chrome DevTools',
-  'claude-agent':'Claude Agent', 'openai-agents':'OpenAI Agents', 'vercel-ai':'Vercel AI',
-  mcp:'MCP', xai:'xAI', 'gemini':'Gemini', lms:'LM Studio CLI', 'lm-studio':'LM Studio',
-  'claude-duet':'Claude Duet', 'claude-desktop':'Claude', chatgpt:'ChatGPT', 'codex-app':'Codex',
-  'grok-bot':'Grok Bot', 'devin-desktop':'Devin', 'cursor-cli':'Cursor', 'claude':'Claude',
-  'grok':'Grok', 'agy':'Antigravity', 'codex':'Codex', 'ollama':'Ollama', 'devin':'Devin',
-  'openai':'OpenAI', 'anthropic':'Anthropic', 'glm':'GLM', 'aws':'AWS', 'huggingface':'Hugging Face',
-  'typescript-lsp':'TypeScript LSP', 'coderabbit':'CodeRabbit', 'postgres':'PostgreSQL',
-  'phantom-secrets':'Phantom Secrets', 'phantom-review':'Phantom Review', 'linkedin':'LinkedIn',
-  'ashlr-ao':'Ashlr AO', 'ashlr-stack':'Ashlr Stack', 'mongodb':'MongoDB', 'vscode':'VS Code',
-}))
-const nameOf = (id:string) => names.get(id) ?? pretty(id)
 const platform = (id?:string) => id==='macos'?'macOS':id==='linux'?'Linux':id==='windows'?'Windows':''
-const hostName = (id:string) => id==='local' ? 'This computer' : id
 const count = (n:number, noun:string) => n+' '+noun+(n===1?'':'s')
 const desktops = new Set(['claude-desktop','claude-duet','chatgpt','codex-app','devin-desktop','grok-bot','chrome','lm-studio','cursor'])
 const sourceIds = Object.keys(origins) as SourceId[]
@@ -84,7 +63,7 @@ type Signal = {label:string; tone:string; attention?:boolean}
 type Entry = {
   key:string; host:string; id:string; kind:Kind; name:string; origin:string; provider?:string
   mark:string; signal:Signal; observed:number; cached:boolean; note?:string
-  item?:Item; route?:Route; tool?:Tool
+  item?:Item; tool?:Tool
 }
 type Node = {
   host:string; entries:Entry[]; connectors:Inventory|null; software:Software|null
@@ -110,15 +89,9 @@ function toolSignal(tool:Tool):Signal {
   return {label:pretty(tool.state),tone:['current','updated'].includes(tool.state)?'good':'dim'}
 }
 
-function activeWorker(snapshot:Snapshot, id:string, host:string) {
-  if(!Object.hasOwn(snapshot.workers,id))return null
-  const worker=snapshot.workers[id]
-  return (worker.peer||'local')===host ? worker : null
-}
-
 // Keep evidence attached to the exact source and machine. Installing a
 // plugin in two agents is two observations, even if the label is identical.
-function inventory(data:ConnectionReport,snapshot:Snapshot):Node[] {
+function inventory(data:ConnectionReport):Node[] {
   const hosts=Object.keys(data.machines).sort((a,b)=>Number(b==='local')-Number(a==='local')||a.localeCompare(b))
   return hosts.map(host=>{
     const {connectors,software:report,scan_failed}=data.machines[host]
@@ -143,20 +116,6 @@ function inventory(data:ConnectionReport,snapshot:Snapshot):Node[] {
         note:item.tools==null?undefined:count(item.tools,'tool'),
       })
     }
-    for(const [id,route] of Object.entries(data.routes)) {
-      if(route.host!==host)continue
-      const worker=route.enabled ? activeWorker(snapshot,id,host) : null
-      const state=!route.enabled?'Disabled':worker?workerState(snapshot,id,worker):'Configured'
-      const api=route.kind==='api'||route.kind==='local_api'
-      const type=({api:'API',local_api:'Local API',cli:'CLI worker',worker:'Worker',external:'External worker'})[route.kind]
-      const provider=route.provider??undefined
-      entries.push({
-        key:host+'/route/'+id,id,host,route,kind:api?'api':'worker',provider,
-        mark:identityMark(provider,id)??'',name:workerName(id),origin:provider?nameOf(provider)+' '+type:type,
-        signal:{label:state,tone:agentColor(state),attention:['Blocked','Offline','Restricted'].includes(state)},
-        observed:worker?snapshot.as_of:data.as_of,cached:false,note:worker?.model??route.model??route.group,
-      })
-    }
     for(const [id,tool] of Object.entries(software?.tools??{})) {
       const desktop=desktops.has(id)
       entries.push({
@@ -169,7 +128,6 @@ function inventory(data:ConnectionReport,snapshot:Snapshot):Node[] {
   })
 }
 
-const matrix:Kind[]=['worker','app','plugin','mcp','sdk','cli','desktop']
 const compact:Partial<Record<Kind,string>>={mcp:'MCP',cli:'CLI',desktop:'Desktop'}
 const types=Object.keys(groups) as Kind[]
 const statuses={
@@ -181,13 +139,9 @@ type Filters = {host:string; kind:Kind|''; status:keyof typeof statuses; query:s
 const initial:Filters={host:'',kind:'',status:'all',query:''}
 const perPage=50
 
-function ofKind(row:Entry,kind:Kind|'') {
-  return !kind||kind===row.kind||(kind==='worker'&&!!row.route)
-}
 function matches(row:Entry,filters:Filters) {
-  if((filters.host&&filters.host!==row.host)||!ofKind(row,filters.kind))return false
+  if((filters.host&&filters.host!==row.host)||(filters.kind&&filters.kind!==row.kind))return false
   const catalog=[row.id,row.name,row.host,hostName(row.host),row.origin,row.signal.label,row.provider,row.note,
-    row.route?.group,row.route?.billing,row.route?.capabilities.join(' '),row.route?.windows.join(' '),
     groups[row.kind],row.tool?.manager].join(' ').toLowerCase()
   if(!filters.query.toLowerCase().trim().split(/\s+/).every(word=>catalog.includes(word)))return false
   const missing=row.tool?.state==='missing'
@@ -197,8 +151,8 @@ function matches(row:Entry,filters:Filters) {
     case 'attention': return row.cached||row.signal.attention
     case 'callable': return row.item?.callable===true
     case 'connected': return row.item?.reachable===true
-    case 'enabled': return row.item?.enabled===true||row.route?.enabled===true
-    case 'disabled': return row.item?.enabled===false||row.route?.enabled===false
+    case 'enabled': return row.item?.enabled===true
+    case 'disabled': return row.item?.enabled===false
     case 'signedOut': return row.item?.auth==='signed_out'
     case 'update': return row.tool?.state==='available'
     default: return !missing
@@ -207,8 +161,8 @@ function matches(row:Entry,filters:Filters) {
 function tally(node:Node,kind:Kind) {
   if(kind==='cli'||kind==='desktop') {
     if(!node.software||!node.entries.some(row=>row.kind===kind))return null
-  } else if(kind!=='worker'&&!sourceIds.some(id=>origins[id].kind===kind&&node.connectors?.sources[id]?.state==='ok'))return null
-  return node.entries.filter(row=>ofKind(row,kind)&&row.tool?.state!=='missing').length
+  } else if(!sourceIds.some(id=>origins[id].kind===kind&&node.connectors?.sources[id]?.state==='ok'))return null
+  return node.entries.filter(row=>row.kind===kind&&row.tool?.state!=='missing').length
 }
 
 function MachineTable({nodes,filters,choose,now}:{
@@ -220,7 +174,7 @@ function MachineTable({nodes,filters,choose,now}:{
   return <section className="cnMachines" aria-label="Machine inventory">
     <div className="tableWrap cnMatrix"><table aria-label="Integrations by machine">
       <thead><tr><th scope="col">Machine</th>
-        {matrix.map(kind=><th key={kind} scope="col">
+        {types.map(kind=><th key={kind} scope="col">
           <button aria-pressed={filters.kind===kind&&!filters.host} onClick={()=>choose('',kind)} title={'Show '+groups[kind].toLowerCase()+' on all machines'}>
             {compact[kind]??groups[kind]}
           </button>
@@ -242,7 +196,7 @@ function MachineTable({nodes,filters,choose,now}:{
                 </small></span>
             </button>
           </th>
-          {matrix.map(kind=>{
+          {types.map(kind=>{
             const value=tally(node,kind)
             const label=groups[kind].toLowerCase()+' on '+hostName(host)
             return <td key={kind}>{value==null
@@ -275,8 +229,7 @@ function MachineTable({nodes,filters,choose,now}:{
 }
 
 function ProductMark({row,size=21}:{row:Entry;size?:number}) {
-  const Icon=symbols[row.kind]
-  const mark=row.route?row.mark:brandKey(row.mark)
+  const Icon=symbols[row.kind],mark=brandKey(row.mark)
   return mark?<Brand id={mark} size={size}/>:<Icon size={size} aria-hidden/>
 }
 
@@ -288,7 +241,7 @@ function Listings({data,snapshot,onWorker,onSettings,onUpdates}:Props & {data:Co
   const [filters,setFilters]=useState<Filters>(initial)
   const [limit,setLimit]=useState(perPage)
   const [selected,setSelected]=useState<string|null>(null)
-  const nodes=useMemo(()=>inventory(data,snapshot),[data,snapshot])
+  const nodes=useMemo(()=>inventory(data),[data])
   const rows=useMemo(()=>nodes.flatMap(n=>n.entries),[nodes])
   const current=selected?rows.find(row=>row.key===selected):null
   // A removed integration must not reopen its dialog when a later report brings it back.
@@ -353,7 +306,7 @@ function Listings({data,snapshot,onWorker,onSettings,onUpdates}:Props & {data:Co
 }
 
 function Evidence({row}:{row:Entry}) {
-  const {item,route,tool,kind}=row
+  const {item,tool,kind}=row
   if(item)return <>
     {kind!=='sdk'&&<Detail label="Enabled">{fallback(item.enabled)}</Detail>}
     {kind==='app'&&<Detail label="Callable">{fallback(item.callable)}</Detail>}
@@ -374,15 +327,6 @@ function Evidence({row}:{row:Entry}) {
     <Detail label="Managed by">{tool.manager==='npm'?'npm':pretty(tool.manager)}</Detail>
     <Detail label="Last check">{pretty(tool.detail)}</Detail>
   </>
-  if(route)return <>
-    <Detail label="Enabled">{fallback(route.enabled)}</Detail>
-    <Detail label="Account group">{route.group}</Detail>
-    <Detail label="Billing">{route.billing==='api'?'API':pretty(route.billing)}</Detail>
-    <Detail label="Health probe">{route.probe?'Configured':'None'}</Detail>
-    <Detail label="Model">{route.model??'No tracked model'}</Detail>
-    <Detail label="Capabilities">{route.capabilities.join(', ')||'None listed'}</Detail>
-    <Detail label="Usage limits">{route.windows.map(meterName).join(', ')||'None listed'}</Detail>
-  </>
   return null
 }
 
@@ -398,9 +342,8 @@ function Inspector({row,rows,snapshot,select,close,onWorker,onUpdates,onSettings
     return ()=>d.close()
   },[])
   useEffect(()=>{body.current?.scrollTo(0,0);dialog.current?.querySelector('button')?.focus()},[row.key])
-  const linked=rows.filter(other=>other.route?.enabled&&row.host===other.host&&activeWorker(snapshot,other.id,other.host))
+  const here=Object.keys(snapshot.workers).filter(id=>(snapshot.workers[id].peer??'local')===row.host)
   const related=rows.filter(other=>other.key!==row.key&&other.id===row.id&&other.item&&row.item)
-  const here=row.route?linked.filter(r=>r.id===row.id):linked
   function leave(action:()=>void){close();action()}
   return <dialog ref={dialog} className="cnSheet" aria-label={row.name+' details'}
     onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();close()}}
@@ -418,10 +361,10 @@ function Inspector({row,rows,snapshot,select,close,onWorker,onUpdates,onSettings
           <Evidence row={row}/>
         </div>
         {here.length>0&&<section className="cnRelated">
-          <h3>{row.route?'Worker':'Workers on this machine'}</h3>
-          {!row.route&&<p className="caption">Access depends on the worker’s configuration.</p>}
-          {here.map(worker=><button key={worker.key} onClick={()=>leave(()=>onWorker(worker.id))}>
-            <WorkerLabel id={worker.id}/><State id={worker.id} s={snapshot}/><ArrowUpRight size={15}/>
+          <h3>Agents on this machine</h3>
+          <p className="caption">Access depends on the agent’s configuration.</p>
+          {here.map(id=><button key={id} onClick={()=>leave(()=>onWorker(id))}>
+            <WorkerLabel id={id}/><State id={id} s={snapshot}/><ArrowUpRight size={15}/>
           </button>)}
         </section>}
         {related.length>0&&<section className="cnRelated">
@@ -448,12 +391,12 @@ export function Connections(props:Props & {app:App}) {
   return <div className="view connections">
     <div className="intro">
       <div><h1>Connections</h1>
-        <p>{report?count(total,'machine')+' with '+count(Object.keys(report.routes).length,'configured worker'):'Inspect the tools and workers in this factory.'}</p>
+        <p>{report?'Tools and integrations found on '+count(total,'machine')+'.':'See what is installed on each machine.'}</p>
       </div>
       <div className="cnActions">
         <IconButton text="Settings" icon={Settings2} run={onSettings}/>
         <button className="btn" onClick={onUpdates}><Download size={15}/>Updates</button>
-        {tab==='inventory'&&<button className="btn primary" onClick={onRefresh} disabled={busy} aria-busy={busy}
+        {tab==='inventory'&&<button className="btn" onClick={onRefresh} disabled={busy} aria-busy={busy}
           aria-label="Refresh inventory" title="A refresh may start configured MCP servers and connect to providers.">
           {busy?<LoaderCircle className="spin" size={15}/>:<RefreshCw size={15}/>}
           {busy?'Refreshing…':'Refresh inventory'}

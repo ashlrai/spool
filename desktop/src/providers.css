@@ -2,7 +2,7 @@
 .pvPanel { display: grid; grid-template-columns: minmax(0,1fr); gap: 24px; container: providers / inline-size; }
 .pvPanel section { min-width: 0; }
 .pvToolbar, .pvHost, .pvActions, .pvHead, .pvHead h2, .pvByline, .pvWorkers, .pvTitle,
-.pvWorkerLine, .pvVariantHead, .pvPager, .pvCosts, .pvCloud, .pvFlags span { display: flex; align-items: center; gap: 8px; }
+.pvWorkerLine, .pvVariantHead, .pvPager, .pvCosts, .pvCloud { display: flex; align-items: center; gap: 8px; }
 .pvHead, .pvWorkerLine, .pvPager { justify-content: space-between; }
 .pvToolbar, .pvByline, .pvWorkers, .pvHead, .pvCosts, .pvWorkerLine, .pvCloud { flex-wrap: wrap; }
 .pvToolbar { gap: 9px 12px; }
@@ -14,7 +14,7 @@
 .pvHead h2 { font-size: 15px; }
 .pvHead h2 span { background: var(--haze); border: 1px solid var(--tint-edge); border-radius: 5px; color: var(--brand); font-weight: 550; letter-spacing: 0; font-size: 11px; padding: 2px 6px; }
 .pvByline, .pvSeen, .pvPager, .pvWorkerLine { font-size: 12px; color: var(--soft); }
-.pvByline, .pvCosts span, .pvMeter { font-variant-numeric: tabular-nums; }
+.pvByline, .pvCosts span { font-variant-numeric: tabular-nums; }
 .pvByline .pvSeen { border-left: 1px solid var(--edge); padding-left: 9px; }
 .pvSeen { white-space: nowrap; }
 .pvPanel .caption { margin-top: 8px; }
@@ -81,22 +81,12 @@
 .pvMeta p { margin-top: 1px; }
 .pvCloud { grid-column: 2/-1; gap: 5px; font-size: 12px; }
 .pvCloud code { background: var(--bg); border-radius: 5px; padding: 3px 7px; }
-.pvAccount { grid-template-columns: minmax(139px,1fr) minmax(125px,1fr) minmax(220px,1.6fr) minmax(96px,1fr); }
-.pvAccount > :last-child { text-align: right; justify-content: flex-end; }
-.pvFlags { font-size: 12px; color: var(--text); }
-.pvMeters { display: flex; gap: 13px; flex-wrap: wrap; }
-.pvMeter { flex: 1 0 96px; max-width: 190px; font-size: 11.5px; }
-.pvMeter > div:first-child { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 1px 4px; }
-.pvMeter .meterBar { height: 4px; margin: 4px 0; }
 .pvMissing { display: flex; align-items: flex-start; gap: 12px; padding: 16px; background: var(--float); border: 1px solid var(--rule); border-radius: 10px; }
 .pvMissing p { margin-top: 3px; }
 @container providers (max-width: 694px) {
   .pvLine { grid-template-columns: minmax(132px,.7fr) minmax(0,1fr); }
   .pvLine > .btn, .pvLine > .link, .pvLine > .pvSeen { justify-self: start; grid-column: 2; }
   .pvCloud { grid-column: 1/-1; }
-  .pvAccount { grid-template-columns: minmax(140px,.9fr) minmax(0,1fr); row-gap: 12px; }
-  .pvAccount .pvMeters { grid-area: 1/2/3/3; }
-  .pvAccount > :last-child { text-align: left; justify-content: start; }
 }
 @container providers (max-width: 596px) {
   .pvSplit { grid-template-columns: minmax(0,1fr); }
@@ -114,6 +104,5 @@
   .pvVariant { gap: 12px; }
   .pvCosts button { padding-inline: 7px; }
   .pvLine { grid-template-columns: minmax(0,1fr); }
-  .pvAccount .pvMeters, .pvLine > .btn, .pvLine > .link, .pvLine > .pvSeen { grid-area: auto; }
-  .pvAccount .pvFlags { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+  .pvLine > .btn, .pvLine > .link, .pvLine > .pvSeen { grid-area: auto; }
 }

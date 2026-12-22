@@ -708,4 +708,35 @@ fn a_worker_is_described_by_its_tool_and_model() {
     assert_eq!(said("main"), (json!("agy"), json!("gemini-4-neon-low")));
     assert_eq!(said("alias"), (json!("grok"), json!(null)));
     assert_eq!(said("api"), (json!(null), json!(null)));
+    // What it is comes from its adapter, and a name proves nothing.
+    let is = |id: &str| (workers[id]["kind"].clone(), workers[id]["provider"].clone());
+    assert_eq!(is("main"), (json!("cli"), json!("agy")));
+    assert_eq!(is("alias"), (json!("cli"), json!("grok")));
+    assert_eq!(is("api"), (json!("api"), json!(null)));
+    assert_eq!(is("cpu"), (json!("worker"), json!(null)));
+}
+
+#[test]
+fn a_worker_can_be_turned_off_without_changing_the_pool() {
+    let f = Fleet::new();
+    let before = f.cli(&["status"]);
+    assert_eq!(before["workers"]["cpu"]["off"], false);
+    f.cli(&["pool", "--off", "cpu"]);
+    let after = f.cli(&["status"]);
+    assert_eq!(after["pool_sha256"], before["pool_sha256"]);
+    let cpu = &after["workers"]["cpu"];
+    assert_eq!(cpu["off"], true);
+    assert_eq!(cpu["state"], "blocked");
+    assert_eq!(cpu["blocked"], "cpu is turned off");
+    assert_eq!(after["workers"]["main"]["off"], false);
+    assert!(after["eligible_actions"].get("cpu").is_none());
+    f.cli(&["pool", "--on", "cpu"]);
+    assert_eq!(f.cli(&["status"])["workers"]["cpu"]["state"], "eligible");
+    assert!(
+        f.raw(&["pool", "--off", "nobody"], 2)
+            .contains("unknown worker")
+    );
+    let error = f.raw(&["pool", "--on", "off"], 2);
+    assert!(error.contains("disabled in the pool file"));
+    f.untouched();
 }

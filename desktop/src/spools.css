@@ -1,12 +1,12 @@
 /* Each provider keeps one thread color. Near-black brands follow the ink. */
-.shelf,.unreadNote {--thread:var(--brand)}
-.shelf[data-thread=claude],.shelf[data-thread=claude-code] {--thread:#d97757}
-.shelf[data-thread=anthropic] {--thread:#b9836b}
-.shelf[data-thread=gemini],.shelf[data-thread=antigravity] {--thread:#3d86f5}
-.shelf[data-thread=codex] {--thread:#7469f2}
-.shelf[data-thread=openai] {--thread:#12a37f}
-.shelf[data-thread=devin] {--thread:#20b195}
-.shelf:is([data-thread=grok],[data-thread=xai],[data-thread=zai],[data-thread=ollama]) {--thread:var(--soft)}
+[data-thread],.unreadNote {--thread:var(--brand)}
+[data-thread=claude],[data-thread=claude-code] {--thread:#d97757}
+[data-thread=anthropic] {--thread:#b9836b}
+[data-thread=gemini],[data-thread=antigravity] {--thread:#3d86f5}
+[data-thread=codex] {--thread:#7469f2}
+[data-thread=openai] {--thread:#12a37f}
+[data-thread=devin] {--thread:#20b195}
+:is([data-thread=grok],[data-thread=xai],[data-thread=zai],[data-thread=ollama]) {--thread:var(--soft)}
 
 .rack {margin:4px 0 26px}
 .rack ul {list-style:none;margin:0;padding:0}

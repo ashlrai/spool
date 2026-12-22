@@ -1,5 +1,5 @@
 import { type Locator, type Page } from '@playwright/test'
-import { test as base, expect } from './app'
+import { test as base, expect, visit } from './app'
 import type { Maintenance, News, Operation, Snapshot, Workspace } from '../src/types'
 import type { ComputeSample } from '../src/Compute'
 
@@ -15,7 +15,6 @@ const shot=async(page:Page,name:string)=>{
   const dir=process.env.SPOOL_TEST_SHOTS
   if(dir)await page.screenshot({path:`${dir}/${name}.png`,fullPage:true})
 }
-const visit=(page:Page,name:string)=>page.getByRole('navigation').getByRole('button',{name,exact:true}).click()
 
 function factory(){
   const now=Math.floor(Date.now()/1000)

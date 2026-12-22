@@ -25,6 +25,13 @@ pub fn hosts(pool: &Pool) -> BTreeSet<String> {
         .collect()
 }
 
+/// The coordinator and every enabled peer.
+pub fn machines(pool: &Pool) -> Vec<String> {
+    std::iter::once(LOCAL.to_owned())
+        .chain(hosts(pool))
+        .collect()
+}
+
 #[derive(clap::Args, Default)]
 pub struct Scope {
     /// Include all enabled SSH peers and the coordinator.
@@ -38,9 +45,9 @@ pub struct Scope {
 impl Scope {
     pub fn select(&self, pool: &Pool) -> Result<Vec<String>> {
         if self.fleet {
-            let hosts = hosts(pool);
-            ensure!(hosts.len() <= 64, "select one of at most 64 peers");
-            Ok(std::iter::once(LOCAL.to_owned()).chain(hosts).collect())
+            let hosts = machines(pool);
+            ensure!(hosts.len() <= 65, "select one of at most 64 peers");
+            Ok(hosts)
         } else {
             let host = self.host.as_deref().unwrap_or(LOCAL);
             allowed(pool, host)?;

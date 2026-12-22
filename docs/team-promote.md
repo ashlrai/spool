@@ -8,7 +8,7 @@ and team memories stay out of the job.
 
 ## Review and submit
 
-In **Agents → Shared memory → Local mailbox**, open a request in
+In **Resources → Shared memory → Local mailbox**, open a request in
 **Sent by me**. Use **Choose mission** to select a trusted JSON file.
 Review the source folder, workers, checks, writable files and budget.
 **Queue job** uses a fixed job ID and priority zero. Open the request

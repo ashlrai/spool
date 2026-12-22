@@ -17,8 +17,9 @@ type Ticket = {resolve:(data:unknown)=>void; reject:(error:Error)=>void}
 
 export function nativeBridge(root:string,extra:Record<string,string>={}) {
   // Even if Spool is connected on the developer's machine, synthetic Slack
-  // threads must never reach a workspace. Windows env names ignore case.
-  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toUpperCase()!=='SPOOL_SLACK_TOKEN'))
+  // threads must never reach a workspace, and the developer's own keys are not
+  // part of a test. Windows env names ignore case.
+  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^SPOOL_SLACK_TOKEN$|_API_KEY$/i.test(key)))
   const child=spawn(bridge,[],{cwd:root,env:{...env,SPOOL_TEST_ENGINE:engine,...extra},stdio:['pipe','pipe','inherit']})
   const pending=new Map<number,Ticket>()
   let seq=0

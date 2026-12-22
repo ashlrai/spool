@@ -1,24 +1,17 @@
-import { Fragment, useState } from 'react'
-import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronRight, CircleCheck, ClipboardCheck, FileCode2, FileDiff, GitFork, ListTodo, MessageSquareText, Plus, RefreshCw, Search, Users, Workflow } from 'lucide-react'
-import { absolute, currentJobs, elapsed, formatNum, jobName, meterName, otherCapabilities, percent, pretty, readingNote, recent, sortedWindows, targetLabel, until, usedPercent, workerName } from './model'
+import { Fragment, useCallback, useMemo, useState } from 'react'
+import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronRight, CircleCheck, ClipboardCheck, FileCode2, FileDiff, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
+import { absolute, currentJobs, elapsed, formatNum, jobName, meterName, needsYou, percent, pretty, readingNote, recent, sortedWindows, until, usedPercent, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
-import { Empty, Host, MetricBar, State, Status, WorkerLabel, WorkerNames, ResourceName } from './ui'
-import { AgentTopology, Topology } from './Topology'
-import type { InboxThread, TopologyReport } from './types'
-import { useReport } from './useReport'
+import { inventory, tally } from './inventory'
+import { Empty, MetricBar, SearchBox, Status, WorkerLabel, WorkerNames, ResourceName } from './ui'
+import { FleetMap } from './Topology'
 import { SpoolRack } from './Spools'
 import { WorkingNow } from './Live'
-import { Bus } from './Bus'
-import { Team } from './Team'
 import type { Panel } from './layout'
 
 function More({app,page}:{app:App;page:Page}){
   return <button className="link" onClick={()=>app.navigate(page)}>View all <ArrowRight size={14}/></button>
-}
-function SearchBox({app,what}:{app:App;what:string}){
-  return <label className="search"><Search size={15}/><input placeholder={'Filter '+what} type="search" aria-label={'Filter '+what}
-    value={app.query} onChange={e=>app.setQuery(e.target.value)}/></label>
 }
 function matches(query:string,...items:(string|null|undefined)[]){
   return items.join(' ').toLowerCase().includes(query.trim().toLowerCase())
@@ -39,29 +32,34 @@ function Summary({app}:{app:App}){
   </div>
 }
 
-export function Overview({app,panels,customize}:{app:App;panels:Panel[];customize:()=>void}){
-  const s=app.snapshot!
-  const people=Object.values(s.workers)
-  const hosts=new Set(people.map(w=>w.peer||'')).size
-  const jobs=recent(currentJobs(s))
-  const issues=(s.queue.counts.held??0)+(s.queue.counts.uncertain??0)+(s.queue.counts.interrupted??0)+s.queue.unreadable+s.queue.other_pool_pending
+export function Home({app,panels,customize}:{app:App;panels:Panel[];customize:()=>void}){
+  const s=app.snapshot!,{navigate}=app
+  const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s])
+  const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
+  const {jobs,signIn}=needsYou(s)
+  const needs:[string,()=>void][]=[]
+  if(jobs)needs.push([jobs+(jobs===1?' job needs':' jobs need')+' review before work can continue.',queue])
+  if(signIn.length===1)needs.push([workerName(signIn[0])+' needs you to sign in again.',()=>app.open({type:'agent',id:signIn[0]})])
+  else if(signIn.length)needs.push([signIn.length+' agents need you to sign in again.',()=>pick('"needs sign-in"')])
   const sections:Record<Panel,React.ReactNode>={
-    map:<Topology app={app}/>,
+    map:<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
+      {agents.length?<FleetMap s={s} onPick={pick} onQueue={queue}/>:<Empty title="No agent is turned on" body="Connect an account, or turn one on in Resources.">
+        <button className="btn" onClick={()=>app.open({type:'factory'})}>Connect an account</button></Empty>}</section>,
     allowances:<section><div className="sectionHead"><h2>Resource pool</h2><More page="usage" app={app}/></div>
       <SpoolRack s={s} now={app.now} fallback={<Meters app={app} compact/>}/></section>,
     work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div>
-      <JobList app={app} jobs={jobs.slice(0,5)}/></section>,
+      <JobList app={app} jobs={recent(currentJobs(s)).slice(0,5)}/></section>,
   }
   return <div className="view">
     <div className="intro">
-      <div><h1>Fleet</h1><p>{rangeCount(people.length,'worker')} across {rangeCount(hosts,'launch host')}</p></div>
+      <div><h1>Fleet</h1><p>{agents.length?rangeCount(agents.length,'agent')+' on '+rangeCount(new Set(agents.map(r=>r.host)).size,'computer')+'. '+tally(agents)+'.':'No agent is turned on yet.'}</p></div>
       <Summary app={app}/>
     </div>
     {!app.session?.access.trusted&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>Viewing cached receipts. Review this pool to run workers or check usage.<ArrowRight size={15}/></button>}
-    {issues>0&&<button className="noticeRow warn" onClick={()=>app.navigate('queue')}>{issues} {issues===1?'job needs':'jobs need'} review before work can continue.<ArrowRight size={15}/></button>}
+    {needs.map(([text,go])=><button key={text} className="noticeRow warn" onClick={go}>{text}<ArrowRight size={15}/></button>)}
     {(s.queue.consumer_active||app.working)&&<WorkingNow app={app}/>}
     {panels.map(id=><Fragment key={id}>{sections[id]}</Fragment>)}
-    {!panels.length&&<Empty title="Every Overview panel is hidden" body="Choose which panels to show and in what order."><button className="btn" onClick={customize}>Customize</button></Empty>}
+    {!panels.length&&<Empty title="Every Home panel is hidden" body="Choose which panels to show and in what order."><button className="btn" onClick={customize}>Customize</button></Empty>}
   </div>
 }
 
@@ -114,8 +112,8 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
     f==='review'?['failed','interrupted','held','uncertain','abandoned'].includes(j.status):j.status===f)
   const filtered=list.filter(j=>match(j,filter)&&matches(app.query,j.id,jobName(j.id),j.writer,...j.calling?.workers??[],j.action,j.status,j.reason))
   return <div className="view">
-    <div className="intro"><div><h1>{changes?'Changes':'Work queue'}</h1>
-      <p>{changes?'Inspect and save patches against their original inputs.':rangeCount(list.length,'job')+' · '+rangeCount(q.units,'unit')+' on this pool revision'}</p></div>
+    <div className="intro"><div><h1>{changes?'Changes':'Queue'}</h1>
+      <p>{changes?'Inspect and save patches against their original inputs.':rangeCount(list.length,'job')+' and '+rangeCount(q.units,'unit')+' on this pool revision'}</p></div>
       {!changes&&<button className="btn" onClick={()=>app.control(q.paused?'resume':'pause')}>{q.paused?'Reopen admissions':'Pause admissions'}</button>}
     </div>
     {!changes&&<Timeline s={s} now={app.now}/>}
@@ -183,61 +181,6 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
         <td><ResourceName id={w.group}/></td><td>{formatNum(w.funding.funded)}</td><td>{w.funding.free_slots} / {w.slot_limit}</td>
         <td>{until(w.funding.spend_by,app.now)}</td></tr>)}</tbody></table></div></section>
     </>}
-  </div>
-}
-
-function Graph({app}:{app:App}){
-  const {data,error,busy,load}=useReport<TopologyReport>(app,{op:'topology',refresh:false},15000)
-  if(!app.session?.access.trusted)return <Empty title="Inspect a trusted pool" body="Review your pool in Settings to view connected agents and tools."/>
-  return <>
-    {error&&<p role="alert" className="notice">{error}</p>}
-    <AgentTopology report={data} busy={busy} refresh={()=>void load({op:'topology',refresh:true})}/>
-  </>
-}
-
-export function Agents({app}:{app:App}){
-  const s=app.snapshot!
-  const [tab,setTab]=useState<'workers'|'routes'|'disabled'|'topology'|'team'|'network'>('workers')
-  const [inbox,setInbox]=useState<InboxThread>()
-  const thread=inbox?.session===app.session?.token&&inbox?.pool===s.pool_sha256?inbox:undefined
-  const enabled=Object.entries(s.workers).filter(([id,w])=>matches(app.query,id,workerName(id),w.peer||'this computer',w.group,w.channel,w.model,
-    w.target&&targetLabel(w.target),...w.capabilities))
-  const configured=Object.entries(s.actions).filter(([,route])=>!!s.workers[route.writer]&&route.readers.every(k=>s.workers[k]))
-    .filter(([id,r])=>matches(app.query,id,r.writer,...r.readers))
-  const disabled=Object.entries(s.disabled_workers).filter(([id,w])=>matches(app.query,id,workerName(id),w.group))
-  return <div className="view">
-    <div className="intro"><div><h1>Agents</h1><p>{rangeCount(Object.keys(s.workers).length,'worker')} enabled · {rangeCount(Object.keys(s.eligible_actions).length,'route')} eligible</p></div>
-      <button className="btn" onClick={()=>app.open({type:'route'})}><Users size={15}/>Leader order</button></div>
-    <div className="filterRow"><div className="segmented">
-      <button aria-pressed={tab==='workers'} onClick={()=>setTab('workers')}><Users size={14}/>Workers</button>
-      <button aria-pressed={tab==='routes'} onClick={()=>setTab('routes')}><GitFork size={14}/>Routes</button>
-      <button aria-pressed={tab==='topology'} onClick={()=>setTab('topology')}>Topology</button>
-      <button aria-pressed={tab==='team'} onClick={()=>{setInbox(undefined);setTab('team')}}>Shared memory</button>
-      <button aria-pressed={tab==='network'} onClick={()=>setTab('network')}>Network</button>
-      <button aria-pressed={tab==='disabled'} onClick={()=>setTab('disabled')}>Disabled</button>
-    </div>{tab!=='network'&&tab!=='topology'&&tab!=='team'&&<SearchBox app={app} what="agents"/>}</div>
-    {tab==='topology'&&<Graph app={app}/>}
-    {tab==='network'&&<Bus app={app} openInbox={target=>{setInbox(target);setTab('team')}} initialThread={thread}/>}
-    {tab==='team'&&<Team app={app} thread={thread} back={target=>{if(target)setInbox(target);setTab('network')}}/>}
-    {tab==='workers'&&<div className="workerList">{enabled.map(([id,w])=>{
-      const routes=Object.values(s.actions)
-      const roles=[routes.some(a=>a.readers.includes(id))?'Reader':'',routes.some(a=>a.writer===id)?'Writer':''].filter(Boolean)
-      return <button key={id} onClick={()=>app.open({type:'agent',id})}>
-        <div className="between"><WorkerLabel id={id}/><State id={id} s={s}/></div>
-        {w.target&&<div className="targetRow">{targetLabel(w.target)}{w.target.accelerator&&' · '+w.target.accelerator+' requested'}</div>}
-        <div className="mutedRow">{w.target&&'Via'}<Host name={w.peer}/><span>·</span>{roles.join(' + ')||'No role'}<span>·</span>{pretty(w.billing)}</div>
-        {w.channel&&<small className="modelId">{w.model??(w.channel+' · awaiting qualification')}</small>}
-        <small>{w.blocked||[otherCapabilities(w).join(', '),formatNum(w.context_bytes)+' bytes',rangeCount(w.funding.free_slots,'free group slot')].filter(Boolean).join(' · ')}</small>
-      </button>
-    })}</div>}
-    {tab==='routes'&&<div className="tableWrap"><table><thead><tr><th>Route</th><th>Parallel readers</th><th>Writer</th><th>Funded calls</th></tr></thead>
-    <tbody>{configured.map(([id,a])=><tr key={id}><td><ResourceName id={id}><b>{id}</b></ResourceName></td><td>{a.readers.length?<WorkerNames ids={a.readers}/>:'Solo'}</td>
-      <td><button className="rowButton" onClick={()=>app.open({type:'agent',id:a.writer})}><WorkerLabel id={a.writer}/></button></td>
-      <td>{s.eligible_actions[id]?formatNum(s.eligible_actions[id].funded):'Unavailable'}</td></tr>)}</tbody></table></div>}
-    {tab==='disabled'&&<div className="tableWrap"><table><thead><tr><th>Worker</th><th>Group</th><th>Billing</th><th>Launch host</th></tr></thead>
-      <tbody>{disabled.map(([id,w])=><tr key={id}><td><WorkerLabel id={id}/></td><td><ResourceName id={w.group}/></td><td>{pretty(w.billing)}</td><td>{w.remote?'Peer':'This computer'}</td></tr>)}</tbody></table></div>}
-    {tab!=='network'&&tab!=='team'&&tab!=='topology'&&!(tab==='disabled'?disabled:tab==='routes'?configured:enabled).length&&<Empty icon={Workflow} title="Nothing matches" body="Choose another view or remove the filter."/>}
-    {tab!=='network'&&tab!=='team'&&tab!=='topology'&&<p className="caption">Spool checks the mission’s file size, skills and budget before dispatch. Routing can change as fresh usage arrives.</p>}
   </div>
 }
 

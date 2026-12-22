@@ -2,6 +2,7 @@ import { expect } from '@playwright/test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
+import { visit } from './app'
 import { createFleet, test } from './native'
 
 const shot=(page:Page,name:string)=>process.env.SPOOL_TEST_SHOTS?
@@ -173,7 +174,7 @@ test('a goal and a shared memory are formatted, each in its own dialog',async({p
   native.input({text:'## Decision\n\nUse **one** store.\n\n'+'The second store cost more than it saved. '.repeat(40)},'team','remember','--agent','operator','--id','store-choice','--audience','local')
   await native.trust()
   await native.load(page)
-  await page.getByRole('button',{name:'Queue',exact:false}).first().click()
+  await visit(page,'Queue')
   await page.locator('table.jobs button',{hasText:'goal-job'}).click()
   const goal=page.getByRole('dialog').locator('.statement')
   await expect(goal.getByRole('listitem')).toHaveText(['Keep the newline','Pass both checks'])
@@ -182,8 +183,7 @@ test('a goal and a shared memory are formatted, each in its own dialog',async({p
   await shot(page,'markdown-goal')
   await page.keyboard.press('Escape')
 
-  await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
-  await page.getByRole('button',{name:'Shared memory'}).click()
+  await visit(page,'Shared memory')
   await page.getByRole('button',{name:'Read memory store-choice'}).click()
   const memory=page.getByRole('dialog',{name:'Project memory'})
   await expect(memory.getByRole('heading',{name:'Decision'})).toBeVisible()

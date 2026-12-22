@@ -1,7 +1,7 @@
 import { Brand, brandKey, workerMarks } from './brands'
-import { createContext, useContext, useLayoutEffect, useRef, type ReactNode } from 'react'
-import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, X, type LucideIcon } from 'lucide-react'
-import { absolute, agentColor, jobState, pretty, workerName, workerState } from './model'
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon } from 'lucide-react'
+import { agentColor, jobState, pretty, workerName, workerState } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
 
@@ -9,6 +9,25 @@ export function IconButton({text,icon:Icon,run,active=false,busy=false,disabled=
   return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} onClick={run} disabled={disabled||busy}>
     {busy?<LoaderCircle className="spin" size={17}/>:<Icon size={17}/>}
   </button>
+}
+export function SearchBox({app,what}:{app:App;what:string}){
+  return <label className="search"><Search size={15}/><input placeholder={'Filter '+what} type="search" aria-label={'Filter '+what}
+    value={app.query} onChange={e=>app.setQuery(e.target.value)}/></label>
+}
+export function Switch({name,on,run,disabled=false,title}:{name:string;on:boolean;run:(on:boolean)=>void;disabled?:boolean;title?:string}){
+  return <button type="button" role="switch" className="switch" aria-checked={on} aria-label={name} title={title} disabled={disabled} onClick={()=>run(!on)}/>
+}
+/** How wide an element is now, for what a style sheet cannot decide. */
+/** How wide an element is. A step spares a view that only needs a rough idea. */
+export function useWidth<T extends HTMLElement>(start:number,step=1){
+  const ref=useRef<T>(null),[width,setWidth]=useState(start)
+  useLayoutEffect(()=>{
+    const el=ref.current!,measure=()=>setWidth(el.clientWidth-el.clientWidth%step)
+    measure()
+    const watch=new ResizeObserver(measure)
+    watch.observe(el);return()=>watch.disconnect()
+  },[step])
+  return [ref,width] as const
 }
 export const Workers=createContext<Snapshot['workers']>({})
 /** The tool a worker drives. Where there is room, its model's maker too. */
@@ -92,7 +111,4 @@ export function Host({name}:{name?:string|null}){
 }
 export function Validator({passed}:{passed:boolean}){
   return <span className={'status '+(passed?'good':'bad')}>{passed?<Check size={14}/>:<X size={14}/>}{passed?'Passed':'Failed'}</span>
-}
-export function Stamp({at}:{at:number}){
-  return <time dateTime={new Date(at*1000).toISOString()} title={absolute(at)}>{absolute(at)}</time>
 }

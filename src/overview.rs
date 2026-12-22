@@ -1,9 +1,10 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, health, meter, pace, queue, report,
+    Permissions, access, health, integrations, meter, pace, queue, report,
     spec::{Map, Pool},
     store::{Ledger, now},
+    upkeep,
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -169,8 +170,17 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut workers = Map::new();
     let mut available = Map::new();
     let mut disabled = Map::new();
+    let signed_out = access::signed_out(pool, state);
     for (key, r) in &pool.resources {
         let g = &pool.groups[&r.group];
+        let (kind, provider) = integrations::adapter(r, &g.billing);
+        let tool = argument(&r.command, |a| a.ends_with("worker.py"));
+        let model = r
+            .follow
+            .as_ref()
+            .and_then(|t| t.active.as_ref())
+            .map(|a| a.model.as_str())
+            .or_else(|| argument(&r.command, |a| a == "--model"));
         let mut seen = std::collections::BTreeSet::new();
         let windows: Vec<_> = g
             .windows
@@ -179,7 +189,11 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             .filter(|id| seen.insert(*id))
             .collect();
         if r.disabled {
-            disabled.insert(key.clone(), json!({"group":r.group,"billing":g.billing,"windows":windows,"remote":r.host.is_some()}));
+            disabled.insert(
+                key.clone(),
+                json!({"group":r.group,"billing":g.billing,"windows":windows,"remote":r.host.is_some(),
+                    "peer":r.host,"kind":kind,"provider":provider,"tool":tool,"model":model}),
+            );
             continue;
         }
         let row = &doctor["resources"][key];
@@ -196,10 +210,9 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                 "observation":row["observation"],"funding":row["funding"],"windows":windows,"remote":r.host.is_some(),
                 "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":g.slots,
                 "probe":r.probe,"context_bytes":r.input_limit(),"units":r.units,
-                "tool":argument(&r.command, |a| a.ends_with("worker.py")),
-                "model":r.follow.as_ref().and_then(|t| t.active.as_ref()).map(|a| a.model.as_str())
-                    .or_else(|| argument(&r.command, |a| a == "--model")),
-                "channel":r.follow.as_ref().map(|t| &t.channel)
+                "kind":kind,"provider":provider,"tool":tool,"model":model,
+                "channel":r.follow.as_ref().map(|t| &t.channel),
+                "off":ledger.off.contains(key),"signed_out":signed_out.contains(key)
             }),
         );
     }
@@ -240,6 +253,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "model_sources":pool.model_sources.keys().collect::<Vec<_>>(),
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
+        "updates":upkeep::tools::waiting(state, pool),
     });
     snapshot["queue"] = queue;
     Ok(snapshot)

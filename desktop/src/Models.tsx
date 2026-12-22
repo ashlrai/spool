@@ -320,7 +320,7 @@ function Browser({app}:Props){
   }
   return <div className="view modelsView">
     <div className="intro">
-      <div><h1>Model routing</h1><p>Follow provider channels and verify changes before routing work.</p></div>
+      <div><h1>Models</h1><p>Follow provider channels and verify changes before routing work.</p></div>
       <div className="modelButtons">
         <button className="link" onClick={()=>app.navigate('updates')}><Settings2 size={15}/>Maintenance</button>
         <button className="btn" disabled={busy||mismatch} title="Read provider catalogs and public releases without sending prompts"

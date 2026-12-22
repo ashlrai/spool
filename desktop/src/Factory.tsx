@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Check, CircleCheck, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
+import { ArrowDown, ArrowRight, ArrowUp, Check, CircleCheck, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
 import { displayName, meterName, soloWriters, workerName } from './model'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
 import { Markdown } from './Reading'
@@ -20,8 +20,9 @@ export function Settings({app}:{app:App}){
   const [rolling,setRolling]=useState(ws.access.rolling)
   const supported=s?.recovery_windows??[]
   const disabled=app.pendingOp||app.working||app.sending||app.refreshing
-  return <Modal app={app} title="Factory access">
+  return <Modal app={app} title="Factory settings">
     <div className="body">
+      {!!s?.updates&&<button className="noticeRow" onClick={()=>app.navigate('updates')}>{s.updates===1?'1 update waits':s.updates+' updates wait'} for you.<ArrowRight size={15}/></button>}
       <div className="miniHeader"><Layers3 size={19}/><b>{displayName(ws)}</b></div>
       <code className="wrap">{ws.file}</code>
       <p>Your pool defines executable commands. Only trust a file and the programs it points to if you control them. Changes to the pool reset access.</p>
@@ -48,7 +49,8 @@ export function Settings({app}:{app:App}){
       </section>}
       {app.working&&<p>Stop the active queue before switching its access.</p>}
     </div>
-    <div className="modalActions"><button className="btn" onClick={app.choose} disabled={disabled}><FolderOpen size={15}/>Open another pool</button>
+    <div className="modalActions"><button className="link" onClick={()=>app.navigate('updates')}>Updates</button><button className="link" onClick={()=>app.navigate('community')}>Contribute</button><span className="push"/>
+      <button className="btn" onClick={app.choose} disabled={disabled}><FolderOpen size={15}/>Open another pool</button>
       <button className="btn primary" disabled={disabled||(!s&&trusted)} onClick={()=>app.settings({trusted,allIn:trusted&&allIn,autoRefresh:trusted&&autoRefresh,monitorCompute:trusted&&monitor,monitorOffers:trusted&&offers,redeemFree:trusted&&allIn&&offers&&redeem,rolling:trusted&&allIn?rolling.filter(id=>supported.includes(id)):[]})}>Save access</button></div>
   </Modal>
 }
@@ -250,7 +252,7 @@ export function Review({app,draft:d}:{app:App;draft:Draft}){
           <b>From your request · {d.handoff.id}</b>
           <span><WorkerNames ids={[d.handoff.worker]}/> · Team revision {d.handoff.revision}</span>
           <p className="caption">Queueing acknowledges the request. Spool uses this mission and its checks. It can choose any eligible route from the workers below.</p>
-          <p className="caption">Turning off sharing leaves submitted jobs in the queue. Cancel unclaimed work in Work queue.</p>
+          <p className="caption">Turning off sharing leaves submitted jobs in the queue. Cancel unclaimed work in the queue.</p>
         </div>}
         <div className="statement"><Markdown app={app} text={d.goal} title="Goal"/></div>
         {d.handoff?<Detail label="Bound job"><code>{d.id}</code></Detail>:
@@ -279,7 +281,7 @@ export function WorkControls({app}:{app:App}){
     <div className="body">
       <RadioItem icon={Server} title="Checkpoint and stop" description="Let reserved calls return and save progress before any new call." onClick={()=>app.control('checkpoint')}/>
       <RadioItem icon={Gauge} title="Finish current jobs" description="Finish claimed jobs and stop picking up new work." onClick={()=>app.control('drain')}/>
-      <p>New admissions are independent. Use Pause admissions in Work queue to stop new claims without ending the consumer.</p>
+      <p>New admissions are independent. Use Pause admissions in the queue to stop new claims without ending the consumer.</p>
     </div>
   </Modal>
   if(q.paused)return <Modal app={app} title="Reopen admissions">

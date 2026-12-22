@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test'
-import { expect, test } from './app'
+import { expect, test, visit } from './app'
 import {join} from 'node:path'
 import type { BusReport } from '../src/Bus'
 import type { Operation, Snapshot } from '../src/types'
@@ -110,8 +110,7 @@ async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active'){
     }}})
   })
   await page.goto('/')
-  await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
-  await page.getByRole('button',{name:'Network',exact:true}).click()
+  await visit(page,'Network')
   const view=page.getByRole('region',{name:'Agent network'})
   if(mode==='active')await expect(view).toBeVisible()
   const events=view.getByRole('region',{name:'Network events'})
@@ -391,11 +390,10 @@ test('a late poll for a different factory cannot restore paused activity or old 
   try{
     await button('Refresh network').click()
     await expect.poll(()=>polls.length).toBeGreaterThan(initial)
-    await page.getByRole('navigation').getByRole('button',{name:'Switch factory'}).click()
+    await page.getByRole('button',{name:'Switch factory'}).click()
     await page.getByRole('dialog').getByText('Open an existing pool',{exact:true}).click()
-    await expect(page.getByRole('navigation')).toContainText('Other')
-    await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
-    await page.getByRole('button',{name:'Network',exact:true}).click()
+    await expect(page.getByRole('navigation',{name:'Factory'})).toContainText('Other')
+    await visit(page,'Network')
     await expect(button('Events 1')).toBeVisible()
   }finally{release()}
   await button('Refresh network').click()

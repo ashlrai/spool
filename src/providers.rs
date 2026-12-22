@@ -198,7 +198,7 @@ fn cloud() -> Result<Cloud> {
     Ok(data)
 }
 
-fn present(key: &str) -> bool {
+pub(crate) fn present(key: &str) -> bool {
     std::env::var_os(key).is_some_and(|s| !s.is_empty())
 }
 

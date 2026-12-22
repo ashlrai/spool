@@ -43,7 +43,7 @@ mod upkeep;
 mod vault;
 mod words;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use engine::Engine;
 use serde_json::{Value, json};
@@ -192,7 +192,14 @@ enum Command {
         live: bool,
     },
     /// Show configured capacity and outstanding reservations without contacting workers.
-    Pool,
+    Pool {
+        /// Give this worker no new calls. One that already runs finishes. Repeat for more.
+        #[arg(long, value_name = "WORKER")]
+        off: Vec<String>,
+        /// Give this worker calls again. Repeat for more.
+        #[arg(long, value_name = "WORKER")]
+        on: Vec<String>,
+    },
     /// Inspect resource configuration and limits. --live runs read-only worker probes.
     Doctor {
         #[command(flatten)]
@@ -599,7 +606,23 @@ fn app(cli: Cli) -> Result<Value> {
                 meter::observe(&pool, state, withdraw_on_conflict)
             };
         }
-        Command::Pool => {
+        Command::Pool { off, on } => {
+            if !off.is_empty() || !on.is_empty() {
+                for id in off.iter().chain(&on) {
+                    let r = pool
+                        .resources
+                        .get(id)
+                        .with_context(|| format!("unknown worker {id}"))?;
+                    ensure!(!r.disabled, "{id} is disabled in the pool file");
+                }
+                std::fs::create_dir_all(state)?;
+                change(state, |l| {
+                    l.off
+                        .retain(|id| pool.resources.contains_key(id) && !on.contains(id));
+                    l.off.extend(off);
+                    Ok(())
+                })?;
+            }
             let l = Ledger::load(state)?;
             let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
                 json!({"group":r.group,"units":r.units,"context_bytes":r.context_bytes,"host":r.host,

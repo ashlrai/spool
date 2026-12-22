@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TeamReport } from '../src/Team'
 import type { Operation } from '../src/types'
+import { visit } from './app'
 import { createFleet, test } from './native'
 
 test('native team work validates the exact review, preserves other requests and recovers without replay',async({native})=>{
@@ -71,8 +72,7 @@ test('desktop reviews two worker requests and keeps unselected mail pending thro
   const refresh=page.getByRole('button',{name:'Refresh usage and probes'})
   await refresh.click()
   await expect(refresh).toBeEnabled()
-  await nav.getByRole('button',{name:'Agents',exact:true}).click()
-  await page.getByRole('button',{name:'Shared memory',exact:true}).click()
+  await visit(page,'Shared memory')
   const view=page.getByRole('region',{name:'Team workspace'})
   await expect(page.getByRole('complementary',{name:'Leader'})).toContainText('project notes, pending leader handoffs and a network summary')
   const button=(name:string)=>view.getByRole('button',{name,exact:true})
@@ -158,8 +158,7 @@ test('a local MCP mailbox can pick up one reviewed Slack reply and answer withou
   const noWorker=join(native.root,'events')
   const runs=()=>existsSync(noWorker)?readFileSync(noWorker,'utf8').split(/\r?\n/).filter(x=>x.endsWith(' run')&&x!=='meter run'):[]
   await native.load(page)
-  await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
-  await page.getByRole('button',{name:'Shared memory',exact:true}).click()
+  await visit(page,'Shared memory')
   const view=page.getByRole('region',{name:'Team workspace'})
   const dialog=view.getByRole('dialog')
   const button=(name:string)=>view.getByRole('button',{name,exact:true})
@@ -213,8 +212,7 @@ test('a local MCP mailbox can pick up one reviewed Slack reply and answer withou
   native.input({text:'Windows recovery passed with the native CLI.'},'team','send','--id','checked','--from','reviewer','--to','operator','--reply-to',mail[0].id)
   await button('Close').click()
   await page.reload()
-  await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
-  await page.getByRole('button',{name:'Shared memory',exact:true}).click()
+  await visit(page,'Shared memory')
   await button('Local mailbox 4').click()
   await button('Read message '+source).click()
   await button('Open answer').click()

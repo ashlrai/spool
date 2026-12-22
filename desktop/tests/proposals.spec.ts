@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { type Page } from '@playwright/test'
-import { expect, test } from './app'
+import { expect, test, visit } from './app'
 import type { Operation, Snapshot } from '../src/types'
 import type { TeamReport } from '../src/Team'
 import type { Packet, Review, Row } from '../src/ProposalReview'
@@ -108,8 +108,7 @@ async function factory(page:Page,options:{status?:Row['status'];trusted?:boolean
   })
   await page.goto('/')
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
-  await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
-  await button('Shared memory').click()
+  await visit(page,'Shared memory')
   if(options.trusted!==false)await expect(page.getByRole('region',{name:'Team workspace'})).toBeVisible()
   expect(calls).toEqual([])
   const view=page.getByRole('region',{name:'Code proposals'})

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, PanelLeft, PanelRight, Plus, Trash2, X } from 'lucide-react'
-import { accents, move, panelNames, promptLimit, type Accent, type LayoutState, type Panel, type Theme } from './layout'
+import { accents, move, owners, pagesOf, panelNames, places, promptLimit, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
 import { views } from './model'
 import type { Page } from './types'
 import { IconButton } from './ui'
@@ -59,8 +59,12 @@ export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=
           <IconButton icon={Trash2} text={'Remove prompt '+(i+1)} run={()=>change({prompts:layout.prompts.filter((_,n)=>n!==i)})}/></div>)}</div>
         {layout.prompts.length<promptLimit&&<button className="btn" onClick={()=>change({prompts:[...layout.prompts,'']})}><Plus size={14}/>Add prompt</button>}
       </section>
-      <Arrange<Panel> title="Overview" items={layout.overview.order} hidden={layout.overview.hidden} names={panelNames} onChange={overview=>change({overview})}/>
-      <Arrange<Page> title="Sidebar pages" items={layout.nav.order} hidden={layout.nav.hidden} names={views as Record<Page,string>} fixed="overview" onChange={nav=>change({nav})}/>
+      <Arrange<Place> title="Sidebar" items={layout.nav.order} hidden={layout.nav.hidden} names={places} fixed="home" onChange={nav=>change({nav})}/>
+      <Arrange<Panel> title="Home" items={layout.overview.order} hidden={layout.overview.hidden} names={panelNames} onChange={overview=>change({overview})}/>
+      {layout.nav.order.filter(id=>pagesOf[id].length>1).map(id=>
+        <Arrange<Page> key={id} title={places[id]+' tabs'} items={layout.tabs.order.filter(p=>pagesOf[id].includes(p))} hidden={layout.tabs.hidden} names={views}
+          onChange={({order,hidden})=>change({tabs:{order:[...layout.tabs.order.filter(p=>!order.includes(p)),...order],hidden}})}/>)}
+      <Arrange<Owner> title="Resource groups" items={layout.resources.order} hidden={layout.resources.hidden} names={owners} onChange={v=>change({resources:{...layout.resources,...v}})}/>
     </div>
     <footer><span>Saved on this computer</span><button className="link" onClick={state.reset}>Reset layout</button></footer>
   </aside>

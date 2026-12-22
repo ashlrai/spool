@@ -60,7 +60,7 @@ export function useSpool(){
   const call=useCallback(<T,>(request:Operation)=>dispatch<T>(token,request),[token])
   const report=useCallback((e:unknown)=>{setNotice('');setError(errorText(e))},[])
   const tell=useCallback((txt:string)=>{setError('');setNotice(txt)},[])
-  const navigate=useCallback((p:Page)=>{setPage(p);setSheet(null);setQuery('')},[])
+  const navigate=useCallback((p:Page,text='')=>{setPage(p);setSheet(null);setQuery(text)},[])
   const close=useCallback(()=>{setSheet(null)},[])
   const open=useCallback((value:Sheet)=>{setError('');setSheet(value)},[])
 
@@ -201,6 +201,13 @@ export function useSpool(){
     await call({op:'control',action,id});await pull();close()
     tell(({pause:'Admissions paused. In-flight calls can finish.',resume:'Admissions reopened.',checkpoint:'Stopping at the next confirmed checkpoint.',drain:'Draining current jobs.',retry:'Job returned to the queue.',cancel:'Job canceled.'})[action])
   })
+  const turn=(id:string,on:boolean)=>perform(async()=>{
+    if(!requireTrust())return
+    // Shown at once. The next snapshot confirms it, or puts it back.
+    setSnapshot(s=>s&&{...s,workers:{...s.workers,[id]:{...s.workers[id],off:!on}}})
+    try{await call({op:'switch',worker:id,on})}finally{await pull()}
+    tell(workerName(id)+(on?' is on. It can get work again.':' is off. It gets no new work.'))
+  })
   async function work(jobs:number,duration:number){
     if(!requireTrust()||workingRef.current)return
     setError('');close();setWorking(true);workingRef.current=true
@@ -214,6 +221,7 @@ export function useSpool(){
   function saveRouting(list:string[]){
     localStorage.setItem('route:'+token,JSON.stringify(list));setChosen(list);close()
   }
+  const leadFirst=(id:string)=>{saveRouting([id,...leaders.filter(x=>x!==id)].slice(0,16));tell(workerName(id)+' is asked first.')}
   async function ask(message:string,context:boolean,resume?:string,review?:{id:string;focus:LeadFocus}){
     const focus=review?.focus
     if(!requireTrust()||asking.current)return false
@@ -241,6 +249,6 @@ export function useSpool(){
   }
   return {session,loading,catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,refreshAt,leaders,pending,sending,query,setQuery,navigate,
-    call,report,tell,pull,pullHistory,perform,requireTrust,choose,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,work,saveRouting,ask,copy}
+    call,report,tell,pull,pullHistory,perform,requireTrust,choose,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy}
 }
 export type App=ReturnType<typeof useSpool>

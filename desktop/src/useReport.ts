@@ -4,23 +4,24 @@ import type { App } from './useSpool'
 
 export type Report={pool_sha256:string}
 
-// One in-flight read per view. Ignore replies after a factory change or
-// unmount. A timer never issues a live request or replaces an active check.
+// One read per view. Ignore replies after a factory change or unmount. A
+// timer never issues a live request or replaces an active check, and gives
+// way to a check that a person asks for.
 export function useReport<T extends Report>(app:App,op:Operation|null,interval=0){
   const [data,setData]=useState<T|null>(null)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const generation=useRef(0)
-  const active=useRef(false)
+  const active=useRef<'timer'|'person'|null>(null)
   const {call}=app
   const token=app.session?.token
   const hash=app.snapshot?.pool_sha256
   const trusted=app.session?.access.trusted
   const key=JSON.stringify(op)
   const load=useCallback(async(request:Operation,manual=true)=>{
-    if(!trusted||active.current)return
-    const ticket=generation.current
-    active.current=true
+    if(!trusted||active.current==='person'||(active.current&&!manual))return
+    const ticket=++generation.current
+    active.current=manual?'person':'timer'
     if(manual)setBusy(true)
     try{
       const row=await call<T>(request)
@@ -30,12 +31,12 @@ export function useReport<T extends Report>(app:App,op:Operation|null,interval=0
     }catch(err){
       if(ticket===generation.current)setError(err instanceof Error?err.message:String(err))
     }finally{
-      if(ticket===generation.current){active.current=false;setBusy(false)}
+      if(ticket===generation.current){active.current=null;setBusy(false)}
     }
   },[trusted,call,hash])
   useEffect(()=>{
     generation.current++
-    active.current=false
+    active.current=null
     setData(null);setError('');setBusy(false)
     const request=JSON.parse(key) as Operation|null
     if(!request||!trusted)return

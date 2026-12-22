@@ -2,6 +2,26 @@ use super::{
     Graph, LOCAL, Map, Value,
     catalog::{self, Scan},
 };
+use crate::{providers, vault};
+
+/// The model service each well-known key belongs to.
+const KEYS: [(&str, &str); 10] = [
+    ("ANTHROPIC_API_KEY", "anthropic"),
+    ("DEEPSEEK_API_KEY", "deepseek"),
+    ("GEMINI_API_KEY", "gemini"),
+    ("GROK_BUILD_API_KEY", "grok"),
+    ("GROQ_API_KEY", "groq"),
+    ("MISTRAL_API_KEY", "mistral"),
+    ("OPENAI_API_KEY", "openai"),
+    ("OPENROUTER_API_KEY", "openrouter"),
+    ("XAI_API_KEY", "xai"),
+    ("ZAI_CODING_PLAN_KEY", "glm"),
+];
+
+const SCOPES: [(&str, &str, &str); 2] = [
+    ("ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID", "Workspace"),
+    ("OPENAI_API_KEY", "OPENAI_ORGANIZATION_ID", "Organization"),
+];
 
 fn fresh(at: u64, stamp: u64) -> bool {
     at.checked_sub(stamp).is_some_and(|s| s < 86400)
@@ -15,6 +35,14 @@ fn brand(tool: &str) -> &str {
         "grok-bot" => "grok",
         "cursor-cli" => "cursor",
         _ => tool,
+    }
+}
+fn surface(tool: &str) -> &'static str {
+    match tool {
+        "claude-duet" | "grok-bot" => "agent",
+        "ollama" | "lms" | "lm-studio" => "local",
+        "claude-desktop" | "chatgpt" | "codex-app" | "devin-desktop" | "chrome" | "cursor" => "app",
+        _ => "cli",
     }
 }
 fn title(id: &str) -> &str {
@@ -37,6 +65,36 @@ fn title(id: &str) -> &str {
 }
 
 impl Graph {
+    /// Which services this computer has a key for. Only names are looked at.
+    pub(super) fn keys(&mut self) {
+        let kept = vault::names();
+        for (name, provider) in KEYS {
+            let place = if kept.iter().any(|k| k.rsplit('/').next() == Some(name)) {
+                "Kept in the Spool vault"
+            } else if providers::present(name) {
+                "Set where Spool was started"
+            } else {
+                continue;
+            };
+            let id = format!("key:{LOCAL}:{name}");
+            let n = self.add(&id, name, "configured", Some(provider));
+            n.surface = Some("api");
+            n.evidence.push(place.into());
+            // Which bill a call lands on depends on this, not on the key alone.
+            for (key, scope, label) in SCOPES {
+                if key == name {
+                    let set = if providers::present(scope) {
+                        "set"
+                    } else {
+                        "not set"
+                    };
+                    n.evidence.push(format!("{label} {set}"));
+                }
+            }
+            self.link(&id, &format!("host:{LOCAL}"), "available_on");
+        }
+    }
+
     pub(super) fn machines(
         &mut self,
         scans: Map<Scan>,
@@ -139,6 +197,7 @@ impl Graph {
             }
             let tool = format!("tool:{host}:{p}");
             let n = self.add(&tool, title(p), state, Some(p));
+            n.surface = Some(surface(p));
             n.observed_at = Some(s.observed_at);
             if let Some(v) = &row.cli_version {
                 n.evidence.push(format!("CLI {v}"))
@@ -234,6 +293,7 @@ impl Graph {
                     "stale"
                 };
                 let n = self.add(&key, title(name), state, Some(brand(name)));
+                n.surface = Some(surface(name));
                 n.observed_at = time;
                 n.evidence.push(format!("Version {current}"));
                 self.link(&key, &machine, "installed_on");
@@ -253,6 +313,12 @@ impl Graph {
                 continue;
             };
             let platform = source.split('_').next().unwrap_or_default();
+            let surface = match source.split_once('_').map(|s| s.1) {
+                Some("sdks") => "sdk",
+                Some("mcp") => "mcp",
+                Some("plugins") => "plugin",
+                _ => "app",
+            };
             let client = format!("tool:{host}:{platform}");
             let parent = if self.nodes.contains_key(&client) {
                 client
@@ -274,6 +340,7 @@ impl Graph {
                     "detected"
                 };
                 let n = self.add(&id, title(name), state, Some(name));
+                n.surface = Some(surface);
                 n.observed_at = time;
                 n.evidence.push(source.replace('_', " "));
                 if let Some(t) = item["tools"].as_u64() {

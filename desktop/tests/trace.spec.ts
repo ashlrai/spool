@@ -1,12 +1,12 @@
 import { expect, type Page } from '@playwright/test'
 import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { visit } from './app'
 import { createFleet, test } from './native'
 import type { Trace } from '../src/types'
 
 const shot=(page:Page,name:string)=>process.env.SPOOL_TEST_SHOTS?
   page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,name+'.png')}):Promise.resolve()
-const go=(page:Page,name:string)=>page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name,exact:true}).click()
 const flag=(root:string,...names:string[])=>names.forEach(name=>writeFileSync(join(root,name),''))
 const fits=(page:Page,selector:string)=>page.locator(selector).evaluate(el=>el.scrollWidth<=el.clientWidth)
 
@@ -16,7 +16,7 @@ test('a call opens from Live step by step, and grows while it runs',async({page,
   native.cli('queue','add','mission.json','--id','held-job')
   const {token}=await native.trust()
   await native.load(page)
-  await go(page,'Live')
+  await visit(page,'Live')
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await expect.poll(()=>existsSync(join(native.root,'holding'))).toBe(true)
   await page.locator('.lanePlot .call.working').click()
@@ -90,7 +90,7 @@ test('a worker that tells nothing is timed as a whole, and says so',async({page,
   const {token}=await native.trust()
   await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await native.load(page)
-  await go(page,'Work queue')
+  await visit(page,'Queue')
   await page.locator('table.jobs button',{hasText:'quiet-job'}).click()
   const dialog=page.getByRole('dialog')
   await dialog.getByRole('button',{name:'Trace'}).click()
@@ -106,7 +106,7 @@ test('Analytics shows where the time went and what was done again, down to the r
   const {token}=await native.trust()
   await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await native.load(page)
-  await go(page,'Analytics')
+  await visit(page,'Analytics')
   const spent=page.locator('.timeSpent')
   await expect(spent.getByRole('heading',{name:'Where time goes'})).toBeVisible()
   await expect(spent.locator('.spentPanel>.splitList')).toContainText(/Thinking\d+ ms/)

@@ -403,6 +403,10 @@ pub(crate) fn attach(pool: &Pool, state: &Path, graph: &mut Graph, at: u64) -> R
             a.id.clone()
         };
         let n = graph.add(&id, &label, status, Some(&a.provider));
+        // Workers, the leader and the person are shown as what they are.
+        if a.worker.is_none() && !matches!(a.role.as_str(), "human" | "leader") {
+            n.surface = Some("agent");
+        }
         n.observed_at = visible.map(|r| r.observed_at);
         n.evidence.push(format!("Role · {}", a.role));
         let pending = team

@@ -1,18 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, Cpu, Network, Cable, RefreshCcwDot, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FileDiff, FolderOpen, Gauge, GitFork, GitPullRequest, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, Users, X, type LucideIcon } from 'lucide-react'
-import { displayName, elapsed, nextStatus, views } from './model'
-import type { Page } from './types'
+import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, House, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon } from 'lucide-react'
+import { currentJobs, displayName, elapsed, needsYou, nextStatus, views } from './model'
 import { useSpool, type App } from './useSpool'
 import { Wordmark } from './Spools'
 import { FleetView, UsageView } from './FleetView'
-import { Agents, Community, Overview, Work } from './Overview'
+import { Community, Home, Work } from './Overview'
+import { Resources, Routes, Together } from './Resources'
 import { Leader } from './Leader'
 import { Live } from './Live'
 import { Improve } from './Improve'
 import { Sheets } from './Sheets'
 import { Customize } from './Customize'
-import { useLayout, type LayoutState } from './layout'
+import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
 import { Mode } from './Mode'
 import { Dot, IconButton, Kbd, Mark, Spin, Workers } from './ui'
 import './style.css'
@@ -28,40 +28,48 @@ import './providers.css'
 import './team.css'
 import './Updates.css'
 
-const destinations:[Page,LucideIcon][]=[['overview',Boxes],['live',Activity],['queue',ListTodo],['agents',Users],['usage',Gauge],['changes',FileDiff],['improve',GitPullRequest],['analytics',ChartNoAxesCombined],['compute',Cpu],['models',Network],['integrations',Cable],['updates',RefreshCcwDot],['community',GitFork]]
-const icons=Object.fromEntries(destinations) as Record<Page,LucideIcon>
+const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:ListTodo,resources:Boxes,insights:ChartNoAxesCombined}
 function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:()=>void}){
-  const {nav}=state.layout
-  // A hidden page opened from search still shows where you are.
-  const shown=nav.order.filter(id=>!nav.hidden.includes(id)||id===app.page)
-  const q=app.snapshot?.queue
+  const {nav}=state.layout,here=placeOf(app.page),s=app.snapshot,q=s?.queue,updates=s?.updates??0
+  // A hidden place opened from search still shows where you are.
+  const shown=nav.order.filter(id=>!nav.hidden.includes(id)||id===here)
+  const waiting=s?needsYou(s):{jobs:0,signIn:[]},calls=s?currentJobs(s).filter(j=>j.calling).length:0
+  const counts:Partial<Record<Place,[number,string]>>={home:[waiting.jobs+waiting.signIn.length,' for you to settle'],live:[calls,' on a call now'],work:[q?.counts.queued??0,' queued']}
+  const tools:[string,LucideIcon,()=>void][]=[
+    ['Switch theme',app.theme==='light'?Moon:Sun,()=>app.setTheme(app.theme==='light'?state.layout.night:'light')],
+    ['Phone',Smartphone,()=>{if(app.requireTrust())app.open({type:'phone'})}],
+    ['Customize',SlidersHorizontal,customize],
+    ['Settings'+(updates?', '+updates+(updates===1?' update':' updates')+' waiting':''),Settings2,()=>app.open({type:'access'})],
+  ]
   return <nav className="rail" aria-label="Factory">
     <div className="brand"><Mark size={28}/><strong><Wordmark working={!!q?.consumer_active&&!!q.counts.running}/></strong></div>
     <button className="workspace" onClick={()=>app.open({type:'factory'})} aria-label="Switch factory" title={app.session?.file}>
       <Layers3 size={17}/><b>{app.session?displayName(app.session):'Open factory'}</b><ChevronsUpDown size={14}/></button>
     <button className="railLink command" aria-label="Search and commands" onClick={()=>app.open({type:'command'})}><Search size={17}/><span>Search</span><Kbd command>K</Kbd></button>
     <div className="navList">
-      {shown.map(id=>{const Icon=icons[id];return <button className="railLink" key={id} onClick={()=>app.navigate(id)}
-        aria-label={views[id]} aria-current={app.page===id?'page':undefined} title={views[id]}>
-        <Icon size={17}/><span>{views[id]}</span>
-        {id==='queue'&&!!q?.counts.queued&&<span className="badge">{q.counts.queued}</span>}
+      {shown.map(id=>{const Icon=placeIcons[id],[n,what]=counts[id]??[0,''];return <button className="railLink" key={id} onClick={()=>app.navigate(tabsOf(state.layout,id)[0])}
+        aria-label={places[id]} aria-current={here===id?'page':undefined} title={n?places[id]+', '+n+what:places[id]}>
+        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' warn':'')}>{n}</span>}
       </button>})}
     </div>
     <div className="push"/>
-    <button className="railLink" title="Switch theme" aria-label="Switch theme" onClick={()=>app.setTheme(app.theme==='light'?state.layout.night:'light')}>
-      {app.theme==='light'?<Moon size={17}/>:<Sun size={17}/>}<span>{app.theme==='light'?'Dark mode':'Light mode'}</span></button>
-    <button className="railLink" aria-label="Phone" title="Phone" onClick={()=>{if(app.requireTrust())app.open({type:'phone'})}}><Smartphone size={17}/><span>Phone</span></button>
-    <button className="railLink" id="customize" aria-label="Customize" title="Customize" onClick={customize}><SlidersHorizontal size={17}/><span>Customize</span></button>
-    <button className="railLink" aria-label="Settings" title="Settings" onClick={()=>app.open({type:'access'})}><Settings2 size={17}/><span>Settings</span></button>
+    <div className="railTools">{tools.map(([name,Icon,run],i)=>
+      <button key={i} className="iconButton" id={i===2?'customize':undefined} aria-label={name} onClick={run}><Icon size={17}/>{i===3&&updates>0&&<Dot tone="blue"/>}</button>)}</div>
     <Mode app={app}/>
   </nav>
 }
+function Tabs({app,state}:{app:App;state:LayoutState}){
+  const place=placeOf(app.page),tabs=place?tabsOf(state.layout,place,app.page):[]
+  if(!place||tabs.length<2)return null
+  return <nav className="tabs" aria-label={places[place]}>{tabs.map(id=>
+    <button key={id} aria-current={id===app.page?'page':undefined} onClick={()=>app.navigate(id)}>{views[id]}</button>)}</nav>
+}
 function Topbar({app,state}:{app:App;state:LayoutState}){
-  const s=app.snapshot
+  const s=app.snapshot,place=placeOf(app.page)
   const active=app.working||!!s?.queue.consumer_active
   return <header className="topbar">
     <span className="railToggle"><IconButton icon={PanelLeft} text={state.mini?'Expand sidebar':'Collapse sidebar'} run={state.toggleRail}/></span>
-    <h2>{views[app.page]}</h2>
+    <h2>{place?places[place]:views[app.page]}</h2>
     {s&&<span className="systemState" title={'Ledger checked '+elapsed(s.as_of,app.now)}>
       <Dot tone={active?'good':s.queue.paused?'warn':'dim'}/>{nextStatus(s)}</span>}
     <span className="push"/>
@@ -97,7 +105,9 @@ function Content({app,state,customize}:{app:App;state:LayoutState;customize:()=>
   if(!app.snapshot)return app.readError?<div className="view"><h2>Open a working pool</h2><p>{app.readError}</p><button className="btn" onClick={app.choose}>Open pool</button></div>:<Spin text="Reading fleet…"/>
   switch(app.page){
     case 'live':return <Live key={app.session!.token} app={app}/>
-    case 'agents':return <Agents app={app}/>
+    case 'agents':return <Resources key={app.session!.token} app={app} state={state}/>
+    case 'routes':return <Routes app={app}/>
+    case 'memory':case 'network':return <Together app={app}/>
     case 'queue':return <Work key="queue" app={app}/>
     case 'usage':return <UsageView key={app.session?.token} app={app}/>
     case 'analytics':case 'compute':case 'integrations':case 'models':case 'updates':
@@ -106,7 +116,7 @@ function Content({app,state,customize}:{app:App;state:LayoutState;customize:()=>
     case 'improve':return <Improve key={app.session!.token} app={app}/>
     default:{
       const {order,hidden}=state.layout.overview
-      return <Overview app={app} panels={order.filter(id=>!hidden.includes(id))} customize={customize}/>
+      return <Home app={app} panels={order.filter(id=>!hidden.includes(id))} customize={customize}/>
     }
   }
 }
@@ -130,7 +140,7 @@ function Desktop(){
       else if(key==='n'){e.preventDefault();if(app.requireTrust())app.open({type:'add'})}
       else if(key===','){e.preventDefault();app.open({type:'access'})}
       else if(key==='r'){e.preventDefault();void app.pull(true)}
-      else if(/^[0-9]$/.test(key)){e.preventDefault();app.navigate(destinations[(Number(key)||10)-1][0])}
+      else if(/^[0-9]$/.test(key)){e.preventDefault();app.navigate(numbered[(Number(key)||10)-1])}
     }
     window.addEventListener('keydown',keyboard);return()=>window.removeEventListener('keydown',keyboard)
   },[app,state])
@@ -143,6 +153,7 @@ function Desktop(){
         <Navigation app={app} state={state} customize={customize}/>
         <div className="workbench"><Topbar app={app} state={state}/>
           {app.readError&&<button className="noticeRow warn" onClick={app.choose}>{app.readError} Choose pool <ArrowRight size={15}/></button>}
+          <Tabs app={app} state={state}/>
           <main ref={main}><Content app={app} state={state} customize={customize}/></main>
         </div>
         {app.panel&&<><button className="panelBackdrop" aria-label="Dismiss leader" onClick={()=>app.setPanel(false)}/><Leader key={app.session.token} app={app} state={state}/></>}

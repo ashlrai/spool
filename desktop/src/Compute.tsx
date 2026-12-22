@@ -1,6 +1,7 @@
 import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { Activity, AlertCircle, ArrowLeftRight, Cpu, HardDrive, MemoryStick, RefreshCw, Settings2 } from 'lucide-react'
 import { absolute, agentColor, elapsed, pretty, workerName, workerState } from './model'
+import { hostName } from './names'
 import { bytes, Storage } from './Storage'
 import { Dot, Empty, Host, WorkerLabel } from './ui'
 import type { Snapshot } from './types'
@@ -48,7 +49,6 @@ function value(s:ComputeSample|null,id:Metric){
   if(n==null)return '—'
   return id==='cpu'?number.format(n/100)+'%':bytes(n)
 }
-function machineName(id:string){return id==='local'?'This computer':id}
 function history(m:Machine){
   const samples=new Map(m.trend.map(s=>[s.observed_at,s]))
   if(m.sample)samples.set(m.sample.observed_at,m.sample)
@@ -251,11 +251,11 @@ export function Compute({app,data,snapshot,busy,onRefresh,onWorker,onSettings,mo
           const status=state(m,now)
           const s=m.sample
           return <button key={id} className="computeGrid computeMachine" aria-pressed={selected.id===id}
-            aria-label={[machineName(id),status.label,...tracks.map(t=>t.label+' '+value(s,t.id))].join(', ')}
+            aria-label={[hostName(id),status.label,...tracks.map(t=>t.label+' '+value(s,t.id))].join(', ')}
             onClick={()=>setFocus(id)}>
-            <span className="computeIdentity" title={machineName(id)}>
+            <span className="computeIdentity" title={hostName(id)}>
               <Host name={id==='local'?null:id}/>
-              <small>{s?systems[s.platform]+', '+s.cpu_threads+' threads':m.workers.length+' workers'}</small>
+              <small>{s?systems[s.platform]+', '+s.cpu_threads+' threads':m.workers.length+(m.workers.length===1?' worker':' workers')}</small>
             </span>
             {tracks.map(t=><FleetMetric key={t.id} rows={rows} id={t.id} sample={s}/>)}
             <span className="computeHealth">
@@ -265,8 +265,8 @@ export function Compute({app,data,snapshot,busy,onRefresh,onWorker,onSettings,mo
           </button>
         })}
       </section>
-      <section className="computeDetail" key={snapshot.pool_sha256+selected.id} aria-label={machineName(selected.id)+' details'}>
-        <div className="sectionHead"><h2 title={machineName(selected.id)}>{machineName(selected.id)}</h2>
+      <section className="computeDetail" key={snapshot.pool_sha256+selected.id} aria-label={hostName(selected.id)+' details'}>
+        <div className="sectionHead"><h2 title={hostName(selected.id)}>{hostName(selected.id)}</h2>
           <span className="secondary">Machine history</span>
         </div>
         {selected.m.scan_failed&&<p className="computeWarning" role="status"><AlertCircle size={15}/>

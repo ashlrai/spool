@@ -20,6 +20,10 @@ spool trace another
 ```
 
 The default pool is `pool.json`. Pass `--pool PATH` to select another.
+`spool pool --off WORKER` gives a worker no new calls and `--on WORKER` gives
+it calls again. A call that already runs finishes. The choice is kept in the
+state folder, so the pool file does not change. A worker that the pool file
+disables can only be enabled there.
 Normal output is one JSON object. Trace emits one JSON object per event, and
 each `dispatch` has its [calls and their steps](live.md#follow-a-call-step-by-step).
 `usage --watch` emits one object per poll. Add `--table` for text output.
