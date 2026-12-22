@@ -20,8 +20,8 @@ const ASK_AGAIN: u64 = 3600;
 /// A project without checks on GitHub is merged on the strength of its own.
 const NO_CHECKS_AFTER: u64 = 120;
 /// GitHub stops its own checks after six hours. What has not ended by then
-/// belongs to a service that never answers, and holds nothing up.
-const LOST_AFTER: u64 = 6 * 3600;
+/// belongs to a service that never answers, and somebody should know.
+const LATE_AFTER: u64 = 6 * 3600;
 const THEN_MS: u64 = 3 * 3_600_000;
 
 /// Deliver accepted changes without asking anyone. Off unless you add it.
@@ -463,11 +463,16 @@ impl Hub<'_> {
         // What failed before may have been run again.
         d.stage = Stage::Checking;
         d.why = None;
-        let (open, limit) = match checks.as_slice() {
-            [] => (true, NO_CHECKS_AFTER),
-            all => (all.iter().copied().any(running), LOST_AFTER),
-        };
-        if open && store::now() < d.at + limit {
+        if let Some(open) = checks.iter().find(|&&c| running(c)) {
+            if store::now() >= d.at + LATE_AFTER {
+                d.why = Some(format!(
+                    "{} has not answered. Name it in `ignore` if nothing depends on it.",
+                    named(open)
+                ));
+            }
+            return Ok(None);
+        }
+        if checks.is_empty() && store::now() < d.at + NO_CHECKS_AFTER {
             return Ok(None);
         }
         // Only the exact commit whose checks were read here.

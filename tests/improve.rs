@@ -695,12 +695,18 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     f.pass();
     f.pass();
     assert_eq!(calls("\"merge\""), 0);
-    // One that never answers holds nothing up after six hours.
+    // After six hours it says which one never answered. It still waits,
+    // until somebody says that nothing depends on it.
     let progress = root.join(".spool/improve/main/progress.json");
     let mut old: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
     let sent = old["delivery"]["at"].as_u64().unwrap();
     old["delivery"]["at"] = json!(sent - 6 * 3600);
     fs::write(&progress, old.to_string()).unwrap();
+    let why = f.pass()["delivery"]["why"].to_string();
+    assert!(why.contains("A reviewer has not answered"), "{why}");
+    assert_eq!(calls("\"merge\""), 0);
+    let ship = json!({"every_minutes":0,"then":["sh","-c",release],"ignore":["A reviewer"]});
+    f.program(json!({"ship":ship}));
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let done = loop {
         let done = f.pass();
