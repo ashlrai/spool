@@ -167,6 +167,7 @@ def setup(worker_sha256, expected, payload_hex):
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:
+                require(os.access(".", os.W_OK, dir_fd=root))
                 return "missing", None, None
             unchanged(expected == "absent")
             os.mkdir(FOLDER, mode=0o700, dir_fd=root)
@@ -192,6 +193,8 @@ def setup(worker_sha256, expected, payload_hex):
         old = digest(previous[1]) if previous else None
         if not install:
             status = "missing" if not old else "current" if old == worker_sha256 else "different"
+            # Never offer a write that the folder would refuse.
+            require(status == "current" or os.access(".", os.W_OK, dir_fd=folder))
             if status == "different":
                 saved = read(folder, f".worker-{old}.bak")
                 if saved is not None and saved[1] != previous[1]:
