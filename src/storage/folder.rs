@@ -131,7 +131,7 @@ mod tests {
         let told = here.path().join("told");
         let make = format!(
             r#"set -e; cd "$TMPDIR"; mkdir -p deep/er; echo x > deep/er/file
-            printf '%s\n' "$TMPDIR" "$(mktemp)" "$(mktemp -d)" "$(mktemp -dqt mine)" > '{}'"#,
+            printf '%s\n' "$TMPDIR" "$(mktemp)" "$(mktemp -d)" "$(mktemp -dqt mine.XXXXXX)" > '{}'"#,
             told.display()
         );
         for (rest, seconds, fine) in [
