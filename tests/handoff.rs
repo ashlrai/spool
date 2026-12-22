@@ -281,6 +281,30 @@ fn an_attempt_without_an_answer_does_not_hide_a_repeated_edit() {
 }
 
 #[test]
+fn an_attempt_without_an_answer_does_not_hide_a_consecutive_repeat() {
+    let mut f = Fixture::repeated_solo();
+    f.mission["attempts"] = json!(7);
+    f.mission["budget"] = json!(8);
+    let root = f.dir.path();
+    // Step 5 has no usable answer between two identical failures by primary.
+    fs::write(
+        root.join("primary"),
+        "each repeat repeat repeat edit repeat repeat",
+    )
+    .unwrap();
+    fs::write(root.join("backup"), "each repeat edit solo").unwrap();
+    let out = f.run(0);
+    assert_eq!(out["status"], "verified");
+    assert_eq!(out["writer"], "backup");
+    assert_eq!(out["units"], 8);
+    assert_eq!(f.resume(0), out);
+    assert_eq!(
+        f.calls(),
+        "primary\nprimary\nbackup\nprimary\nprimary\nbackup\nprimary\nbackup\n"
+    );
+}
+
+#[test]
 fn a_repeat_with_no_fresh_writer_falls_back_to_the_original_route() {
     let mut f = Fixture::repeated_solo();
     f.mission["attempts"] = json!(4);

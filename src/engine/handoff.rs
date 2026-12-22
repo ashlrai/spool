@@ -83,6 +83,7 @@ fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'
     let Some(last) = (1..step).rev().find(|&n| failed(n).is_some()) else {
         return Ok(None);
     };
+    let previous = (1..last).rev().find(|&n| failed(n).is_some());
     let (Some(digest), Some((latest, _))) = (failed(last), saved_writer(rec, last)?) else {
         return Ok(None);
     };
@@ -94,7 +95,7 @@ fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'
             && let Some((writer, _)) = saved_writer(rec, n)?
         {
             repeated |= !writers.insert(writer);
-            consecutive |= n == last - 1 && writer == latest;
+            consecutive |= Some(n) == previous && writer == latest;
         }
     }
     Ok(repeated.then_some(RepeatedSnapshot {
