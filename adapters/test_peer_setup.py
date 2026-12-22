@@ -1,0 +1,228 @@
+"""Exercise the embedded installer using only disposable home directories."""
+
+from contextlib import redirect_stdout
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import peer_setup as peer
+
+OLD = b"raise RuntimeError('never execute the prior worker')\n"
+NEW = b"raise RuntimeError('never execute the new worker')\n"
+BEFORE = hashlib.sha256(OLD).hexdigest()
+AFTER = hashlib.sha256(NEW).hexdigest()
+PAYLOAD = NEW.hex()
+
+
+@unittest.skipUnless(sys.platform in ("linux", "darwin"), "POSIX SSH peers")
+class PeerSetupTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        self.folder = self.home / "spool-home"
+        self.worker = self.folder / "worker.py"
+        self.backup = self.folder / f".worker-{BEFORE}.bak"
+        env = patch.dict(os.environ, {"HOME": str(self.home)}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def call(self, status, expected=None, payload=None, *, current=None, backup=None, sha=AFTER):
+        stream = io.StringIO()
+        with redirect_stdout(stream):
+            peer.main(sha, expected, payload)
+        self.assertEqual(json.loads(stream.getvalue()), dict(
+            version=1, status=status, installed_sha256=current, backup_sha256=backup))
+
+    def prior(self):
+        self.folder.mkdir(mode=0o700)
+        self.worker.write_bytes(OLD)
+        self.worker.chmod(0o755)
+
+    def test_embedded_protocol_inert_source_and_real_payload(self):
+        source = Path(peer.__file__).read_text(encoding="utf-8")
+        data = Path(peer.__file__).with_name("worker.py").read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+
+        def run(line):
+            child = subprocess.run([sys.executable, "-I", "-S", "-"], input=source + "\n" + line,
+                                   capture_output=True, text=True, timeout=10, cwd=self.home, check=True)
+            self.assertEqual(child.stderr, "")
+            return child.stdout
+
+        self.assertEqual(run(""), "")
+        self.assertEqual(list(self.home.iterdir()), [])
+        result = json.loads(run(f"main({sha!r}, 'absent', {data.hex()!r})"))
+        self.assertEqual(result, dict(version=1, status="installed", installed_sha256=sha, backup_sha256=None))
+        self.assertEqual(self.worker.read_bytes(), data)
+        self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.worker.stat().st_mode), 0o600)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
+    def test_read_only_checks_and_exact_upgrade(self):
+        self.call("missing")
+        self.call("changed", BEFORE, PAYLOAD)
+        self.assertFalse(self.folder.exists())
+        self.prior()
+        self.call("different", current=BEFORE)
+        self.call("changed", "absent", PAYLOAD)
+        self.call("changed", "f" * 64, PAYLOAD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.call("current", current=AFTER)
+        self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+        for path in (self.worker, self.backup):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(path.stat().st_nlink, 1)
+
+    def test_malformed_requests_never_create_directories(self):
+        for expected, payload in (("absent", None), (None, PAYLOAD), ("absent", OLD.hex()),
+                                  ("absent", "00 11"), ("absent", "xyz"), ("absent", ""),
+                                  ("absent", "ff" * (peer.LIMIT + 1)), ("../", PAYLOAD),
+                                  (1, PAYLOAD), (BEFORE, 1), (BEFORE.upper(), PAYLOAD)):
+            self.call("unsafe", expected, payload)
+        for sha in ("", "!", AFTER.upper(), AFTER + "\n", None):
+            self.call("unsafe", sha=sha)
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_directory_guards_and_lock(self):
+        import fcntl
+        self.folder.symlink_to(self.home)
+        self.call("unsafe")
+        self.call("unsafe", "absent", PAYLOAD)
+        self.folder.unlink()
+        self.folder.mkdir()
+        self.call("missing")
+        for path in (self.home, self.folder):
+            path.chmod(0o777)
+            self.call("unsafe", "absent", PAYLOAD)
+            path.chmod(0o700)
+        with patch.object(os, "geteuid", return_value=os.geteuid() + 1):
+            self.call("unsafe")
+        fd = os.open(self.folder, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.call("changed", "absent", PAYLOAD)
+        finally:
+            os.close(fd)
+        self.assertFalse(self.worker.exists())
+
+    def test_special_files_links_permissions_and_sizes(self):
+        self.prior()
+        for mode in (0o620, 0o602, 0o4600, 0o200):
+            self.worker.chmod(mode)
+            self.call("unsafe")
+        self.worker.chmod(0o600)
+        for data in (b"", b"!" * (peer.LIMIT + 1)):
+            self.worker.write_bytes(data)
+            self.call("unsafe")
+        self.worker.write_bytes(OLD)
+        other = self.home / "unrelated"
+        os.link(self.worker, other)
+        self.call("unsafe", BEFORE, PAYLOAD)
+        self.worker.unlink()
+        self.worker.symlink_to(other)
+        self.call("unsafe", BEFORE, PAYLOAD)
+        self.worker.unlink()
+        os.mkfifo(self.worker)
+        self.call("unsafe")
+        self.worker.unlink()
+        self.worker.mkdir()
+        self.call("unsafe")
+        self.assertEqual(other.read_bytes(), OLD)
+        self.assertFalse(self.backup.exists())
+
+    def test_conflicting_backup_is_never_overwritten(self):
+        self.prior()
+        self.backup.write_bytes(b"existing")
+        self.call("unsafe")
+        self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(self.backup.read_bytes(), b"existing")
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
+    def test_changed_directory_does_not_redirect_or_leave_an_install(self):
+        self.folder.mkdir()
+        displaced = self.home / "displaced"
+        original = peer.move
+
+        def race(fd, src, dest, exchange):
+            if dest == "worker.py":
+                self.folder.rename(displaced)
+                self.folder.mkdir()
+                self.worker.write_bytes(b"unrelated")
+            original(fd, src, dest, exchange)
+
+        with patch.object(peer, "move", race):
+            self.call("changed", "absent", PAYLOAD)
+        self.assertEqual(list(displaced.iterdir()), [])
+        self.assertEqual(self.worker.read_bytes(), b"unrelated")
+
+    def test_backup_changed_during_upgrade_restores_original(self):
+        self.prior()
+        original = peer.move
+
+        def race(fd, src, dest, exchange):
+            original(fd, src, dest, exchange)
+            if dest == "worker.py":
+                self.backup.write_bytes(b"concurrent")
+
+        with patch.object(peer, "move", race):
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), b"concurrent")
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
+    def test_racing_creation_and_last_instant_swap_preserve_other_writer(self):
+        self.folder.mkdir()
+        original = peer.move
+
+        def race(fd, src, dest, exchange):
+            if dest == "worker.py":
+                self.worker.write_bytes(b"concurrent")
+            original(fd, src, dest, exchange)
+
+        with patch.object(peer, "move", race):
+            self.call("changed", "absent", PAYLOAD)
+            self.assertEqual(self.worker.read_bytes(), b"concurrent")
+            self.worker.write_bytes(OLD)
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), b"concurrent")
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
+    def test_readback_failure_rolls_back_and_retains_recovery_copy(self):
+        self.prior()
+        original = peer.read
+
+        def readback(fd, name):
+            value = original(fd, name)
+            if name == "worker.py" and value[1] == NEW:
+                raise OSError("private diagnostic")
+            return value
+
+        with patch.object(peer, "read", readback):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(stat.S_IMODE(self.worker.stat().st_mode), 0o755)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
+    def test_stage_write_failure_leaves_old_worker(self):
+        self.prior()
+        with patch.object(os, "fsync", side_effect=OSError("private diagnostic")):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])

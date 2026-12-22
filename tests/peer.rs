@@ -1,0 +1,208 @@
+//! Real CLI, with a disposable local interpreter in place of SSH. No agent,
+//! external account, remote host or model is contacted by these tests.
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+const ALIAS: &str = "reader.invalid";
+const PRIVATE: &str = "private-fixture-model";
+
+fn invoke(root: &Path, args: &[&str], success: bool) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+    cmd.current_dir(root)
+        .args(args)
+        .env("HOME", root.join("remote"))
+        .env("SPOOL_SLACK_TOKEN", PRIVATE)
+        .env("ANTHROPIC_API_KEY", PRIVATE);
+    #[cfg(unix)]
+    {
+        let path = std::env::var_os("PATH").unwrap();
+        cmd.env(
+            "PATH",
+            std::env::join_paths(
+                std::iter::once(root.to_owned()).chain(std::env::split_paths(&path)),
+            )
+            .unwrap(),
+        );
+    }
+    let out = cmd.output().unwrap();
+    assert_eq!(
+        out.status.success(),
+        success,
+        "{args:?} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if !success {
+        return Value::Null;
+    }
+    let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+    if args.contains(&"peer") {
+        assert!(!data.to_string().contains(PRIVATE));
+    }
+    data
+}
+
+fn fixture() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("remote")).unwrap();
+    invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--model",
+            "org/writer:7b",
+            "--peer",
+            &format!("{ALIAS}={PRIVATE}"),
+            "--peer",
+            "second.invalid=org/reader:7b",
+        ],
+        true,
+    );
+    tmp
+}
+
+fn peer(root: &Path, extra: &[&str]) -> Value {
+    let mut args = vec!["--pool", "kit/pool.json", "peer", "--host", ALIAS];
+    args.extend_from_slice(extra);
+    invoke(root, &args, true)
+}
+
+#[test]
+fn planning_is_offline_and_never_selects_local_disabled_or_custom_commands() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let planned = peer(root, &[]);
+    assert_eq!(planned["status"], "planned");
+    assert_eq!(planned["workers"], json!(["peer-1"]));
+    assert!(planned["review_sha256"].is_null());
+    for h in ["local", "LOCAL", "unknown.invalid", "--host"] {
+        invoke(
+            root,
+            &["--pool", "kit/pool.json", "peer", "--host", h],
+            false,
+        );
+    }
+    for opts in [
+        &["--install"][..],
+        &["--expect", "no"],
+        &["--expect-pool", "bad"],
+    ] {
+        invoke(
+            root,
+            &[
+                &["--pool", "kit/pool.json", "peer", "--host", ALIAS][..],
+                opts,
+            ]
+            .concat(),
+            false,
+        );
+    }
+    let path = root.join("kit/pool.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    data["resources"]["peer-1"]["command"][2] = json!("spool-home/custom/worker.py");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert_eq!(peer(root, &[])["status"], "custom");
+    data["resources"]["peer-1"]["disabled"] = json!(true);
+    fs::write(path, serde_json::to_vec(&data).unwrap()).unwrap();
+    invoke(
+        root,
+        &["--pool", "kit/pool.json", "peer", "--host", ALIAS],
+        false,
+    );
+    assert!(!root.join("remote/spool-home").exists());
+}
+
+#[cfg(unix)]
+fn fake_ssh(root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let ssh = root.join("ssh");
+    fs::write(&ssh,r#"#!/usr/bin/env python3
+from pathlib import Path
+import os,subprocess,sys
+data=sys.stdin.buffer.read()
+assert b'private-fixture-model' not in data
+assert 'private-fixture-model' not in str(os.environ)
+assert '-oBatchMode=yes' in sys.argv and '-oForwardAgent=no' in sys.argv
+assert '-oStrictHostKeyChecking=yes' in sys.argv
+assert sys.argv[-3:-1]==['--','reader.invalid']
+assert 'python3 -I -S -' in sys.argv[-1]
+home=Path.home()
+write=not data.rstrip().endswith(b'None, None)')
+with (home/'events').open('a') as f:
+    f.write('write\n' if write else 'inspect\n')
+result=subprocess.run([sys.executable,'-I','-S','-'],cwd=home,input=data,capture_output=True,timeout=10)
+if not (write and (home/'interrupt').exists()):
+    sys.stdout.buffer.write(result.stdout)
+sys.exit(result.returncode)
+"#).unwrap();
+    fs::set_permissions(ssh, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_reviewed_public_worker_is_sent_and_a_lost_receipt_cannot_repeat_a_write() {
+    for interrupt in [false, true] {
+        let tmp = fixture();
+        let root = tmp.path();
+        fake_ssh(root);
+        let home = root.join("remote");
+        let events = || fs::read_to_string(home.join("events")).unwrap();
+        let check = peer(root, &["--check"]);
+        assert_eq!(check["status"], "missing");
+        assert!(!home.join("spool-home").exists());
+        let digest = check["review_sha256"].as_str().unwrap();
+        let install = |hash: &str| peer(root, &["--install", "--expect", hash]);
+        assert_eq!(install(&"b".repeat(64))["status"], "changed");
+        assert!(!events().contains("write"));
+        if interrupt {
+            fs::write(home.join("interrupt"), "").unwrap();
+        }
+        let installed = install(digest);
+        assert_eq!(
+            installed["status"],
+            if interrupt {
+                "unconfirmed"
+            } else {
+                "installed"
+            }
+        );
+        assert!(installed["review_sha256"].is_null());
+        assert_eq!(install(digest)["status"], "changed");
+        assert_eq!(events().lines().filter(|s| s == &"write").count(), 1);
+        let after = peer(root, &["--check"]);
+        assert_eq!(after["status"], "current");
+        assert_eq!(after["installed_sha256"], check["worker_sha256"]);
+        assert!(after["review_sha256"].is_null());
+        assert_eq!(
+            fs::read(home.join("spool-home/worker.py")).unwrap(),
+            include_bytes!("../adapters/worker.py")
+        );
+        assert_eq!(fs::read_dir(home.join("spool-home")).unwrap().count(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_different_script_cannot_be_automatically_replaced() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    let check = peer(root, &["--check"]);
+    let digest = check["review_sha256"].as_str().unwrap();
+    let dir = root.join("remote/spool-home");
+    fs::create_dir(&dir).unwrap();
+    let worker = dir.join("worker.py");
+    fs::write(&worker, PRIVATE).unwrap();
+    let changed = peer(root, &["--install", "--expect", digest]);
+    assert_eq!(changed["status"], "changed");
+    let custom = peer(root, &["--check"]);
+    assert_eq!(custom["status"], "unmanaged");
+    assert!(custom["review_sha256"].is_null());
+    assert_eq!(fs::read_to_string(worker).unwrap(), PRIVATE);
+    assert!(
+        !fs::read_to_string(root.join("remote/events"))
+            .unwrap()
+            .contains("write")
+    );
+}

@@ -2,6 +2,8 @@ import { expect, test, type Page } from '@playwright/test'
 import type { AccessReport } from '../src/AccessMatrix'
 import type { Operation, Setup, Snapshot, StarterProvider } from '../src/types'
 
+type PeerRequest=Extract<Operation,{op:'peerSetup'}>
+
 function machines(now:number,hash:string):AccessReport{
   const signed=(ok:boolean,...workers:string[])=>({state:ok?'signed_in':'signed_out',evidence:'status',workers} as const)
   const unsupported={state:'unknown',evidence:'unsupported',workers:[] as string[]} as const
@@ -43,6 +45,7 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
     report.machines.local.providers[starter]={state:'signed_in',evidence:'status',workers:[]}
   }
   const creation:{setup?:Setup;failed?:boolean}={}
+  const peer:{reply?:(request:PeerRequest)=>unknown}={}
   const calls:Operation[]=[]
   const errors:string[]=[]
   const clipboard={blocked:false,copies:[] as string[]}
@@ -64,6 +67,7 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
       if(creation.failed)throw Error('Check failed')
       return report
     }
+    if(r.op==='peerSetup'&&peer.reply)return peer.reply(r)
     if(r.op==='create')return creation.setup??null
     if(r.op==='firstMission')return null
     errors.push(r.op);return null
@@ -86,7 +90,7 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
     await expect(view.getByRole('table')).toBeVisible()
     expect(calls).toEqual([{op:'integrations',refresh:false},{op:'accessReport',refresh:false}])
   }
-  return {report,calls,errors,view,button,details,clipboard,creation}
+  return {report,calls,errors,view,button,details,clipboard,creation,snapshot,peer}
 }
 
 test('compare CLI status and inspect only workers bound to a matching signed-in host',async({page})=>{
@@ -139,6 +143,7 @@ test('failed, stale and ambiguous data do not qualify a route even if a cached w
 test('local-only sessions hide peer readings and workers even if peer metadata arrives',async({page})=>{
   const {view,button,details,errors}=await signs(page,false)
   await expect(view.getByRole('columnheader')).toHaveCount(2)
+  await expect(view.getByLabel('SSH peer')).toHaveCount(0)
   await button('Devin · This computer · Signed out').click()
   await expect(details.getByRole('button',{name:/^Inspect /})).toHaveCount(0)
   await expect(details).toContainText('devin auth login')
@@ -274,6 +279,7 @@ for(const [id,label,profile] of [
   test('local '+label+' sign-in can start separate tracking without granting worker access',async({page})=>{
     if(id==='agy')await page.setViewportSize({width:730,height:600})
     const {calls,errors,button}=await signs(page,true,true,id)
+    await expect(page.getByLabel('SSH peer')).toHaveCount(0)
     await button(label+' · This computer · Signed in').click()
     await button('Create factory with '+label).click()
     const dialog=page.getByRole('dialog')
@@ -387,3 +393,189 @@ for(const mode of ['empty','tracking','local'] as const){
     expect(errors).toEqual([])
   })
 }
+
+const bundleHash='c'.repeat(64),oldHash='d'.repeat(64),reviewHash='e'.repeat(64)
+function peerReport(r:PeerRequest,status:string){
+  return {version:1,host:r.host,pool_sha256:r.poolSha256,status,worker_sha256:bundleHash,
+    workers:status==='custom'?[]:['devin-'+r.host.toLowerCase()],
+    review_sha256:['missing','update'].includes(status)?reviewHash:null,
+    installed_sha256:status==='update'||status==='unmanaged'?oldHash:
+      ['current','installed','upgraded'].includes(status)?bundleHash:null,
+    backup_sha256:status==='upgraded'?oldHash:null}
+}
+
+test('inspect one enabled SSH peer and explicitly request native installation confirmation',async({page})=>{
+  const {calls,errors,view,button,report,peer,details}=await signs(page)
+  const setup=view.getByRole('region',{name:'SSH worker setup'})
+  const picker=setup.getByLabel('SSH peer')
+  const operations=()=>calls.filter(r=>r.op==='peerSetup')
+  peer.reply=r=>peerReport(r,r.expect?'installed':'missing')
+  await expect(button('Inspect worker')).toBeDisabled()
+  await expect(picker.locator('option')).toHaveText(['Choose a peer','Cedar','Studio'])
+  await picker.selectOption('Cedar')
+  await expect(details).toContainText('Codex on Cedar')
+  await expect(button('Inspect worker')).toBeEnabled()
+  expect(operations()).toEqual([])
+  const inspect={op:'peerSetup',poolSha256:report.pool_sha256,host:'Cedar'}
+  await button('Inspect worker').click()
+  await expect(setup).toContainText('Worker missing · Cedar')
+  await expect(setup).toContainText('~/spool-home/worker.py')
+  await expect(setup).toContainText('devin-cedar')
+  await expect(setup).toContainText(bundleHash)
+  await expect(setup).toContainText(reviewHash)
+  await expect(setup).toContainText('native dialog')
+  await expect(setup).not.toContainText('.bak')
+  if(process.env.SPOOL_TEST_SHOTS)await setup.screenshot({path:process.env.SPOOL_TEST_SHOTS+'/peer-install.png'})
+  await button('Cancel review').click()
+  await expect(button('Continue to install')).toHaveCount(0)
+  expect(operations()).toEqual([inspect])
+  await button('Inspect worker').click()
+  await button('Continue to install').click()
+  await expect(setup).toContainText('Worker installed · Cedar')
+  await expect(setup).not.toContainText(reviewHash)
+  await expect(button('Continue to install')).toHaveCount(0)
+  expect(operations()).toEqual([inspect,inspect,{...inspect,expect:reviewHash}])
+  expect(errors).toEqual([])
+})
+
+test('review a recognized Linux adapter update and verify the exact backup in narrow dark mode',async({page})=>{
+  await page.setViewportSize({width:730,height:740})
+  const {calls,errors,view,button,report,peer}=await signs(page)
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark')
+  report.machines.Cedar.platform='linux'
+  report.machines.Studio.platform='windows'
+  report.machines.Unlinked=report.machines.Cedar
+  await button('Refresh sign-ins').click()
+  const setup=view.getByRole('region',{name:'SSH worker setup'})
+  await expect(setup.locator('option')).toHaveText(['Choose a peer','Cedar'])
+  peer.reply=r=>peerReport(r,r.expect?'upgraded':'update')
+  await button('Devin · Cedar · Signed in').click()
+  await expect(setup.getByLabel('SSH peer')).toHaveValue('Cedar')
+  await button('Inspect worker').click()
+  await expect(setup).toContainText('Update available · Cedar')
+  await expect(setup).toContainText('~/spool-home/.worker-'+oldHash+'.bak')
+  await expect(setup).toContainText('Planned backup')
+  await expect(setup).toContainText(reviewHash)
+  await expect(setup).toContainText(bundleHash)
+  await expect.poll(()=>page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+  expect(await setup.evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(2)
+  if(process.env.SPOOL_TEST_SHOTS)await setup.screenshot({path:process.env.SPOOL_TEST_SHOTS+'/peer-update.png'})
+  await button('Continue to update').click()
+  await expect(setup).toContainText('Worker updated · Cedar')
+  await expect(setup).toContainText('Verified backup')
+  await expect(setup).toContainText('~/spool-home/.worker-'+oldHash+'.bak')
+  await expect(setup).not.toContainText(reviewHash)
+  expect(calls.at(-1)).toEqual({op:'peerSetup',host:'Cedar',poolSha256:report.pool_sha256,expect:reviewHash})
+  expect(errors).toEqual([])
+})
+
+test('custom, unmanaged, current, unsafe and mismatched inspections offer no write',async({page})=>{
+  const {calls,errors,view,peer}=await signs(page)
+  const setup=view.getByRole('region',{name:'SSH worker setup'})
+  await setup.getByLabel('SSH peer').selectOption('Studio')
+  const inspect=()=>setup.getByRole('button',{name:/^Inspect/}).click()
+  for(const [state,label] of [['custom','Custom routes'],['current','Worker is current'],['unmanaged','Unrecognized file'],
+    ['unavailable','Peer unavailable'],['unsafe','Unsafe destination']]){
+    peer.reply=r=>peerReport(r,state)
+    await inspect()
+    await expect(setup).toContainText(label)
+    await expect(setup.getByRole('button',{name:/Continue/})).toHaveCount(0)
+  }
+  for(const invalid of [{host:'Cedar'},{pool_sha256:'a'.repeat(64)},{workers:['devin-cedar']},{review_sha256:null},
+    {installed_sha256:bundleHash},{backup_sha256:oldHash},{status:'private-diagnostic'},{worker_sha256:'private-text'},{extra:'private-report'}]){
+    peer.reply=r=>({...peerReport(r,'missing'),...invalid})
+    await inspect()
+    await expect(setup.getByRole('alert')).toContainText('Could not verify')
+    await expect(setup.getByRole('button',{name:/Continue/})).toHaveCount(0)
+    await expect(setup).not.toContainText('private-')
+  }
+  expect(calls.every(r=>r.op!=='peerSetup'||!r.expect)).toBe(true)
+  expect(errors).toEqual([])
+})
+
+test('every attempted confirmation consumes review, including cancellation and uncertain results',async({page})=>{
+  const {calls,errors,view,button,peer}=await signs(page)
+  const setup=view.getByRole('region',{name:'SSH worker setup'})
+  await setup.getByLabel('SSH peer').selectOption('Cedar')
+  for(const [status,label] of [['cancelled','Confirmation cancelled'],['changed','Review expired'],
+    ['unconfirmed','Result unconfirmed'],['unsafe','Unsafe destination'],['unavailable','Peer unavailable'],
+    ['wrong-file','may have changed'],['wrong-backup','may have changed'],['lost','may have changed']]){
+    peer.reply=r=>{
+      if(!r.expect)return peerReport(r,'update')
+      if(status==='lost')throw Error('private transport diagnostics')
+      if(status==='wrong-file')return {...peerReport(r,'upgraded'),installed_sha256:oldHash}
+      if(status==='wrong-backup')return {...peerReport(r,'upgraded'),backup_sha256:bundleHash}
+      return peerReport(r,status)
+    }
+    const before=calls.length
+    await setup.getByRole('button',{name:/^Inspect/}).click()
+    await button('Continue to update').click()
+    await expect(setup).toContainText(label)
+    await expect(setup).not.toContainText('private transport')
+    await expect(setup).not.toContainText('Worker updated')
+    await expect(button('Continue to update')).toHaveCount(0)
+    expect(calls.slice(before).filter(r=>r.op==='peerSetup')).toHaveLength(2)
+  }
+  expect(errors).toEqual([])
+})
+
+test('switching peers, lost metadata and a changed pool discard outstanding reviews',async({page})=>{
+  const {calls,errors,view,button,peer,report,snapshot,creation}=await signs(page)
+  const setup=view.getByRole('region',{name:'SSH worker setup'})
+  const picker=setup.getByLabel('SSH peer')
+  let finish!:()=>void
+  const delayed=new Promise<void>(done=>{finish=done})
+  peer.reply=async r=>{await delayed;return peerReport(r,'missing')}
+  await picker.selectOption('Cedar')
+  await button('Inspect worker').click()
+  await expect(setup).toContainText('Inspecting Cedar')
+  await picker.selectOption('Studio')
+  await picker.selectOption('Cedar')
+  await expect(button('Inspect worker')).toBeDisabled()
+  finish()
+  await expect(button('Inspect worker')).toBeEnabled()
+  await expect(button('Continue to install')).toHaveCount(0)
+  await button('Inspect worker').click()
+  await expect(button('Continue to install')).toBeVisible()
+  await picker.selectOption('Studio')
+  await expect(button('Continue to install')).toHaveCount(0)
+  await button('Inspect worker').click()
+  await expect(button('Continue to install')).toBeVisible()
+  creation.failed=true
+  await button('Refresh sign-ins').click()
+  await expect(setup.getByRole('alert')).toContainText('Refresh this factory')
+  await expect(button('Continue to install')).toHaveCount(0)
+  creation.failed=false
+  await button('Refresh sign-ins').click()
+  await expect(button('Inspect worker')).toBeEnabled()
+  await button('Inspect worker').click()
+  await expect(button('Continue to install')).toBeVisible()
+  report.pool_sha256=snapshot.pool_sha256='f'.repeat(64)
+  await page.getByRole('button',{name:'Refresh usage and probes',exact:true}).click()
+  await expect(picker).toHaveValue('')
+  await expect(button('Continue to install')).toHaveCount(0)
+  expect(calls.every(r=>r.op!=='peerSetup'||!r.expect)).toBe(true)
+  expect(errors).toEqual([])
+})
+
+test('an active queue or unsettled call permits inspection and holds the install action',async({page})=>{
+  const {calls,errors,view,button,peer,snapshot}=await signs(page)
+  const setup=view.getByRole('region',{name:'SSH worker setup'})
+  peer.reply=r=>peerReport(r,'missing')
+  const refresh=()=>page.getByRole('button',{name:'Refresh usage and probes',exact:true}).click()
+  await setup.getByLabel('SSH peer').selectOption('Cedar')
+  snapshot.queue.consumer_active=true
+  await refresh()
+  await button('Inspect worker').click()
+  await expect(setup.getByRole('alert')).toContainText('Finish active queue work')
+  await expect(button('Continue to install')).toBeDisabled()
+  snapshot.queue.consumer_active=false
+  snapshot.pending_reservations=1
+  await refresh()
+  await expect(button('Continue to install')).toBeDisabled()
+  snapshot.pending_reservations=0
+  await refresh()
+  await expect(button('Continue to install')).toBeEnabled()
+  expect(calls.filter(r=>r.op==='peerSetup')).toHaveLength(1)
+  expect(errors).toEqual([])
+})

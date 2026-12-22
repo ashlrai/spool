@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Laptop, RefreshCw, Server, Terminal } from 'lucide-react'
 import { Brand } from './brands'
+import { PeerSetup } from './PeerSetup'
 import { absolute, elapsed, workerName, workerState } from './model'
 import type { Snapshot, StarterProvider } from './types'
 import { Dot, Empty, IconButton, Spin } from './ui'
@@ -193,6 +194,8 @@ function SignIns({app}:{app:App}){
             </tr>)}</tbody>
           </table>
         </div>
+        {fleet&&app.snapshot!.all_in&&<PeerSetup app={app} host={current[0]} select={setHost}
+          machines={machines} disabled={busy} stale={!!error||!!app.readError}/>}
         <div className="amDetails" role="region" aria-label="Sign-in details">
           <div>
             <div className="amName"><Brand id={service.mark} size={19}/>

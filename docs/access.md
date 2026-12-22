@@ -18,6 +18,11 @@ fleet. Replace `build-mac` with a configured alias. Each machine checks its
 own default CLI profiles. Sign in directly with the provider on that device
 if needed. Spool never forwards a login from another host.
 
+For a configured SSH peer, [inspect and install the public worker](three-macs.md#install-the-adapter-on-confirmed-peers)
+from **Connections → Sign-ins → SSH worker** or with `spool peer`. This
+step is separate from provider sign-in. A failed sign-in scan keeps the
+affected routes unconfirmed across cached reads until a later scan succeeds.
+
 The report includes each machine's observation time, freshness, scan result
 and matching enabled worker IDs. A successful snapshot is fresh for
 15 minutes. A failed refresh can leave a previous snapshot visible with

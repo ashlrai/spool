@@ -25,6 +25,8 @@ mod device;
 mod grok;
 #[path = "bridge/mission.rs"]
 mod mission;
+#[path = "bridge/peer.rs"]
+mod peer;
 #[path = "bridge/relay.rs"]
 mod relay;
 #[path = "bridge/slack.rs"]
@@ -50,6 +52,7 @@ pub struct Bridge {
     usage_access: Mutex<()>,
     maintenance: Mutex<()>,
     compute: Mutex<()>,
+    peer: peer::Gate,
     slack: slack::Gate,
     #[cfg(test)]
     case_save_dir: Option<PathBuf>,
@@ -81,6 +84,7 @@ impl Bridge {
             usage_access: Mutex::new(()),
             maintenance: Mutex::new(()),
             compute: Mutex::new(()),
+            peer: peer::Gate::default(),
             slack: Mutex::default(),
             #[cfg(test)]
             case_save_dir: None,
@@ -113,6 +117,7 @@ impl Bridge {
             }
         }
         let mut state = self.current()?;
+        self.peer.clear()?;
         *self
             .slack
             .try_lock()
@@ -414,12 +419,27 @@ impl Bridge {
         let mut ws = self.workspace(token)?;
         let pool = Some(ws.file.as_path());
         let call = |args: &[&str]| self.engine.json(pool, args, None);
-        let slack_call = |args: &[&str]| {
+        let checked_call = |args: &[&str]| {
             // Validate again after a native dialog or a slow service call.
             ws.validate(token)?;
             call(args)
         };
         match op {
+            Request::PeerSetup {
+                pool_sha256,
+                host,
+                expect,
+            } => {
+                ws.trusted()?;
+                ensure!(ws.access.all_in, "Peer setup needs all-in access");
+                peer::setup(&self.peer, &pool_sha256, &host, expect.as_deref(), |args| {
+                    let row = checked_call(args)?;
+                    // An external edit during SSH also invalidates the
+                    // check. Do not prompt against the previous pool.
+                    ws.validate(token)?;
+                    Ok(row)
+                })
+            }
             Request::Bus {} => {
                 ws.trusted()?;
                 call(&["bus", "status"])
@@ -434,11 +454,11 @@ impl Bridge {
             }
             Request::SlackReplies { pool_sha256, id } => {
                 ws.trusted()?;
-                slack::replies(&self.slack, &pool_sha256, &id, slack_call)
+                slack::replies(&self.slack, &pool_sha256, &id, checked_call)
             }
             Request::SlackReview { pool_sha256, id } => {
                 ws.trusted()?;
-                slack::review(&self.slack, &pool_sha256, &id, slack_call)
+                slack::review(&self.slack, &pool_sha256, &id, checked_call)
             }
             Request::SlackConfirm {
                 pool_sha256,
@@ -457,7 +477,7 @@ impl Bridge {
                         sender: &sender,
                         timestamp: timestamp.as_deref(),
                     },
-                    slack_call,
+                    checked_call,
                 )
             }
             Request::BusRelay {

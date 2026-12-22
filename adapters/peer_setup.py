@@ -1,0 +1,216 @@
+"""Fixed-path POSIX peer installer. The coordinator appends a single main(...) call."""
+
+from contextlib import ExitStack
+import errno
+import hashlib
+import json
+import os
+import re
+import secrets
+import stat
+import sys
+
+FOLDER = "spool-home"
+WORKER = "worker.py"
+LIMIT = 1024 * 1024
+DIGEST = re.compile("[a-f0-9]{64}")
+
+
+class Changed(Exception):
+    """The reviewed state no longer holds."""
+
+
+def require(ok):
+    if not ok:
+        raise ValueError()
+
+
+def unchanged(ok):
+    if not ok:
+        raise Changed()
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def owned(info):
+    require(info.st_uid == os.geteuid() and not info.st_mode & 0o7022)
+
+
+def identity(info):
+    return info.st_dev, info.st_ino
+
+
+def stamp(info):
+    # Renaming an entry changes ctime, but must preserve all these fields.
+    return (*identity(info), info.st_mode, info.st_uid, info.st_nlink,
+            info.st_size, info.st_mtime_ns)
+
+
+def lookup(folder, name):
+    try:
+        return os.stat(name, dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def read(folder, name):
+    before = lookup(folder, name)
+    if before is None:
+        return None
+    owned(before)
+    require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
+            and before.st_mode & 0o400 and 0 < before.st_size <= LIMIT)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    with os.fdopen(fd, "rb") as source:
+        def check(info):
+            unchanged(info is not None and stamp(info) == stamp(before)
+                      and info.st_ctime_ns == before.st_ctime_ns)
+
+        check(os.fstat(fd))
+        data = source.read(before.st_size + 1)
+        unchanged(len(data) == before.st_size)
+        check(os.fstat(fd))
+        check(lookup(folder, name))
+        return stamp(before), data
+
+
+def move(folder, source, target, exchange):
+    # Python's os.replace can destroy an unreviewed concurrent edit. Require
+    # native no-clobber creation or a swap that keeps both entries intact.
+    import ctypes as c
+    libc = c.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        rename, flags = getattr(libc, "renameatx_np", None), 2 if exchange else 4
+    elif sys.platform == "linux":
+        rename, flags = getattr(libc, "renameat2", None), 2 if exchange else 1
+    else:
+        raise ValueError()
+    require(rename is not None)
+    rename.argtypes = [c.c_int, c.c_char_p, c.c_int, c.c_char_p, c.c_uint]
+    if rename(folder, os.fsencode(source), folder, os.fsencode(target), flags) != 0:
+        if c.get_errno() in (errno.EEXIST, errno.ENOENT):
+            raise Changed()
+        raise OSError()
+
+
+def publish(folder, name, payload, previous, guard):
+    stage = ".worker-stage-" + secrets.token_hex(16)
+    flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY
+    fd = os.open(stage, flags, 0o600, dir_fd=folder)
+    cleanup = None
+    try:
+        with os.fdopen(fd, "wb") as output:
+            try:
+                os.fchmod(fd, 0o600)
+                output.write(payload)
+                output.flush()
+                os.fsync(fd)
+            finally:
+                info = os.fstat(fd)
+                cleanup = stamp(info)
+            require(stat.S_IMODE(info.st_mode) == 0o600)
+            staged = cleanup, payload
+            unchanged(read(folder, stage) == staged)
+
+        guard()
+        swap = previous is not None
+        if swap:
+            unchanged(read(folder, name) == previous)
+        move(folder, stage, name, swap)
+        try:
+            # An edit in the last instant before a swap must be given back.
+            if swap:
+                unchanged(read(folder, stage) == previous)
+            unchanged(read(folder, name) == staged)
+            guard()
+            os.fsync(folder)
+        except (OSError, ValueError, Changed):
+            current = lookup(folder, name)
+            if current and stamp(current) == staged[0]:
+                move(folder, name, stage, swap)
+            raise
+        if swap:
+            cleanup = previous[0]
+        return staged
+    finally:
+        # A later writer can replace either name. Never clean up its entry.
+        item = lookup(folder, stage)
+        if item and stamp(item) == cleanup:
+            os.unlink(stage, dir_fd=folder)
+
+
+def setup(worker_sha256, expected, payload_hex):
+    require(os.name == "posix" and isinstance(worker_sha256, str) and DIGEST.fullmatch(worker_sha256))
+    import fcntl
+
+    install = expected is not None or payload_hex is not None
+    if install:
+        require(expected == "absent" or (isinstance(expected, str) and DIGEST.fullmatch(expected)))
+        require(isinstance(payload_hex, str) and 0 < len(payload_hex) <= LIMIT * 2)
+        payload = bytes.fromhex(payload_hex)
+        require(payload.hex() == payload_hex and digest(payload) == worker_sha256)
+
+    home = os.environ.get("HOME", "")
+    require(home.startswith("/") and not home.startswith("//")
+            and home != "/" and os.path.normpath(home) == home)
+    with ExitStack() as handles:
+        def directory(name, parent=None):
+            fd = os.open(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+            handles.callback(os.close, fd)
+            info = os.fstat(fd)
+            owned(info)
+            require(info.st_mode & 0o500 == 0o500)
+            return fd
+
+        root = directory(home)
+        initial = lookup(root, FOLDER)
+        if initial is None:
+            if not install:
+                return "missing", None, None
+            unchanged(expected == "absent")
+            os.mkdir(FOLDER, mode=0o700, dir_fd=root)
+        folder = directory(FOLDER, root)
+        if initial is not None:
+            unchanged(identity(initial) == identity(os.fstat(folder)))
+        lock = fcntl.LOCK_EX if install else fcntl.LOCK_SH
+        fcntl.flock(folder, lock | fcntl.LOCK_NB)
+
+        backup = None
+
+        def guard():
+            for parent, name, fd in ((None, home, root), (root, FOLDER, folder)):
+                current = lookup(parent, name)
+                unchanged(current is not None and identity(current) == identity(os.fstat(fd)))
+                owned(current)
+            if backup is not None:
+                unchanged(read(folder, backup_name) == backup)
+
+        guard()
+        previous = read(folder, WORKER)
+        guard()
+        old = digest(previous[1]) if previous else None
+        if not install:
+            status = "missing" if not old else "current" if old == worker_sha256 else "different"
+            if status == "different" and lookup(folder, f".worker-{old}.bak") is not None:
+                # Never offer a write that would collide with an existing backup.
+                return "unsafe", None, None
+            return status, old, None
+
+        unchanged(expected == (old or "absent") and old != worker_sha256)
+        if previous:
+            backup_name = f".worker-{old}.bak"
+            backup = publish(folder, backup_name, previous[1], None, guard)
+        publish(folder, WORKER, payload, previous, guard)
+        return "upgraded" if old else "installed", worker_sha256, old
+
+
+def main(worker_sha256, expected, payload_hex):
+    try:
+        status, installed, backup = setup(worker_sha256, expected, payload_hex)
+    except (Changed, BlockingIOError, FileExistsError, FileNotFoundError):
+        status, installed, backup = "changed", None, None
+    except (OSError, ValueError, ImportError, AttributeError, NotImplementedError):
+        status, installed, backup = "unsafe", None, None
+    print(json.dumps(dict(version=1, status=status, installed_sha256=installed, backup_sha256=backup)))

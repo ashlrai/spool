@@ -47,24 +47,44 @@ Check that each remote account starts in its home
 directory and can run `python3`. Confirm local inference on every server.
 A loopback endpoint can still forward requests elsewhere.
 
-From the generated `spool-home`, send **only** `worker.py` to each confirmed
-peer. The copy stops if the remote directory already exists. Replace the
-aliases below with the same ones you supplied to `init`.
+From the generated `spool-home`, review one peer at a time. The first
+command lists matching enabled routes without a connection. The second
+checks the standard worker over SSH. Neither command runs a model.
 
 ```sh
-shasum -a 256 worker.py
-for peer in spool-mini spool-studio; do
-  ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no \
-    -- "$peer" 'umask 077 && mkdir -m 700 spool-home &&
-    cat > spool-home/worker.py && shasum -a 256 spool-home/worker.py' \
-    < worker.py || break
-done
+spool peer --host spool-mini
+spool peer --host spool-mini --check
 ```
 
-Compare both remote hashes with the local hash and `worker_sha256` from
-`init`. If a copy fails, inspect that peer before continuing. Leave existing
-files in place. You can point its resource command at a verified adapter
-elsewhere. Keep the pool, credentials and `.spool` directory private.
+Compare `worker_sha256` with the adapter from `init`. Only `missing` and
+`update` return a `review_sha256`. Review the alias, workers and file
+digests. Copy that review value to `REVIEW` and run the install while the
+factory is idle.
+
+```sh
+spool peer --host spool-mini --install --expect "$REVIEW"
+spool peer --host spool-mini --check
+```
+
+Check for `current` and repeat the process for `spool-studio` using its own
+review. On desktop, use **Connections → Sign-ins → SSH worker** in a trusted
+all-in factory. Inspect one peer and confirm the exact change in the native
+dialog. Changing the factory, target or adapter invalidates the review.
+
+The installer sends a fixed setup program and the public adapter bundled
+with the CLI. It never transfers the pool, local state, provider accounts or
+sign-in data. It targets only `~/spool-home/worker.py` on macOS and Linux.
+Existing files qualify for updates only when their SHA-256 matches a known
+earlier Spool adapter. Updates preserve the old bytes in
+`~/spool-home/.worker-<old SHA-256>.bak` with owner-only access. A conflicting
+backup, links, unexpected ownership or unsafe permissions block installation.
+Custom paths and unrecognized files stay under your control.
+
+If you see `changed` or `unconfirmed`, check the peer again before acting.
+Spool never retries a write automatically. To restore an earlier version,
+stop work on that peer, verify the backup's digest against the receipt,
+and point the resource command at the verified backup in a separate pool.
+Keep each machine's sign-ins local. [Check sign-ins](access.md) separately.
 
 For Ollama readers, add `"--response-schema"` to each peer's resource
 command to constrain the review to a brief and empty edits. Add

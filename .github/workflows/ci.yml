@@ -68,7 +68,7 @@ jobs:
         --bin spool
         --test analytics --test bus --test community --test declined
         --test grants --test init_devin --test inventory --test lead
-        --test mcp --test models --test overview --test repair
+        --test mcp --test models --test overview --test peer --test repair
         --test schema --test slack --test team_cases --test team_work
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -1,0 +1,282 @@
+//! Provision one fixed, public adapter over an existing trusted SSH route.
+//! The peer never receives pool data, provider settings or sign-in material.
+use crate::{
+    fleet,
+    spec::{Pool, digest, hash, ssh_alias},
+    upkeep,
+};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{fmt::Write, fs, path::Path};
+
+const SETUP: &str = include_str!("../adapters/peer_setup.py");
+const WORKER: &[u8] = include_bytes!("../adapters/worker.py");
+const PATH: &str = "spool-home/worker.py";
+
+// Only versions published in this repository are eligible for replacement.
+// Add the previous public file's digest when changing adapters/worker.py.
+// Locally modified, unrecognized and custom-path adapters remain untouched.
+const PREVIOUS: &[&str] = &[
+    "fc76dff657121d5d69eef4596278ebeaafb4ce29a056d32438a0aab1c734a3fa", // 53dd2b5
+    "6efc59be06a5f51fe49025dd568c6a4eb8635277d59ce7c9ea239b3cda72993c", // adb381e
+    "39951f60a1f1d15b10e0ae0751ceff81b460e08562b4f0c609a10a32a193cb55", // aa00c5b
+    "fab0ea1bf6eaef9331397601ee958b574b4e4c0d9e97132ff186ddca75923a29", // 30badbc
+    "ad758254d1ee1b1ea16a26cd922e1cab2905345061d19887c246a53bc49218bb", // 3efe6aa
+    "04607076f5aa138870cbe461f2c0ad2f78ad217fc2106a0d605ade2e10fcca1c", // 31e1f5a
+    "7e89f2089031ab4bd42ca0bf12791e165b4312787bd11616052a1b3381f25cfc", // 3a53a61
+    "c42509802f85c55fe8a4182962a46dc4cb1e6bb2275dbbb04b370b53ea85bd51", // 545ecea
+    "f85b8ba6e37d1e64030de42d9872c9ec6216356ddc6092ff30406807cfe349ad", // b43c9ad
+    "5775a538e8b69957ce78f99879f09a3ab77e69a938862cbf031c92c13979bfeb", // bfa4bcd
+    "66447bfefb6cdf1b017e2b7fe1cd9c5d4a13ae456624b4f51ae8b0240dc985bf", // 0730387
+    "2740a738b18a5dc0e7b0f988581e2274d9ce91ba39e08ab17982133974a78861", // 0b5f981
+];
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// One enabled SSH alias. By default only list local route metadata.
+    #[arg(long)]
+    host: String,
+    /// Inspect the standard worker on the peer without running it.
+    #[arg(long, conflicts_with = "install")]
+    check: bool,
+    /// Install or update only the exact standard adapter just reviewed.
+    #[arg(long, requires = "expect")]
+    install: bool,
+    /// The review_sha256 from --check on this peer.
+    #[arg(long, requires = "install")]
+    expect: Option<String>,
+    /// Refuse a changed pool before connecting.
+    #[arg(long)]
+    expect_pool: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    version: u8,
+    status: String,
+    installed_sha256: Option<String>,
+    backup_sha256: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Report<'a> {
+    version: u8,
+    pool_sha256: String,
+    host: &'a str,
+    worker_sha256: String,
+    workers: Vec<&'a str>,
+    status: &'static str,
+    installed_sha256: Option<String>,
+    review_sha256: Option<String>,
+    backup_sha256: Option<String>,
+}
+
+fn valid(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+fn standard(args: &[String]) -> bool {
+    let [python, isolated, rest @ ..] = args else {
+        return false;
+    };
+    let rest = if rest.first().is_some_and(|s| s == "-S") {
+        &rest[1..]
+    } else {
+        rest
+    };
+    let [path, provider, ..] = rest else {
+        return false;
+    };
+    python == "python3"
+        && isolated == "-I"
+        && path == PATH
+        && matches!(
+            provider.as_str(),
+            "local"
+                | "ollama"
+                | "codex"
+                | "claude"
+                | "agy"
+                | "grok"
+                | "glm"
+                | "devin"
+                | "openai"
+                | "anthropic"
+                | "xai"
+        )
+}
+
+impl<'a> Report<'a> {
+    fn plan(pool: &'a Pool, opts: &'a Options) -> Result<Self> {
+        ssh_alias(&opts.host)?;
+        ensure!(opts.host.len() <= 255, "expected a short SSH alias");
+        fleet::allowed(pool, &opts.host)?;
+        let pool_sha256 = hash(pool)?;
+        ensure!(
+            opts.expect_pool.as_ref().is_none_or(|v| *v == pool_sha256),
+            "pool changed"
+        );
+        ensure!(
+            opts.expect.as_deref().is_none_or(valid),
+            "invalid peer review"
+        );
+        let workers: Vec<_> = pool
+            .resources
+            .iter()
+            .filter(|(_, r)| {
+                !r.disabled && r.host.as_ref() == Some(&opts.host) && standard(&r.command)
+            })
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let status = if workers.is_empty() {
+            "custom"
+        } else {
+            "planned"
+        };
+        Ok(Self {
+            version: 1,
+            pool_sha256,
+            host: &opts.host,
+            worker_sha256: digest(WORKER),
+            workers,
+            status,
+            installed_sha256: None,
+            review_sha256: None,
+            backup_sha256: None,
+        })
+    }
+
+    fn held(&mut self, status: &'static str) {
+        self.status = status;
+        self.review_sha256 = None;
+        self.installed_sha256 = None;
+        self.backup_sha256 = None;
+    }
+
+    fn inspect(&mut self, result: Result<Receipt>) -> Result<()> {
+        self.held("unavailable");
+        let Ok(row) = result else { return Ok(()) };
+        if row.version != 1 || row.backup_sha256.is_some() {
+            return Ok(());
+        }
+        self.status = match (row.status.as_str(), row.installed_sha256.as_deref()) {
+            ("missing", None) => "missing",
+            ("unsafe", None) => "unsafe",
+            ("current", Some(s)) if s == self.worker_sha256 => "current",
+            ("different", Some(s)) if valid(s) && s != self.worker_sha256 => {
+                if PREVIOUS.contains(&s) {
+                    "update"
+                } else {
+                    "unmanaged"
+                }
+            }
+            _ => return Ok(()),
+        };
+        self.installed_sha256 = row.installed_sha256;
+        if matches!(self.status, "missing" | "update") {
+            self.review_sha256 = Some(hash(&("spool-peer-v1", PATH, &self))?);
+        }
+        Ok(())
+    }
+}
+
+// Send the public payload on stdin only after an exact match. Arguments in
+// Python source are fixed lowercase hex and a literal absence marker.
+fn remote(pool: &Pool, report: &Report, install: bool) -> Result<Receipt> {
+    let mut script = String::from(SETUP);
+    let sha = &report.worker_sha256;
+    if install {
+        let before = report.installed_sha256.as_deref().unwrap_or("absent");
+        ensure!(
+            before == "absent" || PREVIOUS.contains(&before),
+            "unmanaged peer worker"
+        );
+        write!(script, "\nmain('{sha}', '{before}', '")?;
+        for b in WORKER {
+            write!(script, "{b:02x}")?;
+        }
+        script.push_str("')\n");
+    } else {
+        writeln!(script, "\nmain('{sha}', None, None)")?;
+    }
+    fleet::invoke_script(pool, report.host, script.as_bytes(), &[], 30_000)
+}
+
+fn process(
+    pool: &Pool,
+    path: &Path,
+    state: &Path,
+    opts: &Options,
+    mut invoke: impl FnMut(&Report, bool) -> Result<Receipt>,
+) -> Result<Value> {
+    let mut report = Report::plan(pool, opts)?;
+    if report.workers.is_empty() || (!opts.check && !opts.install) {
+        return Ok(json!(report));
+    }
+    report.inspect(invoke(&report, false))?;
+    let Some(expect) = opts.expect.as_deref() else {
+        return Ok(json!(report));
+    };
+    if !opts.install || report.review_sha256.as_deref() != Some(expect) {
+        report.held(if report.status == "unavailable" {
+            "unconfirmed"
+        } else {
+            "changed"
+        });
+        return Ok(json!(report));
+    }
+    // Setup competes with maintenance and dispatch through the same idle
+    // barrier. The remote installer compares the old file again under lock.
+    fs::create_dir_all(state)?;
+    let _guard = upkeep::idle(state)?;
+    if hash(&crate::spec::read::<Pool>(path)?)? != report.pool_sha256 {
+        report.held("changed");
+        return Ok(json!(report));
+    }
+    let old = report.installed_sha256.clone();
+    let success = if old.is_some() {
+        "upgraded"
+    } else {
+        "installed"
+    };
+    let outcome = invoke(&report, true);
+    report.held("unconfirmed");
+    if let Ok(receipt) = outcome
+        && receipt.version == 1
+    {
+        match receipt.status.as_str() {
+            "changed" => report.held("changed"),
+            "unsafe" => report.held("unsafe"),
+            op if op == success
+                && receipt.installed_sha256.as_ref() == Some(&report.worker_sha256)
+                && receipt.backup_sha256 == old =>
+            {
+                // Losing either response must not turn into a second write.
+                let readback = invoke(&report, false);
+                report.inspect(readback)?;
+                if report.status == "current" {
+                    report.status = success;
+                    report.backup_sha256 = old;
+                } else {
+                    report.held("unconfirmed")
+                }
+            }
+            _ => (),
+        }
+    }
+    Ok(json!(report))
+}
+
+pub fn run(pool: &Pool, path: &Path, state: &Path, opts: Options) -> Result<Value> {
+    process(pool, path, state, &opts, |report, install| {
+        remote(pool, report, install)
+    })
+}
+
+#[cfg(test)]
+mod tests;

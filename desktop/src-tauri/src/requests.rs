@@ -1,11 +1,9 @@
 use crate::session::Access;
 use serde::Deserialize;
 
-// Only omission selects a new post. An explicit null must not turn a
-// malformed readback request into a publish request.
-fn timestamp_if_present<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<String>, D::Error> {
+// Only omission can select another operation. An explicit null must not
+// turn a malformed readback request into a publish request.
+fn string_if_present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)
 }
 
@@ -130,6 +128,12 @@ pub enum Request {
     Analytics {
         days: u16,
     },
+    PeerSetup {
+        pool_sha256: String,
+        host: String,
+        #[serde(default, deserialize_with = "string_if_present")]
+        expect: Option<String>,
+    },
     Bus {},
     BusDevice {
         pool_sha256: String,
@@ -149,7 +153,7 @@ pub enum Request {
         id: String,
         expect: String,
         sender: String,
-        #[serde(default, deserialize_with = "timestamp_if_present")]
+        #[serde(default, deserialize_with = "string_if_present")]
         timestamp: Option<String>,
     },
     BusRelay {

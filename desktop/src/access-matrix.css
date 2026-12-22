@@ -64,3 +64,27 @@
 .amAlternative img{flex-shrink:0;margin-top:2px}
 .amStarter .btn{max-width:100%;font-size:12px;white-space:normal;line-height:1.4;text-align:left;gap:7px}
 .amStarter .btn img,.amStarter .btn svg{flex-shrink:0}
+
+.amPeer{border:1px solid var(--rule);border-radius:11px;padding:12px 15px;overflow-wrap:anywhere}
+.amPeerHead,.amPeerHead h3,.amPeerActions,.amPeerState{display:flex;align-items:center;gap:8px;min-width:0}
+.amPeerHead,.amPeerActions{flex-wrap:wrap}
+.amPeerHead h3{margin-right:auto}
+.amPeerHead h3 svg{color:var(--soft)}
+.amPeerHead select{min-width:0;max-width:min(100%,225px);width:35%;padding:5px 10px}
+.amPeerHead select,.amPeer .btn{min-height:32px;font-size:12px}
+.amPeer p,.amPeerState{font-size:12.5px;line-height:1.55}
+.amPeer p{margin:5px 0 0;color:var(--soft)}
+.amPeer p[role=alert]{color:var(--warn)}
+.amPeerResult{margin-top:12px;padding-top:12px;border-top:1px solid var(--rule)}
+.amPeerState svg{flex-shrink:0}
+.amPeer dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 13px;
+  line-height:1.5;margin:10px 0;background:var(--float);padding:11px 12px;border-radius:8px}
+.amPeer dt{font-size:12px;color:var(--soft)}
+.amPeer dd{font:11.5px/1.55 var(--mono);color:var(--ink);margin:0;user-select:all;-webkit-user-select:all}
+.amPeerActions{justify-content:flex-end;margin-top:12px}
+@container access (max-width:500px){
+  .amPeerHead h3{width:100%}
+  .amPeerHead select{flex:1 1 120px;max-width:none}
+  .amPeer dl{grid-template-columns:minmax(0,1fr);gap:2px}
+  .amPeer dt:not(:first-child){margin-top:5px}
+}

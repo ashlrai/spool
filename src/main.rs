@@ -20,6 +20,7 @@ mod outcomes;
 mod overview;
 mod pace;
 mod patch;
+mod peer;
 mod providers;
 mod queue;
 mod quota;
@@ -88,6 +89,8 @@ enum Command {
     Storage(storage::Options),
     /// Check which machines already have a signed-in CLI without transferring logins.
     Access(access::Options),
+    /// Inspect or install the bundled worker on one configured SSH peer.
+    Peer(peer::Options),
     /// Map provider workers, connectors, plugins, MCP servers, APIs and SDKs.
     Integrations(integrations::Options),
     /// Coordinate a private roster, versioned project context and local handoffs.
@@ -419,6 +422,7 @@ fn app(cli: Cli) -> Result<Value> {
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });
     let (path, route, permissions, id) = match cmd {
         Command::Access(options) => return access::run(&pool, state, options),
+        Command::Peer(options) => return peer::run(&pool, &path, state, options),
         Command::Integrations(options) => return integrations::run(&pool, state, options),
         Command::Topology(options) => return topology::run(&pool, state, options),
         Command::Providers(options) => return providers::run(&pool, state, options),

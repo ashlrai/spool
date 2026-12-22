@@ -67,6 +67,7 @@ export type Operation =
   | {op:'snapshot';refresh:boolean}
   | {op:'analytics';days:number}
   | {op:'compute'|'integrations'|'upkeep'|'topology'|'accessReport';refresh:boolean}
+  | {op:'peerSetup';poolSha256:string;host:string;expect?:string}
   | {op:'team'|'teamSync'|'bus'}
   | {op:'busDevice';poolSha256:string;head:number;link:DeviceLink}
   | {op:'slackReplies';poolSha256:string;id:string}
