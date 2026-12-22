@@ -427,10 +427,13 @@ struct Step<'a> {
 pub(crate) fn cd(root: &Path) -> String {
     let here = std::env::current_dir().and_then(|dir| dir.canonicalize());
     let near = here.ok().and_then(|here| root.strip_prefix(here).ok());
-    let near = near.unwrap_or(root);
+    // Quotes do not stop a shell from reading a leading dash as options.
+    let near = near
+        .filter(|path| !path.to_string_lossy().starts_with('-'))
+        .unwrap_or(root);
     let safe = |b: u8| b.is_ascii_alphanumeric() || b"._-/".contains(&b);
     match near.to_str() {
-        Some(name) if !name.starts_with('-') && name.bytes().all(safe) => format!("cd {name}"),
+        Some(name) if name.bytes().all(safe) => format!("cd {name}"),
         _ if cfg!(windows) => format!("Set-Location -LiteralPath {}", quoted(near)),
         _ => format!("cd {}", quoted(near)),
     }

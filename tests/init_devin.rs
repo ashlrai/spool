@@ -231,6 +231,30 @@ fn invalid_flags_and_unusable_workspaces_leave_no_kit() {
 }
 
 #[cfg(unix)]
+#[test]
+fn printed_cd_enters_a_kit_whose_name_starts_with_a_dash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let kit = invoke(&home, &["init", "./-kit"], 0);
+    let summary = kit["summary"].as_str().unwrap();
+    let cd = summary
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("cd "))
+        .unwrap();
+    let out = Command::new("/bin/sh")
+        .args(["-c", &format!("{cd} && pwd -P")])
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{cd}: {out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        home.join("-kit").to_str().unwrap()
+    );
+}
+
+#[cfg(unix)]
 fn install_devin_double(home: &Path) {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let bin = home.join(".local/bin");
