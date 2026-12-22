@@ -56,6 +56,13 @@ def executable(name):
     return None
 
 
+def present(path):
+    try:
+        return path.is_file()
+    except OSError:
+        return False  # An unreadable app folder must not lose the report.
+
+
 def computer_use():
     # Presence checks only. Never start an app, query its windows or inspect
     # a profile, model, integration, OS grant or screen for evidence.
@@ -64,14 +71,14 @@ def computer_use():
     chatgpt = False
     if MAC:
         def installed(name):
-            return any((parent / (name + ".app") / "Contents/Info.plist").is_file()
+            return any(present(parent / (name + ".app") / "Contents/Info.plist")
                        for parent in (Path("/Applications"), Path.home() / "Applications"))
         freefall |= installed("Freefall")
         chatgpt = installed("ChatGPT")
     elif WINDOWS:
         local = Path(os.environ.get("LOCALAPPDATA", ""))
         chatgpt = executable("ChatGPT") is not None or (local.is_absolute() and any(
-            (local / name).is_file() for name in
+            present(local / name) for name in
             ("Microsoft/WindowsApps/ChatGPT.exe", "Programs/ChatGPT/ChatGPT.exe")))
     return {"freefall": freefall, "noca": noca, "chatgpt_desktop": chatgpt}
 
