@@ -168,12 +168,12 @@ _TABLE = r"""
 
 _BUTTONS = r"""
     for (const b of Array.from(document.querySelectorAll('button,[role="button"]'))) {
-        if (!visible(b) || b.closest('form,table') ||
+        if (!visible(b) || b.closest('form') ||
             b.querySelector('input,textarea,select,[contenteditable]')) continue;
         const name = text(b);
         if ([name, b.getAttribute('aria-label') || ''].some(v =>
             /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v))) return '';
-        if (name && name.length <= 128) accounts.push(name);
+        if (name && name.length <= 128 && !b.closest('table')) accounts.push(name);
         if (accounts.length > 64) return '';
     }
 """

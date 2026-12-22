@@ -123,6 +123,7 @@ for (const bad of [
   t=>t.tHead.rows[0].cells[2].colSpan=2,
   (_,r)=>r.getAttribute=()=>"9", t=>t.getAttribute=()=>"7",
   t=>t.closest=()=>true, t=>t.querySelector=()=>true, (_,r,c)=>c.value="Next page",
+  (_,r,c)=>{ c.value="Load more"; c.closest=s=>s.includes("table"); },
 ]) if (project(bad)!=="") process.exit(2);
 """
         self.node(harness, body)
