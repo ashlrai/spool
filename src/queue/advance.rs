@@ -370,7 +370,7 @@ impl Producer<'_> {
         };
         ensure!(
             history.fingerprint == suite.fingerprint,
-            "plan, source, verifier or pool changed"
+            "plan, source, verifier or pool changed; restore it or start over with a new --id"
         );
         let (mut files, mut spent) = restore(queue, suite, &opts.id, &history)?;
         if let Some(id) = &history.pending {
