@@ -234,6 +234,25 @@ fn invalid_diagnostics_are_ignored_as_a_whole() {
 }
 
 #[test]
+fn a_retry_without_a_matching_hint_says_what_happened() {
+    let p = Project::new();
+    p.write("baseline", "");
+    let worker = WORKER.replace(
+        r#""unexpected hints""#,
+        r#""fixed" if "message" in feedback else "unexpected hints""#,
+    );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    p.charges(4);
+    let requests = p.requests();
+    let mut expected = json!({"version":1,"stage":"retry","hints":[],
+        "message":"The checks rejected the previous proposal without naming a cause. Try a different approach."});
+    assert_eq!(parse(requests[2]["feedback"].as_str().unwrap()), expected);
+    expected["previous_edits"] = json!({"code":"unassisted"});
+    assert_eq!(parse(requests[3]["feedback"].as_str().unwrap()), expected);
+}
+
+#[test]
 fn a_valid_diagnostic_requires_operator_opt_in() {
     let mut p = Project::new();
     p.mission.as_object_mut().unwrap().remove("verify_hints");
