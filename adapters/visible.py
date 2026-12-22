@@ -276,6 +276,10 @@ def _fixed_programs():
 _PROGRAMS = _fixed_programs()
 
 
+class _ExpiredReset(ValueError):
+    pass
+
+
 def require(ok):
     if not ok:
         raise ValueError()
@@ -376,9 +380,14 @@ def observe(argv):
     require(args.label == args.label.strip())
     require(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
     now = int(time.time())
-    require(now < args.reset_at <= 253402300799)
+    require(args.reset_at <= 253402300799)
+    if now >= args.reset_at:
+        raise _ExpiredReset()
     bps = remaining(read_visible(args.browser, args.url, args.label), args)
-    require(now <= int(time.time()) < args.reset_at)
+    finished = int(time.time())
+    require(now <= finished)
+    if finished >= args.reset_at:
+        raise _ExpiredReset()
     return {"version": 1, "observed_at": now, "windows": {
         args.window: {"remaining_bps": bps, "reset_at": args.reset_at},
     }}
@@ -387,6 +396,10 @@ def observe(argv):
 def main(argv):
     try:
         print(json.dumps(observe(argv), separators=(",", ":")))
+    except _ExpiredReset:
+        print("The reset time has passed. Set --reset-at to a future Unix timestamp "
+              "and retry.", file=sys.stderr)
+        return 1
     except Exception:
         print("No observation. Check the focused usage page, label and options.", file=sys.stderr)
         return 1

@@ -16,6 +16,9 @@ NOW = 1_798_700_000
 RESET = NOW + 1000
 AMOUNT = ["--limit-cents", "50000"]
 PRIVATE = "PRIVATE_BROWSER_DATA"
+NO_OBSERVATION = "No observation. Check the focused usage page, label and options.\n"
+EXPIRED_RESET = ("The reset time has passed. Set --reset-at to a future Unix "
+                 "timestamp and retry.\n")
 
 
 @unittest.skipUnless(shutil.which("node"), "Node runs the isolated DOM fixture")
@@ -119,7 +122,8 @@ class VisibleTests(unittest.TestCase):
         self.addCleanup(context.stop)
         return context.start()
 
-    def observe(self, mode=AMOUNT, expected=None):
+    def observe(self, mode=AMOUNT, expected=None,
+                error=NO_OBSERVATION):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             code = visible.main(self.args + mode)
@@ -127,7 +131,7 @@ class VisibleTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual(out.getvalue(), "")
             self.assertEqual(err.getvalue(),
-                             "No observation. Check the focused usage page, label and options.\n")
+                             error)
             return
         self.assertEqual(code, 0, err.getvalue())
         self.assertEqual(err.getvalue(), "")
@@ -166,7 +170,7 @@ class VisibleTests(unittest.TestCase):
                      ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
             self.observe(mode)
         for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)"),
-                             (7, "../private"), (9, str(NOW))):
+                             (7, "../private")):
             previous = self.args[index]
             self.args[index] = value
             self.observe()
@@ -187,6 +191,11 @@ class VisibleTests(unittest.TestCase):
     def test_split_pipe_output_is_reassembled(self):
         self.read.side_effect = [b"$12", b".34\n", b""]
         self.observe(expected=246)
+
+    def test_expired_reset_time_says_to_set_a_future_time(self):
+        self.args[9] = str(NOW)
+        self.observe(error=EXPIRED_RESET)
+        self.spawn.assert_not_called()
 
     def test_ambiguous_missing_private_or_invalid_output(self):
         # The automation returns empty for missing focus, changed URL,
@@ -210,7 +219,7 @@ class VisibleTests(unittest.TestCase):
         self.read.assert_not_called()
         self.child.wait.return_value = 0
         self.clock.side_effect = [NOW, RESET]
-        self.observe()
+        self.observe(error=EXPIRED_RESET)
 
     def test_dashboard_shapes_and_scoped_programs(self):
         examples = {
