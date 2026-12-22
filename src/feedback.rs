@@ -46,6 +46,13 @@ pub struct Feedback {
 impl Feedback {
     /// `last` is the latest proposal that was checked, and its attempt.
     pub fn for_attempt(m: &Mission, rec: &Record, last: Option<(u8, &Reply)>) -> Result<Self> {
+        // A saved reply skips the check of a fresh one. Its edits must still
+        // stay within the hash-bound mission on resume.
+        let mut edited = rec.replies.values().flat_map(|reply| reply.edits.keys());
+        ensure!(
+            edited.all(|path| m.writable.contains(path)),
+            "invalid proposal checkpoint"
+        );
         let (prior, previous) = last.map_or((0, None), |(n, reply)| (n, Some(&reply.edits)));
         let ids = rec.hint_ids.get(&prior).map_or(&[][..], Vec::as_slice);
         if m.verify_hints.is_empty() {

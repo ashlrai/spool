@@ -438,6 +438,25 @@ fn infrastructure_failure_rechecks_only_the_saved_candidate() {
 }
 
 #[test]
+fn a_saved_edit_outside_the_writable_files_stops_the_resume() {
+    let p = Project::new();
+    p.write("fault", "");
+    p.output(RUN, 2);
+    p.charges(2);
+    fs::remove_file(p.dir.path().join("fault")).unwrap();
+    let path = ".spool/runs/repair/record.json";
+    let mut record = parse(&p.read(path));
+    let edits = &mut record["replies"]["1-writer-writer"]["edits"];
+    assert_eq!(*edits, json!({"code":"intermediate"}));
+    edits["unlisted"] = json!("text of another file");
+    p.write(path, &record.to_string());
+    p.output(RESUME, 2);
+    // No other worker was asked, so none saw the text.
+    p.charges(2);
+    assert!(!p.read("requests").contains("unlisted"));
+}
+
+#[test]
 fn actual_hint_envelope_must_fit_before_dispatch() {
     for resource in ["reader", "writer"] {
         let mut p = Project::new();
