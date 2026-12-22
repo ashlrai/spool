@@ -446,9 +446,10 @@ def scan(cli, binary, keys, deadline):
 def inventory(refresh):
     deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
     sources = {}
-    jobs = {}
-    for key, probe in (("python_sdks", python_sdks), ("node_sdks", node_sdks)):
-        jobs[(key,)] = task(probe)
+    jobs = {
+        ("python_sdks",): task(lambda: {"python_sdks": python_sdks()}),
+        ("node_sdks",): task(lambda: {"node_sdks": node_sdks()}),
+    }
     for cli, keys in (
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
         ("claude", ("claude_plugins",)),
@@ -463,11 +464,7 @@ def inventory(refresh):
     wait(jobs.values(), timeout=max(0, deadline - time.monotonic()) + 2)
     for keys, job in jobs.items():
         try:
-            result = job.result(timeout=0)
-            if keys[0].endswith("_sdks"):
-                sources[keys[0]] = result
-            else:
-                sources.update(result)
+            sources.update(job.result(timeout=0))
         except Exception:
             sources.update({key: source("failed") for key in keys})
     return dict(version=1, observed_at=int(time.time()), refresh=refresh, sources=sources)
