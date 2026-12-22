@@ -123,6 +123,10 @@ struct Group {
     /// Build output to keep between runs, such as `target`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keep: Vec<String>,
+    /// Another group, whose build these checks use. What it keeps is there too,
+    /// and `needs` lists only the files that these checks read themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
     /// Environment variables to pass on. Everything but the path is withheld.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     env: Vec<String>,
@@ -198,9 +202,26 @@ impl Group {
             && self.keep == other.keep
             && self.needs == other.needs
     }
+    /// The files that all its checks get.
+    fn common(&self, files: &Files) -> Files {
+        let mut all = select(files, &self.needs);
+        if let Some(each) = &self.each {
+            all.retain(|path, _| varying(each, path).is_none());
+        }
+        all
+    }
 }
 
 impl Plan {
+    fn from(&self, group: &Group) -> Option<&Group> {
+        let from = group.from.as_ref()?;
+        self.groups.iter().find(|g| g.id == *from)
+    }
+    /// The group whose build its checks use. All with the same build have one.
+    fn builder(&self, group: &Group) -> Option<&Group> {
+        let from = self.from(group).unwrap_or(group);
+        self.groups.iter().find(|g| g.shares(from))
+    }
     fn parse(raw: &[u8]) -> Result<Self> {
         let plan: Self = serde_json::from_slice(raw).context("invalid checks.json")?;
         let ids: BTreeSet<_> = plan.groups.iter().map(|g| &g.id).collect();
@@ -224,6 +245,11 @@ impl Plan {
                     && g.keep.iter().all(|k| source_path(k))
                     && g.each.as_ref().is_none_or(|e| e.matches(NAME).count() == 1),
                 "group {} needs a command, the files it uses, and one {NAME} in `each`",
+                g.id
+            );
+            ensure!(
+                g.from.is_none() || !g.built() && plan.from(g).is_some_and(Group::built),
+                "group {} needs a group that builds something in `from`, and no build of its own",
                 g.id
             );
         }
@@ -432,6 +458,11 @@ struct Check<'a> {
     files: Files,
     /// Everything the group allows, when `files` is a smaller guess.
     all: Option<Files>,
+    /// The group whose build it uses.
+    build: Option<&'a Group>,
+    /// What that build is made of, when it belongs to another group. The check
+    /// then has a folder of its own.
+    base: Option<Files>,
     key: String,
     known: bool,
     /// Seconds it may take.
@@ -466,18 +497,30 @@ struct Room<'a> {
     tools: Vec<String>,
 }
 
+/// The same folder or file in two places.
+fn link(there: &Path, here: &Path) -> Result<()> {
+    fs::create_dir_all(here.parent().context("missing parent")?)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(there, here)?;
+    #[cfg(windows)]
+    if there.is_dir() {
+        std::os::windows::fs::symlink_dir(there, here)?;
+    } else {
+        std::os::windows::fs::symlink_file(there, here)?;
+    }
+    Ok(())
+}
+
 impl Room<'_> {
-    fn key(&self, group: &Group, run: &[String], files: &Files) -> Result<String> {
+    fn key(&self, check: &Check, files: &Files) -> Result<String> {
         let place = (std::env::consts::OS, std::env::consts::ARCH);
-        hash(&(
-            "check-v1",
-            place,
-            &self.tools,
-            run,
-            &group.first,
-            &group.env,
-            files,
-        ))
+        let (tools, run, group) = (&self.tools, &check.run, check.group);
+        let (first, env) = (&group.first, &group.env);
+        let own = hash(&("check-v1", place, tools, run, first, env, files))?;
+        match (check.build, &check.base) {
+            (Some(build), Some(base)) => hash(&(own, &build.first, base)),
+            _ => Ok(own),
+        }
     }
 
     fn pass(&self, key: &str) -> PathBuf {
@@ -518,18 +561,25 @@ impl Room<'_> {
         Ok(argv.is_empty() || self.command(&first(group), argv, env, 3600, dir)?)
     }
 
-    fn check(&self, check: &Check, dir: &Path) -> Result<bool> {
-        self.command(&check.id, &check.run, &check.group.env, check.limit, dir)
-    }
-
-    /// In a fresh folder with a few files.
-    fn alone(&self, check: &Check, files: &Files) -> Result<bool> {
+    /// Where its group was built, or in a fresh folder with a few files and what
+    /// another group built.
+    fn check(&self, check: &Check, files: &Files, kept: Option<&Kept>) -> Result<bool> {
+        let (id, env) = (&check.id, &check.group.env);
+        let run = |dir: &Path| self.command(id, &check.run, env, check.limit, dir);
+        if let Some(kept) = kept.filter(|_| check.group.built()) {
+            return run(&kept.dir);
+        }
         let dir = crate::storage::Folder::new()?;
         // Without links on the way, as a real checkout would be.
         let path = dir.path().canonicalize()?;
         self.source
             .lay(&path, &Files::new(), files, &BTreeMap::new())?;
-        self.check(check, &path)
+        if let (Some(kept), Some(build)) = (kept, check.build) {
+            for name in build.keep.iter().filter(|n| kept.dir.join(n).exists()) {
+                link(&kept.dir.join(name), &path.join(name))?;
+            }
+        }
+        run(&path)
     }
 
     fn log(&self, id: &str) -> PathBuf {
@@ -679,31 +729,38 @@ impl Kept {
 fn plan_checks<'a>(
     room: &Room,
     plan: &'a Plan,
+    chosen: &[&'a Group],
     files: &Files,
     habits: &Map<Habit>,
 ) -> Result<Vec<Check<'a>>> {
     let mut checks = vec![];
-    for group in &plan.groups {
-        let among = select(files, &group.needs);
+    for &group in chosen {
+        let (build, from) = (plan.builder(group), plan.from(group));
+        let base = from.map(|g| g.common(files));
         let mut add = |id: String, run: Vec<String>, files: Files, all: Option<Files>| {
-            let key = room.key(group, &run, &files)?;
-            let known = room.pass(&key).exists();
             let usual = habits.get(&id).map_or(f64::MAX, |h| h.seconds);
             let limit = ((usual * 10.0) as u64).saturating_add(60);
-            checks.push(Check {
+            let mut check = Check {
                 limit: limit.min(group.seconds),
                 id,
                 group,
                 run,
                 files,
                 all,
-                key,
-                known,
-            });
+                build,
+                base: base.clone(),
+                key: String::new(),
+                known: false,
+            };
+            check.key = room.key(&check, &check.files)?;
+            check.known = room.pass(&check.key).exists();
+            checks.push(check);
             Ok::<_, anyhow::Error>(())
         };
+        // Tests of the same kind need each other only where one names another.
+        let shared = group.common(files);
         let Some(each) = &group.each else {
-            add(group.id.clone(), group.run.clone(), among, None)?;
+            add(group.id.clone(), group.run.clone(), shared, None)?;
             continue;
         };
         let names: Vec<_> = files
@@ -711,12 +768,6 @@ fn plan_checks<'a>(
             .filter_map(|p| Some((p, varying(each, p)?)))
             .collect();
         ensure!(!names.is_empty(), "no file matches `each` in {}", group.id);
-        // Tests of the same kind need each other only where one names another.
-        let shared: Files = among
-            .iter()
-            .filter(|(p, _)| varying(each, p).is_none())
-            .map(|(p, id)| (p.clone(), id.clone()))
-            .collect();
         let text = if !group.built() {
             let ids = shared.values().chain(names.iter().map(|(p, _)| &files[*p]));
             room.source
@@ -848,7 +899,7 @@ pub(crate) fn run_all(
     let tree = source.tree(commit)?;
     let files = source.files(&tree)?;
     let own;
-    let mut plan = Plan::parse(match plan {
+    let plan = Plan::parse(match plan {
         Some(plan) => plan,
         None => {
             let id = &files
@@ -865,12 +916,16 @@ pub(crate) fn run_all(
         quick,
         ..
     } = choice;
-    let of = |id: &String, g: &Group| id.split(['/', ':']).next() == Some(g.id.as_str());
+    let built = |id: &String, build: Option<&Group>| build.is_some_and(|b| first(b) == *id);
+    let of = |id: &String, g: &Group| {
+        id.split('/').next() == Some(g.id.as_str()) || built(id, plan.builder(g))
+    };
     for id in only.iter().chain(except) {
         let known = quick || plan.groups.iter().any(|g| of(id, g));
         ensure!(known, "no group {id}");
     }
-    plan.groups.retain(|g| {
+    let mut chosen: Vec<_> = plan.groups.iter().collect();
+    chosen.retain(|g| {
         g.here() && (only.is_empty() || only.iter().any(|id| of(id, g))) && !except.contains(&g.id)
     });
     let (mut tools, mut missing) = (vec![], BTreeSet::new());
@@ -883,7 +938,8 @@ pub(crate) fn run_all(
         }
     }
     if !choice.list {
-        let runs = plan.groups.iter().flat_map(|g| [&g.first, &g.run]);
+        let first = chosen.iter().filter_map(|g| Some(&plan.builder(g)?.first));
+        let runs = first.chain(chosen.iter().map(|g| &g.run));
         let programs = runs.filter_map(|r| r.first()).filter(|p| !found(p));
         missing.extend(programs.map(|p| lacks(std::slice::from_ref(p))));
     }
@@ -900,7 +956,7 @@ pub(crate) fn run_all(
     } else {
         Map::new()
     };
-    let mut checks = plan_checks(&room, &plan, &files, &habits)?;
+    let mut checks = plan_checks(&room, &plan, &chosen, &files, &habits)?;
     for id in only.iter().chain(except).filter(|id| id.contains('/')) {
         let known = quick || checks.iter().any(|c| c.id == *id);
         ensure!(known, "no check {id}");
@@ -908,7 +964,8 @@ pub(crate) fn run_all(
     let named = |ids: &[String], c: &Check| ids.contains(&c.id) || ids.contains(&c.group.id);
     let wanted = |c: &Check| only.is_empty() || named(only, c);
     // A build by itself still needs the files of its checks.
-    checks.retain(|c| (wanted(c) || only.contains(&first(c.group))) && !named(except, c));
+    let needed = |c: &Check| only.iter().any(|id| built(id, c.build));
+    checks.retain(|c| (wanted(c) || needed(c)) && !named(except, c));
     // By name, so that a new check moves no other away from the computer that
     // remembers it.
     if let Some((k, n)) = choice.part {
@@ -942,19 +999,14 @@ pub(crate) fn run_all(
     // Longest first, so nothing long is left for the end. New ones count as long.
     todo.sort_by(|a, b| time(&a.id).total_cmp(&time(&b.id)));
     let mut open: Vec<Task> = vec![];
-    for check in todo.iter().filter(|c| !c.group.built()) {
+    for check in todo.iter().filter(|c| c.build.is_none()) {
         open.push(Task::Check(check, None));
     }
-    for (n, group) in plan.groups.iter().enumerate() {
-        if group.built() && !plan.groups[..n].iter().any(|g| g.shares(group)) {
-            let own: Vec<_> = todo
-                .iter()
-                .copied()
-                .filter(|c| c.group.shares(group))
-                .collect();
-            if !own.is_empty() {
-                open.push(Task::Build(group, own));
-            }
+    for group in &plan.groups {
+        let same = |c: &&Check| c.build.is_some_and(|b| b.id == group.id);
+        let own: Vec<_> = todo.iter().copied().filter(same).collect();
+        if !own.is_empty() {
+            open.push(Task::Build(group, own));
         }
     }
     let board = Mutex::new(Board {
@@ -967,16 +1019,13 @@ pub(crate) fn run_all(
     let one = |check: &Check, kept: Option<&Kept>| -> Result<Outcome> {
         let began = Instant::now();
         let mut key = check.key.clone();
-        let mut passed = match kept {
-            Some(kept) => room.check(check, &kept.dir)?,
-            None => room.alone(check, &check.files)?,
-        };
+        let mut passed = room.check(check, &check.files, kept)?;
         let mut wide = check.all.is_none();
         // With no other file to add, it would only repeat the same run.
         let more = check.all.as_ref().filter(|all| **all != check.files);
         if let (false, Some(all)) = (passed, more) {
-            passed = room.alone(check, all)?;
-            key = room.key(check.group, &check.run, all)?;
+            passed = room.check(check, all, kept)?;
+            key = room.key(check, all)?;
             wide = passed;
         }
         let seconds = began.elapsed().as_secs_f64();
@@ -1037,17 +1086,14 @@ pub(crate) fn run_all(
                         Task::Again(check, kept, mut outcome) => (|| {
                             outcome.first = Some(tail(&outcome.log));
                             let all = check.all.as_ref().unwrap_or(&check.files);
-                            outcome.passed = match kept {
-                                Some(kept) => room.check(check, &kept.dir)?,
-                                None => room.alone(check, all)?,
-                            };
+                            outcome.passed = room.check(check, all, kept.as_deref())?;
                             Ok((vec![outcome], vec![]))
                         })(),
                         Task::Build(group, own) => (|| {
                             let began = Instant::now();
                             let mut files = Files::new();
                             for check in &own {
-                                files.extend(check.files.clone());
+                                files.extend(check.base.as_ref().unwrap_or(&check.files).clone());
                             }
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
                             kept.lay(&room.source, &files, &BTreeMap::new())?;

@@ -177,8 +177,10 @@ it lands, so that no good change is lost to its format. It keeps only what `fix`
 did to the files of that change. `spool check --fix` does the same in your own
 folder, for the checks that did not pass yet.
 
-Tests that share a build name it once: `first` builds, `keep` lists the folders
-to hold on to, and `on` limits a group to some systems. A build over 3 GB that has
+Tests that share a build name it once: `first` builds and `keep` lists the folders
+to hold on to. Another group can use that build too, such as the program in it, when
+it names the group in `from`. Its own `needs` then lists only what it reads itself.
+`on` limits a group to some systems. A build over 3 GB that has
 grown to three times its first size starts again from nothing, and one that nobody
 used for two days is removed. Each check is named as it ends. One that takes a minute
 more than ten times its usual time is stopped and counts as failed. So is any after

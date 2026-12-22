@@ -15,8 +15,10 @@ LIST = Path("target/tests.json")
 
 
 def build(only):
+    # The program itself too, also when no test in this folder starts it.
+    what = ["test", "--no-run", *only] if only else ["build", "--bins", "--tests"]
     out = subprocess.run(
-        ["cargo", "test", "--locked", "--no-run", *only, "--message-format", "json-render-diagnostics"],
+        ["cargo", *what, "--locked", "--message-format", "json-render-diagnostics"],
         stdout=subprocess.PIPE)
     if out.returncode:
         return out.returncode
