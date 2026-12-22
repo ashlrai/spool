@@ -78,7 +78,8 @@ impl Timing {
 
 #[derive(Default)]
 struct Samples {
-    inputs: BTreeSet<String>,
+    // Whether each input has already supplied its newest verified duration.
+    inputs: Map<bool>,
     verified: Vec<u64>,
 }
 
@@ -137,8 +138,9 @@ pub(crate) fn forecast(
         {
             // Count failed inputs too, but never use their duration as
             // evidence of how quickly a repair can finish successfully.
-            let new_input = group.inputs.insert(record.input_sha256);
-            if new_input && e.status == Status::Verified {
+            // A later failure must not hide an earlier verified duration.
+            let timed = group.inputs.entry(record.input_sha256).or_default();
+            if e.status == Status::Verified && !std::mem::replace(timed, true) {
                 group.verified.push(seconds);
             }
         }
@@ -167,7 +169,7 @@ mod tests {
         let stats = |n: u64, end| {
             Samples {
                 verified: (1..=n).rev().collect(),
-                inputs: (1..=n).map(|i| i.to_string()).collect(),
+                inputs: (1..=n).map(|i| (i.to_string(), true)).collect(),
             }
             .report(100, end)
         };

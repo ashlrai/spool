@@ -17,7 +17,7 @@ root, name = Path(__file__).parent, sys.argv[1]
 job = json.load(sys.stdin)['goal']
 with (root/'calls').open('a') as log:
     log.write(job + '=' + name + '\n')
-bad = name == 'b' and job.startswith('train')
+bad = name == 'b' and job.startswith('train') or (root/'bad').exists()
 print(json.dumps(dict(brief='edit', edits={'code':'wrong' if bad else 'fixed'})))
 "#;
 
@@ -251,6 +251,25 @@ fn forecast_uses_only_comparable_checked_runs_and_is_read_only() {
     assert_eq!(fs::read(root.join("calls")).unwrap(), calls);
     f.pool["groups"]["a"]["limit"] = json!(21);
     assert_eq!(f.cli(&args)["forecast"]["actions"]["a"]["tasks"], 0);
+}
+
+#[test]
+fn a_later_failure_does_not_hide_a_verified_duration() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    for job in ["one", "two", "three"] {
+        f.add(job, &["a"]);
+    }
+    assert_eq!(f.drain()["counts"], json!({"verified":3}));
+    fs::write(f.dir.path().join("bad"), "").unwrap();
+    f.submit("again", json!({"goal":"one","allow_resources":["a"]}));
+    f.drain();
+    assert_eq!(f.cli(&["queue", "status", "again"])["status"], "failed");
+    let plan = f.cli(&["plan", "m.json", "--forecast", "--all-in", "--live"]);
+    let action = &plan["forecast"]["actions"]["a"];
+    assert_eq!(action["tasks"], 3);
+    assert_eq!(action["verified"], 3);
+    assert!(action["verified_p90_seconds"].as_u64().unwrap() >= 1);
 }
 
 fn wave() -> Fleet {
