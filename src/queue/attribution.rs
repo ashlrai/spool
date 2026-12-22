@@ -175,13 +175,26 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                     && job.join("source").symlink_metadata()?.is_dir(),
                 "invalid frozen root"
             );
+            // A file deleted from the frozen source proves nothing either.
+            let files = match mission.snapshot(&job) {
+                Err(_)
+                    if mission
+                        .files
+                        .iter()
+                        .any(|f| absent(&job.join("source").join(f))) =>
+                {
+                    skipped += 1;
+                    continue;
+                }
+                other => other?,
+            };
             // Reconstruct each snapshot without running a command or following
             // today's verifier paths. The original checks are in the trace.
             let engine = Engine {
                 state: queue.state,
                 pool,
                 permissions: &p,
-                files: mission.snapshot(&job)?,
+                files,
                 mission: &mission,
                 verifier: Map::new(),
             };
