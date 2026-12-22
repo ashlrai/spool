@@ -1312,11 +1312,27 @@ impl Engine<'_> {
             self.write_plan(dir, id, c, batch)?
         } else {
             let previous: Record = read(&dir.join("record.json"))?;
+            let mut changed = vec![];
+            if previous.pool_sha256 != hash(self.pool)? {
+                changed.push("the pool");
+            }
+            if previous.input_sha256 != self.input_hash()? {
+                // Only the baseline recorded the files apart from the mission.
+                let files = hash(&self.files)?;
+                let baseline = previous.events.iter().find(|e| e["event"] == "baseline");
+                changed.push(match baseline {
+                    Some(e) if e["detail"]["snapshot_sha256"] != files => "a file of the mission",
+                    Some(_) => "the mission or a file its check reads",
+                    None => "the mission or one of its files",
+                });
+            }
             ensure!(
-                previous.id == id
-                    && previous.batch_sha256.as_deref() == batch
-                    && previous.input_sha256 == self.input_hash()?
-                    && previous.pool_sha256 == hash(self.pool)?,
+                changed.is_empty(),
+                "checkpoint inputs changed: {}. Start again with a new --id",
+                changed.join(" and ")
+            );
+            ensure!(
+                previous.id == id && previous.batch_sha256.as_deref() == batch,
                 "checkpoint inputs changed"
             );
             if let Some(reservation) = Ledger::load(self.state)?.pending.get(id) {
