@@ -596,6 +596,8 @@ def token_usage(base, run_id):
 def status(root, key, usage, out):
     # A worker's reply must never become the receipt of this or another job.
     require(not out or not out.lower().endswith((".intent.json", ".run.json")), "arguments")
+    # An existing file is never replaced, so refuse it before any request.
+    require(not out or not os.path.lexists(out), "already_exists")
     approved = intent(root, key)
     request = approved["request"]
     agent_id = request["agentId"]
