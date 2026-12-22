@@ -6,7 +6,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::TcpStream,
     os::unix::{
-        fs::{PermissionsExt, symlink},
+        fs::{MetadataExt, PermissionsExt, symlink},
         process::CommandExt,
     },
     path::Path,
@@ -518,6 +518,28 @@ fn a_comment_after_an_empty_value_is_not_a_key() {
         before.replace(KEY, "kept-in-spool-vault")
     );
     assert!(holding(&home.join("config"), "#required").is_empty());
+}
+
+#[test]
+fn an_import_that_changes_nothing_writes_no_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (file, list) = (home.join(".env"), home.join("config/spool/vault.json"));
+    // Each write puts a new file in place of the old one.
+    let inode = || fs::metadata(&list).map(|m| m.ino()).ok();
+    let writes = || {
+        let before = inode();
+        good(spool(home, &["vault", "import", ".env"]).output().unwrap());
+        inode() != before
+    };
+    let line = format!("OPENAI_API_KEY={KEY}\n");
+    fs::write(&file, &line).unwrap();
+    assert_eq!([writes(), writes(), writes()], [true, false, false]);
+    // A new key is still listed.
+    fs::write(&file, format!("{line}XAI_API_KEY={KEY}\n")).unwrap();
+    assert!(writes());
+    let keys = good(spool(home, &["vault", "list"]).output().unwrap());
+    assert_eq!(keys["keys"].as_array().unwrap().len(), 2);
 }
 
 #[test]

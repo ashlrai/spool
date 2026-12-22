@@ -236,11 +236,10 @@ fn inspect(state: &Path, pool: &Pool, host: &str, with_cloud: bool) -> Result<Ca
         devin.is_some() || grok.is_some() || cloud.is_some(),
         "no account reader answered"
     );
-    let prior = Catalog::cached(state, pool, host).ok().flatten();
-    let cloud = if !with_cloud && host == LOCAL {
-        prior.and_then(|c| c.cloud)
-    } else {
-        cloud
+    // A reader that gave no answer keeps its last one and the time it was read.
+    let (devin, grok, cloud) = match Catalog::cached(state, pool, host).ok().flatten() {
+        Some(c) => (devin.or(c.devin), grok.or(c.grok), cloud.or(c.cloud)),
+        None => (devin, grok, cloud),
     };
     let row = Catalog {
         version: 1,

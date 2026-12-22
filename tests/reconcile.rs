@@ -214,6 +214,32 @@ fn an_aliased_run_without_a_record_is_refused_and_not_skipped() {
 }
 
 #[test]
+fn an_aliased_job_input_is_refused_even_when_the_other_input_is_gone() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let job = root.join(".spool/queue/jobs/good");
+    let mission = job.join("mission.json");
+    let source = job.join("source");
+    let moved = root.join("moved");
+    let link = root.join("mission-alias");
+    fs::hard_link(&mission, &link).unwrap();
+    fs::rename(&source, &moved).unwrap();
+    cli(root, INSPECT, 2);
+    fs::remove_file(&link).unwrap();
+    assert_eq!(cli(root, INSPECT, 0)["accepted_jobs"], 1);
+    fs::rename(&moved, &source).unwrap();
+    #[cfg(unix)]
+    {
+        fs::rename(&source, &moved).unwrap();
+        fs::remove_file(&mission).unwrap();
+        std::os::unix::fs::symlink(&moved, &source).unwrap();
+        cli(root, INSPECT, 2);
+        fs::remove_file(&source).unwrap();
+        assert_eq!(cli(root, INSPECT, 0)["accepted_jobs"], 1);
+    }
+}
+
+#[test]
 fn stale_previews_changed_pools_and_ambiguous_histories_never_reduce_reserve() {
     let tmp = fixture();
     let root = tmp.path();

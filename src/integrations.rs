@@ -176,7 +176,8 @@ fn program(command: &[String]) -> Option<&'static str> {
     access::PROVIDERS.into_iter().find(|id| *id == name)
 }
 
-fn collect(state: &Path, pool: &Pool, host: &str) -> Result<Inventory> {
+/// The new reading, and why it could not be saved if it was not.
+fn collect(state: &Path, pool: &Pool, host: &str) -> Result<(Inventory, Option<String>)> {
     let sample: Inventory = fleet::invoke_script(
         pool,
         host,
@@ -184,8 +185,12 @@ fn collect(state: &Path, pool: &Pool, host: &str) -> Result<Inventory> {
         &["--refresh".into()],
         100_000,
     )?;
-    sample.store(state, pool, host)?;
-    Ok(sample)
+    sample.validate()?;
+    let unsaved = sample
+        .store(state, pool, host)
+        .err()
+        .map(|error| error.to_string());
+    Ok((sample, unsaved))
 }
 
 pub fn observe(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Result<Value> {
@@ -193,18 +198,22 @@ pub fn observe(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Re
         let (software, connectors) = std::thread::scope(|s| {
             let scan = s.spawn(|| {
                 if refresh {
-                    collect(state, pool, host).map(Some)
+                    collect(state, pool, host).map(|(sample, unsaved)| (Some(sample), unsaved))
                 } else {
-                    Inventory::cached(state, pool, host)
+                    Inventory::cached(state, pool, host).map(|sample| (sample, None))
                 }
             });
             let software = tools::inventory(state, pool, host, refresh);
             (software, scan.join().expect("connector inventory"))
         });
         let failed = connectors.is_err();
-        let connectors =
-            connectors.unwrap_or_else(|_| Inventory::cached(state, pool, host).ok().flatten());
-        json!({"scan_failed":failed,"connectors":connectors,"software":software})
+        let (connectors, unsaved) = connectors
+            .unwrap_or_else(|_| (Inventory::cached(state, pool, host).ok().flatten(), None));
+        let mut machine = json!({"scan_failed":failed,"connectors":connectors,"software":software});
+        if let Some(error) = unsaved {
+            machine["cache_error"] = json!(error);
+        }
+        machine
     });
     let routes:Map<_>=pool.resources.iter().filter_map(|(id,r)|{
         let host=r.host.as_deref().unwrap_or(LOCAL);

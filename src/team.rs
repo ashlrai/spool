@@ -169,7 +169,9 @@ fn message() -> Result<String> {
     let mut buf = vec![];
     io::stdin().take(32769).read_to_end(&mut buf)?;
     ensure!(buf.len() <= 32768, "input too large");
-    let data: Input = crate::transport::object(&buf).context("expected JSON text on stdin")?;
+    // Windows PowerShell can put a UTF-8 byte order mark before piped text.
+    let body = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf);
+    let data: Input = crate::transport::object(body).context("expected JSON text on stdin")?;
     ensure!(text_ok(&data.text), "expected 1–4096 bytes of plain text");
     Ok(data.text)
 }
@@ -212,7 +214,11 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
                 "team changed, review the current members"
             );
             ensure!(
-                key(&id) && !id.starts_with("gb-") && !team.agents.contains_key(&id),
+                key(&id)
+                    && !id.starts_with("gb-")
+                    && !team.agents.contains_key(&id)
+                    // Disabled workers are not members, but keep their names.
+                    && !pool.resources.contains_key(&id),
                 "choose a new MCP team member ID"
             );
             ensure!(

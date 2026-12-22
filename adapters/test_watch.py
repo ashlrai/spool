@@ -260,6 +260,34 @@ class WatchTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr), (141, b""))
         self.assertEqual([e["event"] for e in self.once()], ["duplicate"])
 
+    def test_closed_output_on_refusal_exits_cleanly(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-S", *self.command("--interval", "0")],
+                stdout=writer,
+                stderr=subprocess.PIPE,
+                timeout=8,
+                env={"WATCH_SECRET": "PRIVATE"},
+            )
+        finally:
+            os.close(writer)
+        self.assertEqual((result.returncode, result.stderr), (141, b""))
+
+    def test_missions_sharing_a_source_read_it_once(self):
+        second = self.root / "second.json"
+        second.write_bytes(self.mission.read_bytes())
+        argv = self.command("--once", "--mission", second)
+        output = io.StringIO()
+        with patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
+            with patch.object(watch, "fingerprint", side_effect=watch.fingerprint) as read:
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual([c.args[0] for c in read.call_args_list].count(self.source), 1)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 2
+        )
+
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
         self.source.symlink_to(self.guard)

@@ -489,12 +489,11 @@ def route(args, meter_key):
     require(cmd[1:3] == ["-I", "-S"] and Path(cmd[3]).is_absolute()
             and Path(cmd[3]).resolve() == Path(__file__).resolve()
             and cmd[4:] == sys.argv[1:len(sys.argv) - int(args.probe)], "resource_command")
-    actions = pool["actions"]
-    allowed = [k for k, a in actions.items() if a["writer"] == args.resource and not a.get("readers")]
-    require(len(allowed) == 1 and not any(args.resource in a.get("readers", [])
-            or (a["writer"] == args.resource and a.get("readers")) for a in actions.values()), "resource_scope")
+    # The pool has no other action, as required above.
+    action = pool["actions"][account]
+    require(action["writer"] == account and len(action.get("readers", [])) == 0, "resource_scope")
     require(set(group.get("windows", []) + worker.get("windows", [])) == set(windows), "meter_required")
-    return account, allowed, windows
+    return account, windows
 
 
 def reservation(args, data, meter_key, pool_key):
@@ -503,7 +502,7 @@ def reservation(args, data, meter_key, pool_key):
     The Rust coordinator is the only ledger writer. Do not re-charge a
     shared window here, even if it was named on both resource and group.
     """
-    account, allowed, windows = route(args, meter_key)
+    account, windows = route(args, meter_key)
     state = directory(location(args.pool).parent)
     ledger = decode(read(state / "capacity.json"))
     now = int(time.time())
@@ -527,7 +526,7 @@ def reservation(args, data, meter_key, pool_key):
     record = decode(read(folder / "record.json"))
     start, end = record["events"][0], record["events"][-1]
     require(record["id"] == run and record["live"] is True and record["status"] == "running"
-            and record["action"] in allowed and type(record["units"]) is int and record["units"] == 1
+            and record["action"] == account and type(record["units"]) is int and record["units"] == 1
             and start["event"] == "plan" and start["detail"]["all_in"] is True
             and start["detail"]["pool_sha256"] == record["pool_sha256"] == pool_key
             and end["event"] == "dispatch" and end["run"] == run

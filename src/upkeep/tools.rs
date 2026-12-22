@@ -316,14 +316,14 @@ pub fn apply(
         );
         if matches!(last.status.as_str(), "started" | "failed" | "unknown") {
             // Only fresh evidence that the exact target or a newer version is
-            // installed and current can clear an interrupted write.
+            // installed can clear an interrupted write.
             let report = check(state, pool, host, &tools)?;
             let row = &report.tools[tool];
             let installed = row
                 .current
                 .as_deref()
                 .is_some_and(|v| v == last.to || newer(v, &last.to));
-            if !installed || row.state != "current" {
+            if !installed || !matches!(row.state.as_str(), "current" | "available") {
                 return Ok(
                     json!({"status":"held","host":host,"tool":tool,"attempt":last,"result":row}),
                 );

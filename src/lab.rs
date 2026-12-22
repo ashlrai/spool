@@ -218,6 +218,30 @@ fn check_panel(
     check_failing(pool, state, &offline, task)
 }
 
+// Some action must be able to take follow-up work, whichever route is learned.
+// A cycle checks this before its first round spends. It contacts no worker.
+fn check_work(
+    pool: &Pool,
+    state: &Path,
+    permissions: &crate::Permissions,
+    task: &Task,
+) -> Result<()> {
+    let offline = crate::Permissions {
+        all_in: false,
+        live: false,
+        allow: permissions.allow.clone(),
+    };
+    let e = engine(pool, state, &offline, task);
+    ensure!(
+        pool.actions
+            .keys()
+            .any(|name| e.choose(Some(name), None, false).is_ok()),
+        "no action can take work {}",
+        task.id
+    );
+    Ok(())
+}
+
 // A campaign must be able to start every arm. Check grants and context
 // without launching workers. Project every permitted attempt on the panel.
 // A snapshot cannot guarantee future capacity, health or brief sizes.
@@ -680,6 +704,9 @@ pub fn cycle(
         paths.push(path);
     }
     let work = load(parent, &spec.work, &mut seen)?;
+    for task in &work {
+        check_work(pool, state, permissions, task)?;
+    }
     fs::create_dir(out).context("use a fresh cycle output directory")?;
     let mut active = incumbent;
     let mut history = vec![];

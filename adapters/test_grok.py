@@ -333,6 +333,19 @@ print(commands[tuple(sys.argv[2:])])
                     self.assertEqual(path.stat().st_mode & 0o077, 0)
                 self.assertNotIn(PRIVATE.encode(), path.read_bytes())
 
+    def test_existing_result_file_is_refused_before_any_request(self):
+        _, launch, check = self.params()
+        with patch("grok.exchange", side_effect=self.provider):
+            self.invoke(launch)
+            before = len(self.calls)
+            self.output.write_text("kept")
+            report = self.invoke(check + ["--usage", "--out", self.output], 1)
+            self.assertEqual(report["state"], "already_exists")
+            self.assertEqual(len(self.calls), before)
+            self.assertEqual(self.output.read_text(), "kept")
+            self.output.unlink()
+            self.assertTrue(self.invoke(check + ["--out", self.output])["exported"])
+
     def test_result_never_becomes_the_receipt_of_another_job(self):
         _, launch, check = self.params()
         other, launch_other, _ = self.params([*MISSION[:-1], "alias-4"])

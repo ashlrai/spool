@@ -742,6 +742,15 @@ fn duplicate_and_unfixed_executable_refusals_name_the_mission() {
 }
 
 #[test]
+fn a_file_name_with_a_leading_dash_cannot_become_a_verifier_option() {
+    let d = Example::new();
+    d.write("-quota.py", &d.read(FIRST));
+    d.single("-quota.py");
+    d.prepend("check.py", "if sys.argv[1].startswith('-'): sys.exit(0)");
+    assert_eq!(d.run(SCAN)["counts"], json!({"queued":1}));
+}
+
+#[test]
 fn too_small_a_profile_budget_names_the_amount_that_works() {
     let d = suite(&[(&["a"], 3), (&["b"], 2)], 1, 2);
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))

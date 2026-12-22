@@ -154,6 +154,28 @@ fn a_worker_reads_once_and_only_its_small_form_is_kept() {
 }
 
 #[test]
+fn a_reading_with_invisible_characters_is_refused() {
+    // JSON escapes: an accent, a zero-width space, a direction override, a tag letter.
+    for (summary, kept) in [
+        (r"Caf\u00e9", true),
+        (r"A flag\u200b", false),
+        (r"A flag\u202e", false),
+        (r"A flag\udb40\udc41", false),
+    ] {
+        let f = Factory::new();
+        f.arrive(&[("ollama", "v0.40", "A flag.")]);
+        f.answer(json!([{"change":0,"kind":"fix","summary":"FLAG","advice":"Go.","spool":false}]));
+        let path = f.root().join("reading");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(path, text.replace("FLAG", summary)).unwrap();
+        let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
+        assert_eq!(out.status.success(), kept, "{summary}");
+        let status = f.json(&["news", "status"]);
+        assert_eq!(status["unread"], u8::from(!kept));
+    }
+}
+
+#[test]
 fn an_improvement_needs_a_test_that_fails_without_it() {
     let f = Factory::new();
     f.arrive(&[("ollama", "v0.40", "A --stream flag.")]);
@@ -403,6 +425,45 @@ fn a_failed_update_holds_until_that_version_or_a_newer_one_is_current() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_update_hold_clears_even_when_a_newer_release_is_available() {
+    let apply = |f: &Factory,
+                 state: &str,
+                 installed: &str,
+                 available: &str,
+                 from: &str,
+                 to: &str| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let page = json!({"version":1,"observed_at":now,"platform":"linux","tools":{"claude":{
+            "current":installed,"available":available,"manager":"npm","state":state,"detail":"checked"}}});
+        serve_changelog(f.root(), &page.to_string());
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .args(["upkeep", "apply", "--tool", "claude"])
+            .args(["--expect-current", from, "--expect-available", to])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        let v: Value = serde_json::from_slice(&out.stdout).expect(&err);
+        v["status"].clone()
+    };
+    let f = Factory::new();
+    assert_eq!(
+        apply(&f, "failed", "1.9.0", "1.9.0", "1.9.0", "1.10.0"),
+        "failed"
+    );
+    assert_eq!(
+        apply(&f, "available", "1.10.0", "1.12.0", "1.10.0", "1.12.0"),
+        "observed"
+    );
+    assert_eq!(
+        apply(&f, "updated", "1.12.0", "1.12.0", "1.10.0", "1.12.0"),
+        "updated"
+    );
+}
+
 #[test]
 fn a_worker_that_hides_its_model_server_is_named() {
     let f = Factory::new();
@@ -526,6 +587,22 @@ fn two_entries_on_the_same_day_both_stay_readable() {
         "kept {:?}",
         news["entries"]
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fetched_title_loses_its_invisible_characters() {
+    let f = Factory::new();
+    // A zero-width space, a direction override and a tag letter. The accent stays.
+    let title = "Caf\u{e9} v\u{200b}0.40\u{202e}\u{e0041}";
+    serve_changelog(f.root(), &changelog(&[("a", title)]));
+    let view = check_news(&f);
+    let rows = view["sources"].as_array().unwrap();
+    let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
+    assert_eq!(ollama["latest"]["title"], "Caf\u{e9} v0.40");
+    f.answer(json!([{"change":0,"kind":"fix","summary":"A flag.","advice":"Go.","spool":true}]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["findings"][0]["title"], "Caf\u{e9} v0.40");
 }
 
 #[cfg(unix)]

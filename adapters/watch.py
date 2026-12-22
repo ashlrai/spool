@@ -64,6 +64,8 @@ class Pins:
         self.files = {}
         self.roots = {}
         self.pool_hash = None
+        # Missions often list the same sources. Share their fingerprints to read each edit once.
+        self.cache = {}
 
     def pin(self, path):
         if path in self.files:
@@ -101,7 +103,7 @@ class Mission:
             require(all(p.lower() not in ("", ".", "..", ".git") for p in name.split("/")))
             self.sources.append(self.root / name)
         self.definition = self.sent = self.last_error = None
-        self.cache = {}
+        self.cache = pins.cache
         self.previous = self.sample()
 
     def sample(self):
@@ -227,14 +229,17 @@ def main():
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        try:
+            sys.exit(main())
+        except BrokenPipeError:
+            raise
+        except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError):
+            # Configuration, child diagnostics and parser errors can include private source or paths.
+            event("refused")
+            sys.exit(2)
     except KeyboardInterrupt:
         sys.exit(130)
     except BrokenPipeError:
         # Nobody reads our events. Drop the unsent one so the exit flush cannot fail again.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         sys.exit(141)
-    except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError):
-        # Configuration, child diagnostics and parser errors can include private source or paths.
-        event("refused")
-        sys.exit(2)

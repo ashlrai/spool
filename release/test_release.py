@@ -511,6 +511,22 @@ exit "$RESULT"
         release.draft(TAG, SHA, self.root)
         self.assertEqual(len(self.uploaded), 15)
 
+    def test_a_tag_that_moves_during_the_upload_leaves_no_draft_in_the_way_of_a_retry(self):
+        def move(*args, **_):
+            result = self.fake_gh(*args)
+            if args[:3] == ("gh", "release", "create"):
+                self.tag_object = {"type": "commit", "sha": MOVED}
+            return result
+
+        with patch.object(release, "run", side_effect=move), \
+                self.assertRaisesRegex(release.ReleaseError, "does not point"):
+            release.draft(TAG, SHA, self.root)
+        self.assertIsNone(self.uploaded)
+        self.tag_object = {"type": "commit", "sha": SHA}
+        shutil.rmtree(self.root / "release-assets")
+        release.draft(TAG, SHA, self.root)
+        self.assertEqual(len(self.uploaded), 15)
+
     def test_a_failed_cleanup_does_not_hide_why_the_upload_failed(self):
         self.cut_off = True
         for step in ("--paginate", "DELETE"):

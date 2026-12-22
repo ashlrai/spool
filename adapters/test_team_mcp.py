@@ -314,6 +314,20 @@ print(json.dumps(packet))
         self.assertEqual(cmd, ["send", "--from", "alice", "--id", "r1", "--to", "bob", "--reply-to", "q1"])
         self.assertEqual(m.decode(body), {"text": "PRIVATE\n--pool"})
 
+    def test_send_cannot_use_a_relay_id_that_blocks_the_recipient(self):
+        self.native.contribute = True
+        relay = "relay-" + "f" * 48
+        with self.assertRaises(ValueError):
+            m.message({"id": relay, "from": "alice", "to": "bob", "at": 1, "text": "hi"}, "bob")
+        listing, refused = self.exchange(request(1, "tools/list"), call(2, "send", id=relay, to="bob", text="hi"))
+        self.assertTrue(refused["result"]["isError"])
+        self.native.call.assert_not_called()
+        [send] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_send"]
+        self.assertIn("reserved", send["description"])
+        allowed = self.exchange(call(3, "ack", id=relay),
+                                call(4, "send", id="answer", to="bob", reply_to=relay, text="hi"))
+        self.assertEqual([p["result"]["isError"] for p in allowed], [False] * 2)
+
     def test_refused_self_send_points_to_the_published_rule(self):
         self.native.contribute = True
         listing, refused = self.exchange(request(1, "tools/list"), call(2, "send", id="x", to="alice", text="hi"))
@@ -339,6 +353,24 @@ print(json.dumps(packet))
         self.assertTrue(failure["result"]["isError"])
         self.assertNotIn("PRIVATE", str(failure))
         self.assertNotIn("structuredContent", failure["result"])
+
+    def test_failed_reads_say_nothing_changed_and_writes_stay_unconfirmed(self):
+        self.native.contribute = True
+        self.native.call.side_effect = ValueError()
+        brief, inbox, page, send = self.exchange(
+            call(1, "brief"), call(2, "inbox"), call(3, "inbox", offset=16, revision=7),
+            call(4, "send", id="x", to="bob", text="hi"))
+        self.native.proposal = "repair"
+        assigned, submit = self.exchange(
+            proposal(5, "request"), proposal(6, "submit", request_sha256=SCOPE, edits={"a": "b"}))
+        for packet in (brief, inbox, page, assigned):
+            self.assertTrue(packet["result"]["isError"])
+            self.assertIn("Nothing read or changed", packet["result"]["content"][0]["text"])
+            self.assertNotIn("unconfirmed", packet["result"]["content"][0]["text"])
+        self.assertIn("without offset or revision", page["result"]["content"][0]["text"])
+        for packet in (send, submit):
+            self.assertTrue(packet["result"]["isError"])
+            self.assertIn("unconfirmed", packet["result"]["content"][0]["text"])
 
     def test_bound_native_response_projection(self):
         envelope = dict(version=1, pool_sha256=SCOPE, revision=7, agent="alice", total=1, extra="PRIVATE")

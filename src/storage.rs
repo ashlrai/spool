@@ -86,7 +86,8 @@ impl Disk {
 
     /// Room for new jobs again after it was full.
     fn roomy(&self) -> bool {
-        !self.full() && self.available >= self.enough()
+        let (left, enough) = self.short();
+        !self.full() && left >= enough
     }
 
     fn enough(&self) -> u64 {

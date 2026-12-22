@@ -9,7 +9,7 @@ pub struct Options {
     #[arg(long, value_parser = ["accessibility", "automation"], requires = "expect_pool")]
     request: Option<String>,
     /// Require this exact pool_sha256 before opening a system prompt.
-    #[arg(long, requires = "request")]
+    #[arg(long, value_parser = digest, requires = "request")]
     expect_pool: Option<String>,
 }
 
@@ -29,6 +29,14 @@ enum Automation {
     Closed,
     Ambiguous,
     Unavailable,
+}
+
+fn digest(text: &str) -> Result<String> {
+    ensure!(
+        text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "Copy the whole pool_sha256 from spool browser access"
+    );
+    Ok(text.to_owned())
 }
 
 fn probe(request: Option<&str>) -> Result<Permissions> {

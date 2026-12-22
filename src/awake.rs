@@ -32,7 +32,7 @@ const MAX_HOSTS: usize = 32;
 // any login shell, so the script holds no single quotes. Linux may refuse to
 // ignore the lid, or to block sleep at all for someone who came in over SSH. A
 // Mac on battery with its lid closed still sleeps. No program can prevent that.
-const HOLD: &str = r#"k="echo held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k" && exit; done; echo refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo unsupported; fi"#;
+const HOLD: &str = r#"k="echo spool held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k" && exit; done; echo spool refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool unsupported; fi"#;
 
 // How long a holder gets to hear the word before Spool kills it.
 const GRACE: Duration = Duration::from_secs(1);
@@ -76,8 +76,8 @@ type Slot = Arc<Mutex<Option<Child>>>;
 
 struct Keeper {
     slot: Slot,
-    wake: Option<Sender<()>>,
-    thread: Option<JoinHandle<()>>,
+    wake: Sender<()>,
+    thread: JoinHandle<()>,
 }
 
 /// Holds every lock until dropped.
@@ -122,30 +122,24 @@ impl Awake {
         let (wake, asleep) = mpsc::channel();
         let (stop, report, held) = (self.stop.clone(), report.clone(), slot.clone());
         let thread = thread::spawn(move || watch(host.as_deref(), &stop, &held, &report, &asleep));
-        self.keepers.push(Keeper {
-            slot,
-            wake: Some(wake),
-            thread: Some(thread),
-        });
+        self.keepers.push(Keeper { slot, wake, thread });
     }
 }
 
 impl Drop for Awake {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        for keeper in &mut self.keepers {
-            // Dropping the sender ends a retry wait at once.
-            keeper.wake.take();
+        for keeper in &self.keepers {
             if let Some(child) = keeper.slot.lock().expect("awake slot").as_mut() {
                 release(child);
             }
         }
         let deadline = Instant::now() + GRACE;
-        for keeper in &mut self.keepers {
+        for keeper in self.keepers.drain(..) {
+            // Dropping the sender ends a retry wait at once.
+            drop(keeper.wake);
             end(&keeper.slot, deadline);
-            if let Some(thread) = keeper.thread.take() {
-                let _ = thread.join();
-            }
+            let _ = keeper.thread.join();
         }
     }
 }
@@ -262,13 +256,14 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
     };
     let (send, lines) = mpsc::channel();
     thread::spawn(move || {
-        // A login banner can come first. Read a bounded amount of it.
+        // A login banner can come first. Read a bounded amount of it, and never
+        // take a bare word in it for the answer.
         let mut said = BufReader::new(stdout.take(64 * 1024));
         let mut lines = said.by_ref().split(b'\n').map_while(Result::ok);
         let word = lines.find_map(|line| match line.trim_ascii() {
-            b"held" => Some("held"),
-            b"refused" => Some("refused"),
-            b"unsupported" => Some("unsupported"),
+            b"spool held" => Some("held"),
+            b"spool refused" => Some("refused"),
+            b"spool unsupported" => Some("unsupported"),
             _ => None,
         });
         if word.is_some_and(|word| send.send(word).is_ok()) {

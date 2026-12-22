@@ -321,6 +321,20 @@ fn lost_evidence_for_a_newer_model_keeps_its_proven_predecessor() {
 }
 
 #[test]
+fn no_inventory_name_can_select_fable_without_its_allowance() {
+    let mut f = Setup::new();
+    f.inventory("claude-fable-5", false);
+    for prefix in ["c", "claude-", "claude-fable-5"] {
+        f.1["resources"]["worker"]["follow"]["prefix"] = json!(prefix);
+        f.command("models --refresh", 2);
+    }
+    assert!(f.events().is_empty());
+    f.1["resources"]["worker"]["follow"]["prefix"] = json!("claude-sonnet-");
+    let r = f.run("models --refresh");
+    assert!(r["tracks"]["worker"]["candidate"].is_null(), "{r}");
+}
+
+#[test]
 fn tracked_worker_rejects_model_flag_as_program() {
     let mut f = Setup::new();
     f.1["resources"]["worker"]["command"] = json!(["--model", "legacy"]);
@@ -346,6 +360,42 @@ fn local_only_refresh_allows_selected_local_worker_with_remote_source() {
     let r = f.run("models --refresh --local-only --qualify --live --resource worker");
     assert_eq!(r["checks"]["worker"]["status"], "verified", "{r}");
     assert_eq!(f.events().matches("inventory").count(), 1);
+}
+
+#[test]
+fn a_reviewed_model_that_does_not_match_names_the_next_step() {
+    let f = Setup::new();
+    let words = "models --qualify --live --resource worker --expect-model";
+    let missing = f.command(&format!("{words} example-1"), 2).to_string();
+    assert!(missing.contains("spool models --refresh"), "{missing}");
+    f.run("models --refresh");
+    let changed = f.command(&format!("{words} example-0"), 2).to_string();
+    assert!(changed.contains("--expect-model example-1"), "{changed}");
+    assert!(!f.events().contains("call"));
+    let r = f.run(&format!("{words} example-1"));
+    assert_eq!(r["checks"]["worker"]["status"], "verified", "{r}");
+}
+
+#[test]
+fn a_paused_check_with_a_future_timestamp_is_due_again() {
+    let f = Setup::new();
+    let first = f.run("models --refresh --qualify --live");
+    assert_eq!(first["checks"]["worker"]["status"], "verified", "{first}");
+    let key = first["pool_sha256"].as_str().unwrap();
+    let cache_path = f.path().join(".spool").join(format!("models-{key}.json"));
+    let mut cache: Value = serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+    let at = cache["attempts"]["worker"][0]["at"].as_u64().unwrap();
+    cache["attempts"]["worker"][0]["status"] = json!("paused");
+    fs::write(&cache_path, cache.to_string()).unwrap();
+    let recent = f.run("models --refresh --if-due --qualify --live");
+    assert_eq!(recent["checks"]["worker"]["status"], "paused", "{recent}");
+    assert_eq!(f.events().matches("call ").count(), 1);
+    // The clock was ahead when the pause was saved and has been corrected.
+    cache["attempts"]["worker"][0]["at"] = json!(at + 3600);
+    fs::write(&cache_path, cache.to_string()).unwrap();
+    let again = f.run("models --refresh --if-due --qualify --live");
+    assert_eq!(again["checks"]["worker"]["status"], "verified", "{again}");
+    assert_eq!(f.events().matches("call ").count(), 2);
 }
 
 #[test]

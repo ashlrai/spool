@@ -483,6 +483,27 @@ fn usage_table_names_a_failed_collector() {
 }
 
 #[test]
+fn usage_table_formats_older_reading_ages_in_minutes() {
+    let f = Fixture::new();
+    let mut sample = f.sample.clone();
+    sample["observed_at"] = json!(now() - 125);
+    f.cli(&["observe"], &sample.to_string(), 0);
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--table"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout} {stderr}");
+    let row = stdout
+        .lines()
+        .find(|line| line.starts_with("account"))
+        .unwrap();
+    assert!(row.contains("2m ") && row.ends_with("s ago"), "{row}");
+}
+
+#[test]
 fn collector_must_return_exactly_its_own_fresh_valid_readings() {
     let f = Fixture::new();
     // The stale sample is younger than max_age_seconds but predates this poll.
@@ -748,6 +769,43 @@ fn invalid_observe_windows_fail_before_creating_state() {
     for bad_id in ["unknown", "month"] {
         let mut invalid = f.sample.clone();
         invalid["windows"][bad_id] = f.sample["windows"]["day"].clone();
+        f.cli(&["observe"], &invalid.to_string(), 2);
+    }
+    assert!(!f.dir.path().join(".spool").exists());
+}
+
+#[test]
+fn a_reading_that_cannot_be_withdrawn_fails_before_creating_state() {
+    let f = Fixture::new();
+    let pool_sha = f.usage()["pool_sha256"].as_str().unwrap().to_owned();
+    let args = [
+        "observe",
+        "--pool-sha256",
+        &pool_sha,
+        "--withdraw-on-conflict",
+    ];
+    let mut collected = f.sample.clone();
+    collected["windows"]["day"]["remaining_bps"] = json!(10001);
+    let mut future = f.sample.clone();
+    future["windows"] = json!({"other":f.sample["windows"]["day"]});
+    future["observed_at"] = json!(now() + 3600);
+    let mut stale = future.clone();
+    stale["windows"]["other"]["remaining_bps"] = json!(10001);
+    stale["observed_at"] = json!(now() - 60);
+    for invalid in [future, stale, collected] {
+        f.cli(&args, &invalid.to_string(), 2);
+        assert!(!f.dir.path().join(".spool").exists(), "{invalid}");
+    }
+}
+
+#[test]
+fn invalid_observe_readings_fail_before_creating_state() {
+    let f = Fixture::new();
+    let mut bad_bps = f.sample.clone();
+    bad_bps["windows"]["day"]["remaining_bps"] = json!(10001);
+    let mut future = f.sample.clone();
+    future["observed_at"] = json!(now() + 3600);
+    for invalid in [bad_bps, future] {
         f.cli(&["observe"], &invalid.to_string(), 2);
     }
     assert!(!f.dir.path().join(".spool").exists());

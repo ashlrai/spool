@@ -327,6 +327,39 @@ fn long_previous_edits_are_named_instead_of_cut_without_hints() {
 }
 
 #[test]
+fn a_list_of_edited_files_that_is_too_long_is_left_out_instead_of_cut() {
+    let mut p = Project::new();
+    p.mission.as_object_mut().unwrap().remove("verify_hints");
+    let mut names = vec!["code".to_string()];
+    for i in 0..24 {
+        let name = format!("{i:0200}");
+        p.write(&name, "original");
+        names.push(name);
+    }
+    p.mission["files"] = json!(names);
+    p.mission["writable"] = json!(names);
+    for resource in ["reader", "writer"] {
+        p.pool["resources"][resource]["context_bytes"] = json!(65536);
+    }
+    let worker = WORKER
+        .replace(
+            r#"json.loads(req["feedback"])"#,
+            r#"dict(hints=["Guard empty ranges."])"#,
+        )
+        .replace(
+            r#"edits["code"] = "unassisted""#,
+            r#"edits = dict.fromkeys(req["writable"], "x")"#,
+        );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    p.charges(4);
+    assert_eq!(
+        p.requests()[3]["feedback"],
+        "Previous proposal failed. Try a different edit. Previous edits were too long to include."
+    );
+}
+
+#[test]
 fn long_previous_edits_are_named_beside_the_hints() {
     let p = Project::new();
     let worker = WORKER.replace(
@@ -341,6 +374,32 @@ fn long_previous_edits_are_named_beside_the_hints() {
     assert_eq!(parse(requests[2]["feedback"].as_str().unwrap()), expected);
     expected["previous_edits_omitted"] = json!(["code"]);
     assert_eq!(parse(requests[3]["feedback"].as_str().unwrap()), expected);
+}
+
+#[test]
+fn a_third_attempt_does_not_repeat_the_first_failed_edit() {
+    let mut p = Project::new();
+    p.mission["attempts"] = json!(3);
+    p.mission["budget"] = json!(6);
+    p.pool["groups"]["machine"]["limit"] = json!(6);
+    // This worker proposes the first edit that it was not told has failed.
+    let worker = WORKER.replace(
+        r#""intermediate""#,
+        r#"next(x for x in ["first", "second", "fixed"] if x not in req["feedback"])"#,
+    );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    // Every edit is checked once.
+    assert_eq!(p.read("checks"), "original\nfirst\nsecond\nfixed\n");
+    p.charges(6);
+    let requests = p.requests();
+    let second = parse(requests[3]["feedback"].as_str().unwrap());
+    assert!(second.get("earlier_edits").is_none());
+    let reader = parse(requests[4]["feedback"].as_str().unwrap());
+    assert!(reader.get("earlier_edits").is_none());
+    let third = parse(requests[5]["feedback"].as_str().unwrap());
+    assert_eq!(third["previous_edits"], json!({"code":"second"}));
+    assert_eq!(third["earlier_edits"], json!([{"code":"first"}]));
 }
 
 #[test]

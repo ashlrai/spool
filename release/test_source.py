@@ -354,6 +354,19 @@ class SourceTests(unittest.TestCase):
             self.assertIsNone(targets)
         self.assertFalse(list(outside.iterdir()))
 
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_a_cache_that_cannot_hold_a_lease_falls_back_and_leaves_nothing(self):
+        self.prepare_targets()
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        cache = self.root / "Library/Application Support/Spool/build-cache/v1"
+        for call in ("fcntl.flock", "os.fsync"):
+            with self.subTest(call=call), patch(call, side_effect=OSError("unsupported")) as failed:
+                with Builder.targets(self.root, self.output, {"sha": SHA, "tag": TAG}) as targets:
+                    self.assertIsNone(targets)
+                    self.assertIsNone(source._BUILD_LEASE.get())
+                failed.assert_called_once()
+                self.assertEqual(list(cache.iterdir()), [])
+
     @unittest.skipUnless(sys.platform == "darwin" and sys.version_info >= (3, 11), "macOS source build")
     def test_what_a_killed_build_leaves_goes_after_some_hours(self):
         import subprocess

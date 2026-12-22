@@ -67,10 +67,16 @@ impl Feedback {
                 );
                 // A cut object would look like the whole previous edit.
                 if writer.len() > LIMIT {
+                    let short = "Previous proposal failed. Try a different edit. \
+                                 Previous edits were too long to include.";
                     writer = format!(
-                        "Previous proposal failed. Try a different edit. Previous edits were too long to include. Files edited: {}",
+                        "{short} Files edited: {}",
                         serde_json::to_string(&edits.keys().collect::<Vec<_>>())?
                     );
+                    // A cut list would look like all the edited files.
+                    if writer.len() > LIMIT {
+                        writer = short.into();
+                    }
                 }
                 Self {
                     reader: "Previous proposal failed. Try a different approach.".into(),
@@ -115,6 +121,27 @@ impl Feedback {
                 if told.len() <= LIMIT {
                     writer = told;
                 }
+            }
+            // An older edit that failed would only fail again. Name each one
+            // once, newest first, while they fit beside the last.
+            let mut told: serde_json::Value = serde_json::from_str(&writer)?;
+            let mut earlier: Vec<&Map<String>> = vec![];
+            for older in (1..prior).rev() {
+                let start = format!("{older}-writer-");
+                let found = rec.replies.iter().find(|(id, _)| id.starts_with(&start));
+                let Some((_, reply)) = found else {
+                    continue;
+                };
+                if reply.edits == *edits || earlier.contains(&&reply.edits) {
+                    continue;
+                }
+                earlier.push(&reply.edits);
+                told["earlier_edits"] = json!(earlier);
+                let text = serde_json::to_string(&told)?;
+                if text.len() > LIMIT {
+                    break;
+                }
+                writer = text;
             }
         }
         Ok(Self { reader, writer })

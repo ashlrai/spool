@@ -215,7 +215,7 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
     // weekly call expire in five minutes. If two windows bind equally,
     // only the later reset releases their intersection. A hard expiry
     // always caps the opportunity, including on a nonbinding grant.
-    let binding = resets.iter().map(|(calls, _)| *calls).min();
+    let binding = allowances.values().min().copied();
     let renewal = resets
         .iter()
         .filter(|(calls, _)| Some(*calls) == binding)

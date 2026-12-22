@@ -215,6 +215,37 @@ fn a_check_with_an_install_review_is_refused_before_connecting() {
 
 #[cfg(unix)]
 #[test]
+fn an_outdated_review_is_refused_without_connecting() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    let events = || fs::read_to_string(root.join("remote/events")).unwrap();
+    let check = peer(root, &["--check"]);
+    assert_eq!(check["status"], "missing");
+    let digest = check["review_sha256"].as_str().unwrap();
+    // Any pool edit after the review makes that review impossible to match.
+    let path = root.join("kit/pool.json");
+    let old = fs::read_to_string(&path).unwrap();
+    let new = old.replace("org/reader:7b", "org/reader:8b");
+    assert_ne!(old, new);
+    fs::write(&path, new).unwrap();
+    for _ in 0..3 {
+        let refused = peer(root, &["--install", "--expect", digest]);
+        assert_eq!(refused["status"], "changed");
+        assert!(refused["review_sha256"].is_null());
+        assert!(refused["installed_sha256"].is_null());
+    }
+    assert_eq!(events(), "inspect\n");
+    // A fresh review still installs.
+    let check = peer(root, &["--check"]);
+    let digest = check["review_sha256"].as_str().unwrap();
+    let installed = peer(root, &["--install", "--expect", digest]);
+    assert_eq!(installed["status"], "installed");
+    assert_eq!(events(), "inspect\ninspect\ninspect\nwrite\ninspect\n");
+}
+
+#[cfg(unix)]
+#[test]
 fn an_install_refused_for_an_unsafe_path_says_so() {
     let tmp = fixture();
     let root = tmp.path();
@@ -266,4 +297,33 @@ fn a_different_script_cannot_be_automatically_replaced() {
             .unwrap()
             .contains("write")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_install_receipt_with_extra_digests_is_unconfirmed() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    let check = peer(root, &["--check"]);
+    assert_eq!(check["status"], "missing");
+    let digest = check["review_sha256"].as_str().unwrap();
+    let sha = check["worker_sha256"].as_str().unwrap();
+    fs::write(
+        root.join("ssh"),
+        format!(
+            "#!/bin/sh\n\
+             data=$(/bin/cat)\n\
+             case \"$data\" in\n\
+               *\"None, None)\") echo '{{\"version\":1,\"status\":\"missing\",\"installed_sha256\":null,\"backup_sha256\":null}}' ;;\n\
+               *) echo '{{\"version\":1,\"status\":\"changed\",\"installed_sha256\":\"{sha}\",\"backup_sha256\":null}}' ;;\n\
+             esac\n"
+        ),
+    )
+    .unwrap();
+    let outcome = peer(root, &["--install", "--expect", digest]);
+    assert_eq!(outcome["status"], "unconfirmed");
+    assert!(outcome["installed_sha256"].is_null());
+    assert!(outcome["backup_sha256"].is_null());
+    assert!(outcome["review_sha256"].is_null());
 }

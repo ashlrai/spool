@@ -6,7 +6,13 @@ use anyhow::Result;
 use clap::error::{ContextKind, ErrorKind};
 use clap::{Command, CommandFactory, FromArgMatches};
 use serde_json::{Value, json};
-use std::{env, ffi::OsString, io::IsTerminal, path::Path, process::ExitCode};
+use std::{
+    env,
+    ffi::OsString,
+    io::{IsTerminal, Write},
+    path::Path,
+    process::ExitCode,
+};
 
 /// What people want to do, and the commands for it. What is used most comes
 /// first. Clap has one heading for all commands.
@@ -36,14 +42,14 @@ fn each(cmd: Command, path: &str, change: &impl Fn(Command, &str) -> Command) ->
     })
 }
 
-/// The first examples of a command, or of the commands below it.
+/// The examples of a command, or of the commands below it.
 fn examples(path: &str) -> Vec<&'static str> {
     let fits = |line: &&str| {
         let line = &line[line.find("spool ").unwrap_or(0)..];
         let mut words = line.split(' ').filter(|word| !word.starts_with('-'));
         path.split(' ').all(|name| words.next() == Some(name))
     };
-    EXAMPLES.lines().filter(fits).take(3).collect()
+    EXAMPLES.lines().filter(fits).collect()
 }
 
 /// The command line with groups and examples. Making it takes longer than
@@ -55,7 +61,9 @@ fn helpful(person: bool) -> Command {
     let cmd = each(cmd, "spool", &|cmd, path| {
         let more = cmd.get_after_help().map(|text| format!("{text}\n\n"));
         let more = more.unwrap_or_default();
-        let lines = examples(path).join("\n  ");
+        let mut lines = examples(path);
+        lines.truncate(3);
+        let lines = lines.join("\n  ");
         // In a pipe a missing command is a mistake like any other.
         let help = person && cmd.is_arg_required_else_help_set();
         cmd.after_help(format!("{more}{head}For example:{head:#}\n  {lines}"))
@@ -194,11 +202,13 @@ pub fn parse() -> Result<Cli, ExitCode> {
         let _ = Command::new("spool").override_help(text).print_help();
     } else {
         let wrong = mistake(&err, &args);
-        if person {
-            eprint!("{}", show::wrap(&answer(&wrong)));
+        let text = if person {
+            show::wrap(&answer(&wrong))
         } else {
-            eprintln!("{wrong}");
-        }
+            format!("{wrong}\n")
+        };
+        // The exit code still counts when nobody reads this.
+        let _ = std::io::stderr().write_all(text.as_bytes());
     }
     Err((err.exit_code() as u8).into())
 }

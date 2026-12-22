@@ -239,6 +239,39 @@ print(json.dumps(dict(brief='fix',edits=dict(code='new'))))
 }
 
 #[test]
+fn ssh_probe_does_not_request_trace_environment() {
+    let mut p = Project::new();
+    let r = &mut p.pool["resources"]["a"];
+    r["host"] = json!("spool-mini");
+    r["probe"] = json!(true);
+    r["command"] = json!(["python3", "-I", "spool-home/worker.py", "local"]);
+    let ssh = p.root().join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/usr/bin/env python3
+import sys,json
+assert not any(a.startswith('-oSendEnv=') for a in sys.argv), sys.argv
+print(json.dumps(dict(version=1,state='available',evidence='worker_ready')))
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = p
+        .command(&["doctor", "--live", "--allow", "ssh"])
+        .env(
+            "PATH",
+            format!("{}:{}", p.root().display(), std::env::var("PATH").unwrap()),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{:?}", output);
+    assert_eq!(
+        parse(&output.stdout)["resources"]["a"]["observation"]["state"],
+        "available"
+    );
+}
+
+#[test]
 fn a_check_that_deletes_a_file_is_told_which_one() {
     for (own, expected) in [
         (false, "cannot read code after the check"),
@@ -310,6 +343,22 @@ fn already_passing_inputs_use_no_workers() {
     fs::write(p.root().join("code"), "new").unwrap();
     assert_eq!(p.run(0)["status"], "already_passing");
     assert!(!p.root().join(".spool/capacity.json").exists());
+}
+
+#[test]
+fn a_command_that_finished_while_spool_was_paused_keeps_its_result() {
+    let mut p = Project::new();
+    p.mission["timeout_ms"] = json!(1500);
+    fs::write(p.root().join("code"), "new").unwrap();
+    // The check pauses Spool and finishes. Its helper wakes Spool too late.
+    fs::write(
+        p.root().join("check"),
+        r#"(sleep 2; kill -CONT "$PPID") &
+kill -STOP "$PPID"
+grep -qx new code"#,
+    )
+    .unwrap();
+    assert_eq!(p.run(0)["status"], "already_passing");
 }
 
 #[test]
@@ -530,6 +579,41 @@ fn changed_health_is_checked_after_baseline_and_preserved_on_resume() {
         fs::read_to_string(p.root().join("a.events")).unwrap(),
         "probe\nprobe\nprobe\ndispatch\n"
     );
+}
+
+#[test]
+fn a_resume_without_capacity_starts_no_probe() {
+    let mut p = Project::new();
+    p.pool["resources"]["a"] = probe_worker(&p, "a", READY);
+    p.mission["verify"] = json!([
+        "sh",
+        "-c",
+        r#"printf '%s' "$2" > "$1"; grep -qx new code"#,
+        "check",
+        p.root().join("a.reply"),
+        OFF
+    ]);
+    // The worker goes away after the plan, so the run stops before its call.
+    p.out(&["run", "m.json", "--id", "full", "--live"], 2);
+    fs::write(p.root().join("a.reply"), READY).unwrap();
+    let events = || fs::read_to_string(p.root().join("a.events")).unwrap();
+    assert_eq!(events(), "probe\nprobe\n");
+    let resume = ["resume", "m.json", "--id", "full", "--live"];
+    let spent = |units: u64| {
+        p.write(
+            ".spool/capacity.json",
+            &json!({"spent":{"shared":units},"pending":{}}),
+        )
+    };
+    spent(20);
+    for _ in 0..2 {
+        let error = p.out(&resume, 2);
+        assert!(String::from_utf8_lossy(&error.stderr).contains("quota exhausted"));
+    }
+    assert_eq!(events(), "probe\nprobe\n");
+    spent(19);
+    assert_eq!(parse(&p.out(&resume, 0).stdout)["status"], "verified");
+    assert_eq!(events(), "probe\nprobe\nprobe\ndispatch\n");
 }
 
 #[test]

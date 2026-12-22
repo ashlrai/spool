@@ -3,7 +3,7 @@
 //! writer, one attempt, and only a bundled, non-executing fixture.
 use super::{
     Active, Options,
-    catalog::{Attempt, Catalog},
+    catalog::{Attempt, Catalog, RETRY, fresh},
 };
 use crate::{
     engine::Engine,
@@ -67,7 +67,7 @@ pub(super) fn run(
                 }
                 "failed" if !opts.retry_failed => Some("failed"),
                 "started" | "uncertain" => Some("held"),
-                "paused" if opts.if_due && now().saturating_sub(a.at) < 900 => Some("paused"),
+                "paused" if opts.if_due && fresh(a.at, RETRY) => Some("paused"),
                 _ => None,
             };
             if let Some(status) = skip {

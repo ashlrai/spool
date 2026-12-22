@@ -441,6 +441,51 @@ fn compute_rejects_impossible_uncapped_and_unfresh_machine_samples() {
     p.reject(&["compute"], "invalid machine history");
 }
 
+#[cfg(unix)]
+#[test]
+fn new_machine_readings_are_reported_when_history_cannot_be_saved() {
+    let p = Pool::new();
+    p.stub("ssh", &sample(p.now));
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    // A directory in its place keeps the history from being written.
+    let path = p.cache("compute", PEER);
+    fs::create_dir_all(&path).unwrap();
+    let report = p.ok(&refresh);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert_eq!(
+        report["machines"][PEER]["sample"]["disk_pressure"],
+        "critical"
+    );
+    assert!(report["history_error"].is_string());
+    fs::remove_dir(&path).unwrap();
+    let report = p.ok(&refresh);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert!(report.get("history_error").is_none());
+    assert!(path.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn new_connector_readings_are_reported_when_they_cannot_be_saved() {
+    let p = Pool::new();
+    p.stub("ssh", &integrations(p.now));
+    let refresh = ["integrations", "--host", PEER, "--refresh"];
+    // A directory in its place keeps the reading from being written.
+    let path = p.cache("integrations", PEER);
+    fs::create_dir_all(&path).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert_eq!(peer["connectors"], integrations(p.now));
+    assert!(peer["cache_error"].is_string());
+    fs::remove_dir(&path).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["connectors"], integrations(p.now));
+    assert!(peer.get("cache_error").is_none());
+    assert!(path.is_file());
+}
+
 #[test]
 fn disk_forecast_never_compares_free_with_available_bytes() {
     let p = Pool::new();
@@ -787,6 +832,28 @@ fn a_failed_provider_scan_keeps_the_last_catalog() {
     assert_eq!(cached["machines"][PEER]["devin"], devin);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_account_reader_keeps_its_last_answer() {
+    let p = Pool::new();
+    let known = providers(p.now);
+    write(&p.cache("providers", PEER), known.to_string());
+    let mut devin = known["devin"].clone();
+    devin["plan"] = json!("max");
+    let mut grok = known["grok"].clone();
+    grok["cli_version"] = json!("1.2.4");
+    // Each answer is valid for one reader and malformed for the other.
+    for (answer, expected) in [(&devin, [&devin, &known["grok"]]), (&grok, [&devin, &grok])] {
+        p.stub("ssh", answer);
+        let fresh = p.ok(&["providers", "--host", PEER, "--refresh"]);
+        let cached = p.ok(&["providers", "--host", PEER]);
+        for report in [&fresh, &cached] {
+            let peer = &report["machines"][PEER];
+            assert_eq!([&peer["devin"], &peer["grok"]], expected);
+        }
+    }
+}
+
 fn client_caps(time: u64) -> Value {
     let absent = json!({"state":"missing","cli_version":null,"local":false,"cloud":false,"evidence":[],"active_local":null});
     json!({"version":1,"observed_at":time,"computer_use":{"freefall":true,"noca":false,"chatgpt_desktop":true},
@@ -883,6 +950,42 @@ fn topology_is_an_offline_scoped_projection_not_an_authorization() {
     let invalid = p.ok(&["topology"]);
     assert_eq!(node(&invalid, "cloud:codex")["state"], "documented");
     assert!(node(&invalid, "tool:local:codex").is_null());
+}
+
+#[cfg(unix)]
+#[test]
+fn new_capability_readings_are_reported_when_they_cannot_be_saved() {
+    let p = Pool::new();
+    p.stub("ssh", &client_caps(p.now));
+    let refresh = ["topology", "--host", PEER, "--refresh"];
+    // A directory in its place keeps the reading from being written.
+    let path = p.cache("cloud-inventory", PEER);
+    fs::create_dir_all(&path).unwrap();
+    let map = p.ok(&refresh);
+    assert_eq!(node(&map, &format!("host:{PEER}"))["state"], "observed");
+    assert_eq!(
+        node(&map, &format!("tool:{PEER}:codex"))["state"],
+        "detected"
+    );
+    assert!(
+        node(&map, &format!("host:{PEER}"))["evidence"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Capability cache could not be saved"))
+    );
+    fs::remove_dir(&path).unwrap();
+    let map = p.ok(&refresh);
+    assert_eq!(
+        node(&map, &format!("tool:{PEER}:codex"))["state"],
+        "detected"
+    );
+    assert!(
+        !node(&map, &format!("host:{PEER}"))["evidence"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Capability cache could not be saved"))
+    );
+    assert!(path.is_file());
 }
 
 fn sign_ins(at: u64) -> Value {
@@ -1016,6 +1119,36 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
         );
     }
     assert!(!p.state().join("ledger.json").exists());
+}
+
+#[test]
+fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let marker = path.with_extension("failed");
+    // The scan recorded that nothing was saved yet, then stopped.
+    write(&marker, json!(0).to_string());
+    let missing = &p.ok(&["access"])["machines"]["local"];
+    assert_eq!(missing["scan_failed"], true);
+    assert_eq!(missing["fresh"], false);
+    assert_eq!(missing["providers"]["devin"]["state"], "unknown");
+    write(&path, sign_ins(p.now).to_string());
+    let home = &p.ok(&["access"])["machines"]["local"];
+    assert_eq!(home["scan_failed"], false);
+    assert_eq!(home["fresh"], true);
+    assert_eq!(home["observed_at"], p.now);
+    assert_eq!(home["providers"]["devin"]["state"], "signed_in");
+    // A later scan recorded the previous observation, then saved this one.
+    write(&marker, json!(p.now - 5).to_string());
+    assert_eq!(p.ok(&["access"])["machines"]["local"]["fresh"], true);
+    // That same observation has not been replaced.
+    write(&marker, json!(p.now).to_string());
+    let held = &p.ok(&["access"])["machines"]["local"];
+    assert_eq!(held["scan_failed"], true);
+    assert_eq!(held["fresh"], false);
+    assert_eq!(held["providers"]["devin"]["state"], "signed_in");
+    write(&marker, json!(true).to_string());
+    assert_eq!(p.ok(&["access"])["machines"]["local"]["scan_failed"], true);
 }
 
 #[test]

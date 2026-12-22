@@ -823,6 +823,32 @@ fn a_chat_message_is_read_again_when_its_place_could_not_be_saved() {
 }
 
 #[test]
+fn a_stranger_who_keeps_writing_is_recorded_once() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    assert!(added.status.success());
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    for _ in 0..20 {
+        chat.write("666", Chat::now(), "status");
+    }
+    factory.until("hint", || !chat.replies().is_empty());
+
+    // Messages are handled in order, so this comes after all of those.
+    assert!(chat.ask(code).contains("linked to"));
+    assert_eq!(chat.replies().len(), 2);
+    let seen = fs::read(factory.root().join(".spool/chat/telegram.seen")).unwrap();
+    let seen: Vec<String> = serde_json::from_slice(&seen).unwrap();
+    assert_eq!(seen.len(), 2, "the hint and the link: {seen:?}");
+}
+
+#[test]
 fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     let mut factory = Factory::new(&[]);
     // Start again with the stand-in service and the operator's permissions.
@@ -895,6 +921,16 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     chat.write("666", Chat::now(), &code);
     factory.until("refusal", || chat.replies().len() == 3);
     assert!(chat.replies()[2].1.contains("no longer valid"));
+
+    // A linked chat that opens a new link uses the code up and asks no agent.
+    let again = factory.json(&["remote", "chat", "link", "telegram"]);
+    let again = again["code"].as_str().unwrap();
+    let said = chat.ask(&format!("/start {again}"));
+    assert!(said.contains("already linked"), "{said}");
+    let devices = factory.json(&["remote", "devices"]);
+    assert_eq!(devices["pairing_expires_at"], Value::Null);
+    assert_eq!(devices["devices"].as_array().unwrap().len(), 1);
+    assert!(!factory.root().join("goals").exists());
 
     factory.json(&["queue", "add", "m.json", "--id", "fix-auth"]);
     assert!(chat.ask("status").contains("1 waiting"));

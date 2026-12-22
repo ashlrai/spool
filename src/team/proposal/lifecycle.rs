@@ -282,16 +282,14 @@ impl Hub<'_> {
         })
     }
 
-    fn inspect(&self, id: &str) -> Result<(Record, review::Review)> {
+    // Refuse a wrong status before the capture and the diff, not after them.
+    fn inspect(&self, id: &str, ready: &[Status]) -> Result<(Record, review::Review)> {
         let original = get(self.pool, self.state)?;
         let p = original.proposals.get(id).context("unknown proposal")?;
         let offer = assigned(&original, id, &p.agent)?;
         ensure!(
-            matches!(
-                p.status,
-                Status::Submitted | Status::Failed | Status::Verified
-            ),
-            "no reviewable submission"
+            ready.contains(&p.status),
+            "no submission ready for this step"
         );
         let sub = p.submission.as_ref().context("missing edits")?;
         let review = review::inspect(self.pool, self.state, &offer.mission_path, offer, sub)?;
@@ -312,7 +310,8 @@ impl Hub<'_> {
     }
 
     pub(super) fn review(&self, id: &str) -> Result<Value> {
-        let (p, review) = self.inspect(id)?;
+        let ready = [Status::Submitted, Status::Failed, Status::Verified];
+        let (p, review) = self.inspect(id, &ready)?;
         let mut view = review.preview();
         view["pool_sha256"] = json!(hash(self.pool)?);
         view["id"] = json!(id);
@@ -339,7 +338,7 @@ impl Hub<'_> {
     pub(super) fn verify(&self, id: &str, expected: &str) -> Result<Value> {
         let _tools = crate::upkeep::using_tools(self.state)?;
         let _lease = self.lease(id)?;
-        let (before, review) = self.inspect(id)?;
+        let (before, review) = self.inspect(id, &[Status::Submitted])?;
         ensure!(
             before.status == Status::Submitted && review.digest() == expected,
             "review required or already attempted"
@@ -389,7 +388,7 @@ impl Hub<'_> {
     }
 
     pub(super) fn patch(&self, id: &str, expected: &str) -> Result<Value> {
-        let (p, review) = self.inspect(id)?;
+        let (p, review) = self.inspect(id, &[Status::Verified])?;
         ensure!(
             p.status == Status::Verified
                 && p.review_sha256.as_deref() == Some(expected)

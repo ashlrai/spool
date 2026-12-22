@@ -485,7 +485,7 @@ impl Mission {
         ensure!(
             self.version == 1
                 && !self.goal.trim().is_empty()
-                && self.goal.len() <= 65536
+                && self.goal.chars().count() <= 65536
                 && command_ok(&self.verify),
             "expected mission v1 with a goal and verifier command"
         );

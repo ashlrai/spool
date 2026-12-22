@@ -21,7 +21,7 @@ import sys
 from threading import Thread
 import time
 import unicodedata
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 # Codex once wrote more than a megabyte of notes in two weeks.
 LIMIT = 2 * 1024 * 1024
@@ -151,7 +151,8 @@ def on_site(source, home, link):
     root = base.path.rstrip("/")
     path = parts.path.rstrip("/")
     # A prefix is not enough: releases/../evil leaves the publisher's page.
-    under = ".." not in path.split("/") and (path == root or path.startswith(root + "/"))
+    # A browser also reads %2e as a dot and a backslash as a slash.
+    under = ".." not in re.split(r"[/\\]", unquote(path)) and (path == root or path.startswith(root + "/"))
     same = parts.hostname == base.hostname and under
     extra = parts.hostname is not None and parts.hostname == ALSO.get(source)
     return bool(

@@ -17,6 +17,13 @@ pub(crate) fn countdown(seconds: u64) -> String {
     }
 }
 
+fn age(seconds: u64) -> String {
+    match seconds {
+        0 => "0s ago".into(),
+        _ => format!("{} ago", countdown(seconds)),
+    }
+}
+
 fn pace_table(text: &mut String, pace: &Value, now: u64) {
     let start = text.len();
     for (key, heading, unit) in [
@@ -158,8 +165,8 @@ pub fn table(report: &Value) -> String {
             "awaiting confirmation".to_owned()
         } else if row["recovery"]["state"] == "confirmed" && row["remaining"] != 0 {
             format!(
-                "{}s ago, recovered",
-                now.saturating_sub(row["observed_at"].as_u64().unwrap_or(now))
+                "{}, recovered",
+                age(now.saturating_sub(row["observed_at"].as_u64().unwrap_or(now)))
             )
         } else if row["remaining"] == 0
             && row["observed_remaining_bps"]
@@ -168,7 +175,7 @@ pub fn table(report: &Value) -> String {
         {
             "no units until reset".to_owned()
         } else if let Some(at) = row["observed_at"].as_u64() {
-            format!("{}s ago", now.saturating_sub(at))
+            age(now.saturating_sub(at))
         } else {
             "local budget".to_owned()
         };

@@ -306,7 +306,7 @@ pub(super) fn dispatch(
         // concurrent mailbox edit prevents immediate local delivery.
         Err(_) if mode.is_some() => Ok(json!({"status":"held","reason":"delivery_pending",
             "writer":output["writer"],"units":output["units"],"handoffs":output["handoffs"]})),
-        result => result,
+        result => result.context("verified reply saved; deliver it with spool team recover"),
     }
 }
 
@@ -439,6 +439,8 @@ pub(super) fn recover(pool: &Pool, state: &Path) -> Result<Value> {
                 let lockfile = dir.join(format!("{run}.lock"));
                 exists(&lockfile)?;
                 let Ok(_lock) = lock(&lockfile) else {
+                    // A busy lock still opens. Hold a turn whose lock cannot.
+                    fs::File::options().read(true).write(true).open(&lockfile)?;
                     return Ok(false);
                 };
                 verify_claim(&claimed(&dir, &run), &team.pool_sha256, &run, msg)?;

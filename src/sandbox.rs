@@ -61,6 +61,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
             Ok(out) => out.code.map_or("a signal".into(), |n| format!("code {n}")),
             Err(err) => format!("{err:#}"),
         };
+        ended += &format!(" from {program:?}");
     }
     bail!(
         "the sandbox in check_inside does not work, so nothing was checked: \

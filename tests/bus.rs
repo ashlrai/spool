@@ -310,6 +310,29 @@ fn relay_survives_a_clock_that_steps_back_after_the_reply_arrived() {
 }
 
 #[test]
+fn a_read_position_survives_a_clock_that_steps_back_after_delivery() {
+    let s = Workspace::new();
+    let (scope, _) = s.relay_source();
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(&scope)
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let sent = saved["bus"]["deliveries"]["thread"]["delivered"]
+        .as_u64()
+        .unwrap();
+    saved["bus"]["deliveries"]["thread"]["scan"] =
+        json!({"after":null,"more":false,"checked_at":sent - 10});
+    fs::write(&state, saved.to_string()).unwrap();
+    s.ok("team status");
+    // A check long before the root existed is still damaged state.
+    saved["bus"]["deliveries"]["thread"]["scan"]["checked_at"] = json!(0);
+    fs::write(&state, saved.to_string()).unwrap();
+    s.deny("team status");
+}
+
+#[test]
 fn relay_says_when_an_outdated_approval_was_already_relayed() {
     let s = Workspace::new();
     let (scope, source) = s.relay_source();

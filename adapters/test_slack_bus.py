@@ -129,6 +129,27 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.receive(local, TOKEN, "issue")
 
+    def test_posts_escape_control_characters_and_receipts_keep_the_original_text(self):
+        text = "a < b && c > d <!channel>"
+        escaped = "a &lt; b &amp;&amp; c &gt; d &lt;!channel&gt;"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=text, expect="2" * 64)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw:
+                                data if action == "deliver" else packet)
+        sent = dict(user=USER, ts="1700000000.000001", text=escaped)
+        response = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                patch.object(bus, "api", return_value=response) as api:
+            receipt = bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+            self.assertEqual(api.call_args[0][2]["text"], escaped)
+            self.assertEqual(receipt["text"], text)
+            with self.assertRaisesRegex(bus.Hold, "changed_body"):
+                bus.proof(packet, dict(sent, text=escaped + "!"))
+            api.reset_mock()
+            packet["text"] = "&" * 1000
+            with self.assertRaisesRegex(bus.Hold, "message_too_long"):
+                bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+            api.assert_not_called()
+
     def test_untrusted_service_bodies_never_enter_mail_or_trigger_redirects(self):
         with self.assertRaises(bus.Hold):
             bus.decode(b'{"ok":true,"ok":false}')

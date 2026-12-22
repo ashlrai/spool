@@ -192,13 +192,14 @@ class Door(BaseHTTPRequestHandler):
             raise Refused(404, "start the path with a host that one of these keys may go to")
         drop = HOP | {n.strip().lower() for n in self.headers.get("Connection", "").split(",")}
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
-        headers, pairs = unlock(self.keys, host, kept)
         # Some clients send letters outside ASCII as they are.
         path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
         chunked = "chunked" in self.headers.get("Transfer-Encoding", "").lower()
         length = self.headers.get("Content-Length")
         if length is not None and not re.fullmatch(r"[0-9]+", length):
             raise Refused(400, "the Content-Length header is not valid")
+        # This notes the key as used, so every other refusal comes first.
+        headers, pairs = unlock(self.keys, host, kept)
         upstream = connect(host)
         try:
             upstream.putrequest(self.command, path, skip_host=True)
@@ -231,7 +232,7 @@ class Door(BaseHTTPRequestHandler):
             if name.lower() in ("link", "location"):
                 # Stay on this path while the service moves or continues a page.
                 here = f"http://127.0.0.1:{self.server.server_address[1]}/{host}"
-                there = rf"(^|<)(?:(?:https?:)?//{re.escape(host)}(?=[/?#>]|$)|(?=/(?!/)))"
+                there = rf"(^|<)(?:(?:https?:)?//{re.escape(host)}(?::(?:80|443))?(?=[/?#>]|$)|(?=/(?!/)))"
                 value = re.sub(there, rf"\g<1>{here}", value, flags=re.I)
             self.send_header(name, clean(value))
         if stream:

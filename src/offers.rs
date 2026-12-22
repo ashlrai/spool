@@ -272,7 +272,14 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
         "out of order offer"
     );
     let coupled = matched(pool, l, p, at);
-    let mut claim = old.and_then(|e| e.claim.clone());
+    let mut claim = l.claude_offer.as_ref().and_then(|e| e.claim.clone());
+    // A claim made under another pool still spends its offer, but can never
+    // restore a balance in this one.
+    if old.is_none()
+        && let Some(c) = claim.as_mut()
+    {
+        c.status = "review".into()
+    }
     if let Some(c) = claim.as_mut()
         && c.status != "review"
         && coupled

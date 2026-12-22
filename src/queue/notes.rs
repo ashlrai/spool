@@ -186,8 +186,12 @@ impl Queue<'_> {
 
     /// An unconfirmed call blocks every later one, whatever the receipt says.
     fn accepts_notes(&self, entry: &Entry) -> Result<bool> {
+        // A finished job stays closed, so its ledger and notes need no reading.
+        if !entry.resumable() && entry.status != Status::Held {
+            return Ok(false);
+        }
         let view = self.view(entry, &Ledger::load(self.state)?, self.consumer_active()?)?;
-        Ok(view["status"] != "uncertain" && (entry.resumable() || entry.status == Status::Held))
+        Ok(view["status"] != "uncertain")
     }
 
     /// Private: contains the text. Queue status and exports never do.

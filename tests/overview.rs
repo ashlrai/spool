@@ -715,6 +715,35 @@ fn recovery_windows_match_the_subscription_policy_for_group_and_model_scopes() {
 }
 
 #[test]
+fn nested_program_arguments_remain_outside_worker_metadata() {
+    let mut f = Fleet::new();
+    let command = |tail: &[&str]| json!([&["python3", "-I", "kit/worker.py"], tail].concat());
+    f.pool["resources"]["main"]["command"] = command(&[
+        "acp",
+        "--model",
+        "adapter-model",
+        "--",
+        "cursor-agent",
+        "--model",
+        "PRIVATE_NESTED_MODEL",
+    ]);
+    let main = &f.cli(&["status"])["workers"]["main"];
+    assert_eq!(main["tool"], json!("acp"));
+    assert_eq!(main["model"], json!("adapter-model"));
+    f.pool["resources"]["main"]["command"] = command(&[
+        "acp",
+        "--",
+        "cursor-agent",
+        "--model",
+        "PRIVATE_NESTED_MODEL",
+    ]);
+    let main = &f.cli(&["status"])["workers"]["main"];
+    assert_eq!(main["tool"], json!("acp"));
+    assert_eq!(main["model"], json!(null));
+    f.untouched();
+}
+
+#[test]
 fn a_worker_is_described_by_its_tool_and_model() {
     let mut f = Fleet::new();
     let command = |tail: &[&str]| json!([&["python3", "-I", "kit/worker.py"], tail].concat());

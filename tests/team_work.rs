@@ -581,6 +581,47 @@ fn a_request_acknowledged_while_queued_does_not_use_the_allowance() {
 }
 
 #[test]
+fn a_request_tried_by_another_pass_while_queued_does_not_use_the_allowance() {
+    let f = Fixture::new();
+    f.init();
+    f.send("a", "operator", "a", None);
+    f.send("b", "operator", "b", None);
+    f.send("c", "operator", "c", None);
+    f.write("a.wait", "");
+    f.write("b.bad", "");
+    let args = [
+        "work",
+        "--agent",
+        "a,b,c",
+        "--live",
+        "--jobs",
+        "1",
+        "--limit",
+        "2",
+        "--message",
+        "a,b",
+    ];
+    let pass = f.child(&args[..8], None);
+    f.wait_for("a.started");
+    let peer = f.ok(&["work", "--agent", "b", "--live"]);
+    assert_eq!(peer["attempted"], 1, "{peer}");
+    assert_eq!(peer["held"], 1, "{peer}");
+    f.write("release", "");
+    let out = Fixture::result(pass.wait_with_output().unwrap(), true);
+    assert_eq!(out["attempted"], 2, "{out}");
+    assert_eq!(out["verified"], 2, "{out}");
+    assert_eq!(out["held"], 1, "{out}");
+    assert_eq!(out["deferred"], 0, "{out}");
+    let rows = out["results"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row["message_id"] == "b" && row["reason"] == "existing_turn"),
+        "{out}"
+    );
+    assert_eq!(f.events("calls"), ["a", "b", "c"]);
+}
+
+#[test]
 fn an_interrupted_mailbox_commit_is_charged_once_and_recoverable_offline() {
     let f = Fixture::new();
     f.init();
@@ -902,6 +943,35 @@ fn a_declined_probe_is_retryable_and_an_older_hold_does_not_starve_other_request
 }
 
 #[test]
+fn a_byte_order_mark_before_piped_json_does_not_lose_the_handoff() {
+    let f = Fixture::new();
+    f.init();
+    let args = ["send", "--id", "note", "--from", "operator", "--to", "a"];
+    let mut child = f.child(&args, None);
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all("\u{feff}{\"text\":\"hello\"}".as_bytes())
+        .unwrap();
+    Fixture::result(child.wait_with_output().unwrap(), true);
+    let saved = f.ok(&["read", "--kind", "message", "--id", "note"]);
+    assert_eq!(saved["text"], "hello");
+}
+
+#[test]
+fn a_mailbox_cannot_take_the_name_of_a_disabled_worker() {
+    let mut f = Fixture::new();
+    f.pool["resources"]["off"]["disabled"] = json!(true);
+    f.init();
+    let before = f.ok(&["status"]);
+    let revision = before["revision"].to_string();
+    f.error(&["add-client", "--id", "off", "--revision", &revision]);
+    assert_eq!(f.ok(&["status"]), before);
+    f.ok(&["add-client", "--id", "desk", "--revision", &revision]);
+}
+
+#[test]
 fn project_import_skips_blank_chunks_between_sections() {
     let f = Fixture::new();
     f.init();
@@ -917,6 +987,29 @@ fn project_import_skips_blank_chunks_between_sections() {
         "--expect",
         preview["preview_sha256"].as_str().unwrap(),
     ]);
+}
+
+#[test]
+fn project_import_names_the_file_it_cannot_read() {
+    let f = Fixture::new();
+    f.init();
+    let docs = f.path("docs");
+    fs::create_dir(&docs).unwrap();
+    fs::write(docs.join("AGENTS.md"), "Run the tests.\n").unwrap();
+    let utf16 = b"\xff\xfeh\0i\0".to_vec();
+    for bytes in [utf16, vec![b'a'; 65537]] {
+        fs::write(docs.join("CLAUDE.md"), bytes).unwrap();
+        let out = f
+            .child(&["project", "docs"], None)
+            .wait_with_output()
+            .unwrap();
+        let message = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, false);
+        assert!(message.contains("CLAUDE.md"), "{message}");
+    }
+    fs::write(docs.join("CLAUDE.md"), "Keep changes small.\n").unwrap();
+    let preview = f.ok(&["project", "docs"]);
+    assert_eq!(preview["memories"].as_array().unwrap().len(), 2);
 }
 
 #[test]

@@ -149,6 +149,8 @@ impl Template {
             {
                 for arg in &mut command[1..] {
                     match arg.as_str() {
+                        // A file name must never be parsed as an option.
+                        "{file}" if name.starts_with('-') => *arg = format!("./{name}"),
                         "{file}" => *arg = name.to_owned(),
                         "{original}" => *arg = original.to_owned(),
                         _ => {}

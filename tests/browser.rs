@@ -465,6 +465,17 @@ fn deleted_reader_can_only_unregister_the_original_host() {
 }
 
 #[test]
+fn deleted_reader_unregisters_through_a_linked_parent() {
+    let f = Reader::registered();
+    fs::remove_dir_all(f.root.join(READER)).unwrap();
+    std::os::unix::fs::symlink(&f.root, f.root.join("alias")).unwrap();
+    let reader = format!("alias/{READER}");
+    let args = ["browser", "unregister", &reader, "--extension-id", ID];
+    f.cli(&args, 0);
+    assert!(!f.registry("chrome").exists());
+}
+
+#[test]
 fn rejected_reset_withdraws_the_previous_positive_balance() {
     let f = Reader::registered();
     let at = now() - 5;
@@ -704,6 +715,23 @@ fn access_pool_pins_require_a_permission_request() {
     assert!(out.stdout.is_empty());
     let wrong: Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(wrong["help"], "spool browser access --help");
+}
+
+#[test]
+fn access_requests_reject_malformed_pool_pins_as_command_mistakes() {
+    let f = Reader::new();
+    for pin in ["0".repeat(63), "A".repeat(64), "g".repeat(64)] {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .args(["browser", "access", "--request", "automation"])
+            .args(["--expect-pool", pin.as_str()])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let wrong: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(wrong["help"], "spool browser access --help", "{pin}");
+    }
 }
 
 #[test]

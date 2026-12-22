@@ -693,6 +693,29 @@ fn collectors_are_not_polled_while_every_job_lacks_a_grant() {
 }
 
 #[test]
+fn resources_outside_a_mission_never_cause_polls_or_waits() {
+    let batch = Batch::with_passive_window(&[("limited", "")]);
+    let path = batch.root().join("queue/limited/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["allow_resources"] = json!(["credit"]);
+    fs::write(path, m.to_string()).unwrap();
+    let polls = batch.root().join("polls");
+    // The local actions are granted, but this mission may not use them.
+    let start = Instant::now();
+    let result = batch.run(&["--refresh", "--wait-seconds", "20"], 1);
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "waited for a resource the mission forbids"
+    );
+    assert_eq!(result["status"], "blocked");
+    assert!(!polls.exists());
+    // With the grant a reading could matter, so it is polled once.
+    batch.run(&["--resume", "--refresh", "--allow", "credit"], 1);
+    assert_eq!(fs::read_to_string(polls).unwrap(), "polled\n");
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
 fn early_wake_and_unrelated_updates_share_one_wait_budget() {
     // One grant can fund only the first job. Waking partway through the wait
     // must leave just its unused portion for the second job.

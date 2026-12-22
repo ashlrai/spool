@@ -290,7 +290,15 @@ pub fn table(report: &Value) -> String {
     }
     done.sort_by_key(|row| std::cmp::Reverse(row["ended_at"].as_u64()));
     done.truncate(20);
-    crate::show::text(&json!({"at_work":work, "done_lately":done}))
+    let unreadable = report["unreadable"].as_u64().unwrap_or_default();
+    let mut shown = json!({"at_work":work, "done_lately":done});
+    if unreadable > 0 {
+        shown["unreadable_runs"] = json!(unreadable);
+    }
+    if report["truncated"] == true {
+        shown["older_runs"] = json!("left out at the scan limit");
+    }
+    crate::show::text(&shown)
 }
 
 #[cfg(test)]

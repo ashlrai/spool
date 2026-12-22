@@ -84,15 +84,21 @@ impl Snapshot for Access {
     }
 }
 
-// Keep the last successful report for inspection, but invalidate its sign-in
-// evidence before the scan. A failed or interrupted refresh cannot become a
-// fresh route on the next cached read. Only a validated replacement clears it.
+// Record the last report's observation time before the scan. Failure leaves
+// that marker behind, so the same report cannot become fresh again. A newer
+// saved report still counts when clearing the marker was interrupted.
 fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<Access> {
     let path = Access::path(state, pool, host)?;
     fs::create_dir_all(path.parent().unwrap())?;
     let _scan = lock(&path.with_extension("scan.lock"))?;
     let failed = path.with_extension("failed");
-    save(&failed, &true)?;
+    // An unreadable report must not look newer than this scan.
+    let previous = match Access::cached(state, pool, host) {
+        Ok(Some(row)) => row.observed_at,
+        Ok(None) => 0,
+        Err(_) => u64::MAX,
+    };
+    save(&failed, &previous)?;
     let row = fleet::invoke_script::<Access>(pool, host, SCRIPT, &[], 25_000)?;
     row.store(state, pool, host)?;
     // Snapshot::store ignores an out-of-order result. Never use that result
@@ -115,11 +121,23 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
             // Read the marker first so a successful replacement cannot
             // accidentally clear a failure for an older row already in hand.
             Access::path(state, pool, host).and_then(|path| {
+                let failed = path.with_extension("failed");
+                if !failed.try_exists()? {
+                    return cached();
+                }
+                // The marker stores the observation time the scan started
+                // with. A newer saved report means removal was interrupted.
+                let started = fs::read_to_string(&failed)
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
+                let row = cached()?;
                 ensure!(
-                    !path.with_extension("failed").try_exists()?,
+                    row.as_ref().is_some_and(|saved| {
+                        started.is_some_and(|prior| saved.observed_at > prior)
+                    }),
                     "sign-in check incomplete"
                 );
-                cached()
+                Ok(row)
             })
         };
         let failed = result.is_err();

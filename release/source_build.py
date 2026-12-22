@@ -307,17 +307,23 @@ class SourceBuild:
             target = base / name
             info = os.fstat(build)
             cls.check(os.path.samestat(info, target.lstat()), "unsafe_dependency_cache")
-            lease = os.open(".spool-build.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                            0o600, dir_fd=build)
-            stack.callback(os.close, lease)
-            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            receipt = {"version": 1, "kind": "source-build-targets", "id": name,
-                       "created_at": int(time.time()), "tag": row["tag"], "sha": row["sha"],
-                       "platform": "macos", "dev": info.st_dev, "ino": info.st_ino}
-            with os.fdopen(lease, "w", closefd=False) as out:
-                json.dump(receipt, out)
-                out.flush()
-                os.fsync(lease)
+            try:
+                lease = os.open(".spool-build.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                0o600, dir_fd=build)
+                stack.callback(os.close, lease)
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                receipt = {"version": 1, "kind": "source-build-targets", "id": name,
+                           "created_at": int(time.time()), "tag": row["tag"], "sha": row["sha"],
+                           "platform": "macos", "dev": info.st_dev, "ino": info.st_ino}
+                with os.fdopen(lease, "w", closefd=False) as out:
+                    json.dump(receipt, out)
+                    out.flush()
+                    os.fsync(lease)
+            except OSError:
+                # A cache without locks or free space is not suitable either.
+                shutil.rmtree(name, ignore_errors=True, dir_fd=parent)
+                yield None
+                return
             token = _BUILD_LEASE.set(lease)
             try:
                 yield target

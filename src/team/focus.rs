@@ -23,7 +23,10 @@ pub(crate) struct Focused {
 impl Focus {
     fn read_lock(pool: &Pool, state: &Path) -> Result<File> {
         let path = state::directory(state, pool, false)?.join("team.lock");
-        ensure!(path.symlink_metadata()?.is_file(), "invalid team lock");
+        let meta = path
+            .symlink_metadata()
+            .context("cannot read team.lock, restore it in the team folder and retry")?;
+        ensure!(meta.is_file(), "invalid team lock");
         let file = File::open(path)?;
         // Mailbox edits are brief. Callers revalidate the message once locked.
         let mut tries = 0;

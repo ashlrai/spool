@@ -1209,6 +1209,15 @@ fn recovering_interrupted_mail_commit_does_not_replay_work_or_treat_changed_proo
         0
     );
     f.write(&proof, &expected.to_string());
+    // A damaged lock is not a busy one, so its reply is reported as held.
+    let name = format!("{}.lock", done["id"].as_str().unwrap());
+    let lock = f.dir.path().join(path.replace("state.json", &name));
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    let stuck = f.cli(&recover, "", 0);
+    assert_eq!(stuck["held"], 1);
+    assert_eq!(stuck["restored"], 0);
+    fs::remove_dir(&lock).unwrap();
     let recovered = f.cli(&recover, "", 0);
     assert_eq!(recovered["restored"], 1);
     assert_eq!(recovered["dispatched"], false);
@@ -1305,6 +1314,8 @@ if mode == 'stop':"#;
         let result = turn.join().unwrap();
         if damaged {
             assert!(start.elapsed() < Duration::from_secs(3));
+            let error = result["error"].as_str().unwrap();
+            assert!(error.contains("spool team recover"));
             f.write(&mailbox, &saved);
             assert_eq!(f.cli(&["team", "recover"], "", 0)["restored"], 1);
         } else {
@@ -1336,6 +1347,38 @@ fn revoking_sharing_withholds_a_paused_brief_until_authorized_again() {
     assert_eq!(calls, f.calls());
     f.cli(&["team", "sharing", "all", "--revision", "3"], "", 0);
     assert_eq!(f.cli(RESUME, "", 0)["writer"], "next");
+}
+
+#[test]
+fn revoking_sharing_during_a_call_withholds_notes_from_the_quota_handoff() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.cli(
+        &["team", "remember", "--id", "op", "--agent", "operator"],
+        r#"{"text":"PRIVATE_DECISION"}"#,
+        0,
+    );
+    let code = r#"if mode == 'stop':
+    path = next((root/'.spool'/'team').glob('*/state.json'))
+    team = json.loads(path.read_text())
+    team['share_all'] = False
+    team['revision'] += 1
+    path.write_text(json.dumps(team))
+if mode == 'stop':"#;
+    f.write(
+        "PRIVATE_COMMAND.py",
+        &WORKER.replace("if mode == 'stop':", code),
+    );
+    f.write("primary", "stop");
+    let err = f.cli(LEAD, TURN, 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("sharing disabled"), "{message}");
+    let input = f.read("primary.input").to_string();
+    assert!(input.contains("PRIVATE_DECISION"));
+    assert!(!f.dir.path().join("next.input").exists());
+    let ledger = f.read(".spool/capacity.json");
+    assert_eq!(ledger["spent"], json!({"paid":1}));
+    assert_eq!(ledger["pending"], json!({}));
 }
 
 #[test]
@@ -2104,6 +2147,28 @@ fn focus_waits_for_another_process_to_finish_a_brief_team_edit() {
 }
 
 #[test]
+fn focus_names_a_missing_team_lock_before_any_call() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("review", "operator", "leader", None, "Operator request");
+    let request = f.focus("review");
+    let lock = f.dir.path().join(format!(
+        ".spool/team/{}/team.lock",
+        request["focus"]["pool_sha256"].as_str().unwrap()
+    ));
+    let aside = f.dir.path().join("aside.lock");
+    fs::rename(&lock, &aside).unwrap();
+    let err = f.cli(LEAD, &request.to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("cannot read team.lock"), "{message}");
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
+    fs::rename(&aside, &lock).unwrap();
+    assert_eq!(f.cli(LEAD, &request.to_string(), 0)["status"], "verified");
+    assert_eq!(f.calls().lines().filter(|k| *k == "primary").count(), 1);
+}
+
+#[test]
 fn an_unknown_leader_resource_is_named_before_any_call() {
     let f = Fixture::new();
     let args = ["lead", "--id", "turn", "--resource", "absent"];
@@ -2111,6 +2176,17 @@ fn an_unknown_leader_resource_is_named_before_any_call() {
     let message = err["error"].as_str().unwrap();
     assert!(message.contains("unknown leader resource absent"));
     assert!(f.calls().is_empty());
+}
+
+#[test]
+fn a_message_too_long_for_every_writer_is_explained_before_any_call() {
+    let f = Fixture::new();
+    let request = json!({"version":1,"message":"a".repeat(8192)});
+    let err = f.cli(LEAD, &request.to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("writers' context"), "{message}");
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
 }
 
 #[test]

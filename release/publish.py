@@ -138,11 +138,23 @@ def publish(given, every=0):
         new = successor(version(ROOT))
         while tagged("v" + new):
             new = successor(new)
-        bump(ROOT, new)
         tag, release, at = "v" + new, known.get("v" + new), None
-        run("git", "add", "--", *VERSIONED)
-        run("git", "commit", "--quiet", "-m", f"Spool {tag}")
-        run("git", "push", "--quiet", "origin", "HEAD:main", timeout=300)
+        saved = {name: (ROOT / name).read_bytes() for name in VERSIONED}
+        try:
+            bump(ROOT, new)
+            # Names the files instead of staging them, so a failure leaves nothing staged.
+            run("git", "commit", "--quiet", "-m", f"Spool {tag}", "--", *VERSIONED)
+        except BaseException:
+            # Also after Ctrl-C. Changes left here would block the next run.
+            for name, data in saved.items():
+                (ROOT / name).write_bytes(data)
+            raise
+        try:
+            run("git", "push", "--quiet", "origin", "HEAD:main", timeout=300)
+        except BaseException:
+            # Main may have moved on. A commit left here would block the next run.
+            run("git", "reset", "--quiet", "--keep", head)
+            raise
         head = run("git", "rev-parse", "HEAD")
     say(f"Releasing {tag} from {head[:12]}")
     if not release:
@@ -151,7 +163,7 @@ def publish(given, every=0):
             run("git", "fetch", "--quiet", "origin", "main", timeout=300)
             if run("git", "rev-parse", "origin/main") != head:
                 # GitHub builds the newest commit there. Take along what came in.
-                return publish(given)
+                return publish(given, every)
             run("git", "tag", "-m", f"Spool {tag}", tag, head)
             run("git", "push", "--quiet", "origin", f"refs/tags/{tag}", timeout=300)
         begun = newest("release.yml", head, "workflow_dispatch")

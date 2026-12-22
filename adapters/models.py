@@ -133,9 +133,7 @@ def codex(child):
                 continue
             model = item["model"]
             require(model == item["id"])
-            if re.fullmatch(
-                r"(?:gpt-[0-9][a-z0-9.-]*|o[0-9][a-z0-9.-]*)", model
-            ) and not model.endswith("-latest"):
+            if re.fullmatch(r"(?:gpt-|o)[0-9][a-z0-9.-]*", model) and not model.endswith("-latest"):
                 rows.append((model, ["default"] if item["isDefault"] else []))
         cursor = page["nextCursor"]
         if cursor is None:
