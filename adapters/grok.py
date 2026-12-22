@@ -287,34 +287,43 @@ def cloud():
     return info
 
 
-# Public, fixed formulations of the challenge families in src/community/cases.rs.
+COSTS = (
+    "A and B make whole calls costing a and b units each, both integers 1 through 8. "
+    "A can spend c units (a <= c <= 32). They share s units (c < s <= 64, s >= b). "
+)
+# Public, fixed formulations of the challenge families in src/community/cases.rs,
+# each with its smallest and largest size.
 RULES = {
-    "alias": "A is cheaper than B. A goes first and makes exactly {n} calls from c. B can then make at least one call. Raising s by one gives B one extra call, leaving A unchanged.",
-    "busy": "B costs at least 2, A costs {n} more than B. Require c >= 2a and s >= 2c. The hourly share rises to the cheapest available call. Only B can run until its slot is occupied, then only A.",
-    "grant": "A is more expensive than B, B costs at least 2. A goes first using c expiring credits. B takes the remainder. Raising c by one adds one A call and costs B exactly {n} calls. Both still run.",
-    "tie": "A is cheaper than B. Require floor(c/a) = floor(s/b). B initially goes first. Delaying B's expiry puts A first and costs B exactly {n} calls.",
-    "weekly": "A is more expensive than B. Choose even s. The hourly budget is half s rounded up. A goes first, spending as many of c as possible. B makes exactly {n} calls. Raising s by one enables an extra B call, leaving A unchanged.",
+    "alias": (1, 32, COSTS + "A is cheaper than B. A goes first and makes exactly {n} calls from c. B can then make at least one call. Raising s by one gives B one extra call, leaving A unchanged."),
+    "busy": (2, 6, COSTS + "B costs at least 2, A costs {n} more than B. Require c >= 2a and s >= 2c. The hourly share rises to the cheapest available call. Only B can run until its slot is occupied, then only A."),
+    "checks": (2, 50, "Files are numbered 1 to a (a <= 150). File k imports file k+b if it exists (1 <= b <= 4). Each file has one check, which runs when that file or any file it leads to over any number of imports changed. c and d are two different files. Changing c alone runs exactly {n} checks. Changing d as well runs exactly {n} more and leaves exactly {n} that do not run."),
+    "grant": (2, 4, COSTS + "A is more expensive than B, B costs at least 2. A goes first using c expiring credits. B takes the remainder. Raising c by one adds one A call and costs B exactly {n} calls. Both still run."),
+    "pause": (1, 150, "A and B share an account that can spend s units in any five hours (s <= 32). Units are spent when a call starts and come back exactly five hours later. Calls of A cost a units (a <= 32), calls of B cost b (2 <= b <= 8), and b < a <= s. B starts one call at minute 0 and one every c minutes after it (1 <= c <= 149) until exactly s units are spent. The next one, at minute c*s/b, is refused before minute 300, and B stops. A can start exactly {n} minutes after the first units come back. With one more unit in s it can start c minutes earlier than that."),
+    "tie": (1, 16, COSTS + "A is cheaper than B. Require floor(c/a) = floor(s/b). B initially goes first. Delaying B's expiry puts A first and costs B exactly {n} calls."),
+    "turn": (1, 173, "A passed c tries of a minutes each and B passed d tries of b minutes each (a and b are 1 through 250, c and d are 1 through 8). m is the mean of all these tries, (a*c + b*d)/(c + d). For a job A needs (m + a*c)/(c + 1) minutes and B needs (m + b*d)/(d + 1), not rounded. A takes exactly {n} minutes longer a try than B, but needs less than twice as long as B for a job. If each try of A takes one more minute, which changes m too, A needs more than twice as long."),
+    "weekly": (1, 30, COSTS + "A is more expensive than B. Choose even s. The hourly budget is half s rounded up. A goes first, spending as many of c as possible. B makes exactly {n} calls. Raising s by one enables an extra B call, leaving A unchanged."),
 }
 
 
 def prompt(spec):
     repo, commit, challenge = spec["repo"], spec["commit"], spec["challenge"]
     if challenge is not None:
+        rule, _, n = challenge.partition("-")
+        first, last, text = RULES.get(rule, (1, 0, ""))
         require(
             repo is None
             and commit is None
-            and re.fullmatch(r"(?:(?:weekly|alias|tie)-[1-3]|(?:busy|grant)-[2-4])", challenge),
+            and re.fullmatch(r"[1-9][0-9]{0,2}", n)
+            and first <= int(n) <= last,
             "invalid_challenge",
         )
-        rule, n = challenge.split("-")
         return (
             "Solve this public Spool capacity challenge by reasoning alone. Do not use tools, delegate or change files. "
-            "A and B make whole calls costing a and b units each, both integers 1 through 8. "
-            "A can spend c units (a <= c <= 32). They share s units (c < s <= 64, s >= b). "
-            + RULES[rule].format(n=n)
+            + text.format(n=n)
             + ' Reply only with the JSON object {"version":1,"challenge":"'
             + challenge
-            + '","values":[a,b,c,s]} replacing the four variables with integers. No Markdown.'
+            + ('","values":[a,b,c,s]}' if "s units" in text else '","values":[a,b,c,d]}')
+            + " replacing the four variables with integers. No Markdown."
         )
     require(
         repo
@@ -543,10 +552,11 @@ def artifact(spec, raw):
             "invalid_artifact",
         )
         a, b, c, s = numbers
-        require(
-            1 <= a <= 8 and 1 <= b <= 8 and a <= c <= 32 and c < s <= 64 and b <= s,
-            "invalid_artifact",
-        )
+        if RULES[spec["challenge"].split("-")[0]][2].startswith(COSTS):
+            ranges = 1 <= a <= 8 and 1 <= b <= 8 and a <= c <= 32 and c < s <= 64 and b <= s
+        else:
+            ranges = all(1 <= n <= 250 for n in numbers)
+        require(ranges, "invalid_artifact")
         # Only the independent community verifier can accept a contribution.
         return value
     if set(value) == {"unavailable"} and value["unavailable"] is True:

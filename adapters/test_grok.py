@@ -20,6 +20,7 @@ PRIVATE = "SYNTHETIC_PRIVATE_VALUE"
 MODEL = "grok-4.7"
 SHA = "dc" * 20
 RUN = "run-00000000-0000-0000-0000-000000000001"
+ENGINE = os.environ.get("SPOOL_BIN")
 CASE = {"version": 1, "challenge": "alias-3", "values": [1, 2, 3, 6]}
 MISSION = ["plan", "--model", MODEL, "--challenge", "alias-3"]
 PUBLIC = ["plan", "--model", MODEL, "--repo", "AshlrAI/Spool", "--commit", SHA]
@@ -156,6 +157,21 @@ class GrokTests(unittest.TestCase):
             self.assertIn(identity, text)
             self.assertNotIn("https:", text)
 
+    @unittest.skipUnless(ENGINE, "set SPOOL_BIN to a built Spool CLI to compare the sizes")
+    def test_sizes_end_where_those_of_the_engine_end(self):
+        rows = json.loads(subprocess.run([ENGINE, "community", "list"], check=True, stdout=subprocess.PIPE).stdout)
+        self.assertEqual({row["id"].split("-")[0] for row in rows["challenges"]}, set(grok.RULES))
+        for rule, (first, last, _) in grok.RULES.items():
+            for size, known in [(first - 1, False), (first, True), (last, True), (last + 1, False)]:
+                identity = f"{rule}-{size}"
+                run = [ENGINE, "community", "prompt", identity]
+                with self.subTest(identity):
+                    done = subprocess.run(run, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    self.assertEqual(done.returncode == 0, known)
+                    report = self.invoke([*MISSION[:-1], identity], 0 if known else 1)
+                    if known:
+                        self.assertIn(f'"{identity}"', report["request"]["prompt"]["text"])
+
     def test_unapproved_input_never_contacts_a_provider(self):
         key, launch, _ = self.params()
         for args in [
@@ -165,7 +181,12 @@ class GrokTests(unittest.TestCase):
             [*MISSION, "--commit", SHA],
             [*MISSION, "--extra", PRIVATE],
             [*MISSION, "--lau"],
-            [*MISSION[:-1], "alias-5"],
+            [*MISSION[:-1], "alias-33"],
+            [*MISSION[:-1], "alias-03"],
+            [*MISSION[:-1], "alias-"],
+            [*MISSION[:-1], "alias"],
+            [*MISSION[:-1], "alias-3-1"],
+            [*MISSION[:-1], "other-1"],
             [*PUBLIC[:-1], "main"],
             [*PUBLIC[:4], "../repo", *PUBLIC[5:]],
             [*PUBLIC[:4], "user:pass@host/repo", *PUBLIC[5:]],
@@ -493,6 +514,14 @@ print(commands[tuple(sys.argv[2:])])
             ],
         ):
             self.assertIsNone(self.invoke(check + ["--usage"])["tokens"])
+        # Each kind has numbers of its own. The older ones never went past 64.
+        for challenge, values in [("checks-3", [9, 3, 7, 8]), ("pause-150", [5, 2, 75, 6]), ("turn-1", [250, 1, 1, 8])]:
+            spec = {"challenge": challenge}
+            told = {"version": 1, "challenge": challenge, "values": values}
+            self.assertEqual(grok.artifact(spec, json.dumps(told)), told)
+            for wrong in (0, 251):
+                with self.subTest(challenge=challenge, wrong=wrong), self.assertRaises(grok.Problem):
+                    grok.artifact(spec, json.dumps(dict(told, values=[wrong] + values[1:])))
         for path in ["../../file", "/absolute", "../folder", "dir\\file", ".env", "name:stream"]:
             with self.assertRaises(grok.Problem):
                 grok.artifact(

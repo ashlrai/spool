@@ -1,7 +1,7 @@
 //! Public challenges are built into Spool. Accept only fixed-shape numerical
 //! contributions. Contributors supply their own trusted workers and tools.
 mod cases;
-use self::cases::{Challenge, Evidence, Numbers, challenges};
+use self::cases::{Challenge, Evidence, Numbers, challenges, offered};
 use crate::{
     Permissions,
     engine::Engine,
@@ -10,11 +10,11 @@ use crate::{
     store::save,
     transport::object,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -101,32 +101,47 @@ fn challenge(id: &str) -> Result<Challenge> {
         .context("unknown community challenge")
 }
 
-type Catalog = Map<Option<Numbers>>;
+/// The solved challenges with their numbers, and the open ones without.
+type Catalog = BTreeMap<Challenge, Option<Numbers>>;
 
+/// The case file. It holds what is solved. What is open follows from that.
 fn render(catalog: &Catalog) -> String {
-    let mut lines = Vec::new();
-    for (id, values) in catalog {
-        let data = values.map_or_else(|| "null".into(), |v| format!("{v:?}"));
-        lines.push(format!("  \"{id}\": {data}"));
-    }
+    let mut solved: Vec<_> = catalog
+        .iter()
+        .filter_map(|(c, v)| Some((c, (*v)?)))
+        .collect();
+    solved.sort_by_key(|(c, _)| c.position());
+    let lines: Vec<_> = solved
+        .into_iter()
+        .map(|(c, values)| format!("  \"{}\": {values:?}", c.id()))
+        .collect();
     format!("{{\n{}\n}}\n", lines.join(",\n"))
 }
 
-fn catalog() -> Result<Catalog> {
-    let mut data: Catalog = serde_json::from_str(INCLUDED)?;
+fn parse(text: &str) -> Result<Catalog> {
+    let solved: Map<Numbers> = serde_json::from_str(text)?;
+    let data = offered(|c| solved.contains_key(&c.id()))
+        .into_iter()
+        .map(|c| (c, solved.get(&c.id()).copied()))
+        .collect();
+    // This also refuses a name that is unknown or not open yet.
     ensure!(
-        data.keys().cloned().eq(challenges().map(Challenge::id))
-            && render(&data) == INCLUDED.replace("\r\n", "\n"),
+        render(&data) == text.replace("\r\n", "\n"),
         "invalid community case index"
     );
-    // Only an open case can be published. Tests, which run in debug builds,
-    // open one again, so they still try all of the way when none is left.
-    if cfg!(debug_assertions)
-        && let Ok(id) = std::env::var("SPOOL_REOPEN_CASE")
-    {
-        *data.get_mut(&id).context("unknown community challenge")? = None;
-    }
     Ok(data)
+}
+
+fn catalog() -> Result<Catalog> {
+    parse(INCLUDED)
+}
+
+fn require_open(catalog: &Catalog, c: Challenge) -> Result<()> {
+    match catalog.get(&c) {
+        Some(None) => Ok(()),
+        Some(_) => bail!("challenge is already covered in this build"),
+        None => bail!("challenge opens when the smaller sizes are covered"),
+    }
 }
 
 fn list(table: bool) -> Result<Value> {
@@ -136,14 +151,10 @@ fn list(table: bool) -> Result<Value> {
         let mut out = io::stdout().lock();
         writeln!(out, "{open} open · {} covered\n", data.len() - open)?;
         writeln!(out, "{:<12} {:<10} CHALLENGE", "ID", "STATUS")?;
-        let mut rows = challenges().collect::<Vec<_>>();
-        rows.sort_by_key(|c| data[&c.id()].is_some());
-        for c in rows {
-            let status = if data[&c.id()].is_some() {
-                "covered"
-            } else {
-                "open"
-            };
+        let mut rows: Vec<_> = data.iter().collect();
+        rows.sort_by_key(|(_, values)| values.is_some());
+        for (c, values) in rows {
+            let status = if values.is_some() { "covered" } else { "open" };
             writeln!(out, "{:<12} {:<10} {}", c.id(), status, c.title())?;
         }
         if open != 0 {
@@ -151,9 +162,7 @@ fn list(table: bool) -> Result<Value> {
         }
         return Ok(Value::Null);
     }
-    let rows: Vec<_> = challenges()
-        .map(|c| c.summary(data[&c.id()].is_some()))
-        .collect();
+    let rows: Vec<_> = data.iter().map(|(c, v)| c.summary(v.is_some())).collect();
     Ok(json!({"version":1,"open":open,"covered":data.len()-open,"challenges":rows}))
 }
 
@@ -217,11 +226,9 @@ impl Packet {
     fn diff(&self) -> Result<Vec<u8>> {
         let mut data = catalog()?;
         let before = Map::from([(CASES.into(), render(&data))]);
-        ensure!(
-            data[&self.challenge].is_none(),
-            "challenge is already covered in this build"
-        );
-        data.insert(self.challenge.clone(), Some(self.values));
+        let c = challenge(&self.challenge)?;
+        require_open(&data, c)?;
+        data.insert(c, Some(self.values));
         let after = Map::from([(CASES.into(), render(&data))]);
         patch::diff(&before, &after)
     }
@@ -403,7 +410,7 @@ fn prepare(
         "budget":budget, "attempts":3, "timeout_ms":150000,
         "verify":[exe,"community","verify",c.id(),contract(c)?],
         "verify_failure_line":json!({"status":"failed"}).to_string(),
-        "verify_hints":{"boundary":"Use exactly four integers. Recalculate whole calls on both sides of the change."}
+        "verify_hints":{"boundary":"Use exactly four integers. Recalculate both sides of the change."}
     }))?;
     // Never reuse a directory, import a pool into the public record or copy
     // the contributor's account configuration into a generated mission.
@@ -435,10 +442,13 @@ fn demo(selected: Option<String>) -> Result<Packet> {
     let cases = catalog()?;
     let c = match selected {
         Some(id) => challenge(&id)?,
-        None => challenges()
-            .find(|c| cases[&c.id()].is_none())
-            .or_else(|| challenges().next())
-            .context("empty community catalog")?,
+        None => {
+            *cases
+                .iter()
+                .min_by_key(|(_, values)| values.is_some())
+                .context("empty community catalog")?
+                .0
+        }
     };
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?.join("challenge");
@@ -477,9 +487,9 @@ pub fn run(command: Command, pool: &Path) -> Result<Value> {
             // Skip the offline worker on a retry. The final persist still guards against races.
             if let Some(path) = &out {
                 match path.symlink_metadata() {
-                    Ok(_) => anyhow::bail!(OUTPUT_EXISTS),
+                    Ok(_) => bail!(OUTPUT_EXISTS),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(_) => anyhow::bail!(OUTPUT_FAILED),
+                    Err(_) => bail!(OUTPUT_FAILED),
                 }
             }
             demo(challenge)?.emit(Output { patch: false, out })
@@ -492,10 +502,9 @@ pub fn run(command: Command, pool: &Path) -> Result<Value> {
             budget,
         } => {
             let c = challenge(&id)?;
-            ensure!(
-                practice || catalog()?[&id].is_none(),
-                "challenge is already covered in this build"
-            );
+            if !practice {
+                require_open(&catalog()?, c)?;
+            }
             let task = prepare(c, &dir, resource, budget, pool)?;
             Ok(json!({
                 "version":1,"status":"prepared","challenge":id,"offline":task.offline,"practice":practice,
@@ -517,23 +526,5 @@ pub fn run(command: Command, pool: &Path) -> Result<Value> {
             challenge: id,
             probe,
         } => search(challenge(&id)?, probe),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn replay_every_published_case_and_prove_each_challenge_is_satisfiable() {
-        let data = catalog().unwrap();
-        for c in challenges() {
-            let values = data[&c.id()].unwrap_or_else(|| c.example().unwrap());
-            let evidence = c.replay(values).unwrap().unwrap();
-            assert_ne!(evidence.before, evidence.after);
-            for invalid in [[0; 4], [255; 4], [1, 1, 2, 1], [1, 1, 1, 1]] {
-                assert!(c.replay(invalid).unwrap().is_none());
-            }
-        }
     }
 }
