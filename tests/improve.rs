@@ -1134,6 +1134,8 @@ fn a_project_with_workflows_waits_longer_for_checks_to_start() {
     assert_eq!(waiting["delivery"]["merged"], 0);
     let why = waiting["delivery"]["why"].as_str().unwrap();
     assert!(why.contains("workflow"), "{why}");
+    // Its workflows may never run here, so it says that this ends by itself.
+    assert!(why.contains("merges 30 minutes after"), "{why}");
     age(&f, 30 * 60);
     f.pass();
     assert_eq!(f.pass()["delivery"]["merged"], 1);

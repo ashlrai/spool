@@ -505,7 +505,10 @@ impl Hub<'_> {
             };
             if store::now() < d.at + wait {
                 if workflows {
-                    d.why = Some("Waiting for GitHub workflow checks to start.".into());
+                    d.why = Some(format!(
+                        "Waiting for GitHub workflow checks to start. If none do, it merges {} minutes after it was sent.",
+                        wait / 60
+                    ));
                 }
                 return Ok(None);
             }
