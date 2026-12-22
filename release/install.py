@@ -703,7 +703,7 @@ class Installer:
             require(self.destination and re.fullmatch("[0-9a-f]{32}", pending["slot"])
                     and re.fullmatch("[0-9a-f]{64}", pending["payload"]), "invalid_state")
             if "local_slot" in pending:
-                require(data["installed"] and data["installed"].get("adopted")
+                require((not data["installed"] or data["installed"].get("adopted"))
                         and re.fullmatch("[0-9a-f]{32}", pending["local_slot"])
                         and re.fullmatch("[0-9a-f]{64}", pending["local_asset"]), "invalid_state")
         require(data["target"] == self.target, "other_computer")
@@ -1037,7 +1037,7 @@ class Installer:
             # The old receipt stays active until the replacement passes at
             # its final path. Interruption always recovers the prior state.
             pending = {"slot": slot, "payload": payload}
-            if replacement:
+            if adopted and not rollback:
                 pending.update(local_slot=row["slot"], local_asset=row["asset"])
             self.save(pending=pending)
             if replacement:
