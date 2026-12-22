@@ -416,7 +416,7 @@ def scan(cli, binary, keys, deadline):
             os.environ.get("USERPROFILE") if WINDOWS else None
         )
         require(home and os.path.isabs(home))
-        env = {"HOME": home, "PATH": os.environ["PATH"]}
+        env = {"HOME": home, "PATH": os.environ.get("PATH", os.defpath)}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:

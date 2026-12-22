@@ -391,6 +391,17 @@ class Integrations(unittest.TestCase):
         if os.name != "nt":
             self.assertEqual(cli.call_args[0][2]["HOME"], home)
 
+    def test_refresh_without_path_uses_the_system_default(self):
+        with (
+            patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)}),
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            os.environ.pop("PATH", None)
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        self.assertEqual(cli.call_count, 1)
+        self.assertEqual(cli.call_args[0][2]["PATH"], os.defpath)
+
     def test_cli_scratch_files_stay_in_the_private_directory(self):
         captured = {}
 
