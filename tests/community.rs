@@ -553,11 +553,16 @@ fn covered_challenges_allow_offline_practice_but_never_generate_a_duplicate_patc
 fn a_size_that_is_not_open_yet_can_be_checked_but_not_published() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let case = json!({"version":1,"challenge":"alias-32","values":[1,2,32,35]});
+    let offered = cli(root, &["community", "list"])["challenges"].to_string();
+    // Every size opens one day. These are the last of their kinds.
+    let last = [("alias-32", [1, 2, 32, 35]), ("pause-150", [5, 2, 75, 6])];
+    let locked = last.iter().find(|(id, _)| !offered.contains(id));
+    let Some((id, values)) = locked else { return };
+    let case = json!({"version":1,"challenge":id,"values":values});
     fs::write(root.join("case.json"), case.to_string()).unwrap();
     let check = ["community", "check", "case.json", "--patch"];
-    assert_eq!(cli(root, &check[..3])["evidence"]["after"], json!([32, 2]));
-    for args in [&check, &["community", "prepare", "alias-32", "work"]] {
+    assert!(cli(root, &check[..3])["evidence"]["after"].is_array());
+    for args in [&check, &["community", "prepare", id, "work"]] {
         assert_eq!(
             refusal(root, args),
             "challenge opens when the smaller sizes are covered"

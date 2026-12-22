@@ -2,7 +2,7 @@
 """Pool- and actor-bound stdio bridge to Spool's local team commands.
 
 No shell, client-controlled CLI options, external transport or dispatch.
-See docs/team-mcp.md before sharing project context with an agent.
+See docs/team.md before sharing project context with an agent.
 """
 
 import argparse

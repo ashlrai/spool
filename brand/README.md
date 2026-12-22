@@ -19,7 +19,7 @@ each result starts the next job. It never runs out and it never sits still.
 | `spool-lockup.svg`, `spool-lockup-dark.svg` | Mark and name together |
 | `spool-mark-mono.svg`, `spool-wordmark-mono.svg` | One-color print and engraving |
 
-Every file comes from `draw.py`. Change the drawing there and run it, never
+All of these come from `draw.py`. Change the drawing there and run it, never
 one file by hand. Leave clear space around the mark as wide as its thread.
 Avoid outlines, shadows, gradients and tilting it.
 
@@ -42,10 +42,14 @@ Indigo is a thread dye. The shades run from a light wash to a full dye.
 
 | Name | Light | Dark | Use |
 | --- | --- | --- | --- |
-| Dye | `#3F4BD1` | `#A2AFFF` | Mark, loop and brand accents |
-| Ink | `#171A3D` | `#F2F4FA` | Name and headings |
-| Wash | `#C3CAFF` | `#C3CAFF` | Quiet fills and the thread behind |
+| Dye | `#3F4BD1` | `#A2AFFF` | The thread in front |
+| Wash | `#A2AFFF` | `#5A68DD` | The thread behind |
+| Ink | `#171A3D` | `#F2F4FA` | The name |
 | Paper | `#FFFFFF` | `#17191E` | Surfaces |
+
+The tile of the mark is `#3F4BD1` on light and on dark. The thread in front of it is
+white and the one behind `#8F9BFF`. The app has accent colors to choose from, in
+`desktop/src/accents.css`.
 
 ## Allowance spools
 

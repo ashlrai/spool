@@ -89,5 +89,5 @@ passes. Expect cold starts from loading PyTorch in each planner process.
 The bundled three training tasks are a smoke test. Compare the frozen planner
 with the incumbent and the deterministic router on independent paired tasks
 before adopting a model. Include planner latency, resource units and failed
-repairs. The [evaluation plan](../docs/evaluation.md) explains the evidence
+repairs. The [evaluation plan](../docs/design.md#is-it-getting-better) explains the evidence
 needed to establish improvement.

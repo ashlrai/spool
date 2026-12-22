@@ -16,7 +16,7 @@ use the source build below.
 Install [Tauri's platform prerequisites](https://v2.tauri.app/start/prerequisites/),
 a stable Rust toolchain at least 1.92, Node.js 22.13 or later with npm,
 Python 3.9 or later and Git. Use a native terminal in a trusted checkout.
-See the [Windows notes](../docs/windows.md) for PowerShell and installers.
+On Windows, use PowerShell and see [what differs there](../docs/providers.md#on-windows).
 On Ubuntu or Debian, this is all Tauri needs for Spool:
 
 ```sh
@@ -46,6 +46,8 @@ copy of the engine. React edits reload in the running dev window.
 
 ## Try one thing
 
+The window offers these until you open a pool.
+
 - **Try offline** runs a bundled challenge and an independent check.
   It needs no provider account.
 - **Join the project** opens the [public challenges](../examples/community/README.md).
@@ -56,7 +58,7 @@ copy of the engine. React edits reload in the running dev window.
   the current checkout](../examples/community/README.md#send-a-one-line-change)
   before sharing. Both actions require a new filename. Nothing is uploaded.
 - **Create a factory** prepares a pool with selected tools. Check local
-  [sign-ins](../docs/access.md), billing and limits before live use.
+  [sign-ins](../docs/providers.md#see-who-is-signed-in), billing and limits before live use.
 - **Open pool** attaches to an existing `pool.json`. Choose a private
   directory controlled by your OS user. Read the worker and verifier
   commands before trusting a pool. Review any changed configuration again.
@@ -85,17 +87,17 @@ a key and never its value.
 
 On the map, a thread runs from Spool to a computer, the tool on it and the
 model the tool calls. It moves only during a call. Select a card to see its
-accounts. Drag a provider by its heading to move it, or hide it.
+accounts. In the list, drag a provider by its heading to move it, or hide it.
 
 ## Follow organization credits
 
-On a trusted Mac, open **Resources → Usage → Grants**. Inspect each provider’s
-[private mapping](../docs/browser.md#refresh-organization-grants-on-macos)
-and check its dedicated Chrome window. You can enable monitoring for
-OpenAI or Anthropic independently. An inactive grant, an expired reading
-and an unreadable table need different responses. Each card shows when
-Spool can verify a balance and expiry. The [extension](../docs/browser.md)
-also supports Chrome on Linux.
+On a Mac, with a pool you trust, open **Resources → Usage → Grants**. Inspect
+each provider’s
+[private mapping](../docs/browser.md#refresh-organization-grants-on-macos) and check its
+dedicated Chrome window. You can enable monitoring for OpenAI or Anthropic
+independently. An inactive grant, an expired reading and an unreadable table
+need different responses. Each card shows when Spool can verify a balance and
+expiry. The [extension](../docs/browser.md) also supports Chrome on Linux.
 
 ## Follow a handoff
 
@@ -106,24 +108,24 @@ also supports Chrome on Linux.
    The recipient picker shows who can answer, who can receive local mail
    and when to set up a model. Select only the handoffs you want to run.
    Inspect their contents, workers and budget before confirming a
-   [batch](../docs/team-work.md). For a code change, open a request you
-   sent and [choose a trusted mission](../docs/team-promote.md).
+   [batch](../docs/team.md#ask-for-an-answer). For a code change, open a request you
+   sent and [choose a trusted mission](../docs/team.md#turn-a-request-into-a-change).
    **Members → MCP setup** creates a local mailbox and displays a
-   [private client configuration](../docs/team-mcp.md).
+   [private client configuration](../docs/team.md#connect-an-agent).
 3. Use **Network** to watch events, deliveries and shared computers. A
    delivery confirms the transport accepted a message. In **Deliveries**,
    choose **Open thread** to see saved replies to one Slack message.
-   **Check replies** imports one page with the [dedicated Slack grant](../docs/bus.md#check-replies).
+   **Check replies** imports one page with the [dedicated Slack grant](../docs/bus.md#read-the-answers).
    Progress survives a restart. Opening a receipt never retries a send.
-   Select [Review Slack draft](../docs/bus.md#review-slack-drafts-on-desktop)
+   Select [Review Slack draft](../docs/bus.md#write-to-a-slack-channel)
    to inspect the message and sending account before confirming one post.
    Use **Review Slack receipt** to verify a held submission by timestamp.
-   Select one reply to [share a local copy](../docs/bus.md#share-one-reply-with-an-mcp-teammate)
+   Select one reply to [share a local copy](../docs/bus.md#pass-one-answer-on-and-answer-it)
    with an MCP teammate and follow the answer.
    Under **Devices**, choose **Link computer** to connect members to
    an existing host or record a hosted session. **Edit links** updates
    the members sharing a session. A link records reported access.
-   [Compute](../docs/compute.md) shows live measurements.
+   [Compute](../docs/three-macs.md#see-how-busy-each-one-is) shows live measurements.
 4. Ask the **Leader** to explain a pause. Its [snapshot](../docs/lead.md)
    can include shared notes and pending messages for the leader. The
    selected provider can see that material. Check its advice against
@@ -141,8 +143,8 @@ also supports Chrome on Linux.
 ## Steer a running job
 
 Open a job and write in the box at the bottom. The agent working now
-finishes first. Every later call gets your note, and **Notes** shows which
-agents received it and whether they replied. The box stays in place while you
+finishes first. Every later call gets your note if it fits, and **Notes** shows
+which agents received it and whether they replied. The box stays in place while you
 watch **Trace**. See [note limits](../docs/queue.md#steer-a-job-with-a-note).
 
 ## Send a patch back
@@ -157,24 +159,25 @@ Open **Customize** at the foot of the sidebar. Pick Light, Dim or Dark, an
 accent color and roomy or compact spacing. Drag places, tabs, providers and
 Home panels into order, or use the arrow buttons. What you hide stays
 reachable from Search. You can also write up to six quick prompts for the
-leader. An arrangement from an older version is carried over.
+leader.
 
 Collapse the sidebar with `Cmd+B`, or `Ctrl+B` on Windows and Linux. Drag
 the leader's edge to resize it and double-click to reset. These choices are
 saved on this computer. They never change a pool, its access or a job.
 
 The control at the foot of the sidebar shows whether the factory is
-**Local only** or **All-in**. Switching saves the same access setting as
-Factory access. Going back to Local only also clears early and free resets.
+**Local only** or **All-in**. Switching saves the same setting as **All-in mode** in
+Settings. Going back to Local only also clears early and free resets.
 
 ## Test and package
 
 `spool check` in the repository runs everything a change needs, including the
-interface in Chromium. To work on one part, run these inside `desktop/`.
+interface in Chromium, once you have run the first two of these inside `desktop/`.
+The last one tests a single part.
 
 ```sh
 npm ci
-npx playwright install chromium
+npx playwright install --with-deps chromium
 npm test
 npx playwright test tests/team.spec.ts --trace on
 ```

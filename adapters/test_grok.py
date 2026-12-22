@@ -514,6 +514,14 @@ print(commands[tuple(sys.argv[2:])])
             ],
         ):
             self.assertIsNone(self.invoke(check + ["--usage"])["tokens"])
+        # Each kind has numbers of its own. The older ones never went past 64.
+        for challenge, values in [("checks-3", [9, 3, 7, 8]), ("pause-150", [5, 2, 75, 6]), ("turn-1", [250, 1, 1, 8])]:
+            spec = {"challenge": challenge}
+            told = {"version": 1, "challenge": challenge, "values": values}
+            self.assertEqual(grok.artifact(spec, json.dumps(told)), told)
+            for wrong in (0, 251):
+                with self.subTest(challenge=challenge, wrong=wrong), self.assertRaises(grok.Problem):
+                    grok.artifact(spec, json.dumps(dict(told, values=[wrong] + values[1:])))
         for path in ["../../file", "/absolute", "../folder", "dir\\file", ".env", "name:stream"]:
             with self.assertRaises(grok.Problem):
                 grok.artifact(

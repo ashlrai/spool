@@ -1,0 +1,92 @@
+name: Install
+# Does what the README tells a new person to do, on every system, and says in one
+# issue where that fails. `release/newcomer.py` holds the steps and the words.
+on:
+  # The maintainer publishes the draft that release.yml leaves, with an account of
+  # their own. A workflow that published it with its own token would start nothing.
+  release:
+    types: [published]
+  # Also for what changes without a release: the website and the systems.
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+
+permissions: {}
+# One after the other, so an older run never reports after a newer one. A release
+# has its tag as the ref and still speaks for main.
+concurrency:
+  group: install-${{ github.event_name == 'release' && 'refs/heads/main' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  try:
+    name: ${{ matrix.system }}
+    if: github.repository == 'ashlrai/spool'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      attestations: read
+    strategy:
+      # One run shows what is wrong on every system.
+      fail-fast: false
+      matrix:
+        # Free runners, the same ones that build a release. They come with the Git
+        # and Python that the README asks for, so nothing is set up here. Every
+        # other Linux is a fresh container on them.
+        include:
+          - {system: macOS on Apple silicon, os: macos-latest}
+          - {system: macOS on Intel, os: macos-26-intel}
+          - {system: Ubuntu 24.04 on x64, os: ubuntu-24.04}
+          - {system: Ubuntu 24.04 on Arm, os: ubuntu-24.04-arm}
+          - {system: Ubuntu 22.04 on x64, os: ubuntu-24.04}
+          - {system: Ubuntu 22.04 on Arm, os: ubuntu-24.04-arm}
+          - {system: Debian 12 on x64, os: ubuntu-24.04}
+          - {system: Debian 12 on Arm, os: ubuntu-24.04-arm}
+          - {system: Fedora on x64, os: ubuntu-24.04}
+          - {system: Fedora on Arm, os: ubuntu-24.04-arm}
+          - {system: AlmaLinux 9 on x64, os: ubuntu-24.04}
+          - {system: AlmaLinux 9 on Arm, os: ubuntu-24.04-arm}
+          - {system: Windows PowerShell 5.1 on x64, os: windows-latest}
+          - {system: Windows PowerShell 5.1 on Arm, os: windows-11-arm}
+          - {system: PowerShell 7 on x64, os: windows-latest}
+          - {system: PowerShell 7 on Arm, os: windows-11-arm}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} release/newcomer.py try "${{ matrix.system }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: newcomer-${{ matrix.system }}
+          path: result.json
+          # Without one the report says that this system gave no result.
+          if-no-files-found: ignore
+          # For a second try of the same run.
+          overwrite: true
+          retention-days: 7
+
+  report:
+    needs: try
+    # Only what people get counts, never a try from another branch.
+    if: ${{ !cancelled() && github.repository == 'ashlrai/spool' && (github.event_name == 'release' || github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: newcomer-*
+          path: results/
+          digest-mismatch: error
+      - run: python3 release/newcomer.py report results/
+        env:
+          GH_TOKEN: ${{ github.token }}

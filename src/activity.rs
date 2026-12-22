@@ -180,6 +180,8 @@ pub(crate) fn scan<T>(
     mut read: impl FnMut(&Path, Record, bool) -> T,
 ) -> Result<(Vec<T>, usize, bool)> {
     let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
+    // The longest time that a job gives a call.
+    let hour = Duration::from_secs(3600);
     let runs = state.join("runs");
     let mut found = Vec::new();
     let mut unreadable = 0;
@@ -190,7 +192,9 @@ pub(crate) fn scan<T>(
             if let Ok(meta) = path.symlink_metadata()
                 && meta.is_file()
                 && let Ok(modified) = meta.modified()
-                && modified >= floor
+                // Nothing is written while an agent works, so ask who still does.
+                && (modified >= floor
+                    || modified + hour >= floor && path.parent().is_some_and(alive))
             {
                 found.push((Reverse(modified), path, meta.len()));
             }
@@ -318,5 +322,27 @@ mod tests {
         // Without a live process, nobody is working on that last call.
         let (calls, _) = trace(&record(events), false);
         assert_eq!((calls[3].outcome, calls[3].end), ("lost", Some(22)));
+    }
+
+    #[test]
+    fn a_call_from_before_the_chosen_time_shows_for_as_long_as_somebody_works() {
+        let state = tempfile::tempdir().unwrap();
+        let dir = state.path().join("runs/long");
+        fs::create_dir_all(&dir).unwrap();
+        let at = now() - 40 * 60;
+        let events = json!([
+            {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}}
+        ]);
+        let path = dir.join("record.json");
+        fs::write(&path, json!(record(events)).to_string()).unwrap();
+        let since = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(since).unwrap();
+        let shown = || run(state.path(), &Options { minutes: 15 }).unwrap()["runs"].clone();
+        let lock = fs::File::create(dir.join("lock")).unwrap();
+        lock.lock().unwrap();
+        assert_eq!(shown()[0]["calls"][0]["outcome"], "working");
+        drop(lock);
+        assert_eq!(shown(), json!([]));
     }
 }

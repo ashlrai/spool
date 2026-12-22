@@ -1,0 +1,201 @@
+"""What a new person meets, and what the one issue about it says. Nothing here reaches GitHub."""
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import newcomer  # noqa: E402
+
+LINK = "https://github.com/ashlrai/spool/actions/runs/7"
+FEDORA, DEBIAN = "Fedora on Arm", "Debian 12 on x64"
+# Stands in for Spool. The test changes one word to break one thing.
+PROGRAM = """#!/bin/sh
+case "$1" in
+  --version) echo "spool 9.8.7" ;;
+  up) [ -z "$GH_TOKEN" ] && echo '{"status":"verified","promoted":true}' ;;
+esac
+"""
+
+
+def results(**failed):
+    """Everything works but for what is named, by the first word of a system."""
+    return [{"system": s, "failed": failed.get(s.split()[0], {})} for s in newcomer.SYSTEMS]
+
+
+class IssueTests(unittest.TestCase):
+    def decide(self, rows, *issues):
+        return newcomer.decide(newcomer.trouble(rows), issues, LINK)
+
+    def test_one_issue_is_opened_extended_only_by_news_and_closed(self):
+        self.assertEqual(self.decide(results()), [])
+        bad = results(Fedora={"demo": "no Python"})
+        ((method, route, issue),) = self.decide(bad)
+        self.assertEqual((method, route, issue["title"]), ("POST", "issues", newcomer.TITLE))
+        for part in (FEDORA, newcomer.STEPS["demo"], "    no Python", LINK):
+            self.assertIn(part, issue["body"])
+        self.assertNotIn(DEBIAN, issue["body"])
+        said = [issue["body"]]
+        # The same trouble is no news, also when its log reads differently.
+        self.assertEqual(self.decide(results(Fedora={"demo": "still no Python"}), (3, said)), [])
+        worse = results(Fedora={"demo": "no Python"}, Debian={"install": "no curl"})
+        ((method, route, comment),) = self.decide(worse, (3, said))
+        self.assertEqual((method, route), ("POST", "issues/3/comments"))
+        self.assertIn(DEBIAN, comment["body"])
+        said += ["Someone looks into it.", comment["body"]]
+        self.assertEqual(self.decide(worse, (3, said)), [])
+        self.assertEqual(self.decide(bad, (3, said))[0][1], "issues/3/comments")
+        done, closed = self.decide(results(), (3, said))
+        self.assertEqual(done[:2], ("POST", "issues/3/comments"))
+        self.assertEqual(closed, ("PATCH", "issues/3", {"state": "closed", "state_reason": "completed"}))
+
+    def test_an_issue_about_something_else_is_left_alone(self):
+        other = (2, ["A release failed.", "    <!-- newcomer {} -->"])
+        self.assertEqual(self.decide(results(), other), [])
+        self.assertEqual(self.decide(results(Fedora={"demo": ""}), other)[0][1], "issues")
+
+    def test_a_system_without_a_result_is_not_taken_for_a_working_one(self):
+        rows = [row for row in results() if row["system"] != FEDORA]
+        self.assertEqual(newcomer.trouble(rows), {FEDORA: {"result": ""}})
+        ((_, _, issue),) = self.decide(rows)
+        self.assertIn(newcomer.STEPS["result"], issue["body"])
+
+    def test_a_log_is_only_text(self):
+        log = ("\x1b[31mred\x1b[0m \x1b]8;;https://example.com\x07link\x1b]8;;\x07 \x9b1mbold\r\n```\n~~~\n</pre>\n"
+               "<!-- newcomer {} -->\u2028# big\r50%\r@someone \u202eback\x00\x08\nend\n\n")
+        shown = newcomer.tail(log, 2000)
+        self.assertTrue(all(line.startswith("    ") for line in shown.splitlines()))
+        self.assertEqual([line[4:] for line in shown.splitlines()],
+                         ["red link bold", "```", "~~~", "</pre>", "<!-- newcomer {} -->", "# big", "50%",
+                          "@\u200bsomeone back", "end"])
+        ((_, _, issue),) = self.decide(results(Fedora={"demo": log}))
+        self.assertEqual(len(newcomer.STATE.findall(issue["body"])), 1)
+        self.assertNotRegex(issue["body"], r"@\w")
+
+    def test_the_end_of_a_long_log_is_kept_and_github_takes_the_worst_case(self):
+        shown = newcomer.tail("first\n" + "x\n" * 999 + "last", 2000)
+        self.assertLessEqual(len(shown.splitlines()), 20)
+        self.assertTrue(shown.endswith("last"))
+        for log in ("@" * 9999, "@\n" * 9999):
+            all_bad = {s: dict.fromkeys(newcomer.STEPS, log) for s in newcomer.SYSTEMS}
+            self.assertLess(len(newcomer.describe(all_bad, LINK)), 65536)
+
+    def test_only_what_the_workflow_wrote_is_read_and_each_call_is_made(self):
+        calls = []
+
+        def github(route, *options, **more):
+            calls.append((route, *options[:2], more.get("input")))
+            if "--jq" not in options:
+                return ""
+            self.assertIn('.user.login == "github-actions[bot]"', options[-1])
+            body = newcomer.describe({FEDORA: {"demo": ""}}, LINK)
+            return json.dumps({"number": 3, "body": body}) + "\n" if route.startswith("issues?") else ""
+
+        with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
+                patch.dict(os.environ, GITHUB_RUN_ID="7"), contextlib.redirect_stdout(io.StringIO()):
+            for row in results():
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            newcomer.main(["report", room])
+        self.assertEqual([call[:3] for call in calls[2:]],
+                         [("issues/3/comments", "--method", "POST"), ("issues/3", "--method", "PATCH")])
+        self.assertIn(LINK, calls[2][3])
+
+
+@unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
+class PersonTests(unittest.TestCase):
+    """The real shell and the real steps, with stand-ins for what they fetch."""
+
+    def setUp(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        self.root = Path(room.name).resolve()
+        self.tools = self.root / "tools"
+        self.tools.mkdir()
+        self.program = PROGRAM
+        self.installer = 'mkdir -p ~/.local/bin; [ -e ~/.local/bin/spool ] || cp "$PROGRAM" ~/.local/bin/spool'
+        self.verifies = 0
+
+    def tried(self, system="Ubuntu 24.04 on x64"):
+        (self.root / "program").write_text(self.program)
+        (self.root / "program").chmod(0o755)
+        for name, says in (("curl", f"cat <<'END'\n{self.installer}\nEND"),
+                           ("gh", f"[ $1 = api ] && echo v9.8.7 && exit\n[ -f $3 ] && exit {self.verifies}"),
+                           # A container that is this very computer.
+                           ("docker", "case $1 in exec) shift 2; exec env -u GH_TOKEN \"$@\" ;; cp) cp ${2#*:} $3 ;; esac"),
+                           ("dnf", 'echo "$@" >> ~/packages')):
+            (self.tools / name).write_text(f"#!/bin/sh\n{says}\n")
+            (self.tools / name).chmod(0o755)
+        env = {"HOME": str(self.root), "PROGRAM": str(self.root / "program"), "GH_TOKEN": "made-up",
+               "PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}"}
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.root)
+        with patch.dict(os.environ, env), patch.object(tempfile, "tempdir", str(self.root)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ended = newcomer.main(["try", system])
+        told = json.loads((self.root / "result.json").read_bytes())
+        self.assertEqual(told["system"], system)
+        self.assertEqual(bool(ended), bool(told["failed"]))
+        return told["failed"]
+
+    def test_all_is_well_here_and_in_a_container(self):
+        self.assertEqual(self.tried(), {})
+        self.assertFalse((self.root / "packages").exists())
+        self.assertEqual(self.tried(FEDORA), {})
+        self.assertEqual((self.root / "packages").read_text(), "-y install git python3\n")
+
+    def test_an_installer_that_fails_or_never_came_ends_it(self):
+        self.installer = "echo 'no room' >&2; exit 1"
+        self.assertIn("no room", self.tried()["install"])
+        self.installer = ""
+        self.assertEqual(list(self.tried()), ["install"])
+
+    def test_an_older_version_is_named_with_the_newest(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6")
+        failed = self.tried()
+        self.assertEqual(list(failed), ["version"])
+        self.assertIn("9.8.6", failed["version"])
+        self.assertIn("v9.8.7", failed["version"])
+
+    def test_a_file_that_github_did_not_build_is_named(self):
+        self.verifies = 1
+        self.assertEqual(list(self.tried()), ["origin"])
+
+    def test_the_same_bytes_put_there_again_are_a_change(self):
+        self.installer = 'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/new; mv ~/new ~/.local/bin/spool'
+        self.assertEqual(list(self.tried()), ["again"])
+
+    def test_a_demo_without_a_proven_change_is_named(self):
+        for old, new in (("true", "false"), ("verified", "failed"), ("echo '{", "echo 'x{"), ("}'", "}'; exit 1")):
+            with self.subTest(new=new):
+                self.program = PROGRAM.replace(old, new)
+                self.assertEqual(list(self.tried()), ["demo"])
+                (self.root / ".local/bin/spool").unlink()
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_it_tries_every_system_and_only_the_report_can_write(self):
+        folder = Path(__file__).resolve().parents[1] / ".github/workflows"
+        config = (folder / "install.yml").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"\{system: (.+), os: [\w.-]+\}", config), list(newcomer.SYSTEMS))
+        self.assertNotIn("pull_request", config)
+        tries, report = config.split("\n  report:\n")
+        self.assertEqual(re.findall(r"(\w+): write", tries), [])
+        self.assertEqual(re.findall(r"(\w+): write", report), ["issues"])
+        self.assertIn("(github.event_name == 'release' || github.ref == 'refs/heads/main')", report)
+        # The same actions at the same commits as a release.
+        known = set(re.findall(r"uses: (.+)", (folder / "release.yml").read_text(encoding="utf-8")))
+        self.assertLessEqual(set(re.findall(r"uses: (.+)", config)), known)
+
+
+if __name__ == "__main__":
+    unittest.main()

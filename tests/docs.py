@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""The documentation keeps its word. Each link leads to a file and a heading that
+exist, each command is one that the program accepts, and the index of `docs/`
+lists every page.
+"""
+from functools import lru_cache
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+SPOOL = str(Path(sys.argv[1]).resolve())
+OURS = "https://github.com/ashlrai/spool/blob/main/"
+
+
+def prose(text):
+    """Without blocks of code and comments."""
+    return re.sub(r"```.*?```|<!--.*?-->", "", text, flags=re.S)
+
+
+@lru_cache(None)
+def headings(page):
+    """By the names that GitHub gives them."""
+    titles = re.findall(r"^#+ (.*)", prose(page.read_text(encoding="utf-8")), re.M)
+    plain = [re.sub(r"\]\(\S*\)", "", title).lower() for title in titles]
+    return {re.sub(r"[^\w -]", "", title).strip().replace(" ", "-") for title in plain}
+
+
+def links(page, text):
+    for found in re.findall(r"""\]\(([^)\s]+)\)|(?:src|srcset|href)="([^"]+)"|(https://[^\s)>"'`]+)""", prose(text)):
+        link = "".join(found)
+        path, _, part = link.partition("#")
+        if path.startswith(OURS):
+            to = ROOT / path[len(OURS):].rstrip(".,")
+        elif ":" in path:
+            continue
+        else:
+            to = page.parent / path if path else page
+        if not to.exists():
+            yield f"{link} leads nowhere, or checks.json does not list its file for this check"
+        elif part and part not in headings(to):
+            yield f"{link} has no such heading"
+
+
+def commands(page, text):
+    """The lines of shell blocks, and what a sentence puts in backquotes."""
+    lines = "\n".join(re.findall(r"```sh\n(.*?)```", text, re.S)).replace("\\\n", " ").splitlines()
+    lines += [code.replace("\n", " ") for code in re.findall(r"`([^`]+)`", prose(text))]
+    if page.suffix == ".txt":
+        lines += re.findall(r"^   (.*)", text, re.M)
+    for line in lines:
+        if not re.search(r"spool |\.py ", line):
+            continue
+        words = shlex.shlex(line, posix=True, punctuation_chars=True)
+        words.whitespace_split = True
+        one = []
+        for word in [*words, ";"]:
+            if set(word) <= set("();<>|&"):
+                if one:
+                    yield one
+                one = []
+            elif word != "$@" and (one or not re.match(r"\w+=", word)):
+                one.append(word)
+
+
+@lru_cache(None)
+def refusal(room, *words):
+    """What the program itself says. A last `--help` makes it read the words and do nothing."""
+    words = words[:words.index("--")] if "--" in words else words
+    done = subprocess.run([SPOOL, *words, "--help"], cwd=room, env={"HOME": room}, stdin=subprocess.DEVNULL,
+                          capture_output=True, encoding="utf-8", timeout=60)
+    # A sentence may name an option without its value, or write VALUE for it.
+    if done.returncode and not re.search("a value is required|invalid value '[A-Z_]+'", done.stderr):
+        return f"spool {' '.join(words)}: {done.stderr.partition(chr(10))[0]}"
+
+
+def script(words):
+    """A Python script is there and names the options it is given."""
+    name = next(word for word in words if word.endswith(".py"))
+    # `spool init` copies some from `adapters/`, which sorts first.
+    base = Path(name).name
+    others = sorted([*ROOT.glob(f"*/{base}"), *ROOT.glob(f"*/*/{base}")])
+    file = next((path for path in [ROOT / name, *others] if path.is_file()), None)
+    if not file:
+        return f"no script {name}"
+    source = file.read_text(encoding="utf-8")
+    unknown = [w for w in words if w.startswith("--") and w != "--help" and f'"{w}"' not in source]
+    return f"{name} has no {unknown[0]}" if unknown else None
+
+
+def main(room):
+    pages = [p for depth in ("*.md", "*/*.md", "*/*/*.md", "site/llms.txt") for p in sorted(ROOT.glob(depth))]
+    wrong, count = [], 0
+    for page in pages:
+        text = page.read_text(encoding="utf-8")
+        found = list(links(page, text))
+        for words in commands(page, text):
+            if words[0].split("/")[-1] == "spool" and words[1:]:
+                found.append(refusal(room, *words[1:]))
+            elif words[0] == "python3" and any(word.endswith(".py") for word in words):
+                found.append(script(words))
+            else:
+                continue
+            count += 1
+        wrong += [f"{page.relative_to(ROOT)}: {what}" for what in dict.fromkeys(found) if what]
+    index = prose((ROOT / "docs/README.md").read_text(encoding="utf-8"))
+    wrong += [f"docs/README.md: does not list {page.name}" for page in sorted((ROOT / "docs").glob("*.md"))
+              if page.name != "README.md" and f"({page.name}" not in index]
+    print(*wrong, f"{len(pages)} pages, {count} commands, {len(wrong)} wrong", sep="\n")
+    return bool(wrong) or not count
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as room:
+        sys.exit(main(room))

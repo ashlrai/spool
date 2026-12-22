@@ -12,9 +12,10 @@ spool vault run -- claude             # agents get a stand-in that works
 Inside that program `OPENAI_API_KEY` is a random stand-in and
 `OPENAI_BASE_URL` points at a small proxy on this computer. The proxy swaps
 the stand-in for the key, only in request headers, and only on the way to
-`api.openai.com`. Sent anywhere else, the stand-in is refused. If an answer
+`api.openai.com`. Anywhere else the stand-in is worth nothing. If an answer
 quotes the key, the program sees `[OPENAI_API_KEY]`. When the program ends,
-the stand-in stops working.
+the stand-in stops working. Other keys that are set in your shell still reach the
+program as they are.
 
 ## Bring the keys you already have
 
@@ -22,17 +23,23 @@ the stand-in stops working.
 spool vault import .env --clean
 ```
 
-Spool knows where the keys of about twenty services belong. It keeps those,
-lists the ones it doesn't recognize, and with `--clean` takes the values out
-of the file. If a name is there twice, the last line counts, as it does for
-programs. The other one stays in the file and is listed. Comments and references
-such as `${OTHER_KEY}` are left alone. For any other key, say where it may go:
+Spool knows where the keys of about twenty services belong. It keeps those, and
+with `--clean` it takes their values out of the file. A program that you start
+without `spool vault run` then finds `kept-in-spool-vault` there instead of a
+key. If a name is there twice, the last line counts, as it does for programs.
+The other one stays in the file and is listed. So does a key that differs from
+the one already in the vault. Comments and references such as `${OTHER_KEY}` are
+left alone.
+
+Other names that end like a key, such as `ACME_API_KEY` or `DB_PASSWORD`, stay in the
+file and are listed. A password inside an address such as `DATABASE_URL` is not
+noticed. For a key that is listed, say where it may go:
 
 ```sh
 spool vault set ACME_API_KEY --for api.acme.dev
 ```
 
-Every key `NAME` also gets a `NAME_URL`, so an agent can call any service:
+Every stand-in `NAME` comes with a `NAME_URL`, so an agent can call any service:
 
 ```sh
 curl "$ACME_API_KEY_URL/v1/items" -H "Authorization: Bearer $ACME_API_KEY"
@@ -45,21 +52,26 @@ on your own computer works too: `--for localhost:8124`.
 Some tools insist on the real key. `gh` and most other command line tools call
 their service directly, and a stand-in in `GH_TOKEN` even hides the sign-in that
 `gh` has. Telegram wants its token in the address. `--open` keeps a key that is
-handed over as it is, only when you name it with `--with`. Its value is taken
-out of whatever the program prints into a pipe, but the program itself can do
-anything with it.
+handed over as it is, and only when you name it with `--with`, or when it
+belongs to the [account](#the-right-account-for-each-organization) you run as.
+Its value is taken out of whatever the program prints into a pipe, but the
+program itself can do anything with it. With `--with`, a program gets only the
+keys you name.
 
 ## One vault for everything
 
 Keys are per person, not per project. A worker in your pool that lists
 `OPENAI_API_KEY` under `env` finds it in the vault when it isn't set. It gets
-the key itself, not a stand-in. To use a key on another of your computers:
+the key itself, not a stand-in. To put a key into the vault of another of your
+computers that has Spool:
 
 ```sh
 spool vault send OPENAI_API_KEY --to studio
 ```
 
-The value travels inside SSH and is never part of a command.
+The value travels inside SSH and is never part of a command. Use it there with `spool
+vault run`. [Workers on another computer](three-macs.md#use-a-coding-agent-there) do
+not look into its vault.
 
 ## The right account for each organization
 
@@ -69,6 +81,7 @@ That is how a change for one client lands in another client's account.
 ```sh
 spool account add work --owner acme --email you@acme.dev
 spool as work -- gh auth login        # once
+spool as                              # which account would it be here?
 spool as -- gh pr create              # from then on
 ```
 
@@ -76,10 +89,11 @@ The owner of the repository's Git remote decides which account is used. That is
 the one called `origin`, or the only one. If an account isn't for that owner, or
 none is, Spool says so and runs nothing. The program gets that account's own
 sign-ins for `gh`, `aws`, `gcloud`, `az`, `docker`, `kubectl` and `npm`, its own
-Git address and all of its own keys (`spool vault set work/GH_TOKEN --open`).
+email address for commits and all of its own keys (`spool vault set work/GH_TOKEN --open`).
 Keys that aren't for an account come along as stand-ins, except those that sign
-in to a tool, such as `GITHUB_TOKEN`. Tokens in variables of the surrounding shell
-are left behind, and so are Git settings from `GIT_CONFIG_COUNT`.
+in to a tool, such as `GITHUB_TOKEN`. Variables of the surrounding shell that are named
+like a key or belong to one of these tools are left behind, and so are Git settings from
+`GIT_CONFIG_COUNT`. Others come along, even with a password inside: `DATABASE_URL`.
 
 It works for MCP servers as well. Put `spool` in front of the server's command:
 
@@ -121,4 +135,4 @@ It works for MCP servers as well. Put `spool` in front of the server's command:
   isn't at `/var/run/docker.sock`.
 - `spool account remove` deletes the account's folder. Run `gh auth logout` in
   the account first to take its token out of the keychain. Its keys stay in the
-  vault until you remove them.
+  vault until you remove them with `spool vault remove NAME`.
