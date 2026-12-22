@@ -2103,6 +2103,33 @@ fn focus_fails_closed_on_a_queue_link_even_before_its_mailbox_commit() {
 }
 
 #[test]
+fn focus_refuses_a_linked_reply_without_rereading_its_saved_run() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("ask", "operator", "primary", None, "Worker request");
+    let response = f.cli(
+        &["team", "respond", "--id", "ask", "--all-in", "--live"],
+        "",
+        0,
+    );
+    let request = f.focus(response["reply_id"].as_str().unwrap());
+    let scope = request["focus"]["pool_sha256"].as_str().unwrap();
+    let digest = Sha256::digest(format!("team-job-v1:{scope}:ask"));
+    let job = format!(".spool/queue/jobs/team-{digest:x}");
+    fs::create_dir_all(f.dir.path().join(job)).unwrap();
+    let calls = f.calls();
+    let refuse = || f.cli(LEAD, &request.to_string(), 2)["error"].clone();
+    let linked = refuse();
+    // Any read of the damaged run would change the reported error.
+    let run = response["id"].as_str().unwrap();
+    f.write(&format!(".spool/runs/{run}/candidate/answer.json"), "{}");
+    let reads = (0..3).filter(|_| refuse() != linked).count();
+    assert_eq!(reads, 0, "a linked reply reread its saved run");
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
 fn focus_skips_a_small_worker_without_loosening_limits_or_dropping_mail() {
     let mut f = Fixture::new();
     f.pool["resources"]["primary"]["context_bytes"] = json!(4096);

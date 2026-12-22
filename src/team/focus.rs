@@ -120,13 +120,11 @@ impl Focus {
                 "select a local leader handoff"
             ),
             OPERATOR => {
-                let parent = msg.reply_to.as_ref().context("select a teammate reply")?;
-                if let Some(receipt) = &msg.receipt {
-                    let worker = author.worker.as_deref().context("unbound worker reply")?;
-                    receipt.confirm(pool, state, &team.messages[parent], worker, msg)?;
-                } else {
-                    ensure!(mcp, "select a local MCP or verified worker reply");
-                }
+                ensure!(msg.reply_to.is_some(), "select a teammate reply");
+                ensure!(
+                    mcp || msg.receipt.is_some(),
+                    "select a local MCP or verified worker reply"
+                );
             }
             _ => anyhow::bail!("message is outside the leader or operator inbox"),
         }
@@ -164,6 +162,14 @@ impl Focus {
                 &row.relay,
             ));
             current = row.reply_to.as_ref();
+        }
+        // Confirming a receipt rereads its saved run, so do it only for a
+        // reply that passed every other check.
+        if let (OPERATOR, Some(receipt), Some(parent)) =
+            (msg.to.as_str(), &msg.receipt, &msg.reply_to)
+        {
+            let worker = author.worker.as_deref().context("unbound worker reply")?;
+            receipt.confirm(pool, state, &team.messages[parent], worker, msg)?;
         }
         let mut item = json!({"id":self.id,"from":msg.from,"to":msg.to,"at":msg.at,
             "text":msg.text,"untrusted":true});
