@@ -143,11 +143,18 @@ pub(super) struct Evidence {
     change: String,
     /// What the two numbers count, where they are not calls of A and B.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "given")]
     counts: Option<[String; 2]>,
     pub(super) before: [u64; 2],
     pub(super) after: [u64; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "given")]
     shared_units: Option<[u64; 2]>,
+}
+
+/// A claim may be left out, but one that is named needs a value, not null.
+fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(from).map(Some)
 }
 
 impl Serialize for Evidence {

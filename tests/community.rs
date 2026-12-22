@@ -222,6 +222,22 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
 }
 
 #[test]
+fn a_null_claim_in_the_evidence_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let check = ["community", "check", "input"];
+    for (id, claim) in [("alias-1", "counts"), ("pause-1", "shared_units")] {
+        let mut record = cli(root, &["community", "demo", id]);
+        assert!(record["evidence"].get(claim).is_none());
+        fs::write(root.join("input"), record.to_string()).unwrap();
+        assert_eq!(cli(root, &check), record);
+        record["evidence"][claim] = Value::Null;
+        fs::write(root.join("input"), record.to_string()).unwrap();
+        invoke(root, &check, 2);
+    }
+}
+
+#[test]
 fn offline_queue_to_replayable_one_line_git_patch() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
