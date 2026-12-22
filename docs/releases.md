@@ -8,15 +8,32 @@ Normal CI packages expire and have no release attestations.
 
 ## Choose a download
 
-Replace `vX.Y.Z` with the stable tag. The standalone CLI is a single executable.
-The desktop package includes a separate sibling engine. Upgrade the entire
-desktop package together.
+Choose the row for your operating system and physical CPU. Replace
+`vX.Y.Z` with the stable tag and check that the release lists that file.
+Older releases can cover fewer platforms. The standalone CLI is a single
+executable. The desktop package includes its own engine. Upgrade the
+entire desktop package together.
 
 | Native target | CLI | Desktop |
 | --- | --- | --- |
 | Apple silicon | `spool-vX.Y.Z-aarch64-apple-darwin` | `Spool-vX.Y.Z-aarch64-apple-darwin.app.zip` |
+| Intel Mac | `spool-vX.Y.Z-x86_64-apple-darwin` | `Spool-vX.Y.Z-x86_64-apple-darwin.app.zip` |
 | Ubuntu 24.04 x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
+| Ubuntu 24.04 Arm64 | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
 | Windows x64 | `spool-vX.Y.Z-x86_64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-x86_64-pc-windows-msvc-setup.exe` |
+| Windows Arm64 | `spool-vX.Y.Z-aarch64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-aarch64-pc-windows-msvc-setup.exe` |
+
+On macOS, **About This Mac** identifies an Apple chip or Intel processor.
+On Windows, check **Settings → System → About → System type**. On Linux,
+`uname -m` reports `x86_64` or `aarch64`. The Windows installer can use an
+x86 launcher for either architecture. Choose by the filename of the
+verified package.
+
+These builds target 64-bit systems. The Linux builds use glibc on Ubuntu
+24.04. The desktop requires WebKitGTK 4.1 and GTK 3. The updater needs
+`/usr/bin/dpkg-deb` to inspect a Debian package. Other distributions and
+older OS releases need separate testing. This workflow supplies no 32-bit
+or musl packages.
 
 The release also includes a `Spool-vX.Y.Z-source.tar.gz` build archive,
 `SHA256SUMS` and a shared
@@ -30,11 +47,12 @@ your OS protections enabled. These builds have GitHub provenance but lack
 Apple Developer ID notarization and Windows Authenticode signatures.
 If a package is blocked, use the source build above.
 
-* **macOS** — Unzip the app for Apple silicon. Keep the bundle together
-  and open Spool from Applications.
-* **Linux** — Open the x64 Debian package in the Ubuntu software installer
+* **macOS** — Unzip the app for your Mac. Keep the bundle together
+  and open Spool from Applications. The build uses an [ad hoc signature](https://v2.tauri.app/distribute/sign/macos/)
+  for integrity. macOS can still block a downloaded app.
+* **Linux** — Open the matching Debian package in the Ubuntu software installer
   to install the app and its runtime dependencies.
-* **Windows** — Open the x64 setup program, then start Spool from the
+* **Windows** — Open the matching setup program, then start Spool from the
   Start menu. See [Windows setup](windows.md) for local workers.
 
 In the app, choose **Try offline**. With a verified standalone CLI run
@@ -117,8 +135,10 @@ spool upkeep self check --kind cli
 `status` reads local receipts. `check` looks up the latest public stable
 release. Both leave your installation untouched. A `no_release` response
 means there is no published stable build. An `unsupported` response means
-there is no supported package for this host. Public API rate limits may
-temporarily delay a check.
+the operation is unavailable on this host. If `asset_missing` appears,
+the latest release lacks the expected file or bundle. Look for the exact
+target on the release page or build from a trusted checkout. Public API
+rate limits may temporarily delay a check.
 
 Choose the exact tag shown by `check`. For first-time setup, you can stage
 the same version as your running CLI. For an existing managed installation
@@ -152,7 +172,7 @@ Spool checks package metadata and never elevates privileges or starts the
 installer. On Windows, absent Authenticode signing is reported by the
 release notes. An invalid existing OS signature stops staging.
 
-On Apple silicon, close the desktop before installing a packaged release into
+On either Mac architecture, close the desktop before installing a packaged release into
 `~/Applications/Spool.app`. If it is running, the package stays staged.
 Spool checks the app identifier, version, launcher, sibling CLI,
 [code signature and OS approval](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
@@ -198,7 +218,7 @@ new=./target/release/spool
 "$new" --pool "$pool" upkeep self replace-local --kind cli --expect-installed "$installed_sha256"
 ```
 
-For an Apple silicon desktop build, quit Spool and keep the new signed
+For a Mac desktop build, quit Spool and keep the new signed
 bundle outside the installed app and the updater's cache. Use the bundle's
 own engine and the **desktop** fingerprint, which covers the app tree.
 
@@ -218,7 +238,9 @@ chooses this path.
 
 ### Build a release locally on Apple silicon
 
-An explicit development route is available for operators with Xcode,
+The managed `build` and `install --source` commands support Apple silicon
+only. Intel Mac developers can [build from a trusted checkout](../desktop/README.md#run-from-source)
+and register a signed local build manually. The managed build requires Xcode,
 Python 3.11 or newer, stable Rust 1.92 or newer, Node.js 22.13 or newer and npm.
 Use a trusted build environment. The build runs the project's npm scripts,
 Cargo build scripts and local smoke tests with your user privileges.
@@ -226,7 +248,7 @@ The temporary profile isolates configuration and caches. It provides no
 operating system sandbox. Review the tag's source and lockfile changes
 before opting in.
 
-The new archive is the exact set of inputs used for all three release
+The new archive is the exact set of source inputs used for all six release
 builds. GitHub's [automatic source archives](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives)
 are separate. Spool accepts only the explicit archive with its attested name,
 commit and digest. The [build helper](../release/source_build.py) checks
@@ -264,9 +286,14 @@ Spool never re-signs a downloaded app or changes
 settings. macOS controls launch. If a signature check fails, inspect the
 build and leave the previous installation active.
 
+The local build runs the archived package checker and exercises the
+standalone CLI separately. If the archive predates explicit target or
+standalone inspection flags, Spool omits those flags while retaining both
+CLI smoke tests.
+
 ### Update a paired CLI and desktop
 
-After both local installations are managed, you can opt in to paired
+After both Mac installations are managed, you can opt in to paired
 maintenance in a trusted desktop workspace. Use Settings to review the
 scope on this device. A policy file alone cannot turn on desktop
 maintenance. To perform a manual pass from a factory directory, first
@@ -293,6 +320,8 @@ engine can finish after the app exits. The CLI repeats the idle and
 provenance checks, activates the app first and then replaces the CLI.
 Each replacement is atomic. If the process stops between replacements,
 the next pass can finish the CLI against the installed app's exact revision.
+On Intel Macs, run maintenance again with the desktop closed. Windows
+and Linux use their system installers for desktop upgrades.
 Use `spool upkeep disable` to remove this pool's maintenance policy.
 
 ### Restore a previous version
@@ -317,10 +346,13 @@ reported path and receipts under `~/.local/share/spool/updates/` first.
    policy tests with Python 3.11 or newer.
    ```sh
    python3 -I -S -O -m unittest discover -s release -v
-   actionlint .github/workflows/release.yml
+   python3 -B -I -S -O tests/test_native_bundle.py -v
+   python3 -B -I -S -O tests/test_desktop_launch.py -v
+   actionlint .github/workflows/ci.yml .github/workflows/release.yml
    ```
 2. Wait for [Verify](../.github/workflows/ci.yml) to pass for the main
-   push. The workflow checks each required job on that SHA. Keep
+   push. All nine jobs must pass on that SHA. These include the two
+   core checks, Windows CLI and six native desktop jobs. Keep
    `REQUIRED_CI` in [the release helper](../release/spool_release.py)
    aligned when renaming checks.
 3. Verify that the tracked tree includes all desktop icons, source files
@@ -331,22 +363,35 @@ reported path and receipts under `~/.local/share/spool/updates/` first.
    to the commit works. Select **Actions → Draft release → Run workflow**,
    choose `main` and enter that tag. No push, tag creation or scheduled
    event starts this workflow.
-4. Review all nine assets, CI run and tag in the draft. Replace release
-   notes as needed while retaining verification instructions and signing
+4. Review all 15 assets, CI run and tag in the draft. These are six CLIs,
+   six desktop packages, the source archive, `SHA256SUMS` and the shared
+   provenance bundle. Edit release notes as needed while retaining
+   verification instructions and signing
    status. Publish separately, preferably with immutable releases enabled.
    Confirm the published downloads against the original tag commit.
 
-The gate exports allowlisted tracked files via
+The [CI desktop jobs](../.github/workflows/ci.yml) build on
+[GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+Each job [opens its extracted desktop](../tests/desktop_launch.py) in
+an isolated profile and checks for a stable main window. Linux also
+checks that the app opens its bundled engine. The x64 Ubuntu job runs
+the browser UI tests. A successful window check establishes startup
+only. Verify installation, OS prompts and provider connections separately.
+
+The [manual release workflow](../.github/workflows/release.yml) requires
+that CI evidence before building. The gate exports allowlisted tracked files via
 [`git archive`](https://git-scm.com/docs/git-archive) at the exact commit.
 It emits a canonical archive with fixed metadata and per-file SHA-256 values.
-All three native build runners compile that same archive. They use
-[package extraction checks](../tests/desktop_bundle.py) and run
+All six native build runners compile that same archive. They use
+[package extraction checks](../tests/desktop_bundle.py) to verify the
+native CPU of the desktop, bundled engine and standalone CLI. They
+also check the package with the updater's metadata reader and run
 [the offline smoke test](../tests/platform_smoke.py) against both the
 extracted engine and standalone CLI. Temporary workflow artifacts expire
 after one day. A separate GitHub-hosted job gets the short-lived OIDC
 permission needed to [attest](https://github.com/actions/attest) the
-six tested files, source archive and generated checksums together. It has no
-release-write permission. The final job compares the archived files with
+12 tested binaries and packages, source archive and generated checksums
+together. It has no release-write permission. The final job compares the archived files with
 the selected Git commit, verifies each attestation, rechecks CI and
 the tag, creates a draft and compares the server's asset digests.
 

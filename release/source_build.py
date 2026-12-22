@@ -242,6 +242,13 @@ class SourceBuild:
             cls.run(tree, env, ["cargo", "metadata", "--format-version", "1", "--frozen",
                                 "--filter-platform", "aarch64-apple-darwin"], "offline_cargo_cache_required")
 
+    @staticmethod
+    def bundle_flags(root):
+        # The checker belongs to the attested source release. Read its
+        # option declarations without importing the downloaded script here.
+        script = (root / "tests/desktop_bundle.py").read_bytes()
+        return set(re.findall(rb"""\.add_argument\(\s*["'](--[a-z-]+)["']""", script))
+
     @classmethod
     @contextmanager
     def targets(cls, home, root, row):
@@ -250,7 +257,7 @@ class SourceBuild:
         # verification and the final archive inside the isolated workspace.
         if (os.name != "posix" or not shutil.rmtree.avoids_symlink_attacks
                 or b"SPOOL_ENGINE_TARGET_DIR" not in (root / "desktop/scripts/engine.mjs").read_bytes()
-                or b"--release" not in (root / "tests/desktop_bundle.py").read_bytes()):
+                or b"--release" not in cls.bundle_flags(root)):
             yield None
             return
         import fcntl
@@ -333,6 +340,13 @@ class SourceBuild:
                                  SPOOL_ENGINE_TARGET_DIR=str(targets / "engine"))
                     extra = ["--release", targets / "desktop/release"]
                     engine = targets / "engine/release/spool"
+                # Older archives still run both smoke tests. Only pass the
+                # extra header checks to versions of the checker that accept them.
+                flags = cls.bundle_flags(root)
+                if b"--target" in flags:
+                    extra.extend(["--target", "aarch64-apple-darwin"])
+                if b"--standalone" in flags:
+                    extra.extend(["--standalone", engine])
                 cls.run(root / "desktop", local, ["npm", "run", "package", "--", "--ci",
                         "--bundles", "app", "--", "--frozen"], "source_build_failed", 1800)
                 python = [sys.executable, "-I", "-S", "-O"]

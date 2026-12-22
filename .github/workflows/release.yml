@@ -51,13 +51,34 @@ jobs:
         include:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            arch: x64
             bundle: deb
+            standalone: ../target/desktop-engine/release/spool
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: arm64
+            bundle: deb
+            standalone: ../target/desktop-engine/release/spool
           - os: macos-latest
             target: aarch64-apple-darwin
+            arch: arm64
             bundle: app
+            standalone: ../target/desktop-engine/release/spool
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+            arch: x64
+            bundle: app
+            standalone: ../target/desktop-engine/release/spool
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            arch: x64
             bundle: nsis
+            standalone: ../target/desktop-engine/release/spool.exe
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: arm64
+            bundle: nsis
+            standalone: ../target/desktop-engine/release/spool.exe
     env:
       CARGO_INCREMENTAL: '0'
     steps:
@@ -67,9 +88,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
+          architecture: ${{ matrix.arch }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.22.3'
+          architecture: ${{ matrix.arch }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: spool-release-source
@@ -84,11 +107,35 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential file libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev \
             libssl-dev libayatana-appindicator3-dev librsvg2-dev
-      - run: rustup toolchain install stable --profile minimal
-      - run: rustup default stable
+      - name: Select and verify the native Rust compiler
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install "stable-$TARGET" --profile minimal
+          rustup default "stable-$TARGET"
+          rustc -vV | tr -d '\r' | grep -Fx "host: $TARGET"
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: target/release-checkout/desktop
-      - run: npm run package -- --ci --bundles ${{ matrix.bundle }} -- --locked
+      - name: Package the desktop and release engine
+        env:
+          # Local signatures only. No Developer ID or notarization.
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+        run: npm run package -- --ci --bundles ${{ matrix.bundle }} -- --locked
+        working-directory: target/release-checkout/desktop
+      - name: Verify local signatures on the new Mac build
+        if: runner.os == 'macOS'
+        env:
+          CLI: ${{ matrix.standalone }}
+        run: |
+          test -f "$CLI"
+          test ! -L "$CLI"
+          # The Intel linker can leave the separate Cargo executable unsigned.
+          if [[ "$RUNNER_ARCH" == X64 ]] && ! codesign --display "$CLI" 2>/dev/null; then
+            codesign --sign - "$CLI"
+          fi
+          codesign --verify --strict "$CLI"
+          codesign --verify --deep --strict src-tauri/target/release/bundle/macos/Spool.app
         working-directory: target/release-checkout/desktop
       - name: Smoke-test both the packaged engine and the standalone executable
         run: python -I -S -O release/spool_release.py stage ${{ matrix.target }}

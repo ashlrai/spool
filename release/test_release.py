@@ -7,11 +7,13 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import spool_release as release
+import install as updater
 
 TAG = "v1.2.3"
 SHA = "a" * 40
@@ -122,6 +124,125 @@ class ReleaseTests(unittest.TestCase):
         for target in release.PLATFORMS:
             self.assertIn(f"target: {target}", config)
 
+    def test_native_jobs_match_the_updater_and_identical_six_target_matrices(self):
+        runners = {
+            "ubuntu-24.04": ("x86_64-unknown-linux-gnu", "x64", "deb"),
+            "ubuntu-24.04-arm": ("aarch64-unknown-linux-gnu", "arm64", "deb"),
+            "macos-latest": ("aarch64-apple-darwin", "arm64", "app"),
+            "macos-26-intel": ("x86_64-apple-darwin", "x64", "app"),
+            "windows-latest": ("x86_64-pc-windows-msvc", "x64", "nsis"),
+            "windows-11-arm": ("aarch64-pc-windows-msvc", "arm64", "nsis"),
+        }
+        expected = {"check (ubuntu-latest)", "check (macos-latest)", "Windows CLI"}
+        self.assertEqual(release.REQUIRED_CI, expected | {f"Desktop / {name}" for name in runners})
+        self.assertEqual(set(release.PLATFORMS), set(updater.DESKTOP))
+        self.assertEqual(set(release.PLATFORMS), {row[0] for row in runners.values()})
+        for workflow in ("ci", "release"):
+            text = (release.ROOT / f".github/workflows/{workflow}.yml").read_text(encoding="utf-8")
+            rows = re.findall(r"- os: (\S+)\s+target: (\S+)\s+arch: (\S+)\s+bundle: (\S+)"
+                              r"\s+standalone: (\S+)", text)
+            self.assertEqual(len(rows), 6)
+            self.assertEqual({os: tuple(row[:-1]) for os, *row in rows}, runners)
+            for _, target, _, kind, engine in rows:
+                exe = ".exe" if kind == "nsis" else ""
+                self.assertEqual(engine, "../target/desktop-engine/release/spool" + exe)
+                self.assertEqual(release.PLATFORMS[target], (kind, updater.DESKTOP[target]))
+                self.assertEqual(release.names(TAG, target), tuple(
+                    updater.names(role, target, TAG)[0] for role in ("cli", "desktop")))
+            if workflow == "ci":
+                self.assertIn("name: Desktop / ${{ matrix.os }}", text)
+                self.assertIn("../tests/desktop_launch.py ${{ matrix.bundle }} --hosted-runner", text)
+                self.assertIn("--target ${{ matrix.target }} --standalone ${{ matrix.standalone }}", text)
+            else:
+                self.assertIn("working-directory: target/release-checkout/desktop", text)
+                self.assertIn("release/spool_release.py stage ${{ matrix.target }}", text)
+
+    def test_stage_selects_only_builds_under_the_extracted_checkout(self):
+        target = self.root / "target"
+        archive = target / "release-source"
+        archive.mkdir(parents=True)
+        (archive / release.source_name(TAG)).write_bytes(self.files[release.source_name(TAG)])
+        checkout = target / "release-checkout"
+        with patch.object(release, "TARGET", target), patch.object(release, "os") as env, \
+                patch.object(release, "run", return_value=SHA), patch.object(release, "check_versions") as versions, \
+                patch.object(release, "check_context", return_value=SHA), patch.object(release, "stage") as stage:
+            env.environ = {"SPOOL_RELEASE_TAG": TAG}
+            with patch.object(sys, "argv", ["spool_release.py", "extract"]):
+                release.main()
+            versions.assert_called_with(TAG, checkout)
+            self.assertTrue((checkout / "desktop/src-tauri/Cargo.toml").is_file())
+            stage.assert_not_called()
+            for triple, (kind, _) in release.PLATFORMS.items():
+                with patch.object(sys, "argv", ["spool_release.py", "stage", triple]):
+                    release.main()
+                exe = "spool.exe" if kind == "nsis" else "spool"
+                stage.assert_called_with(TAG, triple, checkout / "desktop/src-tauri/target/release",
+                                         checkout / "target/desktop-engine/release" / exe,
+                                         target / "release-assets")
+
+    def test_stage_checks_the_uploaded_cli_and_native_package_for_every_host(self):
+        for target, (kind, suffix) in release.PLATFORMS.items():
+            with self.subTest(target=target):
+                checkout = self.root / target
+                native = checkout / "desktop/src-tauri/target/release"
+                engine = checkout / "target/desktop-engine/release" / ("spool.exe" if kind == "nsis" else "spool")
+                engine.parent.mkdir(parents=True)
+                engine.write_bytes(b"standalone")
+                output = checkout / "release-assets"
+                cli, desktop = (output / name for name in release.names(TAG, target))
+                ran = []
+
+                def simulate(*argv, **_):
+                    if argv == ("rustc", "-vV"):
+                        return f"host: {target}"
+                    if argv == (cli, "--version"):
+                        ran.append("version")
+                        return "spool " + TAG[1:]
+                    self.assertEqual(argv[:4], (sys.executable, "-I", "-S", "-O"))
+                    self.assertEqual(cli.read_bytes(), b"standalone")
+                    if argv[4] == release.ROOT / "tests/desktop_bundle.py":
+                        ran.append("bundle")
+                        self.assertEqual(argv[5:-1], (kind, "--target", target, "--standalone", cli,
+                                                     "--release", native, "--out"))
+                        folder = argv[-1]
+                        folder.mkdir()
+                        package = folder / ("tested" + suffix)
+                        package.write_bytes(b"packaged")
+                        (folder / "SHA256SUMS").write_text(f"{asset_hash(b'packaged')}  {package.name}\n")
+                    else:
+                        ran.append("standalone")
+                        self.assertEqual(argv[4:], (release.ROOT / "tests/platform_smoke.py", cli))
+
+                with patch.object(release, "run", side_effect=simulate):
+                    release.stage(TAG, target, native, engine, output)
+                self.assertEqual(ran, ["bundle", "version", "standalone"])
+                self.assertEqual(set(output.iterdir()), {cli, desktop})
+                self.assertEqual(desktop.read_bytes(), b"packaged")
+
+    def test_wrong_compiler_and_changed_checked_executable_stop_before_launch(self):
+        target = "x86_64-apple-darwin"
+        output = self.root / "assets"
+        engine = self.root / "engine"
+        engine.write_bytes(b"standalone")
+        with patch.object(release, "run", return_value="host: aarch64-apple-darwin"):
+            with self.assertRaisesRegex(release.ReleaseError, "Expected Rust host"):
+                release.stage(TAG, target, self.root, engine, output)
+        self.assertFalse(output.exists())
+
+        def change(*argv, **_):
+            if argv == ("rustc", "-vV"):
+                return f"host: {target}"
+            self.assertIn("--standalone", argv)
+            argv[argv.index("--standalone") + 1].write_bytes(b"changed")
+            folder = argv[-1]
+            folder.mkdir()
+            (folder / "Spool.app.zip").write_bytes(b"zip")
+            (folder / "SHA256SUMS").write_text(f"{asset_hash(b'zip')}  Spool.app.zip\n")
+
+        with patch.object(release, "run", side_effect=change):
+            with self.assertRaisesRegex(release.ReleaseError, "after architecture verification"):
+                release.stage(TAG, target, self.root, engine, output)
+
     def test_dispatch_is_pinned_to_repository_branch_workflow_and_checkout(self):
         env = {
             "GITHUB_REPOSITORY": release.REPO, "GITHUB_REPOSITORY_ID": str(release.REPO_ID),
@@ -166,6 +287,7 @@ class ReleaseTests(unittest.TestCase):
         self.tag_object = {"type": "tag", "sha": MOVED}
         release.draft(TAG, SHA, self.root)
         self.assertEqual(self.uploaded, {**self.files, f"spool-{TAG}.intoto.jsonl": self.provenance.read_bytes()})
+        self.assertEqual(len(self.uploaded), 15)
         verified = [c[3].name for c in self.call if c[:3] == ("gh", "attestation", "verify")]
         self.assertEqual(sorted(verified), sorted(self.files))
         self.assertEqual(sum(c[:3] == ("gh", "release", "create") for c in self.call), 1)
@@ -179,9 +301,13 @@ class ReleaseTests(unittest.TestCase):
                 with self.assertRaises(release.ReleaseError):
                     release.gate(TAG, SHA)
         for job in self.jobs:
-            with self.subTest(name=job["name"]), patch.dict(job, {"conclusion": "skipped"}):
-                with self.assertRaisesRegex(release.ReleaseError, "Missing successful"):
-                    release.gate(TAG, SHA)
+            for key, value in [("conclusion", "skipped"), ("head_sha", MOVED), ("status", "queued")]:
+                with self.subTest(name=job["name"], key=key), patch.dict(job, {key: value}):
+                    with self.assertRaisesRegex(release.ReleaseError, "Missing successful"):
+                        release.gate(TAG, SHA)
+        self.jobs.append(self.jobs[0])
+        with self.assertRaisesRegex(release.ReleaseError, "ambiguous"):
+            release.gate(TAG, SHA)
         self.assertIsNone(self.uploaded)
 
     def test_tag_moving_after_build_stops_before_create(self):

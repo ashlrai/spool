@@ -1,7 +1,7 @@
 name: Verify
 on:
   push:
-    branches: [main]
+    branches: [main, build/native-targets]
   pull_request:
 permissions:
   contents: read
@@ -108,11 +108,35 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: x64
             bundle: deb
+            standalone: ../target/desktop-engine/release/spool
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: arm64
+            bundle: deb
+            standalone: ../target/desktop-engine/release/spool
           - os: macos-latest
+            target: aarch64-apple-darwin
+            arch: arm64
             bundle: app
+            standalone: ../target/desktop-engine/release/spool
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+            arch: x64
+            bundle: app
+            standalone: ../target/desktop-engine/release/spool
           - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch: x64
             bundle: nsis
+            standalone: ../target/desktop-engine/release/spool.exe
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: arm64
+            bundle: nsis
+            standalone: ../target/desktop-engine/release/spool.exe
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -127,9 +151,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
+          architecture: ${{ matrix.arch }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.22.3'
+          architecture: ${{ matrix.arch }}
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: node --experimental-strip-types --test src/brands/catalog.test.mjs
@@ -139,9 +165,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential file libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev \
-            libssl-dev libayatana-appindicator3-dev librsvg2-dev
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: rustup default stable
+            libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb xauth x11-utils dbus-daemon procps
+      - name: Select and verify the native Rust compiler
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install "stable-$TARGET" --profile minimal --component rustfmt,clippy
+          rustup default "stable-$TARGET"
+          rustc -vV | tr -d '\r' | grep -Fx "host: $TARGET"
+      - run: python -B -I -S -O ../tests/test_native_bundle.py -v
+      - run: python -B -I -S -O ../tests/test_desktop_launch.py -v
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run prepare:engine -- --debug
       - run: npm run build
@@ -149,14 +184,36 @@ jobs:
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --all-targets
       - name: Exercise the UI and native bridge in Chromium
-        if: runner.os == 'Linux'
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
           npx playwright install --with-deps chromium
           npm test
       - name: Package the desktop and release engine
+        env:
+          # Local signatures only. No Developer ID or notarization.
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
         run: npm run package -- --ci --bundles ${{ matrix.bundle }} -- --locked
+      - name: Verify local signatures on the new Mac build
+        if: runner.os == 'macOS'
+        env:
+          CLI: ${{ matrix.standalone }}
+        run: |
+          test -f "$CLI"
+          test ! -L "$CLI"
+          # The Intel linker can leave the separate Cargo executable unsigned.
+          if [[ "$RUNNER_ARCH" == X64 ]] && ! codesign --display "$CLI" 2>/dev/null; then
+            codesign --sign - "$CLI"
+          fi
+          codesign --verify --strict "$CLI"
+          codesign --verify --deep --strict src-tauri/target/release/bundle/macos/Spool.app
       - name: Inspect the package and exercise its bundled CLI
-        run: python -I -S -O ../tests/desktop_bundle.py ${{ matrix.bundle }}
+        run: >-
+          python -I -S -O ../tests/desktop_bundle.py ${{ matrix.bundle }}
+          --target ${{ matrix.target }} --standalone ${{ matrix.standalone }}
+      - name: Exercise the native standalone CLI
+        run: python -I -S -O ../tests/platform_smoke.py ${{ matrix.standalone }}
+      - name: Launch the extracted desktop on a clean hosted runner
+        run: python -I -S -O ../tests/desktop_launch.py ${{ matrix.bundle }} --hosted-runner
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Spool-${{ runner.os }}-${{ runner.arch }}

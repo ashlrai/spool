@@ -2,10 +2,10 @@
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
-import platform
 import plistlib
 import shlex
 import shutil
@@ -15,6 +15,13 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "desktop" / "src-tauri"
+# Python -I excludes repository paths. Load only the adjacent, archived
+# installer so packaging and updates apply the same binary format checks.
+spec = importlib.util.spec_from_file_location("spool_install", ROOT / "release/install.py")
+install = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(install)
+TARGETS = {**dict.fromkeys(install.MAC_CPU, "app"), **dict.fromkeys(install.DEB_ARCH, "deb"),
+           **dict.fromkeys(install.WIN_CPU, "nsis")}
 
 
 def require(ok, message):
@@ -37,22 +44,21 @@ def single(paths, name):
     return path
 
 
-def executable(path, kind):
+def native_target(kind, target=None):
+    actual = install.host()
+    require(actual in TARGETS and TARGETS[actual] == kind, "run on a supported native package host")
+    require(target is None or target == actual, f"expected {target}, native host is {actual}")
+    return actual
+
+
+def check_executable(path, target, *, nsis=False):
     require(path.is_file() and not path.is_symlink(), f"missing executable {path.name}")
     require(os.access(path, os.X_OK), f"missing execute permission on {path.name}")
-    with path.open("rb") as stream:
-        header = stream.read(64)
-        require(len(header) == 64, f"truncated {path.name}")
-        if kind == "app":
-            # Little-endian Mach-O 64 or a universal binary.
-            valid = header[:4] in (bytes.fromhex("cffaedfe"), bytes.fromhex("cafebabe"),
-                                   bytes.fromhex("cafebabf"))
-        elif kind == "deb":
-            valid = header[:4] == b"\x7fELF"
-        else:
-            stream.seek(int.from_bytes(header[60:64], "little"))
-            valid = header[:2] == b"MZ" and stream.read(4) == b"PE\0\0"
-    require(valid, f"wrong executable format for {path.name}")
+    try:
+        install.check_binary(path, target, nsis=nsis)
+    except install.Stop as error:
+        expected = "NSIS launcher" if nsis else target
+        raise ValueError(f"wrong executable format or architecture for {path.name}, expected {expected}") from error
 
 
 def macos(bundle, temp, config):
@@ -73,10 +79,13 @@ def macos(bundle, temp, config):
     return package, contents / "MacOS"
 
 
-def debian(bundle, temp, config):
+def debian(bundle, temp, config, target=None):
+    expected = install.DEB_ARCH[native_target("deb", target)]
     package = single((bundle / "deb").glob("*.deb"), "Debian package")
     version = run("dpkg-deb", "--field", package, "Version").decode().strip()
     require(version == config["version"], "wrong package version")
+    arch = run("dpkg-deb", "--field", package, "Architecture").decode().strip()
+    require(arch == expected, f"wrong Debian architecture, expected {expected}")
     run("dpkg-deb", "--extract", package, temp)
     entry = single((temp / "usr/share/applications").glob("*.desktop"), "app launcher")
     command = single_line(entry.read_text(encoding="utf-8"), "Exec=")
@@ -89,9 +98,9 @@ def single_line(text, prefix):
     return line[len(prefix):]
 
 
-def windows(bundle, temp):
+def windows(bundle, temp, target=None):
     package = single((bundle / "nsis").glob("*-setup.exe"), "NSIS installer")
-    executable(package, "nsis")
+    check_executable(package, native_target("nsis", target), nsis=True)
     # Inspect the installer without modifying the runner's installed apps.
     sevenzip = shutil.which("7z") or Path(os.environ["ProgramFiles"]) / "7-Zip/7z.exe"
     run(sevenzip, "x", "-y", f"-o{temp}", package)
@@ -99,25 +108,36 @@ def windows(bundle, temp):
     return package, app.parent
 
 
-def stage(kind, release, output):
-    expected = {"Linux": "deb", "Windows": "nsis", "Darwin": "app"}
-    require(expected[platform.system()] == kind, "run on the package's native host")
+def unpack(kind, release, temp, target=None):
+    target = native_target(kind, target)
     config = json.loads((NATIVE / "tauri.conf.json").read_bytes())
     bundle = release / "bundle"
+    if kind == "app":
+        package, binaries = macos(bundle, temp, config)
+    elif kind == "deb":
+        package, binaries = debian(bundle, temp, config, target)
+    else:
+        package, binaries = windows(bundle, temp, target)
+    suffix = ".exe" if kind == "nsis" else ""
+    desktop = binaries / ("spool-desktop" + suffix)
+    engine = binaries / ("spool" + suffix)
+    for file in (desktop, engine):
+        check_executable(file, target)
+    require(not desktop.samefile(engine), "desktop resolves to the engine")
+    # Exercise the same metadata checks users run during updater staging.
+    try:
+        install.inspect_package(package.absolute(), target, config["version"])
+    except install.Stop as error:
+        raise ValueError(f"updater rejected {package.name} for {target} ({error})") from error
+    return package, desktop, engine, config
+
+
+def stage(kind, release, output, target=None, standalone=None):
+    target = native_target(kind, target)
+    if standalone is not None:
+        check_executable(standalone, target)
     with tempfile.TemporaryDirectory(prefix="spool package ") as tmp:
-        temp = Path(tmp)
-        if kind == "app":
-            package, binaries = macos(bundle, temp, config)
-        elif kind == "deb":
-            package, binaries = debian(bundle, temp, config)
-        else:
-            package, binaries = windows(bundle, temp)
-        suffix = ".exe" if kind == "nsis" else ""
-        desktop = binaries / ("spool-desktop" + suffix)
-        engine = binaries / ("spool" + suffix)
-        for file in (desktop, engine):
-            executable(file, kind)
-        require(not desktop.samefile(engine), "desktop resolves to the engine")
+        package, _, engine, config = unpack(kind, release, Path(tmp), target)
         # Use the extracted sibling directly. A previously installed CLI on
         # the runner's PATH must never be able to make a broken package pass.
         version = run(engine, "--version").decode("utf-8").strip()
@@ -128,13 +148,13 @@ def stage(kind, release, output):
             timeout=300,
         )
         output.mkdir(parents=True, exist_ok=False)
-        target = output / package.name
-        shutil.copyfile(package, target)
+        staged = output / package.name
+        shutil.copyfile(package, staged)
         digest = hashlib.sha256()
-        with target.open("rb") as src:
+        with staged.open("rb") as src:
             for chunk in iter(lambda: src.read(1024 * 1024), b""):
                 digest.update(chunk)
-        checksum = f"{digest.hexdigest()}  {target.name}\n"
+        checksum = f"{digest.hexdigest()}  {staged.name}\n"
         (output / "SHA256SUMS").write_bytes(checksum.encode())
         print(checksum, end="")
 
@@ -142,7 +162,9 @@ def stage(kind, release, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=["deb", "app", "nsis"])
+    parser.add_argument("--target", choices=sorted(TARGETS), help="Require this native Rust target")
+    parser.add_argument("--standalone", type=Path, help="Also inspect the separate release CLI")
     parser.add_argument("--release", type=Path, default=NATIVE / "target/release")
     parser.add_argument("--out", type=Path, default=ROOT / "target/ci-artifacts")
     args = parser.parse_args()
-    stage(args.kind, args.release.resolve(strict=True), args.out)
+    stage(args.kind, args.release.resolve(strict=True), args.out, args.target, args.standalone)

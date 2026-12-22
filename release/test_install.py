@@ -1,6 +1,8 @@
 """Offline update tests. Never use an existing installation, network or account."""
 
 from contextlib import ExitStack
+import ctypes
+import errno
 import hashlib
 import io
 import json
@@ -25,7 +27,29 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def archive(tag, extra=None):
+def native_binary(target, body, *, nsis=False):
+    """Just enough of each native format to test machine checks without executing bytes."""
+    header = bytearray(96)
+    if target in (updater.MAC, updater.MAC_INTEL):
+        header[:4] = b"\xcf\xfa\xed\xfe"
+        header[4:8] = bytes.fromhex("0c000001" if target == updater.MAC else "07000001")
+        header[12] = 2
+    elif target in (updater.LINUX, updater.LINUX_ARM):
+        header[:7] = b"\x7fELF\x02\x01\x01"
+        header[16] = 3
+        header[18] = 62 if target == updater.LINUX else 183
+    else:
+        header[:2] = b"MZ"
+        header[60] = 64
+        header[64:68] = b"PE\0\0"
+        header[68:70] = bytes.fromhex("4c01" if nsis else "6486" if target == updater.WIN else "64aa")
+        header[84] = 2
+        header[86] = 2
+        header[88:90] = bytes.fromhex("0b01" if nsis else "0b02")
+    return bytes(header) + body
+
+
+def archive(tag, extra=None, *, target=updater.MAC, engine=None, desktop=None):
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as app:
         info = {
@@ -33,8 +57,10 @@ def archive(tag, extra=None):
             "CFBundlePackageType": "APPL", "CFBundleShortVersionString": tag[1:],
         }
         app.writestr("Spool.app/Contents/Info.plist", plistlib.dumps(info))
-        app.writestr("Spool.app/Contents/MacOS/spool", f"spool {tag[1:]}\n")
-        app.writestr("Spool.app/Contents/MacOS/spool-desktop", "app " + tag)
+        app.writestr("Spool.app/Contents/MacOS/spool",
+                     native_binary(engine or target, f"spool {tag[1:]}\n".encode()))
+        app.writestr("Spool.app/Contents/MacOS/spool-desktop",
+                     native_binary(desktop or target, ("app " + tag).encode()))
         if extra:
             app.writestr(extra, "outside")
     return output.getvalue()
@@ -70,8 +96,8 @@ class UpdateTests(unittest.TestCase):
         self.commit = sha(tag.encode())[:40]
         self.asset, self.bundle = updater.names(self.kind, self.target, tag, source)
         if data is None:
-            data = (archive(tag) if self.kind == "desktop" and self.target == updater.MAC
-                    else f"spool {tag[1:]}\n".encode())
+            data = (archive(tag, target=self.target) if self.kind == "desktop" and self.target in updater.MAC_CPU
+                    else native_binary(self.target, f"spool {tag[1:]}\n".encode(), nsis=self.kind == "desktop"))
         self.files[self.asset] = data
         self.files[self.bundle] = json.dumps({"tag": tag, "commit": self.commit,
                                               "name": self.asset, "sha": sha(data)}).encode()
@@ -144,10 +170,11 @@ class UpdateTests(unittest.TestCase):
                 raise updater.Stop(reason)
             return 0, b""
         if isinstance(args[0], Path) and args[0].name == "powershell.exe":
-            return 0, (self.signature + "\n" + self.tag[1:] + ".0\n").encode()
+            version = self.tag[1:] + ".0\n" if opts["extra"]["SPOOL_VERIFY_APP"] == "1" else ""
+            return 0, (self.signature + "\n" + version).encode()
         if args[1:] == ["--version"]:
             self.assertTrue(args[0].is_relative_to(self.home))
-            return 0, args[0].read_bytes()
+            return 0, args[0].read_bytes()[96:]
         self.fail("Unexpected subprocess")
 
     @staticmethod
@@ -178,6 +205,100 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertEqual(list(self.home.iterdir()), [])
 
+    def test_linux_host_requires_glibc_and_a_supported_cpu(self):
+        with patch.object(updater.platform, "system", return_value="Linux"):
+            for machine, expected in (("x86_64", updater.LINUX), ("AMD64", updater.LINUX),
+                                      ("aarch64", updater.LINUX_ARM), ("arm64", updater.LINUX_ARM),
+                                      ("armv7l", None), ("i686", None), ("", None)):
+                with self.subTest(machine=machine), patch.object(updater.platform, "machine", return_value=machine):
+                    for libc in ("glibc", "musl", ""):
+                        with patch.object(updater.platform, "libc_ver", return_value=(libc, "")):
+                            self.assertEqual(updater.host(), expected if libc == "glibc" else None)
+
+    def test_mac_reports_native_host_under_rosetta_and_fails_closed_on_unknowns(self):
+        def query(name, result, size, _, __):
+            self.assertEqual(name, b"sysctl.proc_translated")
+            ctypes.cast(result, ctypes.POINTER(ctypes.c_int))[0] = flag
+            return -1 if error else 0
+
+        with patch.object(updater.platform, "system", return_value="Darwin"), \
+             patch.object(updater.platform, "machine", return_value="x86_64") as machine, \
+             patch.object(ctypes, "CDLL") as lib:
+            lib.return_value.sysctlbyname.side_effect = query
+            for flag, error, expected in [(1, 0, updater.MAC), (0, 0, updater.MAC_INTEL),
+                                          (0, errno.ENOENT, updater.MAC_INTEL), (0, errno.EPERM, None),
+                                          (2, 0, None)]:
+                with self.subTest(flag=flag, errno=error), patch.object(ctypes, "get_errno", return_value=error):
+                    self.assertEqual(updater.host(), expected)
+            machine.return_value = "arm64"
+            lib.reset_mock()
+            self.assertEqual(updater.host(), updater.MAC)
+            lib.assert_not_called()
+
+    def test_windows_prefers_native_machine_over_emulated_or_missing_python_arch(self):
+        def query(handle, process, native):
+            ctypes.cast(process, ctypes.POINTER(ctypes.c_ushort))[0] = 0x8664
+            ctypes.cast(native, ctypes.POINTER(ctypes.c_ushort))[0] = cpu
+            return ok
+
+        with patch.object(updater.platform, "system", return_value="Windows"), \
+             patch.object(updater.platform, "machine", return_value="AMD64") as machine, \
+             patch.object(ctypes, "WinDLL", create=True) as lib:
+            lib.return_value.IsWow64Process2.side_effect = query
+            for cpu, ok, expected in [(0xAA64, 1, updater.WIN_ARM), (0x8664, 1, updater.WIN),
+                                      (0x014C, 1, None), (0xAA64, 0, None)]:
+                with self.subTest(cpu=cpu, ok=ok):
+                    self.assertEqual(updater.host(), expected)
+            machine.return_value = ""
+            cpu, ok = 0xAA64, 1
+            self.assertEqual(updater.host(), updater.WIN_ARM)
+
+    def test_each_cli_uses_the_exact_asset_and_stable_filename(self):
+        targets = ((updater.MAC, "aarch64-apple-darwin", ".app.zip"),
+                   (updater.MAC_INTEL, "x86_64-apple-darwin", ".app.zip"),
+                   (updater.LINUX, "x86_64-unknown-linux-gnu", ".deb"),
+                   (updater.LINUX_ARM, "aarch64-unknown-linux-gnu", ".deb"),
+                   (updater.WIN, "x86_64-pc-windows-msvc", "-setup.exe"),
+                   (updater.WIN_ARM, "aarch64-pc-windows-msvc", "-setup.exe"))
+        root = self.home
+        for target, triple, desktop in targets:
+            with self.subTest(target=target):
+                self.home = root / triple
+                self.home.mkdir()
+                self.target = target
+                suffix = ".exe" if desktop == "-setup.exe" else ""
+                self.assertEqual(updater.names("desktop", target, self.tag),
+                                 (f"Spool-v1.0.0-{triple}{desktop}", "spool-v1.0.0.intoto.jsonl"))
+                with patch.object(updater.shutil, "which", return_value=str(self.home / "gh.exe")):
+                    result = self.install("v1.0.0")
+                    self.assertEqual(result["asset"], f"spool-v1.0.0-{triple}{suffix}")
+                    self.assertEqual(Path(result["path"]).name, "spool" + suffix)
+                    self.assertEqual(result["target"], triple)
+
+    def test_wrong_machine_or_truncated_cli_never_runs(self):
+        for pair in ((updater.MAC_INTEL, updater.MAC), (updater.LINUX_ARM, updater.LINUX),
+                     (updater.WIN_ARM, updater.WIN)):
+            for target, other in (pair, pair[::-1]):
+                with self.subTest(target=target):
+                    self.target = target
+                    for data in (native_binary(other, b"spool 1.0.0\n"), b"spool 1.0.0\n"):
+                        self.release("v1.0.0", data)
+                        with self.assertRaisesRegex(updater.Stop, "invalid_executable"):
+                            self.app().run("stage", None)
+                    self.assertFalse(self.app().record.exists())
+        self.assertFalse(any(c[1:] == ("--version",) and isinstance(c[0], Path) for c in self.calls))
+
+    def test_cross_architecture_receipt_is_never_reused(self):
+        first = self.install("v1.0.0")
+        snapshot = self.app().record.read_bytes()
+        self.target = updater.LINUX_ARM
+        self.calls.clear()
+        with self.assertRaisesRegex(updater.Stop, "invalid_state"):
+            self.app().run("stage", None)
+        self.assertFalse(self.calls)
+        self.assertEqual(self.app().record.read_bytes(), snapshot)
+        self.assertEqual(updater.digest(Path(first["path"])), first["installed_sha256"])
+
     def test_standalone_and_embedded_status_match_with_no_writes(self):
         module = Path(updater.__file__).resolve()
         code = module.with_name("source_build.py").read_bytes() + b"\n" + module.read_bytes()
@@ -191,7 +312,8 @@ class UpdateTests(unittest.TestCase):
             return json.loads(result.stdout)
         direct = status(module)
         self.assertEqual(direct, status("-", code))
-        self.assertIn(direct["status"], {"ready", "unsupported"})
+        self.assertEqual(direct["target"], updater.host())
+        self.assertEqual(direct["status"], "ready" if direct["target"] else "unsupported")
         self.assertFalse((self.home / ".local").exists())
 
     def test_windows_flush_uses_write_access_without_replacing_the_file(self):
@@ -212,7 +334,7 @@ class UpdateTests(unittest.TestCase):
 
     def test_adopt_standalone_then_upgrade_and_restore_local_identity(self):
         running = self.home / "local-engine"
-        running.write_bytes(b"spool 0.9.0\n")
+        running.write_bytes(native_binary(self.target, b"spool 0.9.0\n"))
         running.chmod(0o700)
         identity = dict(running=str(running), checksum=updater.digest(running))
         registered = self.app().run("adopt", None, **identity)
@@ -234,7 +356,7 @@ class UpdateTests(unittest.TestCase):
 
     def test_adoption_requires_the_current_bytes_and_never_replaces_another_file(self):
         running = self.home / "local-engine"
-        running.write_bytes(b"spool 0.9.0\n")
+        running.write_bytes(native_binary(self.target, b"spool 0.9.0\n"))
         running.chmod(0o700)
         target = self.app().destination
         with self.assertRaisesRegex(updater.Stop, "missing_executable_identity"):
@@ -286,7 +408,7 @@ class UpdateTests(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         if self.kind == "desktop":
             source = self.app().destination if in_place else folder / "Spool.app"
-            with zipfile.ZipFile(io.BytesIO(archive("v" + version))) as package:
+            with zipfile.ZipFile(io.BytesIO(archive("v" + version, target=self.target))) as package:
                 package.extractall(source.parent)
             binary = source / "Contents/MacOS/spool"
             sibling = binary.with_name("spool-desktop")
@@ -294,7 +416,7 @@ class UpdateTests(unittest.TestCase):
             extra = {"desktop_checksum": updater.digest(sibling)}
         else:
             binary = folder / self.app().destination.name
-            binary.write_text("spool " + version + "\n", encoding="ascii")
+            binary.write_bytes(native_binary(self.target, f"spool {version}\n".encode()))
             extra = {}
         binary.chmod(0o700)
         return dict(running=str(binary), checksum=updater.digest(binary), **extra)
@@ -614,7 +736,11 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(updater.Stop, "invalid_arguments"):
             self.app().run("build", "v1.0.0")
         self.kind = "desktop"
-        self.assertEqual(self.app().run("build", "v1.0.0")["status"], "unsupported")
+        for target in set(updater.DESKTOP) - {updater.MAC}:
+            with self.subTest(target=target):
+                self.target = target
+                self.assertEqual(self.app().run("build", "v1.0.0")["status"], "unsupported")
+                self.assertEqual(self.app().run("install", "v1.0.0", source=True)["status"], "unsupported")
         self.target = updater.MAC
         with self.assertRaisesRegex(updater.Stop, "tag_required"):
             self.app().run("build", None)
@@ -675,7 +801,7 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(self.app().destination.exists())
 
     def test_staging_rechecks_the_release_digest_and_versions(self):
-        self.release("v1.0.0", b"spool 4.0.0")
+        self.release("v1.0.0", native_binary(self.target, b"spool 4.0.0"))
         with self.assertRaisesRegex(updater.Stop, "version_mismatch"):
             self.app().run("stage", None)
         self.release("v1.0.0")
@@ -760,7 +886,7 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(result["status"], "rolled_back")
         self.assertEqual(result["installed"], "1.0.0")
         self.assertIsNone(result["previous"])
-        self.assertEqual(Path(result["path"]).read_bytes(), b"spool 1.0.0\n")
+        self.assertEqual(Path(result["path"]).read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
         self.assertEqual(self.app().run("recover", None)["status"], "ready")
 
     def interrupt(self, error):
@@ -780,21 +906,21 @@ class UpdateTests(unittest.TestCase):
 
     def test_bad_health_check_restores_the_last_executable(self):
         path = self.interrupt(updater.Stop("changed"))
-        self.assertEqual(path.read_bytes(), b"spool 1.0.0\n")
+        self.assertEqual(path.read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
         state = self.app().run("status", None)
         self.assertTrue(state["managed"])
         self.assertFalse(state["pending"])
 
     def test_power_loss_recovers_without_a_call_or_reactivation(self):
         path = self.interrupt(PowerLoss())
-        self.assertEqual(path.read_bytes(), b"spool 1.1.0\n")
+        self.assertEqual(path.read_bytes(), native_binary(self.target, b"spool 1.1.0\n"))
         self.calls.clear()
         self.assertTrue(self.app().run("status", None)["pending"])
         with self.assertRaisesRegex(updater.Stop, "recovery_required"):
             self.app().run("install", self.tag)
         result = self.app().run("recover", None)
         self.assertEqual(result["status"], "recovered")
-        self.assertEqual(path.read_bytes(), b"spool 1.0.0\n")
+        self.assertEqual(path.read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
         self.assertFalse(self.calls)
 
     def test_recovery_refuses_a_foreign_replacement(self):
@@ -817,8 +943,8 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.app().run("install", self.tag)["previous"], "1.0.0")
         self.assertEqual(self.app().run("rollback", None)["installed"], "1.0.0")
         home = Path(first["path"]) / "Contents/MacOS"
-        self.assertEqual((home / "spool").read_bytes(), b"spool 1.0.0\n")
-        self.assertEqual((home / "spool-desktop").read_bytes(), b"app v1.0.0")
+        self.assertEqual((home / "spool").read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
+        self.assertEqual((home / "spool-desktop").read_bytes(), native_binary(self.target, b"app v1.0.0"))
 
     def test_macos_crash_recovery_restores_both_binaries(self):
         self.kind, self.target = "desktop", updater.MAC
@@ -828,8 +954,9 @@ class UpdateTests(unittest.TestCase):
             self.app().run("recover", None)
         self.busy = False
         self.assertEqual(self.app().run("recover", None)["status"], "recovered")
-        self.assertEqual((destination / "Contents/MacOS/spool").read_bytes(), b"spool 1.0.0\n")
-        self.assertEqual((destination / "Contents/MacOS/spool-desktop").read_bytes(), b"app v1.0.0")
+        binaries = destination / "Contents/MacOS"
+        self.assertEqual((binaries / "spool").read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
+        self.assertEqual((binaries / "spool-desktop").read_bytes(), native_binary(self.target, b"app v1.0.0"))
 
     def test_mac_package_approval_and_metadata_are_mandatory(self):
         self.kind, self.target = "desktop", updater.MAC
@@ -844,6 +971,72 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Stop, reason):
                 self.app().run("install", self.tag)
             self.assertFalse(self.app().destination.exists())
+
+    def test_mixed_mac_architectures_cannot_stage(self):
+        self.kind = "desktop"
+        for target, other in ((updater.MAC_INTEL, updater.MAC), (updater.MAC, updater.MAC_INTEL)):
+            self.target = target
+            for member in ("engine", "desktop"):
+                with self.subTest(target=target, member=member):
+                    self.release(self.tag, archive(self.tag, target=target, **{member: other}))
+                    with self.assertRaisesRegex(updater.Stop, "invalid_executable"):
+                        self.app().run("stage", None)
+                    self.assertFalse(self.app().record.exists())
+        self.assertFalse(any(c[0] == "/usr/bin/ditto" for c in self.calls))
+
+    def test_intel_mac_requires_os_approval_and_recovers_the_entire_application(self):
+        self.kind, self.target = "desktop", updater.MAC_INTEL
+        app = self.app()
+        self.assertEqual(app.destination, self.home / "Applications/Spool.app")
+        self.release("v1.0.0")
+        self.app().run("stage", self.tag)
+        for rejection, reason in (("Invalid", "invalid_os_signature"), ("Blocked", "os_not_approved")):
+            self.signature = rejection
+            with self.assertRaisesRegex(updater.Stop, reason):
+                self.app().run("install", self.tag)
+            self.assertFalse(app.destination.exists())
+        self.signature = "Valid"
+        destination = self.interrupt(PowerLoss())
+        self.assertTrue(self.app().run("status", None)["pending"])
+        self.assertEqual(self.app().run("recover", None)["status"], "recovered")
+        original = updater.fingerprint(destination)
+        self.assertEqual(self.app().run("install", self.tag)["previous"], "1.0.0")
+        self.assertEqual(self.app().run("rollback", None)["installed"], "1.0.0")
+        self.assertEqual(updater.fingerprint(destination), original)
+        self.assertEqual(self.app().run("status", None)["installed_sha256"], original)
+
+    def test_arm_windows_verifies_cli_signature_without_needing_a_version_resource(self):
+        self.target = updater.WIN_ARM
+        self.release("v1.0.0")
+        self.signature = "HashMismatch"
+        with self.assertRaisesRegex(updater.Stop, "invalid_os_signature"):
+            self.app().run("stage", None)
+        self.assertFalse(any(c[1:] == ("--version",) and isinstance(c[0], Path) for c in self.calls))
+        self.signature = "NotSigned"
+        self.assertTrue(self.install("v1.0.0")["verified"])
+        self.release("v1.1.0", native_binary(self.target, b"spool 1.0.0\n"))
+        with self.assertRaisesRegex(updater.Stop, "version_mismatch"):
+            self.app().run("stage", None)
+
+    def test_arm_windows_nsis_requires_the_attested_target_and_only_stages_the_launcher(self):
+        self.kind, self.target = "desktop", updater.WIN
+        self.release("v1.0.0")
+        self.target = updater.WIN_ARM
+        with self.assertRaisesRegex(updater.Stop, "asset_missing"):
+            self.app().run("stage", None)
+        self.release("v1.0.0", native_binary(updater.WIN, b"wrong launcher"))
+        with self.assertRaisesRegex(updater.Stop, "invalid_executable"):
+            self.app().run("stage", None)
+        self.release("v1.0.0")
+        self.signature = "HashMismatch"
+        with self.assertRaisesRegex(updater.Stop, "invalid_os_signature"):
+            self.app().run("stage", None)
+        self.signature = "Valid"
+        report = self.app().run("stage", None)
+        self.assertEqual(report["status"], "manual")
+        self.assertEqual(report["asset"], "Spool-v1.0.0-aarch64-pc-windows-msvc-setup.exe")
+        self.assertTrue(report["verified"])
+        self.assertFalse(any(c[0] == Path(report["path"]) for c in self.calls))
 
     def test_nsis_is_manual_and_bad_os_signatures_are_rejected(self):
         self.kind, self.target = "desktop", updater.WIN
@@ -874,6 +1067,31 @@ class UpdateTests(unittest.TestCase):
             result = self.app().run("stage", None)
             self.assertEqual(result["status"], "manual")
             self.assertTrue(result["path"].endswith(".deb"))
+
+    def test_arm_linux_requires_dpkg_and_exact_arm64_metadata_for_desktop_only(self):
+        self.kind, self.target = "desktop", updater.LINUX_ARM
+        self.release("v1.0.0")
+        with patch.object(Path, "is_file", return_value=False):
+            self.assertEqual(self.app().run("stage", None)["status"], "unsupported")
+            self.assertFalse(self.calls)
+            standalone = updater.Installer(self.home, "cli", self.target, "0.9.0")
+            self.assertEqual(standalone.run("status", None)["status"], "ready")
+
+        def inspect(argv, reason, **kwargs):
+            if argv[0] == "/usr/bin/dpkg-deb":
+                self.assertEqual(argv[1], "--field")
+                return 0, {"Package": b"spool-desktop\n", "Version": b"1.0.0\n", "Architecture": arch}[argv[-1]]
+            return self.execute(argv, reason, **kwargs)
+
+        with patch.object(Path, "is_file", return_value=True), patch.object(updater, "execute", side_effect=inspect):
+            for arch in (b"amd64\n", b"aarch64", b"all", b"arm64\namd64", b"arm64\n\n", b"\xff"):
+                with self.subTest(arch=arch), self.assertRaisesRegex(updater.Stop, "invalid_deb"):
+                    self.app().run("stage", None)
+            arch = b"arm64\n"
+            report = self.app().run("stage", None)
+            self.assertEqual(report["status"], "manual")
+            self.assertEqual(report["asset"], "Spool-v1.0.0-aarch64-unknown-linux-gnu.deb")
+            self.assertTrue(report["verified"])
 
     def test_recovery_of_a_first_install_with_no_previous_version(self):
         self.app().run("stage", None)
