@@ -841,11 +841,17 @@ impl Server {
         if !service.file(&self.state, "json").exists() {
             return;
         }
+        let device = self.linked(service, Some(&message.sender));
+        // A stranger who had the hint hears no more, so there is nothing to record.
+        let hinted = strangers.len() >= 32 || strangers.contains(&message.sender);
+        if device.is_none() && hinted && offered(&message.text).is_none() {
+            return;
+        }
         // Recorded before it can act. A crash can lose one, and cannot repeat it.
         if !claim(&self.state, service, &message.id) {
             return;
         }
-        let Some(device) = self.linked(service, Some(&message.sender)) else {
+        let Some(device) = device else {
             if let Some(text) = self.introduce(service, &message, strangers) {
                 line.send(&message.chat, &text, &message.id);
             }
