@@ -1209,6 +1209,15 @@ fn recovering_interrupted_mail_commit_does_not_replay_work_or_treat_changed_proo
         0
     );
     f.write(&proof, &expected.to_string());
+    // A damaged lock is not a busy one, so its reply is reported as held.
+    let name = format!("{}.lock", done["id"].as_str().unwrap());
+    let lock = f.dir.path().join(path.replace("state.json", &name));
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    let stuck = f.cli(&recover, "", 0);
+    assert_eq!(stuck["held"], 1);
+    assert_eq!(stuck["restored"], 0);
+    fs::remove_dir(&lock).unwrap();
     let recovered = f.cli(&recover, "", 0);
     assert_eq!(recovered["restored"], 1);
     assert_eq!(recovered["dispatched"], false);

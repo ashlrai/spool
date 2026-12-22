@@ -439,6 +439,8 @@ pub(super) fn recover(pool: &Pool, state: &Path) -> Result<Value> {
                 let lockfile = dir.join(format!("{run}.lock"));
                 exists(&lockfile)?;
                 let Ok(_lock) = lock(&lockfile) else {
+                    // A busy lock still opens. Hold a turn whose lock cannot.
+                    fs::File::options().read(true).write(true).open(&lockfile)?;
                     return Ok(false);
                 };
                 verify_claim(&claimed(&dir, &run), &team.pool_sha256, &run, msg)?;
