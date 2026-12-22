@@ -810,6 +810,16 @@ sys.exit(fixture['main']())
     }
 
     #[test]
+    fn symlinked_local_state_is_an_invalid_path() {
+        let f = Fixture::simulated();
+        let away = f.root.path().join("state-away");
+        fs::rename(f.root.path().join(".spool"), &away).unwrap();
+        symlink(&away, f.root.path().join(".spool")).unwrap();
+        assert_eq!(f.call(&f.post(), "ok", 1), hold("invalid_paths"));
+        assert!(!f.root.path().join("runtime/starts").exists());
+    }
+
+    #[test]
     fn arbitrary_output_and_nonadvancing_cursors_are_never_forwarded() {
         let f = Fixture::simulated();
         for m in ["unknown", "malformed", "large"] {
