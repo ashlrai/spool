@@ -73,6 +73,13 @@ impl Tree {
             tree.text(&["symbolic-ref", "--short", "HEAD"])? == branch,
             "Spool's own worktree is on another branch"
         );
+        // Git leaves this behind when it is interrupted, and then refuses to
+        // go on. Nobody else works here, so it is not in use.
+        let left = tree.text(&["rev-parse", "--git-path", "index.lock"])?;
+        let left = tree.dir.join(left);
+        if left.exists() {
+            fs::remove_file(&left).with_context(|| format!("cannot remove {}", left.display()))?;
+        }
         tree.text(&["reset", "--hard", "HEAD"])?;
         Ok(tree)
     }

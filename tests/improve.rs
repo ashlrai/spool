@@ -271,6 +271,21 @@ fn a_worktree_whose_folder_was_deleted_comes_back_with_all_that_landed() {
 }
 
 #[test]
+fn a_lock_that_an_interrupted_git_left_behind_does_not_stop_the_loop() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let landed = f.git(&["rev-parse", "spool/improve"]);
+    let tree = f.root().join(".spool/improve/main/tree");
+    let args = ["rev-parse", "--git-path", "index.lock"];
+    let lock = f.git(&[&["-C", tree.to_str().unwrap()], &args[..]].concat());
+    let lock = tree.join(lock);
+    fs::write(&lock, "").unwrap();
+    assert_eq!(f.pass()["landed"], 1);
+    assert!(!lock.exists());
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), landed);
+}
+
+#[test]
 fn a_refused_change_is_never_committed_and_its_reason_is_remembered() {
     let f = Factory::new();
     let reason = "Callers rely on the error for an empty list, so returning zero would hide it.";
