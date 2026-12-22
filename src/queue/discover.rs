@@ -122,7 +122,8 @@ impl Template {
         {
             ensure!(
                 !matches!(cmd[0].as_str(), "{file}" | "{original}"),
-                "fixed verifier executable required"
+                "discovery mission {} requires a fixed verifier executable",
+                source.display()
             );
         }
         Ok(Self {
@@ -242,7 +243,11 @@ impl Campaign {
         let mut seen = BTreeSet::new();
         for (index, path) in paths.iter().enumerate() {
             let source = base.join(path).canonicalize()?;
-            ensure!(seen.insert(source.clone()), "duplicate discovery mission");
+            ensure!(
+                seen.insert(source.clone()),
+                "duplicate discovery mission {}",
+                source.display()
+            );
             let t = Template::load(source)?;
             let writes: Vec<_> = t
                 .mission

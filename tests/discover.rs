@@ -715,6 +715,33 @@ fn reviewed_repository_suite_finds_missing_bounds_and_fits_default_worker_input(
 }
 
 #[test]
+fn duplicate_and_unfixed_executable_refusals_name_the_mission() {
+    for (file, expected) in [
+        ("job-1.json", "fixed verifier executable"),
+        ("suite.json", "duplicate discovery mission"),
+    ] {
+        let d = suite(&[(&["a"], 1), (&["b"], 1)], 2, 2);
+        d.edit(file, |v| {
+            if file == "suite.json" {
+                v["missions"] = json!(["job-0.json", "job-1.json", "./job-1.json"]);
+            } else {
+                v["verify"][0] = json!("{file}");
+            }
+        });
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(d.root())
+            .arg("queue")
+            .args(SUITE)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("job-1.json"), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+}
+
+#[test]
 fn discovery_refusals_name_the_mission_and_missing_requirement() {
     for (bad, expected, other) in [
         (
