@@ -490,6 +490,25 @@ fn a_blocked_runs_directory_is_named_with_the_next_step() {
     assert_eq!(p.analytics(&[])["workload"]["calls"], 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_runs_directory_is_named_with_the_next_step() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Fleet::new();
+    let runs = p.root.path().join(".spool/runs");
+    fs::create_dir_all(&runs).unwrap();
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = p.cli(&["analytics"]);
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!out.status.success());
+    let text = format!("{out:?}");
+    assert!(
+        text.contains("could not read") && text.contains("runs. Check its permissions, then retry"),
+        "{text}"
+    );
+    assert_eq!(p.analytics(&[])["workload"]["calls"], 0);
+}
+
 #[test]
 fn caps_resource_rows_without_losing_overall_counts() {
     let p = Fleet::new();

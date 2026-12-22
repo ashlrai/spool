@@ -578,7 +578,11 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
         match dir.symlink_metadata() {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             meta => ensure!(
-                meta?.is_dir(),
+                meta.with_context(|| format!(
+                    "could not read {}. Check its permissions, then retry",
+                    dir.display()
+                ))?
+                .is_dir(),
                 "{} is not a directory. Move it, or replace a link with its target, then retry",
                 dir.display()
             ),
@@ -588,7 +592,13 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     // has no call in it. The extra day is for a clock that was set back.
     let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(report.since.saturating_sub(DAY));
     let mut paths = Vec::new();
-    for (i, entry) in fs::read_dir(&runs)?.enumerate() {
+    let entries = fs::read_dir(&runs).with_context(|| {
+        format!(
+            "could not read {}. Check its permissions, then retry",
+            runs.display()
+        )
+    })?;
+    for (i, entry) in entries.enumerate() {
         if i == DIRECTORY_LIMIT {
             report.coverage.truncated = true;
             break;
