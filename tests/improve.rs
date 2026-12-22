@@ -1769,6 +1769,29 @@ time.sleep(10)
 }
 
 #[test]
+fn a_loop_that_rests_for_lack_of_budget_says_so() {
+    let f = Factory::new();
+    let run = |budget: u64| {
+        f.program(json!({"budget":budget}));
+        let out = f.run(&["improve", "run", "improve.json"]);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{err}");
+        let done: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (done, err)
+    };
+    // Two attempts and a review need four.
+    let (done, err) = run(3);
+    assert_eq!(done["status"], "resting");
+    assert!(
+        err.contains("0 of 3 units") && err.contains("needs 4. Raise `budget`"),
+        "{err}"
+    );
+    let (done, err) = run(4);
+    assert_eq!(done["open"].as_array().unwrap().len(), 1);
+    assert!(!err.contains("budget"), "{err}");
+}
+
+#[test]
 fn in_flight_writing_reserves_its_judging_budget() {
     let f = Factory::new();
     fs::write(f.root().join("app/other.py"), CODE).unwrap();
