@@ -403,6 +403,13 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_empty_stdin_says_nothing_arrived_and_offers_fetch(self):
+        for args in ((), ("--summary",), MAPS):
+            with self.subTest(args=args):
+                self.invoke(b"", *args, reason="arrived on stdin")
+                self.invoke(b"", *args, reason="--fetch")
+        self.https.assert_not_called()
+
     def test_unrecognized_model_unit_is_not_spent_or_called_missing(self):
         extra = {
             "type": "TOKENS_LIMIT",

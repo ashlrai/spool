@@ -250,6 +250,10 @@ def observe(argv):
             signal.signal(signal.SIGALRM, previous)
     else:
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+        if not raw:
+            raise QuotaError(
+                "No quota response arrived on stdin. Pipe in a fresh response or add --fetch."
+            )
     now = int(time.time())
     windows = readings(limits(raw), now, summary=args.summary)
     sample = {"version": 1, "observed_at": now}
