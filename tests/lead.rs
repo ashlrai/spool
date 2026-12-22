@@ -1947,3 +1947,16 @@ fn focus_skips_a_small_worker_without_loosening_limits_or_dropping_mail() {
         serde_json::from_str(request["files"]["request.json"].as_str().unwrap()).unwrap();
     assert_eq!(input["focus"]["text"], body);
 }
+
+#[test]
+fn resume_reports_a_missing_leader_run_clearly() {
+    let f = Fixture::new();
+    let err = f.cli(RESUME, "", 2);
+    assert!(
+        err["error"]
+            .as_str()
+            .unwrap()
+            .contains("leader run turn not found")
+    );
+    assert!(f.calls().is_empty());
+}
