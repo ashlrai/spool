@@ -210,6 +210,33 @@ class WatchTests(unittest.TestCase):
             refusal["action"], "review or revert the change, then restart watch"
         )
 
+    def test_missing_startup_input_is_named(self):
+        hidden = self.root / "hidden"
+        for path, kind in (
+            (self.controller, "spool"),
+            (self.pool, "pool"),
+            (self.mission, "mission"),
+            (self.guard, "verify_file"),
+            (self.source.parent, "source_root"),
+        ):
+            with self.subTest(kind=kind):
+                path.rename(hidden)
+                try:
+                    (refusal,) = self.once(code=2)
+                finally:
+                    hidden.rename(path)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="missing",
+                        component=kind,
+                        action="restore it or correct its path, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_expect_input_race_and_private_errors(self):
         self.mock_spool(before="if action == 'add': source.write_text('after inspection')")
         self.assertEqual(self.once(code=17)[0]["event"], "add_failed")
