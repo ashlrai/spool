@@ -469,9 +469,14 @@ def intent(root, key):
 
 
 def run_record(root, key, agent_id):
+    path = root / (key + ".run.json")
     try:
-        row = read_record(root / (key + ".run.json"))
-    except FileNotFoundError:
+        # An interrupted write leaves an empty or cut-off record. The run can be
+        # found again by its agent identity, so treat that record as missing.
+        if path.lstat().st_size == 0:
+            return None
+        row = read_record(path)
+    except (FileNotFoundError, ValueError):
         return None
     require(
         row["agent_id"] == agent_id
@@ -483,12 +488,20 @@ def run_record(root, key, agent_id):
 
 
 def confirm(root, key, agent_id, run_id):
+    path = root / (key + ".run.json")
+    row = dict(agent_id=agent_id, run_id=run_id, plan_sha256=key)
     try:
-        save_once(
-            root / (key + ".run.json"), dict(agent_id=agent_id, run_id=run_id, plan_sha256=key)
-        )
+        save_once(path, row)
     except Problem as exc:
-        if str(exc) != "already_exists" or run_record(root, key, agent_id) != run_id:
+        if str(exc) != "already_exists":
+            raise
+        known = run_record(root, key, agent_id)
+        if known is None:
+            # Only a torn record is replaced, never one that names a run.
+            with suppress(FileNotFoundError):
+                path.unlink()
+            save_once(path, row)
+        elif known != run_id:
             raise
 
 
