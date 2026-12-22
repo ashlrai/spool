@@ -10,7 +10,7 @@ import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parent
 METER = runpy.run_path(str(ROOT / "dashboard.py"))
@@ -102,5 +102,8 @@ if __name__ == "__main__":
         print(json.dumps(parse(json.loads(raw), int(time.time())), separators=(",", ":")))
     except (json.JSONDecodeError, UnicodeDecodeError):
         sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")
+    except ZoneInfoNotFoundError:
+        sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
+                 "or install this computer's time zone data.")
     except Exception:
         sys.exit("Could not confirm Claude offer labels.")
