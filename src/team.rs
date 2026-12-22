@@ -214,7 +214,11 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
                 "team changed, review the current members"
             );
             ensure!(
-                key(&id) && !id.starts_with("gb-") && !team.agents.contains_key(&id),
+                key(&id)
+                    && !id.starts_with("gb-")
+                    && !team.agents.contains_key(&id)
+                    // Disabled workers are not members, but keep their names.
+                    && !pool.resources.contains_key(&id),
                 "choose a new MCP team member ID"
             );
             ensure!(

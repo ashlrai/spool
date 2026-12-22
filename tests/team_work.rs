@@ -960,6 +960,18 @@ fn a_byte_order_mark_before_piped_json_does_not_lose_the_handoff() {
 }
 
 #[test]
+fn a_mailbox_cannot_take_the_name_of_a_disabled_worker() {
+    let mut f = Fixture::new();
+    f.pool["resources"]["off"]["disabled"] = json!(true);
+    f.init();
+    let before = f.ok(&["status"]);
+    let revision = before["revision"].to_string();
+    f.error(&["add-client", "--id", "off", "--revision", &revision]);
+    assert_eq!(f.ok(&["status"]), before);
+    f.ok(&["add-client", "--id", "desk", "--revision", &revision]);
+}
+
+#[test]
 fn project_import_skips_blank_chunks_between_sections() {
     let f = Fixture::new();
     f.init();
