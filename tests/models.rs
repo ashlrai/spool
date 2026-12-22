@@ -321,6 +321,20 @@ fn lost_evidence_for_a_newer_model_keeps_its_proven_predecessor() {
 }
 
 #[test]
+fn no_inventory_name_can_select_fable_without_its_allowance() {
+    let mut f = Setup::new();
+    f.inventory("claude-fable-5", false);
+    for prefix in ["c", "claude-", "claude-fable-5"] {
+        f.1["resources"]["worker"]["follow"]["prefix"] = json!(prefix);
+        f.command("models --refresh", 2);
+    }
+    assert!(f.events().is_empty());
+    f.1["resources"]["worker"]["follow"]["prefix"] = json!("claude-sonnet-");
+    let r = f.run("models --refresh");
+    assert!(r["tracks"]["worker"]["candidate"].is_null(), "{r}");
+}
+
+#[test]
 fn tracked_worker_rejects_model_flag_as_program() {
     let mut f = Setup::new();
     f.1["resources"]["worker"]["command"] = json!(["--model", "legacy"]);
