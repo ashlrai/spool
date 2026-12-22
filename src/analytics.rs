@@ -511,12 +511,11 @@ impl Report {
         self.coverage.records += 1;
         let serial = self.coverage.records;
         let total = self.workload.calls + self.lead.calls + self.qualifications.calls;
-        let interval = self.since..=self.as_of;
-        if total + calls.iter().filter(|c| interval.contains(&c.at)).count() as u64 > MAX_CALLS {
+        if total + calls.len() as u64 > MAX_CALLS {
             self.coverage.truncated = true;
             return false;
         }
-        for c in calls.iter().filter(|c| interval.contains(&c.at)) {
+        for c in &calls {
             if lead {
                 self.lead.add(serial, c, previous, true);
                 continue;
@@ -630,10 +629,10 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             ensure!(bytes.len() as u64 == size);
             let receipt: Receipt = serde_json::from_slice(&bytes)?;
             let previous = receipt.pool_sha256 != report.pool_sha256;
-            let calls = receipt.calls(&id, (!previous).then_some(pool))?;
-            let interval = report.since..=report.as_of;
+            let mut calls = receipt.calls(&id, (!previous).then_some(pool))?;
+            calls.retain(|c| (report.since..=report.as_of).contains(&c.at));
             // The marker only decides where calls in the window are counted.
-            let lead = calls.iter().any(|c| interval.contains(&c.at))
+            let lead = !calls.is_empty()
                 && match dir.join("lead.json").symlink_metadata() {
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
                     meta => {
