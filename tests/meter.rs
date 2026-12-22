@@ -918,6 +918,26 @@ fn a_reading_newer_than_a_slow_disabled_snapshot_restores_its_window() {
 }
 
 #[test]
+fn a_late_source_keeps_the_date_of_a_disabled_window() {
+    let f = Fixture::new();
+    f.mode("disabled");
+    let refreshed = f.cli(&["usage", "--refresh"], "", 0);
+    let observed = refreshed["windows"]["account"]["observed_at"]
+        .as_u64()
+        .unwrap();
+    // The ledger counts whole seconds. Leave one between the two polls.
+    thread::sleep(Duration::from_millis(2100));
+    f.mode("late");
+    let late = f.cli(&["usage", "--refresh"], "", 1);
+    assert_eq!(late["windows"]["day"]["remaining"], 0);
+    let mut sample = f.sample.clone();
+    sample["windows"].as_object_mut().unwrap().remove("account");
+    sample["observed_at"] = json!(observed + 1);
+    f.cli(&["observe"], &sample.to_string(), 0);
+    assert_eq!(f.usage()["windows"]["day"]["remaining"], 11);
+}
+
+#[test]
 fn an_empty_or_cut_off_observation_says_what_happened() {
     let f = Fixture::new();
     f.usage(); // Writes pool.json.

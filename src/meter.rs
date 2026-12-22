@@ -414,12 +414,19 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Re
             committed_at = Some(at);
         } else {
             for key in &collector.windows {
+                // A disabled window has no balance, but its reading counts as long.
+                let disabled = ledger.failures.get(key).is_some_and(|f| {
+                    f.disabled
+                        && matches!(pool.windows.get(key),
+                            Some(Window::Observed { max_age_seconds, .. })
+                                if at.saturating_sub(f.at) <= *max_age_seconds)
+                });
                 // Preserve any result committed while this poll was running.
                 // Worker reservations do not advance the observation revision.
                 // After a late one, the last reading counts until it is too old.
                 if window_unchanged(&before, ledger, key)
                     && ledger.failures.get(key).is_none_or(|f| f.at < at)
-                    && !(late && ledger.usage.remaining(pool, key, at).is_ok())
+                    && !(late && (disabled || ledger.usage.remaining(pool, key, at).is_ok()))
                 {
                     ledger.block_window(
                         key,
