@@ -2,10 +2,14 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+
+import together
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -19,7 +23,8 @@ name = pathlib.Path(sys.argv[0]).name
 said = pathlib.Path(argv[argv.index("--prompt-file") + 1]).read_text() if name == "grok" else sys.stdin.read()
 git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True).stdout.strip()
 seen = dict(argv=argv, said=said, cwd=os.getcwd(), env=dict(os.environ), remotes=git("remote"),
-            changed=git("status", "--short"), log=git("log", "--format=%s", "-1"), tool=pathlib.Path("tool.py").read_text())
+            changed=git("status", "--short"), log=git("log", "--format=%s", "-1"), tool=pathlib.Path("tool.py").read_text(),
+            files={str(p): p.read_text() for p in pathlib.Path().rglob("*") if p.is_file() and p.parts[0] != ".git"})
 pathlib.Path(os.environ["HOME"], "seen.json").write_text(json.dumps(seen))
 exec(said.split("DO:", 1)[1].split("END", 1)[0])
 text = "Fixed the sum. Ran the tests."
@@ -57,16 +62,45 @@ class HandsTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, text=True).stdout
 
-    def work(self, do, agent="grok", role="writer", **more):
+    def start(self, do, agent="grok", role="writer", options=(), stops=("--stop-events",), env={}, **more):
         request = dict(version=1, role=role, goal=f"Fix it. DO:{do}END", files={"sum.py": "a - b\n", "new.py": ""},
                        briefs=[], writable=["sum.py", "new.py"], feedback="", **more)
-        env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g")
-        done = subprocess.run(
-            [sys.executable, "-I", WORKER, agent, "--allow-remote", "--stop-events", "--project", self.repo],
-            input=json.dumps(request), env=env, capture_output=True, text=True, timeout=60)
+        env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g", **env)
         seen = self.home / "seen.json"
+        seen.unlink(missing_ok=True)
+        done = subprocess.run(
+            [sys.executable, "-I", WORKER, agent, "--allow-remote", *stops, "--project", self.repo, *options],
+            input=json.dumps(request), env=env, capture_output=True, text=True, timeout=60)
         self.seen = json.loads(seen.read_text()) if seen.exists() else None
+        return done
+
+    def work(self, do, agent="grok", role="writer", **more):
+        done = self.start(do, agent, role, **more)
         return done.returncode, json.loads(done.stdout)
+
+    def refused(self, reason, *options):
+        """The agent never starts, and nobody takes that for a wrong answer."""
+        done = self.start("pass", options=options, env={"LC_SPOOL_TRACE": "1"})
+        self.assertEqual((done.returncode, done.stdout), (68, '{"version":1,"status":"worker_stopped"}'))
+        self.assertIsNone(self.seen)
+        steps = {step["n"]: step for step in map(json.loads, done.stderr.splitlines())}
+        last = steps[max(steps)]
+        self.assertEqual((last["kind"], last["target"], last["failed"]), ("command", "setup", True))
+        # Someone who starts the worker by hand reads why.
+        done = self.start("pass", options=options, stops=())
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (1, "", reason + "\n"))
+        self.assertIsNone(self.seen)
+        return last
+
+    def gone(self, name):
+        """The process whose number is in this file ended."""
+        pid = (self.home / name).read_text().strip()
+        for _ in range(50):
+            state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()
+            if state[:1] in ("", "Z"):
+                return True
+            time.sleep(0.1)
+        return False
 
     def test_the_agent_gets_a_private_copy_and_a_proposal_comes_back(self):
         do = "pathlib.Path('sum.py').write_text('a + b\\n'); pathlib.Path('tool.py').write_text('x')"
@@ -159,6 +193,132 @@ class HandsTests(unittest.TestCase):
         for do, code in cases:
             with self.subTest(do):
                 self.assertEqual(self.work(do)[0], code)
+
+    def test_the_agent_finds_what_setup_made_and_what_was_carried(self):
+        (self.repo / ".gitignore").write_text(".env\nprivate.txt\npackages/\nbuilt/\n")
+        self.git("add", ".gitignore")
+        self.git("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "Ignore")
+        (self.repo / ".env").write_text("PORT=1\n")
+        (self.repo / "private.txt").write_text("mine\n")
+        (self.repo / "packages/bin").mkdir(parents=True)
+        (self.repo / "packages/tool.js").write_text("run\n")
+        (self.repo / "packages/bin/tool").symlink_to("../tool.js")
+        setup = 'cat sum.py .env "$SPOOL_PROJECT/private.txt" > made.txt && mkdir built && touch built/x && seq 200000 && seq 200000 >&2'
+        options = ("--setup", setup, "--carry", ".env", "--carry", "packages/")
+        code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n'); pathlib.Path('.env').write_text('PORT=2')", options=options)
+        self.assertEqual((code, reply), (0, dict(brief="Fixed the sum. Ran the tests.", edits={"sum.py": "a + b\n"}, tokens=7)))
+        # In place before the agent starts, and not part of its `git diff`.
+        self.assertEqual((self.seen["changed"], self.seen["log"]), ("", "Start here"))
+        self.assertEqual(self.seen["files"], {
+            "sum.py": "a - b\n", "new.py": "", "tool.py": "helper\n", ".gitignore": ".env\nprivate.txt\npackages/\nbuilt/\n",
+            ".env": "PORT=1\n", "made.txt": "a - b\nPORT=1\nmine\n", "built/x": "", "packages/tool.js": "run\n", "packages/bin/tool": "run\n"})
+        self.assertEqual((self.repo / ".env").read_text(), "PORT=1\n")
+        # Without the options the same files are missing.
+        self.work("pathlib.Path('sum.py').write_text('x')")
+        self.assertEqual(sorted(self.seen["files"]), [".gitignore", "new.py", "sum.py", "tool.py"])
+        # A later change to a file that Git would keep is the agent's own.
+        do = "pathlib.Path('sum.py').write_text('x'); pathlib.Path('made.txt').write_text('x'); pathlib.Path('built/x').write_text('x')"
+        brief = self.work(do, options=options)[1]["brief"]
+        self.assertTrue(brief.endswith("\n\nAlso changed, but not kept: made.txt"), brief)
+
+    def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
+        given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "SPOOL_KEYS": "2"}
+        setup = 'env > "$HOME/env"; pwd > "$HOME/pwd"'
+        self.work("pathlib.Path('sum.py').write_text('x')", options=("--setup", setup), env=given)
+        env = dict(line.split("=", 1) for line in (self.home / "env").read_text().splitlines())
+        self.assertNotIn("hunter2", env.values())
+        self.assertNotIn("paid", env.values())
+        self.assertEqual((env["SPOOL_PROJECT"], env["SPOOL_KEYS"], env["RUSTFLAGS"]), (str(self.repo), "2", "-g"))
+        self.assertEqual(env["TMPDIR"], self.seen["env"]["TMPDIR"])
+        self.assertEqual((self.home / "pwd").read_text().strip(), self.seen["cwd"])
+        self.assertNotIn("SPOOL_PROJECT", self.seen["env"])
+
+    def test_setup_is_a_step_of_the_call(self):
+        done = self.start("pathlib.Path('sum.py').write_text('x')", options=("--setup", "sleep 0.3"), env={"LC_SPOOL_TRACE": "1"})
+        lines = [step for step in map(json.loads, done.stderr.splitlines()) if step.get("target") == "setup"]
+        # Told when it starts, so that a slow one is seen while it runs.
+        self.assertEqual([(step["kind"], "end" in step) for step in lines], [("command", False), ("command", True)])
+        self.assertGreaterEqual(lines[1]["end"] - lines[1]["at"], 300)
+        self.assertNotIn("failed", lines[1])
+
+    def test_a_setup_that_fails_or_hangs_never_starts_the_agent(self):
+        self.refused("setup failed", "--setup", "touch made.txt; exit 3")
+        self.refused("setup failed", "--setup", "no-such-program")
+        hang = 'echo $$ > "$HOME/shell"; sleep 60 & echo $! > "$HOME/helper"; wait'
+        step = self.refused("setup took too long", "--setup", hang, "--setup-timeout", "1")
+        self.assertLess(step["end"] - step["at"], 5000)
+        self.assertTrue(self.gone("shell") and self.gone("helper"))
+        # The whole call has a limit too.
+        self.refused("setup took too long", "--setup", hang, "--timeout", "1")
+        self.assertTrue(self.gone("shell") and self.gone("helper"))
+
+    def test_nothing_setup_started_outlives_it(self):
+        leave = """pwd > "$HOME/pwd"; sh -c 'trap "" TERM HUP; sleep 1; echo late > sum.py; sleep 60' & echo $! > "$HOME/helper" """
+        code, reply = self.work("import time; time.sleep(1.5); pathlib.Path('new.py').write_text('x')", options=("--setup", leave))
+        self.assertEqual((code, reply["edits"]), (0, {"new.py": "x"}))
+        self.assertTrue(self.gone("helper"))
+        # Spool ends the worker's own group. Setup is not in it and ends all the same.
+        request = dict(version=1, role="writer", goal="Fix it.", files={"sum.py": "a"}, briefs=[], writable=["sum.py"], feedback="")
+        env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}")
+        (self.home / "helper").unlink()
+        argv = [sys.executable, "-I", WORKER, "grok", "--allow-remote", "--project", self.repo, "--setup", leave + "; wait"]
+        with subprocess.Popen(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+            worker.stdin.write(json.dumps(request).encode())
+            worker.stdin.close()
+            while worker.poll() is None and not ((self.home / "helper").exists() and (self.home / "helper").read_text()):
+                time.sleep(0.05)
+            worker.kill()
+        self.assertTrue(self.gone("helper"))
+        # A worker that was killed could not delete its copy.
+        shutil.rmtree(Path((self.home / "pwd").read_text().strip()).parent)
+
+    def test_setup_leaves_the_files_of_the_request_alone(self):
+        for setup in ("echo b >> sum.py", "rm sum.py", "echo b > new.py", "mv sum.py x; ln -s x sum.py", "rm sum.py; mkdir sum.py"):
+            with self.subTest(setup):
+                self.refused("setup changed a file of the request", "--setup", setup)
+
+    def test_only_a_name_inside_the_project_is_carried(self):
+        for name in (str(self.repo / ".env"), "/etc/hosts", "../x", "a/../../x", "", ".", ".git/config"):
+            with self.subTest(name):
+                done = self.start("pass", options=("--carry", name))
+                self.assertEqual((done.returncode, done.stderr), (1, "--carry needs a name inside the project\n"))
+                self.assertIsNone(self.seen)
+        outside = self.home / "outside"
+        outside.mkdir()
+        (outside / "file").write_text("private")
+        links = {"file": outside / "file", "up": "../outside/file", "folder": outside, "lost": "nowhere", "back": self.repo / "tool.py"}
+        for name, to in links.items():
+            (self.repo / name).symlink_to(to)
+        (self.repo / "deep/er").mkdir(parents=True)
+        (self.repo / "deep/er/link").symlink_to("../../../outside/file")
+        # In Git this folder is a link that leads out, so nothing may be written through it.
+        (self.repo / "way").symlink_to(outside)
+        self.git("add", "way")
+        self.git("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "Link")
+        (self.repo / "way").unlink()
+        (self.repo / "way").mkdir()
+        (self.repo / "way/new").write_text("x")
+        missing, leaves = "a carried name is missing or leads outside the project", "a carried link leads out of the copy"
+        cases = {"file": missing, "up": missing, "folder": missing, "folder/file": missing, "lost": missing, "none": missing,
+                 "way/new": missing, "back": leaves, "deep": leaves}
+        # Git has the first, the request holds the second and the last is named twice.
+        cases.update({name: "the copy already has a carried name" for name in ("tool.py", "new.py")})
+        for name, reason in cases.items():
+            with self.subTest(name):
+                self.refused(reason, "--carry", name)
+        (self.repo / ".env").write_text("PORT=1")
+        self.refused("the copy already has a carried name", "--carry", ".env", "--carry", ".env")
+        self.assertEqual([(p.name, p.read_text()) for p in outside.iterdir()], [("file", "private")])
+
+    def test_the_options_need_a_project(self):
+        for options in (["--setup", "true"], ["--carry", ".env"]):
+            done = subprocess.run([sys.executable, "-I", WORKER, "grok", "--allow-remote", *options],
+                                  input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stderr), (1, "--setup and --carry need --project\n"))
+
+
+def load_tests(loader, tests, pattern):
+    return together.suite(tests)
 
 
 if __name__ == "__main__":
