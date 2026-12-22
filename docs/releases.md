@@ -74,7 +74,7 @@ Select the exact filename above. Use a new directory for each download.
 ```sh
 set -eu
 repo=ashlrai/spool
-tag=v0.1.6
+tag=v0.1.7
 sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
 file="spool-$tag-aarch64-apple-darwin"
 bundle="spool-$tag.intoto.jsonl"
@@ -146,7 +146,7 @@ the next version must be newer. Set `pool` to the pool you use and stop
 all other active work before applying a change.
 
 ```sh
-tag=v0.1.6
+tag=v0.1.7
 pool=/absolute/path/to/pool.json
 spool upkeep self stage --kind cli --tag "$tag"
 spool --pool "$pool" upkeep self install --kind cli --tag "$tag"
@@ -270,7 +270,7 @@ the lockfiles and refresh missing caches from a trusted checkout before
 retrying. The installed copy and last successfully staged package stay in place.
 
 ```sh
-tag=v0.1.6
+tag=v0.1.7
 spool upkeep self build --kind desktop --tag "$tag"
 spool upkeep self status --kind desktop
 spool --pool "$pool" upkeep self install --kind desktop --tag "$tag" --source
