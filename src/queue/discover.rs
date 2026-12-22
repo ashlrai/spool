@@ -105,7 +105,14 @@ impl Template {
     }
 
     fn from_mission(source: &Path, base: &Path, mut mission: Mission) -> Result<Self> {
-        mission.root = base.join(&mission.root).canonicalize()?;
+        let root = base.join(&mission.root);
+        mission.root = root.canonicalize().with_context(|| {
+            format!(
+                "discovery mission {} cannot find root {}",
+                source.display(),
+                root.display()
+            )
+        })?;
         let files = mission.snapshot(base)?;
         ensure!(
             !mission.verify_hints.is_empty(),
