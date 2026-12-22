@@ -3,6 +3,7 @@
 //! a file or program are kept, beside the run's record, never what was said.
 use crate::{
     activity::{Call, MAX_RUNS, scan, trace as calls},
+    show::hides,
     spec::{Map, Mission, Pool, Resource, hash, read},
     store::{Record, now, past_run},
     vault,
@@ -102,7 +103,8 @@ impl Step {
             vault::scrub(t.as_bytes(), &mut out, secrets);
             String::from_utf8(out)
                 .ok()
-                .filter(|t| t.chars().count() <= 160 && !t.chars().any(char::is_control))
+                .filter(|t| t.chars().count() <= 160)
+                .filter(|t| !t.contains(|c: char| c.is_control() || hides(c)))
         });
         self.digest = self
             .digest

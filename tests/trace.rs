@@ -277,6 +277,21 @@ fn a_step_that_lasts_longer_than_any_call_is_not_kept() {
 }
 
 #[test]
+fn a_name_that_reorders_text_is_not_kept() {
+    let f = Factory::new();
+    f.steps(&[
+        json!(r#"{"n":1,"kind":"reading","at":0,"end":1,"target":"src/\u202esr.exe"}"#),
+        json!(r#"{"n":2,"kind":"reading","at":1,"end":2,"target":"src/\u05d0.rs"}"#),
+    ]);
+    f.work("app", "one");
+    let steps = f.call("one")["steps"].clone();
+    assert_eq!(steps.as_array().unwrap().len(), 2);
+    assert_eq!(steps[0]["target"], Value::Null);
+    // A name in a script that runs from right to left is an ordinary name.
+    assert_eq!(steps[1]["target"], "src/\u{5d0}.rs");
+}
+
+#[test]
 fn the_summary_says_where_time_went_and_what_was_done_again() {
     let f = Factory::new();
     let read = |n, at| step(n, "reading", at, at + 100, json!({"target":"src/a.rs"}));
