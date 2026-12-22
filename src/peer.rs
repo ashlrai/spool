@@ -309,20 +309,18 @@ fn process(
     if let Ok(receipt) = outcome
         && receipt.version == 1
     {
-        match receipt.status.as_str() {
-            "changed" if receipt.installed_sha256.is_none() && receipt.backup_sha256.is_none() => {
-                report.held("changed")
-            }
-            "unsafe" if receipt.installed_sha256.is_none() && receipt.backup_sha256.is_none() => {
-                report.held("unsafe")
-            }
-            op if op == success
-                && receipt.installed_sha256.as_ref() == Some(&report.worker_sha256)
-                && receipt.backup_sha256 == old =>
+        match (
+            receipt.status.as_str(),
+            receipt.installed_sha256.as_deref(),
+            receipt.backup_sha256.as_deref(),
+        ) {
+            ("changed", None, None) => report.held("changed"),
+            ("unsafe", None, None) => report.held("unsafe"),
+            (op, Some(sha), backup)
+                if op == success && sha == report.worker_sha256 && backup == old.as_deref() =>
             {
                 // Losing either response must not turn into a second write.
-                let readback = invoke(&report, false);
-                report.inspect(readback)?;
+                report.inspect(invoke(&report, false))?;
                 if report.status == "current" {
                     report.status = success;
                     report.backup_sha256 = old;
