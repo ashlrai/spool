@@ -1084,6 +1084,30 @@ fn a_failed_provider_scan_keeps_the_last_catalog() {
 
 #[cfg(unix)]
 #[test]
+fn new_account_readings_are_reported_when_they_cannot_be_saved() {
+    let p = Pool::new();
+    let devin = providers(p.now)["devin"].clone();
+    p.stub("ssh", &devin);
+    let refresh = ["providers", "--host", PEER, "--refresh"];
+    // A directory in its place keeps the reading from being written.
+    let path = p.cache("providers", PEER);
+    fs::create_dir_all(&path).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["devin"], devin);
+    assert!(peer.get("scan_failed").is_none());
+    let error = peer["cache_error"].as_str().unwrap();
+    assert!(error.contains("refresh again"), "{error}");
+    fs::remove_dir(&path).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["devin"], devin);
+    assert!(peer.get("cache_error").is_none());
+    assert!(path.is_file());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_account_reader_keeps_its_last_answer() {
     let p = Pool::new();
     let known = providers(p.now);
