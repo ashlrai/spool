@@ -327,7 +327,8 @@ impl Catalog {
         let sample = self.sources.get(&t.source)?.usable()?;
         let candidate = self.candidate(t);
         // Prefer the recommended concrete version if we have already tested
-        // it. During rollout keep only a still-listed, checked predecessor.
+        // it. During rollout keep only a still-listed, checked predecessor
+        // that the inventory has not moved to a channel nobody approved here.
         let passed = || {
             self.attempts
                 .get(id)
@@ -337,7 +338,10 @@ impl Catalog {
                 .filter(|a| {
                     a.status == "verified"
                         && a.model.starts_with(&t.prefix)
-                        && sample.models.iter().any(|m| m.id == a.model)
+                        && sample.models.iter().any(|m| {
+                            m.id == a.model
+                                && (m.channels.is_empty() || m.channels.contains(&t.channel))
+                        })
                 })
         };
         // Lost evidence revokes only its own attempt, not a proven predecessor.

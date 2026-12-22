@@ -368,6 +368,26 @@ fn lost_evidence_for_a_newer_model_keeps_its_proven_predecessor() {
 }
 
 #[test]
+fn a_checked_model_moved_to_another_channel_is_revoked() {
+    let f = Setup::new();
+    let first = f.run("models --refresh --qualify --live");
+    assert_eq!(first["tracks"]["worker"]["model"], "example-1", "{first}");
+    let rows = json!([
+        {"id":"example-2","channels":["stable"]},
+        {"id":"example-1","channels":["preview"]}
+    ]);
+    f.write("models", &rows.to_string());
+    let moved = f.run("models --refresh");
+    assert_eq!(moved["sources"]["lab"]["failed"], false, "{moved}");
+    assert_eq!(moved["tracks"]["worker"]["candidate"], "example-2");
+    assert!(moved["tracks"]["worker"]["model"].is_null(), "{moved}");
+    f.command("plan mission.json --live", 2);
+    assert_eq!(f.events().matches("call ").count(), 1);
+    let next = f.run("models --qualify --live");
+    assert_eq!(next["tracks"]["worker"]["model"], "example-2", "{next}");
+}
+
+#[test]
 fn no_inventory_name_can_select_fable_without_its_allowance() {
     let mut f = Setup::new();
     f.inventory("claude-fable-5", false);
