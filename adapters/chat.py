@@ -428,7 +428,11 @@ class Email:
 
     def open(self):
         self.leave(self.inbox())
-        self.outgoing().quit()
+        server = self.outgoing()
+        try:
+            server.quit()
+        except (smtplib.SMTPException, OSError):
+            server.close()
         return dict(name=self.tagged, link=f"mailto:{quote(self.tagged, safe='@+')}?subject=Spool",
                     chat=self.me)
 

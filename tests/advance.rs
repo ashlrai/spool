@@ -258,3 +258,20 @@ fn only_one_root_and_file_selection_can_cross_stages() {
     d.error(false);
     assert_eq!(d.run(&["status"])["jobs"], json!([]));
 }
+
+#[test]
+fn missing_mission_root_names_the_missing_path() {
+    let d = Example::new();
+    let mut mission = d.get("balance.json");
+    mission["root"] = json!("missing-root");
+    d.set("balance.json", mission);
+    let out = d
+        .cmd(&["advance", "plan.json", "--id", "fix"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("missing mission root"), "{stderr}");
+    assert!(stderr.contains("missing-root"), "{stderr}");
+}

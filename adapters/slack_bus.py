@@ -46,7 +46,10 @@ def decode(body):
         check(len(data) == len(items))
         return data
     check(len(body) <= LIMIT)
-    result = json.loads(body.decode("utf-8"), object_pairs_hook=unique)
+    try:
+        result = json.loads(body.decode("utf-8"), object_pairs_hook=unique)
+    except (UnicodeDecodeError, ValueError):
+        raise Hold("invalid_receipt")
     check(isinstance(result, dict))
     return result
 

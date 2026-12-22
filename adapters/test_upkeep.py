@@ -633,6 +633,18 @@ class UpkeepTests(unittest.TestCase):
                     response.read.assert_not_called()
                 http.return_value.close.assert_called_once()
 
+    def test_fetch_rejects_malformed_content_length(self):
+        source = ("downloads.claude.ai", "/fake.zip", "d" * 64)
+        for i, header in enumerate(["invalid", "", "-5", "10, 10", None]):
+            with self.subTest(header=header), patch.object(u.http.client, "HTTPSConnection") as http:
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.getheader.return_value = header
+                with self.assertRaisesRegex(u.Refusal, "unsupported_package"):
+                    u.fetch_package(source, self.root / f"malformed-{i}", u.time.monotonic() + 10)
+                response.read.assert_not_called()
+                http.return_value.close.assert_called_once()
+
     def test_rejects_archive_escape_or_writes_through_links(self):
         import zipfile
 

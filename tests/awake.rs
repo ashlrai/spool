@@ -17,12 +17,25 @@ shift 2
 case "$*" in
   *caffeinate*)
     [ -e "$SPOOL_FAKE/down" ] && exit 255
-    [ -e "$SPOOL_FAKE/plain" ] && { echo "Welcome to the peer"; exit 1; }
-    echo "Welcome to the peer"
-    echo held; touch "$SPOOL_FAKE/holding"; cat >/dev/null; touch "$SPOOL_FAKE/released";;
+    printf 'Welcome to the \377 peer\n'
+    [ -e "$SPOOL_FAKE/plain" ] && exit 1
+    PATH="$SPOOL_FAKE/linux:$PATH" sh -c "$*"
+    touch "$SPOOL_FAKE/released";;
   *) exec sh -c "$*";;
 esac
 "#;
+
+// The peer runs Linux, which may refuse to ignore the lid, or to block sleep.
+const INHIBIT: &str = r#"#!/bin/sh
+echo "$1" >> "$SPOOL_FAKE/asked"
+case "$1" in *lid*) exit 1;; esac
+[ -e "$SPOOL_FAKE/strict" ] && exit 1
+touch "$SPOOL_FAKE/holding"
+while [ "$1" != /bin/sh ]; do shift; done
+exec "$@"
+"#;
+
+const SLEEP: &str = "#!/bin/sh\ntouch \"$SPOOL_FAKE/lingered-$1\"\n";
 
 const WORKER: &str = r#"
 import json, sys, time
@@ -47,10 +60,17 @@ impl Shift {
         let shift = Self(tempfile::tempdir().unwrap());
         let root = shift.root();
         fs::create_dir(root.join("bin")).unwrap();
-        // The transport clears the environment, so the fake carries its own path.
-        let ssh = SSH.replace("$SPOOL_FAKE", root.to_str().unwrap());
-        fs::write(root.join("bin/ssh"), ssh).unwrap();
-        fs::set_permissions(root.join("bin/ssh"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::create_dir(root.join("linux")).unwrap();
+        for (name, text) in [
+            ("bin/ssh", SSH),
+            ("linux/systemd-inhibit", INHIBIT),
+            ("linux/sleep", SLEEP),
+        ] {
+            // The transport clears the environment, so each carries its own path.
+            let text = text.replace("$SPOOL_FAKE", root.to_str().unwrap());
+            fs::write(root.join(name), text).unwrap();
+            fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        }
         fs::write(root.join("worker.py"), WORKER).unwrap();
         fs::write(root.join("code"), "broken\n").unwrap();
         let command = json!(["python3", "-I", "-S", root.join("worker.py"), root]);
@@ -143,7 +163,12 @@ fn a_live_shift_holds_its_peers_and_releases_them_when_it_ends() {
     assert!(!shift.root().join("released").exists());
     shift.finish(work);
     shift.file("released");
+    assert!(!shift.root().join("lingered-600").exists());
     assert_eq!(shift.awake(), Value::Null);
+    assert_eq!(
+        fs::read_to_string(shift.root().join("asked")).unwrap(),
+        "--what=idle:sleep:handle-lid-switch\n--what=idle:sleep\n"
+    );
 }
 
 #[test]
@@ -167,6 +192,9 @@ fn a_killed_shift_cannot_leave_a_computer_awake() {
     }
     work.kill().unwrap();
     work.wait().unwrap();
+    // A peer cannot tell this from a short gap in the network, so it holds on
+    // for ten minutes and then lets go by itself.
+    shift.file("lingered-600");
     shift.file("released");
     for pid in local.lines() {
         shift.until("local release", || {
@@ -199,7 +227,11 @@ fn sleep_can_be_allowed_and_an_offline_shift_contacts_no_peer() {
 
 #[test]
 fn a_peer_that_cannot_stay_awake_is_reported_and_still_works() {
-    for (file, state) in [("down", "unreachable"), ("plain", "unsupported")] {
+    for (file, state) in [
+        ("down", "unreachable"),
+        ("plain", "unsupported"),
+        ("strict", "refused"),
+    ] {
         let shift = Shift::new();
         fs::write(shift.root().join(file), "").unwrap();
         let work = shift.work(&["--live"]);

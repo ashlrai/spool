@@ -611,3 +611,27 @@ time.sleep(10)
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(!work.join("escaped").exists());
 }
+
+#[test]
+fn in_flight_writing_reserves_its_judging_budget() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/other.py"), CODE).unwrap();
+    fs::write(
+        f.root().join("app/other_check.py"),
+        "from other import mean\nassert mean([1, 3]) == 2\n",
+    )
+    .unwrap();
+    f.commit("Second area");
+    f.program(json!({
+        "budget": 6,
+        "areas": [
+            {"id":"mean","files":["code_.py"],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]},
+            {"id":"other","files":["other.py"],"tests":["other_check.py"],"test":[PYTHON,"-B","other_check.py"]},
+        ],
+    }));
+    let pass = f.pass();
+    assert_eq!(pass["open"].as_array().unwrap().len(), 1);
+    let done = f.round();
+    assert_eq!(done["landed"], 1);
+    assert!(done["granted_units"].as_u64().unwrap() <= 6);
+}

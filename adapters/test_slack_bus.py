@@ -101,6 +101,11 @@ class SlackTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "channel_not_approved"):
                     bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"])
 
+    def test_malformed_json_or_utf8_bodies_hold_as_invalid_receipt(self):
+        for body in (b"", b"<html>error</html>", b'{"ok":', b"\xff"):
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.decode(body)
+
     def test_untrusted_service_bodies_never_enter_mail_or_trigger_redirects(self):
         with self.assertRaises(bus.Hold):
             bus.decode(b'{"ok":true,"ok":false}')

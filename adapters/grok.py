@@ -379,11 +379,12 @@ def public_reference(spec):
     require(
         data.get("private") is False
         and data.get("visibility") == "public"
+        and isinstance(data.get("full_name"), str)
         and data["full_name"].lower() == repo,
         "public_reference_unavailable",
     )
     revision = exchange(GITHUB, base + "/git/commits/" + commit)
-    require(revision["sha"] == commit, "public_reference_unavailable")
+    require(revision.get("sha") == commit, "public_reference_unavailable")
 
 
 def sync_directory(path):

@@ -507,12 +507,14 @@ def report(pool=False, expected=None):
     start = time.monotonic()
     preview = Scan(now - WEEK, start + 6)
     paths = ()
+    hostname = ""
     try:
+        hostname = socket.gethostname()
         paths = roots(pool)
         preview.run(paths)
     except (OSError, Unsafe, RuntimeError):
         preview.blocked = True
-    scope = [PLATFORM, socket.gethostname(), [str(path) for path in paths]]
+    scope = [PLATFORM, hostname, [str(path) for path in paths]]
     plan = digest([1, scope, sorted(preview.rows.items())])
     state = "preview"
     files = reclaimed = 0

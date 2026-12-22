@@ -253,7 +253,7 @@ def project(result, op, actor, scope, offset):
         ids = {a["id"] for a in members}
         require(len(ids) == len(members) and actor in ids)
         memories = [note(m, revision) for m in result["memories"]]
-        require(all(m["author"] in ids for m in memories))
+        require(len({m["id"] for m in memories}) == len(memories) and all(m["author"] in ids for m in memories))
         nxt = result["next_offset"]
         require((nxt is None and offset + len(memories) >= total) or
                 (number(nxt, offset + 1, total - 1) and nxt == offset + len(memories)))

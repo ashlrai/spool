@@ -145,6 +145,17 @@ class Fixture(unittest.TestCase):
         ] * 15))), self.assertRaisesRegex(hosted.Stop, "public_catalog"):
             hosted.public_case("unused", "alias-3", self.root, 1)
 
+    def test_malformed_pool_json_is_reported_as_invalid(self):
+        argv = ["hosted.py", "plan", "--pool", str(self.pool), "--spool", str(self.root / "spool"),
+                "--resource", RESOURCE, "--window", WINDOW, "--model", MODEL,
+                "--environment", ENV, "--challenge", "alias-3"]
+        for raw in (b"{", b"\xff"):
+            self.pool.write_bytes(raw)
+            out = io.StringIO()
+            with self.subTest(raw=raw), patch.object(sys, "argv", argv), redirect_stdout(out):
+                self.assertEqual(hosted.main(), 2)
+            self.assertEqual(json.loads(out.getvalue())["reason"], "invalid")
+
     def test_no_unreviewed_metadata_in_errors(self):
         for argv in (["inventory", "--environment", "PRIVATE"], ["inventory", "--model", "gpt-9-latest"],
                      ["worker", "--unexpected", "PRIVATE"], ["status", "--pool", str(self.pool),

@@ -479,7 +479,14 @@ def main():
                            require_complete=args.require_complete)
     wire = json.dumps(result, separators=(",", ":"))
     require(len(wire) + 1 <= 65536)
-    print(wire)
+    try:
+        print(wire, flush=True)
+    except OSError:
+        with suppress(OSError):
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            os.close(devnull)
+        sys.exit("No observation. Writing to standard output failed.")
 
 
 if __name__ == "__main__":

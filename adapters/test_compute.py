@@ -62,6 +62,14 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(row["disk_free_bytes"])
         self.assertNotIn("private", json.dumps(row))
 
+    def test_missing_home_directory_leaves_disk_unknown_without_failing_sample(self):
+        with patch.object(m.Path, "home", side_effect=RuntimeError("Can't determine home directory")):
+            row = sample(Fixture())
+        self.assertEqual(row["disk_pressure"], "unknown")
+        self.assertIsNone(row["disk_total_bytes"])
+        self.assertIsNone(row["disk_free_bytes"])
+        self.assertEqual(row["pressure"], "normal")
+
     def test_native_read_only_sample_matches_closed_public_shape(self):
         raw = Path(m.__file__).read_bytes()
         env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "PATH", "TEMP", "TMP") if k in os.environ}

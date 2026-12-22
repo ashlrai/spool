@@ -37,8 +37,10 @@ current checkout before applying it.
 Spool keeps a computer awake while agents work on it, and lets it sleep again
 as soon as they stop. A shift does this for the coordinator and for every SSH
 peer that its permissions allow it to use. Nothing is installed and no power
-setting changes. If Spool crashes, or the connection to a peer drops, that
-computer returns to its usual schedule by itself.
+setting changes. If Spool crashes, or a peer cannot be reached any more, that
+computer returns to its usual schedule by itself. A peer waits ten minutes
+first, so that a short gap in the network does not put it to sleep in the middle
+of a job.
 
 `spool queue status` lists each computer under `awake` while a shift runs.
 
@@ -51,8 +53,9 @@ computer returns to its usual schedule by itself.
 | `unsupported` | It has no supported way to stay awake |
 
 macOS uses `caffeinate`, Linux uses `systemd-inhibit` and Windows uses its
-own execution state. The screen may still turn off. A closed laptop lid, an
-empty battery or a company power policy can still put a computer to sleep.
+own execution state. The screen may still turn off. Linux ignores a closed lid
+where it lets Spool ask for that. Elsewhere a closed lid, an empty battery or a
+company power policy can still put a computer to sleep.
 Add `--allow-sleep` to any command to leave sleep alone.
 
 ## Run an overnight shift

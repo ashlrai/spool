@@ -184,7 +184,7 @@ class DevinCatalogTests(unittest.TestCase):
         )
 
     def test_unknown_cost_is_never_interpreted_as_free(self):
-        for tier in (None, False, "", "free", "Free ", "FREE", "Included", "No cost", "New"):
+        for tier in (None, False, "", "free", "Free ", "FREE", "Included", "No cost", "New", [], {}):
             report = devin.project(payload(family("swe", model(HIGH, tier))), "max")
             self.assertEqual(report["families"][0]["tiers"], {"unknown": [HIGH]})
             with self.assertRaises(ValueError):

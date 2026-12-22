@@ -747,6 +747,30 @@ print(json.dumps(%r))
         ):
             self.reject(bad, *CLAUDE)
 
+    def test_closed_stdout_is_an_error_without_shutdown_noise(self):
+        data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-S", FILTER, *CLAUDE],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self.env,
+        )
+        process.stdout.close()
+        process.stdin.write(json.dumps(data).encode())
+        process.stdin.close()
+        try:
+            code = process.wait(timeout=5)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        stderr = process.stderr.read()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(
+            stderr.strip(), b"No observation. Writing to standard output failed."
+        )
+
 
 def load_tests(loader, tests, pattern):
     return together.suite(tests)

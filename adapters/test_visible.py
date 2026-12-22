@@ -63,6 +63,16 @@ class VisibleTests(unittest.TestCase):
         self.child = self.spawn.return_value.__enter__.return_value
         self.child.wait.return_value = 0
         self.read = self.mock("visible.os.read", return_value=b"$12.34\n")
+        streams = {}
+
+        def read(fd, count):
+            key = self.spawn.call_count
+            if key not in streams:
+                streams[key] = self.read.return_value
+            data, streams[key] = streams[key][:count], streams[key][count:]
+            return data
+
+        self.read.side_effect = read
         self.clock = self.mock("visible.time.time", return_value=NOW)
         self.mock("visible.sys.platform", "darwin")
 
@@ -135,6 +145,10 @@ class VisibleTests(unittest.TestCase):
         ):
             self.read.return_value = (text + "\n").encode()
             self.observe(mode, expected)
+
+    def test_split_pipe_output_is_reassembled(self):
+        self.read.side_effect = [b"$12", b".34\n", b""]
+        self.observe(expected=246)
 
     def test_ambiguous_missing_private_or_invalid_output(self):
         # The automation returns empty for missing focus, changed URL,

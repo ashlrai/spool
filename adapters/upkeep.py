@@ -840,7 +840,9 @@ def fetch_package(source, output, deadline):
         conn.request("GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
         response = conn.getresponse()
         require(response.status == 200, "release_unavailable")
-        length = int(response.getheader("Content-Length", "0"))
+        header = response.getheader("Content-Length", "")
+        require(isinstance(header, str) and re.fullmatch("[0-9]{1,12}", header), "unsupported_package")
+        length = int(header)
         require(0 < length <= MAX_ARCHIVE, "unsupported_package")
         digest = hashlib.sha256()
         with output.open("xb") as package:

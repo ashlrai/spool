@@ -20,7 +20,7 @@ UINT, U64, SIZE = c.c_uint32, c.c_uint64, c.c_size_t
 def optional(fn, *args):
     try:
         return fn(*args)
-    except (OSError, LookupError, TypeError, ValueError, ArithmeticError, AttributeError, c.ArgumentError):
+    except (OSError, LookupError, TypeError, ValueError, ArithmeticError, AttributeError, RuntimeError, c.ArgumentError):
         return None
 
 

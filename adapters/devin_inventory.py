@@ -89,7 +89,8 @@ def project(raw, plan):
             if not visible:
                 hidden += 1
                 continue
-            price = PRICE.get(item.get("cost_tier"), "unknown")
+            cost = item.get("cost_tier")
+            price = PRICE.get(cost, "unknown") if isinstance(cost, str) else "unknown"
             tiers.setdefault(price, []).append(uid)
         if tiers:
             rows.append({"id": name, "tiers": tiers})

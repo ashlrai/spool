@@ -535,10 +535,14 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
         "lead.json"
     });
     let snapshot = if opts.resume {
-        ensure!(
-            dir.symlink_metadata()?.is_dir(),
-            "leader run directory replaced"
-        );
+        let meta = match dir.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                anyhow::bail!("leader run {id} not found");
+            }
+            Err(err) => return Err(err.into()),
+        };
+        ensure!(meta.is_dir(), "leader run directory replaced");
         let s: Snapshot = history::checkpoint(&snapshot_path)?;
         ensure!(
             assignment.is_none_or(|msg| msg == s.request.message
