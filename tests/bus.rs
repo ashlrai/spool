@@ -283,6 +283,33 @@ fn relay_keeps_provenance_once_without_acknowledging_or_dispatching_the_source()
 }
 
 #[test]
+fn relay_survives_a_clock_that_steps_back_after_the_reply_arrived() {
+    let s = Workspace::new();
+    let (scope, source) = s.relay_source();
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(&scope)
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let received = now() + 3600;
+    saved["messages"][&source]["at"] = json!(received);
+    fs::write(&state, saved.to_string()).unwrap();
+    let args = format!("bus --expect-pool {scope} relay --source {source} --agent qa");
+    let preview = s.ok(&args);
+    let confirm = format!("{args} --expect {}", preview["expect"].as_str().unwrap());
+    assert_eq!(s.ok(&confirm)["state"], "queued");
+    let inbox = s.ok("team inbox --agent qa");
+    assert_eq!(inbox["total"], 1);
+    assert_eq!(inbox["messages"][0]["text"], "PRIVATE_FROM_SLACK");
+    let kept: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let id = inbox["messages"][0]["id"].as_str().unwrap();
+    assert!(kept["messages"][id]["at"].as_u64().unwrap() >= received);
+    assert_eq!(s.ok(&confirm)["state"], "existing");
+    assert_eq!(s.ok("team inbox --agent qa")["total"], 1);
+}
+
+#[test]
 fn relay_rejects_reserved_names_and_damaged_source_or_copy() {
     let s = Workspace::new();
     let (scope, source) = s.relay_source();

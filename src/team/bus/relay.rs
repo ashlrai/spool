@@ -156,7 +156,8 @@ pub(super) fn run(
         let copy = Message {
             from: OPERATOR.into(),
             to: agent.into(),
-            at: now(),
+            // The clock may step back after the reply arrived.
+            at: now().max(r.original.at),
             acknowledged_at: None,
             reply_to: None,
             text: r.original.text.clone(),
