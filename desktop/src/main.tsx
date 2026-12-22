@@ -13,7 +13,7 @@ import { Sheets } from './Sheets'
 import { Customize } from './Customize'
 import { useLayout, type LayoutState } from './layout'
 import { Mode } from './Mode'
-import { Dot, IconButton, Kbd, Mark, Spin } from './ui'
+import { Dot, IconButton, Kbd, Mark, Spin, Workers } from './ui'
 import './style.css'
 
 const destinations:[Page,LucideIcon][]=[['overview',Boxes],['live',Activity],['queue',ListTodo],['agents',Users],['usage',Gauge],['changes',FileDiff],['analytics',ChartNoAxesCombined],['compute',Cpu],['models',Network],['integrations',Cable],['updates',RefreshCcwDot],['community',GitFork]]
@@ -24,7 +24,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
   const shown=nav.order.filter(id=>!nav.hidden.includes(id)||id===app.page)
   const q=app.snapshot?.queue
   return <nav className="rail" aria-label="Factory">
-    <div className="brand"><Mark size={28}/><strong><Wordmark/></strong></div>
+    <div className="brand"><Mark size={28}/><strong><Wordmark working={!!q?.consumer_active&&!!q.counts.running}/></strong></div>
     <button className="workspace" onClick={()=>app.open({type:'factory'})} aria-label="Switch factory" title={app.session?.file}>
       <Layers3 size={17}/><b>{app.session?displayName(app.session):'Open factory'}</b><ChevronsUpDown size={14}/></button>
     <button className="railLink command" aria-label="Search and commands" onClick={()=>app.open({type:'command'})}><Search size={17}/><span>Search</span><Kbd command>K</Kbd></button>
@@ -122,7 +122,7 @@ function Desktop(){
     window.addEventListener('keydown',keyboard);return()=>window.removeEventListener('keydown',keyboard)
   },[app,state])
   const message=app.error||app.notice
-  return <>
+  return <Workers.Provider value={app.snapshot?.workers??{}}>
     {app.loading?<Spin text="Opening Spool…"/>:!app.session?
       app.page==='community'?<main className="publicView"><button className="link" onClick={()=>app.navigate('overview')}>← Back to Spool</button><Community app={app}/></main>:<Welcome app={app}/>:
       <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+(state.layout.side==='left'?' leaderLeft':'')}
@@ -139,7 +139,7 @@ function Desktop(){
     {message&&!app.sheet&&<div className={'toast '+(app.error?'toastError':'')} role={app.error?'alert':'status'}>
       {app.error?<CircleHelp size={18}/>:<CircleCheck size={18}/>}<span>{message}</span>
       <IconButton icon={X} text="Dismiss" run={()=>app.tell('')}/></div>}
-  </>
+  </Workers.Provider>
 }
 
 createRoot(document.getElementById('root')!).render(<Desktop/>)

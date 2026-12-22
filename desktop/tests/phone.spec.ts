@@ -49,7 +49,7 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await shot(page,'phone-start')
   await page.getByRole('button',{name:'Until the queue is empty'}).click()
   await expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible({timeout:15_000})
-  await expect(page.getByLabel('Working now')).toContainText('Writing first-job')
+  await expect(page.getByLabel('Working now')).toContainText('first-job')
   await shot(page,'phone-working')
   await page.getByRole('button',{name:'Steer'}).click()
   const sheet=page.getByRole('dialog',{name:'first-job'})

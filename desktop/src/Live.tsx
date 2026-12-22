@@ -80,9 +80,8 @@ function NowCards({app,data}:{app:App;data:Activity}){
   const open=data.runs.flatMap(run=>run.calls.filter(c=>c.outcome==='working').map(c=>({run,c})))
   if(!open.length)return null
   return <div className="nowCards" aria-label="Working now">{open.map(({run,c})=><article key={run.run+c.step+c.worker}>
-    <WorkerMark id={c.worker} size={34}/>
-    <div><b>{workerName(c.worker)}</b><p>{c.role==='reader'?'Reviewing':'Writing'} {nameOf(run)}{c.step>1&&', attempt '+c.step}</p></div>
-    <time>{clock(app.now-c.start)}</time>
+    <WorkerMark id={c.worker} size={30}/>
+    <div><b>{workerName(c.worker)}<time>{clock(app.now-c.start)}</time></b><p>{c.role==='reader'&&'Reviewing '}{nameOf(run)}{c.step>1&&', attempt '+c.step}</p></div>
     {run.job&&<button className="btn" onClick={()=>openJob(app,run)}><Hand size={14}/>Steer</button>}
   </article>)}</div>
 }
@@ -108,18 +107,22 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
     const box=plot.current!.getBoundingClientRect(), mark=el.getBoundingClientRect()
     setTip({item,x:Math.min(box.width-120,Math.max(120,mark.left+mark.width/2-box.left)),y:mark.top-box.top})
   }
-  const middle=(worker:string)=>{const lane=lanes.find(l=>l.worker===worker);return lane&&lane.top+lane.height/2}
-  const moves=data.runs.flatMap(run=>run.marks.flatMap(m=>{
-    const a=m.kind==='handoff'&&m.from?middle(m.from):undefined, b=m.worker?middle(m.worker):undefined
-    return a!=null&&b!=null&&a!==b?[{key:run.run+m.at,at:x(m.at),a,b}]:[]
-  }))
+  // A line joins the two calls when a run moves to another writer.
+  const bars=lanes.flatMap(l=>l.items.map(item=>({item,top:l.top+PAD+item.row*ROW+2})))
+  const moves=data.runs.flatMap(run=>{
+    const calls=bars.filter(b=>b.item.run===run&&b.item.role==='writer').sort((a,b)=>a.item.start-b.item.start)
+    return calls.slice(1).flatMap((b,i)=>{
+      const a=calls[i]
+      return a.item.worker===b.item.worker?[]:[{key:run.run+b.item.start,path:'M'+x(a.item.end??now)+' '+(a.top+10)+'H'+x(b.item.start)+'V'+(b.top+(a.top<b.top?0:20))}]
+    })
+  })
   return <div className="lanes">
     <div className="laneNames">{lanes.map(l=><div key={l.worker} style={{height:l.height}}><WorkerLabel id={l.worker}/></div>)}</div>
     <div className="lanePlot" ref={plot} style={{height}} onPointerLeave={()=>setTip(undefined)}>
-      {ticks.map(t=><i className="tick" key={t} style={{left:x(t)+'%'}}/>)}
+      {ticks.filter(t=>x(t)>2).map(t=><i className="tick" key={t} style={{left:x(t)+'%'}}/>)}
       {lanes.map(l=><i className="rule" key={l.worker} style={{top:l.top+l.height}}/>)}
       <svg viewBox={'0 0 100 '+height} preserveAspectRatio="none" aria-hidden>{moves.map(m=>
-        <path key={m.key} d={'M'+m.at+' '+m.a+'V'+m.b} vectorEffect="non-scaling-stroke"/>)}</svg>
+        <path key={m.key} d={m.path} vectorEffect="non-scaling-stroke"/>)}</svg>
       {lanes.flatMap(l=>l.items.map(item=>{
         const from=x(item.start), to=item.end==null?100:x(item.end)
         return <button key={item.run.run+item.step+item.role} className={'call '+item.kind} disabled={!item.run.job}
@@ -134,7 +137,7 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
         <span>{time(tip.item.start)}{tip.item.notes>0&&', with '+(tip.item.notes===1?'your note':tip.item.notes+' notes')}</span>
       </div>}
     </div>
-    <div className="laneTimes"><span/>{<div>{ticks.filter(t=>x(t)<91).map(t=><time key={t} style={{left:x(t)+'%'}}>{time(t)}</time>)}<time className="nowTime">Now</time></div>}</div>
+    <div className="laneTimes"><span/>{<div>{ticks.filter(t=>x(t)>2&&x(t)<91).map(t=><time key={t} style={{left:x(t)+'%'}}>{time(t)}</time>)}<time className="nowTime">Now</time></div>}</div>
   </div>
 }
 

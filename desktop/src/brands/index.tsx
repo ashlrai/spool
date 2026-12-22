@@ -3,7 +3,7 @@ import { brandKey, brandTones } from './catalog'
 import './marks.css'
 
 export { brandKey }
-export { identityMark } from './catalog'
+export { identityMark, workerMarks } from './catalog'
 
 export function Brand({ id, size = 22 }: { id: string; size?: number }) {
   const key = brandKey(id)

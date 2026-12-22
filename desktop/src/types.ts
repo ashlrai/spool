@@ -25,7 +25,7 @@ export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
   target?:ExecutionTarget|null
-  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; probe:boolean; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
+  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; probe:boolean; tool?:string|null; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
   observation: null | {state:string; evidence:string; checked_at:number}; funding:Grant
 }
 export type Job = {

@@ -22,7 +22,7 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   await expect.poll(()=>existsSync(join(native.root,'holding'))).toBe(true)
 
   const card=page.getByLabel('Working now').locator('article')
-  await expect(card).toContainText('Writing held-job',{timeout:15_000})
+  await expect(card).toContainText('held-job',{timeout:15_000})
   await expect(page.getByRole('status').first()).toContainText('1 agent is working now')
   const bar=page.locator('.lanePlot .call.working')
   await expect(bar).toHaveCount(1)

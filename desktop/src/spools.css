@@ -31,8 +31,15 @@
 .unreadNote .spoolGauge {width:21px}
 .unreadNote b {font-weight:600;color:var(--text)}
 
-.wordmark {display:block;width:auto;fill:none;stroke:var(--ink);stroke-width:18;stroke-linecap:round;stroke-linejoin:round}
-.wordmark .reel {stroke:var(--brand)}
-.wordmark .reelFull {stroke:var(--brand);stroke-width:39}
+.wordmark {display:block;width:auto;overflow:visible;fill:none;stroke:var(--ink);stroke-width:26}
+.wordmark {--threadBack:var(--link-strong);--threadRun:var(--tint-edge)}
+:root[data-theme=dark] .wordmark {--threadRun:var(--ink)}
+.wordmark .threadFront {stroke:var(--brand)}
+.wordmark .threadBack {stroke:var(--threadBack)}
+/* The whole loop is 595 long and its front 374, so both parts move as one. */
+.wordmark .run {--at:374px;stroke:var(--threadRun);stroke-dasharray:80 515;animation:threadRun 4s linear infinite}
+.wordmark .run.front {--at:0px}
+@keyframes threadRun {from {stroke-dashoffset:var(--at)} to {stroke-dashoffset:calc(var(--at) - 595px)}}
+@media (prefers-reduced-motion:reduce) {.wordmark .run {display:none}}
 @media(max-width:680px){.shelves{gap:24px}.shelf>ul{flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){.spoolThread rect{transition:none}}

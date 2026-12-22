@@ -1,5 +1,5 @@
-import { Brand, brandKey } from './brands'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { Brand, brandKey, workerMarks } from './brands'
+import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, X, type LucideIcon } from 'lucide-react'
 import { absolute, agentColor, jobState, pretty, workerName, workerState } from './model'
 import type { Snapshot } from './types'
@@ -10,8 +10,13 @@ export function IconButton({text,icon:Icon,run,active=false,busy=false,disabled=
     {busy?<LoaderCircle className="spin" size={17}/>:<Icon size={17}/>}
   </button>
 }
+export const Workers=createContext<Snapshot['workers']>({})
+/** The tool a worker drives. Where there is room, its model's maker too. */
 export function WorkerMark({id,size=22}:{id:string;size?:number}){
-  return <Brand id={id} size={size}/>
+  const workers=useContext(Workers), worker=Object.hasOwn(workers,id)?workers[id]:undefined
+  const {tool,maker}=workerMarks(id,worker?.tool,worker?.model)
+  const mark=<Brand id={tool??id} size={size}/>
+  return maker&&size>20?<span className="workerMark" title={worker?.model??undefined}>{mark}<span><Brand id={maker} size={Math.round(size*.5)}/></span></span>:mark
 }
 export function ResourceName({id,children}:{id:string;children?:ReactNode}){
   const key=id==='google'?'gemini':id

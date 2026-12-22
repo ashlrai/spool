@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
-import { brandKey, brandTones, identityMark } from './catalog.ts'
+import { brandKey, brandTones, identityMark, workerMarks } from './catalog.ts'
 
 const folder = new URL('../../public/brands/', import.meta.url)
 const read = file => readFileSync(new URL(file, folder), 'utf8')
@@ -19,6 +19,22 @@ test('identity icons prefer the declared provider and only fall back to exact wo
   }
 })
 
+test('a worker shows the tool it drives and the maker of its model', () => {
+  const marks = (...args) => Object.values(workerMarks(...args))
+  assert.deepEqual(marks('claude', 'claude', 'claude-opus-5-6'), ['claude-code', 'anthropic'])
+  assert.deepEqual(marks('codex', 'codex', 'gpt-6.2'), ['codex', 'openai'])
+  assert.deepEqual(marks('agy', 'antigravity', 'gemini-4-neon-high'), ['antigravity', 'gemini'])
+  assert.deepEqual(marks('devin-air', 'devin', 'swe-2-1-high'), ['devin', null])
+  assert.deepEqual(marks('devin-air', 'devin', 'glm-5.3'), ['devin', 'zai'])
+  assert.deepEqual(marks('mine', 'custom', 'unheard-of'), [null, null])
+})
+
+test('the name in the app is drawn from the brand file', () => {
+  const file = readFileSync(new URL('../../../brand/spool-wordmark.svg', import.meta.url), 'utf8')
+  const app = readFileSync(new URL('../Spools.tsx', import.meta.url), 'utf8')
+  for (const [, path] of file.matchAll(/ d="(M(?:49|242)[^"]+)"/g)) assert.ok(app.includes(path), path)
+})
+
 test('names, workers, models and usage windows share an explicit brand catalog', () => {
   const examples = {
     spool: ['SPOOL', 'Spool Desktop'],
@@ -26,8 +42,8 @@ test('names, workers, models and usage windows share an explicit brand catalog',
     openai: ['GPT-6.2-sol', 'OpenAI credits', 'openai-grant', 'o4-mini', 'ChatGPT Desktop',
       'Skydive', 'ChatGPT · Skydive', 'OpenAI Dot', 'Dot', 'dots'],
     codex: ['codex-primary', 'codex-secondary', 'mini-codex', 'Codex Dual', 'OpenAI · Codex'],
-    anthropic: ['Anthropic credits', 'anthropic-grant'],
-    claude: ['Claude Opus 5.6', 'claude-week', 'studio-claude', 'duet-day', 'fable', 'haiku',
+    anthropic: ['Anthropic credits', 'anthropic-grant', 'Claude Opus 5.6', 'claude-sonnet-5-6', 'fable', 'haiku'],
+    claude: ['claude-week', 'studio-claude', 'duet-day',
       'Claude Duet', 'ClaudeDuet', 'Anthropic Duet'],
     'claude-code': ['Claude Code', 'claude-cli-dual', 'Anthropic Claude Code'],
     gemini: ['gemini-4-neon-low', 'neon-low', 'google-short', 'Google · weekly', 'Google AI Ultra', 'Google Ultra'],

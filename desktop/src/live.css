@@ -1,10 +1,10 @@
-.nowCards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
-.nowCards article{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:4px 12px;padding:14px 16px;border-radius:12px;background:var(--paper);border:1px solid var(--brand);box-shadow:0 0 0 3px var(--tint)}
-.nowCards article>div{min-width:0}
-.nowCards b{color:var(--ink);font-size:14px}
+.nowCards{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:9px}
+.nowCards article{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:2px 11px;padding:10px 12px;border-radius:11px;background:var(--paper);border:1px solid var(--edge)}
+.nowCards article>div{min-width:0}.nowCards article>div b{display:flex;justify-content:space-between;gap:8px}
+.nowCards b{color:var(--ink);font-size:13.5px;font-weight:600}
 .nowCards p{font-size:12.5px;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.nowCards time{font-size:20px;font-weight:620;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--ink)}
-.nowCards .btn{grid-column:2/-1;justify-self:start;margin-top:6px}
+.nowCards time{font-weight:600;font-variant-numeric:tabular-nums;color:var(--brand)}
+.nowCards .btn{padding-inline:9px}
 .lanePanel{border:1px solid var(--rule);border-radius:12px;background:var(--paper)}
 .lanes{display:grid;grid-template-columns:minmax(112px,190px) 1fr;padding-right:18px}
 .laneNames>div{display:flex;align-items:center;padding:0 14px;border-bottom:1px solid var(--rule);min-width:0;font-size:13px}

@@ -13,7 +13,7 @@ export const brandTones = {
   grok: 'mono',
   grokbot: 'mono',
   xai: 'mono',
-  devin: 'color',
+  devin: 'mono',
   zai: 'mono',
   ollama: 'mono',
   lmstudio: 'mono',
@@ -102,7 +102,7 @@ const aliases: Record<string, Key> = {
   'anthropic-claude': 'claude', 'anthropic-claude-code': 'claude-code',
   'claude-cli': 'claude-code', claudecode: 'claude-code',
   duet: 'claude', claudeduet: 'claude', 'anthropic-duet': 'claude',
-  fable: 'claude', opus: 'claude', sonnet: 'claude', haiku: 'claude',
+  fable: 'anthropic', opus: 'anthropic', sonnet: 'anthropic', haiku: 'anthropic',
   agy: 'antigravity', 'google-antigravity': 'antigravity',
   'google-ai-ultra-antigravity': 'antigravity', 'google-ultra-antigravity': 'antigravity',
   'google-gemini': 'gemini', 'google-gemini-cli': 'gemini-cli',
@@ -132,6 +132,14 @@ const aliases: Record<string, Key> = {
   postgresql: 'postgres', 'mongo-db': 'mongodb', 'cloud-flare': 'cloudflare',
 }
 
+/** The mark of the tool a worker drives, and of the model inside it. */
+export function workerMarks(id: string, provider?: string | null, model?: string | null) {
+  const key = identityMark(provider, id) ?? brandKey(id)
+  const tool = key === 'claude' && provider ? 'claude-code' : key
+  const maker = brandKey(model ?? '')
+  return { tool, maker: maker === tool ? null : maker }
+}
+
 // Match whole names before prefixes, so Claude Code and GitHub Copilot keep
 // their own marks. The extra suffixes cover profiles, quotas and model IDs.
 const names = new Map<string, Key>(Object.entries(aliases))
@@ -157,6 +165,8 @@ export function brandKey(id: string): Key | null {
   if (/^mini-max(?:-|$)/.test(label)) return 'minimax'
   const value = label.replace(/^(?:mini|studio|here|peer-\d+|mlx-community)-/, '')
   if (/^swe-[0-9]/.test(value)) return 'devin'
+  // A tool has its own mark. A model shows who makes it.
+  if (/^claude-(?:fable|opus|sonnet|haiku|\d)/.test(value)) return 'anthropic'
   if (/^qwen\d/.test(value) || value.endsWith('-qwen')) return 'qwen'
   if (/^llama\d/.test(value)) return 'meta'
   if (/^gemma\d/.test(value)) return 'gemma'

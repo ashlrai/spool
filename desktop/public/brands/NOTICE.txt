@@ -36,7 +36,6 @@ icons display in black or white according to the application theme.
   codex.svg               icons/codex-color.svg
   cursor.svg              icons/cursor.svg
   deepseek.svg            icons/deepseek-color.svg
-  devin.svg               icons/devin-color.svg
   exa.svg                 icons/exa-color.svg
   figma.svg               icons/figma-color.svg
   firecrawl.svg           icons/firecrawl-color.svg
@@ -128,6 +127,10 @@ Project         https://github.com/gilbarbara/logos
 License         CC0 1.0 Universal
                 https://creativecommons.org/publicdomain/zero/1.0/
                 https://github.com/gilbarbara/logos/blob/main/LICENSE.txt
+
+Drawn from the owner's own icon
+
+  devin.svg               Traced from the application icon of Devin Desktop 3.17.27
 
 Brand references
 

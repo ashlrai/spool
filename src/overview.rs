@@ -45,6 +45,12 @@ fn count(queue: &Value, key: &str) -> u64 {
 
 // Keep actions advisory. No bulk retry or settlement can be inferred from
 // aggregate counts, and a supervisor never starts from the status command.
+/// The part of a command that follows another, such as the model it names.
+fn argument(command: &[String], after: impl Fn(&str) -> bool) -> Option<&str> {
+    let at = command.iter().position(|a| after(a))?;
+    command.get(at + 1).map(String::as_str)
+}
+
 fn guidance(
     q: &Value,
     routes: usize,
@@ -190,7 +196,9 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                 "observation":row["observation"],"funding":row["funding"],"windows":windows,"remote":r.host.is_some(),
                 "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":g.slots,
                 "probe":r.probe,"context_bytes":r.input_limit(),"units":r.units,
-                "model":r.follow.as_ref().and_then(|t| t.active.as_ref()).map(|a| &a.model),
+                "tool":argument(&r.command, |a| a.ends_with("worker.py")),
+                "model":r.follow.as_ref().and_then(|t| t.active.as_ref()).map(|a| a.model.as_str())
+                    .or_else(|| argument(&r.command, |a| a == "--model")),
                 "channel":r.follow.as_ref().map(|t| &t.channel)
             }),
         );

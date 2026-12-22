@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, useId, type ReactNode } from 'react'
 import { brandKey } from './brands'
 import { absolute, elapsed, meterName, percent, readingNote, sortedWindows, until, usedPercent } from './model'
 import type { Snapshot } from './types'
@@ -21,11 +21,21 @@ export function SpoolGauge({left}:{left:number|null}){
   </svg>
 }
 
-export function Wordmark({height=27}:{height?:number}){
-  return <svg className="wordmark" viewBox="8 2 460 206" height={height} role="img" aria-label="Spool">
-    <path d="M84 58H42a18.5 18.5 0 0 0-7.6 35.4l34 14.4A17.7 17.7 0 0 1 61 142H19M124 58V196M456 14V142"/>
-    <circle cx="166" cy="100" r="42"/>
-    <circle className="reelFull" cx="276" cy="100" r="31.5"/><circle className="reel" cx="386" cy="100" r="42"/>
+// The drawing of brand/spool-wordmark.svg. The thread moves along itself
+// only while agents work.
+const FRONT='M242 63A39 39 0 1 0 274.36 123.77L303.64 80.23A39 39 0 1 1 336 141'
+export function Wordmark({height=27,working=false}:{height?:number;working?:boolean}){
+  const mask=useId()
+  return <svg className={'wordmark'+(working?' working':'')} viewBox="0 0 427 204" height={height} role="img" aria-label="Spool">
+    <path strokeWidth="24" d="M49.58 74.2A19.5 19.5 0 1 0 25.48 100.05L37.52 103.95A19.5 19.5 0 1 1 13.42 129.8"/>
+    <circle cx="127" cy="102" r="39"/>
+    <path d="M88 53V204M414 9V151"/>
+    <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="999" height="999">
+      <path fill="#fff" stroke="none" d="M0 0h999v999H0Z"/><path stroke="#000" strokeWidth="35" d={FRONT}/></mask>
+    <g className="threadBack" mask={`url(#${mask})`}><path d="M242 63A39 39 0 0 1 274.36 80.23L303.64 123.77A39 39 0 0 0 336 141"/>
+      {working&&<path className="run" d="M336 141A39 39 0 0 1 303.64 123.77L274.36 80.23A39 39 0 0 0 242 63"/>}</g>
+    <path className="threadFront" d={FRONT}/>
+    {working&&<path className="run front" d={FRONT}/>}
   </svg>
 }
 
