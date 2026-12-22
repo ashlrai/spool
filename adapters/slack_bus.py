@@ -7,6 +7,7 @@ entire workspace nor turns service replies into model or command requests.
 import argparse
 from email.utils import format_datetime, parsedate_to_datetime
 import hashlib
+import html
 import http.client
 import json
 import os
@@ -219,6 +220,9 @@ def proof(packet, row, reply=False):
           and row.get("subtype") in (None, "bot_message")
           and not row.get("files") and not row.get("attachments"))
     message = row.get("text")
+    # Slack returns &, < and > as entities. Only our own exact text is restored.
+    if not reply and message == html.escape(packet["text"], quote=False):
+        message = packet["text"]
     check(isinstance(message, str) and message.strip() and len(message.encode("utf8")) <= 4096)
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
@@ -242,14 +246,15 @@ def proof(packet, row, reply=False):
 def publish(local, token, msg, digest, sender):
     preview = local.call("preview", msg)
     check(preview["expect"] == digest, "preview_changed")
-    check(len(preview["text"]) <= 4000, "message_too_long")
+    text = html.escape(preview["text"], quote=False)
+    check(len(text) <= 4000, "message_too_long")
     user, floor = connected(token, preview["workspace"], preview["target"], posting=True)
     check(user == sender, "different_sender")
     # From here on no error permits a second post. Recovery uses a readback.
     packet = local.call("claim", msg, digest, sender_sha256=sender_key(preview, user), service_time=floor)
     check(packet == preview, "preview_changed")
     body = {
-        "channel": packet["target"], "text": packet["text"], "mrkdwn": False,
+        "channel": packet["target"], "text": text, "mrkdwn": False,
         "parse": "none", "unfurl_links": False, "unfurl_media": False,
     }
     if packet.get("thread") is not None:
