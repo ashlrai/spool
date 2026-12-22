@@ -97,6 +97,19 @@ class PeerSetupTests(unittest.TestCase):
             self.call("unsafe", sha=sha)
         self.assertEqual(list(self.home.iterdir()), [])
 
+    def test_home_may_end_with_a_slash_but_must_be_a_plain_absolute_path(self):
+        home = str(self.home)
+        for value in ("", "/", "//", "relative/", "/" + home, home + "/../"):
+            with patch.dict(os.environ, {"HOME": value}):
+                self.call("unsafe")
+                self.call("unsafe", "absent", PAYLOAD)
+        self.assertEqual(list(self.home.iterdir()), [])
+        with patch.dict(os.environ, {"HOME": home + "/"}):
+            self.call("missing")
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+            self.call("current", current=AFTER)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_directory_guards_and_lock(self):
         import fcntl
         self.folder.symlink_to(self.home)
