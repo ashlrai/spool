@@ -1202,3 +1202,26 @@ fn a_missing_mailbox_keeps_inflight_results_and_names_the_rest() {
     assert!(!f.path("c.started").exists(), "{out}");
     assert_eq!(f.events("calls"), ["a", "b"]);
 }
+
+#[test]
+fn stale_team_revision_reports_current_revision_and_status_command() {
+    let f = Fixture::new();
+    f.init();
+    let stale = f.ok(&["status"])["revision"].to_string();
+    f.send("note", "operator", "a", None);
+    let current = f.ok(&["status"])["revision"].to_string();
+    assert_ne!(stale, current);
+    for args in [
+        vec!["sharing", "local", "--revision", &stale],
+        vec!["add-client", "--id", "desk", "--revision", &stale],
+    ] {
+        let out = f.child(&args, None).wait_with_output().unwrap();
+        let message = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, false);
+        assert!(
+            message.contains(&format!("revision {current}")),
+            "{message}"
+        );
+        assert!(message.contains("spool team status"), "{message}");
+    }
+}
