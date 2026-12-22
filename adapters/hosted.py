@@ -365,6 +365,11 @@ def plan(args, cwd, deadline):
     expiry = args.expires_at if args.expires_at is not None else now + 3600
     require(now < expiry <= now + 86400, "expired_review")
     require(Path(args.spool).is_absolute(), "spool_path")
+    if args.operation == "worker":
+        # Without a review no worker can be ready. Do not start CLIs or hash
+        # binaries to say so. The receipt itself is checked in authorize.
+        receipt = location(args.pool) / (args.expect_plan + ".review.json")
+        require(os.path.lexists(receipt), "review_required")
     spool = executable(args.spool)
     binary = codex_binary()
     require(describe("codex", binary, cwd, deadline)["supported"], "unsupported_codex")

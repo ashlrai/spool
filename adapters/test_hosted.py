@@ -397,6 +397,28 @@ class Fixture(unittest.TestCase):
                 receipt.unlink()
             self.assertEqual(build.call_count, 1)
 
+    def test_unreviewed_plan_is_not_rebuilt_by_probes(self):
+        args = SimpleNamespace(**dict(vars(self.args), operation="worker", probe=True, live=True,
+                                      isolated_environment=True, spool=str(self.root / "spool"),
+                                      expires_at=int(hosted.time.time()) + 3600))
+        case = dict(id="alias-3", prompt="public")
+        with patch.object(hosted, "executable", return_value=self.pool), \
+                patch.object(hosted, "codex_binary", return_value=self.pool), \
+                patch.object(hosted, "describe", return_value=dict(supported=True)) as describe, \
+                patch.object(hosted, "public_case", return_value=case) as catalog, \
+                patch.object(hosted, "fingerprint", return_value=self.key) as fingerprint:
+            for _ in range(3):
+                with self.assertRaisesRegex(hosted.Stop, "review_required"):
+                    hosted.worker(args, self.root)
+            self.assertEqual([m.call_count for m in (describe, catalog, fingerprint)], [0, 0, 0])
+            root = hosted.location(args.pool)
+            root.mkdir(mode=0o700)
+            hosted.once(root / (self.key + ".review.json"), {})
+            # A receipt lets the plan be rebuilt. This one has another key.
+            with self.assertRaisesRegex(hosted.Stop, "review_required"):
+                hosted.worker(args, self.root)
+            self.assertEqual(describe.call_count, 1)
+
     def test_missing_git_is_found_before_the_plan_is_spent(self):
         _, _, meter_key = hosted.meter(self.args, self.config)
         preview = dict(meter_sha256=meter_key, prompt="public", codex_sha256=self.key, spool_sha256=self.key,
