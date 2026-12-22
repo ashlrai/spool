@@ -1,6 +1,12 @@
 use super::*;
 use std::{cmp::Reverse, collections::BTreeSet};
 
+pub(super) enum Audience {
+    Worker,
+    Leader,
+    FocusedLeader,
+}
+
 pub(super) struct Contribution {
     pub id: String,
     pub author: String,
@@ -207,12 +213,25 @@ impl Team {
 
     // Rank the whole active collection first, then fit complete records.
     // Freezing this projection in the leader input also freezes its provenance.
-    fn leader_packet(&self, query: &str, at: u64, limit: usize, leader: bool) -> Result<Value> {
+    pub(super) fn leader_packet(
+        &self,
+        query: &str,
+        at: u64,
+        limit: usize,
+        audience: Audience,
+    ) -> Result<Value> {
+        let leader = !matches!(audience, Audience::Worker);
         let notes = self.ranked(query, at);
         let mut pending = if leader { self.pending(LEADER) } else { vec![] };
         pending.retain(|(_, m)| m.relay.is_none());
-        let mut packet = json!({"revision":self.revision,"members":self.agents.len(),
+        let mut packet = json!({"members":self.agents.len(),
             "active_memories":notes.len(),"pending":pending.len(),"memories":[],"handoffs":[]});
+        if matches!(audience, Audience::FocusedLeader) {
+            // One reviewed message travels in request.json. No incidental mail.
+            pending.clear();
+        } else {
+            packet["revision"] = json!(self.revision);
+        }
         if leader && let Some(network) = bus::briefing(self, query, at)? {
             packet["network"] = network;
         }
@@ -239,6 +258,13 @@ impl Team {
         }
         Ok(packet)
     }
+
+    pub(super) fn shares_with(&self, writers: &[String]) -> bool {
+        self.share_all
+            && writers
+                .iter()
+                .all(|id| self.agents.values().any(|a| a.worker.as_ref() == Some(id)))
+    }
 }
 
 pub(crate) fn for_leader(
@@ -251,15 +277,14 @@ pub(crate) fn for_leader(
     let Some(team) = load(pool, state)? else {
         return Ok(None);
     };
-    if !team.share_all {
-        return Ok(None);
-    }
     // No cross-pool routing or newly added writer gets a private snapshot.
-    if !writers
-        .iter()
-        .all(|id| team.agents.values().any(|a| a.worker.as_ref() == Some(id)))
-    {
+    if !team.shares_with(writers) {
         return Ok(None);
     }
-    Ok(Some(team.leader_packet(query, now(), 6144, leader)?))
+    let audience = if leader {
+        Audience::Leader
+    } else {
+        Audience::Worker
+    };
+    Ok(Some(team.leader_packet(query, now(), 6144, audience)?))
 }

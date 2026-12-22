@@ -7,18 +7,18 @@ import {
 } from 'lucide-react'
 import type { App } from './useSpool'
 import type { TopologyEdge, TopologyNode, TopologyReport, Worker } from './types'
-import { absolute, agentColor, currentJobs, elapsed, formatNum, nextStatus, percent, pretty, until, workerName, workerState } from './model'
+import { absolute, agentColor, currentJobs, elapsed, formatNum, nextStatus, percent, pretty, targetLabel, until, workerName, workerState } from './model'
 import { Dot, Empty, IconButton, Mark, Spin, WorkerMark } from './ui'
 import './topology.css'
 
 type Group = {id:string; title:string; offset:number; workers:[string,Worker][]}
-type Route = 'machine'|'account'
+type Route = 'host'|'group'
 
 function groups(workers:Record<string,Worker>,mode:Route){
   const byId=new Map<string,Group>()
   for(const entry of Object.entries(workers)){
     const w=entry[1]
-    const id=mode==='machine'?(w.peer||''):w.group
+    const id=mode==='host'?(w.peer||''):w.group
     if(!byId.has(id))byId.set(id,{id,title:id||'This computer',offset:0,workers:[]})
     byId.get(id)!.workers.push(entry)
   }
@@ -39,7 +39,7 @@ function bend(x:number,y:number,x2:number,y2:number){
 }
 export function Topology({app}:{app:App}){
   const s=app.snapshot!
-  const [mode,setMode]=useState<Route>('machine')
+  const [mode,setMode]=useState<Route>('host')
   const [expanded,setExpanded]=useState(false)
   const gradient=useId().replace(/[^a-z\d]/gi,'')
   const {rows,height}=groups(s.workers,mode)
@@ -56,8 +56,8 @@ export function Topology({app}:{app:App}){
   return <section className={'chartPanel'+(expanded?' expanded':'')} aria-label="Fleet topology">
     <div className="chartTools">
       <div className="segmented" aria-label="Group workers by">
-        <button aria-pressed={mode==='machine'} onClick={()=>setMode('machine')}><Laptop size={14}/>Machines</button>
-        <button aria-pressed={mode==='account'} onClick={()=>setMode('account')}><Boxes size={14}/>Accounts</button>
+        <button aria-pressed={mode==='host'} onClick={()=>setMode('host')}><Laptop size={14}/>Launch hosts</button>
+        <button aria-pressed={mode==='group'} onClick={()=>setMode('group')}><Boxes size={14}/>Groups</button>
       </div>
       <div className="chartNote"><Dot tone="blue"/>{running.length} running <span className="sep"/> {s.queue.counts.queued??0} queued</div>
       {height>435&&<IconButton icon={expanded?Minus:Plus} text={expanded?'Collapse fleet':'Expand fleet'} run={()=>setExpanded(!expanded)}/>}
@@ -83,16 +83,21 @@ export function Topology({app}:{app:App}){
           <strong>Spool</strong><small>{nextStatus(s)}</small>
         </button>
         {rows.map(g=>{
-          const Icon=mode==='account'?CircleGauge:g.id?Server:Laptop
+          const Icon=mode==='group'?CircleGauge:g.id?Server:Laptop
+          const group=mode==='group'?s.groups[g.id]:null
           return <div key={g.id}>
             <button className="node hostNode" style={{top:middle(g)}} onClick={()=>{app.navigate('agents');app.setQuery(g.id||'this computer')}}>
-              {mode==='account'&&brandKey(g.id)?<Brand id={g.id}/>:<Icon size={18}/>}<span><b>{g.title}</b><small>{g.workers.length} {g.workers.length===1?'agent':'agents'}</small></span>
+              {mode==='group'&&brandKey(g.id)?<Brand id={g.id}/>:<Icon size={18}/>}
+              <span><b>{g.title}</b><small>{group?group.active+' / '+group.slots+' slots in use':
+                g.workers.length+(g.workers.length===1?' worker':' workers')}</small></span>
             </button>
             {g.workers.map(([id,w],i)=>{
               const state=workerState(s,id,w)
+              const target=w.target&&targetLabel(w.target)
               return <button key={id} style={{top:pos(g,i)}} className={'node workerNode '+(busy(id)?'liveNode':'')}
-                onClick={()=>show(id)} title={w.blocked??'Inspect '+workerName(id)}>
-                <WorkerMark id={id} size={17}/><b>{workerName(id)}</b>
+                onClick={()=>show(id)} title={[workerName(id),target,w.blocked].filter(Boolean).join(' · ')}>
+                <WorkerMark id={id} size={17}/>
+                <span className="workerName"><b>{workerName(id)}</b>{target&&<small>{target}</small>}</span>
                 <span className={'microState '+agentColor(state)}><Dot tone={agentColor(state)}/>{state}</span><ChevronRight size={13}/>
               </button>
             })}

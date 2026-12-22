@@ -28,7 +28,12 @@ copy of the engine. React edits reload in the running dev window.
 - **Try offline** runs a bundled challenge and an independent check.
   It needs no provider account.
 - **Join the project** opens the [public challenges](../examples/community/README.md).
-  Review the portable result before sharing it.
+  Copy a prompt to your own assistant or run a local example. Use **Check a case**
+  to replay a returned JSON file without opening a pool. Review the numbers
+  and choose **Save JSON** for a portable record. For open cases, **Save
+  contribution patch** uses Git to create a one-line change. [Check it against
+  the current checkout](../examples/community/README.md#send-a-one-line-change)
+  before sharing. Both actions require a new filename. Nothing is uploaded.
 - **Create a factory** prepares a pool with selected tools. Check local
   [sign-ins](../docs/access.md), billing and limits before live use.
 - **Open pool** attaches to an existing `pool.json`. Choose a private

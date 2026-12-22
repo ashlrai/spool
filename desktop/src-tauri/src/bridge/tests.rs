@@ -1,4 +1,5 @@
 use super::*;
+use crate::requests::CaseFormat;
 use std::fs;
 
 fn request(data: Value) -> Request {
@@ -10,6 +11,10 @@ fn requests_do_not_accept_paths_or_commands() {
     for data in [
         json!({"op":"run","args":["hello"]}),
         json!({"op":"choose","path":"/untrusted"}),
+        json!({"op":"checkCase","path":"untrusted.json"}),
+        json!({"op":"saveCheckedCase","caseSha256":"a".repeat(64),"format":"json","path":"out.json"}),
+        json!({"op":"saveCheckedCase","caseSha256":"a".repeat(64),"format":"json","values":[1,2,3,4]}),
+        json!({"op":"saveCheckedCase","caseSha256":"a".repeat(64),"format":"--out"}),
         json!({"op":"submit","id":"abc","priority":1,"draft":"abc","mission":"other"}),
         json!({"op":"control","action":"settle","id":"test"}),
         json!({"op":"settings","access":{"trusted":true,"autoRefresh":true,"allIn":true,"rolling":[],"allow":["api"]}}),
@@ -404,7 +409,12 @@ fn offline_challenge_and_relaunch_use_the_same_checked_evidence() -> Result<()> 
     let app = setup(root.path())?;
     assert!(app.handle("", Request::Bootstrap {})?.is_null());
     let challenges = app.handle("", Request::Catalog {})?;
-    let challenge = challenges["challenges"][0]["id"].as_str().unwrap();
+    let entries = challenges["challenges"].as_array().unwrap();
+    let selected = entries
+        .iter()
+        .find(|row| row["status"] == "open")
+        .unwrap_or(&entries[0]);
+    let challenge = selected["id"].as_str().unwrap();
     let ws = app.handle(
         "",
         Request::Practice {
@@ -431,6 +441,30 @@ fn offline_challenge_and_relaunch_use_the_same_checked_evidence() -> Result<()> 
     );
     let entry = app.handle(token, Request::Export { id: id.clone() })?;
     assert_eq!(entry["challenge"], challenge);
+    let workspace = app.selected()?.unwrap();
+    let dest = root.path().join("queued.json");
+    app.artifact(&workspace, &id, Artifact::Contribution, |_| {
+        Some(dest.clone())
+    })?;
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(dest)?)?, entry);
+    if selected["status"] == "open" {
+        let patch = root.path().join("contribution.patch");
+        app.artifact(&workspace, &id, Artifact::ContributionPatch, |_| {
+            Some(patch.clone())
+        })?;
+        assert!(
+            fs::read_to_string(patch)?.starts_with("diff --git a/examples/community/cases.json ")
+        );
+    }
+    // Queue receipts must still be exported from the trusted workspace.
+    assert!(
+        app.save_case(
+            entry["case_sha256"].as_str().unwrap(),
+            CaseFormat::Json,
+            |_| unreachable!()
+        )
+        .is_err()
+    );
     assert!(
         app.handle(token, Request::Patch { id: id.clone() })?["patch"]
             .as_str()
@@ -597,6 +631,290 @@ fn a_team_mission_uses_the_selected_file_and_pinned_queue_path_only() -> Result<
             "path":path
         }))
         .is_err()
+    );
+    Ok(())
+}
+
+fn open_demo(app: &Bridge) -> Result<Option<Value>> {
+    let catalog = app.handle("", Request::Catalog {})?;
+    let Some(row) = catalog["challenges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["status"] == "open")
+    else {
+        return Ok(None);
+    };
+    app.handle("", request(json!({"op":"demo","challenge":row["id"]})))
+        .map(Some)
+}
+
+#[test]
+fn public_demo_exports_a_checked_patch_without_a_workspace() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let Some(record) = open_demo(&app)? else {
+        return Ok(());
+    };
+    let id = record["challenge"].as_str().unwrap();
+    let hash = record["case_sha256"].as_str().unwrap();
+    let folder = root.path().join("test cases");
+    fs::create_dir(&folder)?;
+    let patch = folder.join(format!("case-{id}.patch"));
+    app.case_save_dir = Some(folder);
+    let receipt = app.handle(
+        "",
+        request(json!({"op":"saveCheckedCase","caseSha256":hash,"format":"patch"})),
+    )?;
+    assert_eq!(receipt["file"], json!(patch));
+    assert_eq!(receipt["bytes"], fs::metadata(&patch)?.len());
+    let fixture = root.path().join("examples/community");
+    fs::create_dir_all(&fixture)?;
+    fs::write(
+        fixture.join("cases.json"),
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/community/cases.json"
+        ))
+        .replace("\r\n", "\n"),
+    )?;
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(root.path())
+            .env("GIT_DIR", null)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", null)
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .args(["-c", "core.autocrlf=false"])
+            .args(["apply", "--no-index", "--check"])
+            .arg(patch)
+            .status()?
+            .success()
+    );
+    assert!(app.selected()?.is_none());
+    assert!(!app.data.exists() && !root.path().join(".spool").exists());
+    Ok(())
+}
+
+#[test]
+fn a_checked_case_replays_its_original_numbers_and_preserves_existing_files() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let path = root.path().join("contributor input.json");
+    let copy = root.path().join("case-alias-2.json");
+    fs::write(
+        &path,
+        br#"{"version":1,"challenge":"alias-2","values":[2,3,4,9]}"#,
+    )?;
+    let record = app.public_case(&["community", "check", path_str(&path)?])?;
+    let hash = record["case_sha256"].as_str().unwrap();
+    let mut changed = record.clone();
+    changed["evidence"]["before"] = json!([0, 0]);
+    fs::write(&path, serde_json::to_vec(&changed)?)?;
+    assert!(
+        app.public_case(&["community", "check", path_str(&path)?])
+            .is_err()
+    );
+    fs::remove_file(path)?;
+    assert!(
+        app.save_case(hash, CaseFormat::Patch, |_| unreachable!())
+            .is_err()
+    );
+    let save = || request(json!({"op":"saveCheckedCase","caseSha256":hash,"format":"json"}));
+    assert!(app.handle("", save())?.is_null());
+    assert!(!copy.exists());
+    app.case_save_dir = Some(root.path().to_owned());
+    let receipt = app.handle("", save())?;
+    assert_eq!(receipt["file"], json!(copy));
+    assert_eq!(receipt["bytes"], fs::metadata(&copy)?.len());
+    assert_eq!(
+        app.engine
+            .json(None, &["community", "check", path_str(&copy)?], None)?,
+        record
+    );
+    fs::write(&copy, b"existing")?;
+    assert!(app.handle("", save()).is_err());
+    assert_eq!(fs::read(copy)?, b"existing");
+    assert!(app.selected()?.is_none());
+    assert!(!app.data.exists() && !root.path().join(".spool").exists());
+    Ok(())
+}
+
+#[test]
+fn a_new_check_during_the_picker_invalidates_the_pending_save() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let demo = |id: &str| {
+        app.handle(
+            "",
+            Request::Demo {
+                challenge: id.into(),
+            },
+        )
+    };
+    let first = demo("alias-1")?;
+    let hash = first["case_sha256"].as_str().unwrap();
+    let destination = root.path().join("stale.json");
+    let changed = app.save_case(hash, CaseFormat::Json, |_| {
+        demo("alias-2").unwrap();
+        Some(destination.clone())
+    });
+    assert!(changed.is_err() && !destination.exists());
+    let request = || request(json!({"op":"saveCheckedCase","format":"json","caseSha256":hash}));
+    assert!(app.handle("", request()).is_err());
+    assert!(setup(root.path())?.handle("", request()).is_err());
+    demo("alias-1")?;
+    local_workspace(root.path(), &app)?;
+    assert!(app.handle("", request()).is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_destination_leaves_the_checked_case_available_for_retry() -> Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let record = app.handle("", request(json!({"op":"demo","challenge":"alias-2"})))?;
+    let hash = record["case_sha256"].as_str().unwrap();
+    let invalid = root.path().join(OsStr::from_bytes(b"case-\xff.json"));
+    let error = app
+        .save_case(hash, CaseFormat::Json, |_| Some(invalid.clone()))
+        .unwrap_err();
+    assert!(error.to_string().contains("UTF-8"));
+    assert!(!invalid.exists());
+    assert!(app.selected()?.is_none());
+    let output = root.path().join("case.json");
+    app.save_case(hash, CaseFormat::Json, |_| Some(output.clone()))?;
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(output)?)?, record);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_git_leaves_the_public_json_export_available() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    // Isolate PATH for the bundled CLI without changing other test processes.
+    symlink(&app.engine.0, root.path().join("spool"))?;
+    app.engine.0 = root.path().join("without-git");
+    fs::write(
+        &app.engine.0,
+        r#"#!/bin/sh
+export PATH=/no-such-spool-tools
+exec "${0%/*}/spool" "$@"
+"#,
+    )?;
+    fs::set_permissions(&app.engine.0, fs::Permissions::from_mode(0o700))?;
+    let Some(record) = open_demo(&app)? else {
+        return Ok(());
+    };
+    let hash = record["case_sha256"].as_str().unwrap();
+    let hint = app
+        .save_case(hash, CaseFormat::Patch, |_| unreachable!())
+        .unwrap_err()
+        .to_string();
+    assert!(hint.contains("Git") && hint.contains("Save JSON"));
+    let output = root.path().join("case.json");
+    app.save_case(hash, CaseFormat::Json, |_| Some(output.clone()))?;
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(output)?)?, record);
+    Ok(())
+}
+
+#[test]
+fn a_leader_question_selects_one_checked_handoff_without_acknowledging_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let script = root.path().join("focus.py");
+    fs::write(
+        &script,
+        r#"
+import json, pathlib, sys
+home = pathlib.Path(__file__).parent
+with (home / "calls").open("a") as out:
+    print("probe" if "--probe" in sys.argv else "work", file=out)
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+else:
+    payload = json.load(sys.stdin)
+    (home / "worker.json").write_text(json.dumps(payload))
+    answer = json.dumps(dict(answer="Review the check.", action="none"))
+    print(json.dumps(dict(brief="ok", edits={"answer.json":answer})))
+"#,
+    )?;
+    let py = if cfg!(windows) { "python" } else { "python3" };
+    let pool = json!({
+        "version":1, "default":"solo",
+        "groups":{"cpu":{"billing":"local","slots":1,"limit":3}},
+        "resources":{"local":{"group":"cpu","units":1,"probe":true,"context_bytes":16384,
+                "command":[py,"-I","-S",script]}},
+        "actions":{"solo":{"writer":"local"}}
+    });
+    fs::write(&app.default_pool, serde_json::to_vec(&pool)?)?;
+    let mut ws = Workspace::open(&app.default_pool)?;
+    ws.access.trusted = true;
+    app.select(ws.clone())?;
+    let token = &ws.token;
+    app.handle(token, Request::TeamInit { share_all: true })?;
+    let send = |id: &str, text: &str| {
+        app.handle(
+            token,
+            Request::TeamSend {
+                id: id.into(),
+                text: text.into(),
+                to: "leader".into(),
+                reply_to: None,
+            },
+        )
+    };
+    send("other", "UNRELATED_PRIVATE_HANDOFF")?;
+    let team = send("review", "Check the repair.")?;
+    let message = app.handle(
+        token,
+        Request::TeamRead {
+            id: "review".into(),
+            kind: "message".into(),
+        },
+    )?;
+    let lead = json!({
+        "op":"lead","id":"lead-review","resources":["local"],"history":[],"message":"What next?",
+        "focus":{"id":"review","revision":team["revision"],"poolSha256":team["pool_sha256"],"sha256":message["sha256"]}
+    });
+    let mut spoof = lead.clone();
+    spoof["focus"]["text"] = json!("different text");
+    assert!(serde_json::from_value::<Request>(spoof).is_err());
+    for (key, value) in [
+        ("poolSha256", json!("1".repeat(64))),
+        ("sha256", json!("2".repeat(64))),
+        ("revision", json!(1)),
+    ] {
+        let mut stale = lead.clone();
+        stale["focus"][key] = value;
+        assert!(app.handle(token, request(stale)).is_err());
+    }
+    assert!(!root.path().join("calls").exists());
+    let turn = app.handle(token, request(lead))?;
+    assert_eq!(turn["status"], "verified", "{turn}");
+    assert_eq!(turn["focus"], json!({"id":"review","from":"operator"}));
+    let input: Value = serde_json::from_slice(&fs::read(root.path().join("worker.json"))?)?;
+    let body: Value = serde_json::from_str(input["files"]["request.json"].as_str().unwrap())?;
+    assert_eq!(body["focus"]["text"], "Check the repair.");
+    assert_eq!(body["focus"]["untrusted"], true);
+    assert!(!input.to_string().contains("UNRELATED_PRIVATE_HANDOFF"));
+    assert!(
+        !input
+            .to_string()
+            .contains(message["sha256"].as_str().unwrap())
+    );
+    assert_eq!(
+        app.handle(token, Request::History {})?["turns"][0]["focus"],
+        turn["focus"]
+    );
+    assert_eq!(
+        app.handle(token, Request::Team {})?["revision"],
+        team["revision"]
     );
     Ok(())
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import type { Access, Catalog, Control, Draft, Factory, History, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
+import type { Access, Catalog, Control, Draft, Factory, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
 import { leaderRouting } from './model'
 
 function dispatch<T>(token:string,request:Operation){
@@ -196,19 +196,23 @@ export function useSpool(){
   function saveRouting(list:string[]){
     localStorage.setItem('route:'+token,JSON.stringify(list));setChosen(list);close()
   }
-  async function ask(message:string,context:boolean,resume?:string){
+  async function ask(message:string,context:boolean,resume?:string,review?:{id:string;focus:LeadFocus}){
+    const focus=review?.focus
     if(!requireTrust()||asking.current)return false
     if(!resume&&!leaders.length){open({type:'route'});return false}
     if(!resume&&(!message.trim()||new TextEncoder().encode(message).length>8192)){report('Enter a message of up to 8,192 bytes.');return false}
-    const id=resume??'lead-'+crypto.randomUUID()
-    const prior=context?history.turns.filter(t=>t.status==='verified'&&t.answer&&t.message).slice(0,4).reverse()
+    const id=resume??review?.id??'lead-'+crypto.randomUUID()
+    // A focused answer may quote an inbox message. Its audience was
+    // authorized only for that question, even if routing stays the same.
+    const prior=context&&!focus?history.turns.filter(t=>!t.focus&&t.status==='verified'&&t.answer&&t.message).slice(0,4).reverse()
       .flatMap(t=>[{role:'user',text:t.message},{role:'assistant',text:t.answer!}]):[]
     while(new TextEncoder().encode(JSON.stringify(prior)).byteLength>42000)prior.splice(0,2)
     setError('');setPending({id,message});setSending(true);asking.current=true
     try{
-      const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources:leaders,history:prior})
+      const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources:leaders,history:prior,...(focus?{focus}:{})})
+      if(focus&&(turn.id!==id||turn.focus?.id!==focus.id||!turn.status))throw Error('Leader receipt could not be matched.')
       if(turn.status!=='verified')tell('Leader turn '+turn.status+'. Review its receipt before continuing.')
-      await pullHistory()
+      await pullHistory().catch(report)
       return true
     }catch(e){report(e);await pullHistory().catch(()=>undefined);return false}
     finally{setSending(false);setPending(null);asking.current=false;void pull()}

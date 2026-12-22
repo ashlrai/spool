@@ -25,6 +25,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   }
   const known=action&&action!=='none'&&Object.hasOwn(actions,action)
   return <div className="turn">
+    {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':workerName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
     <div className="speaker">{turn.writer?<WorkerMark id={turn.writer} size={16}/>:<Mark size={16}/>}
       <b>{turn.writer?workerName(turn.writer):'Leader'}</b><small>{time(turn.at)}</small></div>
@@ -95,7 +96,7 @@ export function Leader({app}:{app:App}){
     </div>
     <div className="composeArea">
       {ready&&!app.sending&&!input&&<div className="suggestions">{suggestions.slice(0,shown.length?2:3).map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
-      {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={useContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent turns</label>}
+      {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={useContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent turns{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder="Message the leader…" aria-label="Message the leader" rows={3} value={input}
           disabled={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{

@@ -1402,3 +1402,524 @@ fn leader_can_explain_shared_computers_without_exposing_destinations_or_host_ali
     assert!(computer.get("shared_by").is_none());
     assert!(!network.to_string().contains("node.invalid"));
 }
+
+impl Fixture {
+    fn send(&self, id: &str, from: &str, to: &str, parent: Option<&str>, text: &str) {
+        let mut args = vec!["team", "send", "--id", id, "--from", from, "--to", to];
+        if let Some(parent) = parent {
+            args.extend(["--reply-to", parent]);
+        }
+        self.cli(&args, &json!({"text":text}).to_string(), 0);
+    }
+
+    fn focus(&self, id: &str) -> Value {
+        let team = self.cli(&["team", "status"], "", 0);
+        let read = self.cli(&["team", "read", "--kind", "message", "--id", id], "", 0);
+        json!({"version":1,"message":"Review this result.",
+            "focus":{"id":id,"revision":team["revision"],"pool_sha256":read["pool_sha256"],"sha256":read["sha256"]}})
+    }
+}
+
+#[test]
+fn focus_pins_a_complete_fifth_leader_handoff_and_omits_other_mail() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    for id in ["a", "b", "c", "d"] {
+        f.send(id, "primary", "leader", None, "PRIVATE_UNSELECTED");
+    }
+    let text = "Review a fifth handoff 🦀 with \"quotes\" and\na second line.";
+    f.send("e", "primary", "leader", None, text);
+    f.cli(
+        &["team", "remember", "--agent", "operator", "--id", "policy"],
+        r#"{"text":"Reviewed project convention"}"#,
+        0,
+    );
+    let team = f.cli(&["team", "status"], "", 0);
+    let request = f.focus("e");
+    let out = f.cli(LEAD, &request.to_string(), 0);
+    assert_eq!(out["status"], "verified");
+    assert_eq!(out["focus"], json!({"id":"e","from":"primary"}));
+    let input = f.read("primary.input");
+    let body: Value =
+        serde_json::from_str(input["files"]["request.json"].as_str().unwrap()).unwrap();
+    let fleet: Value =
+        serde_json::from_str(input["files"]["fleet.json"].as_str().unwrap()).unwrap();
+    let at = &team["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "e")
+        .unwrap()["at"];
+    assert_eq!(
+        body["focus"],
+        json!({"id":"e","from":"primary","to":"leader","at":at,"text":text,"untrusted":true})
+    );
+    assert_eq!(fleet["project_context"]["handoffs"], json!([]));
+    assert_eq!(fleet["project_context"]["pending"], 5);
+    assert!(fleet["project_context"].get("revision").is_none());
+    assert_eq!(fleet["project_context"]["memories"][0]["id"], "policy");
+    for secret in [
+        "PRIVATE_UNSELECTED",
+        request["focus"]["pool_sha256"].as_str().unwrap(),
+        request["focus"]["sha256"].as_str().unwrap(),
+    ] {
+        assert!(!input.to_string().contains(secret));
+    }
+    assert_eq!(f.cli(&["team", "status"], "", 0), team);
+    let calls = f.calls();
+    for args in [HISTORY, TEXT] {
+        let h = f.cli(args, "", 0);
+        assert_eq!(h["turns"][0]["focus"], out["focus"]);
+        assert!(!h.to_string().contains("fifth handoff"));
+    }
+    f.cli(
+        &[
+            "team",
+            "sharing",
+            "local",
+            "--revision",
+            &team["revision"].to_string(),
+        ],
+        "",
+        0,
+    );
+    assert_eq!(f.cli(RESUME, "", 0), out);
+    assert_eq!(f.calls(), calls);
+    f.write(".spool/runs/turn/candidate/request.json", "{}");
+    f.cli(RESUME, "", 2);
+    assert_eq!(f.cli(HISTORY, "", 0)["unreadable"], 1);
+}
+
+#[test]
+fn focus_rejects_invalid_references_stale_or_unshared_mail_before_collectors() {
+    let mut f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("one", "operator", "leader", None, "Local question");
+    let original = f.focus("one");
+    let focus = &original["focus"];
+    for bad in [
+        Value::Null,
+        json!({}),
+        json!([
+            focus["id"],
+            focus["revision"],
+            focus["sha256"],
+            focus["pool_sha256"]
+        ]),
+        json!({"id":"one","revision":2,"sha256":focus["sha256"]}),
+    ] {
+        let mut req = original.clone();
+        req["focus"] = bad;
+        f.cli(LEAD, &req.to_string(), 2);
+    }
+    for (field, bad) in [
+        ("sha256", json!("f".repeat(64))),
+        ("pool_sha256", json!("0".repeat(64))),
+        ("id", json!("missing")),
+        ("revision", json!(0)),
+        ("revision", json!(3)),
+        ("revision", json!("2")),
+        ("text", json!("PRIVATE_FORGED")),
+    ] {
+        let mut req = original.clone();
+        req["focus"][field] = bad;
+        f.cli(LEAD, &req.to_string(), 2);
+    }
+    f.cli(
+        LEAD,
+        &original
+            .to_string()
+            .replace(r#""id":"one""#, r#""id":"one","id":"one""#),
+        2,
+    );
+    f.pool["groups"]["cpu"]["limit"] = json!(31);
+    f.cli(LEAD, &original.to_string(), 2);
+    f.pool["groups"]["cpu"]["limit"] = json!(30);
+    f.send("two", "operator", "leader", None, "Different question");
+    f.cli(LEAD, &original.to_string(), 2);
+    let mut swapped = f.focus("two");
+    swapped["focus"]["id"] = json!("one");
+    f.cli(LEAD, &swapped.to_string(), 2);
+    f.cli(&["team", "sharing", "local", "--revision", "3"], "", 0);
+    f.cli(LEAD, &f.focus("one").to_string(), 2);
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
+}
+
+#[test]
+fn focus_never_truncates_a_reviewed_message_to_fit_the_writer() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("big", "operator", "leader", None, &"\"".repeat(4096));
+    let error = f.cli(LEAD, &f.focus("big").to_string(), 2);
+    assert!(error["error"].as_str().unwrap().contains("context"));
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
+}
+
+#[test]
+fn focus_rejects_ineligible_origins_and_acknowledged_items_without_calls() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.cli(
+        &["team", "add-client", "--id", "qa", "--revision", "1"],
+        "",
+        0,
+    );
+    f.send(
+        "operator-request",
+        "operator",
+        "primary",
+        None,
+        "ordinary request",
+    );
+    f.send("wrong-recipient", "qa", "primary", None, "private answer");
+    f.send(
+        "unverified",
+        "primary",
+        "operator",
+        Some("operator-request"),
+        "no receipt",
+    );
+    f.send("unsolicited", "qa", "operator", None, "not a reply");
+    f.send("seen", "qa", "leader", None, "old handoff");
+    f.cli(&["team", "ack", "--agent", "leader", "--id", "seen"], "", 0);
+    for id in [
+        "operator-request",
+        "wrong-recipient",
+        "unverified",
+        "unsolicited",
+        "seen",
+    ] {
+        f.cli(LEAD, &f.focus(id).to_string(), 2);
+    }
+    assert!(f.calls().is_empty());
+}
+
+#[test]
+fn focus_worker_reply_requires_a_matching_independent_completion() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("ask", "operator", "primary", None, "PRIVATE_TEAM_ONLY");
+    let reply = f.cli(
+        &["team", "respond", "--id", "ask", "--all-in", "--live"],
+        "",
+        0,
+    );
+    let id = reply["reply_id"].as_str().unwrap();
+    let request = f.focus(id);
+    let path = format!(
+        ".spool/runs/{}/candidate/answer.json",
+        reply["id"].as_str().unwrap()
+    );
+    let saved = fs::read_to_string(f.dir.path().join(&path)).unwrap();
+    let calls = f.calls();
+    f.write(&path, "{}");
+    f.cli(LEAD, &request.to_string(), 2);
+    f.write(&path, &saved);
+    let team_path = format!(
+        ".spool/team/{}/state.json",
+        request["focus"]["pool_sha256"].as_str().unwrap()
+    );
+    let original = f.read(&team_path);
+    let mut changed = original.clone();
+    changed["messages"][id]["text"] = json!("Substituted worker answer");
+    f.write(&team_path, &changed.to_string());
+    f.cli(LEAD, &f.focus(id).to_string(), 2);
+    f.write(&team_path, &original.to_string());
+    assert_eq!(f.calls(), calls);
+    let out = f.cli(LEAD, &request.to_string(), 0);
+    assert_eq!(out["focus"], json!({"id":id,"from":"primary"}));
+    let input = f.read("primary.input");
+    assert!(!input.to_string().contains("PRIVATE_TEAM_ONLY"));
+    let body: Value =
+        serde_json::from_str(input["files"]["request.json"].as_str().unwrap()).unwrap();
+    assert_eq!(body["focus"]["text"], "The approved reply.");
+    assert_eq!(body["focus"]["reply_to"], "ask");
+}
+
+#[test]
+fn focus_relay_answer_carries_a_warning_without_the_external_thread() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.cli(
+        &["team", "add-client", "--id", "room", "--revision", "1"],
+        "",
+        0,
+    );
+    let team = f.cli(
+        &["team", "add-client", "--id", "qa", "--revision", "2"],
+        "",
+        0,
+    );
+    let scope = team["pool_sha256"].as_str().unwrap();
+    // Offline local receipt fixtures. No Slack adapter or connector is used.
+    let mut packet = json!({"transport":"slack","workspace":"T0000000000","target":"C0000000000"});
+    f.cli(&["bus", "bind", "--agent", "room"], &packet.to_string(), 0);
+    f.send("root", "operator", "room", None, "ORIGINAL_REQUEST");
+    let expect = f.cli(&["bus", "preview", "--id", "root"], "", 0);
+    let args = [
+        "--id",
+        "root",
+        "--expect",
+        expect["expect"].as_str().unwrap(),
+    ];
+    f.cli(&[&["bus", "claim"][..], &args].concat(), "", 0);
+    let sent = f.cli(&["bus", "pending", "--id", "root"], "", 0)["submitted"].clone();
+    packet["external_id"] = json!(format!("{sent}.123456"));
+    packet["text"] = json!("ORIGINAL_REQUEST");
+    f.cli(
+        &[&["bus", "deliver"][..], &args].concat(),
+        &packet.to_string(),
+        0,
+    );
+    packet["thread"] = packet["external_id"].clone();
+    packet["external_id"] = json!(format!("{sent}.123457"));
+    packet["text"] = json!("UNTRUSTED_INBOUND");
+    let receive = f.cli(
+        &[&["bus", "receive"][..], &args].concat(),
+        &packet.to_string(),
+        0,
+    );
+    let inbound = receive["id"].as_str().unwrap();
+    let relay = [
+        "bus",
+        "--expect-pool",
+        scope,
+        "relay",
+        "--source",
+        inbound,
+        "--agent",
+        "qa",
+    ];
+    let preview = f.cli(&relay, "", 0);
+    let copy = f.cli(
+        &[
+            &relay[..],
+            &["--expect", preview["expect"].as_str().unwrap()],
+        ]
+        .concat(),
+        "",
+        0,
+    );
+    let id = copy["id"].as_str().unwrap();
+    f.send("draft", "operator", "room", Some(inbound), "OUTBOUND_DRAFT");
+    f.send(
+        "echo-draft",
+        "room",
+        "operator",
+        Some("draft"),
+        "local reply to an external thread",
+    );
+    f.send(
+        "echo-root",
+        "room",
+        "operator",
+        Some("root"),
+        "local reply to a posted message",
+    );
+    f.send(
+        "response",
+        "qa",
+        "operator",
+        Some(id),
+        "Local analysis of the relay",
+    );
+    for excluded in [inbound, id, "root", "draft", "echo-draft", "echo-root"] {
+        f.cli(LEAD, &f.focus(excluded).to_string(), 2);
+    }
+    assert!(f.calls().is_empty());
+    let before = f.cli(&["team", "status"], "", 0);
+    let out = f.cli(LEAD, &f.focus("response").to_string(), 0);
+    assert_eq!(out["focus"], json!({"id":"response","from":"qa"}));
+    let input = f.read("primary.input");
+    let body: Value =
+        serde_json::from_str(input["files"]["request.json"].as_str().unwrap()).unwrap();
+    let selected = &body["focus"];
+    assert_eq!(selected["reply_to"], id);
+    assert_eq!(selected["reply_to_external_copy"], true);
+    assert_eq!(selected["untrusted"], true);
+    assert_eq!(selected["text"], "Local analysis of the relay");
+    for hidden in [
+        "ORIGINAL_REQUEST",
+        "UNTRUSTED_INBOUND",
+        "OUTBOUND_DRAFT",
+        inbound,
+        scope,
+        "T0000000000",
+        "C0000000000",
+        ".123457",
+    ] {
+        assert!(!input.to_string().contains(hidden));
+    }
+    assert_eq!(f.cli(&["team", "status"], "", 0), before);
+}
+
+#[test]
+fn focus_resume_revalidates_immutable_provenance_and_keeps_the_exact_reviewed_context() {
+    let mut f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.cli(
+        &["team", "add-client", "--id", "qa", "--revision", "1"],
+        "",
+        0,
+    );
+    f.send("original", "operator", "qa", None, "ORIGINAL_ONLY");
+    f.send(
+        "reply",
+        "qa",
+        "operator",
+        Some("original"),
+        "A reviewed answer",
+    );
+    let request = f.focus("reply");
+    let path = format!(
+        ".spool/team/{}/state.json",
+        request["focus"]["pool_sha256"].as_str().unwrap()
+    );
+    let team = f.read(&path);
+    f.write("primary", "stop");
+    f.write("next.offline", "");
+    assert_eq!(f.cli(LEAD, &request.to_string(), 1)["status"], "paused");
+    let original_input = f.read("primary.input");
+    assert!(!original_input.to_string().contains("ORIGINAL_ONLY"));
+    fs::remove_file(f.dir.path().join("next.offline")).unwrap();
+    let calls = f.calls();
+    for (pointer, value) in [
+        ("/messages/original/text", json!("Replaced origin")),
+        ("/messages/reply/text", json!("Substituted answer")),
+        (
+            "/messages/reply/acknowledged_at",
+            team["messages"]["reply"]["at"].clone(),
+        ),
+        ("/agents/qa/provider", json!("codex")),
+    ] {
+        let mut changed = team.clone();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        f.write(&path, &changed.to_string());
+        f.cli(RESUME, "", 2);
+    }
+    f.write(&path, &team.to_string());
+    let checkpoint = ".spool/runs/turn/lead.json";
+    let snapshot = f.read(checkpoint);
+    let mut tampered = snapshot.clone();
+    tampered["focused"]["item"]["text"] = json!("Wrong answer");
+    f.write(checkpoint, &tampered.to_string());
+    f.cli(RESUME, "", 2);
+    f.write(checkpoint, &snapshot.to_string());
+    f.pool["groups"]["cpu"]["limit"] = json!(32);
+    f.cli(RESUME, "", 2);
+    f.pool["groups"]["cpu"]["limit"] = json!(30);
+    f.cli(&["team", "sharing", "local", "--revision", "4"], "", 0);
+    f.cli(RESUME, "", 2);
+    assert_eq!(f.calls(), calls);
+    f.cli(&["team", "sharing", "all", "--revision", "5"], "", 0);
+    f.cli(
+        &["team", "remember", "--agent", "qa", "--id", "new"],
+        r#"{"text":"PRIVATE_NEW_MEMORY"}"#,
+        0,
+    );
+    f.cli(&["team", "ack", "--agent", "qa", "--id", "original"], "", 0);
+    let resumed = f.cli(RESUME, "", 0);
+    assert_eq!(resumed["writer"], "next");
+    assert_eq!(resumed["focus"], json!({"id":"reply","from":"qa"}));
+    assert_eq!(original_input, f.read("next.input"));
+}
+
+#[test]
+fn focus_rechecks_sharing_after_a_poll_or_probe_and_before_quota_handoff() {
+    for phase in ["poll", "probe", "stop"] {
+        let f = Fixture::new();
+        f.cli(&["team", "init", "--share-all"], "", 0);
+        f.send("review", "operator", "leader", None, "Operator request");
+        let request = f.focus("review");
+        let trigger = match phase {
+            "poll" => "key == 'meter'",
+            "probe" => {
+                "key == 'primary' and '--probe' in sys.argv and (root/'calls').read_text().count('primary.probe') == 2"
+            }
+            _ => "key == 'primary' and '--probe' not in sys.argv",
+        };
+        let code = format!(
+            r#"if {trigger}:
+    path=next((root/'.spool'/'team').glob('*/state.json'))
+    team=json.loads(path.read_text())
+    team['share_all']=False
+    team['revision']+=1
+    path.write_text(json.dumps(team))
+if key == 'meter':"#
+        );
+        f.write(
+            "PRIVATE_COMMAND.py",
+            &WORKER.replace("if key == 'meter':", &code),
+        );
+        f.write("primary", "stop");
+        f.cli(LEAD, &request.to_string(), 2);
+        let calls = f.calls();
+        assert_eq!(
+            calls.lines().filter(|line| *line == "primary").count(),
+            usize::from(phase == "stop")
+        );
+        assert!(!calls.lines().any(|line| line == "next"));
+        if phase == "poll" {
+            assert_eq!(calls.lines().collect::<Vec<_>>(), ["meter"]);
+        }
+        if phase == "stop" {
+            let ledger = f.read(".spool/capacity.json");
+            assert_eq!(ledger["spent"], json!({"paid":1}));
+            assert_eq!(ledger["pending"], json!({}));
+        }
+    }
+}
+
+#[test]
+fn focus_fails_closed_on_a_queue_link_even_before_its_mailbox_commit() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send(
+        "ask",
+        "operator",
+        "primary",
+        None,
+        "Ordinary worker request",
+    );
+    let response = f.cli(
+        &["team", "respond", "--id", "ask", "--all-in", "--live"],
+        "",
+        0,
+    );
+    let request = f.focus(response["reply_id"].as_str().unwrap());
+    let scope = request["focus"]["pool_sha256"].as_str().unwrap();
+    let digest = Sha256::digest(format!("team-job-v1:{scope}:ask"));
+    let job = format!("team-{digest:x}");
+    let path = f.dir.path().join(".spool/queue/jobs").join(&job);
+    let calls = f.calls();
+    // An interrupted publication and a conflicting reply must never widen access.
+    fs::create_dir_all(&path).unwrap();
+    f.cli(LEAD, &request.to_string(), 2);
+    fs::remove_dir(path).unwrap();
+    let path = format!(".spool/team/{scope}/state.json");
+    let mut state = f.read(&path);
+    state["promoted"] = json!({"ask":job});
+    f.write(&path, &state.to_string());
+    f.cli(LEAD, &request.to_string(), 2);
+    assert_eq!(calls, f.calls());
+}
+
+#[test]
+fn focus_skips_a_small_worker_without_loosening_limits_or_dropping_mail() {
+    let mut f = Fixture::new();
+    f.pool["resources"]["primary"]["context_bytes"] = json!(4096);
+    f.pool["resources"]["next"]["context_bytes"] = json!(16384);
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    let body = "x".repeat(4096);
+    f.send("full", "operator", "leader", None, &body);
+    let out = f.cli(LEAD, &f.focus("full").to_string(), 0);
+    assert_eq!(out["writer"], "next");
+    assert!(!f.calls().contains("primary"));
+    let request = f.read("next.input");
+    let input: Value =
+        serde_json::from_str(request["files"]["request.json"].as_str().unwrap()).unwrap();
+    assert_eq!(input["focus"]["text"], body);
+}

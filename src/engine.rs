@@ -44,9 +44,18 @@ struct Attempt<'a> {
     // Only an active queue consumer can pause a dispatch. Direct runs and
     // batches in the same pool are independent, even with similar run IDs.
     queue: Option<&'a Queue<'a>>,
+    // Only an explicitly focused leader turn has revocable mailbox input.
+    authorize: Option<TurnAuthorization<'a>>,
 }
 
 impl Attempt<'_> {
+    fn recheck(&self) -> Result<()> {
+        if let Some(check) = self.authorize {
+            check()?;
+        }
+        Ok(())
+    }
+
     fn checkpoint_requested(&self) -> Result<bool> {
         self.queue.map_or(Ok(false), Queue::checkpoint_requested)
     }
@@ -593,7 +602,9 @@ impl Engine<'_> {
         keys: &[String],
         input: &[u8],
     ) -> Result<Option<Vec<Reply>>> {
-        let Attempt { dir, step, queue } = attempt;
+        let Attempt {
+            dir, step, queue, ..
+        } = attempt;
         let mut fresh = Map::new();
         let (role, projected_writer, transfer, checked) = match dispatch {
             Dispatch::Readers { writer, checked } => ("reader", Some(writer), None, checked),
@@ -630,6 +641,9 @@ impl Engine<'_> {
             self.allowed(writer)?;
         }
         let required = || keys.iter().chain(projected_writer);
+        if self.permissions.live {
+            attempt.recheck()?;
+        }
         let observations = health::inspect(
             self.pool,
             self.permissions,
@@ -650,7 +664,7 @@ impl Engine<'_> {
             return Ok(None);
         }
         let mut blocked = false;
-        change(self.state, |l| {
+        change_authorized(self.state, attempt.authorize, |l| {
             ensure!(
                 !l.pending.contains_key(&rec.id),
                 "dispatch outcome unknown, do not replay"
@@ -791,6 +805,7 @@ impl Engine<'_> {
         if (role == "reader" || ids.iter().all(|id| !rec.replies.contains_key(id)))
             && !attempt.checkpoint_requested()?
         {
+            attempt.recheck()?;
             self.refresh_shared(rec, step, keys)?;
         }
         Ok(Some(
@@ -931,7 +946,7 @@ impl Engine<'_> {
         batch: Option<&str>,
     ) -> Result<Record> {
         self.with_run(id, choice.is_some(), |dir| {
-            self.execute_locked(dir, id, choice, batch, None)
+            self.execute_locked(dir, id, choice, batch, None, None)
         })
     }
 
@@ -942,6 +957,7 @@ impl Engine<'_> {
         id: &str,
         choice: Option<Choice>,
         binding: &str,
+        authorize: Option<TurnAuthorization<'_>>,
         prepare: impl FnOnce() -> Result<()>,
     ) -> Result<Record> {
         self.with_run(id, choice.is_some(), |dir| {
@@ -949,7 +965,7 @@ impl Engine<'_> {
             if let Some(c) = choice {
                 self.write_plan(dir, id, c, Some(binding))?;
             }
-            match self.execute_locked(dir, id, None, Some(binding), None) {
+            match self.execute_locked(dir, id, None, Some(binding), None, authorize) {
                 Ok(record) => Ok(record),
                 Err(err) => {
                     // A lost reply is a held charge, never an invitation to retry.
@@ -971,7 +987,7 @@ impl Engine<'_> {
         binding: Option<&str>,
     ) -> Result<Record> {
         self.with_run(id, false, |dir| {
-            self.execute_locked(dir, id, None, binding, Some(queue))
+            self.execute_locked(dir, id, None, binding, Some(queue), None)
         })
     }
 
@@ -998,6 +1014,7 @@ impl Engine<'_> {
         choice: Option<Choice>,
         batch: Option<&str>,
         queue: Option<&Queue>,
+        authorize: Option<TurnAuthorization<'_>>,
     ) -> Result<Record> {
         let mut rec = if let Some(c) = choice {
             self.write_plan(dir, id, c, batch)?
@@ -1068,7 +1085,12 @@ impl Engine<'_> {
             }
             self.verify_inputs()?;
             let units_before = rec.units;
-            let attempt = Attempt { dir, step, queue };
+            let attempt = Attempt {
+                dir,
+                step,
+                queue,
+                authorize,
+            };
             let Some(reply) = self.attempt(attempt, &mut rec)? else {
                 break;
             };

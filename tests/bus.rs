@@ -215,6 +215,14 @@ fn relay_keeps_provenance_once_without_acknowledging_or_dispatching_the_source()
         .find(|row| row["id"] == id)
         .unwrap();
     assert_eq!(meta["relay"], relay);
+    let outbound: Vec<_> = status["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["outbound"] == true)
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(outbound, ["thread"]);
     assert_eq!(
         s.ok(&format!("team read --kind message --id {id}"))["relay"],
         relay

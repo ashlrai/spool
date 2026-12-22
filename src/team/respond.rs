@@ -36,6 +36,36 @@ pub(super) struct Receipt {
 }
 
 impl Receipt {
+    // A mailbox receipt describes a result. Before passing the text to a
+    // different model, recheck the actual completed turn and its candidate.
+    pub(super) fn confirm(
+        &self,
+        pool: &Pool,
+        state: &Path,
+        request: &Message,
+        worker: &str,
+        reply: &Message,
+    ) -> Result<()> {
+        let parent = reply
+            .reply_to
+            .as_deref()
+            .context("missing original handoff")?;
+        let (run, _) = names(&hash(pool)?, parent)?;
+        ensure!(
+            self.run == run && request.is_operator_request() && request.acknowledged_at.is_some(),
+            "unbound worker reply"
+        );
+        let checked = lead::settled_answer(pool, state, &run, worker, &request.text)?;
+        ensure!(
+            checked["answer"] == reply.text
+                && checked["writer"] == self.writer
+                && checked["units"] == self.units
+                && checked["handoffs"] == self.handoffs,
+            "worker reply changed"
+        );
+        Ok(())
+    }
+
     pub fn valid(&self, id: &str, m: &Message, pool: &Pool) -> bool {
         self.run.strip_prefix("answer-").is_some_and(|hex| {
             hex.len() == 48

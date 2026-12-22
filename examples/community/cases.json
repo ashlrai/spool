@@ -9,9 +9,9 @@
   "grant-3": [6, 2, 11, 14],
   "grant-4": null,
   "tie-1": null,
-  "tie-2": null,
+  "tie-2": [3, 4, 6, 8],
   "tie-3": null,
   "weekly-1": null,
   "weekly-2": [3, 2, 6, 22],
-  "weekly-3": null
+  "weekly-3": [2, 1, 2, 10]
 }

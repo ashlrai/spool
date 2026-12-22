@@ -263,13 +263,41 @@ impl Ledger {
 }
 
 pub fn change(state: &Path, f: impl FnOnce(&mut Ledger) -> Result<()>) -> Result<()> {
+    change_authorized(state, None, f)
+}
+
+pub(crate) type TurnAuthorization<'a> = &'a dyn Fn() -> Result<File>;
+
+pub(crate) fn change_authorized(
+    state: &Path,
+    authorize: Option<TurnAuthorization<'_>>,
+    f: impl FnOnce(&mut Ledger) -> Result<()>,
+) -> Result<()> {
     let guard = File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(state.join("capacity.lock"))?;
-    guard.lock()?;
+    let _sharing = if let Some(check) = authorize {
+        // Team before capacity. Do not block an operator revoking sharing
+        // while the ledger is busy. Wait alone, then recheck in order.
+        loop {
+            let sharing = check()?;
+            match guard.try_lock() {
+                Ok(()) => break Some(sharing),
+                Err(fs::TryLockError::WouldBlock) => {
+                    drop(sharing);
+                    guard.lock()?;
+                    guard.unlock()?;
+                }
+                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
+    } else {
+        guard.lock()?;
+        None
+    };
     let mut ledger = Ledger::load(state)?;
     f(&mut ledger)?;
     save(&state.join("capacity.json"), &ledger)
@@ -467,6 +495,52 @@ mod tests {
         save(&dir.path().join("state.json"), &1)?;
         assert_eq!(read::<u8>(&dir.path().join("state.json"))?, 1);
         Ok(())
+    }
+
+    #[test]
+    fn a_waiting_reservation_allows_revocation_and_rechecks_before_spending() -> Result<()> {
+        use std::{
+            sync::mpsc,
+            thread,
+            time::{Duration, Instant},
+        };
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let team = path.join("team.lock");
+        File::create(&team)?;
+        let capacity = lock(&path.join("capacity.lock"))?;
+        let (tx, rx) = mpsc::channel();
+        thread::scope(|scope| -> Result<()> {
+            let writer = scope.spawn(|| {
+                let check = || {
+                    let guard = File::open(&team)?;
+                    guard.try_lock_shared()?;
+                    ensure!(!path.join("revoked").try_exists()?, "revoked");
+                    tx.send(())?;
+                    Ok(guard)
+                };
+                change_authorized(path, Some(&check), |_| Ok(()))
+            });
+            let timeout = Duration::from_secs(5);
+            let signaled = rx.recv_timeout(timeout);
+            // The writer must release its shared team lock while waiting.
+            // Release capacity even on a broken implementation.
+            let end = Instant::now() + timeout;
+            let mut revoked = false;
+            while signaled.is_ok() && Instant::now() < end {
+                if let Ok(_guard) = lock(&team) {
+                    revoked = File::create(path.join("revoked")).is_ok();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            drop(capacity);
+            let result = writer.join().unwrap();
+            assert!(revoked);
+            assert_eq!(result.unwrap_err().to_string(), "revoked");
+            assert!(!path.join("capacity.json").exists());
+            Ok(())
+        })
     }
 
     fn pool() -> Pool {

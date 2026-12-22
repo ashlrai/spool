@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import type { Operation, Snapshot, TopologyEdge, TopologyNode, TopologyReport } from '../src/types'
+import type { Operation, Snapshot, TopologyEdge, TopologyNode, TopologyReport, Worker } from '../src/types'
 
 function graph(now:number,refreshed:boolean,count:number){
   const nodes:TopologyNode[]=[]
@@ -21,8 +21,14 @@ function graph(now:number,refreshed:boolean,count:number){
   add('team:pair','Pair','configured')
   add('channel:swe','SWE','observed')
   add('session:private-reference','Pending reservation','active',{evidence:['Unsettled reservation']})
-  add('tool:devin','Devin Inspector','detected',{provider:'devin'})
-  edge('worker:devin','host:cedar','runs_on')
+  add('tool:devin','Devin Inspector','detected',{provider:'devin',evidence:['Signed in on this machine']})
+  edge('tool:devin','host:studio','local_cli_on')
+  add('computer:agent:grok-bot','Grok Bot · hosted computer','observed',{provider:'grok'})
+  for(const bot of ['First','Second']){
+    add('agent:'+bot,bot,'observed',{provider:'grok'})
+    edge('agent:'+bot,'computer:agent:grok-bot','shares_computer')
+  }
+  edge('worker:devin','host:cedar','launched_from')
   edge('worker:local','host:studio','runs_on')
   edge('worker:devin','model:swe','qualified_for')
   edge('worker:devin','account:devin','draws_from')
@@ -46,7 +52,7 @@ function graph(now:number,refreshed:boolean,count:number){
   return {nodes,edges}
 }
 
-async function explore(page:Page,count=0,trusted=true){
+async function boot(page:Page,count=0,trusted=true,prepare?:(s:Snapshot)=>void){
   const token='a'.repeat(64)
   const hash='b'.repeat(64)
   const now=Math.floor(Date.now()/1000)
@@ -57,12 +63,13 @@ async function explore(page:Page,count=0,trusted=true){
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
       other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},
   }
+  prepare?.(snapshot)
   const calls:Operation[]=[]
   const errors:string[]=[]
   page.on('pageerror',e=>errors.push(e.message))
   await page.exposeFunction('topologyFixture',(frame:{token:string;request:Operation})=>{
     const r=frame.request
-    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted,allIn:false,autoRefresh:false,rolling:[]}}
+    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted,allIn:snapshot.all_in,autoRefresh:false,rolling:[]}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
@@ -80,6 +87,11 @@ async function explore(page:Page,count=0,trusted=true){
     }}})
   })
   await page.goto('/')
+  return {calls,errors,snapshot}
+}
+
+async function explore(page:Page,count=0,trusted=true){
+  const {calls,errors}=await boot(page,count,trusted)
   await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
   await page.getByRole('button',{name:'Topology',exact:true}).click()
   const map=page.getByRole('region',{name:'Agent topology'})
@@ -93,6 +105,91 @@ async function explore(page:Page,count=0,trusted=true){
   return {map,info,button,visit,calls,errors,search:map.getByLabel('Search topology')}
 }
 
+function fleet(s:Snapshot){
+  const funding={free_slots:1,funded:2,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]}
+  const worker:Worker={group:'shared',billing:'subscription',peer:null,remote:false,windows:[],probe:true,
+    state:'ready',blocked:null,model:null,channel:null,capabilities:[],slot_limit:2,units:1,context_bytes:4096,
+    observation:{state:'available',evidence:'worker_ready',checked_at:s.as_of-1},funding}
+  s.live=true
+  s.all_in=true
+  s.workers={
+    cli:worker, // Old snapshots can omit target entirely.
+    devin:{...worker,target:{kind:'vm',provider:'devin',accelerator:'T4'},capabilities:['T4']},
+    reviewer:{...worker,peer:'Studio',remote:true,target:{kind:'hosted_session',provider:'example'}},
+  }
+  s.groups.shared={active:1,slots:2,used:0,limit:2,billing:'subscription',windows:[],expires_at:null,paused_until:null}
+  s.actions.review={readers:[],writer:'devin'}
+  s.eligible_actions.review=funding
+}
+
+test('launch hosts, execution targets and shared slots stay distinct in the fleet and worker details',async({page})=>{
+  await page.setViewportSize({width:840,height:650})
+  await page.clock.install()
+  const {calls,errors}=await boot(page,0,true,fleet)
+  const chart=page.getByRole('region',{name:'Fleet topology'})
+  const details=page.getByRole('dialog')
+  await expect(page.getByText('3 workers across 2 launch hosts')).toBeVisible()
+  await expect(chart.getByRole('button',{name:/This computer.*2 workers/})).toBeVisible()
+  await expect(chart.getByRole('button',{name:/Studio.*1 worker/})).toBeVisible()
+  await expect(chart.getByRole('button',{name:/reviewer.*Hosted session · Example/})).toBeVisible()
+  await chart.getByRole('button',{name:'Groups',exact:true}).click()
+  await expect(chart.getByRole('button',{name:/shared.*1 \/ 2 slots in use/})).toHaveCount(1)
+  await chart.getByRole('button',{name:/^cli/}).click()
+  await expect(details).not.toContainText('Execution target')
+  await details.getByRole('button',{name:'Close'}).click()
+  await chart.getByRole('button',{name:/Devin.*VM · Devin.*Ready/}).press('Enter')
+  await expect(details).toContainText('Launch hostThis computer')
+  await expect(details).toContainText('Execution targetVM · Devin')
+  await expect(details).toContainText('Group slots1 of 2 free')
+  await expect(details).toContainText('T4 · Matched by probe')
+  await page.clock.fastForward(30_000)
+  await expect(details).toContainText('T4 · Unconfirmed')
+  await expect(details).not.toContainText('CapabilitiesT4')
+  await expect(details.getByText('Unverified',{exact:true})).toBeVisible()
+  await details.getByRole('button',{name:'Close'}).click()
+  await chart.getByRole('button',{name:'Open agents'}).click()
+  await page.getByLabel('Filter agents').fill('VM')
+  await expect(page.getByRole('button',{name:/Devin.*VM · Devin.*T4 requested.*Via.*1 free group slot/})).toHaveCount(1)
+  await expect.poll(()=>page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+  expect(calls).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('a detected CLI, mismatched target or cached observation cannot confirm hardware',async({page})=>{
+  const {snapshot,errors}=await boot(page,0,true,s=>{
+    fleet(s)
+    s.workers.devin.observation={state:'available',evidence:'cli_present',checked_at:s.as_of}
+  })
+  const chart=page.getByRole('region',{name:'Fleet topology'})
+  await chart.getByRole('button',{name:/Devin.*Unverified/}).click()
+  const details=page.getByRole('dialog')
+  await expect(details).toContainText('T4 · Unconfirmed')
+  snapshot.workers.devin.observation={state:'unknown',evidence:'target_unconfirmed',checked_at:snapshot.as_of}
+  await page.reload()
+  await chart.getByRole('button',{name:/Devin.*Unknown/}).click()
+  await expect(details).toContainText('T4 · Unconfirmed')
+  snapshot.live=false
+  snapshot.workers.devin.observation=snapshot.workers.cli.observation
+  await page.reload()
+  await chart.getByRole('button',{name:/Devin.*Unverified/}).click()
+  await expect(details).toContainText('T4 · Unconfirmed')
+  expect(errors).toEqual([])
+})
+
+test('one hosted computer can have several bots and a CLI sign-in alone adds no worker links',async({page})=>{
+  const {map,info,button,errors}=await explore(page)
+  const kind=map.getByLabel('Node type')
+  await kind.selectOption('computer')
+  await button('Computer use · Grok Bot · hosted computer').click()
+  await expect(map.getByRole('button',{name:/→ shares computer → Grok Bot/})).toHaveCount(2)
+  await expect(map.getByRole('button',{name:/^Computer use · Grok Bot/})).toHaveCount(1)
+  await kind.selectOption('tool')
+  await expect(info).toContainText('Signed in on this machine')
+  await expect(map.getByRole('button',{name:/^Focus /})).toHaveCount(1)
+  await expect(map.getByRole('button',{name:/Devin Inspector → local cli on → Studio/})).toBeVisible()
+  expect(errors).toEqual([])
+})
+
 test('trace a team, worker, model and budget without inferring access or exposing raw graph IDs',async({page})=>{
   const {map,info,button,visit,calls,errors}=await explore(page)
   await map.getByLabel('Node type').selectOption('team')
@@ -100,7 +197,7 @@ test('trace a team, worker, model and budget without inferring access or exposin
   await visit('Devin CLI')
   await expect(info).toContainText('Writer · 3 units per call')
   await expect(info.locator('[data-brand=devin]')).toBeVisible()
-  await expect(map.getByRole('button',{name:/Devin CLI → runs on → Cedar/})).toHaveCount(1)
+  await expect(map.getByRole('button',{name:/Devin CLI → launched from → Cedar/})).toHaveCount(1)
   await expect(map.getByRole('button',{name:/Lead → delegates to → Devin CLI/})).toHaveCount(1)
   await expect(map.getByRole('button',{name:/Focus Devin Inspector/})).toHaveCount(0)
   await visit('SWE 2.1 High')

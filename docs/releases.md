@@ -161,6 +161,37 @@ Adoption records `adopted: true` and `verified: false`. Your review is
 the trust decision for that initial copy. Every downloaded replacement
 still needs valid GitHub provenance.
 
+### Upgrade an adopted build from a reviewed checkout
+
+Use this manual path when you already manage a local build and trust a
+strictly newer one. Run both commands with the **new** executable. Check
+that `installed_adopted` is true and compare `installed_sha256` with your
+record for the installed copy. Pin that exact 64-character value.
+
+```sh
+new=./target/release/spool
+"$new" --pool "$pool" upkeep self status --kind cli
+"$new" --pool "$pool" upkeep self replace-local --kind cli --expect-installed "$installed_sha256"
+```
+
+For an Apple silicon desktop build, quit Spool and keep the new signed
+bundle outside the installed app and the updater's cache. Use the bundle's
+own engine and the **desktop** fingerprint, which covers the app tree.
+
+```sh
+new=/path/to/new/Spool.app/Contents/MacOS/spool
+"$new" --pool "$pool" upkeep self status --kind desktop
+"$new" --pool "$pool" upkeep self replace-local --kind desktop --expect-installed "$desktop_sha256"
+```
+
+The CLI and desktop have independent receipts. Each swap requires an idle
+pool, checks the rollback copy and probes the new build at its final
+location. A changed destination, a pending recovery or a staged release
+blocks replacement. Use `upkeep self rollback --kind cli` or
+`upkeep self rollback --kind desktop` to restore the previous build.
+Local replacements stay `verified: false`. Scheduled maintenance never
+chooses this path.
+
 ### Build a release locally on Apple silicon
 
 An explicit development route is available for operators with Xcode,

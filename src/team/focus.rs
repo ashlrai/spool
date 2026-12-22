@@ -1,0 +1,176 @@
+//! Bind one operator-selected local message to an explicit leader turn.
+//! Only the projected item crosses the worker boundary. Checksums and
+//! the team revision belong to the private checkpoint.
+use super::*;
+use std::{collections::BTreeSet, fs::File};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Focus {
+    id: String,
+    revision: u64,
+    sha256: String,
+    pool_sha256: String,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Focused {
+    pub item: Value,
+    provenance: String,
+}
+
+impl Focus {
+    fn read_lock(pool: &Pool, state: &Path) -> Result<File> {
+        let path = state::directory(state, pool, false)?.join("team.lock");
+        ensure!(path.symlink_metadata()?.is_file(), "invalid team lock");
+        let file = File::open(path)?;
+        file.try_lock_shared()
+            .context("team is being edited, review again")?;
+        Ok(file)
+    }
+
+    // Option alone would also accept explicit null; deriving Deserialize
+    // on a nested struct permits arrays. Require exactly one named map.
+    pub fn parse<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<Option<Self>, D::Error> {
+        let fields = crate::spec::unique_map::<D, Value>(d)?;
+        serde_json::from_value(Value::Object(fields.into_iter().collect()))
+            .map(Some)
+            .map_err(serde::de::Error::custom)
+    }
+
+    pub fn freeze(
+        &self,
+        pool: &Pool,
+        state: &Path,
+        writers: &[String],
+        query: &str,
+    ) -> Result<(Focused, Value)> {
+        ensure!(
+            self.pool_sha256 == hash(pool)?,
+            "pool changed, review the selected team message again"
+        );
+        let _guard = Self::read_lock(pool, state)?;
+        let team = get(pool, state)?;
+        let selected = self.select(pool, state, writers, &team, true)?;
+        let packet = team.leader_packet(query, now(), 6144, context::Audience::FocusedLeader)?;
+        Ok((selected, packet))
+    }
+
+    pub fn recheck(
+        &self,
+        pool: &Pool,
+        state: &Path,
+        writers: &[String],
+        saved: &Focused,
+        fresh: bool,
+    ) -> Result<File> {
+        let guard = Self::read_lock(pool, state)?;
+        let team = get(pool, state)?;
+        ensure!(
+            self.select(pool, state, writers, &team, fresh)? == *saved,
+            "selected team message changed"
+        );
+        Ok(guard)
+    }
+
+    fn select(
+        &self,
+        pool: &Pool,
+        state: &Path,
+        writers: &[String],
+        team: &Team,
+        fresh: bool,
+    ) -> Result<Focused> {
+        ensure!(
+            self.pool_sha256 == team.pool_sha256
+                && self.revision > 0
+                && self.revision <= team.revision
+                && (!fresh || self.revision == team.revision)
+                && team.shares_with(writers),
+            "team or sharing changed, review this message again"
+        );
+        let msg = team
+            .messages
+            .get(&self.id)
+            .context("unknown focus message")?;
+        ensure!(
+            msg.acknowledged_at.is_none()
+                && msg.relay.is_none()
+                && digest(msg.text.as_bytes()) == self.sha256,
+            "review a pending local message"
+        );
+        let author = team.agent(&msg.from)?;
+        let mcp = author.channel == "mcp" && author.worker.is_none();
+        match msg.to.as_str() {
+            LEADER => ensure!(
+                msg.from == OPERATOR || mcp || author.worker.is_some(),
+                "select a local leader handoff"
+            ),
+            OPERATOR => {
+                let parent = msg.reply_to.as_ref().context("select a teammate reply")?;
+                if let Some(receipt) = &msg.receipt {
+                    let worker = author.worker.as_deref().context("unbound worker reply")?;
+                    receipt.confirm(pool, state, &team.messages[parent], worker, msg)?;
+                } else {
+                    ensure!(mcp, "select a local MCP or verified worker reply");
+                }
+            }
+            _ => anyhow::bail!("message is outside the leader or operator inbox"),
+        }
+
+        // A local draft in reply to an external message is still part of
+        // that external thread. An MCP answer to a reviewed relay is the
+        // exception. It carries a warning, never the forwarded body.
+        let mut seen = BTreeSet::new();
+        let mut chain = Vec::new();
+        let mut current = Some(&self.id);
+        let mut external_copy = false;
+        let queue = crate::queue::Queue::new(state);
+        while let Some(id) = current {
+            let row = &team.messages[id];
+            ensure!(
+                seen.insert(id)
+                    && !id.starts_with("inbound-")
+                    && !team.bus.outgoing(id)
+                    && !team.promoted.contains_key(id)
+                    && !queue.has_job(&promote::job_id(&team.pool_sha256, id))?,
+                "cannot focus an external thread or linked job"
+            );
+            if row.relay.is_some() {
+                ensure!(mcp && msg.to == OPERATOR, "invalid relay reply");
+                external_copy = true;
+            }
+            // Parent acknowledgments can advance without changing authorship.
+            chain.push((
+                id,
+                &row.from,
+                &row.to,
+                row.at,
+                &row.text,
+                &row.receipt,
+                &row.relay,
+            ));
+            current = row.reply_to.as_ref();
+        }
+        let mut item = json!({"id":self.id,"from":msg.from,"to":msg.to,"at":msg.at,
+            "text":msg.text,"untrusted":true});
+        if let Some(parent) = &msg.reply_to {
+            item["reply_to"] = json!(parent);
+        }
+        if external_copy {
+            item["reply_to_external_copy"] = json!(true);
+        }
+        let provenance = hash(&(
+            "lead-focus-v1",
+            &team.pool_sha256,
+            &author.channel,
+            &author.provider,
+            &author.worker,
+            chain,
+        ))?;
+        Ok(Focused { item, provenance })
+    }
+}

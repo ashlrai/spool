@@ -17,6 +17,8 @@ use std::{
 
 #[path = "bridge/client.rs"]
 mod client;
+#[path = "bridge/contribution.rs"]
+mod contribution;
 #[path = "bridge/device.rs"]
 mod device;
 #[path = "bridge/mission.rs"]
@@ -26,9 +28,17 @@ mod relay;
 #[path = "bridge/slack.rs"]
 mod slack;
 
+fn digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 struct Current {
     pool: Option<Workspace>,
     draft: Option<Draft>,
+    checked_case: Option<Value>,
 }
 pub struct Bridge {
     pub engine: Engine,
@@ -42,6 +52,8 @@ pub struct Bridge {
     maintenance: Mutex<()>,
     compute: Mutex<()>,
     slack_reader: Mutex<()>,
+    #[cfg(test)]
+    case_save_dir: Option<PathBuf>,
 }
 
 fn path_str(path: &Path) -> Result<&str> {
@@ -61,6 +73,7 @@ impl Bridge {
             current: Mutex::new(Current {
                 pool: None,
                 draft: None,
+                checked_case: None,
             }),
             worker: Mutex::new(()),
             leader: Mutex::new(()),
@@ -68,6 +81,8 @@ impl Bridge {
             maintenance: Mutex::new(()),
             compute: Mutex::new(()),
             slack_reader: Mutex::default(),
+            #[cfg(test)]
+            case_save_dir: None,
         }
     }
     fn current(&self) -> Result<MutexGuard<'_, Current>> {
@@ -99,6 +114,7 @@ impl Bridge {
         let mut state = self.current()?;
         ws.save(&self.data)?;
         state.draft = None;
+        state.checked_case = None;
         state.pool = Some(ws.clone());
         Ok(json!(ws))
     }
@@ -289,30 +305,6 @@ impl Bridge {
         self.select(ws)
     }
 
-    fn artifact(&self, ws: &Workspace, id: &str, kind: Artifact) -> Result<Value> {
-        identifier(id)?;
-        let (args, ext) = match kind {
-            Artifact::Patch => (vec!["queue", "patch", id], "patch"),
-            Artifact::Contribution => (vec!["community", "export", id], "json"),
-            Artifact::ContributionPatch => (vec!["community", "export", id, "--patch"], "patch"),
-        };
-        let bytes = self.engine.bytes(Some(&ws.file), &args, None)?;
-        let Some(path) = FileDialog::new()
-            .set_title("Save verified result to a new file")
-            .set_file_name(format!("{id}.{ext}"))
-            .save_file()
-        else {
-            return Ok(Value::Null);
-        };
-        let parent = path.parent().context("Missing destination")?;
-        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-        tmp.write_all(&bytes)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist_noclobber(&path)
-            .context("Choose a new file. Existing files stay unchanged.")?;
-        Ok(json!({"file":path,"bytes":bytes.len()}))
-    }
-
     pub fn handle(&self, token: &str, request: Request) -> Result<Value> {
         // Pin the selected factory and its permissions *before* reading
         // either. Work, controls and replies may run together. Changing
@@ -336,7 +328,8 @@ impl Bridge {
             Request::Snapshot { refresh: false }
             | Request::Catalog {}
             | Request::Demo { .. }
-            | Request::CheckCase {} => self.dispatch(token, request),
+            | Request::CheckCase {}
+            | Request::SaveCheckedCase { .. } => self.dispatch(token, request),
             _ => {
                 let _active = self.session.try_read().map_err(|_| {
                     anyhow::anyhow!("Wait for the factory or access change to finish")
@@ -352,11 +345,7 @@ impl Bridge {
             Request::Bootstrap {} => return self.restore(),
             Request::Catalog {} => return self.engine.json(None, &["community", "list"], None),
             Request::Demo { challenge } => {
-                return self.engine.json(
-                    None,
-                    &["community", "demo", identifier(&challenge)?],
-                    None,
-                );
+                return self.public_case(&["community", "demo", identifier(&challenge)?]);
             }
             Request::CheckCase {} => {
                 let Some(path) = FileDialog::new()
@@ -365,9 +354,17 @@ impl Bridge {
                 else {
                     return Ok(Value::Null);
                 };
-                return self
-                    .engine
-                    .json(None, &["community", "check", path_str(&path)?], None);
+                return self.public_case(&["community", "check", path_str(&path)?]);
+            }
+            Request::SaveCheckedCase {
+                case_sha256,
+                format,
+            } => {
+                #[cfg(not(test))]
+                let choose = contribution::destination;
+                #[cfg(test)]
+                let choose = |name: &str| self.case_save_dir.as_ref().map(|dir| dir.join(name));
+                return self.save_case(&case_sha256, format, choose);
             }
             Request::Choose {} => {
                 let Some(path) = FileDialog::new()
@@ -877,6 +874,7 @@ impl Bridge {
                 message,
                 history,
                 resources,
+                focus,
             } => {
                 ws.trusted()?;
                 let _lock = self
@@ -904,11 +902,22 @@ impl Bridge {
                     .map(|h| json!({"role":h.role,"text":h.text}))
                     .collect();
                 ws.rolling(&mut args);
-                self.engine.json(
-                    pool,
-                    &args,
-                    Some(json!({"version":1,"message":message,"history":history})),
-                )
+                let mut body = json!({"version":1,"message":message,"history":history});
+                if let Some(item) = focus {
+                    // The engine retrieves the single reviewed body, checks audience and
+                    // revision, and keeps the private binding out of provider context.
+                    ensure!(
+                        item.revision > 0
+                            && item.id.len() <= 64
+                            && digest(&item.sha256)
+                            && digest(&item.pool_sha256)
+                            && history.is_empty(),
+                        "Reopen the message to review it for the leader"
+                    );
+                    body["focus"] = json!({"id": identifier(&item.id)?, "revision": item.revision,
+                        "pool_sha256": item.pool_sha256, "sha256": item.sha256});
+                }
+                self.engine.json(pool, &args, Some(body))
             }
             Request::ResumeLead { id } => {
                 ws.trusted()?;
@@ -983,7 +992,7 @@ impl Bridge {
             }
             Request::Save { id, kind } => {
                 ws.trusted()?;
-                self.artifact(&ws, &id, kind)
+                self.artifact(&ws, &id, kind, contribution::destination)
             }
             Request::Export { id } => {
                 ws.trusted()?;

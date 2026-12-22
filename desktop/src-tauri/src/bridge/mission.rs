@@ -3,13 +3,6 @@
 use super::*;
 use crate::session::Handoff;
 
-fn digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
 pub(super) fn review(
     engine: &Engine,
     ws: &Workspace,

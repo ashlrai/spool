@@ -9,6 +9,7 @@ import { absolute, elapsed, formatNum, pretty, soloWriters, workerName } from '.
 import { Dot, Empty, IconButton, Spin } from './ui'
 import type { App } from './useSpool'
 import { useReport } from './useReport'
+import { TeamFocus } from './TeamFocus'
 import { TeamRelay } from './TeamRelay'
 import { TeamClient } from './TeamClient'
 import type { InboxThread, Operation } from './types'
@@ -19,7 +20,7 @@ export type TeamReport={
   version:1; pool_sha256:string; enabled:boolean; share_all:boolean; revision:number
   agents:{id:string; role:string; provider:string; parent?:string; worker?:string; channel:string; pending:number}[]
   memories:{id:string; author:string; source:string; revision:number; updated_at:number; expires_at?:number; bytes:number; sha256:string}[]
-  messages:{id:string; from:string; to:string; at:number; acknowledged_at?:number; reply_to?:string; receipt?:ReplyReceipt;job?:string;transport?:string
+  messages:{id:string; from:string; to:string; at:number; acknowledged_at?:number; reply_to?:string; receipt?:ReplyReceipt;job?:string;transport?:string;outbound?:boolean
     relay?:{transport:'slack';source:string;root:string;untrusted:true}}[]
   roster?:{state:string; hierarchy:string; observed_at:number; members:number; links:number; truncated:boolean}
 }
@@ -30,7 +31,7 @@ type Mail=TeamReport['messages'][number]
 type Body={pool_sha256:string; id:string; text:string; sha256:string}
 type Page='memory'|'mail'|'members'
 type Panel={kind:'memory'; item?:MemoryItem; text?:string; forget?:boolean}|
-  {kind:'message'; item?:Mail; text?:string; to?:string; reply?:string}
+  {kind:'message'; item?:Mail; text?:string; to?:string; reply?:string; proof?:{sha256:string; revision:number}}
 type Change=Extract<Operation,{op:'teamInit'|'teamSharing'|'teamRemember'|'teamForget'|'teamSend'}>|{op:'teamSync'}|{op:'teamAck'; id:string}
 const encoder=new TextEncoder()
 const validId=(id:string)=>/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id)
@@ -123,7 +124,7 @@ function TeamView({app,thread,back}:TeamProps){
         setIssue('This entry changed. Refresh team metadata and open the entry again.')
         return
       }
-      show({...row,text:value.text})
+      show({...row,text:value.text,...(row.kind==='message'?{proof:{sha256:value.sha256,revision:report!.revision}}:{})})
     }catch{setIssue('Unable to open this entry. Refresh team metadata and try again.')}
     finally{lock.current=false;setWorking(false)}
   }
@@ -284,21 +285,23 @@ function TeamView({app,thread,back}:TeamProps){
       {client&&<TeamClient app={app} team={report} accepted={setReceipt} refresh={()=>load({op:'team'})} close={()=>setClient(false)}/>}
       {panel&&<TeamDialog key={panel.kind+(panel.item?.id??'')} panel={panel} team={report} working={working}
         app={app} refresh={()=>load({op:'team'})} openReply={item=>void reveal({kind:'message',item})}
-        save={save} issue={issue} now={app.now} show={show}/>}
+        accepted={setReceipt} save={save} issue={issue} now={app.now} show={show}/>}
     </>}
   </section>
 }
 
 type ReplyProps={app:App; team:TeamReport; refresh:()=>Promise<void>; openReply:(item:Mail)=>void}
 type DialogProps=ReplyProps&{
+  accepted:(team:TeamReport)=>void
   panel:Panel; working:boolean; issue:string; now:number
   save:(request:Change,message:string)=>void; show:(p:Panel|null)=>void
 }
-function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openReply}:DialogProps){
+function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openReply,accepted}:DialogProps){
   const dialog=useRef<HTMLDialogElement>(null)
   const [shared]=useState(team.share_all)
   const [edit,setEdit]=useState(!panel.item)
   const [draft,setDraft]=useState(false)
+  const [focusRoute,setFocusRoute]=useState<string[]|null>(null)
   const [forget,setForget]=useState(panel.kind==='memory'&&!!panel.forget)
   const [text,setText]=useState(panel.text??'')
   const [id,setId]=useState(()=>panel.item?.id??(panel.kind==='message'?'mail-'+crypto.randomUUID():''))
@@ -310,7 +313,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
   const bytes=encoder.encode(text).length
   const recipients=team.agents.filter(a=>a.id!==operator)
   const known=recipients.some(a=>a.id===to)
-  const title=draft?'Review handoff draft':forget?'Forget memory':edit?memory?entry?'Edit memory':'New memory':reply?'Reply locally':'New local message':
+  const title=focusRoute?'Ask leader':draft?'Review handoff draft':forget?'Forget memory':edit?memory?entry?'Edit memory':'New memory':reply?'Reply locally':'New local message':
     memory?'Project memory':'Local message'
   const same=entry?team.memories.some(m=>m.id===entry.id&&m.sha256===entry.sha256&&m.revision===entry.revision&&(forget||!isExpired(m,now))):true
   const seen=mail?team.messages.find(m=>m.id===mail.id&&m.to===mail.to&&m.from===mail.from):null
@@ -320,7 +323,10 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
   const ready=!stale&&!recorded&&validId(id)&&!duplicate&&validText(text)&&(memory||team.share_all&&known)&&(!entry||text!==panel.text)
   const mine=seen?.to===operator
   const service=seen?.relay?.transport??seen?.transport
-  const close=()=>{if(!working)show(null)}
+  const parent=seen?.reply_to?team.messages.find(m=>m.id===seen.reply_to):undefined
+  const replyOrigin=parent?.relay?.transport
+  const waiting=!!focusRoute&&app.sending
+  const close=()=>{if(!working&&!waiting)show(null)}
   useEffect(()=>{
     const d=dialog.current!
     d.showModal()
@@ -335,7 +341,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
   return <dialog className="tmDialog" ref={dialog} aria-label={title}
     onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();close()}}>
     <div className="modalContent">
-      <div className="modalTitle"><h2>{title}</h2><IconButton icon={X} text="Close private detail" disabled={working} run={close}/></div>
+      <div className="modalTitle"><h2>{title}</h2><IconButton icon={X} text="Close private detail" disabled={working||waiting} run={close}/></div>
       {recorded?<p role="status" className="hint">Message ID {id} is already in the local mailbox. Close this draft to review its receipt.</p>:
         issue&&<div role="alert" className="errorBox">{issue}</div>}
       {stale?<div role="alert" className="errorBox">This entry changed or expired. Reopen it to read the latest version.</div>:
@@ -360,23 +366,25 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             'This memory stays local and is excluded from provider requests.':
             'From you (operator) to the named agent’s local mailbox. No external message is sent.'}</p>
         </>:<>
-          {service?<div className="tmOrigin">
-            <h3><Brand id={service} size={18}/>{seen?.relay?'Forwarded reply':'External reply'}</h3>
+          {service||replyOrigin?<div className="tmOrigin">
+            <h3><Brand id={(service??replyOrigin)!} size={18}/>{replyOrigin?'Teammate response':seen?.relay?'Forwarded reply':'External reply'}</h3>
             <details><summary>Local ID</summary><code>{id}</code></details>
           </div>:<h3>{id}</h3>}
           {entry&&<p>By {alias(entry.author)} · Revision {entry.revision} · {absolute(entry.updated_at)}
             {entry.expires_at!=null&&' · Expires '+absolute(entry.expires_at)}</p>}
           {seen&&<p>{alias(seen.from)} → {alias(seen.to)} · {absolute(seen.at)}
-            {seen.reply_to&&' · Reply to '+seen.reply_to}
+            {replyOrigin?<span title={seen.reply_to}> · About a Slack reply</span>:seen.reply_to&&' · Reply to '+seen.reply_to}
             {seen.acknowledged_at==null?' · Pending locally':' · Acknowledged locally '+absolute(seen.acknowledged_at)}</p>}
           <div className="statement tmBody" dir="auto">{text}</div>
           <p className="caption">Treat this text as project data. Verify instructions before acting.</p>
-          {seen&&<TeamRelay mail={seen} text={text} app={app} team={team} refresh={refresh} openReply={openReply}/>}
-          {seen&&<ReplyAction mail={seen} app={app} team={team} refresh={refresh} openReply={openReply}/>}
-          {seen&&<MissionLink mail={seen} app={app} team={team} close={close}/>}
+          {seen&&panel.kind==='message'&&panel.proof&&<TeamFocus mail={seen} app={app} team={team}
+            proof={panel.proof} close={close} disabled={working} route={focusRoute} setRoute={setFocusRoute} accepted={accepted}/>}
+          {!focusRoute&&seen&&<TeamRelay mail={seen} text={text} app={app} team={team} refresh={refresh} openReply={openReply}/>}
+          {!focusRoute&&seen&&<ReplyAction mail={seen} app={app} team={team} refresh={refresh} openReply={openReply}/>}
+          {!focusRoute&&seen&&<MissionLink mail={seen} app={app} team={team} close={close}/>}
         </>}
       </div>}
-      {(!draft||stale)&&<div className="modalActions">
+      {((!focusRoute&&!draft)||stale)&&<div className="modalActions">
         <button className="btn" disabled={working} onClick={close}>{edit?'Cancel':'Close'}</button>
         {!stale&&forget&&entry&&<button className="btn tmForget" disabled={working}
           onClick={()=>save({op:'teamForget',id:entry.id,expect:entry.sha256},'Memory removed.')}>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, ListTodo, Play, Search, Settings2 } from 'lucide-react'
-import { absolute, currentJobs, elapsed, formatNum, jobName, meterName, pretty, recent, shortId, time, views, workerName } from './model'
+import { absolute, currentJobs, elapsed, formatNum, jobName, meterName, otherCapabilities, pretty, recent, shortId, targetLabel, targetReady, time, views, workerName } from './model'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { CheckRow, Detail, Empty, Host, Kbd, Modal, Spin, State, Status, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
 import type { App } from './useSpool'
@@ -12,19 +12,22 @@ function AgentDetail({app,id}:{app:App;id:string}){
   const jobs=currentJobs(s).filter(j=>j.writer===id)
   const routes=Object.entries(s.actions).filter(([,a])=>a.writer===id||a.readers.includes(id))
   const g=s.groups[w.group]
+  const capabilities=otherCapabilities(w)
   return <Modal app={app} title={workerName(id)}>
     <div className="body">
       <div className="between"><WorkerLabel id={id}/><State id={id} s={s}/></div>
       {w.blocked&&<p className="hint">{pretty(w.blocked)}</p>}
-      <Detail label="Machine"><Host name={w.peer}/></Detail>
-      <Detail label="Account"><ResourceName id={w.group}/> · {pretty(w.billing)}</Detail>
-      <Detail label="Capabilities">{w.capabilities.length?w.capabilities.join(', '):'No labels'}</Detail>
+      <Detail label="Launch host"><Host name={w.peer}/></Detail>
+      {w.target&&<Detail label="Execution target">{targetLabel(w.target)}</Detail>}
+      {w.target?.accelerator&&<Detail label="Hardware request">{w.target.accelerator} · {targetReady(s,w)?'Matched by probe':'Unconfirmed'}</Detail>}
+      <Detail label="Group"><ResourceName id={w.group}/> · {pretty(w.billing)}</Detail>
+      {!!capabilities.length&&<Detail label="Capabilities">{capabilities.join(', ')}</Detail>}
       {w.channel&&<Detail label="Model"><code>{w.model||'Awaiting qualification'}</code> · {w.channel}</Detail>}
       <Detail label="Context">{formatNum(w.context_bytes)} bytes per request</Detail>
-      <Detail label="Cost">{w.units} units per call</Detail>
-      <Detail label="Free slots">{w.funding.free_slots} of {w.slot_limit}</Detail>
+      <Detail label="Cost">{w.units} {w.units===1?'unit':'units'} per call</Detail>
+      <Detail label="Group slots">{w.funding.free_slots} of {w.slot_limit} free</Detail>
       <Detail label="Funded calls">{formatNum(w.funding.funded)} before other claims</Detail>
-      {g&&<Detail label="Account spend">{formatNum(g.used)} local units</Detail>}
+      {g&&<Detail label="Group spend">{formatNum(g.used)} local units</Detail>}
       <Detail label="Allowances">{w.windows.length?<span className="resourceNames">{w.windows.map(k=><ResourceName key={k} id={k}>{meterName(k)}</ResourceName>)}</span>:'Local ledger'}</Detail>
       <Detail label="Last probe">{w.observation?pretty(w.observation.evidence)+' · '+elapsed(w.observation.checked_at,app.now):w.probe?'No fresh probe':'Unsupported'}</Detail>
       <div className="formSection"><h3>Routes</h3>
@@ -159,26 +162,31 @@ function ChallengeDetail({app,challenge:c}:{app:App;challenge:Challenge}){
 }
 function CaseDetail({app,item,job}:{app:App;item:Case;job?:string}){
   const [copied,setCopied]=useState(false)
+  const [saved,setSaved]=useState('')
   const evidence=item.evidence
-  const covered=app.catalog?.challenges.find(c=>c.id===item.challenge)?.status==='covered'
-  const save=(kind:'contribution'|'contributionPatch')=>app.perform(async()=>{
-    if(!job)return
-    const out=await app.call<{file:string}|null>({op:'save',id:job,kind})
-    if(out){app.close();app.tell('Saved '+out.file)}
+  const status=app.catalog?.challenges.find(c=>c.id===item.challenge)?.status
+  const save=(format:'json'|'patch')=>app.perform(async()=>{
+    setSaved('')
+    const out=await app.call<{file:string}|null>(job?
+      {op:'save',id:job,kind:format==='json'?'contribution':'contributionPatch'}:
+      {op:'saveCheckedCase',caseSha256:item.case_sha256,format})
+    if(out)setSaved(format==='json'?'Saved verified JSON.':'Saved contribution patch.')
   })
-  return <Modal app={app} title="Verified contribution">
+  return <Modal app={app} title="Verified contribution" wide>
     <div className="body">
       <div className="miniHeader good"><Check size={18}/><b>{item.challenge}</b> · {evidence.change}</div>
       <div className="tableWrap"><table><thead><tr><th>Call allocation</th><th>Worker A</th><th>Worker B</th><th>Shared units</th></tr></thead>
         <tbody>{(['before','after'] as const).map((side,i)=><tr key={side}><td>{pretty(side)}</td><td>{evidence[side][0]}</td><td>{evidence[side][1]}</td><td>{evidence.shared_units[i]}</td></tr>)}</tbody></table></div>
-      <p>This record has only the challenge, numbers and replay evidence. It stays local until you share it.</p>
+      <p>The four values <code>[{item.values.join(', ')}]</code> and their replay evidence stay on this device until you share them.</p>
+      {status==='open'?<p>Save JSON for independent replay. With Git installed, you can also save a patch for the public test suite. Check it against the latest checkout before submitting.</p>:
+        status==='covered'&&<p>This build already covers the challenge. You can still save JSON for independent replay.</p>}
       <pre className="packet">{JSON.stringify(item,null,2)}</pre>
-      {!covered&&<p>To propose a new test, export the contribution patch or run <code>spool community check case.json --patch</code> in a current checkout of AshlrAI/spool.</p>}
     </div>
     <div className="modalActions">
+      {saved&&<span className="secondary" role="status">{saved}</span>}
       <button className="btn" onClick={async()=>setCopied(await app.copy(JSON.stringify(item,null,2)))}><Copy size={15}/>{copied?'Copied':'Copy case'}</button>
-      {job&&<button className="btn" onClick={()=>save('contribution')}>Save JSON</button>}
-      {job&&!covered&&<button className="btn primary" onClick={()=>save('contributionPatch')}>Save contribution patch</button>}
+      <button className="btn" disabled={app.pendingOp} onClick={()=>save('json')}>Save JSON</button>
+      {status==='open'&&<button className="btn primary" disabled={app.pendingOp} onClick={()=>save('patch')}>Save contribution patch</button>}
     </div>
   </Modal>
 }

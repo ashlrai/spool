@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from 'react'
 import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronRight, CircleCheck, ClipboardCheck, FileCode2, FileDiff, GitFork, ListTodo, Plus, RefreshCw, Search, Users, Workflow } from 'lucide-react'
-import { absolute, currentJobs, elapsed, formatNum, jobName, meterName, percent, pretty, readingNote, recent, sortedWindows, until, usedPercent, workerName } from './model'
+import { absolute, currentJobs, elapsed, formatNum, jobName, meterName, otherCapabilities, percent, pretty, readingNote, recent, sortedWindows, targetLabel, until, usedPercent, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
 import { Empty, Host, MetricBar, State, Status, WorkerLabel, WorkerNames, ResourceName } from './ui'
@@ -40,12 +40,12 @@ function Summary({app}:{app:App}){
 export function Overview({app}:{app:App}){
   const s=app.snapshot!
   const people=Object.values(s.workers)
-  const machines=new Set(people.map(w=>w.peer)).size
+  const hosts=new Set(people.map(w=>w.peer||'')).size
   const jobs=recent(currentJobs(s))
   const issues=(s.queue.counts.held??0)+(s.queue.counts.uncertain??0)+(s.queue.counts.interrupted??0)+s.queue.unreadable+s.queue.other_pool_pending
   return <div className="view">
     <div className="intro">
-      <div><h1>Fleet</h1><p>{rangeCount(people.length,'agent')} across {rangeCount(machines,'machine')}</p></div>
+      <div><h1>Fleet</h1><p>{rangeCount(people.length,'worker')} across {rangeCount(hosts,'launch host')}</p></div>
       <Summary app={app}/>
     </div>
     {!app.session?.access.trusted&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>Viewing cached receipts. Review this pool to run workers or check usage.<ArrowRight size={15}/></button>}
@@ -131,7 +131,7 @@ function Meters({app,compact=false}:{app:App;compact?:boolean}){
     const groups=Object.entries(s.groups).filter(([id])=>Object.values(s.workers).some(w=>w.group===id))
     if(!groups.length)return <Empty title="No usage sources yet" body="Select a tracked provider or local model in a new factory."/ >
     return <div className="tableWrap"><table>
-      <thead><tr><th>Account</th><th>Billing</th><th>Active slots</th><th>Used units</th><th>Local limit</th></tr></thead>
+      <thead><tr><th>Group</th><th>Billing</th><th>Active slots</th><th>Used units</th><th>Local limit</th></tr></thead>
       <tbody>{groups.map(([id,g])=><tr key={id}><td><ResourceName id={id}><b>{id}</b></ResourceName></td><td>{pretty(g.billing)}</td><td>{g.active} / {g.slots}</td><td>{formatNum(g.used)}</td><td>{formatNum(g.limit)}</td></tr>)}</tbody>
     </table></div>
   }
@@ -169,8 +169,8 @@ export function Usage({app,children,show=true}:{app:App;children?:React.ReactNod
         <WorkerLabel id={id}/><MetricBar value={n*100/Math.max(...mix.map(x=>x[1]))}/><b>{rangeCount(n,'call')}</b>
       </div>)}</div>:<Empty title="No hourly target" body="Spool needs an eligible worker with a fresh, expiring allowance to estimate a target."/>}
       <p className="caption">Targets pace the available units toward reset. A provider can consume a different amount with each call.</p></section>
-    <section><div className="sectionHead"><h2>Worker limits</h2><span className="secondary">Funding can overlap</span></div>
-      <div className="tableWrap"><table><thead><tr><th>Worker</th><th>Account</th><th>Funded calls</th><th>Free slots</th><th>Spend by</th></tr></thead>
+    <section><div className="sectionHead"><h2>Worker limits</h2><span className="secondary">Slots and funding can overlap</span></div>
+      <div className="tableWrap"><table><thead><tr><th>Worker</th><th>Group</th><th>Funded calls</th><th>Free group slots</th><th>Spend by</th></tr></thead>
       <tbody>{workers.map(([id,w])=><tr key={id} onClick={()=>app.open({type:'agent',id})}><td><button className="rowButton"><WorkerLabel id={id}/></button></td>
         <td><ResourceName id={w.group}/></td><td>{formatNum(w.funding.funded)}</td><td>{w.funding.free_slots} / {w.slot_limit}</td>
         <td>{until(w.funding.spend_by,app.now)}</td></tr>)}</tbody></table></div></section>
@@ -192,7 +192,8 @@ export function Agents({app}:{app:App}){
   const [tab,setTab]=useState<'workers'|'routes'|'disabled'|'topology'|'team'|'network'>('workers')
   const [inbox,setInbox]=useState<InboxThread>()
   const thread=inbox?.session===app.session?.token&&inbox?.pool===s.pool_sha256?inbox:undefined
-  const enabled=Object.entries(s.workers).filter(([id,w])=>matches(app.query,id,workerName(id),w.peer||'this computer',w.group,w.channel,w.model,...w.capabilities))
+  const enabled=Object.entries(s.workers).filter(([id,w])=>matches(app.query,id,workerName(id),w.peer||'this computer',w.group,w.channel,w.model,
+    w.target&&targetLabel(w.target),...w.capabilities))
   const configured=Object.entries(s.actions).filter(([,route])=>!!s.workers[route.writer]&&route.readers.every(k=>s.workers[k]))
     .filter(([id,r])=>matches(app.query,id,r.writer,...r.readers))
   const disabled=Object.entries(s.disabled_workers).filter(([id,w])=>matches(app.query,id,workerName(id),w.group))
@@ -216,16 +217,17 @@ export function Agents({app}:{app:App}){
       const roles=[routes.some(a=>a.readers.includes(id))?'Reader':'',routes.some(a=>a.writer===id)?'Writer':''].filter(Boolean)
       return <button key={id} onClick={()=>app.open({type:'agent',id})}>
         <div className="between"><WorkerLabel id={id}/><State id={id} s={s}/></div>
-        <div className="mutedRow"><Host name={w.peer}/><span>·</span>{roles.join(' + ')||'No role'}<span>·</span>{pretty(w.billing)}</div>
+        {w.target&&<div className="targetRow">{targetLabel(w.target)}{w.target.accelerator&&' · '+w.target.accelerator+' requested'}</div>}
+        <div className="mutedRow">{w.target&&'Via'}<Host name={w.peer}/><span>·</span>{roles.join(' + ')||'No role'}<span>·</span>{pretty(w.billing)}</div>
         {w.channel&&<small className="modelId">{w.model??(w.channel+' · awaiting qualification')}</small>}
-        <small>{w.blocked||[w.capabilities.join(', '),formatNum(w.context_bytes)+' bytes',w.funding.free_slots+' free slots'].filter(Boolean).join(' · ')}</small>
+        <small>{w.blocked||[otherCapabilities(w).join(', '),formatNum(w.context_bytes)+' bytes',rangeCount(w.funding.free_slots,'free group slot')].filter(Boolean).join(' · ')}</small>
       </button>
     })}</div>}
     {tab==='routes'&&<div className="tableWrap"><table><thead><tr><th>Route</th><th>Parallel readers</th><th>Writer</th><th>Funded calls</th></tr></thead>
     <tbody>{configured.map(([id,a])=><tr key={id}><td><ResourceName id={id}><b>{id}</b></ResourceName></td><td>{a.readers.length?<WorkerNames ids={a.readers}/>:'Solo'}</td>
       <td><button className="rowButton" onClick={()=>app.open({type:'agent',id:a.writer})}><WorkerLabel id={a.writer}/></button></td>
       <td>{s.eligible_actions[id]?formatNum(s.eligible_actions[id].funded):'Unavailable'}</td></tr>)}</tbody></table></div>}
-    {tab==='disabled'&&<div className="tableWrap"><table><thead><tr><th>Worker</th><th>Account</th><th>Billing</th><th>Location</th></tr></thead>
+    {tab==='disabled'&&<div className="tableWrap"><table><thead><tr><th>Worker</th><th>Group</th><th>Billing</th><th>Launch host</th></tr></thead>
       <tbody>{disabled.map(([id,w])=><tr key={id}><td><WorkerLabel id={id}/></td><td><ResourceName id={w.group}/></td><td>{pretty(w.billing)}</td><td>{w.remote?'Peer':'This computer'}</td></tr>)}</tbody></table></div>}
     {tab!=='network'&&tab!=='team'&&tab!=='topology'&&!(tab==='disabled'?disabled:tab==='routes'?configured:enabled).length&&<Empty icon={Workflow} title="Nothing matches" body="Choose another view or remove the filter."/>}
     {tab!=='network'&&tab!=='team'&&tab!=='topology'&&<p className="caption">Spool checks the mission’s file size, skills and budget before dispatch. Routing can change as fresh usage arrives.</p>}

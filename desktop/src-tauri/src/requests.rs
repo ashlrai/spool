@@ -39,6 +39,15 @@ pub struct Maintenance {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LeadFocus {
+    pub id: String,
+    pub pool_sha256: String,
+    pub sha256: String,
+    pub revision: u64,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
     pub role: String,
@@ -62,6 +71,13 @@ pub enum Artifact {
     Patch,
     Contribution,
     ContributionPatch,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaseFormat {
+    Json,
+    Patch,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +109,10 @@ pub enum Request {
         challenge: String,
     },
     CheckCase {},
+    SaveCheckedCase {
+        case_sha256: String,
+        format: CaseFormat,
+    },
     Settings {
         access: Access,
     },
@@ -217,6 +237,7 @@ pub enum Request {
         message: String,
         history: Vec<Message>,
         resources: Vec<String>,
+        focus: Option<LeadFocus>,
     },
     ResumeLead {
         id: String,

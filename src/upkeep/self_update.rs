@@ -16,11 +16,15 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Check a public release, stage and activate it, or restore a prior installation.
-    #[arg(value_parser=["status","check","stage","build","install","recover","rollback","adopt"])]
+    /// Manage public releases or explicitly register a trusted local build.
+    #[arg(value_parser=["status","check","stage","build","install","recover","rollback","adopt","replace-local"])]
     action: String,
-    #[arg(long,default_value="cli",value_parser=["cli","desktop"])]
-    kind: String,
+    /// Defaults to cli except for replace-local, which requires an explicit kind.
+    #[arg(long,required_if_eq("action","replace-local"),value_parser=["cli","desktop"])]
+    kind: Option<String>,
+    /// For replace-local only. Pin installed_sha256 from the adopted build's status.
+    #[arg(long,required_if_eq("action","replace-local"),conflicts_with_all=["tag","source"],value_parser=installed_digest)]
+    expect_installed: Option<String>,
     /// Exact stable release (vMAJOR.MINOR.PATCH). Required to build or install.
     #[arg(long)]
     tag: Option<String>,
@@ -29,22 +33,44 @@ pub struct Options {
     source: bool,
 }
 
+fn installed_digest(value: &str) -> std::result::Result<String, &'static str> {
+    if value.len() == 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    {
+        Ok(value.into())
+    } else {
+        Err("expected installed_sha256 from upkeep self status")
+    }
+}
+
 impl Options {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.expect_installed.is_some() == (self.action == "replace-local"),
+            "--expect-installed is only valid with replace-local"
+        );
+        Ok(())
+    }
+
     pub fn activates(&self) -> bool {
         matches!(
             self.action.as_str(),
-            "install" | "rollback" | "recover" | "adopt"
+            "install" | "rollback" | "recover" | "adopt" | "replace-local"
         )
     }
 }
 
 pub fn run(opts: Options) -> Result<Value> {
+    opts.validate()?;
     call(
         &opts.action,
-        &opts.kind,
+        opts.kind.as_deref().unwrap_or("cli"),
         opts.tag.as_deref(),
         opts.source,
         None,
+        opts.expect_installed.as_deref(),
     )
 }
 
@@ -54,6 +80,7 @@ fn call(
     tag: Option<&str>,
     source: bool,
     expected_sha: Option<&str>,
+    expect_installed: Option<&str>,
 ) -> Result<Value> {
     let mut argv: Vec<String> = [
         PYTHON,
@@ -78,19 +105,32 @@ fn call(
     if let Some(sha) = expected_sha {
         argv.extend(["--expected-sha".into(), sha.to_owned()]);
     }
-    if action == "adopt" {
+    if let Some(pin) = expect_installed {
+        argv.extend(["--expect-installed".into(), pin.to_owned()]);
+    }
+    if matches!(action, "adopt" | "replace-local") {
         let exe = env::current_exe()?.canonicalize()?;
         let path = exe.to_str().context("non-UTF8 executable path")?;
+        let identity = |path: &std::path::Path| -> Result<String> {
+            if action == "replace-local" {
+                let meta = fs::symlink_metadata(path)?;
+                ensure!(
+                    meta.is_file() && (1..=192 * 1024 * 1024).contains(&meta.len()),
+                    "invalid local executable"
+                );
+            }
+            Ok(digest(&fs::read(path)?))
+        };
         argv.extend([
             "--running-cli".into(),
             path.to_owned(),
             "--running-sha256".into(),
-            digest(&fs::read(&exe)?),
+            identity(&exe)?,
         ]);
         if kind == "desktop" {
             let companion = exe.with_file_name("spool-desktop");
             if companion.is_file() {
-                argv.extend(["--desktop-sha256".into(), digest(&fs::read(companion)?)]);
+                argv.extend(["--desktop-sha256".into(), identity(&companion)?]);
             }
         }
     }
@@ -99,7 +139,7 @@ fn call(
     let tmp = tempfile::tempdir()?;
     let timeout = match action {
         "build" => 3_600_000,
-        "stage" | "install" | "rollback" => 420_000,
+        "stage" | "install" | "rollback" | "replace-local" => 420_000,
         _ => 180_000,
     };
     let result = transport::invoke(
@@ -134,11 +174,11 @@ fn failed(kind: &str) -> Value {
     json!({"version":1,"kind":kind,"status":"error","reason":"installer_unavailable"})
 }
 fn safe_call(action: &str, kind: &str, tag: Option<&str>, source: bool) -> Value {
-    call(action, kind, tag, source, None).unwrap_or_else(|_| failed(kind))
+    call(action, kind, tag, source, None, None).unwrap_or_else(|_| failed(kind))
 }
 
 fn pinned(action: &str, kind: &str, tag: &str, source: bool, sha: &str) -> Value {
-    call(action, kind, Some(tag), source, Some(sha)).unwrap_or_else(|_| failed(kind))
+    call(action, kind, Some(tag), source, Some(sha), None).unwrap_or_else(|_| failed(kind))
 }
 
 pub fn inspect(check: bool) -> Value {
@@ -268,7 +308,55 @@ pub fn maintain(cli: bool, desktop: bool, source: bool, finish: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
     const SHA: &str = "1234567890123456789012345678901234567890";
+
+    #[test]
+    fn local_replacement_requires_an_explicit_kind_and_digest_and_uses_the_idle_barrier() {
+        #[derive(Parser)]
+        struct Local {
+            #[command(flatten)]
+            options: Options,
+        }
+        let pin = "a".repeat(64);
+        for kind in ["desktop", "cli"] {
+            let args = [
+                "self",
+                "replace-local",
+                "--kind",
+                kind,
+                "--expect-installed",
+                &pin,
+            ];
+            let opts = Local::try_parse_from(args).unwrap().options;
+            assert!(opts.activates());
+            assert_eq!(opts.kind.as_deref(), Some(kind));
+            assert_eq!(opts.expect_installed.as_deref(), Some(pin.as_str()));
+            assert!(Local::try_parse_from(&args[..4]).is_err());
+            assert!(Local::try_parse_from([&args[..], &["--source"]].concat()).is_err());
+            assert!(Local::try_parse_from([&args[..], &["--tag", "v1.2.0"]].concat()).is_err());
+            for bad in ["", "abc", &"0".repeat(65), &"A".repeat(64), &"g".repeat(64)] {
+                assert!(Local::try_parse_from([&args[..5], &[bad]].concat()).is_err());
+            }
+            for flag in [
+                "--running-cli",
+                "--running-sha256",
+                "--desktop-sha256",
+                "--file",
+            ] {
+                assert!(Local::try_parse_from([&args[..], &[flag, "other"]].concat()).is_err());
+            }
+        }
+        assert!(
+            Local::try_parse_from(["self", "replace-local", "--expect-installed", &pin]).is_err()
+        );
+        for action in ["status", "adopt", "stage", "install", "recover", "rollback"] {
+            let opts = Local::try_parse_from(["self", action, "--expect-installed", &pin])
+                .unwrap()
+                .options;
+            assert!(opts.validate().is_err());
+        }
+    }
 
     fn staged(source: bool) -> Value {
         json!({"managed":true,"status":"ready","pending":false,"staged":"1.2.0","source":source,

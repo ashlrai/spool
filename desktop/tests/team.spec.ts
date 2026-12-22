@@ -39,6 +39,7 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
     if(worker.followUp)report.messages[1].from='devin'
     report.messages.push({id:'request',from:'operator',to:'devin',at:now,...(worker.followUp?{reply_to:'incoming'}:{})})
   }
+  let turns:unknown[]=[]
   const calls:Operation[]=[]
   const errors:string[]=[]
   const copies:string[]=[]
@@ -52,11 +53,20 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
     if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted:true,allIn:!!worker?.allIn,autoRefresh:false,rolling:[]}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(frame.token!==token)errors.push('Wrong factory')
-    if(r.op==='history')return {turns:[],unreadable:0}
+    if(r.op==='history')return {turns,unreadable:0}
     if(r.op==='snapshot'){sender.snapshots++;return snapshot}
     if(r.op==='team')return report
     calls.push(r)
     switch(r.op){
+      case 'lead':{
+        const source=report.messages.find(m=>m.id===r.focus?.id)
+        if(r.focus&&(!source||r.focus.revision!==report.revision))throw Error('Team changed')
+        const turn={id:r.id,status:'verified',message:r.message,answer:'Run the independent check.',writer:r.resources[0],
+          at:now,action:'none',units:3,handoffs:0,...(source?{focus:{id:source.id,from:source.from}}:{})}
+        turns=[turn,...turns]
+        if(sender.loseResponse)throw Error('Receipt lost')
+        return turn
+      }
       case 'teamInit':report.enabled=true;report.share_all=r.shareAll;break
       case 'teamSharing':report.share_all=r.shareAll;break
       case 'teamRead':return {pool_sha256:read.hash,id:r.id,text:read.body,sha256:read.sha256}
@@ -580,4 +590,165 @@ test('an operator follow-up cannot start a worker or attach a new mission',async
   await expect(dialog.getByRole('button',{name:/Run with/})).toHaveCount(0)
   await button('Close').click()
   expect(calls.some(c=>c.op==='teamRespond'||c.op==='chooseTeamMission')).toBe(false)
+})
+
+test('ask the leader about one MCP answer without attaching a Slack reply or changing the inbox',async({page})=>{
+  await page.setViewportSize({width:810,height:690})
+  const {report,read,team,dialog,button,calls,errors,copies}=await workspace(page,'team',{billing:'local'})
+  const at=report.messages[0].at
+  const id='relay-'+'a'.repeat(48)
+  const source='inbound-'+'b'.repeat(48)
+  report.agents.push({id:'reviewer',role:'agent',provider:'custom',channel:'mcp',pending:0},
+    {id:'room',role:'agent',provider:'slack',channel:'slack',pending:1})
+  report.messages.push(
+    {id:'thread',from:'operator',to:'room',at},
+    {id:source,from:'room',to:'operator',reply_to:'thread',transport:'slack',at},
+    {id,from:'operator',to:'reviewer',relay:{transport:'slack',source,root:'thread',untrusted:true},at},
+    {id:'analysis',from:'reviewer',to:'operator',reply_to:id,at},
+  )
+  await button('Refresh team metadata').click()
+  await button('Local mailbox 7').click()
+  for(const body of [source,id,'thread']){
+    await button('Read message '+body).click()
+    await expect(dialog).toBeVisible()
+    await expect(button('Ask leader about this')).toHaveCount(0)
+    await button('Close private detail').click()
+  }
+  read.body='The release candidate needs an independent smoke test.'
+  await button('Read message analysis').click()
+  await button('Ask leader about this').click()
+  await expect(dialog.getByLabel('Question for the leader')).toHaveValue('')
+  await expect(dialog).toHaveAccessibleName('Ask leader')
+  await expect(button('Acknowledge')).toHaveCount(0)
+  await expect(button('Reply')).toHaveCount(0)
+  await expect(dialog).not.toContainText(id)
+  await expect(dialog).toContainText('Devin')
+  await expect(button('Send to leader')).toBeDisabled()
+  await dialog.getByLabel('Question for the leader').fill('Which step should we take first?')
+  await expect(dialog).toContainText(read.body)
+  expect(calls.every(r=>r.op==='teamRead')).toBe(true)
+  if(process.env.SPOOL_TEST_SHOTS)await page.screenshot({path:process.env.SPOOL_TEST_SHOTS+'/focus-review.png'})
+  await button('Send to leader').click()
+  await expect(dialog).toHaveCount(0)
+  const leader=page.getByRole('complementary',{name:'Leader'})
+  await expect(leader).toContainText('Run the independent check.')
+  await expect(leader).toContainText('With a message from reviewer')
+  await expect(leader).not.toContainText(read.body)
+  expect(calls.filter(r=>r.op!=='teamRead')).toEqual([{op:'lead',id:expect.stringMatching(/^lead-/),
+    resources:['devin'],history:[],message:'Which step should we take first?',
+    focus:{id:'analysis',poolSha256:report.pool_sha256,revision:7,sha256:read.sha256}}])
+  expect(report.messages.find(m=>m.id==='analysis')?.acknowledged_at).toBeUndefined()
+  expect(JSON.stringify(calls)).not.toContain(read.body)
+  expect(JSON.stringify(await page.evaluate(()=>[localStorage,sessionStorage]))).not.toContain(read.body)
+  expect(copies).toEqual([])
+  expect(errors).toEqual([])
+  await expect(team).not.toContainText(read.body)
+})
+
+test('only pending local messages enter the leader review and cancellation spends nothing',async({page})=>{
+  const {report,dialog,button,calls,errors}=await workspace(page,'team',{billing:'local'})
+  const at=report.messages[0].at
+  report.messages.push(
+    {id:'sent',from:'operator',to:'leader',at},
+    {id:'closed',from:'operator',to:'leader',acknowledged_at:at,at},
+    {id:'manual',from:'devin',to:'operator',reply_to:'request',at},
+  )
+  await button('Refresh team metadata').click()
+  await button('Local mailbox 6').click()
+  for(const id of ['closed','manual','request']){
+    await button('Read message '+id).click()
+    await expect(dialog).toBeVisible()
+    await expect(button('Ask leader about this')).toHaveCount(0)
+    await button('Close private detail').click()
+  }
+  await button('Read message sent').click()
+  await button('Ask leader about this').click()
+  await dialog.getByLabel('Question for the leader').fill('Draft only')
+  await button('Cancel question').click()
+  await expect(button('Send to leader')).toHaveCount(0)
+  await expect(button('Ask leader about this')).toBeVisible()
+  await button('Close private detail').click()
+  expect(calls.every(r=>r.op==='teamRead')).toBe(true)
+  expect(errors).toEqual([])
+})
+
+test('a fallback writer stays visible and focused answers stay out of automatic chat history',async({page})=>{
+  const {report,button,dialog,calls,errors}=await workspace(page,'team',{billing:'local'})
+  const request=report.messages.find(m=>m.id==='request')!
+  request.acknowledged_at=request.at
+  report.messages.push({id:'backup-answer',reply_to:'request',from:'devin',to:'operator',at:request.at,
+    receipt:{run:'answer-backup',writer:'codex',units:4,handoffs:1}})
+  await button('Refresh team metadata').click()
+  await button('Local mailbox 4').click()
+  await button('Read message backup-answer').click()
+  await button('Ask leader about this').click()
+  await expect(dialog).toContainText(/Written by Codex .*after handoff/)
+  await dialog.getByLabel('Question for the leader').fill('Review the fallback')
+  await button('Send to leader').click()
+  const leader=page.getByRole('complementary',{name:'Leader'})
+  await expect(leader).toContainText('Run the independent check.')
+  await leader.getByRole('checkbox',{name:/excludes message reviews/}).check()
+  await leader.getByLabel('Message the leader').fill('A separate question')
+  await leader.getByRole('button',{name:'Send message'}).click()
+  await expect.poll(()=>calls.filter(r=>r.op==='lead')).toHaveLength(2)
+  expect(calls.at(-1)).toEqual({op:'lead',id:expect.stringMatching(/^lead-/),message:'A separate question',history:[],resources:['devin']})
+  expect(errors).toEqual([])
+})
+
+test('a changed team preserves the draft and requires reviewing the same message again',async({page})=>{
+  const {report,button,dialog,calls,errors,read}=await workspace(page,'team',{billing:'local'})
+  report.messages.push({id:'review',from:'operator',to:'leader',at:report.messages[0].at})
+  await button('Refresh team metadata').click()
+  await button('Local mailbox 4').click()
+  await button('Read message review').click()
+  await button('Ask leader about this').click()
+  const box=dialog.getByLabel('Question for the leader')
+  await box.fill('What should happen next?')
+  report.revision++
+  await button('Send to leader').click()
+  await expect(dialog).toContainText('No confirmed response')
+  await expect(box).toHaveValue('What should happen next?')
+  const leads=()=>calls.filter(r=>r.op==='lead')
+  expect(leads()).toHaveLength(1)
+  const digest=read.sha256
+  read.sha256='2'.repeat(64)
+  await button('Review again').click()
+  await expect(dialog).toContainText('Unable to confirm the same pending message')
+  await expect(button('Send to leader')).toHaveCount(0)
+  read.sha256=digest
+  await button('Review again').click()
+  await expect(box).toHaveValue('What should happen next?')
+  await expect(button('Send to leader')).toBeEnabled()
+  expect(leads()).toHaveLength(1)
+  await button('Send to leader').click()
+  await expect(dialog).toHaveCount(0)
+  expect(leads()).toHaveLength(2)
+  expect(leads()[1].id).toBe(leads()[0].id)
+  expect(leads()[1].focus?.revision).toBe(8)
+  expect(errors).toEqual([])
+})
+
+test('a lost leader confirmation links to the completed turn and never replays the request',async({page})=>{
+  const {report,button,dialog,calls,sender,errors}=await workspace(page,'team',{billing:'local'})
+  sender.loseResponse=true
+  const at=report.messages[0].at
+  report.messages.push({id:'review',from:'operator',to:'leader',at},
+    {id:'external',from:'operator',to:'leader',at,outbound:true})
+  await button('Refresh team metadata').click()
+  await button('Local mailbox 5').click()
+  await button('Read message external').click()
+  await expect(dialog).toBeVisible()
+  await expect(button('Ask leader about this')).toHaveCount(0)
+  await button('Close private detail').click()
+  await button('Read message review').click()
+  await button('Ask leader about this').click()
+  await dialog.getByLabel('Question for the leader').fill('Review one finding')
+  await button('Send to leader').click()
+  await expect(dialog).toContainText('already in leader history')
+  await expect(button('Send to leader')).toHaveCount(0)
+  await button('View leader turn').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('complementary',{name:'Leader'})).toContainText('With a message from you')
+  expect(calls.filter(r=>r.op==='lead')).toHaveLength(1)
+  expect(errors).toEqual([])
 })

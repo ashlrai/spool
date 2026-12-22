@@ -30,7 +30,8 @@ export function Status({state}:{state:string}){
 export function State({s,id}:{s:Snapshot;id:string}){
   const w=s.workers[id]
   const label=workerState(s,id,w)
-  return <span className={'status '+agentColor(label)} title={w.blocked||w.observation?.evidence||'Eligible before a live probe'}><Dot tone={agentColor(label)}/>{label}</span>
+  const title=label==='Unverified'?'Refresh probes to check this execution target':w.blocked||w.observation?.evidence||'Eligible before a live probe'
+  return <span className={'status '+agentColor(label)} title={title}><Dot tone={agentColor(label)}/>{label}</span>
 }
 export function Mark({size=26}:{size?:number}){
   return <img src="/spool.svg" alt="" width={size} height={size}/>

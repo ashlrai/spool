@@ -1,4 +1,4 @@
-import type { Job, Reading, Snapshot, Worker, Workspace } from './types'
+import type { ExecutionTarget, Job, Reading, Snapshot, Worker, Workspace } from './types'
 
 const providers: Record<string,string> = {
   codex:'Codex',claude:'Claude',opus:'Claude Opus',fable:'Claude Fable',agy:'Antigravity',grok:'Grok',glm:'GLM',openai:'OpenAI',anthropic:'Anthropic',devin:'Devin',
@@ -71,6 +71,23 @@ export function jobState(state:string){
   if(state==='running'||state==='queued')return 'blue'
   return 'dim'
 }
+const targetKinds={hosted_session:'Hosted session',vm:'VM',serverless:'Serverless',computer:'Computer use'}
+export function targetLabel(target:ExecutionTarget){
+  const provider=Object.hasOwn(providers,target.provider)?providers[target.provider]:pretty(target.provider)
+  return targetKinds[target.kind]+' · '+provider
+}
+export function otherCapabilities(w:Worker){
+  return w.capabilities.filter(c=>c!==w.target?.accelerator)
+}
+// The engine checks the exact target and billing class before accepting
+// worker_ready. Cached CLI observations can outlive its 30 second probe.
+export function targetReady(s:Snapshot,w:Worker){
+  const o=w.observation
+  const now=Math.floor(Date.now()/1000)
+  return !!w.target&&s.live&&w.probe&&w.state==='ready'&&!w.blocked&&
+    o?.state==='available'&&o.evidence==='worker_ready'&&
+    o.checked_at<=s.as_of&&s.as_of<=now&&now-o.checked_at<30
+}
 export function workerState(s:Snapshot,id:string,w:Worker){
   const active=currentJobs(s).find(j=>j.status==='running'&&(j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id)))
   if(active)return 'Working'
@@ -79,6 +96,7 @@ export function workerState(s:Snapshot,id:string,w:Worker){
   if(w.observation?.state==='unavailable')return 'Offline'
   if(w.observation?.state==='unknown')return 'Unknown'
   if(w.blocked)return 'Blocked'
+  if(w.target&&!targetReady(s,w))return 'Unverified'
   return w.observation?.state==='available'?'Ready':'Eligible'
 }
 export function agentColor(state:string){return state==='Working'||state==='Busy'?'blue':state==='Ready'?'good':state==='Eligible'?'teal':state==='Blocked'?'warn':'dim'}

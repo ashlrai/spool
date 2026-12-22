@@ -24,7 +24,8 @@ import zipfile
 
 # The Rust host prepends the trusted helper to stdin. Direct execution and
 # isolated tests load only the adjacent source file.
-if "SourceBuild" not in globals():
+EMBEDDED = "SourceBuild" in globals()
+if not EMBEDDED:
     import importlib.util
     if Path(__file__).name != "install.py":
         raise RuntimeError("Missing embedded source builder")
@@ -368,12 +369,20 @@ def exclusive(path):
         yield
 
 
-def fingerprint(path):
+def owned(info, executable=False):
+    if os.name != "nt":
+        require(info.st_uid == os.getuid() and not info.st_mode & 0o022
+                and (not executable or info.st_mode & 0o100), "unsafe_file")
+
+
+def fingerprint(path, *, private=False):
     if not exists(path):
         return None
     if not path.is_dir():
         return digest(path)
     directory(path)
+    if private:
+        owned(path.lstat())
     result = hashlib.sha256()
     count = 0
     size = 0
@@ -383,6 +392,8 @@ def fingerprint(path):
             count += 1
             require(count <= 4096, "invalid_app")
             result.update(os.fsencode(child.relative_to(path)) + b"\x00")
+            if private:
+                owned(child.lstat())
             if child.is_dir():
                 directory(child)
                 result.update(b"D")
@@ -394,6 +405,15 @@ def fingerprint(path):
                 result.update(f"F{info.st_mode & 0o111}:{digest(child)}".encode("ascii"))
     walk(path)
     return result.hexdigest()
+
+
+def local_payload(path, desktop):
+    binaries = (path / "Contents/MacOS/spool", path / "Contents/MacOS/spool-desktop") if desktop else (path,)
+    for binary in binaries:
+        info = regular(binary)
+        require(0 < info.st_size <= 192 * MIB, "invalid_executable")
+        owned(info, executable=True)
+    return fingerprint(path, private=True)
 
 
 def sync_app(folder):
@@ -458,6 +478,8 @@ class Installer:
             "source_sha256": row["asset"] if source else None,
             "local_sha256": row.get("local") if row else None,
             "installed_sha": (self.state["installed"] or {}).get("sha"),
+            "installed_sha256": self.state["installed"]["payload"] if self.managed else None,
+            "installed_adopted": bool(self.managed and self.state["installed"].get("adopted")),
             "installed_source": bool((self.state["installed"] or {}).get("source")),
             "staged_sha": (self.state["staged"] or {}).get("sha"),
             "destination": str(self.destination) if self.destination else None,
@@ -512,6 +534,10 @@ class Installer:
         if pending is not None:
             require(self.destination and re.fullmatch("[0-9a-f]{32}", pending["slot"])
                     and re.fullmatch("[0-9a-f]{64}", pending["payload"]), "invalid_state")
+            if "local_slot" in pending:
+                require(data["installed"] and data["installed"].get("adopted")
+                        and re.fullmatch("[0-9a-f]{32}", pending["local_slot"])
+                        and re.fullmatch("[0-9a-f]{64}", pending["local_asset"]), "invalid_state")
         self.state = data
         active = data["installed"]
         self.managed = bool(active and self.destination and self.tree(self.destination.parent)
@@ -591,50 +617,102 @@ class Installer:
         status = "staged" if self.destination else "manual"
         return self.result(status, row, package, verified=True)
 
-    def check_local_package(self, package, tag):
+    def check_local_package(self, package, tag, expected=None):
         inspect_package(package, self.target, tag[1:])
         with tempfile.TemporaryDirectory(dir=package.parent) as tmp:
             output = Path(tmp)
             execute(["/usr/bin/ditto", "-x", "-k", package, output], "invalid_app")
             path = output / "Spool.app"
             payload = fingerprint(path)
+            require(expected is None or payload == expected, "digest_mismatch")
             probe(path, self.kind, self.target, tag, development=True)
             require(payload == fingerprint(path), "digest_mismatch")
             return payload
 
-    def adopt(self, running, checksum, desktop_checksum):
+    def local_cache(self, row):
+        asset, _ = self.paths(row)
+        require(exists(asset.parent), "missing_local_cache")
+        directory(asset.parent)
+        owned(asset.parent.lstat())
+        require(exists(asset) and regular(asset).st_size == row["asset_size"]
+                and digest(asset) == row["asset"], "digest_mismatch")
+        owned(regular(asset), executable=self.kind == "cli")
+        return asset
+
+    def rollback_ready(self, active):
+        # A matching destination alone cannot guarantee a usable rollback.
+        backup = self.local_cache(active)
+        if self.kind == "desktop":
+            folder = self.destination / "Contents/MacOS"
+            require(digest(folder / "spool") == active["engine_sha256"]
+                    and digest(folder / "spool-desktop") == active["desktop_sha256"],
+                    "destination_changed")
+            self.check_local_package(backup, active["tag"], active["payload"])
+        else:
+            require(active["asset"] == active["payload"], "digest_mismatch")
+            probe(backup, self.kind, self.target, active["tag"], development=True)
+
+    def adopt(self, running, checksum, desktop_checksum, *, replace=None):
         # Only register a trusted executable already running for the operator.
         # The Rust caller supplies its own canonical path and byte identity.
         # Never infer trust from an unrelated file found at the destination.
-        require(not self.state["installed"], "already_managed")
         tag = "v" + self.current
         app = self.kind == "desktop"
         path = self.destination
+        active = self.state["installed"]
+        if replace is None:
+            require(not active, "already_managed")
+        else:
+            require(active and active.get("adopted"), "not_adopted")
+            require(not self.state["staged"], "update_staged")
+            require(self.managed and active["payload"] == replace, "destination_changed")
+            require(tag_version(tag) > tag_version(active["tag"]), "version_not_newer")
+            if app:
+                require(not desktop_running(), "desktop_running")
+            require(local_payload(path, app) == replace, "destination_changed")
         existing = self.tree(path.parent) and exists(path)
         require(running and checksum and re.fullmatch("[0-9a-f]{64}", checksum),
                 "missing_executable_identity")
         binary = Path(running)
         require(binary.is_absolute() and binary.resolve(strict=True) == binary
                 and digest(binary) == checksum, "identity_mismatch")
-        if os.name != "nt":
-            info = regular(binary)
-            require(info.st_uid == os.getuid() and not info.st_mode & 0o022, "unsafe_file")
+        owned(regular(binary))
+        source = binary
         if app:
-            require(existing and binary == path / "Contents/MacOS/spool" and desktop_checksum
+            require(len(binary.parents) >= 3, "identity_mismatch")
+            source = binary.parents[2]
+            require(existing and (source == path if replace is None else source.name == "Spool.app")
+                    and binary == source / "Contents/MacOS/spool" and desktop_checksum
                     and digest(binary.with_name("spool-desktop")) == desktop_checksum,
                     "identity_mismatch")
         else:
             require(not desktop_checksum, "invalid_arguments")
-            require(not existing or digest(path) == checksum, "destination_changed")
-        original = fingerprint(path) if existing else None
-        probe(path if app else binary, self.kind, self.target, tag, development=True)
+            require(replace is not None or not existing or digest(path) == checksum, "destination_changed")
+        if replace is not None:
+            require(existing and not source.samefile(path) and not source.is_relative_to(path)
+                    and not source.is_relative_to(self.base), "identity_mismatch")
+
+            def trusted_source():
+                payload = local_payload(source, app)
+                require((digest(binary) if app else payload) == checksum
+                        and (not app or digest(binary.with_name("spool-desktop")) == desktop_checksum),
+                        "identity_mismatch")
+                return payload
+
+            original = trusted_source()
+            require(original != replace, "identity_mismatch")
+            self.rollback_ready(active)
+            require(trusted_source() == original, "identity_mismatch")
+        else:
+            original = fingerprint(path) if existing else None
+        probe(source, self.kind, self.target, tag, development=True)
         row = {"tag": tag, "slot": uuid.uuid4().hex, "adopted": True}
         asset, _ = self.paths(row)
         asset.parent.mkdir(mode=0o700)
         try:
             if app:
-                execute(["/usr/bin/ditto", "-c", "-k", "--keepParent", path, asset], "invalid_app")
-                require(self.check_local_package(asset, tag) == original, "digest_mismatch")
+                execute(["/usr/bin/ditto", "-c", "-k", "--keepParent", source, asset], "invalid_app")
+                require(self.check_local_package(asset, tag, original) == original, "digest_mismatch")
             else:
                 shutil.copyfile(binary, asset)
                 asset.chmod(0o700)
@@ -645,6 +723,16 @@ class Installer:
             row["local"] = row["asset"]
             sync_file(asset)
             sync_dir(asset.parent)
+            if replace is not None:
+                row["payload"] = original
+
+                def recheck():
+                    require(trusted_source() == original, "identity_mismatch")
+                    self.local_cache(active)
+                    self.local_cache(row)
+
+                recheck()
+                return self.activate(row, False, replacement=recheck)
             if not existing:
                 return self.activate(row, False)
             require(original == fingerprint(path), "destination_changed")
@@ -692,6 +780,8 @@ class Installer:
         require(fingerprint(path) == old, "recovery_conflict")
         self.save(pending=None)
         self.managed = active is not None
+        if "local_slot" in pending:
+            self.discard({"adopted": True, "slot": pending["local_slot"], "asset": pending["local_asset"]})
         # A crashed transaction may contain unfamiliar files. Only remove
         # known leftovers whose identity still matches the journal.
         with contextlib.suppress(OSError, Stop):
@@ -705,7 +795,7 @@ class Installer:
             folder.rmdir()
         return self.result("recovered", active, path if active else None, verified=self.managed)
 
-    def activate(self, row, rollback):
+    def activate(self, row, rollback, *, replacement=None):
         asset, bundle = self.paths(row)
         directory(asset.parent)
         adopted = bool(row.get("adopted"))
@@ -723,12 +813,17 @@ class Installer:
             return self.result("manual", row, asset, verified=True)
         app = self.kind == "desktop"
         if app and desktop_running():
+            require(replacement is None, "desktop_running")
             return self.result("staged", row, asset, verified=True, reason="desktop_running")
         old = self.state["installed"]
         expected = old["payload"] if old else None
+
+        def measure(path):
+            return local_payload(path, app) if replacement else fingerprint(path)
+
         self.tree(path.parent, create=True)
         require(old or not exists(path), "destination_changed")
-        require(fingerprint(path) == expected, "destination_changed")
+        require(measure(path) == expected, "destination_changed")
         slot = uuid.uuid4().hex
         folder = self.transaction(slot)
         folder.mkdir(mode=0o700)
@@ -745,8 +840,8 @@ class Installer:
                 require(digest(candidate) == row["asset"], "digest_mismatch")
                 if old:
                     os.link(path, folder / "previous")
-            payload = fingerprint(candidate)
-            require(payload and (not rollback or payload == row["payload"]), "digest_mismatch")
+            payload = measure(candidate)
+            require(payload and (not (rollback or replacement) or payload == row["payload"]), "digest_mismatch")
             probe(candidate, self.kind, self.target, row["tag"], **local)
             if app:
                 sync_app(candidate)
@@ -754,8 +849,13 @@ class Installer:
             sync_dir(path.parent)
             # The old receipt stays active until the replacement passes at
             # its final path. Interruption always recovers the prior state.
-            self.save(pending={"slot": slot, "payload": payload})
-            require(fingerprint(path) == expected and fingerprint(candidate) == payload,
+            pending = {"slot": slot, "payload": payload}
+            if replacement:
+                pending.update(local_slot=row["slot"], local_asset=row["asset"])
+            self.save(pending=pending)
+            if replacement:
+                replacement()
+            require(measure(path) == expected and measure(candidate) == payload,
                     "destination_changed")
             if app:
                 require(not desktop_running(), "desktop_running")
@@ -765,8 +865,12 @@ class Installer:
             else:
                 os.link(candidate, path)
             sync_dir(path.parent)
+            if replacement:
+                require(measure(path) == payload, "destination_changed")
             probe(path, self.kind, self.target, row["tag"], **local)
-            require(fingerprint(path) == payload, "digest_mismatch")
+            if replacement:
+                replacement()
+            require(measure(path) == payload, "digest_mismatch")
             previous = self.state["previous"]
             installed = dict(row, payload=payload)
             if app:
@@ -790,7 +894,7 @@ class Installer:
                 shutil.rmtree(folder, ignore_errors=True)
 
     def run(self, action, tag, *, source=False, running=None, checksum=None, desktop_checksum=None,
-            expected_sha=None):
+            expected_sha=None, expect_installed=None):
         version(self.current)
         require(self.kind in ("cli", "desktop"), "invalid_arguments")
         require(tag is None or action in ("stage", "install", "build", "preflight"), "invalid_arguments")
@@ -800,7 +904,14 @@ class Installer:
         if action == "preflight":
             require(self.kind == "cli" and expected_sha, "invalid_arguments")
         require(not source or action == "install", "invalid_arguments")
-        require(not (running or checksum or desktop_checksum) or action == "adopt", "invalid_arguments")
+        require(not (running or checksum or desktop_checksum) or action in ("adopt", "replace-local"),
+                "invalid_arguments")
+        if action == "replace-local":
+            require(isinstance(expect_installed, str) and re.fullmatch("[0-9a-f]{64}", expect_installed),
+                    "invalid_arguments")
+            require(self.destination and self.target in DESKTOP, "unsupported_platform")
+        else:
+            require(expect_installed is None, "invalid_arguments")
         if action == "build" or source:
             require(self.kind == "desktop", "invalid_arguments")
             require(tag is not None, "tag_required")
@@ -839,7 +950,9 @@ class Installer:
                 return self.result("available" if newer else "current", self.newest)
             require(proposed >= version(self.current) and (not active or proposed > tag_version(active["tag"])),
                     "version_not_newer")
-        if action in ("stage", "build", "adopt"):
+        if action == "replace-local":
+            require(self.state["installed"] and self.state["installed"].get("adopted"), "not_adopted")
+        elif action in ("stage", "build", "adopt"):
             self.tree(self.base, create=True)
         else:
             require(self.tree(self.base), "no_previous" if action == "rollback" else "not_staged")
@@ -848,8 +961,8 @@ class Installer:
             if action == "recover":
                 return self.recover()
             require(self.state["pending"] is None, "recovery_required")
-            if action == "adopt":
-                return self.adopt(running, checksum, desktop_checksum)
+            if action in ("adopt", "replace-local"):
+                return self.adopt(running, checksum, desktop_checksum, replace=expect_installed)
             if action == "rollback":
                 require(self.destination and self.state["previous"], "no_previous")
                 return self.activate(self.state["previous"], True)
@@ -889,7 +1002,7 @@ def main():
     app = None
     try:
         parser = Parser(description=__doc__, allow_abbrev=False)
-        parser.add_argument("action", choices=("check", "stage", "build", "adopt", "install", "preflight",
+        parser.add_argument("action", choices=("check", "stage", "build", "adopt", "replace-local", "install", "preflight",
                                                "rollback", "recover", "status"))
         parser.add_argument("--kind", choices=("cli", "desktop"), required=True)
         parser.add_argument("--current", required=True)
@@ -899,12 +1012,14 @@ def main():
         parser.add_argument("--running-sha256")
         parser.add_argument("--desktop-sha256")
         parser.add_argument("--expected-sha")
+        parser.add_argument("--expect-installed")
         args = parser.parse_args()
+        require(args.action != "replace-local" or EMBEDDED, "use_running_spool")
         version(args.current)
         app = Installer(Path.home().resolve(), args.kind, host(), args.current)
         return app.run(args.action, args.tag, source=args.source, running=args.running_cli,
                        checksum=args.running_sha256, desktop_checksum=args.desktop_sha256,
-                       expected_sha=args.expected_sha)
+                       expected_sha=args.expected_sha, expect_installed=args.expect_installed)
     except (Stop, SourceError) as error:
         reason = str(error)
     except PermissionError:

@@ -147,3 +147,8 @@ dialog.tmWork{width:min(610px,94vw)}
 .tmOrigin details[open]{width:100%}
 .tmOrigin summary{cursor:pointer}
 .tmOrigin code{font-size:11px;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+.tmFocus .field{min-width:0}
+.tmFocusRoute{display:flex;gap:6px;flex-wrap:wrap}
+.tmFocusRoute span{display:inline-flex;align-items:center;gap:5px;font-size:12px;min-width:0;
+  overflow-wrap:anywhere;padding:3px 7px;border:1px solid var(--rule);border-radius:6px}
+.tmFocus .tmRelayRow{justify-content:flex-end}

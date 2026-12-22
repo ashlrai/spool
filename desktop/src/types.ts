@@ -12,7 +12,9 @@ export type Maintenance = {fleet:boolean; tools:string[]; models:boolean; qualif
 export type Grant = {free_slots:number; funded:number; paused:boolean; spend_by:number|null; next_hour:number|null;limiting_windows:string[]; limiting_groups:string[]}
 export type Reading = {kind:string; limit:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null}
 export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:string[]}
+export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
+  target?:ExecutionTarget|null
   state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; probe:boolean; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
   observation: null | {state:string; evidence:string; checked_at:number}; funding:Grant
 }
@@ -38,7 +40,8 @@ export type Catalog = {open:number;covered:number;challenges:Challenge[]}
 export type Case = {challenge:string; values:number[]; case_sha256:string;evidence:{before:[number,number];after:[number,number];change:string;shared_units:[number,number]}}
 export type Control = 'pause'|'resume'|'drain'|'checkpoint'|'retry'|'cancel'
 export type Action = 'status'|'queue'|'agents'|'usage'|'changes'|'refresh'|'none'|'pause'|'resume'|'checkpoint'|'drain'
-export type Turn = {id:string;message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
+export type LeadFocus = {id:string;revision:number;sha256:string;poolSha256:string}
+export type Turn = {id:string;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
 export type History = {turns:Turn[];unreadable:number}
 export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;command:string;contacts:string[]}[]}
@@ -95,4 +98,5 @@ export type Operation =
   | {op:'trace';run:string}
   | {op:'describe'|'export'|'patch'|'resumeLead';id:string}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
-  | {op:'lead';id:string;message:string;resources:string[];history:{role:string;text:string}[]}
+  | {op:'saveCheckedCase';caseSha256:string;format:'json'|'patch'}
+  | {op:'lead';id:string;focus?:LeadFocus;message:string;resources:string[];history:{role:string;text:string}[]}

@@ -8,6 +8,7 @@ use crate::{
     health, meter, overview,
     spec::{InputSizes, Map, Mission, Pool, hash, identifier},
     store::{Ledger, Record, lock, now, run_dir, save},
+    team::{Focus, Focused},
     transport::object,
 };
 use anyhow::{Context, Result, ensure};
@@ -92,6 +93,12 @@ struct Request {
     message: String,
     #[serde(default)]
     history: Vec<Turn>,
+    #[serde(
+        default,
+        deserialize_with = "Focus::parse",
+        skip_serializing_if = "Option::is_none"
+    )]
+    focus: Option<Focus>,
 }
 
 fn valid_text(s: &str) -> bool {
@@ -193,6 +200,8 @@ struct Snapshot {
     pool_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     grants: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    focused: Option<Focused>,
 }
 
 impl Snapshot {
@@ -222,6 +231,7 @@ impl Snapshot {
                     version: 1,
                     message: message.into(),
                     history: vec![],
+                    focus: None,
                 }
             } else {
                 request()?
@@ -231,10 +241,25 @@ impl Snapshot {
             pool_sha256: Some(hash(pool)?),
             grants: opts.permissions.allow.iter().cloned().collect(),
             budget: opts.budget.unwrap_or(units.saturating_add(largest)),
+            focused: None,
+        };
+        let focused_context = if let Some(focus) = &turn.request.focus {
+            let (selected, context) = focus.freeze(pool, state, ids, &turn.request.message)?;
+            turn.focused = Some(selected);
+            // Include all required files and nested escaping before allowing
+            // even a read-only collector. Optional notes are trimmed later.
+            turn.fleet = fleet(&overview::cached(pool, state, &opts.permissions)?);
+            turn.check_focus_size(pool)?;
+            Some(context)
+        } else {
+            None
         };
         turn.refresh(pool, state, opts, 0)?;
         turn.fleet = fleet(&overview::cached(pool, state, &opts.permissions)?);
-        if let Some(context) = crate::team::for_leader(
+        if let Some(context) = focused_context {
+            turn.check_focus_size(pool)?;
+            turn.fit_context(pool, context)?;
+        } else if let Some(context) = crate::team::for_leader(
             pool,
             state,
             &turn.request.message,
@@ -244,6 +269,23 @@ impl Snapshot {
             turn.fit_context(pool, context)?;
         }
         Ok(turn)
+    }
+
+    fn check_focus_size(&self, pool: &Pool) -> Result<()> {
+        let size = InputSizes::minimum(&self.mission()?, &self.files()?)?.writer;
+        ensure!(
+            self.resources
+                .iter()
+                .any(|id| pool.resources[id].input_limit() >= size),
+            "the complete focused message and fleet exceed the selected writers' context"
+        );
+        Ok(())
+    }
+
+    fn add_focus_metadata(&self, row: &mut Value) {
+        if let Some(f) = &self.focused {
+            row["focus"] = json!({"id":f.item["id"],"from":f.item["from"]});
+        }
     }
 
     fn fit_context(&mut self, pool: &Pool, context: Value) -> Result<()> {
@@ -297,8 +339,8 @@ impl Snapshot {
         if pool.collectors.is_empty() || left == 0 {
             return Ok(());
         }
-        // On the first turn fleet.json is still a null placeholder, giving
-        // a lower bound. The engine checks the final encoded request again.
+        // A fresh focus includes a cached fleet. Ordinary fresh turns use
+        // a null placeholder. The engine checks the final encoding again.
         let minimum = InputSizes::minimum(&self.mission()?, &self.files()?)?.writer;
         let keys = self
             .resources
@@ -360,12 +402,20 @@ impl Snapshot {
     }
 
     fn files(&self) -> Result<Map<String>> {
+        let request = match (&self.request.focus, &self.focused) {
+            (Some(_), Some(f)) => serde_json::to_string(&json!({
+                "version":self.request.version, "message":self.request.message,
+                "history":self.request.history, "focus":f.item
+            }))?,
+            (None, None) => serde_json::to_string(&self.request)?,
+            _ => anyhow::bail!("incomplete focus binding"),
+        };
         Ok(Map::from([
             (
                 "answer.json".into(),
                 r#"{"answer":"","action":"none"}"#.into(),
             ),
-            ("request.json".into(), serde_json::to_string(&self.request)?),
+            ("request.json".into(), request),
             ("fleet.json".into(), serde_json::to_string(&self.fleet)?),
         ]))
     }
@@ -478,7 +528,9 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
         );
         let s: Snapshot = history::checkpoint(&snapshot_path)?;
         ensure!(
-            assignment.is_none_or(|msg| msg == s.request.message && s.request.history.is_empty())
+            assignment.is_none_or(|msg| msg == s.request.message
+                && s.request.history.is_empty()
+                && s.request.focus.is_none())
                 && (opts.resource.is_empty() || s.resources == opts.resource)
                 && opts.budget.is_none_or(|b| b == s.budget)
                 && s.grants == opts.permissions.allow.iter().cloned().collect(),
@@ -499,9 +551,34 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
         verifier: Map::new(),
     };
     let binding = snapshot.binding(id, opts.permissions.all_in, opts.permissions.live)?;
+    let authorize = || {
+        let selected = snapshot
+            .focused
+            .as_ref()
+            .context("missing focus snapshot")?;
+        let focus = snapshot
+            .request
+            .focus
+            .as_ref()
+            .context("missing focus reference")?;
+        focus.recheck(pool, state, &snapshot.resources, selected, !opts.resume)
+    };
+    let check = snapshot
+        .focused
+        .as_ref()
+        .map(|_| &authorize as &dyn Fn() -> Result<fs::File>);
+    // A collector may have taken time. Recheck before choosing (live probes).
+    if !opts.resume
+        && let Some(check) = check
+    {
+        check()?;
+    }
     let choice = (!opts.resume).then(|| choose(&e)).transpose()?;
-    let record = e.execute_turn(id, choice, &binding, || {
+    let record = e.execute_turn(id, choice, &binding, check, || {
         if !opts.resume {
+            if let Some(check) = check {
+                check()?;
+            }
             return save(&snapshot_path, &snapshot);
         }
         let saved: Record = history::checkpoint(&dir.join("record.json"))?;
@@ -513,13 +590,17 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
                 && saved.input_sha256 == e.input_hash()?,
             "leader snapshot, pool or permissions changed"
         );
-        if matches!(saved.status.as_str(), "running" | "paused")
-            && snapshot.fleet.get("project_context").is_some()
-        {
-            ensure!(
-                crate::team::sharing(pool, state)?,
-                "project sharing disabled since this turn was frozen"
-            );
+        if matches!(saved.status.as_str(), "running" | "paused") {
+            if let Some(check) = check {
+                if saved.replies.is_empty() {
+                    check()?;
+                }
+            } else if snapshot.fleet.get("project_context").is_some() {
+                ensure!(
+                    crate::team::sharing(pool, state)?,
+                    "project sharing disabled since this turn was frozen"
+                );
+            }
         }
         if opts.permissions.all_in
             && matches!(saved.status.as_str(), "running" | "paused")
@@ -530,7 +611,8 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
         }
         Ok(())
     })?;
-    let result = receipt(&record, &dir, e.files)?;
+    let mut result = receipt(&record, &dir, e.files)?;
+    snapshot.add_focus_metadata(&mut result);
     history::save_completion(&record, &dir, &snapshot)?;
     Ok(result)
 }
@@ -553,6 +635,7 @@ pub(crate) fn settled_answer(
     ensure!(
         s.request.message == message
             && s.request.history.is_empty()
+            && s.request.focus.is_none()
             && s.resources.first().is_some_and(|key| key == primary)
             && s.pool_sha256.as_ref() == Some(&scope)
             && r.pool_sha256 == scope

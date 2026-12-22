@@ -2,6 +2,7 @@
 //! dispatch workers. Receiving or reading a message cannot start a model.
 pub(crate) mod bus;
 mod context;
+mod focus;
 mod promote;
 mod respond;
 mod roster;
@@ -16,6 +17,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use context::Contribution;
 pub(crate) use context::for_leader;
+pub(crate) use focus::{Focus, Focused};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use state::{Agent, Memory, Message, Team, edit, key, load, text_ok};

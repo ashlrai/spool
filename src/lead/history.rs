@@ -153,6 +153,7 @@ fn project(
     let value = receipt(&r, dir, files)?;
     let mut row = json!({"id":id,"at":at,"status":state,"units":units,"writer":writer,
         "handoffs":handoffs,"action":value["action"],"resume":resume});
+    s.add_focus_metadata(&mut row);
     if include_text {
         row["message"] = json!(s.request.message);
         row["answer"] = value["answer"].clone();

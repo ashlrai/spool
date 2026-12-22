@@ -25,6 +25,10 @@ pub(super) struct Bus {
 }
 
 impl Bus {
+    pub(super) fn outgoing(&self, id: &str) -> bool {
+        self.deliveries.contains_key(id)
+    }
+
     pub(super) fn ordered<'a>(&self, messages: &'a Map<Message>) -> Vec<(&'a String, &'a Message)> {
         let order = self
             .deliveries

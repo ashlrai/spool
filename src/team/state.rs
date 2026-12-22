@@ -233,6 +233,9 @@ impl Team {
                 if let Some(via) = origins.get(id.as_str()) {
                     row["transport"] = json!(via);
                 }
+                if self.bus.outgoing(id) {
+                    row["outbound"] = json!(true);
+                }
                 if let Some(job) = self.promoted.get(id) {
                     row["job"] = json!(job);
                 }

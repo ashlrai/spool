@@ -281,6 +281,295 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.app().run("rollback", None)["installed"], "0.9.0")
         self.assertEqual(updater.fingerprint(app), before)
 
+    def developer_build(self, version, *, in_place=False):
+        folder = self.home / "builds" / version
+        folder.mkdir(parents=True, exist_ok=True)
+        if self.kind == "desktop":
+            source = self.app().destination if in_place else folder / "Spool.app"
+            with zipfile.ZipFile(io.BytesIO(archive("v" + version))) as package:
+                package.extractall(source.parent)
+            binary = source / "Contents/MacOS/spool"
+            sibling = binary.with_name("spool-desktop")
+            sibling.chmod(0o700)
+            extra = {"desktop_checksum": updater.digest(sibling)}
+        else:
+            binary = folder / self.app().destination.name
+            binary.write_text("spool " + version + "\n", encoding="ascii")
+            extra = {}
+        binary.chmod(0o700)
+        return dict(running=str(binary), checksum=updater.digest(binary), **extra)
+
+    def developer_pair(self, kind):
+        self.kind, self.target = kind, updater.MAC if kind == "desktop" else updater.LINUX
+        old = self.developer_build("0.9.0", in_place=True)
+        self.app().run("adopt", None, **old)
+        status = self.app().run("status", None)
+        self.assertTrue(status["installed_adopted"] and status["managed"])
+        self.assertFalse(status["verified"] or status["installed_sha"])
+        expected = status["installed_sha256"]
+        self.assertEqual(expected, updater.fingerprint(self.app().destination))
+        return dict(expect_installed=expected, **self.developer_build("0.10.0"))
+
+    def test_replace_local_keeps_each_prior_adopted_package_rollback_ready(self):
+        for kind in ("cli", "desktop"):
+            with self.subTest(kind=kind):
+                identity = self.developer_pair(kind)
+                app = self.app("0.10.0")
+                old = json.loads(app.record.read_bytes())["installed"]
+                backup = app.paths(old)[0]
+                result = app.run("replace-local", None, **identity)
+                self.assertEqual(result["status"], "adopted")
+                self.assertTrue(result["adopted"] and result["installed_adopted"] and result["managed"])
+                self.assertFalse(result["verified"] or result["source"] or result["sha"])
+                self.assertEqual((result["installed"],result["previous"]), ("0.10.0","0.9.0"))
+                self.assertIsNone(result["staged"])
+                self.assertEqual(app.state["previous"], old)
+                self.assertEqual(updater.digest(backup), old["asset"])
+                self.assertEqual(result["installed_sha256"], updater.fingerprint(app.destination))
+                self.assertNotEqual(result["installed_sha256"], identity["expect_installed"])
+                self.assertEqual(updater.digest(Path(identity["running"])), identity["checksum"])
+                if kind == "desktop":
+                    self.assertEqual(app.state["installed"]["engine_sha256"], identity["checksum"])
+                    self.assertEqual(app.state["installed"]["desktop_sha256"], identity["desktop_checksum"])
+                    self.assertNotEqual(result["installed_sha256"], result["local_sha256"])
+                else:
+                    self.assertEqual(result["installed_sha256"], identity["checksum"])
+                restored = self.app("0.10.0").run("rollback", None)
+                self.assertEqual(restored["status"], "rolled_back")
+                self.assertFalse(restored["verified"])
+                self.assertEqual(restored["installed_sha256"], identity["expect_installed"])
+                self.assertEqual(json.loads(app.record.read_bytes())["installed"], old)
+                self.assertEqual(updater.fingerprint(app.destination), old["payload"])
+        self.assertFalse(any(c[0] in ("api", "/usr/sbin/spctl", str(self.home / "gh.exe")) for c in self.calls))
+
+    def test_replace_local_requires_an_adopted_installation_and_exact_pin(self):
+        candidate = self.developer_build("0.10.0")
+        app = self.app("0.10.0")
+        for bad in [None, "", "a" * 63, "F" * 64, "/" * 64]:
+            with self.assertRaisesRegex(updater.Stop, "invalid_arguments"):
+                app.run("replace-local", None, expect_installed=bad, **candidate)
+        with self.assertRaisesRegex(updater.Stop, "not_adopted"):
+            app.run("replace-local", None, expect_installed="f" * 64, **candidate)
+        self.assertFalse(app.base.exists())
+        identity = self.developer_pair("cli")
+        before = app.record.read_bytes()
+        self.calls.clear()
+        for version in ("0.9.0", "0.8.1"):
+            with self.assertRaisesRegex(updater.Stop, "version_not_newer"):
+                self.app(version).run("replace-local", None, **identity)
+        with self.assertRaisesRegex(updater.Stop, "destination_changed"):
+            app.run("replace-local", None, **dict(identity, expect_installed="0" * 64))
+        for action in ("adopt", "check", "install", "stage", "status", "recover", "rollback"):
+            with self.assertRaisesRegex(updater.Stop, "invalid_arguments"):
+                app.run(action, None, expect_installed=identity["expect_installed"])
+        with self.assertRaisesRegex(updater.Stop, "invalid_arguments"):
+            app.run("replace-local", "v0.10.0", **identity)
+        with self.assertRaisesRegex(updater.Stop, "invalid_arguments"):
+            app.run("replace-local", None, source=True, **identity)
+        with self.assertRaisesRegex(updater.Stop, "already_managed"):
+            app.run("adopt", None, **candidate)
+        self.assertEqual(app.record.read_bytes(), before)
+        self.assertFalse(self.calls)
+
+    def test_replace_local_rejects_a_public_release_and_an_attested_source_build(self):
+        for kind in ("cli", "desktop"):
+            if kind == "cli":
+                self.install("v1.0.0")
+            else:
+                self.local_build("v1.0.0")
+                self.app().run("install", "v1.0.0", source=True)
+            app = self.app("2.0.0")
+            status = app.run("status", None)
+            self.assertFalse(status["installed_adopted"])
+            self.assertTrue(status["managed"])
+            previous = app.record.read_bytes()
+            self.calls.clear()
+            with self.assertRaisesRegex(updater.Stop, "not_adopted"):
+                app.run("replace-local", None, expect_installed=status["installed_sha256"],
+                        **self.developer_build("2.0.0"))
+            self.assertEqual(app.record.read_bytes(), previous)
+            self.assertFalse(self.calls)
+
+    def test_replace_local_rejects_staged_releases_unsupported_hosts_and_untrusted_paths(self):
+        for kind, target in (("cli", None), ("desktop", updater.WIN), ("desktop", updater.LINUX)):
+            self.kind, self.target = kind, target
+            with self.assertRaisesRegex(updater.Stop, "unsupported_platform"):
+                self.app().run("replace-local", None, expect_installed="f"*64)
+        self.assertFalse(self.calls)
+        identity = self.developer_pair("cli")
+        app = self.app("0.10.0")
+        for path in ("relative/spool", str(app.destination)):
+            with self.assertRaisesRegex(updater.Stop, "identity_mismatch"):
+                app.run("replace-local", None, **dict(identity, running=path))
+        with self.assertRaisesRegex(updater.Stop, "identity_mismatch"):
+            app.run("replace-local", None, **dict(identity, checksum="f"*64))
+        with self.assertRaisesRegex(updater.Stop, "version_mismatch"):
+            self.app("1.0.0").run("replace-local", None, **identity)
+        self.app().run("stage", self.tag)
+        before = app.record.read_bytes()
+        self.calls.clear()
+        with self.assertRaisesRegex(updater.Stop, "update_staged"):
+            app.run("replace-local", None, **identity)
+        self.assertFalse(self.calls)
+        self.assertEqual(app.record.read_bytes(), before)
+        self.assertTrue(self.app().run("status", None)["installed_adopted"])
+
+    def test_replace_local_refuses_a_changed_destination_or_broken_rollback_cache(self):
+        for kind in ("cli", "desktop"):
+            with self.subTest(kind=kind):
+                identity = self.developer_pair(kind)
+                app = self.app("0.10.0")
+                before = app.record.read_bytes()
+                old = json.loads(before)["installed"]
+                backup = app.paths(old)[0]
+                saved = backup.read_bytes()
+                backup.write_bytes(b"changed")
+                with self.assertRaisesRegex(updater.Stop, "digest_mismatch"):
+                    app.run("replace-local", None, **identity)
+                self.assertEqual(updater.fingerprint(app.destination), old["payload"])
+                backup.write_bytes(saved)
+                changed = app.destination if kind == "cli" else app.destination / "Contents/MacOS/spool-desktop"
+                changed.write_bytes(b"other installation")
+                with self.assertRaisesRegex(updater.Stop, "destination_changed"):
+                    app.run("replace-local", None, **identity)
+                self.assertEqual(app.record.read_bytes(), before)
+                self.assertEqual(changed.read_bytes(), b"other installation")
+                self.assertIsNone(self.app().run("status", None)["installed_sha256"])
+
+    def test_replace_local_desktop_requires_its_own_closed_signed_pair(self):
+        identity = self.developer_pair("desktop")
+        app = self.app("0.10.0")
+        engine = Path(identity["running"])
+        before = app.record.read_bytes()
+        for pin in (None, "0"*64):
+            with self.assertRaisesRegex(updater.Stop, "identity_mismatch"):
+                app.run("replace-local", None, **dict(identity, desktop_checksum=pin))
+        other = engine.parents[2].with_name("Other.app")
+        engine.parents[2].rename(other)
+        with self.assertRaisesRegex(updater.Stop, "identity_mismatch"):
+            app.run("replace-local", None, **dict(identity, running=str(other / "Contents/MacOS/spool")))
+        other.rename(engine.parents[2])
+        self.signature = "Invalid"
+        with self.assertRaisesRegex(updater.Stop, "invalid_os_signature"):
+            app.run("replace-local", None, **identity)
+        self.signature = "Valid"
+        for checks in ([True], [False, True], [False, False, True]):
+            with patch.object(updater, "desktop_running", side_effect=checks):
+                with self.assertRaisesRegex(updater.Stop, "desktop_running"):
+                    app.run("replace-local", None, **identity)
+            self.assertEqual(app.record.read_bytes(), before)
+            self.assertEqual(updater.fingerprint(app.destination), identity["expect_installed"])
+        info = engine.parents[1] / "Info.plist"
+        data = plistlib.loads(info.read_bytes())
+        data["CFBundleIdentifier"] = "example.other"
+        info.write_bytes(plistlib.dumps(data))
+        with self.assertRaisesRegex(updater.Stop, "invalid_app"):
+            app.run("replace-local", None, **identity)
+
+    @unittest.skipIf(os.name == "nt", "POSIX ownership, mode and symlink checks")
+    def test_replace_local_requires_safe_owned_binaries_and_rejects_links(self):
+        identity = self.developer_pair("desktop")
+        app = self.app("0.10.0")
+        binary = Path(identity["running"])
+        alias = self.home / "alias"
+        alias.symlink_to(binary)
+        with self.assertRaisesRegex(updater.Stop, "identity_mismatch"):
+            app.run("replace-local", None, **dict(identity, running=str(alias)))
+        for target in (binary, binary.with_name("spool-desktop"), binary.parent):
+            original = target.stat().st_mode
+            target.chmod(0o777)
+            with self.assertRaisesRegex(updater.Stop, "unsafe_file"):
+                app.run("replace-local", None, **identity)
+            target.chmod(original)
+        with patch.object(updater.os, "getuid", return_value=os.getuid()+1):
+            with self.assertRaisesRegex(updater.Stop, "unsafe_file"):
+                app.run("replace-local", None, **identity)
+        sibling = binary.with_name("spool-desktop")
+        sibling.rename(self.home / "moved")
+        sibling.symlink_to(self.home / "moved")
+        with self.assertRaisesRegex(updater.Stop, "unsafe_file"):
+            app.run("replace-local", None, **identity)
+        self.assertEqual(updater.fingerprint(app.destination), identity["expect_installed"])
+
+    def test_replace_local_detects_changed_source_and_candidate_before_the_swap(self):
+        for kind, change in (("cli", "candidate"), ("desktop", "source")):
+            with self.subTest(kind=kind):
+                identity = self.developer_pair(kind)
+                app = self.app("0.10.0")
+                before = app.record.read_bytes()
+                save = app.save
+                def change_after_journal(**updates):
+                    save(**updates)
+                    if updates.get("pending"):
+                        if change == "candidate":
+                            target = app.transaction(updates["pending"]["slot"]) / app.destination.name
+                        else:
+                            target = Path(identity["running"]).with_name("spool-desktop")
+                        target.write_bytes(b"modified")
+                reason = "identity_mismatch" if change == "source" else "destination_changed"
+                with patch.object(app, "save", side_effect=change_after_journal):
+                    with self.assertRaisesRegex(updater.Stop, reason):
+                        app.run("replace-local", None, **identity)
+                self.assertEqual(app.record.read_bytes(), before)
+                self.assertEqual(updater.fingerprint(app.destination), identity["expect_installed"])
+
+    def test_replace_local_restores_after_probe_failure_and_recovers_after_interruption(self):
+        for kind in ("cli", "desktop"):
+            with self.subTest(kind=kind):
+                identity = self.developer_pair(kind)
+                first = self.app("0.10.0").run("replace-local", None, **identity)
+                new = dict(expect_installed=first["installed_sha256"], **self.developer_build("0.11.0"))
+                app = self.app("0.11.0")
+                before = app.record.read_bytes()
+                old_cache = set(app.base.glob("cache-*"))
+                real = updater.probe
+                def fault(path, *args, **kwargs):
+                    if path == app.destination:
+                        raise failure
+                    real(path, *args, **kwargs)
+                for failure in [updater.Stop("bad_final_probe"), PowerLoss()]:
+                    with patch.object(updater, "probe", side_effect=fault), self.assertRaises(type(failure)):
+                        self.app("0.11.0").run("replace-local", None, **new)
+                    if isinstance(failure, PowerLoss):
+                        self.assertTrue(self.app().run("status", None)["pending"])
+                        with self.assertRaisesRegex(updater.Stop, "recovery_required"):
+                            app.run("replace-local", None, **new)
+                        recovery = self.app().run("recover", None)
+                        self.assertEqual(recovery["status"], "recovered")
+                        self.assertFalse(recovery["verified"])
+                    self.assertEqual(app.record.read_bytes(), before)
+                    self.assertEqual(set(app.base.glob("cache-*")), old_cache)
+                    self.assertEqual(updater.fingerprint(app.destination), first["installed_sha256"])
+                self.assertEqual(self.app().run("rollback", None)["installed_sha256"],
+                                 identity["expect_installed"])
+
+    def test_replace_local_standalone_python_cannot_supply_a_path_for_the_running_cli(self):
+        args = ["install.py", "replace-local", "--kind", "cli", "--current", "1.0.0",
+                "--expect-installed", "0"*64, "--running-cli", str(self.home / "arbitrary"),
+                "--running-sha256", "a"*64]
+        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home):
+            self.assertEqual(updater.main()["reason"], "use_running_spool")
+        self.assertFalse(self.calls)
+        self.assertFalse(self.app().base.exists())
+
+    def test_replace_local_will_not_run_an_unexpected_post_swap_executable(self):
+        identity = self.developer_pair("cli")
+        app = self.app("0.10.0")
+        original = updater.os.replace
+
+        def changed(source, destination):
+            original(source, destination)
+            if destination == app.destination:
+                destination.write_bytes(b"unrecognized")
+
+        self.calls.clear()
+        with patch.object(updater.os, "replace", side_effect=changed):
+            with self.assertRaisesRegex(updater.Stop, "recovery_conflict"):
+                app.run("replace-local", None, **identity)
+        self.assertFalse(any(call[0] == app.destination for call in self.calls))
+        self.assertEqual(app.destination.read_bytes(), b"unrecognized")
+        self.assertTrue(self.app().run("status", None)["pending"])
+
     def local_build(self, tag):
         self.kind, self.target = "desktop", updater.MAC
         self.release(tag, b"source bytes for " + tag.encode(), source=True)

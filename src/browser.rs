@@ -205,7 +205,7 @@ impl Binding {
             profiles.push(mapped);
         }
         let manifest = json!({
-            "manifest_version":3,"name":"Spool Usage","version":"0.1.0","minimum_chrome_version":"120",
+            "manifest_version":3,"name":"Spool Usage","version":env!("CARGO_PKG_VERSION"),"minimum_chrome_version":"120",
             "description":"Read selected usage dashboards into a local Spool ledger. Click to start or stop.",
             "background":{"service_worker":"worker.js"},"action":{"default_title":"Spool Usage is off"},
             "permissions":["alarms","nativeMessaging","scripting","storage"],"host_permissions":origins,
