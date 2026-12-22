@@ -606,7 +606,8 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
             vec![],
         );
     }
-    if local {
+    // A team plan also checks the local writer. Do not ask it twice.
+    if local && !pool.actions.contains_key("team") {
         add(
             "local-plan",
             "See whether your local model is ready",
@@ -1300,12 +1301,11 @@ mod tests {
                 ["install-claude", ["npm"]],
                 ["refresh", ["claude", "codex"]],
                 ["forecast", []],
-                ["local-plan", ["loopback"]],
                 ["team-plan", ["loopback", "ssh"]]
             ])
         );
         assert_eq!(kit["next"], steps[0]["command"]);
-        assert_eq!(kit["team_plan"], steps[5]["command"]);
+        assert_eq!(kit["team_plan"], steps[4]["command"]);
         for step in steps {
             assert_eq!(step["cwd"], json!(dir));
             let output = Command::new("/bin/sh")
@@ -1911,7 +1911,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            summary["steps"][1]["argv"],
+            summary["steps"][0]["argv"],
             json!([
                 "spool",
                 "plan",
@@ -1923,7 +1923,7 @@ mod tests {
                 "ssh"
             ])
         );
-        assert_eq!(summary["team_plan"], summary["steps"][1]["command"]);
+        assert_eq!(summary["team_plan"], summary["steps"][0]["command"]);
         let pool: Pool = read(&dir.join("pool.json"))?;
         assert_eq!(pool.default, "local");
         assert_eq!(pool.actions["team"].writer, "local");

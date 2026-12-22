@@ -286,6 +286,34 @@ fn printed_cd_enters_a_kit_whose_name_starts_with_a_dash() {
     );
 }
 
+#[test]
+fn setup_contacts_the_local_model_once_with_or_without_a_team() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (dir, peers, action) in [
+        ("solo", None, "ollama"),
+        ("pair", Some("cedar=reader"), "team"),
+        ("trio", Some("cedar=reader,birch=reader"), "team"),
+    ] {
+        let mut args = vec!["init", dir, "--model", "writer"];
+        if let Some(peers) = peers {
+            args.extend(["--peer", peers]);
+        }
+        let kit = invoke(tmp.path(), &args, 0);
+        let calls: Vec<_> = kit["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| {
+                let contacts = step["contacts"].as_array().unwrap();
+                contacts.contains(&json!("loopback"))
+            })
+            .collect();
+        assert_eq!(calls.len(), 1, "{dir}: {calls:?}");
+        let argv = calls[0]["argv"].as_array().unwrap();
+        assert!(argv.windows(2).any(|p| p == ["--action", action]));
+    }
+}
+
 #[cfg(unix)]
 fn install_devin_double(home: &Path) {
     use std::os::unix::fs::{PermissionsExt, symlink};
