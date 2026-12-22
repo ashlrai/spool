@@ -227,3 +227,16 @@ fn a_long_report_is_one_write() {
     serde_json::from_slice::<Value>(&message[..size]).unwrap();
     assert!(size > 1024, "a short report proves nothing");
 }
+
+#[test]
+fn a_reader_that_left_does_not_fail_the_command() {
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    drop(ours);
+    let done = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["schema", "observation"])
+        .stdout(std::os::fd::OwnedFd::from(theirs))
+        .output()
+        .unwrap();
+    let error = String::from_utf8(done.stderr).unwrap();
+    assert_eq!((done.status.code(), error.as_str()), (Some(0), ""));
+}

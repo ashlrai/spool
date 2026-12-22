@@ -854,7 +854,17 @@ fn serve() -> std::process::ExitCode {
                 // takes thousands of writes.
                 let out =
                     text.map_or_else(|| result.to_string(), |text| show::plain(&text(&result)));
-                println!("{out}");
+                use std::io::Write;
+                // A reader such as `head` may leave early. The work still counts.
+                if let Err(err) = writeln!(std::io::stdout().lock(), "{out}")
+                    && err.kind() != std::io::ErrorKind::BrokenPipe
+                {
+                    eprintln!(
+                        "{}",
+                        json!({"error":format!("cannot print the result: {err}")})
+                    );
+                    return 2.into();
+                }
             }
             if result["status"] == "error" {
                 2.into()
