@@ -64,13 +64,16 @@ class CommandTests(unittest.TestCase):
 
     def test_bubblewrap_opens_the_folders_last(self):
         with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
-                patch("os.path.isdir", return_value=True):
+                patch("os.path.isdir", return_value=True), patch("fence.aside") as aside:
             argv = fence.on_linux(["/tmp/a", "/b"], ["tool", "--flag"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
         # A later place covers an earlier one.
         self.assertEqual(" ".join(argv), (
             "/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run/user"
             " --ro-bind /dev/null /run/docker.sock --bind /tmp/a /tmp/a --bind /b /b"
-            " --unshare-pid --die-with-parent --new-session -- tool --flag"))
+            f" --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
 
 
 @unittest.skipUnless(fence_starts(), "no fence starts here: it needs bubblewrap on Linux, and none starts inside another")
@@ -131,7 +134,7 @@ def own_terminal():
 def own_child():
     with subprocess.Popen(["sleep", "60"]) as child:
         child.kill()
-attempt("read", lambda: pathlib.Path({fence.__file__!r}).read_text())
+attempt("read", lambda: (pathlib.Path(sys.argv[1]) / "mine").read_text())
 attempt("connect", lambda: socket.create_connection(("127.0.0.1", {server.getsockname()[1]}), 5))
 attempt("look-up", look_up)
 attempt("own-socket", own_socket)

@@ -277,7 +277,9 @@ Spool puts a [fence](../adapters/fence.py) of its own around these programs:
   lets you in over SSH without a question.
 * The fence needs `sandbox-exec`, which macOS has, or
   [bubblewrap](https://github.com/containers/bubblewrap) on Linux. Without it the
-  agent does not start, and `--probe` says so. It has not run on Linux yet.
+  agent does not start, and `--probe` says so.
+* On Linux, `/tmp` and `/run/user` are empty for it, because other programs keep
+  their sockets there.
 * macOS starts no sandbox inside another. If the agent has one, turn it off,
   such as with `cursor-agent --sandbox disabled`.
 * Spool gives the agent no connectors and says no when it asks to use one. What
