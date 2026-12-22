@@ -242,6 +242,29 @@ class Dashboard(unittest.TestCase):
             self.assertIn(message, raised.exception.code)
             self.assertEqual(output.getvalue(), "")
 
+    def test_command_says_when_its_own_options_are_wrong(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        zone = ["--timezone", "America/New_York"]
+        for source, *options in (
+            ("claude", "--timezone", "America/Nowhere", "--map", "This week=main"),
+            ("claude", *zone, "--map", "This week"),
+            ("claude", *zone),
+            ("claude", *zone, "--map", "This week=main", "--unknown"),
+            ("openai", *zone, "--map", "credit=grant"),
+            ("anthropic", *zone, "--map", "credit=grant", "--account", "Example"),
+        ):
+            capture = mock.Mock()
+            argv = ["dashboard.py", source, "--browser", "safari", *options]
+            with self.subTest(source=source, options=options):
+                with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                        mock.patch.object(D["sys"], "argv", argv), \
+                        self.assertRaises(SystemExit) as raised:
+                    run(path, run_name="__main__")
+                self.assertIn("the command is invalid", raised.exception.code)
+                self.assertNotIn("Check the focused page", raised.exception.code)
+                capture.assert_not_called()
+
     def test_positive_grants_require_receipt_before_expiration_and_observation(self):
         for source in ("openai", "anthropic"):
             def read(received, expires="Jan 5, 2030"):

@@ -106,6 +106,10 @@ def fingerprint(data):
     return hashlib.sha256(raw).hexdigest()
 
 
+class InvalidCommand(ValueError):
+    """The command can never succeed as written, whatever the page shows."""
+
+
 class NoEligibleGrant(ValueError):
     """A scoped table was read, but it supplies no positive, current grant."""
 
@@ -239,12 +243,15 @@ def main():
     cli.add_argument("--account", help="exact organization button label for API grants")
     cli.add_argument("--grant", help="exact Anthropic API grant name")
     cli.add_argument("--map", action="append", required=True, metavar="LABEL=WINDOW")
-    args = cli.parse_args()
-    require(bool(args.account) == (args.source != "claude"))
-    require(bool(args.grant) == (args.source == "anthropic"))
-    zone = ZoneInfo(args.timezone)
-    # A mapping that can never be accepted must not cost a capture on every run.
-    destinations(args.source, args.map)
+    try:
+        args = cli.parse_args()
+        require(bool(args.account) == (args.source != "claude"))
+        require(bool(args.grant) == (args.source == "anthropic"))
+        zone = ZoneInfo(args.timezone)
+        # A mapping that can never be accepted must not cost a capture on every run.
+        destinations(args.source, args.map)
+    except Exception:
+        raise InvalidCommand()
     capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
         "capture_dashboard"
     ]
@@ -261,6 +268,12 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except InvalidCommand:
+        sys.exit(
+            "No observation. The page was not read because the command is invalid. "
+            "Correct the source, --browser, --timezone (IANA name), --account (anthropic and openai only), "
+            "--grant (anthropic only) or --map; --help lists them."
+        )
     except NoEligibleGrant:
         sys.exit(
             "No observation. The grant table was read, but every matching grant is spent, inactive or expired."
