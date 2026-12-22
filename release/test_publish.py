@@ -55,7 +55,10 @@ class PublishTests(unittest.TestCase):
             if argv[1] == "rev-parse":
                 return self.head
             if argv[1] == "tag" and argv[2] == "--list":
-                return self.local_tags.get(argv[3], "")
+                return argv[3] if argv[3] in self.local_tags else ""
+            if argv[1] == "tag" and argv[2] == "-d":
+                del self.local_tags[argv[3]]
+                return ""
             if argv[1] == "tag":
                 if argv[-2] in self.local_tags:
                     raise publish.ReleaseError("tag already exists")
@@ -216,6 +219,23 @@ class PublishTests(unittest.TestCase):
         self.refused = None
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertEqual(len([d for d in self.did if d.startswith("git tag -m")]), 1)
+
+    def test_a_tag_left_by_a_stopped_push_is_replaced_when_main_moved_on(self):
+        self.refused = publish.ReleaseError("git push failed")
+        with self.assertRaisesRegex(publish.ReleaseError, "git push failed"):
+            self.run_all()
+        self.assertEqual(self.local_tags, {f"v{self.now}": NEW})
+        self.refused, self.head = None, OLD
+        self.assertEqual(self.run_all()[3], f"v{self.now}")
+        self.assertEqual(self.local_tags, {f"v{self.now}": OLD})
+
+    def test_a_tag_that_another_run_pushed_during_the_checks_is_not_replaced(self):
+        tag = f"v{self.now}"
+        self.local_tags = {tag: OLD}
+        with patch.object(publish, "wait", lambda *_: self.tags.update({tag: OLD})):
+            with self.assertRaisesRegex(publish.ReleaseError, "Another run put"):
+                self.run_all()
+        self.assertFalse([d for d in self.did if "git tag -m" in d or "git push" in d])
 
     def test_a_write_that_stops_puts_every_version_back(self):
         original = {name: (self.root / name).read_text(encoding="utf-8") for name in publish.VERSIONED}
