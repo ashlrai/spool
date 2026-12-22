@@ -186,7 +186,7 @@ impl Hub<'_> {
     }
     /// Take in a branch from the remote. False when it does not exist there.
     fn fetch(&self, branch: &str) -> Result<bool> {
-        let (remote, dir) = (&self.ship.remote, "refs/remotes");
+        let remote = &self.ship.remote;
         let listed = self.run(
             &[
                 "git",
@@ -202,7 +202,15 @@ impl Hub<'_> {
             self.text(&["git", "ls-remote", remote, "HEAD"], &[])?;
             return Ok(false);
         }
-        let spec = format!("+refs/heads/{branch}:{dir}/{remote}/{branch}");
+        // The answer starts with the commit. Often it is already here.
+        let here = format!("refs/remotes/{remote}/{branch}");
+        let known = self
+            .tree
+            .git(&["rev-parse", "--verify", "--quiet", &here], &[])?;
+        if known.success && listed.stdout.starts_with(known.stdout.trim_ascii()) {
+            return Ok(true);
+        }
+        let spec = format!("+refs/heads/{branch}:{here}");
         self.text(
             &["git", "fetch", "--quiet", "--no-tags", remote, &spec],
             &[],

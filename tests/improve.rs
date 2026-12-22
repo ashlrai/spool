@@ -1,6 +1,9 @@
 //! A project that improves itself may only gain changes that prove themselves,
 //! that a worker on another account accepted, and that break nothing. The
 //! operator's own checkout stays as it is throughout.
+#[path = "support/worker.rs"]
+mod worker;
+
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -8,7 +11,7 @@ const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 const WORKER: &str = r#"
 import json, sys
 from pathlib import Path
-root, name = Path(sys.argv[1]), sys.argv[2]
+root, name = Path(__file__).parent, sys.argv[1]
 if "--probe" in sys.argv:
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
     sys.exit(0)
@@ -38,7 +41,7 @@ impl Factory {
         fs::write(root.join("worker.py"), WORKER).unwrap();
         let worker = |name: &str| {
             json!({"group":name,"units":1,"context_bytes":65536,"probe":true,
-                "command":[PYTHON,"-I","-S",root.join("worker.py"),root,name]})
+                "command":worker::command(&root.join("worker.py"), &[name])})
         };
         let pool = json!({"version":1,"default":"ann",
             "resources":{"ann":worker("ann"),"bob":worker("bob")},

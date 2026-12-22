@@ -206,7 +206,10 @@ fn at(dir: &Path) -> Result<Option<(String, String)>> {
 
 /// Whether an account was added for the owner of this repository.
 pub(crate) fn covers(dir: &Path) -> bool {
-    load().is_ok_and(|a| at(dir).is_ok_and(|owner| choose(&a, None, owner.as_ref()).is_ok()))
+    load().is_ok_and(|a| {
+        !a.accounts.is_empty()
+            && at(dir).is_ok_and(|owner| choose(&a, None, owner.as_ref()).is_ok())
+    })
 }
 
 /// The account to use. Anything unclear is refused, never guessed.

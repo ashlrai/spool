@@ -138,7 +138,7 @@ additional billing classes for work you are willing to send and fund.
 * `--refresh` runs [usage collectors](usage.md) before placement and again
   between waves after 60 seconds. `--wait-seconds N` permits up to N seconds
   of cumulative waiting for unstarted or confirmed paused work, up to seven days. During
-  capacity waits, Spool checks the local ledger about once a second and
+  capacity waits, Spool checks the local ledger when it changes and every second, and
   retries placement when a previously blocked action fits. Other retries
   occur at minute intervals and at the end of the wait. This keeps provider
   polling separate from rapid local checks. Both options require execution

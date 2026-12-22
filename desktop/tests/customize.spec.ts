@@ -27,7 +27,7 @@ test('the sidebar collapses, stays collapsed and never traps a small window',asy
   await page.keyboard.press('Control+b')
   await expect(button(page,'Collapse sidebar')).toBeVisible()
   await page.setViewportSize({width:600,height:800})
-  expect(await width()).toBeLessThan(60)
+  await expect.poll(width).toBeLessThan(60)
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
 })
 
@@ -124,6 +124,7 @@ test('spending mode switches in place and drops options that need all-in',async(
   await expect(mode).toHaveAccessibleName('Spending mode: All-in')
   await mode.click()
   await shot(page,'mode')
+  await native.idle()
   await page.getByRole('group',{name:'Spending mode'}).getByRole('button',{name:/Local only/}).click()
   await expect(mode).toHaveAccessibleName('Spending mode: Local only')
   await page.reload()

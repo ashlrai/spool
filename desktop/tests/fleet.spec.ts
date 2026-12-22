@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { soon } from './app'
 import { createFleet, test } from './native'
 
 function button(page:Page,name:string){
@@ -45,6 +46,7 @@ test('first launch to an independently replayed, exportable patch without an acc
 
 test('trust, two checks, queue and verified leader suggestion through the production IPC',async({page,native})=>{
   createFleet(native.root)
+  await page.clock.install()
   await native.load(page)
   await expect(page.getByText(/Viewing cached receipts/)).toBeVisible()
   await button(page,'Refresh usage and probes').click()
@@ -88,7 +90,7 @@ test('trust, two checks, queue and verified leader suggestion through the produc
   await nav(page,'Overview').click()
   await button(page,'Refresh usage and probes').click()
   await expect(button(page,'Refresh usage and probes')).toBeEnabled()
-  await expect(page.locator('.toast')).toHaveCount(0)
+  await soon(page,expect=>expect(page.locator('.toast')).toHaveCount(0))
   await capture(page,'overview')
   await nav(page,'Switch theme').click()
   await expect(page.locator('html')).toHaveAttribute('data-theme','dark')

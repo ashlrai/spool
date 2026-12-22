@@ -6,7 +6,6 @@ import type { Maintenance } from './types'
 import { CheckRow, Dot, Empty, Host, Mark, ResourceName, Spin } from './ui'
 import { Reader, WhatsNew } from './WhatsNew'
 import type { App } from './useSpool'
-import './Updates.css'
 
 type Tool = {
   current:string|null; available:string|null; manager:string; state:string; detail:string; observed_at:number

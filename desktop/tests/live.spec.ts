@@ -2,6 +2,7 @@ import { expect } from '@playwright/test'
 import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
+import { soon } from './app'
 import { createFleet, test } from './native'
 import type { Activity } from '../src/types'
 
@@ -15,6 +16,7 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   writeFileSync(join(native.root,'wrong-first'),'')
   native.cli('queue','add','mission.json','--id','held-job')
   const {token}=await native.trust()
+  await page.clock.install()
   await native.load(page)
   await live(page).click()
   await expect(page.getByText('No agent calls in the last 1 hour')).toBeVisible()
@@ -22,7 +24,7 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   await expect.poll(()=>existsSync(join(native.root,'holding'))).toBe(true)
 
   const card=page.getByLabel('Working now').locator('article')
-  await expect(card).toContainText('held-job',{timeout:15_000})
+  await soon(page,expect=>expect(card).toContainText('held-job'))
   await expect(page.getByRole('status').first()).toContainText('1 agent is working now')
   const bar=page.locator('.lanePlot .call.working')
   await expect(bar).toHaveCount(1)
@@ -43,7 +45,7 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
 
   rmSync(join(native.root,'hold'))
   await work
-  await expect(page.locator('.lanePlot .call.failed')).toHaveCount(1,{timeout:15_000})
+  await soon(page,expect=>expect(page.locator('.lanePlot .call.failed')).toHaveCount(1))
   await expect(page.locator('.lanePlot .call.passed')).toHaveCount(1)
   await expect(card).toHaveCount(0)
   // Two calls seconds apart must not be drawn over each other.
@@ -65,13 +67,14 @@ test('Overview shows who is working only while work runs',async({page,native})=>
   writeFileSync(join(native.root,'hold'),'')
   native.cli('queue','add','mission.json','--id','held-job')
   const {token}=await native.trust()
+  await page.clock.install()
   await native.load(page)
   await expect(page.getByRole('heading',{name:'Fleet',level:1})).toBeVisible()
   await expect(page.getByLabel('Working now')).toHaveCount(0)
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
-  await expect(page.getByLabel('Working now')).toContainText('held-job',{timeout:20_000})
+  await soon(page,expect=>expect(page.getByLabel('Working now')).toContainText('held-job'))
   await shot(page,'live-overview')
   rmSync(join(native.root,'hold'))
   await work
-  await expect(page.getByLabel('Working now')).toHaveCount(0,{timeout:20_000})
+  await soon(page,expect=>expect(page.getByLabel('Working now')).toHaveCount(0))
 })

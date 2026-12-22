@@ -7,7 +7,6 @@ import { Brand, brandKey } from './brands'
 import { absolute, elapsed, formatNum, percent, pretty, readingNote, until, usedPercent } from './model'
 import type { Reading, Snapshot } from './types'
 import { Dot, Empty, IconButton, MetricBar, WorkerLabel } from './ui'
-import './providers.css'
 
 const prices = {free:'Free',low:'Low',medium:'Medium',high:'High',unknown:'Unknown'} as const
 type Tier = keyof typeof prices

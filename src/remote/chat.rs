@@ -30,6 +30,8 @@ const ADAPTER: &str = include_str!("../../adapters/chat.py");
 /// computer that was off must not start anything this morning.
 const FRESH: u64 = 600;
 const LOOK: Duration = Duration::from_secs(2);
+/// For what costs next to nothing to look at.
+const GLANCE: Duration = Duration::from_millis(250);
 const RETRY: Duration = Duration::from_secs(20);
 /// How long an adapter may take to finish after its input is closed.
 const STOP: Duration = Duration::from_secs(2);
@@ -459,7 +461,7 @@ fn supervise(server: &Weak<Server>, lines: &Lines) {
             }
         }
         drop(server);
-        thread::sleep(LOOK);
+        thread::sleep(GLANCE);
     }
 }
 
@@ -1027,7 +1029,17 @@ fn herald(server: &Weak<Server>, lines: &Lines) {
     let mut idle = (0, 0);
     let mut told = Instant::now().checked_sub(RETRY);
     let mut trouble: Vec<(String, String)> = Vec::new();
+    let mut looked = Instant::now();
     while let Some(server) = server.upgrade() {
+        // Look at once when a shift has started or ended, and until there is
+        // a first reading to compare with.
+        let worked = last.as_ref().map(|(worked, _)| *worked);
+        if worked.is_some() && looked.elapsed() < LOOK && server.working().ok() == worked {
+            drop(server);
+            thread::sleep(GLANCE);
+            continue;
+        }
+        looked = Instant::now();
         let state = if lines.lock().expect("chat lines").is_empty() {
             last = None;
             None
@@ -1095,8 +1107,7 @@ fn herald(server: &Weak<Server>, lines: &Lines) {
             last = Some((working, jobs));
         }
         drop(server);
-        // Look again soon until there is a first reading to compare with.
-        thread::sleep(if last.is_some() { LOOK } else { LOOK / 8 });
+        thread::sleep(GLANCE);
     }
 }
 

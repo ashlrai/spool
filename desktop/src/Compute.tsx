@@ -5,7 +5,6 @@ import { bytes, Storage } from './Storage'
 import { Dot, Empty, Host, WorkerLabel } from './ui'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
-import './compute.css'
 
 type Pressure = 'normal'|'elevated'|'critical'|'unknown'
 type Value = number|null

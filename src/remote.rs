@@ -850,6 +850,10 @@ impl Server {
         Ok(body)
     }
 
+    fn working(&self) -> Result<bool> {
+        queue::Queue::new(&self.state).consumer_active()
+    }
+
     /// Chosen field by field, so a new private field cannot reach the phone
     /// just because the engine started reporting it.
     fn collect(&self) -> Result<Value> {
@@ -1003,11 +1007,7 @@ impl Server {
         );
         ensure!(hours <= self.options.max_hours, "That shift is too long");
         let mut shift = self.shift.lock().expect("remote shift");
-        let busy = || -> Result<bool> {
-            let status = self.queue(queue::Command::Status { id: None })?;
-            Ok(status["consumer_active"] == true)
-        };
-        ensure!(!busy()?, "The queue is already running");
+        ensure!(!self.working()?, "The queue is already running");
         let (jobs, seconds) = (
             self.options.jobs.to_string(),
             (u32::from(hours) * 3600).to_string(),
@@ -1031,7 +1031,7 @@ impl Server {
         self.log(&device.id, "start", None);
         // Say so now if it cannot run. A short queue may already be finished.
         let end = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < end && !busy()? {
+        while Instant::now() < end && !self.working()? {
             if let Some(status) = child.try_wait()? {
                 if status.success() {
                     break;

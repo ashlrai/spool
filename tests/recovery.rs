@@ -1,35 +1,41 @@
 //! Retry evidence must come from completed checks on two distinct jobs.
 //! All commands, including readiness probes, are local test doubles.
+#[path = "support/worker.rs"]
+mod worker;
+
 use serde_json::{Value, json};
 use std::{fs, process::Command};
 
 const LEARN: &[&str] = &["--all-in", "--learn", "--live"];
+const CHECK: &str = r#"
+name=${1:-code}
+here=$(cd "${0%/*}" && pwd -P)
+[ -z "$2" ] || [ "$2" = "$here/$name" ] || exit 3
+read -r body < "$name"
+[ "$body" != fixed ] || exit 0
+ids=repair
+if [ "$body" = PRIVATE_wrong ]; then
+    read -r ids < case
+    read -r calls < "$here/calls"
+    case $calls in *aa) ids=${ids#*/};; *) ids=${ids%/*};; esac
+fi
+IFS=,
+for id in $ids; do
+    # Simulate diagnostics arriving in different orders across attempts and files.
+    if [ "$name" = bravo ]; then all="\"$id\",$all"; else all="$all\"$id\","; fi
+done
+echo "{\"version\":1,\"failed\":[${all%,}]}"
+exit 1
+"#;
 const SCRIPT: &str = r#"
 import json, sys
 from pathlib import Path
 root, role = Path(__file__).parent, sys.argv[1]
 def selected(case, name, repeated):
-    # Simulate diagnostics arriving in different orders across attempts and files.
+    # As the check gives them.
     ids = case.split('/')[-1 if repeated else 0].split(',')
     return ids[::-1] if name == 'bravo' else ids
 
-if role == 'check':
-    name = sys.argv[2] if len(sys.argv) > 2 else 'code'
-    if len(sys.argv) > 3:
-        assert Path(sys.argv[3]) == (root/name).resolve()
-    body = Path(name).read_text()
-    if body == 'fixed':
-        sys.exit(0)
-    failed = ['repair']
-    if body == 'PRIVATE_wrong':
-        failed = selected(Path('case').read_text(), name, (root/'calls').read_text().endswith('aa'))
-    print(json.dumps(dict(version=1,failed=failed)))
-    sys.exit(1)
-if '--probe' in sys.argv:
-    ok = not (root/(role+'.offline')).exists()
-    print(json.dumps(dict(version=1,state='available' if ok else 'unavailable',
-                          evidence='worker_ready' if ok else 'worker_unavailable')))
-    sys.exit(0)
 request = json.load(sys.stdin)
 assert request['role'] == 'writer'
 name, = request['writable']
@@ -64,9 +70,10 @@ impl Fixture {
         fs::write(&script, SCRIPT).unwrap();
         fs::write(root.path().join("code"), "PRIVATE_original").unwrap();
         fs::write(root.path().join("case"), "repair").unwrap();
-        let command = |name| json!(["python3", "-I", "-S", script, name]);
+        let check = root.path().join("check.sh");
+        fs::write(&check, CHECK).unwrap();
         let worker = |name| {
-            json!({"command":command(name),"group":name,
+            json!({"command":worker::command(&script, &[name]),"group":name,
             "units":1,"context_bytes":8192,"probe":true})
         };
         let group = json!({"billing":"local","slots":1,"limit":100});
@@ -74,7 +81,7 @@ impl Fixture {
             "resources":{"a":worker("a"),"b":worker("b")},
             "actions":{"a":{"writer":"a"},"b":{"writer":"b"}}});
         let mission = json!({"version":1,"root":".","family":"repair","timeout_ms":5000,
-            "files":["code","case"],"writable":["code"],"verify":command("check"),"verify_files":[script],
+            "files":["code","case"],"writable":["code"],"verify":["sh",check],"verify_files":[check],
             "verify_hints":{"repair":"PRIVATE_hint","other":"PRIVATE_other"}});
         Self {
             root,
@@ -268,8 +275,8 @@ fn discovery_separates_campaigns_permissions_and_read_only_context() {
         assert_eq!(f.calls(), expected, "{revision}");
     }
     fs::write(
-        root.join("worker.py"),
-        format!("{SCRIPT}\n# checker changed\n"),
+        root.join("check.sh"),
+        format!("{CHECK}\n# checker changed\n"),
     )
     .unwrap();
     f.output(&["queue", "discover", "profile.json", "--id", "scan"], 2);
@@ -518,8 +525,8 @@ fn another_family_hint_or_verifier_cannot_borrow_a_recovery() {
     f.job("pool", "pool", 2, LEARN, "aa");
     f.pool["groups"]["a"]["limit"] = json!(100);
     fs::write(
-        f.root.path().join("worker.py"),
-        format!("{SCRIPT}\n# another trusted revision\n"),
+        f.root.path().join("check.sh"),
+        format!("{CHECK}\n# another trusted revision\n"),
     )
     .unwrap();
     f.job("verifier", "verifier", 2, LEARN, "aa");

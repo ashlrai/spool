@@ -1,12 +1,12 @@
 import { devices, expect, type Browser, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createServer, type AddressInfo } from 'node:net'
+import { soon } from './app'
 import { createFleet, engine, nativeBridge, test } from './native'
-
-// The phone page has one fixed port, so these take turns.
-test.describe.configure({mode:'default'})
 
 // The page a phone loads is served by the engine itself, so these run against
 // the real server with no desktop app involved.
@@ -22,10 +22,28 @@ async function phone(browser:Browser,scheme:'light'|'dark'='light'){
   const {defaultBrowserType:_,...iphone}=devices['iPhone 15']
   const context=await browser.newContext({...iphone,colorScheme:scheme,reducedMotion:'reduce'})
   const page=await context.newPage()
+  await page.clock.install()
   const errors:string[]=[]
   page.on('pageerror',e=>errors.push(String(e)))
   page.on('console',m=>{if(m.type()==='error'&&!/40[139]/.test(m.text()))errors.push(m.text())})
   return {page,async close(){await context.close();expect(errors).toEqual([])}}
+}
+// The desktop uses the default port. Here every test gets a free one, so none
+// has to wait for another.
+async function desktop(page:Page,root:string,extra:Record<string,string>){
+  for(const verb of ['serve','pair','connect'])
+    expect(execFileSync(engine,['remote',verb,'--help'],{encoding:'utf8'})).toContain('[default: 8470]')
+  const free=createServer().listen(0,'127.0.0.1')
+  await once(free,'listening')
+  const {port}=free.address() as AddressInfo
+  await new Promise(done=>free.close(done))
+  const own=join(root,'..','spool')
+  writeFileSync(own,`#!/bin/sh
+case "$*" in *"remote serve"*|*"remote pair"*|*"remote connect"*) set -- "$@" --port ${port};; esac
+exec "${engine}" "$@"
+`,{mode:0o700})
+  await page.clock.install()
+  return {address:'http://127.0.0.1:'+port,desk:nativeBridge(root,{...extra,SPOOL_TEST_ENGINE:own})}
 }
 const code=(native:{cli:(...args:string[])=>{link:string;code:string}})=>native.cli('remote','pair','--url','https://phone.example.test')
 
@@ -48,7 +66,7 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await page.getByRole('button',{name:'Start work'}).click()
   await shot(page,'phone-start')
   await page.getByRole('button',{name:'Until the queue is empty'}).click()
-  await expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible({timeout:15_000})
+  await soon(page,expect=>expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible())
   await expect(page.getByLabel('Working now')).toContainText('first-job')
   await shot(page,'phone-working')
   await page.getByRole('button',{name:'Steer'}).click()
@@ -65,7 +83,7 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
 
   await page.getByRole('button',{name:'Stop'}).click()
   rmSync(join(native.root,'hold'))
-  await expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible({timeout:15_000})
+  await soon(page,expect=>expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible())
   await page.getByRole('button',{name:'Jobs',exact:true}).click()
   await expect(page.locator('main')).toContainText('first-job')
 
@@ -78,7 +96,7 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await page.getByLabel('Message the leader').fill('What should run next?')
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect(page.locator('.mine')).toHaveText('What should run next?')
-  await expect(page.locator('.reply')).toContainText('The local worker can take the next job.',{timeout:15_000})
+  await soon(page,expect=>expect(page.locator('.reply')).toContainText('The local worker can take the next job.'))
   await shot(page,'phone-leader')
   expect(readFileSync(join(native.root,'goals'),'utf8')).toContain('answer request.json')
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
@@ -87,7 +105,7 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await page.reload()
   await expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible()
   native.cli('remote','revoke','--all')
-  await expect(page.getByRole('heading',{name:'Pair with Spool'})).toBeVisible({timeout:15_000})
+  await soon(page,expect=>expect(page.getByRole('heading',{name:'Pair with Spool'})).toBeVisible())
   await expect(page.getByRole('alert')).toContainText('no longer paired')
   await close();await server.stop()
 })
@@ -113,7 +131,7 @@ test('a phone without permission to start work says so, and survives a lost serv
   await expect(page.locator('main')).toContainText('Finished')
   await shot(page,'phone-dark')
   await server.stop()
-  await expect(page.locator('header')).toContainText('Offline',{timeout:15_000})
+  await soon(page,expect=>expect(page.locator('header')).toContainText('Offline'))
   await expect(page.locator('main')).toContainText('first-job')
   expect(existsSync(join(native.root,'goals'))).toBe(false)
   await page.context().close()
@@ -125,7 +143,8 @@ test('the desktop turns phone access on, connects it, pairs a phone and turns it
   // Never the real Tailscale: this one keeps its config in a file.
   const tools=join(native.root,'..','tools')
   mkdirSync(tools)
-  const web=JSON.stringify({Web:{'studio.tail1.ts.net:443':{Handlers:{'/':{Proxy:'http://127.0.0.1:8470'}}}}})
+  const {address,desk}=await desktop(page,native.root,{PATH:tools+':'+process.env.PATH})
+  const web=JSON.stringify({Web:{'studio.tail1.ts.net:443':{Handlers:{'/':{Proxy:address}}}}})
   writeFileSync(join(tools,'tailscale'),`#!/bin/sh
 cd "$(dirname "$0")"
 case "$*" in
@@ -136,7 +155,6 @@ case "$*" in
      echo '${web}' > serve.json;;
 esac
 `,{mode:0o700})
-  const desk=nativeBridge(native.root,{PATH:tools+':'+process.env.PATH})
   try{
     await desk.trust(true)
     await desk.load(page)
@@ -144,6 +162,7 @@ esac
     const sheet=page.getByRole('dialog',{name:'Phone access'})
     await expect(sheet).toContainText('It is never public')
     await expect(sheet.getByRole('checkbox',{name:/Start work/})).toBeChecked()
+    await expect(sheet.getByRole('checkbox',{name:/Message the leader/})).toBeChecked()
     await shot(page,'desk-phone-off')
     await sheet.getByRole('button',{name:'Turn on'}).click()
     await expect(sheet.getByRole('heading',{name:'Connect to your private network'})).toBeVisible({timeout:15_000})
@@ -160,26 +179,26 @@ esac
     const typed=await sheet.getByLabel('Pairing code').textContent()
 
     const mobile=await phone(browser)
-    await mobile.page.goto('http://127.0.0.1:8470')
+    await mobile.page.goto(address)
     await mobile.page.getByLabel('Code').fill(typed!)
     await mobile.page.getByLabel('Name for this phone').fill('My phone')
     await mobile.page.getByRole('button',{name:'Pair this phone'}).click()
     await expect(mobile.page.getByRole('heading',{name:'Nothing running'})).toBeVisible()
-    await expect(sheet.getByRole('heading',{name:'My phone is paired'})).toBeVisible({timeout:10_000})
+    await soon(page,expect=>expect(sheet.getByRole('heading',{name:'My phone is paired'})).toBeVisible())
     await shot(page,'desk-phone-paired')
 
     // A permission changed here holds on the phone at once, with no new code.
     await expect(mobile.page.getByRole('button',{name:'Leader',exact:true})).toBeVisible()
     await sheet.getByRole('checkbox',{name:/Message the leader/}).click()
     await expect(sheet.getByRole('checkbox',{name:/Message the leader/})).not.toBeChecked()
-    await expect(mobile.page.getByRole('button',{name:'Leader',exact:true})).toHaveCount(0,{timeout:15_000})
+    await soon(mobile.page,expect=>expect(mobile.page.getByRole('button',{name:'Leader',exact:true})).toHaveCount(0))
     await sheet.getByRole('button',{name:'Remove My phone'}).click()
     await expect(sheet.getByRole('region',{name:'Paired phones'})).toHaveCount(0)
-    await expect(mobile.page.getByRole('heading',{name:'Pair with Spool'})).toBeVisible({timeout:15_000})
+    await soon(mobile.page,expect=>expect(mobile.page.getByRole('heading',{name:'Pair with Spool'})).toBeVisible())
 
     await sheet.getByRole('button',{name:'Turn off'}).click()
     await expect(sheet.getByRole('button',{name:'Turn on'})).toBeVisible()
-    await expect.poll(()=>fetch('http://127.0.0.1:8470').then(()=>'up',()=>'down')).toBe('down')
+    await expect.poll(()=>fetch(address).then(()=>'up',()=>'down')).toBe('down')
     await mobile.page.context().close()
   }finally{await desk.close()}
 })
@@ -219,7 +238,7 @@ exec "${real}" "$@"
 `,{mode:0o700})
   const say=(text:string)=>appendFileSync(join(home,'in'),text+'\n')
   const heard=()=>existsSync(join(home,'out'))?readFileSync(join(home,'out'),'utf8'):''
-  const desk=nativeBridge(native.root,{HOME:home})
+  const {desk}=await desktop(page,native.root,{HOME:home})
   try{
     await desk.trust(true)
     await desk.load(page)
@@ -241,7 +260,7 @@ exec "${real}" "$@"
     await shot(page,'desk-chat-link')
     const typed=await sheet.getByLabel('Linking code').textContent()
     say('/start '+typed!.replace('-',''))
-    await expect(sheet.getByRole('heading',{name:'Your chat is linked'})).toBeVisible({timeout:15_000})
+    await soon(page,expect=>expect(sheet.getByRole('heading',{name:'Your chat is linked'})).toBeVisible())
     await shot(page,'desk-chat-linked')
     say('status')
     await expect.poll(heard,{timeout:10_000}).toContain('1 waiting')

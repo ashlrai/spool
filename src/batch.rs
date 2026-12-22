@@ -20,6 +20,7 @@ use std::{
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const CAPACITY_INTERVAL: Duration = Duration::from_secs(1);
+const LOOK: Duration = Duration::from_millis(50);
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -191,7 +192,8 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
 }
 
 // A passive observation can expire between collector polls. Check only the
-// shared ledger here. An unrelated write must not repeat probes or collectors.
+// shared ledger here, each time it is saved and on every whole second, when
+// windows reset. An unrelated write must not repeat probes or collectors.
 // Normal placement and the locked reservation still decide whether to launch.
 fn wait_for_capacity<'a>(
     pool: &Pool,
@@ -210,15 +212,21 @@ fn wait_for_capacity<'a>(
                 .is_ok()
     };
     let blocked: Vec<_> = candidates.filter(|&a| !fits(projection, a, at)).collect();
+    let path = state.join("capacity.json");
+    let mut last = None;
     loop {
         let left = limit.saturating_sub(start.elapsed());
-        if blocked.is_empty() || left <= CAPACITY_INTERVAL {
-            thread::sleep(left);
+        if left.is_zero() {
             break;
         }
-        thread::sleep(CAPACITY_INTERVAL);
-        let ledger = Ledger::load(state)?;
+        thread::sleep(left.min(LOOK));
         let at = now();
+        let seen = Some((at, saved(&path)));
+        if blocked.is_empty() || seen == last {
+            continue;
+        }
+        last = seen;
+        let ledger = Ledger::load(state)?;
         if blocked.iter().any(|&a| fits(&ledger, a, at)) {
             break;
         }
@@ -475,12 +483,10 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                 .into_iter()
                 .filter(|key| health::authorize(pool, &options.permissions, key).is_ok())
                 .map(|key| ([].as_slice(), key));
-            let interval = if just_reset {
+            // A sibling may also have released a slot before this snapshot.
+            // Recheck once, then wait for a capacity transition.
+            let interval = if just_reset || (siblings_finished && !paused.is_empty()) {
                 Duration::ZERO
-            } else if siblings_finished && !paused.is_empty() {
-                // A sibling may already have released a slot before this
-                // snapshot. Recheck once, then wait for a capacity transition.
-                CAPACITY_INTERVAL
             } else if let Some(last) = refreshed {
                 REFRESH_INTERVAL
                     .saturating_sub(last.elapsed())

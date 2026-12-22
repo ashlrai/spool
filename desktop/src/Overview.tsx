@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useState } from 'react'
+import { Fragment, useState } from 'react'
 import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronRight, CircleCheck, ClipboardCheck, FileCode2, FileDiff, GitFork, ListTodo, MessageSquareText, Plus, RefreshCw, Search, Users, Workflow } from 'lucide-react'
 import { absolute, currentJobs, elapsed, formatNum, jobName, meterName, otherCapabilities, percent, pretty, readingNote, recent, sortedWindows, targetLabel, until, usedPercent, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
@@ -9,10 +9,9 @@ import type { InboxThread, TopologyReport } from './types'
 import { useReport } from './useReport'
 import { SpoolRack } from './Spools'
 import { WorkingNow } from './Live'
+import { Bus } from './Bus'
+import { Team } from './Team'
 import type { Panel } from './layout'
-
-const Bus=lazy(()=>import('./Bus').then(m=>({default:m.Bus})))
-const Team=lazy(()=>import('./Team').then(m=>({default:m.Team})))
 
 function More({app,page}:{app:App;page:Page}){
   return <button className="link" onClick={()=>app.navigate(page)}>View all <ArrowRight size={14}/></button>
@@ -218,9 +217,8 @@ export function Agents({app}:{app:App}){
       <button aria-pressed={tab==='disabled'} onClick={()=>setTab('disabled')}>Disabled</button>
     </div>{tab!=='network'&&tab!=='topology'&&tab!=='team'&&<SearchBox app={app} what="agents"/>}</div>
     {tab==='topology'&&<Graph app={app}/>}
-    {tab==='network'&&<Suspense fallback={<p role="status">Loading network…</p>}>
-      <Bus app={app} openInbox={target=>{setInbox(target);setTab('team')}} initialThread={thread}/></Suspense>}
-    {tab==='team'&&<Suspense fallback={<p role="status">Loading shared memory…</p>}><Team app={app} thread={thread} back={target=>{if(target)setInbox(target);setTab('network')}}/></Suspense>}
+    {tab==='network'&&<Bus app={app} openInbox={target=>{setInbox(target);setTab('team')}} initialThread={thread}/>}
+    {tab==='team'&&<Team app={app} thread={thread} back={target=>{if(target)setInbox(target);setTab('network')}}/>}
     {tab==='workers'&&<div className="workerList">{enabled.map(([id,w])=>{
       const routes=Object.values(s.actions)
       const roles=[routes.some(a=>a.readers.includes(id))?'Reader':'',routes.some(a=>a.writer===id)?'Writer':''].filter(Boolean)

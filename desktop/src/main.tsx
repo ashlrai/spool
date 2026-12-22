@@ -16,6 +16,17 @@ import { useLayout, type LayoutState } from './layout'
 import { Mode } from './Mode'
 import { Dot, IconButton, Kbd, Mark, Spin, Workers } from './ui'
 import './style.css'
+// These views change the base, so they come after it.
+import './access-matrix.css'
+import './analytics.css'
+import './bus.css'
+import './compute.css'
+import './connections.css'
+import './models.css'
+import './proposals.css'
+import './providers.css'
+import './team.css'
+import './Updates.css'
 
 const destinations:[Page,LucideIcon][]=[['overview',Boxes],['live',Activity],['queue',ListTodo],['agents',Users],['usage',Gauge],['changes',FileDiff],['improve',GitPullRequest],['analytics',ChartNoAxesCombined],['compute',Cpu],['models',Network],['integrations',Cable],['updates',RefreshCcwDot],['community',GitFork]]
 const icons=Object.fromEntries(destinations) as Record<Page,LucideIcon>

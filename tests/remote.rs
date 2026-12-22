@@ -493,6 +493,7 @@ if not setup["check"]:
                 with (root / "acks").open("a") as log: log.write(str(row["ack"]) + "\n")
                 continue
             with (root / "out").open("a") as log: log.write(line)
+        (root / "gone").touch()
         import os; os._exit(0)
     threading.Thread(target=replies, daemon=True).start()
     seen = int(setup["cursor"] or 0)
@@ -679,26 +680,27 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     assert!(asked.contains("the rest on GitHub now?"), "{asked}");
 
     // The same id must not act twice, and the engine confirms what it stored.
+    // Messages are handled in order, so the last answer comes after any other.
     let before = chat.replies().len();
     let at = Chat::now();
     chat.write_id("same-message", "7", at, "status");
     chat.write_id("same-message", "7", at, "pause");
-    factory.until("once", || chat.replies().len() > before);
-    thread::sleep(Duration::from_secs(1));
-    let extra: Vec<_> = chat.replies()[before..]
-        .iter()
-        .map(|(_, text)| text.clone())
-        .collect();
-    assert_eq!(extra.len(), 1, "{extra:?}");
+    chat.write("7", at, "help");
+    let extra = || -> Vec<_> {
+        let new = chat.replies().split_off(before);
+        new.into_iter().map(|(_, text)| text).collect()
+    };
+    factory.until("once", || extra().iter().any(|t| t.contains("steer a job")));
+    let extra = extra();
+    assert_eq!(extra.len(), 2, "{extra:?}");
     assert!(!extra[0].contains("Paused"), "{extra:?}");
     let seen = fs::read_to_string(factory.root().join(".spool/chat/telegram.seen")).unwrap();
     assert!(seen.contains("same-message"), "{seen}");
-    let cursor = fs::read_to_string(factory.root().join(".spool/chat/telegram.cursor")).unwrap();
-    let acks = fs::read_to_string(factory.root().join("acks")).unwrap();
-    assert!(
-        acks.lines().any(|line| line == cursor),
-        "{cursor:?} {acks:?}"
-    );
+    factory.until("ack", || {
+        let cursor = fs::read_to_string(factory.root().join(".spool/chat/telegram.cursor"));
+        let acks = fs::read_to_string(factory.root().join("acks")).unwrap();
+        cursor.is_ok_and(|cursor| acks.lines().any(|line| line == cursor))
+    });
 
     let listed = factory.json(&["remote", "chat", "list"]);
     assert!(!listed.to_string().contains(&secret));
@@ -714,6 +716,6 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     assert_eq!(factory.json(&["remote", "devices"])["devices"], json!([]));
     let before = chat.replies().len();
     chat.write("7", Chat::now(), "status");
-    thread::sleep(Duration::from_secs(3));
+    factory.until("end", || factory.root().join("gone").exists());
     assert_eq!(chat.replies().len(), before);
 }

@@ -10,7 +10,6 @@ import {
   ProposalFiles, ProposalReview, Transfer, agentId, digest, reviewable, validId, validPacket, validReview, validRow,
   type Packet, type Review, type Row,
 } from './ProposalReview'
-import './proposals.css'
 
 type List={pool_sha256:string;proposals:Row[]}
 type Saved={bytes:number;sha256:string}

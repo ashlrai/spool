@@ -772,6 +772,8 @@ fn consume(
     let mut waiting_for_peer = BTreeSet::new();
     let mut skipped = Map::<String>::new();
     let mut next_scan = Instant::now();
+    let watched = ["queue/jobs", "queue/registered", "capacity.json"].map(|p| queue.state.join(p));
+    let mut last_saved = [None; 3];
     let mut final_rescan = false;
     let mut finished = 0usize;
     let mut inbox = advance::inbox::Inbox::default();
@@ -851,6 +853,12 @@ fn consume(
             if stopping && active.is_empty() {
                 break;
             }
+            // A new job, a new plan or a changed ledger is worth a look at once.
+            let latest = watched.each_ref().map(|path| saved(path));
+            if latest != last_saved {
+                last_saved = latest;
+                next_scan = Instant::now();
+            }
             let mut started = false;
             if !stopping
                 && Instant::now() >= next_scan
@@ -858,7 +866,8 @@ fn consume(
                 && (!timed || Instant::now() < end)
                 && !queue.paused()?
             {
-                next_scan = Instant::now() + Duration::from_millis(500);
+                // Windows reset on whole seconds, so always look right then.
+                next_scan = Instant::now() + next_second().min(Duration::from_millis(500));
                 // Keep local verifier latency off the dispatch thread. At most
                 // one generation per plan can be in production at a time.
                 if producers.len() < MAX_PRODUCERS {

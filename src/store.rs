@@ -8,7 +8,7 @@ use std::fs;
 use std::{
     fs::File,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub fn now() -> u64 {
@@ -16,6 +16,23 @@ pub fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// How long until `now` changes. Windows reset on whole seconds, so nothing
+/// that waits for one needs to look in between.
+pub(crate) fn next_second() -> Duration {
+    let part = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos();
+    Duration::from_nanos(1_000_000_000 - u64::from(part))
+}
+
+/// When a file was last saved. It costs far less than reading the file again.
+/// Two saves in one clock tick can look alike, so a caller also has to read
+/// the file now and then.
+pub(crate) fn saved(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// This person's own Spool folder, shared by every project. Private, like all

@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from zoneinfo import ZoneInfo
 
+import together
+
 
 SOURCE = Path(__file__).with_name("claude_panel.swift").read_text(encoding="utf-8")
 
@@ -515,13 +517,14 @@ class ClaudePanel(unittest.TestCase):
 
     def test_complete_grants_are_normalized_by_the_existing_dashboard(self):
         dashboard = runpy.run_path(str(Path(__file__).with_name("dashboard.py")))
+        jobs = []
         for provider in ("openai", "anthropic"):
-            with self.subTest(provider=provider):
-                raw = self.run_fixture(GRANT_FIXTURE, "--grant", provider, "--reload",
+            def one(copy, provider=provider):
+                raw = copy.run_fixture(GRANT_FIXTURE, "--grant", provider, "--reload",
                                        data=b'{"account":"Sample Org"}')
-                self.assertNotIn(b"Sample Org", raw)
+                copy.assertNotIn(b"Sample Org", raw)
                 rows = json.loads(raw)
-                self.assertEqual(len(rows), 2)
+                copy.assertEqual(len(rows), 2)
                 name = "Trial" if provider == "anthropic" else None
 
                 def observe(sample):
@@ -529,8 +532,14 @@ class ClaudePanel(unittest.TestCase):
                                                   ["credit=grant"], name, "Sample Org")
 
                 reading = observe(rows)["windows"]["grant"]
-                self.assertEqual(reading["remaining_bps"], 4116)
-                self.assertEqual(reading["reset_at"], 1896134400)
-                self.assertEqual(len(reading["grant"]["depleted"]), int(provider == "anthropic"))
-                with self.assertRaises(ValueError):
+                copy.assertEqual(reading["remaining_bps"], 4116)
+                copy.assertEqual(reading["reset_at"], 1896134400)
+                copy.assertEqual(len(reading["grant"]["depleted"]), int(provider == "anthropic"))
+                with copy.assertRaises(ValueError):
                     observe(rows[1:])
+            jobs.append(({"provider": provider}, one))
+        together.cases(self, jobs)
+
+
+def load_tests(loader, tests, pattern):
+    return together.suite(tests)

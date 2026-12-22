@@ -105,7 +105,8 @@ def letters():
     o, n, v, t = 5.5, 7.5, 1, 2.5
     arch = arc(48, 56, 0, 180, 48, 22)
     s = arc(31.5, 72.5, 22, 252, 31.5, 7.5) + arc(31.5, 31.5, -158, 72, 31.5, 7.5)
-    s += poly((29.2, 65.4), (41.2, 61.5), (33.8, 38.6), (21.8, 42.5), r=0)
+    # A little under both rounds, so no hairline shows between them.
+    s += poly((28.2, 65.7), (42.2, 61.2), (34.8, 38.3), (20.8, 42.8), r=0)
     front, behind = loop()
     return {
         "a": (o, n, ring() + bar(78)),

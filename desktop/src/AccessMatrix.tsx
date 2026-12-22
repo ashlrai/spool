@@ -7,7 +7,6 @@ import type { Snapshot, StarterProvider } from './types'
 import { Dot, Empty, IconButton, Spin } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
-import './access-matrix.css'
 
 type SignIn={state:'signed_in'|'signed_out'|'unknown'|'missing';evidence:'status'|'unsupported'|'unavailable'|'missing';workers:string[]}
 type HostReport={scan_failed:boolean;fresh:boolean;observed_at?:number;platform?:string;providers:Record<string,SignIn>}

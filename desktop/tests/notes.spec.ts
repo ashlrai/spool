@@ -2,6 +2,7 @@ import { expect } from '@playwright/test'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
+import { soon } from './app'
 import { createFleet, test } from './native'
 import type { Notes, Trace } from '../src/types'
 
@@ -16,6 +17,7 @@ test('a note typed into a running job reaches its next agent call',async({page,n
   native.cli('queue','add','mission.json','--id','held-job')
   const {token}=await native.trust()
   // Open the factory first. The app will not open one while its queue runs.
+  await page.clock.install()
   await native.load(page)
   await page.getByRole('button',{name:'Queue',exact:false}).first().click()
   await expect(page.locator('table.jobs')).toContainText('held-job')
@@ -23,7 +25,7 @@ test('a note typed into a running job reaches its next agent call',async({page,n
   await expect.poll(()=>existsSync(join(native.root,'holding'))).toBe(true)
   await page.locator('table.jobs button',{hasText:'held-job'}).click()
   const dialog=page.getByRole('dialog')
-  await expect(dialog.locator('.jobMeta')).toContainText(/Local model\s*writing, attempt 1/)
+  await soon(page,expect=>expect(dialog.locator('.jobMeta')).toContainText(/Local model\s*writing, attempt 1/))
   await expect(dialog).not.toContainText('manual settlement')
   await expect(dialog).toContainText('The agent working now won’t see it')
   const box=dialog.getByLabel('Note to this job’s agents')
@@ -39,10 +41,10 @@ test('a note typed into a running job reaches its next agent call',async({page,n
 
   rmSync(join(native.root,'hold'))
   await work
-  await expect(dialog.locator('.noteTo li')).toContainText('as writer, attempt 2')
+  await soon(page,expect=>expect(dialog.locator('.noteTo li')).toContainText('as writer, attempt 2'))
   await expect(dialog.locator('.noteTo li')).toContainText('Replied')
   // The job is over, so the composer goes away and the note stays readable.
-  await expect(box).toHaveCount(0)
+  await soon(page,expect=>expect(box).toHaveCount(0))
   await shot(page,'notes-sent')
   const [first,second]=goals(native.root)
   expect(first[2]).not.toContain('trailing newline')

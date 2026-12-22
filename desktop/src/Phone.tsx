@@ -27,7 +27,9 @@ function Permissions({app,policy,set}:{app:App;policy:PhonePolicy;set:(p:PhonePo
 export function PhoneAccess({app}:{app:App}){
   const {call}=app
   const [status,setStatus]=useState<PhoneStatus>()
-  const [draft,setDraft]=useState<PhonePolicy>({start:true,leaders:app.leaders})
+  // The leader may only be known after this has opened.
+  const [chosen,setDraft]=useState<PhonePolicy>()
+  const draft=chosen??{start:true,leaders:app.leaders}
   const [pair,setPair]=useState<PhonePairing>()
   const [approve,setApprove]=useState<string|null>(null)
   const [busy,setBusy]=useState('')

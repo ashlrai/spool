@@ -5,7 +5,6 @@ import argparse
 from contextlib import contextmanager, suppress
 import errno
 import hashlib
-import http.client
 import json
 import math
 import os
@@ -15,12 +14,14 @@ import shlex
 import shutil
 import signal
 import socket
-import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+
+# HTTP is loaded where it is used. Most calls and probes only start a CLI, and
+# it is a third of their start.
 
 LIMIT = 2 * 1024 * 1024
 MAX_REPLACEMENTS = 32
@@ -606,6 +607,10 @@ def trust():
 
 def api_request(args, task, role):
     """Use fixed origins and direct connections. Never follow a redirect."""
+    global ssl  # For trust(), whose text is the same in every adapter.
+    import http.client
+    import ssl
+
     provider = args.provider
     require_scope(args)
     headers = {"Content-Type": "application/json"}
@@ -1598,6 +1603,8 @@ def options():
 
 def local_inventory(args):
     """Check only an exact ID, using one unauthenticated loopback GET."""
+    import http.client
+
     ollama = args.provider == "ollama"
     # Let the probe's wall-clock timer fire first. Identical socket and
     # SIGALRM deadlines can raise a second timeout while unwinding the first.
@@ -1668,6 +1675,8 @@ def prerequisites(args):
     } or (args.devin_workspace and str(args.devin_workspace).startswith("/REPLACE/")):
         return "unavailable", "placeholder"
     if args.provider in LOCAL:
+        import http.client
+
         try:
             return local_inventory(args)
         except (ConnectionRefusedError, TimeoutError, socket.timeout):

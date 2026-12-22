@@ -10,7 +10,6 @@ import type { Snapshot } from './types'
 import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel } from './ui'
 import type { App } from './useSpool'
 import { AccessMatrix } from './AccessMatrix'
-import './connections.css'
 
 type SourceId = 'codex_apps' | 'codex_mcp' | 'codex_plugins' | 'claude_plugins' | 'node_sdks' | 'python_sdks'
 type Item = {

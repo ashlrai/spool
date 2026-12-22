@@ -228,18 +228,15 @@ print(json.dumps(%r))
 import subprocess
 assert sys.argv[1:] == ["usage", "--json"]
 assert sys.stdin.read() == ""
-subprocess.Popen([
-    sys.executable,
-    "-I",
-    "-c",
-    "import os,time;from pathlib import Path;time.sleep(1.5);"
-    "Path(os.environ['HOME'],'survived').write_text('yes')",
-])
+child = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import time;time.sleep(30)"])
+Path(os.environ["HOME"], "helper").write_text(str(child.pid))
 """,
         )
         self.reject({}, *AGY, "--fetch", "--timeout", "1")
-        time.sleep(2)
-        self.assertFalse((home / "survived").exists())
+        ps = ["ps", "-o", "stat=", "-p", (home / "helper").read_text()]
+        end = time.monotonic() + 5
+        while (state := subprocess.run(ps, capture_output=True, text=True).stdout.strip()[:1]) not in ("", "Z"):
+            self.assertLess(time.monotonic(), end, state)
 
     def test_fetch_limits_total_output_and_elapsed_time(self):
         self.fake_cli("agy", f"print(' ' * (2 * 1024 * 1024) + json.dumps({agy()!r}))")

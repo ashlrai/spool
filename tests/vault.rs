@@ -241,7 +241,9 @@ print(os.environ["SPOOL_VAULT_URL"].split(":")[-1], flush=True)
 #[test]
 fn a_signal_sent_to_spool_alone_is_for_the_program() {
     let dir = tempfile::tempdir().unwrap();
-    let program = "import time\ntry: print('ready', flush=True); time.sleep(10)\nexcept KeyboardInterrupt: raise SystemExit(9)";
+    // A shell makes what it starts in the background ignore Ctrl-C, and Python
+    // then never hears it. These checks may run there.
+    let program = "import signal, time\nsignal.signal(signal.SIGINT, signal.default_int_handler)\ntry: print('ready', flush=True); time.sleep(10)\nexcept KeyboardInterrupt: raise SystemExit(9)";
     let run = ["vault", "run", "--", "python3", "-c", program];
     let (mut child, mut lines) = start(spool(dir.path(), &run));
     assert_eq!(lines.next().as_deref(), Some("ready"));
@@ -255,14 +257,14 @@ fn a_terminal_gets_nothing_of_a_key_and_keeps_its_echo() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let script = r#"
-import json, os, pty, sys, time
+import json, os, pty, sys, termios, time
 spool, keys, source, then = sys.argv[1:]
 pid, fd = pty.fork()
 if pid == 0:
     os.execv("/bin/sh", ["sh", "-c", f'trap : INT; "$0" vault set A_KEY --open {source}; {then}', spool])
 out = b""
 while b"Return: " not in out: out += os.read(fd, 4096)
-time.sleep(0.5)
+while termios.tcgetattr(fd)[3] & termios.ECHO: time.sleep(0.01)
 # A paste arrives in parts, slowly over a slow connection.
 for part in json.loads(keys):
     os.write(fd, part.encode())

@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test'
-import { expect, test } from './app'
+import { expect, soon, test } from './app'
 import type { GrantSource, Operation, Reading, Snapshot, Workspace } from '../src/types'
 
 const poolSha256='a'.repeat(64),bindingSha256='b'.repeat(64)
@@ -315,7 +315,7 @@ test('expiry withdraws the selected grant and a changed refresh binding requires
   grants.openai.row.reset_at=now+90
   await button('Grants').click()
   await openai.getByText('Inspect mapping').click()
-  await expect(openai).toContainText('89.2%')
+  await soon(page,expect=>expect(openai).toContainText('89.2%'))
   await page.clock.fastForward(100_000)
   await expect(openai).toContainText('Grant expired')
   await expect(openai).not.toContainText('89.2%')

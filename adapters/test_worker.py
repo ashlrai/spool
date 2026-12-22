@@ -229,7 +229,7 @@ class AdapterTests(unittest.TestCase):
 
     def fake_cli(self, name, code):
         path = self.home / name
-        path.write_text("#!" + sys.executable + "\n" + code)
+        path.write_text("#!" + sys.executable + " -IS\n" + code)
         path.chmod(0o700)
 
     def test_cli_isolation_and_flags(self):

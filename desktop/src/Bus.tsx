@@ -14,7 +14,6 @@ import { Dot, Empty, IconButton, Spin } from './ui'
 import type { App } from './useSpool'
 import type { InboxThread } from './types'
 import { useReport } from './useReport'
-import './bus.css'
 
 export type BusReport={
   version:1; enabled:boolean; share_all:boolean; pool_sha256:string; as_of:number; head:number; oldest:number

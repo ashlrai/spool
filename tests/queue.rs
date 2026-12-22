@@ -241,6 +241,17 @@ impl Queue {
         }
     }
 
+    /// Work until something has happened, not for a guessed time.
+    fn shift(&self, flags: &[&str], happened: impl FnOnce()) {
+        thread::scope(|scope| {
+            let args = [&["work", "--for-seconds", "30"], flags].concat();
+            let running = scope.spawn(move || self.json(&args));
+            happened();
+            self.json(&["stop"]);
+            running.join().unwrap();
+        });
+    }
+
     fn stop_at(&self, work: &[&str], signal: &str, checkpoint: bool) -> Value {
         let gate = if signal == "preflight.blocked" {
             "gate-probe"
@@ -434,7 +445,7 @@ fn a_live_consumer_accepts_late_work_while_an_independent_worker_is_busy() {
     let q = Queue::new();
     q.add("hold", &["a"], 0);
     thread::scope(|scope| {
-        let running = scope.spawn(|| q.json(&["work", "--jobs", "2", "--for-seconds", "8"]));
+        let running = scope.spawn(|| q.json(&["work", "--jobs", "2", "--for-seconds", "30"]));
         q.wait("hold.started");
         let live = q.json(&["status", "hold"]);
         assert_eq!(live["pending"], true);
@@ -447,6 +458,10 @@ fn a_live_consumer_accepts_late_work_while_an_independent_worker_is_busy() {
         q.invoke(&["pause"], 0);
         q.add("later", &["a"], 2);
         fs::write(q.root().join("release"), "").unwrap();
+        q.wait("hold.finished");
+        // Its slot is free. A queue that ignored the pause would use it now.
+        thread::sleep(Duration::from_secs(1));
+        q.json(&["stop"]);
         running.join().unwrap();
     });
     q.status("hold", "verified", 1);
@@ -568,6 +583,8 @@ if first and fraction > .75:
 at = int(time.time())
 with log.open("a") as stream:
     print(at, file=stream)
+if not first:
+    log.with_name("polled").touch()
 if not first and mode == "fail":
     sys.exit(2)
 reset = at + 1 if first and mode != "distant" else at if mode == "stale" else at + 600
@@ -632,14 +649,9 @@ print(json.dumps(dict(version=1,observed_at=now,windows=dict(
 "#,slow]});
     fs::write(path, pool.to_string()).unwrap();
     q.add("ready", &["t"], 0);
-    q.json(&[
-        "work",
-        "--allow",
-        "subscription",
-        "--refresh",
-        "--for-seconds",
-        "4",
-    ]);
+    q.shift(&["--allow", "subscription", "--refresh"], || {
+        q.wait("ready.finished");
+    });
     assert_one_refresh_at_reset(&q);
     assert_eq!(fs::read_to_string(slow).unwrap(), "poll\n");
     q.status("ready", "verified", 1);
@@ -650,7 +662,7 @@ print(json.dumps(dict(version=1,observed_at=now,windows=dict(
 fn paused_job_can_refresh_an_authorized_successor_while_the_original_group_cools() {
     let q = metered("ok");
     q.add("quota-switch", &["s", "t"], 0);
-    q.json(&["work", "--all-in", "--for-seconds", "4"]);
+    q.shift(&["--all-in"], || q.wait("quota-switch.finished"));
     assert_one_refresh_at_reset(&q);
     q.status("quota-switch", "verified", 2);
     assert_eq!(q.calls(), "quota-switch s\nquota-switch t\n");
@@ -662,11 +674,18 @@ fn failed_and_stale_reset_polls_block_without_repeated_calls() {
         for mode in ["stale", "fail"] {
             scope.spawn(move || {
                 let q = metered(mode);
-                q.add("blocked", &["t"], 0);
-                q.json(&["work", "--all-in", "--for-seconds", "4"]);
+                q.add("blocked", &["t"], 1);
+                q.shift(&["--all-in"], || {
+                    q.wait("polled");
+                    // In a later second, a job with a lower priority shows
+                    // that the queue has looked at the blocked one again.
+                    thread::sleep(Duration::from_secs(1));
+                    q.add("after", &["a"], 0);
+                    q.wait("after.finished");
+                });
                 assert_one_refresh_at_reset(&q);
                 q.status("blocked", "blocked", 0);
-                assert!(q.calls().is_empty());
+                assert_eq!(q.calls(), "after a\n");
             });
         }
     });
@@ -774,7 +793,7 @@ fn timed_consumer_retries_at_the_rolling_reset_without_a_new_submission() {
     pool["groups"]["s"]["windows"] = json!(["short"]);
     fs::write(path, pool.to_string()).unwrap();
     q.add("quota-reset", &["s"], 1);
-    q.json(&["work", "--all-in", "--for-seconds", "6"]);
+    q.shift(&["--all-in"], || q.wait("quota-reset.finished"));
     q.status("quota-reset", "verified", 2);
     assert_eq!(q.calls(), "quota-reset s\nquota-reset s\n");
 }

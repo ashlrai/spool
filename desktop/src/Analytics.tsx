@@ -4,7 +4,6 @@ import { Brand } from './brands'
 import { absolute, formatNum, ms, percent, workerName } from './model'
 import type { Snapshot } from './types'
 import { Empty, IconButton, Spin, WorkerLabel } from './ui'
-import './analytics.css'
 
 type Stats = {
   runs:number; reader_runs:number; writer_runs:number; calls:number; writer_calls:number; reader_calls:number

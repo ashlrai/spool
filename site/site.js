@@ -425,11 +425,7 @@ if (turns) {
       return `${i ? 'L' : 'M'}${from} A${r} ${r} 0 0 ${s > 0 ? 1 : 0} ${to}`
     }).join('')
     paths.behind.setAttribute('d', strand(1))
-    paths.front.setAttribute('d', strand(-1))
-    paths.gap.setAttribute('d', reels.slice(1).map((y, i) => {
-      const s = i % 2 ? 1 : -1, a = lean(i), half = [s * r * cos(a), (y - reels[i]) / 2 - r * sin(a)].map(v => v * .32), m = (y + reels[i]) / 2
-      return `M${x + half[0]} ${m - half[1]}L${x - half[0]} ${m + half[1]}`
-    }).join(''))
+    for (const name of ['gap', 'front']) paths[name].setAttribute('d', strand(-1))
   }
   new ResizeObserver(draw).observe(turns)
 }

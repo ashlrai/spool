@@ -15,7 +15,6 @@ import { TeamRelay } from './TeamRelay'
 import { TeamClient } from './TeamClient'
 import { ProposalView } from './ProposalView'
 import type { ExecutionTarget, InboxThread, Operation } from './types'
-import './team.css'
 
 type ReplyReceipt={run:string; writer:string; units:number; handoffs:number}
 export type TeamReport={

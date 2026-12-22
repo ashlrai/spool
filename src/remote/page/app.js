@@ -147,7 +147,7 @@ function start() {
   app.replaceChildren(head, view, bar)
   shown = {}
   show(tab)
-  void loop()
+  void poll()
 }
 function show(next) {
   tab = next
@@ -172,19 +172,15 @@ function section(name, basis, build) {
   shown[name] = { key, node: next }
 }
 
-let running = false, timer
-async function loop() {
-  if (running) return
-  running = true
-  while (device) {
-    if (!document.hidden) await poll()
-    const wait = document.hidden ? 20_000 : data?.queue.consumer_active ? 2000 : 5000
-    await new Promise(resolve => { timer = { id: setTimeout(resolve, wait), resolve } })
-  }
-  running = false
-}
-document.addEventListener('visibilitychange', () => { if (!document.hidden && timer) { clearTimeout(timer.id); timer.resolve() } })
+// Every look plans the next one, so a shift started here is followed at once.
+let timer
 async function poll() {
+  if (!document.hidden) await look()
+  clearTimeout(timer)
+  if (device) timer = setTimeout(poll, document.hidden ? 20_000 : data?.queue.consumer_active ? 2000 : 5000)
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && device) poll() })
+async function look() {
   try {
     const next = await api('state')
     const first = !data, leader = data?.can.leader

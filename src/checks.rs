@@ -13,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
     path::{Path, PathBuf},
     sync::{Condvar, Mutex},
@@ -216,27 +216,28 @@ impl Plan {
 /// store about files not committed yet goes to the memory folder.
 pub(crate) struct Source<'a> {
     repo: PathBuf,
+    /// Where Git keeps what this repository and its worktrees share.
+    objects: PathBuf,
     memory: &'a Path,
+}
+
+fn objects(repo: &Path) -> Result<PathBuf> {
+    let cmd = transport::project_command(repo, &["rev-parse", "--git-common-dir"])?;
+    let out = transport::run(cmd, &[], 10_000, 1 << 16)?;
+    ensure!(out.success, "not a Git repository");
+    let dir = String::from_utf8(out.stdout)?;
+    Ok(repo.join(dir.trim()).canonicalize()?.join("objects"))
 }
 
 impl Source<'_> {
     fn git(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
-        let objects = self.memory.join("objects");
         let mut cmd = transport::project_command(&self.repo, args)?;
         cmd.env("GIT_INDEX_FILE", self.memory.join("index"))
-            .env("GIT_OBJECT_DIRECTORY", &objects)
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", self.objects()?);
+            .env("GIT_OBJECT_DIRECTORY", self.memory.join("objects"))
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.objects);
         let out = transport::run(cmd, input, 300_000, limit)?;
         ensure!(out.success, "git {} failed", args[0]);
         Ok(out.stdout)
-    }
-
-    fn objects(&self) -> Result<PathBuf> {
-        let cmd = transport::project_command(&self.repo, &["rev-parse", "--git-common-dir"])?;
-        let out = transport::run(cmd, &[], 10_000, 1 << 16)?;
-        ensure!(out.success, "not a Git repository");
-        let dir = String::from_utf8(out.stdout)?;
-        Ok(self.repo.join(dir.trim()).canonicalize()?.join("objects"))
     }
 
     fn tree(&self, commit: Option<&str>) -> Result<String> {
@@ -338,33 +339,32 @@ impl Source<'_> {
     }
 }
 
-/// The files one file names, and the files those name in turn. A name counts
-/// where it is written in full, or on a line that imports it. Missing one is
-/// safe: the check fails in its small folder and gets the whole set instead.
-fn follow(start: &str, among: &Files, text: &BTreeMap<String, Vec<u8>>) -> BTreeSet<String> {
-    let named: Vec<(&String, &str, &str)> = among
-        .keys()
-        .map(|path| {
-            let base = path.rsplit('/').next().unwrap_or(path);
-            (path, base, base.split('.').next().unwrap_or(base))
-        })
-        .collect();
-    let mut found = BTreeSet::from([start.to_owned()]);
-    let mut open = vec![start.to_owned()];
+/// The files each file names. A name counts where it is written in full, or on
+/// a line that imports it. Missing one is safe: the check fails in its small
+/// folder and gets the whole set instead.
+type Links<'a> = HashMap<&'a str, BTreeSet<&'a str>>;
+
+fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> Links<'a> {
+    let (mut names, mut stems) = (Links::new(), Links::new());
+    for path in among.keys() {
+        let base = path.rsplit('/').next().unwrap_or(path);
+        names.entry(base).or_default().insert(path);
+        let stem = base.split('.').next().unwrap_or(base);
+        stems.entry(stem).or_default().insert(path);
+    }
     let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
-    while let Some(path) = open.pop() {
+    let mut out = Links::new();
+    for (path, (id, _)) in among {
         // A document may be read by a test, but it uses none of what it names.
         let prose = [".md", ".txt", ".html", ".css", ".svg"];
-        if prose.iter().any(|end| path.ends_with(end)) {
-            continue;
-        }
-        let Some(body) = among.get(&path).and_then(|(id, _)| text.get(id)) else {
+        let Some(body) = text
+            .get(id)
+            .filter(|_| !prose.iter().any(|end| path.ends_with(end)))
+        else {
             continue;
         };
-        let body = String::from_utf8_lossy(body);
-        let mut words = BTreeSet::new();
-        let mut imports = BTreeSet::new();
-        for line in body.lines() {
+        let near = out.entry(path).or_default();
+        for line in String::from_utf8_lossy(body).lines() {
             let start = line.trim_start();
             let import = ["import ", "from ", "mod ", "use ", "export ", "require"]
                 .iter()
@@ -373,15 +373,24 @@ fn follow(start: &str, among: &Files, text: &BTreeMap<String, Vec<u8>>) -> BTree
                 || line.contains("import_module(")
                 || line.contains("require(");
             for word in line.split(|c| !part(c)) {
-                words.insert(word.trim_matches('.'));
+                near.extend(names.get(word.trim_matches('.')).into_iter().flatten());
                 if import {
-                    imports.extend(word.split('.'));
+                    near.extend(word.split('.').filter_map(|w| stems.get(w)).flatten());
                 }
             }
         }
-        for (path, base, stem) in &named {
-            if (words.contains(base) || imports.contains(stem)) && found.insert((*path).clone()) {
-                open.push((*path).clone());
+    }
+    out
+}
+
+/// A file, the files it names, and the files those name in turn.
+fn follow<'a>(start: &'a str, links: &Links<'a>) -> BTreeSet<&'a str> {
+    let mut found = BTreeSet::from([start]);
+    let mut open = vec![start];
+    while let Some(path) = open.pop() {
+        for near in links.get(path).into_iter().flatten() {
+            if found.insert(near) {
+                open.push(near);
             }
         }
     }
@@ -660,11 +669,11 @@ fn plan_checks<'a>(
         };
         let mut every = shared.clone();
         every.extend(names.iter().map(|(p, _)| ((*p).clone(), files[*p].clone())));
+        let links = links(&every, &text);
         for (path, name) in names {
-            let near = follow(path, &every, &text);
-            let few: Files = near
+            let few: Files = follow(path, &links)
                 .into_iter()
-                .map(|p| (p.clone(), every[&p].clone()))
+                .map(|p| (p.to_owned(), every[p].clone()))
                 .collect();
             let mut all = shared.clone();
             all.extend(few.clone());
@@ -721,10 +730,7 @@ pub(crate) fn run_all(
         fs::create_dir_all(memory.join(dir))?;
     }
     let memory = &memory.canonicalize()?;
-    let source = Source {
-        repo: repo.canonicalize()?,
-        memory,
-    };
+    let source = source(repo, memory)?;
     let tree = source.tree(commit)?;
     let files = source.files(&tree)?;
     let own;
@@ -1029,8 +1035,10 @@ pub(crate) fn jobs() -> usize {
 /// their own to lay files from.
 pub(crate) fn source<'a>(repo: &Path, memory: &'a Path) -> Result<Source<'a>> {
     fs::create_dir_all(memory.join("objects"))?;
+    let repo = repo.canonicalize()?;
     Ok(Source {
-        repo: repo.canonicalize()?,
+        objects: objects(&repo)?,
+        repo,
         memory,
     })
 }
@@ -1048,11 +1056,7 @@ pub(crate) fn kept(source: &Source, files: &Files) -> Result<Vec<String>> {
 
 /// One memory per repository, shared by all of its worktrees.
 pub(crate) fn home(repo: &Path) -> Result<PathBuf> {
-    let source = Source {
-        repo: repo.canonicalize()?,
-        memory: Path::new(""),
-    };
-    let name = hash(&source.objects()?.to_string_lossy())?;
+    let name = hash(&objects(&repo.canonicalize()?)?.to_string_lossy())?;
     let base = if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
         PathBuf::from(dir)
     } else if cfg!(windows) {
@@ -1135,7 +1139,9 @@ mod tests {
         let text = body
             .map(|(p, t)| (p.to_owned(), t.as_bytes().to_vec()))
             .into();
-        let found: Vec<_> = follow("test_a.py", &files, &text).into_iter().collect();
+        let found: Vec<_> = follow("test_a.py", &links(&files, &text))
+            .into_iter()
+            .collect();
         assert_eq!(found, ["a.py", "b.py", "deep.py", "test_a.py", "tool.sh"]);
     }
 }
