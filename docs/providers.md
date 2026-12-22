@@ -173,7 +173,8 @@ running its tests, fixing what breaks and trying again. `--project` lets them.
             "--stop-events", "--timeout", "1500", "--project", "/absolute/path/to/repository", "--at", "main"]
 ```
 
-It works with `claude`, `codex` and `grok` on macOS and Linux. For each request
+It works with `claude`, `codex`, `grok` and [any other agent](#use-any-other-agent)
+on macOS and Linux. For each request
 the worker makes a private copy of that commit, puts the request's files on
 top and starts the agent inside it. When the agent is done, whatever it left in
 the writable files comes back as an ordinary proposal. Spool then checks,
@@ -242,6 +243,60 @@ For a Python project:
 * What setup leaves running in its process group is ended before the agent starts.
 * For a worker with a `host`, the command has to be a single word without quotes
   or spaces. Give it the path of a script on that computer.
+
+## Use any other agent
+
+Many agents speak the [Agent Client Protocol](https://agentclientprotocol.com).
+`acp` runs any of them, in version 1 of the protocol. `command` runs a program
+that takes a task and works in the current folder. What follows `--` is the
+program with its own arguments. Both need `--project` and work as described
+above.
+
+Cursor 2026.12.15 works this way on its own plan:
+
+```json
+"cursor": {
+  "group": "cursor", "units": 1, "context_bytes": 65536, "probe": true, "env": ["HOME"],
+  "command": ["python3", "-I", "/absolute/path/to/worker.py", "acp", "--allow-remote",
+              "--stop-events", "--timeout", "1500", "--project", "/absolute/path/to/repository",
+              "--keep", "~/.cursor", "--", "cursor-agent", "--trust", "acp"]
+}
+```
+
+It also works with `command` in place of `acp`, and this after the `--`:
+`cursor-agent -p --trust --force --output-format stream-json`. A command gets the
+task on stdin, or where one of its arguments says `{prompt}`.
+
+Spool puts a [fence](../adapters/fence.py) of its own around these programs:
+
+* They write files only in the copy, in a scratch folder and in what `--keep`
+  names. Name the folders where the agent keeps its sign-in and sessions, and no
+  more. A setting that it changes there also counts when you start it yourself.
+* They can still **read** what your account can read, ask its keychain and use
+  the network. That includes servers on this computer, and every computer that
+  lets you in over SSH without a question.
+* The fence needs `sandbox-exec`, which macOS has, or
+  [bubblewrap](https://github.com/containers/bubblewrap) on Linux. Without it the
+  agent does not start, and `--probe` says so.
+* On Linux, `/tmp` and `/run/user` are empty for it, because other programs keep
+  their sockets there.
+* macOS starts no sandbox inside another. If the agent has one, turn it off,
+  such as with `cursor-agent --sandbox disabled`.
+* Spool gives the agent no connectors and says no when it asks to use one. What
+  you set up in the agent itself is still there, and it may not ask.
+* An agent with a key in its own settings still spends it. Let the `billing` of
+  its group say who pays.
+* On an SSH peer, put `fence.py` beside `worker.py`, write `--keep .cursor`
+  without the `~/`, and leave out `{prompt}`.
+
+Gemini CLI 0.74.1 starts with `gemini --acp` and `--keep ~/.gemini`. It did no
+work here, because Google turned down the personal account it was signed in to.
+
+These should work and are untested. For `acp`: `goose acp`, `opencode acp`,
+`copilot --acp`, `qwen --acp`, `kimi acp`, `kiro-cli acp`, `cline --acp`,
+`droid exec --output-format acp-daemon`, `auggie --acp`, `kilo acp`, `vibe-acp`,
+`openhands acp`, `hermes acp`, `junie --acp=true`, and the adapters `pi-acp` and
+`amp-acp`. For `command`: `aider --yes-always --message {prompt}`.
 
 ## Check one worker without sending a task
 

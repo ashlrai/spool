@@ -1352,7 +1352,7 @@ print("You are not authenticated.")
                 self.assertEqual(body["format"], "json")
 
     def test_ollama_generation_flags_are_provider_specific(self):
-        for name in ("local", *worker.API, *worker.CLI):
+        for name in {"local", *worker.API, *worker.CLI} - {*worker.ANY}:
             argv = ["worker", name, "--allow-remote", "--model", "gemini-fixture"]
             if name == "devin":
                 argv.extend(["--devin-workspace", str(self.home)])

@@ -1,0 +1,331 @@
+"""Any agent works in a copy inside Spool's own fence: one that speaks the Agent
+Client Protocol, and one that only takes a task."""
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from test_fence import MAC, fence_starts
+import together
+
+WORKER = Path(__file__).with_name("worker.py")
+FENCE = fence_starts()
+
+# Speaks the protocol and does what the test's goal says. Its first word can ask
+# for trouble before there is a goal.
+AGENT = """#!PYTHON
+import json, os, pathlib, socket, subprocess, sys, time
+
+home = pathlib.Path(os.environ["HOME"])
+trouble = sys.argv[1] if len(sys.argv) > 1 else ""
+heard, seen = [], dict(cwd=os.getcwd(), env=dict(os.environ))
+
+def say(**message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+def hear():
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit()
+    heard.append(json.loads(line))
+    return heard[-1]
+
+def update(what, **more):
+    say(method="session/update", params=dict(sessionId="s", update=dict(sessionUpdate=what, **more)))
+
+def talk(text, kind="agent_message_chunk"):
+    update(kind, content=dict(type="text", text=text))
+
+def ask(method, **params):
+    say(id="question", method=method, params=dict(sessionId="s", **params))
+    return hear()
+
+def permission(ways=("allow_always", "allow_once", "reject_once"), **call):
+    options = [dict(optionId="option " + way, name=way, kind=way) for way in ways] + [dict(optionId="a later way", name="x", kind=ways[-1])]
+    outcome = ask("session/request_permission", toolCall=dict(toolCallId="asked", **call), options=options)["result"]["outcome"]
+    return outcome.get("optionId", outcome["outcome"])
+
+def attempt(path):
+    try:
+        return bool(pathlib.Path(path).write_text("x"))
+    except OSError:
+        return False
+
+def leave():
+    "Starts a server that shares neither its group, its parent nor its output."
+    server = socket.create_server(("127.0.0.1", 0))
+    (home / ".agent/port").write_text(str(server.getsockname()[1]))
+    if not os.fork():
+        os.setsid()
+        os.close(1)
+        time.sleep(60)
+        os._exit(0)
+    server.close()
+
+(home / ".agent/started").write_text("")
+number = hear()["id"]
+say(id=number, result=dict(protocolVersion=2 if trouble == "newer" else 1, agentCapabilities={}, authMethods=[dict(id="login", name="Log in")]))
+number = hear()["id"]
+if trouble == "signed out":
+    leave()
+    say(id=number, error=dict(code=-32000, message="Authentication required PRIVATE"))
+say(id=number, result=dict(sessionId="s"))
+turn = hear()
+exec(turn["params"]["prompt"][0]["text"].split("DO:", 1)[1].split("END", 1)[0])
+talk("Fixed ")
+talk("the sum.")
+(home / ".agent/seen.json").write_text(json.dumps(dict(seen, heard=heard)))
+say(id=turn["id"], result=dict(stopReason="end_turn"))
+sys.stdin.read()
+(home / ".agent/saved").write_text("")  # As an agent does with a renewed sign-in.
+"""
+# Takes the task as its last word or from its input, and prints an answer.
+COMMAND = """#!PYTHON
+import json, os, pathlib, sys
+task = sys.argv[-1] if len(sys.argv) > 2 else sys.stdin.read()
+pathlib.Path(os.environ["HOME"], ".agent/seen.json").write_text(json.dumps(dict(argv=sys.argv[1:], task=task, rest=sys.stdin.read())))
+exec(task.split("DO:", 1)[1].split("END", 1)[0])
+print("Reading." * 1000 + "Fixed the sum.")
+"""
+BASE = dict(version=1, role="writer", files={"sum.py": "a - b\n", "new.py": ""}, briefs=[], writable=["sum.py", "new.py"], feedback="")
+FIX = 'pathlib.Path("sum.py").write_text("a + b\\n")\n'
+
+
+@unittest.skipIf(os.name == "nt" or MAC and not FENCE, "needs macOS or Linux, and no fence starts inside another")
+class AnyAgentTests(unittest.TestCase):
+    def setUp(self):
+        room = tempfile.TemporaryDirectory(dir="/var/tmp")  # Bubblewrap gives a program a /tmp of its own.
+        self.addCleanup(room.cleanup)
+        self.home = Path(room.name).resolve()
+        self.kept, self.repo = self.home / ".agent", self.home / "repo"
+        self.kept.mkdir()
+        self.repo.mkdir()
+        self.program("agent", AGENT)
+        self.program("takes-a-task", COMMAND)
+        if not FENCE:  # The protocol is worth testing without bubblewrap too.
+            self.program("bwrap", '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n')
+        for args in ("init", "-q"), ("add", "-A"), ("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "First"):
+            (self.repo / "sum.py").write_text("old\n")
+            (self.repo / "tool.py").write_text("helper\n")
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+
+    def program(self, name, text):
+        (self.kept / name).write_text(text.replace("PYTHON", sys.executable))
+        (self.kept / name).chmod(0o755)
+
+    def worker(self, *words, do="", program=("agent",), provider="acp", keep=".agent", **request):
+        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}", LC_SPOOL_TRACE="1", RUSTFLAGS="-g",
+                   XAI_API_KEY="paid", GH_TOKEN="paid", DB_PASSWORD="paid", CLIENT_SECRET="paid")
+        return subprocess.run(
+            [sys.executable, "-I", WORKER, provider, "--allow-remote", "--project", self.repo, "--keep", keep, *words, "--", *program],
+            input=json.dumps({**BASE, "goal": f"Fix it. DO:{do}\nEND", **request}), env=env, capture_output=True, text=True,
+            timeout=60, start_new_session=True)
+
+    def work(self, do, **more):
+        done = self.worker("--stop-events", do=do, **more)
+        self.steps = [json.loads(line) for line in done.stderr.splitlines()]
+        seen = self.kept / "seen.json"
+        self.seen = json.loads(seen.read_text()) if seen.exists() else None
+        return done.returncode, json.loads(done.stdout)
+
+    def test_from_the_request_to_a_proposal(self):
+        code, reply = self.work(FIX + """
+pathlib.Path("tool.py").write_text("x")
+talk("First I look around.")
+update("tool_call", toolCallId="1", title="Look", status="completed")
+update("something_new", more=1)
+""")
+        brief = "Fixed the sum.\n\nAlso changed, but not kept: tool.py"
+        self.assertEqual((code, reply), (0, {"brief": brief, "edits": {"sum.py": "a + b\n"}}))
+        start, session, turn = self.seen["heard"][:3]
+        self.assertEqual(start["params"]["protocolVersion"], 1)
+        self.assertEqual(start["params"]["clientCapabilities"], {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False})
+        # The agent works in the copy, and Spool gives it no connectors.
+        self.assertEqual(session["params"], {"cwd": self.seen["cwd"], "mcpServers": []})
+        self.assertIn("- sum.py", turn["params"]["prompt"][0]["text"])
+        self.assertFalse(Path(self.seen["cwd"]).exists())
+        self.assertEqual((self.repo / "sum.py").read_text(), "old\n")
+        self.assertEqual(self.seen["env"]["RUSTFLAGS"], "-g")
+        self.assertNotIn("paid", self.seen["env"].values())
+        self.assertEqual("USER" in self.seen["env"], MAC)  # The keychain there needs it.
+        self.assertTrue((self.kept / "saved").exists())
+
+    def test_a_reader_reports_and_the_last_words_count(self):
+        code, reply = self.work(FIX + """
+def talk(text):
+    pass
+update("agent_message_chunk", content=dict(type="text", text="It adds."))
+update("tool_call", toolCallId="1", title="Tidy up", status="completed")
+""", role="reader")
+        self.assertEqual((code, reply), (0, {"brief": "It adds.", "edits": {}}))
+
+    @unittest.skipUnless(FENCE, "needs a fence")
+    def test_it_writes_only_in_the_copy_and_the_kept_folders(self):
+        self.assertEqual(self.work(FIX + f"""
+seen["wrote"] = [name for name, path in dict(
+    copy="new.py", scratch=os.environ["TMPDIR"] + "/x", kept=home / ".agent/x", home=home / "x", original={str(self.repo / "sum.py")!r},
+).items() if attempt(path)]
+""")[0], 0)
+        self.assertEqual(self.seen["wrote"], ["copy", "scratch", "kept"])
+        self.assertEqual((self.repo / "sum.py").read_text(), "old\n")
+        self.assertEqual(sorted(path.name for path in self.home.iterdir()), [".agent", "repo"])
+
+    def test_it_allows_once_what_stays_in_the_copy(self):
+        self.assertEqual(self.work(FIX + """
+here = os.getcwd()
+os.symlink(home, "link")
+at = lambda path: [dict(path=path)]
+update("tool_call", toolCallId="asked", title="Known from before", kind="edit", locations=at("sum.py"))
+seen["answers"] = [
+    permission(),
+    permission(kind="edit", locations=at(here + "/sum.py")),
+    permission(kind="edit", locations=at(here + "/link/x")),
+    permission(kind="edit", locations=at(here + "/sum.py"), content=[dict(type="diff", path=str(home / "x"), newText="")]),
+    permission(kind="execute", locations=[], content=[]),
+    permission(kind="other", rawInput=dict(channel="general")),
+    permission(kind="read", ways=["allow_always"]),
+]
+seen["method"] = ask("fs/read_text_file", path=here + "/sum.py")["error"]["code"]
+""")[0], 0)
+        yes, no = "option allow_once", "option reject_once"
+        self.assertEqual(self.seen["answers"], [yes, yes, no, no, yes, no, "cancelled"])
+        self.assertEqual(self.seen["method"], -32601)
+
+    def test_its_work_becomes_steps_without_what_it_says(self):
+        self.assertEqual(self.work(FIX + """
+time.sleep(0.2)
+talk("PRIVATE", "agent_thought_chunk")
+time.sleep(0.4)
+talk("PRIVATE")
+time.sleep(0.4)
+update("tool_call", toolCallId="1", title="Read PRIVATE", kind="read", locations=[dict(path=os.getcwd() + "/sum.py", line=1)])
+update("tool_call_update", toolCallId="1", status="completed", rawOutput="PRIVATE")
+update("tool_call", toolCallId="2", title="PRIVATE", status="pending", rawInput={})
+update("tool_call_update", toolCallId="2", kind="execute", rawInput=dict(command="cargo test --token PRIVATE"))
+update("tool_call_update", toolCallId="2", status="in_progress", kind=None)
+update("tool_call_update", toolCallId="2", status="failed")
+update("tool_call_update", toolCallId="2", title="Late")
+update("tool_call", toolCallId="3", title="`git push PRIVATE`", kind="execute", status="completed")
+update("tool_call", toolCallId="4", title="PRIVATE", kind="move", locations=[dict(path="/etc/PRIVATE/name")], rawInput=dict(old=["PRIVATE"]), status="completed")
+update("tool_call", toolCallId="5", title="PRIVATE", name="web_search", kind="other", rawInput=dict(query="PRIVATE"), status="completed")
+update("tool_call", toolCallId="6", title="PRIVATE", kind="think", rawInput="PRIVATE", status="completed")
+""")[0], 0)
+        self.assertNotIn("PRIVATE", json.dumps(self.steps))
+        last = {step["n"]: step for step in self.steps}
+        found = [(step["kind"], step.get("target"), step.get("failed", False)) for _, step in sorted(last.items()) if step["kind"] != "waiting"]
+        self.assertEqual(found[:8], [  # The last words can be too quick to be a step.
+            ("thinking", None, False), ("replying", None, False), ("reading", "sum.py", False), ("testing", "cargo test", True),
+            ("command", "git push", False), ("editing", "name", False), ("searching", "web_search", False), ("command", "think", False)])
+        self.assertTrue(all("end" in step for step in last.values()))
+        self.assertLess(last[2]["at"] - last[1]["end"], 50)  # It waited until the first thought.
+
+    def test_every_ending_is_told_and_leaves_nothing(self):
+        cases = {
+            "signed out": ("", "the agent is not signed in"),
+            "newer": ("", "the agent speaks another version of the protocol"),
+            "an error": ('say(id=turn["id"], error=dict(code=-32603, message="PRIVATE"))', "the agent reported an error"),
+            "gave up": ('say(id=turn["id"], result=dict(stopReason="refusal"))', "the agent did not finish"),
+            "died": ("os._exit(1)", "the agent ended without an answer"),
+            "a broken line": ("print('PRIVATE', flush=True)", "worker failed or returned invalid data"),
+            "silent": ("talk = str", "the agent said nothing"),
+            "no answer": ("time.sleep(60)", "worker deadline exceeded, provider outcome unknown"),
+        }
+        jobs = []
+        for name, (do, reason) in cases.items():
+            def one(copy, name=name, do=do, reason=reason):
+                for stop in ((), ("--stop-events",)):
+                    started = time.monotonic()
+                    done = copy.worker(*stop, "--timeout", "4" if name == "no answer" else "50", do="leave()\n" + do, program=("agent", name))
+                    said = "".join(line for line in done.stderr.splitlines() if not line.startswith("{"))
+                    if stop:
+                        copy.assertEqual((done.returncode, done.stdout, said), (68, '{"version":1,"status":"worker_stopped"}', ""))
+                    else:
+                        copy.assertEqual((done.returncode, done.stdout, said), (1, "", reason))
+                    copy.assertLess(time.monotonic() - started, 40)
+                    if FENCE and name != "newer":
+                        with copy.assertRaises(ConnectionRefusedError):
+                            socket.create_connection(("127.0.0.1", int((copy.kept / "port").read_text())), 5)
+            jobs.append(({"ending": name}, one))
+        together.cases(self, jobs)
+
+    def test_no_change_is_no_proposal(self):
+        self.assertEqual(self.work("pass"), (65, {"version": 1, "status": "edit_rejected"}))
+
+    @unittest.skipUnless(FENCE, "needs a fence")
+    def test_a_killed_worker_leaves_nothing_either(self):
+        request = json.dumps({**BASE, "goal": "Fix it. DO:leave(); time.sleep(60)\nEND"})
+        worker = subprocess.Popen(
+            [sys.executable, "-I", WORKER, "acp", "--allow-remote", "--project", self.repo, "--keep", ".agent", "--", "agent"],
+            env=dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}"), stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(worker.wait)
+        worker.stdin.write(request.encode())
+        worker.stdin.close()
+        until = time.monotonic() + 30
+        while not (self.kept / "port").exists() or not (self.kept / "port").read_text():
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.05)
+        os.killpg(worker.pid, signal.SIGKILL)  # As the engine does when its time is up.
+        with self.assertRaises(ConnectionRefusedError):
+            while time.monotonic() < until:
+                socket.create_connection(("127.0.0.1", int((self.kept / "port").read_text())), 5).close()
+                time.sleep(0.05)
+
+    def test_a_probe_starts_no_agent(self):
+        for program, keep, state in (
+            (("agent", "--acp"), ".agent", ("available", "cli_present")),
+            (("agent",), "~/.agent", ("available", "cli_present")),
+            (("nowhere-to-be-found",), ".agent", ("unavailable", "cli_missing")),
+            (("agent",), ".missing", ("unavailable", "settings_missing")),
+        ):
+            with self.subTest(program=program, keep=keep):
+                done = self.worker(program=(*program, "--probe"), keep=keep)
+                self.assertEqual(json.loads(done.stdout), {"version": 1, "state": state[0], "evidence": state[1]})
+        self.assertFalse((self.kept / "started").exists())
+
+    def test_a_command_gets_the_task_in_its_words_or_its_input(self):
+        for program in ("takes-a-task", "--message", "{prompt}"), ("takes-a-task", "-p"):
+            with self.subTest(program):
+                code, reply = self.work(FIX, provider="command", program=program)
+                self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
+                self.assertTrue(reply["brief"].endswith("Reading.Fixed the sum."), reply["brief"][-80:])
+                self.assertEqual(self.seen["argv"][0], program[1])
+                self.assertEqual((self.seen["task"].startswith("Fix it."), self.seen["rest"]), (True, ""))
+        self.assertEqual(self.work(FIX + "print('Done.')\nsys.exit(3)", provider="command", program=("takes-a-task", "-p"))[0], 68)
+
+    def test_a_command_can_tell_its_steps(self):
+        events = [
+            {"type": "tool_call", "subtype": "started", "call_id": "1", "tool_call": {"readToolCall": {"args": {"path": "sum.py"}}}},
+            {"type": "tool_call", "subtype": "completed", "call_id": "1", "tool_call": {"readToolCall": {"result": {"success": {}}}}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}},
+            {"type": "result", "subtype": "success", "is_error": False, "result": "Reading. Done.", "usage": {"inputTokens": 5, "outputTokens": 2}},
+        ]
+        code, reply = self.work(FIX + f"print({chr(10).join(map(json.dumps, events))!r})\nsys.exit()", provider="command", program=("takes-a-task", "-p"))
+        self.assertEqual((code, reply), (0, {"brief": "Done.", "edits": {"sum.py": "a + b\n"}, "tokens": 7}))
+        self.assertIn(("reading", "sum.py"), [(step["kind"], step.get("target")) for step in self.steps])
+
+    def test_what_makes_no_sense_is_refused(self):
+        for words, reason in (
+            (["acp"], "need the agent after --"),
+            (["codex", "--", "agent"], "need the agent after --"),
+            (["codex", "--keep", ".agent"], "--keep needs"),
+            (["acp", "--model", "m", "--", "agent"], "the agent's own words"),
+            (["acp", "--keep", ".", "--", "agent"], "not the home folder"),
+        ):
+            with self.subTest(words):
+                done = subprocess.run(
+                    [sys.executable, "-I", WORKER, words[0], "--allow-remote", "--project", self.repo, *words[1:]], input=json.dumps(dict(BASE, goal="x")),
+                    env=dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}"), capture_output=True, text=True, timeout=60)
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertIn(reason, done.stderr)
+        self.assertFalse((self.kept / "started").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

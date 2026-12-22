@@ -34,7 +34,8 @@ and `steps`. The `at` and `end` of a step are milliseconds from the start of the
 call. `steps` is null for calls from before Spool recorded them and for a worker
 that does not tell.
 
-Claude Code, Codex, Grok and Antigravity tell their steps as they go. On Windows
+Claude Code, Codex, Grok, Antigravity and [agents that speak the Agent Client
+Protocol](providers.md#use-any-other-agent) tell their steps as they go. On Windows
 only Antigravity does. Devin, model servers and command line tools that print
 only text say nothing until they answer, so their time is one step called
 waiting. Spool keeps a kind, times and

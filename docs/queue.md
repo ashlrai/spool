@@ -252,6 +252,7 @@ the time needed to recover from a stop.
 | `spool queue patch decoder-42` | Emit a verified Git diff. This output can contain private source. |
 | `spool queue patch decoder-42 --json` | Export the verified replacement text for changed files. Keep this output private too. |
 | `spool queue revise decoder-42 --id decoder-42b "Keep the old name"` | Send a verified change back. A new job makes it again as you ask. |
+| `spool queue land decoder-42 parser-7` | Put verified changes [together on one branch](#land-finished-changes-together). |
 
 ### Steer a job with a note
 
@@ -357,6 +358,41 @@ checks independently of job dispatch and exposes the last pass through
 All queue producers share the same account reservations. Repeat
 [`--feed ID=PROFILE`](discovery.md#share-a-queue-across-campaigns) to
 scan several approved profiles on the same shift.
+
+## Land finished changes together
+
+Each verified job passed its check alone. This finds out which of them also fit
+together. Say `empty-mean` and `none-mean` change the same line of `mean.py`:
+
+```sh
+spool queue land empty-mean none-mean empty-total --plan
+spool queue land empty-mean none-mean empty-total
+git -C ../my-project log -p HEAD..spool/ready
+```
+
+`--plan` names the files that several jobs change, and changes nothing. Then
+each job becomes one commit, in the order you give. `empty-mean` and
+`empty-total` land. `none-mean` does not fit any more and is left out.
+
+The commits are on a branch of their own, `spool/ready`. It starts at your newest
+commit, so commit first what the jobs started from. Before it moves, the
+[checks](improve.md#checks) that a change can affect run on it together with all
+that landed before. Without a `checks.json` the job's own check has to pass
+there. Your checkout and your branch stay as they are.
+
+| In the answer | What it means | What to do |
+| --- | --- | --- |
+| **Landed** | It is a commit on the branch | Read it, then merge the branch |
+| **Already there** | It landed before, or the same change came another way | Nothing |
+| **Left out by checks** | These checks fail with it and did not before | Look at the failure in your project with `spool check --commit TRIED` |
+| **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |
+| **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
+| **Failing** | These checks failed before and still do | Land a job that repairs them |
+
+Run it again when more jobs are done. It takes in your newest commits first and
+skips each job that a line `Spool-Job:` on the branch names. `--onto` names
+another branch or commit to build on. Jobs that an older version of Spool added
+do not know their folder, so run the command there.
 
 ## Consume verified edits
 

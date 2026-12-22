@@ -103,7 +103,7 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 | | |
 | --- | --- |
-| Agents | Claude Code, Codex, Grok Build, Devin, Antigravity |
+| Agents | Claude Code, Codex, Grok Build, Devin, Antigravity, and [others that speak the Agent Client Protocol](docs/providers.md#use-any-other-agent), such as Cursor |
 | Models by key | OpenAI, Anthropic, xAI and Z.ai's coding plan |
 | Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |
 | Computers | macOS, Linux and Windows, and every other one you reach [over SSH](docs/three-macs.md) |

@@ -19,7 +19,8 @@ MAC = sys.platform == "darwin"
 PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
-PROVIDERS = ("codex", "claude", "devin", "grok", "agy", "gemini")
+PROVIDERS = ("codex", "claude", "devin", "grok", "agy", "gemini", "cursor-cli", "opencode", "copilot",
+             "goose", "qwen", "kimi", "kiro-cli", "cline", "droid", "pi", "aider")
 COMMANDS = {
     "codex": ("login", rf"codex-cli {VERSION}"),
     "claude": ("auth", rf"{VERSION} \(Claude Code\)"),
@@ -218,7 +219,7 @@ def advertised(text, usage, name):
 
 
 def inspect(tool, deadline):
-    exe = executable(tool)
+    exe = executable("cursor-agent" if tool == "cursor-cli" else tool)
     if exe is None:
         return result("missing", "missing")
     if tool not in COMMANDS:

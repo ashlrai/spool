@@ -167,7 +167,7 @@ impl Template {
         }
         mission.verify_files = verifier.keys().map(PathBuf::from).collect();
         let definition_sha256 = hash(&(&mission, &verifier))?;
-        mission.root = "source".into();
+        let root = std::mem::replace(&mut mission.root, "source".into());
         let identity = Identity {
             version: 1,
             definition_sha256,
@@ -182,6 +182,7 @@ impl Template {
             mission,
             files,
             identity,
+            root,
         })
     }
 }
