@@ -230,18 +230,13 @@ pub fn invoke_git(
 /// settings, hooks, signing and prompts stay out of it.
 pub(crate) fn project_command(repo: &Path, args: &[&str]) -> Result<Command> {
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let mut argv: Vec<String> = vec!["git".into()];
-    for setting in [
-        &format!("core.hooksPath={null}"),
-        "core.fsmonitor=false",
-        "commit.gpgsign=false",
-        "gc.auto=0",
-    ] {
-        argv.extend(["-c".into(), setting.into()]);
-    }
-    argv.extend(args.iter().map(|a| (*a).to_owned()));
-    let mut cmd = command(&argv, repo, &[])?;
-    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+    let mut cmd = command(&["git".into()], repo, &[])?;
+    cmd.args(["-c", &format!("core.hooksPath={null}")])
+        .args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(["-c", "gc.auto=0"])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null)
         .env("GIT_TERMINAL_PROMPT", "0");
     for who in ["AUTHOR", "COMMITTER"] {
