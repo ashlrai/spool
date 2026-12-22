@@ -1077,6 +1077,21 @@ fn project_import_ignores_a_byte_order_mark() {
 }
 
 #[test]
+#[cfg(unix)]
+fn project_import_refuses_a_linked_folder_however_its_path_ends() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("outside")).unwrap();
+    f.write("outside/AGENTS.md", "Run the tests.\n");
+    std::os::unix::fs::symlink(f.path("outside"), f.path("linked")).unwrap();
+    for path in ["linked", "linked/", "linked/."] {
+        f.error(&["project", path]);
+    }
+    let plain = f.ok(&["project", "outside"]);
+    assert_eq!(f.ok(&["project", "outside/"]), plain);
+}
+
+#[test]
 fn project_import_names_the_file_it_cannot_read() {
     let f = Fixture::new();
     f.init();
