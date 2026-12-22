@@ -456,11 +456,9 @@ struct Pick {
 /// Characters a person can't see, but an agent given the finding would read.
 fn hidden(c: char) -> bool {
     c.is_control()
-        || "\u{ad}\u{61c}\u{180e}\u{feff}".contains(c)
-        || ('\u{200b}'..='\u{200f}').contains(&c)
-        || ('\u{2028}'..='\u{202e}').contains(&c)
-        || ('\u{2060}'..='\u{206f}').contains(&c)
-        || ('\u{e0000}'..='\u{e0fff}').contains(&c)
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}'
+            | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// The whole of what a reader can say. A link or a hidden character has no
