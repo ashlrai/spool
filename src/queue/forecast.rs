@@ -129,13 +129,12 @@ pub(crate) fn forecast(
     entries.sort_unstable_by_key(|e| std::cmp::Reverse((e.updated_at, e.submitted_ns)));
     let mut damaged = Vec::new();
     for e in entries.iter().take(LOOKBACK) {
+        let Some(group) = e.action.as_ref().and_then(|id| samples.get_mut(id)) else {
+            continue;
+        };
         // An older repeat adds nothing once its input is timed, nor does an
         // older failure once its input is counted. Do not read their files.
-        let seen = e
-            .action
-            .as_ref()
-            .and_then(|id| samples.get(id))
-            .and_then(|group| group.inputs.get(&e.identity.input_sha256));
+        let seen = group.inputs.get(&e.identity.input_sha256);
         if seen.is_some_and(|timed| *timed || e.status == Status::Failed) {
             continue;
         }
@@ -165,14 +164,12 @@ pub(crate) fn forecast(
             }
             continue;
         };
-        if let Some(group) = samples.get_mut(&record.action) {
-            // Count failed inputs too, but never use their duration as
-            // evidence of how quickly a repair can finish successfully.
-            // A later failure must not hide an earlier verified duration.
-            let timed = group.inputs.entry(record.input_sha256).or_default();
-            if e.status == Status::Verified && !std::mem::replace(timed, true) {
-                group.verified.push(seconds);
-            }
+        // Count failed inputs too, but never use their duration as
+        // evidence of how quickly a repair can finish successfully.
+        // A later failure must not hide an earlier verified duration.
+        let timed = group.inputs.entry(record.input_sha256).or_default();
+        if e.status == Status::Verified && !std::mem::replace(timed, true) {
+            group.verified.push(seconds);
         }
     }
     let actions: Map<_> = samples
