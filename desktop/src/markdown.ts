@@ -87,11 +87,11 @@ function blocks(lines:string[],depth:number):Block[]{
     const line=lines[i], fence=FENCE.exec(line), heading=HEADING.exec(line), align=columns(lines,i)
     if(!line.trim())i++
     else if(fence){
-      const [,mark,info]=fence
+      const [,mark,info]=fence, inner=indent(line)
       i++
       const text=take(l=>{const end=l.trim();return end.length<mark.length||end!==mark[0].repeat(end.length)})
       i++
-      out.push({type:'code',info:info.trim(),text:text.map(l=>outdent(l,indent(line))).join('\n')})
+      out.push({type:'code',info:info.trim(),text:text.map(l=>outdent(l,inner)).join('\n')})
     }else if(heading){
       let text=heading[2].trim(), end=text.length
       while(text[end-1]==='#')end--
