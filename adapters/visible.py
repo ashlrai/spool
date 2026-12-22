@@ -290,7 +290,13 @@ def _read(browser, script, url, limit, *extra):
         except subprocess.TimeoutExpired:
             process.kill()
             raise
-        data = os.read(process.stdout.fileno(), limit + 1)
+        data = b""
+        stream = process.stdout.fileno()
+        while len(data) <= limit:
+            chunk = os.read(stream, limit + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
     require(len(data) <= limit and data.endswith(b"\n") and data.count(b"\n") == 1)
     return data[:-1].decode("utf-8")
 
