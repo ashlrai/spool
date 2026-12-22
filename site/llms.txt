@@ -9,16 +9,20 @@ You are reading this because someone asked you to set it up for their project.
 
 ## What you need
 
-macOS, Linux or Windows with Git, Python 3.9 or newer and Rust 1.89 or newer.
-Ready-made downloads are at https://github.com/ashlrai/spool/releases
+macOS, Linux or Windows with Git and Python 3.9 or newer.
 
 ## Set it up
 
 1. Install it, and see that it works. The second command needs no account and no
    network, and ends with a repaired example.
 
-   cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool
+   curl -fsSL https://spool.ashlr.ai/install.sh | sh
    spool up spool-demo
+
+   On Windows, the first line is: irm https://spool.ashlr.ai/install.ps1 | iex
+   The script says where the program is, and whether that folder is in the path.
+   No download fits? With Rust 1.89 or newer, build it:
+   cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool
 
 2. Ask the person which of their accounts Spool may use. Then make a pool next
    to the project, with those. This example takes Claude Code, Codex and
