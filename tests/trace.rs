@@ -353,6 +353,21 @@ fn the_summary_says_where_time_went_and_what_was_done_again() {
 }
 
 #[test]
+fn a_trace_without_a_run_sums_up_recent_ones() {
+    let f = Factory::new();
+    f.steps(&[json!("stop")]);
+    f.work("app", "one");
+    let sum = f.summary();
+    assert_eq!(sum["waste"][0]["runs"], json!(["q-one"]));
+    for args in [&["trace"][..], &["trace", "--days", "30"]] {
+        let told: Value = serde_json::from_str(&f.spool(args)).unwrap();
+        for key in ["runs", "workers", "waste"] {
+            assert_eq!(told[key], sum[key], "{args:?}");
+        }
+    }
+}
+
+#[test]
 fn the_next_agent_on_the_same_files_hears_what_it_cost_last_time() {
     let f = Factory::new();
     fs::write(f.root().join("answer"), "wrong\n").unwrap();

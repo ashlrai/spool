@@ -35,7 +35,8 @@ const ROWS: usize = 50;
 #[derive(clap::Args)]
 pub struct Options {
     /// The run to show: every event in order, each dispatch with its calls and their steps.
-    #[arg(required_unless_present = "summary", conflicts_with = "summary")]
+    /// Without it, recent runs are summed up.
+    #[arg(conflicts_with = "summary")]
     pub(crate) id: Option<String>,
     /// Sum up recent runs: where the time went for each worker, and what was done more than once.
     #[arg(long)]
