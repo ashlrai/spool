@@ -214,6 +214,16 @@ fn help_and_mistakes_lead_to_the_next_command() {
 }
 
 #[test]
+fn two_wrong_letters_in_a_command_still_lead_to_the_closest_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["statid"]);
+    assert_eq!(code, 2);
+    let wrong = serde_json::from_str::<Value>(&shown).unwrap();
+    assert_eq!(wrong["closest"], "spool status");
+    assert_eq!(wrong["example"], "spool status");
+}
+
+#[test]
 fn fixed_routes_do_not_offer_all_in() {
     let dir = tempfile::tempdir().unwrap();
     for name in ["experiment", "cycle"] {
