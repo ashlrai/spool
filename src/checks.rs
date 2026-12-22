@@ -664,11 +664,8 @@ impl Kept {
                 _ => {}
             }
             fs::create_dir_all(&dir)?;
-            let was: Files = if list.exists() {
-                read(&list)?
-            } else {
-                Files::new()
-            };
+            // Without a list that can be read, it is laid out again from nothing.
+            let was: Files = read(&list).unwrap_or_default();
             Self::clear(&dir, Path::new(""), &was, keep)?;
             return Ok(Self {
                 dir,
@@ -977,11 +974,8 @@ pub(crate) fn run_all(
         tools,
     };
     let habits_at = memory.join("habits.json");
-    let habits: Map<Habit> = if habits_at.exists() {
-        read(&habits_at)?
-    } else {
-        Map::new()
-    };
+    // They only save time. Damaged ones are learned again.
+    let habits: Map<Habit> = read(&habits_at).unwrap_or_default();
     let mut checks = plan_checks(&room, &plan, &chosen, &files, &habits)?;
     for id in only.iter().chain(except).filter(|id| id.contains('/')) {
         let known = quick || checks.iter().any(|c| c.id == *id);

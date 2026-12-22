@@ -309,6 +309,27 @@ fn a_shared_build_runs_once_and_sees_only_real_changes() {
 }
 
 #[test]
+fn a_damaged_memory_is_replaced_and_stops_nothing() {
+    let repo = Repo::new(
+        json!([{"id":"b","run":["cat","a","out/built"],"needs":["a"],"keep":["out"],
+            "first":["sh","-c","mkdir -p out; cat a > out/built"]}]),
+        &[("a", "1\n")],
+    );
+    assert!(repo.check(&[]).0);
+    let memory = fs::read_dir(repo.0.path().join("cache/spool/checks")).unwrap();
+    let memory = memory.last().unwrap().unwrap().path();
+    for name in ["habits.json", "built/b/0.json"] {
+        let at = memory.join(name);
+        assert!(at.exists(), "{name}");
+        fs::write(&at, "{\"cut").unwrap();
+        let (ok, said) = repo.check(&["--all"]);
+        assert!(ok && said["ran"] == 1, "{name}: {said}");
+        let now = serde_json::from_slice::<Value>(&fs::read(&at).unwrap());
+        assert!(now.is_ok(), "{name}");
+    }
+}
+
+#[test]
 fn groups_can_be_picked_and_kept_to_one_system() {
     let group = |id, on: &str| json!({"id":id,"run":["true"],"needs":["a"],"on":[on]});
     let here = std::env::consts::OS;
