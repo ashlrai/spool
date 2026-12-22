@@ -15,6 +15,7 @@ use super::{
     *,
 };
 use crate::{checks, transport};
+pub(super) use issues::unlinked;
 use std::{
     collections::BTreeSet,
     time::{Duration, Instant},
@@ -904,16 +905,16 @@ impl Round<'_> {
         let (before, after, brief) = self.q.verified(&entry)?;
         let message = format!(
             "{}\n\n{}\n\nReviewed by {}: {}\n\nSpool-Job: {}\nWritten-By: {}\n",
-            issues::unlinked(
+            unlinked(
                 change
                     .title
                     .as_deref()
                     .filter(|t| !t.is_empty())
                     .unwrap_or("Improve this area")
             ),
-            issues::unlinked(&line(&brief, 1200)),
+            unlinked(&line(&brief, 1200)),
             change.judged_by.as_deref().unwrap_or("another worker"),
-            issues::unlinked(change.why.as_deref().unwrap_or_default()),
+            unlinked(change.why.as_deref().unwrap_or_default()),
             change.job,
             change.by.as_deref().unwrap_or("unknown"),
         );

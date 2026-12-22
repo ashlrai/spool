@@ -445,7 +445,7 @@ impl Project {
         }
         let names: Vec<_> = edits.iter().map(|edit| edit.0).collect();
         let reply =
-            json!({"brief":format!("The {id} change is made here. It is small."),"edits":files});
+            json!({"brief":format!("The {id} change is made here. It fixes #3."),"edits":files});
         fs::write(root.join(format!("{id}.reply")), reply.to_string()).unwrap();
         let mission = json!({"version":1,"family":"repair","goal":id,"root":folder,
             "files":names,"writable":names,"budget":1,"timeout_ms":20000,"allow_resources":["a"],
@@ -547,7 +547,7 @@ fn jobs_land_in_order_and_what_does_not_go_with_the_others_is_left_out() {
     p.spool("app", &["check", "--commit", "spool/ready"], 0);
     assert_eq!(
         p.git(&["log", "-1", "--format=%an%n%B", "spool/ready"]),
-        "Spool\nThe top change is made here\n\nThe top change is made here. It is small.\n\n\
+        "Spool\nThe top change is made here\n\nThe top change is made here. It fixes # 3.\n\n\
          Spool-Job: top\nWritten-By: a"
     );
 

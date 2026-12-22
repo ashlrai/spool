@@ -2,7 +2,7 @@
 //! is checked together with all that landed before it. What does not go with
 //! the others is left out, and the answer says why.
 use super::{
-    improve::{line, title},
+    improve::{line, title, unlinked},
     tree::{Landing, Tree},
     *,
 };
@@ -98,7 +98,7 @@ impl Job {
         let (id, writer) = (&self.entry.id, self.entry.writer.as_deref());
         let said = match line(&self.brief, 1200) {
             brief if brief.is_empty() => format!("Land {id}"),
-            brief => format!("{}\n\n{brief}", title(&self.brief)),
+            brief => unlinked(&format!("{}\n\n{brief}", title(&self.brief))),
         };
         let writer = writer.unwrap_or("unknown");
         format!("{said}\n\nSpool-Job: {id}\nWritten-By: {writer}\n")
