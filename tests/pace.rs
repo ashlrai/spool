@@ -641,6 +641,26 @@ fn mix_does_not_treat_a_reset_or_an_alias_grant_as_a_shared_expiry() {
 }
 
 #[test]
+fn an_observed_reset_cannot_shorten_an_equally_binding_grant() {
+    let mut f = Fleet::new();
+    // The short reading and the grant each leave 40 calls. The short
+    // reset renews only its own window, so the grant keeps its week.
+    f.pool["windows"]["week"]["limit"] = json!(10000);
+    f.pool["windows"]["grant"] = json!({"kind":"expires","limit":40,"expires_at":f.at+604800});
+    f.pool["resources"]["a"]["windows"] = json!(["grant"]);
+    f.cli(&["observe"]);
+    let report = f.cli(&["usage", "--pace"]);
+    let a = &report["pace"]["workers"]["a"];
+    assert_eq!(a["funded"], 40);
+    assert_eq!(a["limiting_windows"], json!(["grant", "short"]));
+    assert_eq!(a["spend_by"], f.at + 604800);
+    assert_eq!(a["next_hour"], 1);
+    let plan = f.cli(&["plan", "job.json", "--all-in"]);
+    assert_eq!(plan["action"], "b");
+    assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
 fn a_nonbinding_short_reset_cannot_shorten_a_binding_expiring_grant() {
     let mut f = Fleet::new();
     f.pool["windows"] = json!({

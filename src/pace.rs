@@ -210,7 +210,8 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
         let calls = left / units;
         if let Window::Expires { expires_at, .. } = pool.windows[&id] {
             hard = hard.into_iter().chain([expires_at]).min();
-            expiries.push(expires_at);
+            // An equally binding reset cannot release this grant early.
+            resets.push((calls, expires_at));
         } else if let Some(end) = deadline {
             resets.push((calls, end));
         }
