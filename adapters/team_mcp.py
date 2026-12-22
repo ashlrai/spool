@@ -241,33 +241,29 @@ def project(result, op, actor, scope, offset):
     require(result["agent"] == actor)
     total = result["total"]
     page = dict(agent=actor, revision=revision, total=total)
+    key, size, limit = ("messages", 16, 2048) if op == "inbox" else ("memories", 12, 512)
+    rows = result[key]
+    require(number(total, 0, limit) and isinstance(rows, list)
+            and len(rows) == max(0, min(total - offset, size)))
     if op == "inbox":
-        require(number(total, 0, 2048) and isinstance(result["messages"], list)
-                and len(result["messages"]) == max(0, min(total - offset, 16)))
-        messages = [message(m, actor) for m in result["messages"]]
-        require(len({m["id"] for m in messages}) == len(messages))
-        page["messages"] = messages
-        end = offset + len(page["messages"])
+        rows = [message(m, actor) for m in rows]
         nxt = result.get("next_offset")
-        require((nxt is None and end >= total)
-                or (number(nxt, offset + 1, total - 1) and nxt == end))
-        page["next_offset"] = nxt
     else:
-        require(number(total, 0, 512) and isinstance(result["memories"], list)
-                and len(result["memories"]) == max(0, min(12, total - offset)))
         require(isinstance(result["agents"], list) and 1 <= len(result["agents"]) <= 512)
         members = [profile(a) for a in result["agents"]]
         ids = {a["id"] for a in members}
         require(len(ids) == len(members) and actor in ids)
-        memories = [note(m, revision) for m in result["memories"]]
-        require(len({m["id"] for m in memories}) == len(memories) and all(m["author"] in ids for m in memories))
+        rows = [note(m, revision) for m in rows]
+        require(all(m["author"] in ids for m in rows))
         nxt = result["next_offset"]
-        require((nxt is None and offset + len(memories) >= total) or
-                (number(nxt, offset + 1, total - 1) and nxt == offset + len(memories)))
         if not offset:
             # Later pages continue this one. Do not repeat the whole roster.
             page["agents"] = members
-        page.update(memories=memories, next_offset=nxt)
+    require(len({m["id"] for m in rows}) == len(rows))
+    end = offset + len(rows)
+    require((nxt is None and end >= total)
+            or (number(nxt, offset + 1, total - 1) and nxt == end))
+    page.update({key: rows, "next_offset": nxt})
     return page
 
 
