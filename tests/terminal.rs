@@ -71,3 +71,18 @@ raise SystemExit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
         "{error}"
     );
 }
+
+#[test]
+fn a_long_report_is_one_write() {
+    // Each write to this socket is a message of its own.
+    let (ours, theirs) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    let done = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["schema", "observation"])
+        .stdout(std::os::fd::OwnedFd::from(theirs))
+        .status();
+    assert!(done.unwrap().success());
+    let mut message = [0; 4096];
+    let size = ours.recv(&mut message).unwrap();
+    serde_json::from_slice::<Value>(&message[..size]).unwrap();
+    assert!(size > 1024, "a short report proves nothing");
+}

@@ -825,10 +825,11 @@ fn serve() -> std::process::ExitCode {
     let text = text.or(person.then_some(show::text));
     match app(cli) {
         Ok(result) => {
-            match text {
-                _ if result.is_null() => {}
-                Some(text) => println!("{}", text(&result)),
-                None => println!("{result}"),
+            if !result.is_null() {
+                // Make all of it first. Printed piece by piece, a long report
+                // takes thousands of writes.
+                let out = text.map_or_else(|| result.to_string(), |text| text(&result));
+                println!("{out}");
             }
             if result["status"] == "error" {
                 2.into()

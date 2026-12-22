@@ -14,10 +14,11 @@ pub use discover::Discovery;
 pub(crate) use discover::retry_scope;
 
 use crate::{patch, spec::*, store::*};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    cmp::Reverse,
     fs::{self, File},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -402,13 +403,18 @@ impl Queue<'_> {
 
     fn get_at(&self, id: &str, snapshot: Option<&Ledger>) -> Result<Entry> {
         validate_id(id)?;
-        ensure!(self.has_job(id)?, "there is no job called {id}");
+        let (dir, receipt) = (self.path(id), self.receipt(id));
+        let dir = match dir.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                bail!("there is no job called {id}")
+            }
+            found => found?,
+        };
         ensure!(
-            self.path(id).symlink_metadata()?.is_dir()
-                && self.receipt(id).symlink_metadata()?.is_file(),
+            dir.is_dir() && receipt.symlink_metadata()?.is_file(),
             "invalid queue receipt"
         );
-        let mut e: Entry = read(&self.receipt(id))?;
+        let mut e: Entry = read(&receipt)?;
         ensure!(
             e.id == id && e.run == format!("q-{id}") && e.identity.version == 1,
             "invalid submission"
@@ -498,12 +504,8 @@ impl Queue<'_> {
         } else {
             read(&ids, &mut entries, &mut unreadable);
         }
-        entries.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
-                .then(a.submitted_ns.cmp(&b.submitted_ns))
-                .then(a.id.cmp(&b.id))
-        });
+        // Entries are large, so sort their keys and move each entry once.
+        entries.sort_by_cached_key(|e| (Reverse(e.priority), e.submitted_ns, e.id.clone()));
         unreadable.sort();
         Ok((entries, unreadable))
     }
