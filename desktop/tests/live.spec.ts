@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { soon } from './app'
@@ -64,6 +64,35 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   expect(feed.runs[0]).toMatchObject({job:'held-job',status:'verified'})
   expect(Object.keys(feed.runs[0].calls[0]).sort()).toEqual(['elapsed_ms','end','notes','outcome','role','start','step','worker'])
   await expect(native.invoke({token,request:{op:'activity',minutes:0}})).rejects.toThrow()
+})
+
+test('Live names the app that agents use, and one press stops them all',async({page,native})=>{
+  createFleet(native.root)
+  writeFileSync(join(native.root,'hold'),'')
+  native.cli('queue','add','mission.json','--id','held-job')
+  const {token}=await native.trust()
+  await native.load(page)
+  await live(page).click()
+  const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+  await expect(page.getByLabel('Working now').locator('article')).toContainText('held-job',{timeout:20_000})
+  const line=page.locator('.handsNow'), state=join(native.root,'.spool')
+  const stop=join(native.root,'..','config','spool','hands.stop')
+  await expect(line).toHaveCount(0)
+  const [run]=readdirSync(join(state,'runs'))
+  const used={at:Math.ceil(Date.now()/1000),event:'hands',detail:{worker:'local',did:'open',app:'Demo'}}
+  writeFileSync(join(state,'runs',run,'hands.jsonl'),JSON.stringify(used)+'\n')
+  await expect(line).toContainText('in the background with Demo',{timeout:15_000})
+  await shot(page,'live-hands')
+  await line.getByRole('button',{name:'Stop using apps'}).click()
+  await expect(line).toContainText('Agents can’t use apps',{timeout:15_000})
+  expect(existsSync(stop)).toBe(true)
+  await shot(page,'live-hands-stopped')
+  await line.getByRole('button',{name:'Allow apps again'}).click()
+  await expect(line).toContainText('in the background with Demo',{timeout:15_000})
+  expect(existsSync(stop)).toBe(false)
+  rmSync(join(native.root,'hold'))
+  await work
+  await expect(line).toHaveCount(0,{timeout:15_000})
 })
 
 test('Overview shows who is working only while work runs',async({page,native})=>{

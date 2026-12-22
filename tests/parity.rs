@@ -104,6 +104,36 @@ fn action_readers_are_distinct() {
 }
 
 #[test]
+fn apps_are_at_most_32_app_paths_for_a_worker_on_this_computer() {
+    let dir = project();
+    let root = dir.path();
+    let check = |apps: Value, host: Option<&str>, error: Option<&str>| {
+        let mut config = pool();
+        config["resources"]["w"]["apps"] = apps;
+        config["resources"]["w"]["host"] = json!(host);
+        fs::write(root.join("pool.json"), config.to_string()).unwrap();
+        cli(root, &["pool"], error);
+    };
+    let refused = Some("invalid apps for w");
+    let many = |n| {
+        (0..n)
+            .map(|i| json!(format!("build/{i}.app")))
+            .collect::<Value>()
+    };
+    check(many(32), None, None);
+    check(many(33), None, refused);
+    check(json!(["build/Demo"]), None, refused);
+    check(json!(["build/Demo.app"]), Some("other-machine"), refused);
+    for (path, value) in [
+        ("maxItems", json!(32)),
+        ("items/pattern", json!(r"[^/]\.app$")),
+    ] {
+        let path = format!("/$defs/Resource/properties/apps/{path}");
+        schema(root, "pool", &path, value);
+    }
+}
+
+#[test]
 fn collector_windows_are_distinct() {
     let dir = project();
     let root = dir.path();

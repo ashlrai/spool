@@ -1,0 +1,878 @@
+//! What is on screen, as text an agent can read and point at.
+use super::Read;
+use crate::team::proposal::visible;
+use anyhow::{Result, bail, ensure};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{cmp::Reverse, collections::HashMap, ops::Range};
+
+/// The most one answer holds.
+const LINES: usize = 200;
+const LETTERS: usize = 20_000;
+const CUT: &str = "The app has more than was read, so something missing here may exist.\n";
+
+/// Menu items that reach past the app: other apps, the whole screen, the
+/// microphone or the clipboard. The last one quits an app that may be a
+/// person's.
+const BEYOND: [&str; 16] = [
+    "alternateArrangeInFront:",
+    "arrangeInFront:",
+    "copy:",
+    "cut:",
+    "forwardContextMenuAction:",
+    "hideOtherApplications:",
+    "orderFrontCharacterPalette:",
+    "paste:",
+    "pasteAndMatchStyle:",
+    "pasteAsPlainText:",
+    "showWritingTools:",
+    "startDictation:",
+    "toggleFullScreen:",
+    "toggleFullScreenMode:",
+    "unhideAllApplications:",
+    "terminate:",
+];
+
+/// What pressing can mean, best first.
+pub const PRESS: [&str; 4] = ["Press", "Confirm", "Pick", "Open"];
+
+/// One part of a window as the system describes it. Roles, kinds and actions
+/// keep their macOS names, without the "AX".
+#[derive(Clone, Default)]
+pub struct Part {
+    /// Where the desk keeps it until the next look.
+    pub at: usize,
+    /// The system's number for it, the same in every look.
+    pub key: usize,
+    pub role: String,
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub value: Option<String>,
+    pub disabled: bool,
+    pub selected: bool,
+    pub expanded: bool,
+    pub selectable: bool,
+    /// Another process draws it, such as the file panels of macOS. Without a
+    /// role it belongs to another app, and nothing was asked of that.
+    pub foreign: bool,
+    pub does: Vec<String>,
+    /// Who opens its context menu.
+    pub menu: Option<usize>,
+    /// The system's number for a window.
+    pub window: u32,
+    /// How many rows of a list are selected, if it tells.
+    pub picked: Option<usize>,
+    /// Children that were left out.
+    pub more: usize,
+    pub kids: Vec<Part>,
+}
+
+impl Part {
+    pub fn can(&self, action: &str) -> bool {
+        self.does.iter().any(|a| a == action)
+    }
+
+    pub fn takes_text(&self) -> bool {
+        matches!(self.role.as_str(), "TextField" | "TextArea" | "ComboBox")
+    }
+
+    pub fn takes_number(&self) -> bool {
+        matches!(self.role.as_str(), "Slider" | "Incrementor")
+    }
+
+    pub fn popup(&self) -> bool {
+        matches!(self.role.as_str(), "PopUpButton" | "MenuButton")
+    }
+
+    pub fn secret(&self) -> bool {
+        self.kind == "SecureTextField"
+    }
+
+    fn usable(&self) -> bool {
+        !(self.disabled || self.foreign || self.secret())
+            && (self.selectable
+                || self.takes_text()
+                || self.takes_number()
+                || PRESS.iter().any(|a| self.can(a)))
+    }
+
+    /// It holds entries, and each is about something else. SwiftUI has a role of
+    /// its own for one that grows while somebody scrolls.
+    fn lists(&self) -> bool {
+        ["List", "Table", "Outline", "Grid"].contains(&self.role.as_str())
+            || self.role.starts_with("OpaqueProvider")
+    }
+
+    /// It only holds others, so it gets no line.
+    pub fn layout(&self) -> bool {
+        const ROLES: [&str; 10] = [
+            "",
+            "Cell",
+            "Group",
+            "Image",
+            "LayoutArea",
+            "LayoutItem",
+            "RadioGroup",
+            "ScrollArea",
+            "SplitGroup",
+            "Unknown",
+        ];
+        self.name.is_empty() && !self.usable() && ROLES.contains(&self.role.as_str())
+    }
+
+    /// It is there for one question, and the next one looks the same.
+    fn asks(&self) -> bool {
+        ["Sheet", "Popover"].contains(&self.role.as_str())
+            || ["ApplicationDialog", "ApplicationAlertDialog"].contains(&self.kind.as_str())
+    }
+
+    /// Whether choosing this menu item stays inside the app. Items that macOS
+    /// adds by itself start in one of two ways, such as saved passwords or a
+    /// web search. So does every item of a popup.
+    pub fn choice(&self) -> bool {
+        let id = self.id.as_str();
+        let added = id.starts_with('_') || id.starts_with("WKMenuItemIdentifier");
+        let own = !added || id == "_popUpItemAction:";
+        own && !self.foreign && !self.name.is_empty() && !BEYOND.contains(&id)
+    }
+
+    fn word(&self) -> String {
+        let word = match (self.role.as_str(), self.kind.as_str()) {
+            (_, "SecureTextField") => "password field",
+            (_, "SearchField") => "search field",
+            (_, "CloseButton") => "close button",
+            ("RadioButton", "TabButton") => "tab",
+            ("StaticText", _) => "text",
+            ("TextField" | "TextArea" | "ComboBox", _) => "field",
+            ("PopUpButton", _) => "popup",
+            ("CheckBox", _) => "checkbox",
+            ("WebArea", _) => "page",
+            // "DisclosureTriangle" reads as "disclosure triangle". An app can
+            // give any text for a role, also one with a line break.
+            (role, _) => {
+                let mut word = String::new();
+                for c in role.chars().filter(char::is_ascii_alphabetic).take(40) {
+                    word += if c.is_uppercase() && !word.is_empty() {
+                        " "
+                    } else {
+                        ""
+                    };
+                    word.extend(c.to_lowercase());
+                }
+                return word;
+            }
+        };
+        word.into()
+    }
+
+    /// What sets it apart from others in the same place.
+    fn words(&self) -> impl Iterator<Item = &str> {
+        let value = self.value.as_deref().filter(|_| self.takes_text());
+        let words = [&self.name, value.unwrap_or_default()];
+        words.into_iter().filter(|w| !w.is_empty())
+    }
+
+    /// What it is and what it is called.
+    pub fn label(&self, longest: usize) -> String {
+        match self.name.as_str() {
+            "" => self.word(),
+            name => format!("{} {}", self.word(), quote(name, longest)),
+        }
+    }
+
+    fn describe(&self, longest: usize) -> String {
+        let value = self.value.as_deref().unwrap_or_default();
+        let state = match (self.role.as_str(), value) {
+            ("CheckBox" | "RadioButton" | "DisclosureTriangle", "0") => " off".into(),
+            ("CheckBox" | "RadioButton" | "DisclosureTriangle", "1") => " on".into(),
+            ("CheckBox" | "RadioButton" | "DisclosureTriangle", _) => " mixed".into(),
+            // The value of a heading is its level.
+            ("StaticText" | "Heading", _) => String::new(),
+            _ if self.secret() || value == self.name && !self.takes_text() => String::new(),
+            (_, "") if !self.takes_text() => String::new(),
+            _ => format!(" = {}", quote(value, longest)),
+        };
+        let marks = [
+            (self.selected, " selected"),
+            (self.expanded, " expanded"),
+            (self.disabled, " disabled"),
+        ];
+        let marks: String = marks.iter().filter(|m| m.0).map(|m| m.1).collect();
+        self.label(longest) + &state + &marks
+    }
+
+    /// The text inside, without what belongs to a control of its own.
+    fn texts(kids: &[Part], to: &mut Vec<String>) {
+        for kid in kids {
+            if kid.role == "StaticText" {
+                let text = kid.value.as_ref().unwrap_or(&kid.name);
+                if !text.is_empty() && !to.contains(text) {
+                    to.push(text.clone());
+                }
+            } else if !kid.usable() && !kid.foreign {
+                Self::texts(&kid.kids, to);
+            }
+        }
+    }
+
+    /// The first text in here, also what a field holds.
+    fn first(&self) -> Option<&str> {
+        let holds = self.role == "StaticText" || self.takes_text();
+        let own = self.value.as_deref().filter(|v| holds && !v.is_empty());
+        own.or_else(|| {
+            self.kids
+                .iter()
+                .filter(|k| !k.foreign)
+                .find_map(Part::first)
+        })
+    }
+
+    /// All that is called something in here. A list in it is left out, because
+    /// its entries come and go, and so are buttons if there is anything else,
+    /// because pressing one can change its name.
+    fn says<'a>(&'a self, buttons: bool, to: &mut Vec<&'a str>) {
+        if self.foreign || self.lists() || !buttons && self.role.ends_with("Button") {
+            return;
+        }
+        let text = self.value.as_deref().filter(|_| self.role == "StaticText");
+        let text = text.unwrap_or(&self.name);
+        if !text.is_empty() {
+            to.push(text);
+        }
+        self.kids.iter().for_each(|k| k.says(buttons, to));
+    }
+
+    /// Nothing that a password field holds gets into an answer or a reference.
+    fn hush(&mut self) {
+        if self.secret() {
+            (self.value, self.kids, self.more) = (None, vec![], 0);
+        }
+        self.kids.iter_mut().for_each(Part::hush);
+    }
+
+    /// A row seldom has a context menu of its own. The list around it does, or
+    /// a text inside it. Gives back the first one in here.
+    fn lend_menu(&mut self, list: Option<usize>) -> Option<usize> {
+        if self.foreign {
+            return None;
+        }
+        let own = self.can("ShowMenu").then_some(self.at);
+        let mut inside = None;
+        for kid in &mut self.kids {
+            inside = inside.or(kid.lend_menu(own));
+        }
+        self.menu = if self.role == "Row" {
+            own.or(list).or(inside)
+        } else {
+            own
+        };
+        own.or(inside)
+    }
+
+    fn cancel(self) -> Option<Part> {
+        if self.id == "CancelButton" {
+            return Some(self);
+        }
+        self.kids.into_iter().find_map(Part::cancel)
+    }
+
+    fn menus<'a>(&'a self, to: &mut Vec<&'a Part>) {
+        match self.role.as_str() {
+            _ if self.foreign => (),
+            "Menu" => to.push(self),
+            _ => self.kids.iter().for_each(|k| k.menus(to)),
+        }
+    }
+}
+
+/// What tells an entry of a list from the others, a row from a row and a sheet
+/// from the next one: all it says. An entry without words, or a button that
+/// stands in the list without a box, goes by what is around it, up to others of
+/// its kind. A number changes while an entry stays the same, so it counts only
+/// where an entry starts.
+fn entry(kids: &[Part], at: usize) -> String {
+    let (kid, mut words) = (&kids[at], vec![]);
+    let mut first = None;
+    if kid.role == "Row" || !kid.usable() {
+        kid.says(false, &mut words);
+        // What a field holds can be all that tells. In a sheet it is what
+        // somebody is typing.
+        first = if kid.asks() {
+            words.first().copied()
+        } else {
+            kid.first()
+        };
+    }
+    if first.is_none() && words.is_empty() && !kid.asks() {
+        let other = |k: &&Part| k.role != kid.role;
+        let before = kids[..at].iter().rev().skip_while(|k| !other(k));
+        let after = kids[at + 1..].iter().skip_while(|k| !other(k));
+        before
+            .take_while(other)
+            .for_each(|k| k.says(false, &mut words));
+        words.push("");
+        after
+            .take_while(other)
+            .for_each(|k| k.says(false, &mut words));
+        kid.says(true, &mut words);
+    }
+    let words = json!(words).to_string().replace(char::is_numeric, "");
+    reference(&format!("{first:?}{words}"))
+}
+
+/// On one line and in quotes, so that text on screen can never pass for
+/// another line of an answer. Two characters break a line without being a line
+/// break for a program.
+pub fn quote(text: &str, longest: usize) -> String {
+    let shown: Vec<char> = text
+        .replace(['\u{2028}', '\u{2029}'], "\n")
+        .chars()
+        .filter(|c| visible(c.encode_utf8(&mut [0; 4])))
+        .collect();
+    let end = shown.len().min(longest);
+    let quoted = json!(shown[..end].iter().collect::<String>()).to_string();
+    match shown.len() - end {
+        0 => quoted,
+        rest => format!("{quoted} and {rest} more characters"),
+    }
+}
+
+/// A short name for one place in a window. It follows from what is there, so
+/// nothing has to be remembered, and a control that changed or moved to
+/// another row gets another one.
+pub fn reference(place: &str) -> String {
+    let letter = |b: &u8| b"abcdefghijkmnpqrstuvwxyz23456789"[usize::from(b % 32)] as char;
+    let name: String = Sha256::digest(place).iter().take(5).map(letter).collect();
+    format!("@{name}")
+}
+
+/// What a desk found in an app.
+#[derive(Default)]
+pub struct Look {
+    pub windows: Vec<Part>,
+    pub menus: Vec<Part>,
+    /// The app is in front of all others.
+    pub front: bool,
+    /// Its windows are not on screen at all.
+    pub hidden: bool,
+    /// The app has more than was read.
+    pub cut: bool,
+    /// The app is not running any more.
+    pub quit: bool,
+}
+
+impl Look {
+    /// Every open menu of the app.
+    pub fn open(&self) -> Vec<&Part> {
+        let mut open = vec![];
+        self.windows.iter().for_each(|w| w.menus(&mut open));
+        open
+    }
+}
+
+pub struct Line {
+    depth: usize,
+    text: String,
+    pub place: String,
+    pub reference: String,
+    pub part: Part,
+}
+
+/// The same, one line for each part that says or does something.
+pub struct View {
+    pub lines: Vec<Line>,
+    /// Menu items, only when they were asked for.
+    items: Vec<Line>,
+    /// Which lines belong to one part of a window.
+    parts: Vec<Range<usize>>,
+    titles: Vec<String>,
+    /// The keys of the menus that are open.
+    pub open: Vec<usize>,
+    /// How to look again, to compare the same lists.
+    pub again: Read,
+    pub front: bool,
+    pub hidden: bool,
+    pub quit: bool,
+    cut: bool,
+    longest: usize,
+}
+
+impl View {
+    pub fn new(mut look: Look, longest: usize) -> Self {
+        let all = look.windows.iter_mut().chain(&mut look.menus);
+        all.for_each(Part::hush);
+        let mut view = View {
+            lines: vec![],
+            items: vec![],
+            parts: vec![],
+            titles: look.menus.iter().map(|m| quote(&m.name, 80)).collect(),
+            open: look.open().iter().map(|m| m.key).collect(),
+            again: Read::Short,
+            front: look.front,
+            hidden: look.hidden,
+            quit: look.quit,
+            cut: look.cut,
+            longest,
+        };
+        for mut window in look.windows {
+            window.lend_menu(None);
+            let place = window.window.to_string();
+            view.add(window, 0, &place, &[]);
+        }
+        look.menus.into_iter().for_each(|m| view.add_menu(m, ""));
+        refer(&mut view.lines, &view.parts);
+        refer(&mut view.items, &[]);
+        view
+    }
+
+    fn line(&self, depth: usize, place: String, part: Part) -> Line {
+        Line {
+            depth,
+            text: format!("{:1$}{2}", "", depth * 2, part.describe(self.longest)),
+            place,
+            reference: String::new(),
+            part,
+        }
+    }
+
+    fn note(&mut self, depth: usize, text: &str, place: String, part: Part) {
+        let mut line = self.line(depth, place, part);
+        line.text += text;
+        self.lines.push(line);
+    }
+
+    fn add(&mut self, mut part: Part, mut depth: usize, place: &str, said: &[String]) {
+        if part.foreign {
+            // A file panel shows whatever the person has. Backing out is safe.
+            let text = match part.role.as_str() {
+                "" => "a part of another app, not for agents",
+                _ => "a panel of macOS, only for a person",
+            };
+            let theirs = Part {
+                foreign: true,
+                ..Part::default()
+            };
+            self.note(depth, text, String::new(), theirs);
+            if let Some(mut cancel) = part.cancel() {
+                cancel.foreign = false;
+                self.add(cancel, depth + 1, place, &[]);
+            }
+            return;
+        }
+        let mut kids = std::mem::take(&mut part.kids);
+        let hidden = match part.role.as_str() {
+            "ScrollBar" | "Splitter" | "Column" | "ValueIndicator" | "GrowArea" | "Ruler" => true,
+            "MenuItem" => !part.choice(),
+            "StaticText" => {
+                part.name = part.value.take().unwrap_or(part.name);
+                part.name.is_empty() || said.contains(&part.name)
+            }
+            _ => ["ZoomButton", "FullScreenButton", "MinimizeButton"].contains(&part.kind.as_str()),
+        };
+        if hidden {
+            return;
+        }
+        // A row or a button without a name goes by the text inside it. A list
+        // does not, because each text in it can be a choice of its own. Nor does
+        // a field, because that text is what somebody typed.
+        let mut told = vec![part.name.clone(), part.value.clone().unwrap_or_default()];
+        let list = ["List", "Table", "Outline", "Menu", "TabGroup"].contains(&part.role.as_str());
+        let holds = list || part.takes_text();
+        if part.name.is_empty() && !holds && (part.role == "Row" || part.usable()) {
+            told.clear();
+            Part::texts(&kids, &mut told);
+            part.name = told.join(", ");
+        }
+        let more = part.more;
+        let lists = part.lists();
+        let start = self.lines.len();
+        let mut here = place.to_owned();
+        let only_layout = part.layout();
+        if !only_layout {
+            here += "/";
+            if part.role == "Window" {
+                // What blocks the window is what matters most.
+                kids.sort_by_key(|k| k.role != "Sheet");
+            } else if part.role != "WebArea" {
+                // The titles of windows and pages are left out, because they
+                // change while the controls inside stay the same. So do numbers.
+                let name = part.name.replace(char::is_numeric, "");
+                here += &format!("{} {name}", part.word());
+            }
+            let line = self.line(depth, here.clone(), part);
+            self.lines.push(line);
+            depth += 1;
+        }
+        let place = |(at, kid): (usize, &Part)| {
+            let holds = lists && !kid.lists() && (kid.usable() || !kid.kids.is_empty());
+            match holds || kid.role == "Row" || kid.asks() {
+                true => format!("{here}/{}", entry(&kids, at)),
+                false => here.clone(),
+            }
+        };
+        let places: Vec<_> = kids.iter().enumerate().map(place).collect();
+        for (kid, place) in kids.into_iter().zip(places) {
+            self.add(kid, depth, &place, if only_layout { said } else { &told });
+        }
+        if more > 0 {
+            let rest = Part {
+                more,
+                ..Part::default()
+            };
+            let text = format!("{more} more here, use find");
+            self.note(depth, &text, here + "/", rest);
+        }
+        self.parts.push(start..self.lines.len());
+    }
+
+    fn add_menu(&mut self, mut part: Part, path: &str) {
+        let kids = std::mem::take(&mut part.kids);
+        if part.role == "Menu" {
+            return kids.into_iter().for_each(|k| self.add_menu(k, path));
+        }
+        // Without its items a menu was only read for its title.
+        if !part.choice() || part.role == "MenuBarItem" && kids.is_empty() {
+            return;
+        }
+        if !path.is_empty() {
+            part.name = format!("{path} > {}", part.name);
+        }
+        if kids.is_empty() {
+            let line = self.line(0, format!("menu {}", part.name), part);
+            self.items.push(line);
+        } else {
+            kids.into_iter().for_each(|k| self.add_menu(k, &part.name));
+        }
+    }
+
+    fn texts(&self) -> Vec<&str> {
+        self.lines.iter().map(|l| l.text.as_str()).collect()
+    }
+
+    pub fn same(&self, other: &View) -> bool {
+        self.texts() == other.texts()
+    }
+
+    /// Nothing to read yet, or a web page that has not arrived.
+    pub fn loading(&self) -> bool {
+        self.lines.is_empty()
+            || self.lines.iter().enumerate().any(|(i, l)| {
+                let inside = self.lines.get(i + 1).is_some_and(|n| n.depth > l.depth);
+                l.part.role == "WebArea" && !inside
+            })
+    }
+
+    /// Only empty windows. Most apps fill them soon, but some never tell what
+    /// they show.
+    pub fn bare(&self) -> bool {
+        let frame = |p: &Part| p.role == "Window" || p.kind == "CloseButton";
+        self.lines.iter().all(|l| frame(&l.part))
+    }
+
+    pub fn has(&self, role: &str) -> bool {
+        self.lines.iter().any(|l| l.part.role == role)
+    }
+
+    /// The first window, and whether another process draws something in it.
+    pub fn window(&self) -> Option<(&Part, bool)> {
+        let at = self.lines.iter().position(|l| l.part.role == "Window")?;
+        let mut inside = self.lines[at + 1..].iter().take_while(|l| l.depth > 0);
+        Some((&self.lines[at].part, inside.any(|l| l.part.foreign)))
+    }
+
+    /// The lines around one, from the inside out.
+    fn around(&self, at: usize) -> impl Iterator<Item = usize> {
+        let mut depth = self.lines[at].depth;
+        (0..at).rev().filter(move |i| {
+            let outside = self.lines[*i].depth < depth;
+            depth = depth.min(self.lines[*i].depth);
+            outside
+        })
+    }
+
+    /// The row with this reference, if no other in its list is selected. It has
+    /// to be itself, unless the list selects nothing and the menu is its own.
+    pub fn alone(&self, reference: &str) -> Option<&Part> {
+        let lines = &self.lines;
+        let at = lines.iter().position(|l| l.reference == reference)?;
+        // In a tree a row can stand in another one, and a row can hold a list.
+        let holds = |i: &usize| lines[*i].part.lists() || lines[*i].depth == 0;
+        let list = |at: usize| self.around(at).find(holds);
+        let all = list(at)?;
+        let count = |what: fn(&Part) -> bool| {
+            let fits = |i: &usize| what(&lines[*i].part) && list(*i) == Some(all);
+            (0..lines.len()).filter(fits).count()
+        };
+        let rows = count(|p| p.role == "Row" && p.selected);
+        // One that was not read can be selected too.
+        let more = count(|p| p.more > 0);
+        let selected = lines[all].part.picked.unwrap_or(rows + more).max(rows);
+        let part = &lines[at].part;
+        let enough = selected == 1 && part.selected;
+        (enough || selected == 0 && part.menu >= Some(part.at)).then_some(part)
+    }
+
+    /// Lines with this text, with what is inside and beside them and where they
+    /// are. Beside means in the same small part of the window, or close by.
+    pub fn matching(&self, text: &str) -> Vec<&str> {
+        let text = text.to_lowercase();
+        let has = |l: &Line| l.text.to_lowercase().contains(&text);
+        let mut keep = vec![false; self.lines.len()];
+        for (i, line) in self.lines.iter().enumerate().filter(|(_, l)| has(l)) {
+            let inside = self.lines[i + 1..]
+                .iter()
+                .take_while(|l| l.depth > line.depth);
+            keep[i..=i + inside.count()].fill(true);
+            // The parts inside another one come before it.
+            let mut around = self.parts.iter().filter(|p| p.contains(&i) && p.len() > 1);
+            let beside = match around.next() {
+                Some(part) if part.len() <= 10 => part.clone(),
+                _ => i.saturating_sub(2)..self.lines.len().min(i + 3),
+            };
+            keep[beside].fill(true);
+            self.around(i).for_each(|above| keep[above] = true);
+        }
+        let found = self
+            .lines
+            .iter()
+            .zip(keep)
+            .filter(|(_, k)| *k)
+            .map(|(l, _)| l);
+        found
+            .chain(self.items.iter().filter(|l| has(l)))
+            .map(|l| l.text.as_str())
+            .collect()
+    }
+
+    pub fn show(&self, find: Option<&str>) -> String {
+        if self.quit {
+            return "The app has quit.\n".into();
+        }
+        let lines = find.map_or_else(|| self.texts(), |text| self.matching(text));
+        let mut text = match (lines.is_empty(), find) {
+            (true, Some(find)) => format!("Nothing here contains {}.\n", quote(find, 80)),
+            (true, None) => "No window to read. The app may still be starting, or its window is \
+                             on another desktop.\n"
+                .into(),
+            _ => list(&lines, "", " Use find to see them."),
+        };
+        if find.is_none() && !self.titles.is_empty() {
+            text += &format!("menus: {}\n", self.titles.join(", "));
+        }
+        if self.cut {
+            text += CUT;
+        }
+        text
+    }
+
+    /// The one control an agent means, if it is here and can be used.
+    pub fn target(&self, target: &str) -> Result<Option<&Line>> {
+        let name = quote(target, 80);
+        let last = format!(" > {target}");
+        let means = |l: &&Line| match target.starts_with('@') {
+            true => l.reference == target,
+            false => {
+                (l.part.role != "StaticText" || l.part.usable()) && l.part.name == target
+                    || l.part.role == "MenuItem" && l.part.name.ends_with(&last)
+            }
+        };
+        let found: Vec<_> = self.lines.iter().chain(&self.items).filter(means).collect();
+        let line = match found[..] {
+            [line] => line,
+            [] => return Ok(None),
+            _ => {
+                let lines: Vec<_> = found.iter().take(10).map(|l| l.text.trim()).collect();
+                bail!(
+                    "{name} fits {} controls. Use a reference, such as these:\n{}",
+                    found.len(),
+                    list(&lines, "", "")
+                )
+            }
+        };
+        ensure!(
+            !line.part.secret(),
+            "{name} is a password field. Only a person fills it in."
+        );
+        ensure!(!line.part.disabled, "{name} is disabled right now.");
+        ensure!(line.part.usable(), "{name} can't be pressed or filled in.");
+        ensure!(
+            !self.cut || target.starts_with('@'),
+            "Not all of the app was read, so more may be called {name}. Use a reference."
+        );
+        Ok(Some(line))
+    }
+
+    /// Whether something that is still there stands in another order.
+    fn moved(&self, after: &View) -> bool {
+        let mut seen = HashMap::<&str, [usize; 2]>::new();
+        for (i, view) in [self, after].into_iter().enumerate() {
+            for text in view.texts() {
+                seen.entry(text).or_default()[i] += 1;
+            }
+        }
+        let order = |mut texts: Vec<_>| {
+            texts.retain(|t| seen[t] == [1, 1]);
+            texts
+        };
+        order(self.texts()) != order(after.texts())
+    }
+
+    /// What is different in a later view.
+    pub fn changes(&self, after: &View) -> String {
+        if after.quit {
+            return after.show(None);
+        }
+        let mut new = after.texts();
+        let mut gone = self.texts();
+        gone.retain(|line| match new.iter().position(|n| n == line) {
+            Some(at) => {
+                new.remove(at);
+                false
+            }
+            None => true,
+        });
+        let nothing = self.same(after);
+        let mut text = match gone.len() {
+            0 if nothing => "Nothing changed in its windows.\n".into(),
+            0..=20 => list(&gone, "- ", ""),
+            // After a change of page only the new one matters.
+            n => format!("- {n} lines\n"),
+        };
+        text += &list(&new, "+ ", " Use see to read them.");
+        if self.moved(after) || text.is_empty() {
+            text += "Some lines are in another order now. Use see to read them.\n";
+        }
+        if nothing && self.hidden && self.has("WebArea") {
+            text += "The app is out of sight, where web pages do not animate. If this should have \
+                     done something, open the app with shown and try again.\n";
+        }
+        if after.front && !self.front {
+            text += "The app put itself in front of the others.\n";
+        }
+        if self.cut || after.cut {
+            text += CUT;
+        }
+        text
+    }
+}
+
+/// Give each line that can be used its reference. It follows from where the
+/// line stands and what it is called, and in a list, a table or a sheet from
+/// what its entry says. Lookalikes also go by words that exist only once: those
+/// of the closest part of the window that sets some of them apart, and those
+/// before and after them in there. So when a list changes, an old reference does
+/// not hit the entry that took the place.
+///
+/// Two words count, because the first can be a state that passes to another
+/// entry. More would change too often. Numbers and what a field holds change
+/// while an entry stays the same. They count only when they come first, as the
+/// number of an order does, or when there are no words.
+///
+/// Where no word is right beside a lookalike, its number counts, from both sides
+/// and with how many were not read. Then an old reference is of no use after one
+/// of them came or went.
+///
+/// So an entry is taken for the old one if nothing but a later number tells
+/// them apart. The first one of a flat list can be, too, if it has more texts
+/// than the others.
+fn refer(lines: &mut [Line], parts: &[Range<usize>]) {
+    let mut alike = HashMap::<&str, Vec<usize>>::new();
+    let mut said = HashMap::<(&str, &str), Vec<usize>>::new();
+    for (at, line) in lines.iter().enumerate() {
+        alike.entry(&line.place).or_default().push(at);
+        for word in line.part.words() {
+            said.entry((&line.place, word)).or_default().push(at);
+        }
+    }
+    let once = said.into_iter().filter(|(_, at)| at.len() == 1);
+    let mut once: Vec<_> = once.map(|((_, word), at)| (at[0], word)).collect();
+    once.sort_unstable();
+    // How much two stretches of lines look alike, from where they start.
+    let fit = |a: &mut dyn Iterator<Item = usize>, b: &mut dyn Iterator<Item = usize>| {
+        let same = |(a, b): &(usize, usize)| lines[*a].part.role == lines[*b].part.role;
+        a.zip(b).take_while(same).count()
+    };
+    let mut known = vec![Value::Null; lines.len()];
+    for (place, all) in alike.iter().filter(|(_, all)| all.len() > 1) {
+        let names = |within: &Range<usize>, first: bool| {
+            let start = once.partition_point(|o| o.0 < within.start);
+            let here = once[start..].iter().take_while(|o| o.0 < within.end);
+            let mut here = here.filter(|o| lines[o.0].place != **place);
+            let lasts =
+                |o: &&(usize, &str)| lines[o.0].part.name == o.1 && !o.1.contains(char::is_numeric);
+            let mut names: Vec<_> = here.clone().filter(lasts).take(2).collect();
+            if first {
+                names.extend(here.next());
+            } else if names.is_empty() {
+                let word = here.clone().find(|o| o.1.contains(char::is_alphabetic));
+                names.extend(word.or(here.next()));
+            }
+            // A word exists only once in its place, so the place is part of it.
+            let placed = names.into_iter().map(|o| (lines[o.0].place.as_str(), o.1));
+            placed.collect::<Vec<_>>()
+        };
+        let inside = |part: &Range<usize>| {
+            let before = |line: usize| all.partition_point(|a| *a < line);
+            &all[before(part.start)..before(part.end)]
+        };
+        let apart = |part: &&Range<usize>| (1..all.len()).contains(&inside(part).len());
+        let around = parts.iter().filter(apart).map(|p| (names(p, true), p));
+        let mut around: Vec<_> = around.filter(|(title, _)| !title.is_empty()).collect();
+        around.sort_by_key(|(_, p)| (inside(p).len(), Reverse(p.len())));
+        // The whole window sets nothing apart. It is for those that are left.
+        let whole = 0..lines.len();
+        around.push((vec![], &whole));
+        for (title, part) in around {
+            let spots = inside(part);
+            if spots.iter().all(|at| !known[*at].is_null()) {
+                continue;
+            }
+            // What stands between them, and at both ends as much as looks like that.
+            let mut between: Vec<_> = spots.windows(2).map(|s| s[0] + 1..s[1]).collect();
+            let (first, last) = (spots[0], spots[spots.len() - 1] + 1);
+            let head = |b: &Range<usize>| fit(&mut (part.start..first).rev(), &mut b.clone().rev());
+            let tail = |b: &Range<usize>| fit(&mut (last..part.end), &mut b.clone());
+            let head = between.iter().map(head).max().unwrap_or(0);
+            let tail = between.iter().map(tail).max().unwrap_or(0);
+            between.insert(0, first - head..first);
+            between.push(last..last + tail);
+            let between: Vec<_> = between.iter().map(|b| names(b, false)).collect();
+            // More of them can be among what was left out of the lists around them.
+            let lists = lines[part.clone()].iter();
+            let lists = lists.filter(|l| place.starts_with(&l.place));
+            let left: usize = lists.map(|l| l.part.more).sum();
+            let end = vec![];
+            for (nth, &at) in spots.iter().enumerate() {
+                if known[at].is_null() {
+                    let named = |(_, names): &(usize, &Vec<_>)| !names.is_empty();
+                    let mut before = between[..=nth].iter().rev().enumerate();
+                    let before = before.find(named).unwrap_or((nth + 1, &end));
+                    let mut after = between[nth + 1..].iter().enumerate();
+                    let after = after.find(named).unwrap_or((spots.len() - nth, &end));
+                    let left = (before.0 + after.0 > 0).then_some(left);
+                    let own: Vec<_> = lines[at].part.words().collect();
+                    known[at] = json!([own, title, before, after, left]);
+                }
+            }
+        }
+    }
+    for (line, known) in lines.iter_mut().zip(known) {
+        if line.part.usable() {
+            line.reference = reference(&format!("{}{known}", line.place));
+            line.text = format!("{} {}", line.text, line.reference);
+        }
+    }
+}
+
+/// One line for each, but no more than an answer holds.
+pub fn list(lines: &[&str], mark: &str, hint: &str) -> String {
+    let mut text = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        if i == LINES || text.len() + line.len() > LETTERS {
+            return text + &format!("{} more lines.{hint}\n", lines.len() - i);
+        }
+        text += &format!("{mark}{line}\n");
+    }
+    text
+}

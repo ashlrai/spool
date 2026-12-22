@@ -199,7 +199,8 @@ export function useSpool(){
   const control=(action:Control,id?:string)=>perform(async()=>{
     if(!requireTrust())return
     await call({op:'control',action,id});await pull();close()
-    tell(({pause:'Admissions paused. In-flight calls can finish.',resume:'Admissions reopened.',checkpoint:'Stopping at the next confirmed checkpoint.',drain:'Draining current jobs.',retry:'Job returned to the queue.',cancel:'Job canceled.'})[action])
+    tell(({pause:'Admissions paused. In-flight calls can finish.',resume:'Admissions reopened.',checkpoint:'Stopping at the next confirmed checkpoint.',drain:'Draining current jobs.',retry:'Job returned to the queue.',cancel:'Job canceled.',
+      handsStop:'Agents can no longer use apps.',handsResume:'Agents may use their apps again.'})[action])
   })
   const turn=(id:string,on:boolean)=>perform(async()=>{
     if(!requireTrust())return

@@ -44,7 +44,7 @@ pub(super) fn capture(pool: &Pool, path: &Path, offer: &Offer) -> Result<Snapsho
 
 // Preserve normal source whitespace, including CRLF. Bare carriage returns,
 // terminal controls and bidirectional overrides can conceal the reviewed diff.
-pub(super) fn visible(text: &str) -> bool {
+pub(crate) fn visible(text: &str) -> bool {
     !text.replace("\r\n", "\n").contains(show::hides)
 }
 

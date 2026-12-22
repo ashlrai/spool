@@ -417,7 +417,7 @@ fn a_note_reads_the_steps_of_a_call_once() {
     fs::remove_file(&kept).unwrap();
     pipe(&kept);
     std::thread::spawn(move || {
-        for read in 1.. {
+        for read in 1..=9 {
             // This opens when somebody reads. The next read gets its own pipe.
             let mut to = fs::File::create(&kept).unwrap();
             pipe(&next);

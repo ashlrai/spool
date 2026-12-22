@@ -40,6 +40,7 @@ fn pool_limits_match_worker_admission() {
             ("/$defs/Resource/properties/units/minimum", 1),
             ("/$defs/Resource/properties/context_bytes/minimum", 1),
             ("/$defs/Action/properties/readers/maxItems", 16),
+            ("/$defs/Resource/properties/apps/maxItems", 32),
         ],
     );
 }

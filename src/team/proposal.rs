@@ -11,6 +11,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 pub(super) use lifecycle::{Record, revoke_changed, validate};
+pub(crate) use review::visible;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{

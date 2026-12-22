@@ -6,7 +6,7 @@ that does it.
 | You want to | Read |
 | --- | --- |
 | **Start** | [From nothing to a first proven change](start.md) · [Download and update](releases.md) |
-| **Connect what you have** | [Accounts and models](providers.md) · [Usage and limits](usage.md) · [Usage from web pages](browser.md) · [Several computers](three-macs.md) · [Tools and their updates](integrations.md) |
+| **Connect what you have** | [Accounts and models](providers.md) · [Usage and limits](usage.md) · [Usage from web pages](browser.md) · [Several computers](three-macs.md) · [Mac apps](hands.md) · [Tools and their updates](integrations.md) |
 | **Run it** | [Jobs](queue.md) · [Jobs from failing checks](discovery.md) · [Changes that build on each other](advance.md) · [A project that improves itself](improve.md) · [News about your tools](news.md) |
 | **Watch and steer it** | [Live view](live.md) · [Results](analytics.md) · [Phone](phone.md) · [Chat apps](chat.md) · [Leader](lead.md) |
 | **Keep it safe** | [Keys and accounts](vault.md) · [What all-in may spend](all-in.md) · [Checks in a sandbox](sandbox.md) · [Disk space](storage.md) |

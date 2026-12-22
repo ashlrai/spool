@@ -106,11 +106,12 @@ pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
 
 /// A probe shares the exact route with dispatch. No mission bytes are
 /// accessible through this variant and its output limit is independent. A call
-/// can keep the worker's steps in a file.
+/// can keep the worker's steps in a file and give it hands.
 pub fn worker(
     r: &crate::spec::Resource,
     request: Option<(&[u8], u64)>,
     steps: Option<std::path::PathBuf>,
+    hands: Option<String>,
 ) -> Result<Output> {
     let mut argv = vec![];
     let mut env = r.env.clone();
@@ -132,6 +133,9 @@ pub fn worker(
     };
     let work = Folder::new()?;
     let mut command = command(&argv, work.path(), &env)?;
+    if let Some(hands) = hands {
+        command.env("SPOOL_APPS", hands);
+    }
     let Some(steps) = steps else {
         return run(command, input, timeout_ms, limit);
     };

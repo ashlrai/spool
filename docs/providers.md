@@ -179,7 +179,9 @@ agent changed other files too, its summary names them.
   **read** what your account can read, and its provider sees what it reads. Use an
   account or a computer that holds only what it may see.
 - MCP servers of Claude Code, Codex and Grok stay off, because they act outside
-  the copy.
+  the copy. The one exception is Spool's own, for the [Mac apps](hands.md) that a
+  worker may use. Codex skips your `config.toml` for the same reason, so name its
+  model with `--model`.
 - Variables that end in `KEY`, `TOKEN`, `SECRET` or `PASSWORD` are not passed on,
   so an agent on a plan stays on the plan.
 - Give its jobs at least ten minutes in [`timeout_ms`](protocol.md#the-mission).

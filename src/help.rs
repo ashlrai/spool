@@ -23,7 +23,7 @@ const GROUPS: [(&str, &str); 9] = [
     ("Talk", "lead team words"),
     (
         "Resources",
-        "usage pool providers models integrations offers topology browser",
+        "usage pool providers models integrations offers topology browser hands",
     ),
     (
         "Improve",
@@ -400,6 +400,19 @@ spool browser unregister reader --extension-id EXTENSION_ID
 spool browser access
 spool browser grok
 spool browser grants openai
+spool hands status
+spool hands open Demo --worker maker --in .
+spool hands see Demo --worker maker --in .
+spool hands see Demo Total --worker maker --in .
+spool hands press Demo Save --worker maker --in .
+spool hands press Demo Size Large --worker maker --in .
+spool hands type Demo Name "Ada" --worker maker --in .
+spool hands wait Demo Saved --seconds 30 --worker maker --in .
+spool hands picture Demo --worker maker --in .
+spool hands close Demo --worker maker --in .
+spool hands stop
+spool hands resume
+spool hands serve --worker maker --in .
 spool improve run improve.json --plan
 spool improve status
 spool improve idea parser "Read each file once"

@@ -1,0 +1,281 @@
+//! A worker with apps gets its hands from the engine, and the run keeps what
+//! was done with them.
+#![cfg(unix)]
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+// Stands in for an agent. It talks to the server it was given and keeps the
+// answers for the test.
+const WORKER: &str = r#"
+import json, os, subprocess, sys
+json.load(sys.stdin)
+apps, said = os.environ.get("SPOOL_APPS"), None
+if apps:
+    asks = [("initialize", dict(protocolVersion="2025-11-25")), ("tools/list", {}),
+            ("tools/call", dict(name="open", arguments=dict(app="Demo")))]
+    pipe = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+    with subprocess.Popen([*json.loads(apps), "--in", os.getcwd(), "serve"], **pipe) as server:
+        said = []
+        for i, (method, params) in enumerate(asks):
+            print(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)), file=server.stdin)
+            said.append(json.loads(server.stdout.readline())["result"])
+with open(sys.argv[1], "w") as out:
+    json.dump(said, out)
+print(json.dumps(dict(brief="done", edits=dict(code="fixed"))))
+"#;
+
+struct Project(tempfile::TempDir);
+
+impl Project {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("worker.py"), WORKER).unwrap();
+        fs::write(root.join("code"), "broken").unwrap();
+        let mut worker = json!({"group":"g","units":1,"context_bytes":8192,
+            "command":["python3","-I","-S",root.join("worker.py"),root.join("said")]});
+        let plain = worker.clone();
+        worker["apps"] = json!(["build/Demo.app", "/Applications/Notes.app"]);
+        let pool = json!({"version":1,"default":"maker",
+            "groups":{"g":{"billing":"local","slots":1,"limit":9}},
+            "resources":{"maker":worker,"plain":plain},
+            "actions":{"maker":{"writer":"maker"},"plain":{"writer":"plain"}}});
+        let mission = json!({"version":1,"root":".","files":["code"],"writable":["code"],
+            "goal":"Repair","family":"test","budget":1,"timeout_ms":20000,
+            "verify":["python3","-c","assert open('code').read() == 'fixed'"]});
+        fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+        fs::write(root.join("m.json"), mission.to_string()).unwrap();
+        Project(dir)
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    /// Exit code, answer and complaint.
+    fn spool(&self, args: &[&str]) -> (i32, String, String) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let out = command
+            .current_dir(self.path())
+            .env("XDG_CONFIG_HOME", self.path().join("config"))
+            .args(args)
+            .output()
+            .unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (
+            out.status.code().unwrap(),
+            text(out.stdout),
+            text(out.stderr),
+        )
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let (code, answer, why) = self.spool(args);
+        assert_eq!(code, 0, "{args:?} {answer} {why}");
+        serde_json::from_str(&answer).unwrap()
+    }
+
+    /// What the agent heard from its server in this run.
+    fn run(&self, worker: &str) -> Value {
+        let result = self.json(&["run", "m.json", "--id", worker, "--action", worker]);
+        assert_eq!(result["status"], "verified");
+        serde_json::from_slice(&fs::read(self.path().join("said")).unwrap()).unwrap()
+    }
+}
+
+#[test]
+fn only_a_worker_with_apps_gets_tools_and_the_run_keeps_what_it_did() {
+    let project = Project::new();
+    let said = project.run("maker");
+    let apps = &said[1]["tools"][0]["inputSchema"]["properties"]["app"]["enum"];
+    assert_eq!(*apps, json!(["Demo", "Notes"]));
+    assert_eq!(said[2]["isError"], true);
+    let why = said[2]["content"][0]["text"].as_str().unwrap();
+    assert!(why.contains("Build build/Demo.app first"), "{why}");
+
+    let (_, trace, _) = project.spool(&["trace", "maker"]);
+    let events: Vec<Value> = trace
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let at = |name: &str| events.iter().position(|e| e["event"] == name).expect(name);
+    assert!(at("dispatch") < at("hands") && at("hands") > 0);
+    let detail = &events[at("hands")]["detail"];
+    assert_eq!(
+        *detail,
+        json!({"worker":"maker","did":"open","app":"Demo","failed":detail["failed"]})
+    );
+
+    assert_eq!(project.run("plain"), Value::Null);
+    let (_, trace, _) = project.spool(&["trace", "plain"]);
+    assert!(!trace.contains("hands"));
+}
+
+#[test]
+fn the_operator_sees_who_may_use_what_and_stops_all_of_it() {
+    let project = Project::new();
+    let status = project.json(&["hands", "status"]);
+    assert_eq!(status["stopped"], false);
+    assert_eq!(
+        status["workers"],
+        json!({"maker":["build/Demo.app","/Applications/Notes.app"]})
+    );
+
+    // It counts for every project, because all of them use the same screen.
+    let (root, other) = (project.path(), project.path().join("other"));
+    fs::create_dir(&other).unwrap();
+    fs::copy(root.join("pool.json"), other.join("pool.json")).unwrap();
+    let other = |args: &[&str]| project.json(&[&["--pool", "other/pool.json"], args].concat());
+    assert_eq!(other(&["hands", "stop"])["stopped"], true);
+    assert_eq!(project.json(&["hands", "status"])["stopped"], true);
+    for stopped in [other(&["activity"]), project.json(&["activity"])] {
+        assert_eq!(stopped["hands_stopped"], true);
+    }
+    let said = project.run("maker");
+    let why = said[2]["content"][0]["text"].as_str().unwrap();
+    assert!(why.contains("The operator stopped all hands"), "{why}");
+
+    assert_eq!(project.json(&["hands", "resume"])["stopped"], false);
+    assert_eq!(project.json(&["hands", "resume"])["stopped"], false);
+    assert_eq!(other(&["activity"])["hands_stopped"], false);
+}
+
+#[test]
+fn a_refusal_on_the_command_line_is_plain_text() {
+    let project = Project::new();
+    let see = |worker: &str| project.spool(&["hands", "--worker", worker, "see", "Mail"]);
+    let (code, answer, why) = see("maker");
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert_eq!(why, "\"Mail\" is not one of your apps: Demo, Notes\n");
+    assert!(
+        see("plain")
+            .2
+            .starts_with("This worker may not use any app.")
+    );
+    assert!(see("nobody").2.starts_with("unknown worker nobody"));
+}
+
+/// A window with a field, a password, a popup, a button, a text, a page and a list
+/// that is longer than what one look reads.
+#[cfg(target_os = "macos")]
+const APP: &str = r#"
+import WebKit
+final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    let name = NSTextField(), secret = NSSecureTextField(), size = NSPopUpButton()
+    let count = NSTextField(labelWithString: "Empty"), window = NSWindow(), page = WKWebView()
+    let items = NSTableView(), menu = NSMenu()
+    func applicationDidFinishLaunching(_: Notification) {
+        name.placeholderString = "Name"
+        secret.placeholderString = "Password"
+        secret.stringValue = "hunter2"
+        size.addItems(withTitles: ["Small", "Large"])
+        size.setAccessibilityLabel("Size")
+        let add = NSButton(title: "Add", target: self, action: #selector(sum))
+        page.loadHTMLString("<button>Order</button>", baseURL: nil)
+        page.heightAnchor.constraint(equalToConstant: 99).isActive = true
+        menu.addItem(withTitle: "Drop", action: #selector(drop), keyEquivalent: "").target = self
+        items.addTableColumn(NSTableColumn())
+        (items.dataSource, items.delegate, items.menu) = (self, self, menu)
+        window.styleMask = [.titled, .closable]
+        window.contentView = NSStackView(views: [name, secret, size, add, count, page, items])
+        window.title = "Shop"
+        window.orderBack(nil)
+    }
+    @objc func sum() { count.stringValue = "\(size.titleOfSelectedItem!) for \(name.stringValue)" }
+    func numberOfRows(in _: NSTableView) -> Int { 60 }
+    func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
+        NSTextField(labelWithString: "Item \(row)")
+    }
+    @objc func drop() { count.stringValue = "Dropped \(items.selectedRow)" }
+}
+let shop = Shop()
+NSApplication.shared.setActivationPolicy(.accessory)
+NSApp.delegate = shop
+NSApp.run()
+"#;
+
+/// Leaves no app behind, also when a test fails halfway.
+#[cfg(target_os = "macos")]
+impl Drop for Project {
+    fn drop(&mut self) {
+        if self.path().join("build").exists() {
+            self.spool(&["hands", "--worker", "maker", "--in", ".", "close", "Demo"]);
+        }
+    }
+}
+
+/// The only test that uses a real app. It builds one of its own and never shows
+/// it. Run it with `cargo test --locked --test hands -- --ignored`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs swiftc and the permission that docs/hands.md describes"]
+fn a_real_app_is_read_and_used_out_of_sight() {
+    let project = Project::new();
+    let app = project.path().join("build/Demo.app/Contents");
+    fs::create_dir_all(app.join("MacOS")).unwrap();
+    fs::write(project.path().join("demo.swift"), APP).unwrap();
+    // With a page an app writes into the home folder. This gives it another one.
+    let home = json!({"CFFIXED_USER_HOME":project.path()});
+    let info = json!({"CFBundleExecutable":"Demo","CFBundleIdentifier":"org.example.demo","LSUIElement":true,"LSEnvironment":home});
+    fs::write(app.join("Info.plist"), info.to_string()).unwrap();
+    let mut plist = Command::new("/usr/bin/plutil");
+    assert!(
+        plist
+            .args(["-convert", "xml1"])
+            .arg(app.join("Info.plist"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut swift = Command::new("swiftc");
+    swift.arg("-target").arg(format!(
+        "{}-apple-macosx14.0",
+        std::env::consts::ARCH.replace("aarch64", "arm64")
+    ));
+    swift
+        .arg("-o")
+        .arg(app.join("MacOS/Demo"))
+        .arg(project.path().join("demo.swift"));
+    assert!(swift.status().unwrap().success());
+
+    let hands = |args: &[&str]| {
+        let all = [&["hands", "--worker", "maker", "--in", "."], args].concat();
+        project.spool(&all)
+    };
+    let done = |args: &[&str]| {
+        let (code, answer, why) = hands(args);
+        assert_eq!(code, 0, "{args:?} {why}");
+        answer
+    };
+    let view = done(&["open", "Demo"]);
+    assert!(
+        view.contains("window \"Shop\"") && view.contains("text \"Empty\""),
+        "{view}"
+    );
+    assert!(
+        view.contains("password field \"Password\"\n") && !view.contains("hunter2"),
+        "{view}"
+    );
+    // Another process draws the page, but it belongs to the app.
+    assert!(done(&["wait", "Demo", "Order"]).contains("button \"Order\" @"));
+    assert!(done(&["type", "Demo", "Name", "Ada"]).contains("= \"Ada\""));
+    assert_eq!(
+        done(&["press", "Demo", "Size"]),
+        "choices:\n  \"Small\"\n  \"Large\"\n"
+    );
+    assert!(done(&["press", "Demo", "Size", "Large"]).contains("= \"Large\""));
+    let pressed = done(&["press", "Demo", "Add"]);
+    assert_eq!(pressed, "-   text \"Empty\"\n+   text \"Large for Ada\"\n");
+    // The menu of a list comes after all its rows, and is about the selected one.
+    let row = view.lines().find(|l| l.contains("row \"Item 7\"")).unwrap();
+    let row = row.rsplit(' ').next().unwrap();
+    assert!(done(&["press", "Demo", row, "Drop"]).contains("text \"Dropped 7\""));
+    assert!(
+        hands(&["type", "Demo", "Password", "x"])
+            .2
+            .contains("Only a person")
+    );
+    assert!(hands(&["picture", "Demo"]).2.contains("out of sight"));
+    assert_eq!(done(&["close", "Demo"]), "The app has quit.\n");
+    assert!(hands(&["see", "Demo"]).2.contains("Open it first"));
+}
