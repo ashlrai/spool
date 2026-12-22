@@ -41,7 +41,7 @@ def unique(items):
     return obj
 
 
-def packet(args, action):
+def packet(args, action, reviewed=None):
     check(action in ("preview", "claim"))
     cmd = [str(args.spool), "--pool", str(args.pool), "bus", "--expect-pool",
            args.expect_pool, action, "--id", args.id]
@@ -55,6 +55,10 @@ def packet(args, action):
         row = json.loads(completed.stdout.decode("utf-8"), object_pairs_hook=unique)
     except (ValueError, RecursionError):
         raise Hold("invalid_packet") from None
+    if reviewed is not None:
+        # The reviewed packet already passed every check below.
+        check(row == reviewed)
+        return reviewed
     check(isinstance(row, dict) and row.keys() == FIELDS and type(row["version"]) is int
           and row["version"] == 1)
     check(row["pool_sha256"] == args.expect_pool and row["id"] == args.id
@@ -91,8 +95,7 @@ def bridge(args):
     # The engine writes the claim under its lock before returning the packet.
     # An interrupted or mismatching claim must never reach Shortcuts.
     try:
-        claimed = packet(args, "claim")
-        check(claimed == reviewed)
+        claimed = packet(args, "claim", reviewed)
     except (Exception, KeyboardInterrupt):
         return 2, {"state": "claim_uncertain", "check_local_receipt": True}
 

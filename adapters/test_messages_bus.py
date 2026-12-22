@@ -81,6 +81,21 @@ class PacketTests(unittest.TestCase):
                     "state": "submitted", "id": "task", "shortcut": "uncertain",
                     "check_local_receipt": True}))
 
+    def test_submit_scans_the_body_once_and_still_rejects_a_changed_claim(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            self.args.__dict__.update(action="submit", confirm="instinct", spool=engine, pool=engine)
+            for text, state, runs in [(BODY, "submitted", 3), ("changed", "claim_uncertain", 2)]:
+                outputs = [SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+                           for row in (self.row, dict(self.row, text=text), {})]
+                with patch.object(bus, "available", return_value=True), \
+                        patch.object(bus.subprocess, "run", side_effect=outputs) as runner, \
+                        patch.object(bus.re, "search", wraps=bus.re.search) as scan:
+                    self.assertEqual(bus.bridge(self.args)[1]["state"], state)
+                self.assertEqual(runner.call_count, runs)
+                self.assertEqual(scan.call_count, 1)
+
     def test_confirmation_cannot_be_omitted_or_abbreviated(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "submit"]
