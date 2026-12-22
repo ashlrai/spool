@@ -55,6 +55,11 @@ class IssueTests(unittest.TestCase):
         done, closed = self.decide(results(), (3, said))
         self.assertEqual(done[:2], ("POST", "issues/3/comments"))
         self.assertEqual(closed, ("PATCH", "issues/3", {"state": "closed", "state_reason": "completed"}))
+        # Still open or open again, the same trouble is news after that.
+        said.append(done[2]["body"])
+        ((method, route, comment),) = self.decide(worse, (3, said))
+        self.assertEqual((method, route), ("POST", "issues/3/comments"))
+        self.assertIn(DEBIAN, comment["body"])
 
     def test_an_issue_about_something_else_is_left_alone(self):
         other = (2, ["A release failed.", "    <!-- newcomer {} -->"])

@@ -841,11 +841,17 @@ impl Server {
         if !service.file(&self.state, "json").exists() {
             return;
         }
+        let device = self.linked(service, Some(&message.sender));
+        // A stranger who had the hint hears no more, so there is nothing to record.
+        let hinted = strangers.len() >= 32 || strangers.contains(&message.sender);
+        if device.is_none() && hinted && offered(&message.text).is_none() {
+            return;
+        }
         // Recorded before it can act. A crash can lose one, and cannot repeat it.
         if !claim(&self.state, service, &message.id) {
             return;
         }
-        let Some(device) = self.linked(service, Some(&message.sender)) else {
+        let Some(device) = device else {
             if let Some(text) = self.introduce(service, &message, strangers) {
                 line.send(&message.chat, &text, &message.id);
             }
@@ -858,6 +864,10 @@ impl Server {
                 "Spool was not running when you sent this, so nothing was done. Send it again if you still want it.",
                 &message.id,
             );
+            return;
+        }
+        if let Some(text) = self.relink(&message, &device) {
+            line.send(&message.chat, &text, &message.id);
             return;
         }
         let what = order(&self.spoken(&message.text));
@@ -886,6 +896,24 @@ impl Server {
             done.store(true, Ordering::Release);
             line.send(&message.chat, &text, &message.id);
         });
+    }
+
+    /// A linked chat can be sent a new code. It uses the code up and stays linked.
+    fn relink(&self, message: &Message, device: &Device) -> Option<String> {
+        let code = digest(&offered(&message.text)?);
+        let used = edit(&self.state, |book| {
+            let open = |p: &mut Pairing| p.code_sha256 == code && p.expires_at > now();
+            let used = book.pairing.take_if(open).is_some();
+            let found = book.devices.iter_mut().find(|d| d.id == device.id);
+            if let Some(d) = found.filter(|_| used) {
+                d.chat = Some(message.chat.clone());
+            }
+            Ok(used)
+        });
+        if !used.ok()? {
+            return None;
+        }
+        Some(format!("This chat is already linked to {}", self.name()))
     }
 
     fn introduce(

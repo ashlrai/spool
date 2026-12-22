@@ -203,7 +203,8 @@ def decide(failing, issues, link):
         if told:
             ours.append((number, told[-1]))
     if not failing:
-        done = f"Everything works again. [This run]({link}) tried all {len(SYSTEMS)} systems."
+        done = (f"<!-- newcomer {state(failing)} -->\nEverything works again. "
+                f"[This run]({link}) tried all {len(SYSTEMS)} systems.")
         return [call for number, _ in ours for call in (
             ("POST", f"issues/{number}/comments", {"body": done}),
             ("PATCH", f"issues/{number}", {"state": "closed", "state_reason": "completed"}))]

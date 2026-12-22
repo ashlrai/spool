@@ -160,6 +160,10 @@ impl Graph {
             if scan.failed {
                 node.evidence.push("Last capability scan failed".into())
             }
+            if scan.cache_failed {
+                node.evidence
+                    .push("Capability cache could not be saved".into())
+            }
             if compute.is_none() {
                 node.evidence
                     .push("Machine history could not be read".into())

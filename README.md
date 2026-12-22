@@ -115,6 +115,7 @@ times there was nothing worth changing. They are in this repository, by the auth
 | Models by key | OpenAI, Anthropic, xAI and Z.ai's coding plan |
 | Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |
 | Computers | macOS, Linux and Windows, and every other Mac or Linux computer you reach [over SSH](docs/three-macs.md) |
+| Mac apps | [The ones you list](docs/hands.md). An agent reads their windows as text and uses them in the background |
 | Anything else | A program that [reads a job and answers](docs/protocol.md) in JSON |
 
 ## What you stay in charge of

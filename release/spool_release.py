@@ -363,8 +363,10 @@ def draft(tag, sha, target):
     try:
         run("gh", "release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
             "--target", sha, "--title", f"Spool {tag}", "--notes", notes, *assets, bundle, timeout=300)
+        check_tag(tag, sha)
     except ReleaseError:
-        # An upload that was cut off leaves its draft behind, and the gate would refuse every retry.
+        # An upload that was cut off, or whose tag moved meanwhile, leaves its draft behind,
+        # and the gate would refuse every retry.
         try:
             for number in release_ids(tag):
                 made = api(f"/releases/{number}")
@@ -374,7 +376,6 @@ def draft(tag, sha, target):
             # Why the upload failed matters more than why its cleanup did.
             print(f"An unfinished draft of {tag} may remain. Delete it in GitHub before a retry.")
         raise
-    check_tag(tag, sha)
     check_draft(tag, expected)
     print(f"Verified {len(expected)} assets in the unpublished {tag} draft.")
 

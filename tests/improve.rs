@@ -259,6 +259,33 @@ fn the_next_request_carries_what_was_measured_on_the_same_files() {
 }
 
 #[test]
+fn a_worktree_whose_folder_was_deleted_comes_back_with_all_that_landed() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let landed = f.git(&["rev-parse", "spool/improve"]);
+    let tree = f.root().join(".spool/improve/main/tree");
+    fs::remove_dir_all(&tree).unwrap();
+    assert_eq!(f.pass()["landed"], 1);
+    assert_eq!(fs::read_to_string(tree.join("code_.py")).unwrap(), FIXED);
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), landed);
+}
+
+#[test]
+fn a_lock_that_an_interrupted_git_left_behind_does_not_stop_the_loop() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let landed = f.git(&["rev-parse", "spool/improve"]);
+    let tree = f.root().join(".spool/improve/main/tree");
+    let args = ["rev-parse", "--git-path", "index.lock"];
+    let lock = f.git(&[&["-C", tree.to_str().unwrap()], &args[..]].concat());
+    let lock = tree.join(lock);
+    fs::write(&lock, "").unwrap();
+    assert_eq!(f.pass()["landed"], 1);
+    assert!(!lock.exists());
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), landed);
+}
+
+#[test]
 fn a_refused_change_is_never_committed_and_its_reason_is_remembered() {
     let f = Factory::new();
     let reason = "Callers rely on the error for an empty list, so returning zero would hide it.";
@@ -946,6 +973,47 @@ fn a_merge_in_between_is_taken_in_and_what_it_breaks_is_left_out() {
     );
     assert_eq!(on_branch("far.py"), "FAR = 1");
     assert_eq!(done["delivery"]["stage"], "checking");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_conflicting_pull_request_fetches_the_remote_target_branch() {
+    let f = on_github();
+    let root = f.root().to_owned();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.ci("");
+    assert_eq!(f.round()["delivery"]["stage"], "checking");
+
+    // Somebody else merges on GitHub, so the local tracking ref is still behind.
+    let hub = root.join("hub.git");
+    let remote = root.join("remote");
+    let theirs = "def mean(rows):\n    return sum(rows) / max(1, len(rows))\n";
+    f.git(&[
+        "clone",
+        "-q",
+        hub.to_str().unwrap(),
+        remote.to_str().unwrap(),
+    ]);
+    fs::write(remote.join("code_.py"), theirs).unwrap();
+    f.git(&[
+        "-C",
+        remote.to_str().unwrap(),
+        "commit",
+        "-qam",
+        "By somebody else",
+    ]);
+    f.git(&[
+        "-C",
+        remote.to_str().unwrap(),
+        "push",
+        "-q",
+        "origin",
+        "main",
+    ]);
+
+    let done = f.pass();
+    assert_eq!(done["overtaken"], 1, "{done}");
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), theirs.trim());
 }
 
 #[test]

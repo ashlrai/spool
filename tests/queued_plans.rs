@@ -299,6 +299,24 @@ fn granting_permission_after_source_drift_cannot_start_the_frozen_child() {
 }
 
 #[test]
+fn source_drift_after_a_publication_crash_retracts_the_blocked_child() {
+    let d = Shift::blocked();
+    // Reproduce a crash after publication, before the first progress update.
+    d.edit(".spool/queue/registered/fix.json", |t| {
+        t["progress"] = json!({"status":"queued","passed":null,"promotions":[],
+            "job":null,"promoted_units":null,"units":0});
+    });
+    let path = d.root().join("fix/solution.py");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{original}# PRIVATE_CHANGED\n")).unwrap();
+    // The child still lacks permission, so it never reaches a claim.
+    let report = d.run(&["work"]);
+    assert_eq!(report["plans"]["fix"]["status"], "invalid");
+    assert_eq!(report["counts"], json!({"cancelled":1}));
+    d.remains_cancelled("invalid");
+}
+
+#[test]
 fn blocked_and_failed_plans_do_not_starve_an_independent_plan() {
     let d = Shift::new(&["blocked", "failed", "healthy"]);
     d.require_grant("blocked/boundary.json");

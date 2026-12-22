@@ -331,6 +331,8 @@ fn a_sandbox_that_hides_the_folder_uses_no_units() {
     lab.pool["check_inside"] = json!([PYTHON, "-c", elsewhere, lab.root()]);
     let err = lab.text(&["run", "m.json", "--id", "run"], 2);
     assert!(err.contains("read a file in the check's folder"), "{err}");
+    // Whoever repairs it can try the same command by hand.
+    assert!(err.contains("test -r probe && exit 7"), "{err}");
     assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
 }
 

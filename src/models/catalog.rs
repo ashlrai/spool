@@ -16,7 +16,7 @@ use std::{
 };
 
 const INTERVAL: u64 = 6 * 3600;
-const RETRY: u64 = 15 * 60;
+pub(super) const RETRY: u64 = 15 * 60;
 const MAX_AGE: u64 = 24 * 3600;
 const LIMIT: usize = 512 * 1024;
 const MAX_CACHE: u64 = 8 * 1024 * 1024;
@@ -129,7 +129,7 @@ pub(super) struct Catalog {
     release_failed: bool,
 }
 
-fn fresh(at: u64, seconds: u64) -> bool {
+pub(super) fn fresh(at: u64, seconds: u64) -> bool {
     at > 0 && now().checked_sub(at).is_some_and(|age| age < seconds)
 }
 

@@ -131,10 +131,19 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
             }
             let job = queue.path(&id);
             // Deleted inputs prove nothing either. A link is still refused.
-            if ["mission.json", "source"].iter().any(|name| {
-                let found = job.join(name).symlink_metadata();
-                found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            }) {
+            let mut missing = false;
+            match job.join("mission.json").symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing = true,
+                meta => {
+                    ensure!(meta?.is_file(), "aliased receipt");
+                    open_receipt(&job.join("mission.json"))?;
+                }
+            }
+            match job.join("source").symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing = true,
+                meta => ensure!(meta?.is_dir(), "invalid frozen root"),
+            }
+            if missing {
                 skipped += 1;
                 continue;
             }

@@ -18,6 +18,8 @@ const PATH: &str = "spool-home/worker.py";
 // Add the previous public file's digest when changing adapters/worker.py.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "02ccf7d074d30d507ed1c791ec3f3a33ea6960aa7d6abe56e396ab2f081b8fa2", // e4736d2
+    "bddf559cf7d61f18a6773686cb12fa23e0e1f9485a3df00467152c61eb10b683", // 424e99f
     "02e439492c027dff176875d91c2c256331448040e16b9b442186dd1527a6afb9", // ea766dd
     "d49a07a2544070e43a288344e5ce80e7d72990cb1e215507eb06c46169438848", // 9a9cd9a
     "b8e11caedd611f131003d2da7e70dc707d0a04bcb23020d8d175a303968aa6fd", // 3da5769
@@ -170,6 +172,27 @@ impl<'a> Report<'a> {
         self.backup_sha256 = None;
     }
 
+    fn review(&self) -> Result<String> {
+        hash(&("spool-peer-v1", PATH, self))
+    }
+
+    // Only a missing or previously published worker can have a review, so an
+    // outdated one is recognized without connecting to the peer.
+    fn possible(&mut self, expect: &str) -> Result<bool> {
+        self.held("missing");
+        let mut found = self.review()? == expect;
+        self.status = "update";
+        for old in PREVIOUS {
+            if found {
+                break;
+            }
+            self.installed_sha256 = Some(old.to_string());
+            found = self.review()? == expect;
+        }
+        self.held("planned");
+        Ok(found)
+    }
+
     fn inspect(&mut self, result: Result<Receipt>) -> Result<()> {
         self.held("unavailable");
         let Ok(row) = result else { return Ok(()) };
@@ -191,7 +214,7 @@ impl<'a> Report<'a> {
         };
         self.installed_sha256 = row.installed_sha256;
         if matches!(self.status, "missing" | "update") {
-            self.review_sha256 = Some(hash(&("spool-peer-v1", PATH, &self))?);
+            self.review_sha256 = Some(self.review()?);
         }
         Ok(())
     }
@@ -230,6 +253,12 @@ fn process(
     if report.workers.is_empty() || (!opts.check && !opts.install) {
         return Ok(json!(report));
     }
+    if let Some(expect) = opts.expect.as_deref()
+        && !report.possible(expect)?
+    {
+        report.held("changed");
+        return Ok(json!(report));
+    }
     report.inspect(invoke(&report, false))?;
     let Some(expect) = opts.expect.as_deref() else {
         return Ok(json!(report));
@@ -263,8 +292,12 @@ fn process(
         && receipt.version == 1
     {
         match receipt.status.as_str() {
-            "changed" => report.held("changed"),
-            "unsafe" => report.held("unsafe"),
+            "changed" if receipt.installed_sha256.is_none() && receipt.backup_sha256.is_none() => {
+                report.held("changed")
+            }
+            "unsafe" if receipt.installed_sha256.is_none() && receipt.backup_sha256.is_none() => {
+                report.held("unsafe")
+            }
             op if op == success
                 && receipt.installed_sha256.as_ref() == Some(&report.worker_sha256)
                 && receipt.backup_sha256 == old =>

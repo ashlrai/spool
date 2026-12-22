@@ -88,11 +88,13 @@ pub(super) fn run(
     let mut buffer = [0; 16384];
     let mut idle = 1;
     loop {
-        ensure!(start.elapsed() < timeout, "command timed out");
         let exited = match group.exited() {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             result => result.context("observe command status")?,
         };
+        // Spool itself may have been paused past the limit. A command that
+        // finished meanwhile has a result, so only a running one is too late.
+        ensure!(exited || start.elapsed() < timeout, "command timed out");
         if exited {
             group.stop();
         }

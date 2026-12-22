@@ -441,6 +441,18 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(list(folder.parent.iterdir()), [folder])
             shutil.rmtree(folder)
 
+    def test_a_new_file_created_in_the_middle_is_not_overwritten(self):
+        image = self.file(self.temp / "image.iso", BLOCK * 6)
+        told, row = self.seen(image, "leftovers")
+
+        def meanwhile():
+            self.file(image, b"new data")
+            return None
+        with patch.object(storage, "opened", meanwhile):
+            self.assertEqual(told.remove(row), 0)
+        self.assertEqual(image.read_bytes(), b"new data")
+        self.assertEqual(len(list(self.temp.iterdir())), 2)
+
     def test_what_a_program_has_open_stays(self):
         program = "import os, sys; os.chdir(sys.argv[1]); f = open(sys.argv[2]); print(flush=True); sys.stdin.read()"
         inside, reading = self.target("inside"), self.target("reading")

@@ -272,8 +272,10 @@ impl Snapshot {
         {
             turn.fleet["whats_new"] = json!(news);
         }
+        // Name an oversized request here. Choosing a writer would only report
+        // that none is eligible.
+        turn.check_focus_size(pool)?;
         if let Some(context) = focused_context {
-            turn.check_focus_size(pool)?;
             turn.fit_context(pool, context)?;
         } else if let Some(context) = crate::team::for_leader(
             pool,
@@ -293,7 +295,7 @@ impl Snapshot {
             self.resources
                 .iter()
                 .any(|id| pool.resources[id].input_limit() >= size),
-            "the complete focused message and fleet exceed the selected writers' context"
+            "the complete message and fleet exceed the selected writers' context"
         );
         Ok(())
     }
@@ -573,11 +575,16 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
         verifier: Map::new(),
     };
     let binding = snapshot.binding(id, opts.permissions.all_in, opts.permissions.live)?;
-    let authorize = || {
-        let selected = snapshot
-            .focused
-            .as_ref()
-            .context("missing focus snapshot")?;
+    // Shared notes need the operator's consent at every dispatch, as focus does.
+    let authorize = || -> Result<fs::File> {
+        let Some(selected) = &snapshot.focused else {
+            ensure!(
+                crate::team::sharing(pool, state)?,
+                "project sharing disabled since this turn was frozen"
+            );
+            let team = state.join("team").join(hash(pool)?);
+            return fs::File::open(team.join("team.lock")).context("cannot read team.lock");
+        };
         let focus = snapshot
             .request
             .focus
@@ -585,10 +592,8 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
             .context("missing focus reference")?;
         focus.recheck(pool, state, &snapshot.resources, selected, !opts.resume)
     };
-    let check = snapshot
-        .focused
-        .as_ref()
-        .map(|_| &authorize as &dyn Fn() -> Result<fs::File>);
+    let shared = snapshot.focused.is_some() || snapshot.fleet.get("project_context").is_some();
+    let check = shared.then_some(&authorize as &dyn Fn() -> Result<fs::File>);
     // A collector may have taken time. Recheck before choosing (live probes).
     if !opts.resume
         && let Some(check) = check
@@ -612,17 +617,11 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
                 && saved.input_sha256 == e.input_hash()?,
             "leader snapshot, pool or permissions changed"
         );
-        if matches!(saved.status.as_str(), "running" | "paused") {
-            if let Some(check) = check {
-                if saved.replies.is_empty() {
-                    check()?;
-                }
-            } else if snapshot.fleet.get("project_context").is_some() {
-                ensure!(
-                    crate::team::sharing(pool, state)?,
-                    "project sharing disabled since this turn was frozen"
-                );
-            }
+        if matches!(saved.status.as_str(), "running" | "paused")
+            && let Some(check) = check
+            && (snapshot.focused.is_none() || saved.replies.is_empty())
+        {
+            check()?;
         }
         if opts.permissions.all_in
             && matches!(saved.status.as_str(), "running" | "paused")

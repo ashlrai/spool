@@ -391,6 +391,32 @@ class Integrations(unittest.TestCase):
         if os.name != "nt":
             self.assertEqual(cli.call_args[0][2]["HOME"], home)
 
+    def test_cli_scratch_files_stay_in_the_private_directory(self):
+        captured = {}
+
+        def fake_run(command, cwd, env, deadline, found=None):
+            captured["cwd"] = cwd
+            captured["env"] = env
+            return b"not a supported command"
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "HOME": os.path.abspath(os.sep),
+                    "TMPDIR": PRIVATE,
+                    "TEMP": PRIVATE,
+                    "TMP": PRIVATE,
+                },
+            ),
+            patch("integrations.run_cli", side_effect=fake_run),
+        ):
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        for key in ("TMPDIR", "TEMP", "TMP"):
+            self.assertEqual(captured["env"][key], captured["cwd"])
+            self.assertNotIn(PRIVATE, captured["env"][key])
+
     @unittest.skipIf(os.name == "nt", "test executables use Unix shebangs")
     def test_isolated_stdin_invocation_with_fake_clis(self):
         with tempfile.TemporaryDirectory() as directory:

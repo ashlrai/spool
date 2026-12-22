@@ -239,15 +239,16 @@ pub fn validate(pool: &Pool) -> Result<()> {
                     && t.prefix == format!("claude-{}-", t.channel),
                 "a Claude channel must stay in one model family"
             );
-            if t.channel == "fable" {
-                ensure!(
-                    r.windows
-                        .iter()
-                        .chain(&pool.groups[&r.group].windows)
-                        .any(|w| w == "fable"),
-                    "Claude Fable requires a separate fable allowance"
-                );
-            }
+        }
+        // Any source whose prefix admits Fable could select it, whatever its name.
+        if t.prefix.starts_with("claude-fable-") || "claude-fable-".starts_with(&t.prefix) {
+            ensure!(
+                r.windows
+                    .iter()
+                    .chain(&pool.groups[&r.group].windows)
+                    .any(|w| w == "fable"),
+                "Claude Fable requires a separate fable allowance"
+            );
         }
     }
     Ok(())
@@ -379,9 +380,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             .follow
             .as_ref()
             .context("missing channel")?;
+        let current = cache
+            .candidate(track)
+            .context("No current candidate, run spool models --refresh and review the result")?;
         ensure!(
-            cache.candidate(track) == Some(expected.as_str()),
-            "Model changed, review the current candidate"
+            current == expected,
+            "Model changed, review the current candidate {current} and pass --expect-model {current}"
         );
     }
     if opts.qualify {

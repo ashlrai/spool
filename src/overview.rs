@@ -48,8 +48,13 @@ fn count(queue: &Value, key: &str) -> u64 {
 // aggregate counts, and a supervisor never starts from the status command.
 /// The part of a command that follows another, such as the model it names.
 fn argument(command: &[String], after: impl Fn(&str) -> bool) -> Option<&str> {
-    let at = command.iter().position(|a| after(a))?;
-    command.get(at + 1).map(String::as_str)
+    let end = command
+        .iter()
+        .position(|a| a == "--")
+        .unwrap_or(command.len());
+    let outer = &command[..end];
+    let at = outer.iter().position(|a| after(a))?;
+    outer.get(at + 1).map(String::as_str)
 }
 
 fn guidance(
@@ -119,17 +124,13 @@ pub fn cached(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
         pool,
         state,
         Options {
-            id: None,
             jobs: false,
-            table: false,
-            refresh: false,
-            recover_window: vec![],
-            rolling_return: vec![],
             permissions: Permissions {
                 all_in: permissions.all_in,
                 allow: permissions.allow.clone(),
                 live: false,
             },
+            ..Options::offline()
         },
     )
 }

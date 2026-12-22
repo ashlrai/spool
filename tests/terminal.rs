@@ -23,6 +23,7 @@ fn run(dir: &Path, terminal: bool, args: &[&str]) -> (i32, String) {
     if terminal {
         command.args(["-c", TERMINAL, spool]);
     }
+    command.env("XDG_CONFIG_HOME", dir.join("config"));
     let out = command.args(args).current_dir(dir).output().unwrap();
     let text = [out.stdout, out.stderr].concat();
     (out.status.code().unwrap(), String::from_utf8(text).unwrap())
@@ -56,6 +57,7 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     assert!(shown.starts_with("Spool"), "{shown}");
     let (_, shown) = run(true, &with(&["activity"]));
     assert!(shown.starts_with("Done lately\n  Agent"), "{shown}");
+    assert!(!shown.contains("Older runs"), "{shown}");
     let (code, shown) = run(true, &with(&["status", "nope"]));
     assert_eq!(
         (code, shown.as_str()),
@@ -224,6 +226,18 @@ fn two_wrong_letters_in_a_command_still_lead_to_the_closest_one() {
 }
 
 #[test]
+fn a_mistake_in_an_option_shows_an_example_of_that_option() {
+    let dir = tempfile::tempdir().unwrap();
+    // Many examples of other team commands come before the first with it.
+    let (code, shown) = run(dir.path(), false, &["team", "--expect-pool"]);
+    assert_eq!(code, 2, "{shown}");
+    let wrong = serde_json::from_str::<Value>(&shown).unwrap();
+    let example = "spool team --expect-pool=DIGEST promote --id ask \
+                   --mission mission.json --revision 1";
+    assert_eq!(wrong["example"], example, "{shown}");
+}
+
+#[test]
 fn fixed_routes_do_not_offer_all_in() {
     let dir = tempfile::tempdir().unwrap();
     for name in ["experiment", "cycle"] {
@@ -237,6 +251,29 @@ fn fixed_routes_do_not_offer_all_in() {
         assert_eq!(code, 2, "{shown}");
         assert!(!shown.contains("cannot open pool.json"), "{shown}");
     }
+}
+
+#[test]
+fn a_worker_cannot_be_switched_off_and_on_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let pool = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "pool"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        (code, serde_json::from_str::<Value>(&shown).unwrap())
+    };
+    let (code, before) = pool(&[]);
+    assert_eq!(code, 0, "{before}");
+    let workers = before["resources"].as_object().unwrap();
+    let id = workers.keys().next().unwrap().as_str();
+
+    let (code, shown) = pool(&["--off", id, "--on", id]);
+    assert_eq!(code, 2, "{shown}");
+    let expected = format!("cannot switch {id} both off and on");
+    assert_eq!(shown["error"], expected.as_str());
+    // A refused command changes nothing.
+    assert_eq!(pool(&[]).1["ledger"]["off"], before["ledger"]["off"]);
 }
 
 #[test]
@@ -265,6 +302,58 @@ fn a_reader_that_left_does_not_fail_the_command() {
         .unwrap();
     let error = String::from_utf8(done.stderr).unwrap();
     assert_eq!((done.status.code(), error.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn a_mistake_with_a_closed_error_stream_still_returns_the_error_code() {
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    drop(ours);
+    let done = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["statu"])
+        .stderr(std::os::fd::OwnedFd::from(theirs))
+        .output()
+        .unwrap();
+    assert_eq!(done.status.code(), Some(2));
+}
+
+#[test]
+fn activity_says_when_a_run_cannot_be_read_or_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), true, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let mut folders = vec![dir.path().to_path_buf()];
+    let mut runs = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path.file_name() == Some(std::ffi::OsStr::new("runs")) {
+                    runs.push(path.clone());
+                }
+                folders.push(path);
+            }
+        }
+    }
+    assert!(!runs.is_empty(), "the demo made no runs");
+    for folder in runs {
+        let bad = folder.join("bad");
+        fs::create_dir_all(&bad).unwrap();
+        fs::write(bad.join("record.json"), "{").unwrap();
+        // An older record that is larger than one scan may read.
+        let big = folder.join("big");
+        fs::create_dir_all(&big).unwrap();
+        let file = fs::File::create(big.join("record.json")).unwrap();
+        file.set_len(64 * 1024 * 1024 + 1).unwrap();
+        let older = std::time::SystemTime::now() - std::time::Duration::from_secs(1800);
+        file.set_modified(older).unwrap();
+    }
+    let pool = dir.path().join("demo").join("pool.json");
+    let pool = ["--pool", pool.to_str().unwrap()];
+    let with = |args: &[&'static str]| [&pool[..], args].concat();
+    let (code, shown) = run(dir.path(), true, &with(&["activity"]));
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains("Unreadable runs"), "{shown}");
+    assert!(shown.contains("Older runs"), "{shown}");
 }
 
 #[test]

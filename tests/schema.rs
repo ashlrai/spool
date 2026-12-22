@@ -40,6 +40,7 @@ fn pool_limits_match_worker_admission() {
             ("/$defs/Resource/properties/units/minimum", 1),
             ("/$defs/Resource/properties/context_bytes/minimum", 1),
             ("/$defs/Action/properties/readers/maxItems", 16),
+            ("/$defs/Resource/properties/apps/maxItems", 32),
         ],
     );
 }
@@ -327,6 +328,9 @@ fn rust_admits_maximum_names_host_and_text_but_rejects_overflow() {
         write(root, "mission.json", m);
         cli(root, &["queue", "inspect", "mission.json"], code);
     };
+    inspect(&m, 0);
+    // The schema counts characters, not bytes.
+    m["goal"] = json!(format!("é{}", "a".repeat(65535)));
     inspect(&m, 0);
     for (field, invalid) in [
         ("family", json!(format!("{key}x"))),

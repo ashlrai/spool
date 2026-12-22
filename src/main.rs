@@ -11,6 +11,7 @@ mod compute;
 mod engine;
 mod feedback;
 mod fleet;
+mod hands;
 mod health;
 mod help;
 mod init;
@@ -139,6 +140,8 @@ enum Command {
     Team(team::Options),
     /// Connect an MCP client to the team of this factory.
     Mcp(mcp::Options),
+    /// Let agents use the apps you list, in the background.
+    Hands(hands::Options),
     /// Follow agent events and track messages sent elsewhere.
     Bus(team::bus::Options),
     /// See how agents, accounts, computers and models fit together.
@@ -449,6 +452,11 @@ fn app(cli: Cli) -> Result<Value> {
     })?;
     ensure!(path.is_file(), "expected a pool file");
     let state = &path.parent().unwrap().join(".spool");
+    hands::ready(&path);
+    let cmd = match cmd {
+        Command::Hands(options) => return hands::run(options, &path, state),
+        other => other,
+    };
     match &cmd {
         Command::Patch { mission, id } => {
             // Name what was typed. A file inside the mission can be private.
@@ -546,7 +554,9 @@ fn app(cli: Cli) -> Result<Value> {
         return remote::run(action, state, &path);
     }
     if let Command::Activity(options) = cmd {
-        return activity::run(state, &options);
+        let mut report = activity::run(state, &options)?;
+        report["hands_stopped"] = json!(hands::stopped(&home()?)?);
+        return Ok(report);
     }
     if let Command::Words { action } = cmd {
         return words::run(action, state);
@@ -661,6 +671,10 @@ fn app(cli: Cli) -> Result<Value> {
                         .get(id)
                         .with_context(|| format!("unknown worker {id}"))?;
                     ensure!(!r.disabled, "{id} is disabled in the pool file");
+                    ensure!(
+                        !(off.contains(id) && on.contains(id)),
+                        "cannot switch {id} both off and on"
+                    );
                 }
                 std::fs::create_dir_all(state)?;
                 change(state, |l| {
@@ -846,6 +860,8 @@ fn serve() -> std::process::ExitCode {
     let queue = matches!(cli.command, Some(Command::Queue { .. }));
     // A paused improvement pass finished on purpose. It is not a failed job.
     let improve = matches!(cli.command, Some(Command::Improve { .. }));
+    // What an agent reads there has many lines, also when something went wrong.
+    let hands = matches!(cli.command, Some(Command::Hands(_)));
     let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
     let text: Option<fn(&Value) -> String> = match &mut cli.command {
         // These two can be asked for in a pipe too.
@@ -914,11 +930,13 @@ fn serve() -> std::process::ExitCode {
         }
         Err(err) => {
             use std::io::Write;
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "{}",
-                json!({"error":format!("{err:#}")})
-            );
+            let why = format!("{err:#}");
+            let why = if hands {
+                why.trim_end().into()
+            } else {
+                json!({"error":why}).to_string()
+            };
+            let _ = writeln!(std::io::stderr().lock(), "{why}");
             2.into()
         }
     }

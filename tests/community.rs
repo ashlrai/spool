@@ -500,6 +500,16 @@ fn printable_prompts_contain_only_the_public_case_and_replay_without_a_pool() {
 }
 
 #[test]
+fn weekly_challenge_titles_count_calls_for_b() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let list = cli(root, &["community", "list"]);
+    let rows = list["challenges"].as_array().unwrap();
+    let row = rows.iter().find(|c| c["id"] == "weekly-1").unwrap();
+    assert_eq!(row["title"], "Weekly plan · B gets 1");
+}
+
+#[test]
 fn covered_challenges_allow_offline_practice_but_never_generate_a_duplicate_patch() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -598,6 +608,25 @@ fn shared_hourly_budget_can_bind_before_the_writers_personal_limit() {
             assert_eq!(record["evidence"]["after"], json!([1, 3]));
         }
     }
+}
+
+#[test]
+fn unknown_challenge_points_to_the_list_of_ids() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let case = json!({"version":1,"challenge":"PRIVATE","values":[1,2,1,4]});
+    fs::write(root.join("case.json"), case.to_string()).unwrap();
+    let prompt = ["community", "prompt", "PRIVATE"];
+    let demo = ["community", "demo", "PRIVATE"];
+    let prepare = ["community", "prepare", "PRIVATE", "work"];
+    let check = ["community", "check", "case.json"];
+    for args in [&prompt[..], &demo[..], &prepare[..], &check[..]] {
+        assert_eq!(
+            refusal(root, args),
+            "unknown community challenge. Run `spool community list` to see the IDs."
+        );
+    }
+    assert!(!root.join("work").exists());
 }
 
 #[test]

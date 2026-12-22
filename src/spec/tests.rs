@@ -1,0 +1,189 @@
+use super::*;
+use serde_json::json;
+
+#[test]
+fn consistent_snapshot_and_export_paths() {
+    for path in [
+        "",
+        "/root",
+        "./name",
+        "x//y",
+        "x/",
+        "a/../b",
+        "a/./b",
+        "a/.GIT/data",
+    ] {
+        assert!(!source_path(path), "{path}");
+    }
+    assert!(source_path("a directory/日本語.rs"));
+}
+
+#[test]
+fn odd_names_stay_inside_their_folder() {
+    let names = ["src/a b/日本語.rs", ".github/x", "a.b-c_d"].map(String::from);
+    crate::odd::each(names.to_vec(), |raw| {
+        let name = String::from_utf8_lossy(raw);
+        let long = name.repeat(1 + 5000 / (1 + name.len()));
+        let short = compact(long.clone());
+        assert!(short.len() <= 4096 && long.starts_with(&short));
+        if ssh_alias(&name).is_ok() {
+            assert!(!name.starts_with('-') && !name.contains([' ', '/', '\n', '$', '\'']));
+        }
+        if !source_path(&name) {
+            assert!(identifier(&name).is_err());
+            return false;
+        }
+        assert!(!name.starts_with('/') && !name.ends_with('/'));
+        let odd = |part: &str| ["", ".", "..", ".git"].contains(&part);
+        assert!(!name.to_ascii_lowercase().split('/').any(odd));
+        true
+    });
+}
+
+#[test]
+fn odd_pools_are_refused_or_can_be_used() {
+    let pool = json!({
+        "version":1,"default":"solo","planner":["plan"],"check_inside":["box","{dir}"],
+        "windows":{
+            "week":{"kind":"periodic","limit":9,"seconds":604_800,"anchor":3},
+            "month":{"kind":"monthly","limit":9},
+            "roll":{"kind":"rolling","limit":9,"seconds":18_000},
+            "seen":{"kind":"observed","limit":9,"max_age_seconds":600},
+            "gift":{"kind":"expires","limit":9,"expires_at":2_000_000_000}
+        },
+        "collectors":{"meter":{"command":["read"],"windows":["seen"]}},
+        "groups":{
+            "here":{"slots":2,"limit":90,"billing":"local","windows":["week","month"]},
+            "far":{"slots":1,"limit":9,"billing":"credit","windows":["roll","gift"],
+                "expires_at":2_000_000_000}
+        },
+        "resources":{
+            "near":{"group":"here","command":["work","--model","a"],"env":["HOME"],
+                "units":1,"context_bytes":4096,"probe":true},
+            "away":{"group":"far","command":["work"],"host":"peer","units":2,
+                "context_bytes":4096,"capabilities":["gpu"]}
+        },
+        "actions":{
+            "solo":{"writer":"near"},
+            "pair":{"readers":["near"],"writer":"away","max_attempts":2}
+        }
+    });
+    crate::odd::each(vec![pool.to_string()], |raw| {
+        let Ok(pool) = serde_json::from_slice::<Pool>(raw) else {
+            return false;
+        };
+        if pool.validate().is_err() {
+            return false;
+        }
+        let saved = serde_json::to_vec(&pool).unwrap();
+        let again: Pool = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(hash(&again).unwrap(), digest(&saved));
+        // Every limit and time in it goes into a sum.
+        let at = 1_700_000_000;
+        let mut ledger = crate::store::Ledger::default();
+        for action in pool.actions.values() {
+            let keys: Vec<_> = action
+                .readers
+                .iter()
+                .chain([&action.writer])
+                .cloned()
+                .collect();
+            assert!(action.units(&pool) >= keys.len() as u64);
+            for _ in 0..2 {
+                let _ = ledger.stage_at(&pool, &keys, at);
+            }
+            ledger.pause_group(&pool, &action.writer, at);
+            ledger.usage.priority(&pool, &action.writer, at);
+        }
+        ledger.balances(&pool, at + 1_000_000);
+        true
+    });
+}
+
+#[test]
+fn a_worker_elsewhere_hears_what_its_command_may_not_have() {
+    let check = |command: &[&str], env: &[&str]| {
+        let pool = json!({
+            "version":1,"default":"solo",
+            "groups":{"far":{"slots":1,"limit":9,"billing":"local"}},
+            "resources":{"away":{"group":"far","command":command,"env":env,"host":"peer",
+                "units":1,"context_bytes":4096}},
+            "actions":{"solo":{"writer":"away"}}
+        });
+        let pool: Pool = serde_json::from_value(pool).unwrap();
+        pool.validate().map_err(|why| why.to_string())
+    };
+    let plain = ["/bin/python3", "a_b.py", "--of=a:1.2+c"];
+    assert_eq!(check(&plain, &[]), Ok(()));
+    for (word, odd) in [("~/worker.py", "\"~\""), ("a b", "\" \""), ("", "\"\"")] {
+        let why = check(&["/bin/python3", word], &[]).unwrap_err();
+        assert!(why.starts_with("away works on peer, "), "{why}");
+        assert!(why.ends_with(&format!(", not {odd}")), "{why}");
+    }
+    let why = check(&plain, &["HOME"]).unwrap_err();
+    assert!(
+        why.starts_with("away works on peer, ") && why.contains("env"),
+        "{why}"
+    );
+}
+
+#[test]
+fn odd_missions_are_refused_or_name_files_that_are_there() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("src/a b")).unwrap();
+    for name in ["src/a b/c.rs", "src/d.rs", "check"] {
+        fs::write(dir.path().join(name), "text").unwrap();
+    }
+    let base = dir.path().canonicalize().unwrap();
+    let mission = json!({
+        "version":1,"family":"fix","goal":"Fix it.","root":"src",
+        "files":["a b/c.rs","d.rs"],"writable":["d.rs"],
+        "verify":["test","-f","d.rs"],"verify_files":["check"],
+        "guards":[{"verify":["true"],"timeout_ms":1000}],
+        "verify_hints":{"near":"Look closer."},"verify_failure_line":"no",
+        "budget":2,"timeout_ms":1000,"attempts":2,"requires":["gpu"],"allow_resources":["near"]
+    });
+    crate::odd::each(vec![mission.to_string()], move |raw| {
+        let _keep = &dir;
+        let Ok(mission) = serde_json::from_slice::<Mission>(raw) else {
+            return false;
+        };
+        let Ok(files) = mission.snapshot(&base) else {
+            return false;
+        };
+        assert!(mission.writable.iter().all(|name| files.contains_key(name)));
+        assert!(
+            files
+                .iter()
+                .all(|(name, text)| source_path(name) && text == "text")
+        );
+        let _ = mission.verifier(&base);
+        InputSizes::minimum(&mission, &files).unwrap();
+        true
+    });
+}
+
+#[test]
+fn no_windows_devices_streams_or_ambiguous_names() {
+    for name in [
+        "aux",
+        "CON.txt",
+        "NuL .file",
+        "COM1",
+        "lpt¹.txt",
+        "PRN",
+        "COM3.",
+        "CONOUT$",
+        "file:alt",
+        "a\\..\\b",
+        "name ",
+        "name.",
+        "quote\"",
+        "a\tb",
+    ] {
+        assert!(!windows_component(name), "{name}");
+    }
+    for name in [".gitignore", "COM10.rs", "side-by-side", "nulled", "z ü.rs"] {
+        assert!(windows_component(name), "{name}");
+    }
+}

@@ -72,7 +72,9 @@ Some tests are left out, because they need a download: training with the
 [weights](training/README.md), SSH to test servers on your own computer with
 `uv run --script tests/ssh_loopback.py` and `tests/fleet_loopback.py`, and the
 browser extension with `tests/chromium_bridge.py`, where `CHROME_FOR_TESTING`
-holds the path of that browser.
+holds the path of that browser. On a Mac with [the permission for
+it](docs/hands.md#allow-it), `cargo test --locked --test hands -- --ignored` builds
+a small app and uses it out of sight.
 
 A new behavior needs a test that fails without it. Tests use no network, no real
 account and nothing outside a temporary folder. If a new check is not covered by
@@ -101,6 +103,7 @@ the files that decide whether a change is right.
 | Reservations and recovery | `src/store.rs` |
 | Process limits and cleanup | `src/transport.rs` |
 | Learning and comparison | `src/lab.rs`, `training/` |
+| Desktop apps for agents | `src/hands.rs`, `src/hands/`, `tests/hands.rs` |
 | New provider | `adapters/worker.py`, `adapters/test_worker.py` |
 
 `python3 bench/history.py target/release/spool FOLDER` fills a new factory with

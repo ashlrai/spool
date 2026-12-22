@@ -200,6 +200,36 @@ fn mixed_one_shot_rotates_shares_backlog_and_deduplicates_across_ids() {
 }
 
 #[test]
+fn identical_clean_inputs_are_checked_once_across_feeds() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.profile("two", &["b", "a"], 2);
+    d.profile("other", &["a"], 2);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(d.0.path().join("other.mission")).unwrap()).unwrap();
+    mission["goal"] = json!("A different goal.");
+    d.write("other.mission", &mission.to_string());
+    d.write("a", "good");
+    d.write("b", "good");
+    let result = d.queue(&[
+        "work",
+        "--feed",
+        "one=one",
+        "--feed",
+        "two=two",
+        "--feed",
+        "other=other",
+    ]);
+    assert_eq!(result["feeds"]["one"]["counts"], json!({"clean":1}));
+    assert_eq!(result["feeds"]["two"]["counts"], json!({"clean":2}));
+    assert_eq!(result["feeds"]["other"]["counts"], json!({"clean":1}));
+    // One shared check, plus one for the mission that differs.
+    assert_eq!(d.checks("a"), 2);
+    assert_eq!(d.checks("b"), 1);
+    assert!(!d.exists("calls"));
+}
+
+#[test]
 fn timed_feeds_rotate_on_release_without_waiting_an_hour_and_respect_pause() {
     let d = Fixture::new();
     d.profile("broken", &["noisy"], 1);

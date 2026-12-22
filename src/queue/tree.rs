@@ -55,6 +55,10 @@ impl Tree {
                 None,
             )?;
             let dir = tree.dir.to_str().context("expected a UTF-8 path")?;
+            // Git still knows a worktree whose folder is gone, and would refuse
+            // to add it again. One that is there without its `.git` stays.
+            let gone = ["worktree", "remove", "--force", dir];
+            transport::project_git(repo, &gone, &[], None)?;
             let args = if known.success {
                 vec!["worktree", "add", dir, branch]
             } else {
@@ -69,6 +73,13 @@ impl Tree {
             tree.text(&["symbolic-ref", "--short", "HEAD"])? == branch,
             "Spool's own worktree is on another branch"
         );
+        // Git leaves this behind when it is interrupted, and then refuses to
+        // go on. Nobody else works here, so it is not in use.
+        let left = tree.text(&["rev-parse", "--git-path", "index.lock"])?;
+        let left = tree.dir.join(left);
+        if left.exists() {
+            fs::remove_file(&left).with_context(|| format!("cannot remove {}", left.display()))?;
+        }
         tree.text(&["reset", "--hard", "HEAD"])?;
         Ok(tree)
     }

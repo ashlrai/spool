@@ -2,7 +2,7 @@ mod handoff;
 mod refresh;
 
 use crate::{
-    feedback, health,
+    feedback, hands, health,
     outcomes::Costs,
     pace,
     queue::{Queue, notes::Note},
@@ -805,9 +805,22 @@ impl Engine<'_> {
         })
     }
 
-    fn call(&self, id: &str, input: &[u8], role: &str, steps: crate::PathBuf) -> Result<Outcome> {
+    fn call(
+        &self,
+        run: &str,
+        id: &str,
+        input: &[u8],
+        role: &str,
+        steps: crate::PathBuf,
+    ) -> Result<Outcome> {
         let r = &self.pool.resources[id];
-        let out = worker(r, Some((input, self.mission.timeout_ms)), Some(steps))?;
+        let hands = hands::offer(self.pool, id, run)?;
+        let out = worker(
+            r,
+            Some((input, self.mission.timeout_ms)),
+            Some(steps),
+            hands,
+        )?;
         // Only an explicit protocol receipt from a stopped adapter may
         // trigger a handoff. A model string, exit code or timeout alone
         // cannot prove that the previous worker stopped.
@@ -906,6 +919,12 @@ impl Engine<'_> {
         let required = || keys.iter().chain(projected_writer);
         if self.permissions.live {
             attempt.recheck()?;
+            // A probe starts a program, maybe on another computer. Do not ask
+            // a worker whose account cannot take the call anyway.
+            if !self.permissions.all_in {
+                let mut ledger = Ledger::load(self.state)?;
+                stage_dispatch(&mut ledger, self.pool, keys, projected_writer, now())?;
+            }
         }
         let observations = health::inspect(
             self.pool,
@@ -1004,6 +1023,7 @@ impl Engine<'_> {
         rec.event(dir, "dispatch", detail)?;
         let event = rec.events.len() - 1;
         let start = Instant::now();
+        let run = &rec.id;
         let results = thread::scope(|scope| {
             let jobs: Vec<_> = keys
                 .iter()
@@ -1012,7 +1032,7 @@ impl Engine<'_> {
                         // Time each call separately, including parallel readers.
                         let started = Instant::now();
                         let steps = crate::trace::path(dir, event, key);
-                        let result = self.call(key, input, role, steps);
+                        let result = self.call(run, key, input, role, steps);
                         (result, started.elapsed().as_millis())
                     })
                 })

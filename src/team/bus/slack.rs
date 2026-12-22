@@ -351,6 +351,16 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let Ok(_lease) = crate::upkeep::using_tools(&state) else {
         return Ok(hold("local_hold"));
     };
+    // A claimed message can never be posted again. Do not start an
+    // interpreter only to learn that from the same ledger.
+    if matches!(opts.action, Action::Post(_))
+        && load(pool, &state)
+            .ok()
+            .flatten()
+            .is_some_and(|t| t.bus.outgoing(&opts.id))
+    {
+        return Ok(hold("local_hold"));
+    }
     Ok(invoke(path, scope, &opts.id, &args, &token)
         .and_then(|out| accepted(pool, &state, &opts, scope, out))
         .unwrap_or_else(|| hold("unavailable")))

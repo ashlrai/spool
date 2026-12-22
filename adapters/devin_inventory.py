@@ -154,12 +154,15 @@ def channels(data, preview=None):
 
 def inventory(included_only=False):
     home = os.getenv("HOME") or os.getenv("USERPROFILE")
-    path = os.getenv("PATH", os.defpath)
     require(home and Path(home).is_absolute())
+    entries = [
+        entry
+        for entry in os.getenv("PATH", os.defpath).split(os.pathsep)
+        if entry and Path(entry).is_absolute()
+    ]
     if os.name != "nt":
-        path = os.pathsep.join(
-            (str(Path(home) / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", path)
-        )
+        entries = [str(Path(home) / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", *entries]
+    path = os.pathsep.join(entries)
     env = {"HOME": home, "PATH": path, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
     if os.name == "nt":
         env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])

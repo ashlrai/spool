@@ -133,21 +133,37 @@ impl Snapshot for Catalog {
 pub(super) struct Scan {
     pub catalog: Option<Catalog>,
     pub failed: bool,
+    pub cache_failed: bool,
 }
 pub(super) fn scan(pool: &Pool, state: &Path, hosts: &[String], online: bool) -> Map<Scan> {
     fleet::parallel(hosts, |host| {
         let cached = || Catalog::cached(state, pool, host);
-        let result = if online {
-            fleet::invoke_script::<Catalog>(pool, host, SCRIPT, &[], 25_000).and_then(|row| {
-                row.store(state, pool, host)?;
-                Ok(Some(row))
-            })
+        if online {
+            match fleet::invoke_script::<Catalog>(pool, host, SCRIPT, &[], 25_000) {
+                Ok(row) => {
+                    let cache_failed = row.store(state, pool, host).is_err();
+                    Scan {
+                        catalog: Some(row),
+                        failed: false,
+                        cache_failed,
+                    }
+                }
+                Err(_) => Scan {
+                    catalog: cached().ok().flatten(),
+                    failed: true,
+                    cache_failed: false,
+                },
+            }
         } else {
-            cached()
-        };
-        let failed = result.is_err();
-        let catalog = result.unwrap_or_else(|_| cached().ok().flatten());
-        Scan { catalog, failed }
+            let result = cached();
+            let failed = result.is_err();
+            let catalog = result.ok().flatten();
+            Scan {
+                catalog,
+                failed,
+                cache_failed: false,
+            }
+        }
     })
 }
 

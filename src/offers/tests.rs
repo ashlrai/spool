@@ -249,6 +249,21 @@ fn different_pool_and_unconfirmed_press_never_unlock_credit() {
 }
 
 #[test]
+fn changed_pool_does_not_present_a_claimed_offer_as_fresh() {
+    let (mut p, mut l) = claimed();
+    let (_, _, mut view) = fixture();
+    p.groups.get_mut("claude").unwrap().limit += 1;
+    view.observed_at = 140;
+    let e = decide(&p, &mut l, &view, 140, true).unwrap();
+    assert_eq!(e.state(140), "review");
+    assert!(!e.unspent());
+    assert_eq!(e.hold("claude", 140), Some(221));
+    l.claude_offer = Some(e);
+    assert_eq!(poll(&p, &mut l, WEEK, 10000, 150), 20);
+    assert_eq!(poll(&p, &mut l, WEEK, 10000, 180), 20);
+}
+
+#[test]
 fn expired_weekly_does_not_hide_an_active_boost() {
     let (p, mut l, mut view) = fixture();
     view.weekly_expires_at = Some(500);

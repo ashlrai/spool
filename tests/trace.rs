@@ -400,6 +400,41 @@ fn the_next_agent_on_the_same_files_hears_what_it_cost_last_time() {
     assert_eq!(f.goals()[2], "Fix it.");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_note_reads_the_steps_of_a_call_once() {
+    use std::io::Write;
+    let f = Factory::new();
+    fs::write(f.root().join("answer"), "wrong\n").unwrap();
+    f.steps(&[step(1, "testing", 0, 0, json!({}))]);
+    f.work("app", "one");
+    let kept = f.root().join(".spool/runs/q-one/steps/2-ann.jsonl");
+    let next = f.root().join("next");
+    let pipe = |path: &Path| {
+        let made = Command::new("mkfifo").arg(path).status().unwrap();
+        assert!(made.success());
+    };
+    fs::remove_file(&kept).unwrap();
+    pipe(&kept);
+    std::thread::spawn(move || {
+        for read in 1..=9 {
+            // This opens when somebody reads. The next read gets its own pipe.
+            let mut to = fs::File::create(&kept).unwrap();
+            pipe(&next);
+            fs::rename(&next, &kept).unwrap();
+            let more = json!({"target":format!("read {read}"),"failed":true});
+            let first = step(1, "testing", 0, 20_000, more.clone());
+            let again = step(2, "testing", 20_000, 40_000, more);
+            to.write_all(format!("{first}\n{again}\n").as_bytes())
+                .unwrap();
+        }
+    });
+    f.work("app", "two");
+    let note = &f.goals()[1];
+    let reads = (1..=9).filter(|n| note.contains(&format!("\"read {n}\"")));
+    assert_eq!(reads.count(), 1, "{note}");
+}
+
 #[test]
 fn a_note_never_costs_a_job_its_agent() {
     let f = Factory::new();

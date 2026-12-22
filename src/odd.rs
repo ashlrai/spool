@@ -66,7 +66,7 @@ impl Odd {
             return text;
         }
         text.extend(self.pick(valid).bytes());
-        for _ in 0..=self.below(2) {
+        for _ in 0..=self.below(3) {
             let other = self.pick(valid);
             self.change(&mut text, other.as_bytes());
         }

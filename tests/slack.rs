@@ -283,6 +283,8 @@ def audit(event, args):
 sys.addaudithook(audit)
 base = Path(__file__).parent
 mode = (base/'mode').read_text()
+with (base/'starts').open('a') as log:
+    log.write('start\n')
 assert sys.argv[1:7] == ['-I','-S','-B','-X','utf8','-c']
 assert all(k not in os.environ for k in ('PYTHONPATH','SLACK_BOT_TOKEN','TEST_APPROVED'))
 assert sys.stdin.buffer.read() == b''
@@ -767,6 +769,20 @@ sys.exit(fixture['main']())
         let scan = f.call("replies", "ok", 0);
         assert_eq!(scan["imported"], 1);
         assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
+    }
+
+    #[test]
+    fn a_claimed_message_is_held_without_starting_the_adapter_again() {
+        for (mode, code) in [("ok", 0), ("lost", 1)] {
+            let f = Fixture::simulated();
+            f.call(&f.post(), mode, code);
+            for _ in 0..3 {
+                assert_eq!(f.call(&f.post(), "ok", 1), hold("local_hold"));
+            }
+            let starts = fs::read_to_string(f.root.path().join("runtime/starts")).unwrap();
+            assert_eq!(starts.lines().count(), 1);
+            assert_eq!(f.attempts(), 1);
+        }
     }
 
     #[test]

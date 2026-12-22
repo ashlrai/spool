@@ -407,6 +407,7 @@ impl Usage {
         at: u64,
         settled: bool,
     ) -> Result<()> {
+        const CENTURY: u64 = 36_525 * 86_400;
         let Reading {
             remaining_bps,
             reset_at,
@@ -426,6 +427,8 @@ impl Usage {
             at - observed_at < max_age_seconds && at < reset_at,
             "stale observation for {id}"
         );
+        // A reset in milliseconds would hold this window for every later job.
+        ensure!(reset_at - at <= CENTURY, "implausible reset for {id}");
         // Debits end at the provider reset. A later reading may therefore
         // start a period with a changed limit or sample lifetime.
         let schedule = match self.0.get(id) {

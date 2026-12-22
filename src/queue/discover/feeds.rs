@@ -107,6 +107,22 @@ pub(in crate::queue) fn prepare<'a>(
     Ok(feeds)
 }
 
+// Identical inputs need one verdict. The job ID binds the mission, sources,
+// verifier and pool, so a differing sibling still runs its own check.
+fn share_clean(feeds: &mut [Prepared<'_>], from: usize, index: usize, job: &str) -> Result<()> {
+    let paths = feeds[from].template.targets[index].paths().to_owned();
+    for peer in feeds.iter_mut() {
+        for i in 0..peer.template.targets.len() {
+            if peer.template.targets[i].paths() == paths.as_slice()
+                && format!("find-{}", hash(&peer.template.snapshot(i)?.identity)?) == job
+            {
+                peer.scanner.clean.insert(i, job.to_owned());
+            }
+        }
+    }
+    Ok(())
+}
+
 // Give every profile one publication before any profile gets a second.
 // On a tight backlog the next pass starts after the last successful grant.
 fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
@@ -114,7 +130,7 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
     loop {
         let mut published = false;
         for i in 0..feeds.len() {
-            let feed = &mut feeds[i];
+            let mut feed = &mut feeds[i];
             if !feed.ready {
                 continue;
             }
@@ -123,10 +139,18 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
                     break;
                 }
                 let index = feed.items.len();
+                let known = feed.scanner.clean.get(&index).cloned();
                 let mut item = feed.scanner.inspect(&feed.template, index, &mut feed.cap)?;
                 item["target"] = json!(index + 1);
                 let queued = item["state"] == "queued";
                 feed.items.push(item);
+                let clean = feed.scanner.clean.get(&index).cloned();
+                if clean != known
+                    && let Some(job) = clean
+                {
+                    share_clean(feeds, i, index, &job)?;
+                    feed = &mut feeds[i];
+                }
                 if queued {
                     published = true;
                     next = i + 1;

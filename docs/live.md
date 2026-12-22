@@ -5,6 +5,8 @@ each agent did in the last hour, and how it ended.
 
 - At the top, each open call has a card with a timer. **Steer** opens the job, where you
   can send it a [note](queue.md#steer-a-job-with-a-note). Home shows the same cards.
+- A line above the cards names the [Mac apps](hands.md) that agents use, with a button
+  that stops it for all of them, in every project.
 - **The timeline** has a row for each agent and reaches back up to a day. A solid bar
   passed its check, a hatched one failed it, a pale one ended without a change. A line
   between two bars means that another agent took over.
@@ -53,8 +55,9 @@ This lists every call that is still open, and the last 20 that ended in that tim
 
 A program gets JSON, with an entry for each call: worker, role, start, end and
 `outcome`. `marks` says whether the check `passed` or `failed`. There are never goals,
-code or replies in it, so a dashboard or another agent may read it. The steps of a job's
-calls are in its log:
+code or replies in it, so a dashboard or another agent may read it. `hands` names the
+last Mac app that a run used, and `hands_stopped` is true while you allow none. The steps
+of a job's calls are in its log:
 
 ```sh
 spool trace q-JOB | jq -c 'select(.event == "dispatch") | .calls[]'

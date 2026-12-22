@@ -307,12 +307,11 @@ impl Producer<'_> {
         let opts = self.opts;
         let priority = suite.plan.priority;
         let budget = u64::from(suite.plan.budget);
-        let proceed = || {
-            if opts.enqueue {
-                self.admission(deadline)
-            } else {
-                Ok(true)
-            }
+        // Only a registered plan can be deferred between checks.
+        let classify = |files: &Map<String>| {
+            suite.classify(queue, self.pool, files, || {
+                Ok(!opts.enqueue || self.admission(deadline)?)
+            })
         };
         let deferred = || json!({"status":"ready"});
         let mut checked = false;
@@ -320,7 +319,7 @@ impl Producer<'_> {
             read(&self.checkpoint)?
         } else {
             ensure!(!opts.patch, "no completed plan");
-            let Some(baseline) = suite.classify(queue, self.pool, &suite.files, proceed)? else {
+            let Some(baseline) = classify(&suite.files)? else {
                 return Ok(deferred());
             };
             checked = true;
@@ -358,7 +357,7 @@ impl Producer<'_> {
             );
             if e.status == Status::Verified {
                 let after = candidate(queue, &e, &job)?;
-                let Some(passing) = suite.classify(queue, self.pool, &after, proceed)? else {
+                let Some(passing) = classify(&after)? else {
                     return Ok(deferred());
                 };
                 monotone(history.passing(), &passing, target, suite.missions.len())?;
@@ -405,7 +404,7 @@ impl Producer<'_> {
             spent == budget || minimum.is_none_or(|units| units > limit)
         });
         if !checked && history.pending.is_none() && !blocked {
-            let Some(passing) = suite.classify(queue, self.pool, &files, proceed)? else {
+            let Some(passing) = classify(&files)? else {
                 return Ok(deferred());
             };
             ensure!(passing == *history.passing(), "check results changed");

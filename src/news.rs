@@ -297,7 +297,8 @@ impl News {
                     row.id,
                     Entry {
                         source: id.clone(),
-                        title: row.title,
+                        // Copied into goals later, where no reader's check applies.
+                        title: row.title.chars().filter(|c| !hidden(*c)).collect(),
                         at: row.at,
                         url: row.url,
                         text: wanted.then_some(row.text),
@@ -452,13 +453,23 @@ struct Pick {
     spool: bool,
 }
 
-/// The whole of what a reader can say. A link or a control character has no
+/// Characters a person can't see, but an agent given the finding would read.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || "\u{ad}\u{61c}\u{180e}\u{feff}".contains(c)
+        || ('\u{200b}'..='\u{200f}').contains(&c)
+        || ('\u{2028}'..='\u{202e}').contains(&c)
+        || ('\u{2060}'..='\u{206f}').contains(&c)
+        || ('\u{e0000}'..='\u{e0fff}').contains(&c)
+}
+
+/// The whole of what a reader can say. A link or a hidden character has no
 /// use here, and is how a page would try to reach the person reading this.
 fn picks(raw: &[u8], changes: usize) -> Option<Vec<Pick>> {
     let line = |s: &str, max: usize| {
         !s.trim().is_empty()
             && s.chars().count() <= max
-            && !s.chars().any(char::is_control)
+            && !s.chars().any(hidden)
             && !["://", "www.", "]("].iter().any(|bad| s.contains(bad))
     };
     let picked = transport::object::<Picked>(raw)?.findings;

@@ -20,6 +20,7 @@ case "$*" in
     [ -e "$SPOOL_FAKE/killed" ] && kill -9 $$
     printf 'Welcome to the \377 peer\n'
     [ -e "$SPOOL_FAKE/plain" ] && exit 1
+    [ -e "$SPOOL_FAKE/posing" ] && echo held && exit 1
     PATH="$SPOOL_FAKE/linux:$PATH" sh -c "$*"
     touch "$SPOOL_FAKE/released";;
   *) exec sh -c "$*";;
@@ -32,8 +33,8 @@ echo "$1" >> "$SPOOL_FAKE/asked"
 case "$1" in *lid*) exit 1;; esac
 [ -e "$SPOOL_FAKE/strict" ] && exit 1
 touch "$SPOOL_FAKE/holding"
-# With the banner and "held" this is exactly as much as Spool reads of it.
-head -c 65508 /dev/zero; echo
+# With the banner and "spool held" this is exactly as much as Spool reads of it.
+head -c 65502 /dev/zero; echo
 while [ "$1" != /bin/sh ]; do shift; done
 exec "$@"
 "#;
@@ -238,6 +239,8 @@ fn a_peer_that_cannot_stay_awake_is_reported_and_still_works() {
         ("down", "unreachable"),
         ("killed", "unreachable"),
         ("plain", "unsupported"),
+        // Its banner says "held", but no holder ever ran.
+        ("posing", "unsupported"),
         ("strict", "refused"),
     ] {
         let shift = Shift::new();
