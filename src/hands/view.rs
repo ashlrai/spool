@@ -477,7 +477,7 @@ impl View {
         // does not, because each text in it can be a choice of its own. Nor does
         // a field, because that text is what somebody typed.
         let mut told = vec![part.name.clone(), part.value.clone().unwrap_or_default()];
-        let list = ["List", "Table", "Outline", "Menu", "TabGroup"].contains(&part.role.as_str());
+        let list = part.lists() || ["Menu", "TabGroup"].contains(&part.role.as_str());
         let holds = list || part.takes_text();
         if part.name.is_empty() && !holds && (part.role == "Row" || part.usable()) {
             told.clear();

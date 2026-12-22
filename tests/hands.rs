@@ -274,6 +274,37 @@ fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
     assert!(view.matching("Absent").is_empty());
 }
 
+#[test]
+fn a_list_that_can_be_pressed_keeps_each_of_its_texts() {
+    let text = |value: &str| view::Part {
+        role: "StaticText".into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    for role in ["Grid", "OpaqueProviderGroup"] {
+        let entries = view::Part {
+            role: role.into(),
+            does: vec!["Press".into()],
+            kids: vec![text("Small"), text("Large")],
+            ..Default::default()
+        };
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids: vec![entries],
+            ..Default::default()
+        };
+        let look = view::Look {
+            windows: vec![window],
+            ..Default::default()
+        };
+        let shown = view::View::new(look, 200).show(None);
+        for line in ["text \"Small\"\n", "text \"Large\"\n"] {
+            assert!(shown.contains(line), "{role}: {shown}");
+        }
+    }
+}
+
 /// A window with a field, a password, a popup, a button, a text, a page and a list
 /// that is longer than what one look reads.
 #[cfg(target_os = "macos")]
