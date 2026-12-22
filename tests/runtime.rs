@@ -162,6 +162,31 @@ fn uncertain_work_stays_charged_without_replay() {
 }
 
 #[test]
+fn uncertain_dispatch_says_how_to_settle() {
+    let mut p = Project::new();
+    p.pool["resources"]["a"]["command"] =
+        json!(["printf", "%s", r#"{"brief":"x","edits":{"other":"new"}}"#]);
+    let failed = p.run(2);
+    let error = failed["error"].as_str().unwrap();
+    assert!(error.contains("dispatch outcome uncertain"), "{error}");
+    assert!(
+        error.contains("spool settle test --workers-stopped"),
+        "{error}"
+    );
+    let resume = parse(&p.out(&["resume", "m.json", "--id", "test"], 2).stderr);
+    let resume_error = resume["error"].as_str().unwrap();
+    assert!(
+        resume_error.contains("unresolved dispatch"),
+        "{resume_error}"
+    );
+    assert!(
+        resume_error.contains("spool settle test --workers-stopped"),
+        "{resume_error}"
+    );
+    assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
+}
+
+#[test]
 fn retry_uses_feedback_and_cannot_overdraw() {
     let mut p = Project::new();
     p.mission["attempts"] = json!(2);
