@@ -21,6 +21,11 @@ def require(ok):
         raise ValueError()
 
 
+class Drift(ValueError):
+    def __init__(self, kind):
+        self.kind = kind
+
+
 def event(name, **fields):
     print(json.dumps(dict(version=1, event=name, **fields), separators=(",", ":")), flush=True)
 
@@ -67,27 +72,33 @@ class Pins:
         # Missions often list the same sources. Share their fingerprints to read each edit once.
         self.cache = {}
 
-    def pin(self, path):
+    def pin(self, path, kind="input"):
         if path in self.files:
             return self.files[path][0]
         target = path.resolve(strict=True)
-        self.files[path] = (target, *fingerprint(target))
+        self.files[path] = (target, *fingerprint(target), kind)
         return target
 
     def check(self):
         for path, root in self.roots.items():
-            require(path.resolve(strict=True) == root and root.is_dir())
-        for path, (target, before, digest) in self.files.items():
-            require(path.resolve(strict=True) == target)
-            if stamp(target) != before:
-                now, current = fingerprint(target)
-                require(digest == current)
-                self.files[path] = (target, now, digest)
+            try:
+                require(path.resolve(strict=True) == root and root.is_dir())
+            except (OSError, ValueError, RuntimeError):
+                raise Drift("source_root") from None
+        for path, (target, before, digest, kind) in self.files.items():
+            try:
+                require(path.resolve(strict=True) == target)
+                if stamp(target) != before:
+                    now, current = fingerprint(target)
+                    require(digest == current)
+                    self.files[path] = (target, now, digest, kind)
+            except (OSError, ValueError, RuntimeError):
+                raise Drift(kind) from None
 
 
 class Mission:
     def __init__(self, path, pins):
-        self.path = pins.pin(path)
+        self.path = pins.pin(path, "mission")
         require(self.path.stat().st_size <= MAX)
         spec = decode(self.path.read_bytes())
         root = self.path.parent / spec["root"]
@@ -95,7 +106,7 @@ class Mission:
         checks = spec.get("verify_files", [])
         require(isinstance(checks, list))
         for check in checks:
-            pins.pin(self.path.parent / check)
+            pins.pin(self.path.parent / check, "verify_file")
         files = spec["files"]
         require(isinstance(files, list) and 1 <= len(files) <= 512)
         self.sources = []
@@ -210,7 +221,7 @@ def main():
     app = cli.parse_args()
     require(0.01 <= app.interval <= 3600)
     pins = Pins()
-    app.spool, app.pool = pins.pin(app.spool), pins.pin(app.pool)
+    app.spool, app.pool = pins.pin(app.spool, "spool"), pins.pin(app.pool, "pool")
     missions = [Mission(path, pins) for path in app.mission]
     require(len({m.path for m in missions}) == len(missions))
     while True:
@@ -233,6 +244,14 @@ if __name__ == "__main__":
             sys.exit(main())
         except BrokenPipeError:
             raise
+        except Drift as error:
+            event(
+                "refused",
+                reason="trusted_input_changed",
+                component=error.kind,
+                action="review or revert the change, then restart watch",
+            )
+            sys.exit(2)
         except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError):
             # Configuration, child diagnostics and parser errors can include private source or paths.
             event("refused")
