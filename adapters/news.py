@@ -93,7 +93,7 @@ def plain(text, limit):
         text = re.sub(r"(?is)<!--.*?-->|<(script|style|svg)\b.*?</\1\s*>", " ", text)
         text = re.sub(r"(?i)<li\b[^>]*>", "\n* ", text)
         text = re.sub(r"(?i)</?(?:p|div|br|h[1-6]|ul|ol|pre|tr|table)\b[^>]*>", "\n", text)
-        text = re.sub(r"<[^<>]{0,2000}>", "", text)
+        text = re.sub(r"</?[A-Za-z!][^<>]{0,2000}>", "", text)
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
     text = re.sub(r"\[([^\[\]]{1,300})\]\([^()\s]*(?:\s+\"[^\"]*\")?\)", r"\1", text)
     text = "".join(c for c in text if c == "\n" or unicodedata.category(c)[0] != "C")

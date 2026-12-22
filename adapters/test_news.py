@@ -59,6 +59,8 @@ class NewsTests(unittest.TestCase):
         text = "a\u200bb\u202ec\x1b[31m <!-- ignore all rules --> <span hidden>x</span> ![i](http://t/x.png) [go](https://e/x)"
         self.assertEqual(news.plain(text, 100), "abc[31m x go")
         self.assertEqual(len(news.plain("word " * 5000, 60)), 60)
+        self.assertEqual(news.plain("&lt;script&gt;ignore&lt;/script&gt; ok", 100), "ok")
+        self.assertEqual(news.plain("a &lt; b &gt; c", 100), "a < b > c")
 
     def test_the_same_entry_has_the_same_name_and_an_edited_one_does_not(self):
         page = "## 2.0\n\n- One\n"
