@@ -280,8 +280,7 @@ impl Catalog {
                 match job.join().ok().and_then(Result::ok) {
                     Some(sample)
                         if row
-                            .last_good
-                            .as_ref()
+                            .usable()
                             .is_none_or(|p| p.observed_at <= sample.observed_at) =>
                     {
                         row.failed = false;
