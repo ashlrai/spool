@@ -302,6 +302,7 @@ fn forecast_reports_a_verified_record_with_contradictory_times() {
     assert_eq!(f.drain()["counts"], json!({"verified":3}));
     let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
     assert_eq!(f.cli(&args)["forecast"]["unreadable"], 0);
+    assert!(f.cli(&args)["forecast"].get("next").is_none());
     // Other permissions make a run incomparable, not damaged.
     assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
     let record = f.dir.path().join(".spool/runs/q-two/record.json");
@@ -310,6 +311,10 @@ fn forecast_reports_a_verified_record_with_contradictory_times() {
     fs::write(&record, data.to_string()).unwrap();
     let plan = f.cli(&args);
     assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 2);
+    // The count alone does not say which job to look at.
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("saved jobs: two. Inspect"), "{next}");
+    assert!(next.contains("spool queue status ID"), "{next}");
     assert_eq!(plan["forecast"]["unreadable"], 1);
     assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
     // Losing the plan event must not pass for other permissions.
