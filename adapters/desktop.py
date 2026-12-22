@@ -156,7 +156,11 @@ def main(argv):
             elif argv[3] == "--stdin":
                 raw = sys.stdin.buffer.read(MAX_BYTES + 1)
                 require(len(raw) <= MAX_BYTES)
-                data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+                try:
+                    data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    message = "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
+                    raise
                 result = normalize(data, plan, int(time.time()))
             elif argv[3] == "--unavailable":
                 result = {
