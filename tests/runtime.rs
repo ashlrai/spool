@@ -239,6 +239,27 @@ print(json.dumps(dict(brief='fix',edits=dict(code='new'))))
 }
 
 #[test]
+fn a_check_that_deletes_a_file_is_told_which_one() {
+    for (own, expected) in [
+        (false, "cannot read code after the check"),
+        (true, "cannot read verifier input"),
+    ] {
+        let mut p = Project::new();
+        let check = p.root().join("check");
+        let target = if own {
+            check.as_path()
+        } else {
+            Path::new("code")
+        };
+        p.mission["verify"] = json!(["sh", "-c", r#"rm -f "$1"; exit 1"#, "check", target]);
+        let failed = p.run(2);
+        let error = failed["error"].as_str().unwrap();
+        assert!(error.contains(expected), "{error}");
+        assert!(!p.root().join(".spool/capacity.json").exists());
+    }
+}
+
+#[test]
 fn already_passing_inputs_use_no_workers() {
     let p = Project::new();
     fs::write(p.root().join("code"), "new").unwrap();
