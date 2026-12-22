@@ -201,6 +201,13 @@ class Import(unittest.TestCase):
         self.note.write_bytes(("é" * 2048).encode())
         self.assertEqual(self.convert(*self.args("markdown", self.note))["memories"][0]["bytes"], 4096)
 
+    def test_surrogate_in_message_is_control_characters(self):
+        self.chat.write_bytes(self.chat.read_bytes().replace(ANS.encode(), b"A\\uD800B"))
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        with self.assertRaisesRegex(converter.Refused, "control_characters"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "control_characters")
+
     def test_manual_transcripts_require_a_single_selected_answer(self):
         self.note.write_text("**User**: PRIVATE_QUESTION\n**Assistant**: " + ANS)
         with self.assertRaisesRegex(converter.Refused, "select_one_note"):

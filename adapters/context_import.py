@@ -80,9 +80,9 @@ def decode(raw):
 
 
 def safe_text(text):
-    require(text.strip() and len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")
     require(all(c in "\t\n\r" or unicodedata.category(c) not in ("Cc", "Cf", "Cs") for c in text),
             "control_characters")
+    require(text.strip() and len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")
     normalized = unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
     require(len(SPEAKER.findall(normalized)) < 2, "select_one_note")
