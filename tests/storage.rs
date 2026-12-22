@@ -476,6 +476,7 @@ fn a_pool_names_only_its_computers_and_folders_that_can_be_searched() {
         "~/",
         "~/.",
         "work",
+        "1:/work",
         "../work",
         "/srv/../home",
         "~/work\n",

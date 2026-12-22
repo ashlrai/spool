@@ -47,7 +47,10 @@ impl Cleaning {
     pub(crate) fn valid(&self) -> bool {
         self.caches.iter().all(|root| {
             let path = root.replace('\\', "/");
-            let drive = |s: &str| s.get(1..3) == Some(":/");
+            let drive = |s: &str| {
+                s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                    && s.get(1..3) == Some(":/")
+            };
             let inside = path
                 .strip_prefix("~/")
                 .or_else(|| path.strip_prefix('/'))
