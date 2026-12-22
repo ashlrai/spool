@@ -1173,6 +1173,22 @@ fn stop_drains_claims_and_leaves_late_jobs_for_the_next_consumer() {
 }
 
 #[test]
+fn a_drain_with_a_limit_starts_nothing_after_it() {
+    let q = Queue::new();
+    q.add("hold", &["a"], 1);
+    q.add("late", &["a"], 0);
+    thread::scope(|scope| {
+        let running = scope.spawn(|| q.json(&["work", "--jobs", "1", "--at-most", "1"]));
+        q.wait("hold.started");
+        thread::sleep(Duration::from_secs(1));
+        fs::write(q.root().join("release"), "").unwrap();
+        assert_eq!(running.join().unwrap()["status"], "stopped");
+    });
+    q.status("hold", "verified", 1);
+    q.status("late", "queued", 0);
+}
+
+#[test]
 fn checkpoint_stop_defers_a_quota_handoff_until_the_same_mode_resumes() {
     let q = Queue::new();
     assert_eq!(q.json(&["stop", "--checkpoint"])["checkpoint"], false);

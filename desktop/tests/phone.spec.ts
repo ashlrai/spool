@@ -72,6 +72,7 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await page.getByRole('button',{name:'Steer'}).click()
   const sheet=page.getByRole('dialog',{name:'first-job'})
   await expect(sheet).toContainText('Replace the placeholder value')
+  await expect(sheet).toContainText('1 file in scope')
   const box=sheet.getByLabel('Note to this job’s agents')
   await box.fill('Keep the <b>newline</b>.')
   await sheet.getByRole('button',{name:'Send note'}).click()

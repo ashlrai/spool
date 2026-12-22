@@ -941,7 +941,8 @@ impl Server {
         identifier(id)?;
         let about = self.queue(queue::Command::Describe { id: id.into() })?;
         let notes = self.queue(queue::Command::Notes { id: id.into() })?;
-        Ok(json!({"id":id, "goal":about["goal"], "files":about["files"], "notes":notes}))
+        let files = about["files"].as_array().map_or(0, Vec::len);
+        Ok(json!({"id":id, "goal":about["goal"], "files":files, "notes":notes}))
     }
 
     fn note(&self, id: String, text: String, device: &Device) -> Result<Value> {
@@ -1008,17 +1009,17 @@ impl Server {
         ensure!(hours <= self.options.max_hours, "That shift is too long");
         let mut shift = self.shift.lock().expect("remote shift");
         ensure!(!self.working()?, "The queue is already running");
-        let (jobs, seconds) = (
-            self.options.jobs.to_string(),
-            (u32::from(hours) * 3600).to_string(),
-        );
+        let seconds = |hours: u8| (u32::from(hours) * 3600).to_string();
         let mut command = self.spool(&[
             "queue",
             "work",
             "--jobs",
-            &jobs,
+            &self.options.jobs.to_string(),
             "--for-seconds",
-            &seconds,
+            &seconds(hours),
+            // Without hours it ends when the queue is empty, or here.
+            "--at-most",
+            &seconds(self.options.max_hours),
             "--learn",
         ])?;
         self.permit(&mut command);
@@ -1138,9 +1139,14 @@ fn known(request: &Request, book: &Book) -> Option<Device> {
         .cloned()
 }
 
-/// The top of an error, without the chain that can name private paths.
+/// The top of an error, without the chain that can name private paths. For a
+/// file that cannot be read, the top names one too.
 fn short(err: &anyhow::Error) -> String {
-    err.to_string().chars().take(300).collect()
+    let said = err.to_string();
+    if said.contains(['/', '\\']) {
+        return "Something went wrong on your computer. Look there for the reason".into();
+    }
+    said.chars().take(300).collect()
 }
 
 const SVG: &str = "image/svg+xml";

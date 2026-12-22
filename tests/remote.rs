@@ -200,6 +200,7 @@ fn a_phone_pairs_once_watches_steers_and_can_be_removed() {
     assert_eq!(factory.post("/api/note", &token, note).0, 200);
     let (_, job) = factory.get("/api/jobs/job", &token);
     assert_eq!(job["goal"], "Fix the code file.");
+    assert_eq!(job["files"], 1, "a count, without the names");
     assert_eq!(job["notes"]["notes"][0]["text"], "Keep the newline.");
     let act = |action: &str, id: Option<&str>| {
         factory.post("/api/queue", &token, json!({"action":action,"id":id}))
@@ -357,6 +358,13 @@ fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() 
     assert_eq!(start(3).0, 409);
     assert_eq!(start(0), (200, json!({"started":true})));
     factory.until("call", || factory.root().join("started").exists());
+    // Without hours it ends with the queue, and no later than the operator said.
+    if cfg!(unix) {
+        let folder = factory.root().file_name().unwrap().to_str().unwrap();
+        let limited = format!("{folder}/pool.json queue work .*--at-most 7200 ");
+        let found = Command::new("pgrep").args(["-f", &limited]).output();
+        assert!(found.unwrap().status.success());
+    }
     let (_, state) = factory.get("/api/state", &token);
     assert_eq!(state["queue"]["consumer_active"], true);
     assert_eq!(state["runs"][0]["calls"][0]["outcome"], "working");
@@ -375,6 +383,21 @@ fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() 
     assert_eq!(leader["turns"][0]["message"], "And after that?");
     assert_eq!(leader["turns"][1]["id"], asked["id"]);
     assert_eq!(leader["turns"][1]["answer"], "Two jobs are ready.");
+}
+
+#[test]
+fn a_problem_on_the_computer_names_no_path_to_a_phone() {
+    let factory = Factory::new(&["--start"]);
+    let token = factory.join();
+    fs::write(factory.root().join("pool.json"), "{").unwrap();
+    for (status, said) in [
+        factory.get("/api/state", &token),
+        factory.post("/api/start", &token, json!({"hours":1})),
+    ] {
+        assert!(matches!(status, 409 | 503), "{said}");
+        let said = said["error"].as_str().unwrap();
+        assert!(!said.contains(['/', '\\', '{']), "{said}");
+    }
 }
 
 #[test]
@@ -604,6 +627,24 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
+    // A project of your own may not ignore Spool's folder. Git leaves the
+    // token out all the same.
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(factory.root())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("XDG_CONFIG_HOME", factory.root().join("config"))
+            .output();
+        out.unwrap().status.success()
+    };
+    assert!(git(&["init", "--quiet"]));
+    assert!(git(&[
+        "check-ignore",
+        "--quiet",
+        ".spool/chat/telegram.json"
+    ]));
 
     let adapter = factory.root().join("chat.py");
     let adapter = adapter.to_str().unwrap().to_owned();

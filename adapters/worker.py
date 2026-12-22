@@ -1363,12 +1363,13 @@ def run_cli(args, argv, prompt, cwd, env, tmp, *, terminal=None):
 
 def project_copy(args, request, room):
     """The project at one commit, with the request's own files on top. It reads
-    the original's history but cannot change it, and has nowhere to push."""
+    the original's history but cannot change it, and has nowhere to push.
+    Returns what lists the files that changed since."""
     env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
     def git(where, *words):
         done = subprocess.run(
-            ["git", "-C", str(where), "-c", "core.hooksPath=" + os.devnull, *words],
+            ["git", "-C", str(where), "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", *words],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
         return done.stdout.decode()
 
@@ -1379,12 +1380,32 @@ def project_copy(args, request, room):
     for name, text in request["files"].items():
         path = room / name
         require(not Path(name).is_absolute() and ".." not in Path(name).parts, "invalid file name")
+        require(path.resolve() == path, "the project has a link here")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.encode())
     git(room, "add", "--all")
     # The agent sees only its own work in `git diff`.
     git(room, "-c", "user.name=Spool", "-c", "user.email=spool@localhost", "commit", "--quiet", "--allow-empty", "-m", "Start here")
-    return git
+    index = room / ".git" / "index"
+    names, at = index.read_bytes(), index.stat().st_mtime_ns
+
+    def changed():
+        # Git settings can name programs to run, and the agent could write the
+        # copy's. So use the original's, except filters, which would run on the
+        # agent's files, and the list of files from before the agent started.
+        settings = git(args.project, "config", "--list", "--name-only", "-z").split("\0")
+        plain = [word for name in settings if name.startswith("filter.") for word in ("-c", name + "=")]
+        with tempfile.NamedTemporaryFile(dir=room.parent) as kept:
+            kept.write(names)
+            kept.flush()
+            # Git looks closer at files as new as this list.
+            os.utime(kept.name, ns=(at, at))
+            env["GIT_INDEX_FILE"] = kept.name
+            found = git(args.project, "--work-tree", str(room), *plain, "ls-files", "-z", "--modified", "--others",
+                        "--directory", "--no-empty-directory", "--exclude-standard")
+        return sorted(name for name in found.split("\0") if name)
+
+    return changed
 
 
 HANDS = """You are in a private copy of the project. Work the way you normally would: read what you need, run the project's own tools and tests, and edit files in place. Nothing you do here reaches the original, and nothing outside this folder can be changed. Do not commit.
@@ -1433,7 +1454,7 @@ def hands_request(args, request, tmp):
     """Let the agent work in a copy of the project with its own tools, and turn
     what it left in the writable files into an ordinary proposal."""
     room, scratch, prompt = tmp / "project", tmp / "scratch", tmp / "input.md"
-    git = project_copy(args, request, room)
+    changed = project_copy(args, request, room)
     scratch.mkdir()
     prompt.write_bytes(hands_prompt(request))
     # What the operator's pool passed on, except keys. One of those could turn
@@ -1460,10 +1481,10 @@ def hands_request(args, request, tmp):
     if request["role"] == "writer" and not edits:
         raise EditRejected("nothing changed")
     # A reviewer should know when a change leans on a file that is not kept.
-    others = [n for n in git(room, "status", "--porcelain", "-z", "--no-renames").split("\0") if n and n[3:] not in edits]
+    others = [name for name in changed() if name not in edits]
     brief = text.strip()
     if others and edits:
-        brief += "\n\nAlso changed, but not kept: " + ", ".join(sorted(n[3:] for n in others)[:20])
+        brief += "\n\nAlso changed, but not kept: " + ", ".join(others[:20])
     return json.dumps({"brief": brief, "edits": edits}, ensure_ascii=False), tokens
 
 

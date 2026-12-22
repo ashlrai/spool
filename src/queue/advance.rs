@@ -5,7 +5,6 @@ use super::*;
 use crate::{Permissions, engine::Engine};
 use std::{
     collections::BTreeSet,
-    io::Write,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
@@ -394,7 +393,7 @@ impl Producer<'_> {
             );
             let diff = patch::diff(&suite.files, &files)?;
             self.unchanged()?;
-            std::io::stdout().lock().write_all(&diff)?;
+            patch::print(diff)?;
             return Ok(Value::Null);
         }
 

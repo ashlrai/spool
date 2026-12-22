@@ -30,6 +30,25 @@ pub fn text(result: &Value) -> String {
     }
 }
 
+/// A character that steers a terminal, or shows text in another order than it
+/// has. Either can hide what a person is asked to judge.
+pub fn hides(c: char) -> bool {
+    match c {
+        '\n' | '\t' => false,
+        '\u{061c}'
+        | '\u{200e}'
+        | '\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2066}'..='\u{2069}' => true,
+        _ => c.is_control(),
+    }
+}
+
+/// Words from an agent, a page or a file, for a person to read.
+pub fn plain(text: &str) -> String {
+    text.replace("\r\n", "\n").replace(hides, "\u{fffd}")
+}
+
 fn page(result: &Value, width: usize) -> String {
     let mut page = Page {
         width,

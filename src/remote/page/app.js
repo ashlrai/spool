@@ -345,7 +345,7 @@ function job(id) {
     body.replaceChildren(
       ...[row && h('p', { class: 'status ' + (tones[row.status] ?? '') }, h('i'), pretty(row.status), row.calling && ', ' + workerName(row.calling.workers[0]) + ' is on it'),
         h('p', { class: 'goal' }, about.goal),
-        h('p', { class: 'soft' }, count(about.files.length, 'file') + ' in scope'),
+        h('p', { class: 'soft' }, count(about.files, 'file') + ' in scope'),
         notes.notes.length > 0 && h('ul', { class: 'notes' }, notes.notes.map(n => h('li', null, h('p', null, n.text),
           h('small', null, n.state === 'sent' ? 'Read by ' + [...new Set(n.recipients.map(r => workerName(r.worker)))].join(', ') : noteState[n.state])))),
         notes.open && notes.remaining > 0 && h('div', { class: 'compose' }, box, button),

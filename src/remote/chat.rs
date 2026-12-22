@@ -263,6 +263,8 @@ fn add(add: Add, state: &Path) -> Result<Value> {
         Err(state) => bail!("{}", explain(&state)),
     }
     fs::create_dir_all(state.join("chat"))?;
+    // It holds a token, and the project's own ignore file may not know Spool.
+    fs::write(state.join("chat/.gitignore"), "*\n")?;
     let _ = fs::remove_file(service.file(state, "cursor"));
     let _ = fs::remove_file(service.file(state, "state"));
     let _ = fs::remove_file(service.file(state, "seen"));
@@ -596,7 +598,7 @@ fn order(text: &str) -> Order {
         ["retry", _] => Order::Job("retry", written[1].into()),
         ["note", _, _, ..] => {
             // The note keeps its own spacing and every later line.
-            let rest = text.trim().trim_start_matches('/')[4..].trim_start();
+            let rest = text.trim().trim_start_matches('/').trim_start()[4..].trim_start();
             let (id, note) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
             Order::Note(id.into(), note.trim().into())
         }
@@ -1145,6 +1147,10 @@ mod tests {
             (
                 "note fix-auth keep the\nold  API",
                 Order::Note("fix-auth".into(), "keep the\nold  API".into()),
+            ),
+            (
+                "/\u{3000}\u{3000}note fix-auth keep it",
+                Order::Note("fix-auth".into(), "keep it".into()),
             ),
             ("unlink", Order::Unlink),
             // Near misses must never start, stop or cancel anything.

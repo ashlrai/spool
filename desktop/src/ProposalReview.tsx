@@ -1,6 +1,6 @@
 import { FileCode, ShieldAlert } from 'lucide-react'
 import { Brand } from './brands'
-import { formatNum } from './model'
+import { formatNum, plain } from './model'
 import { Markdown, ReadButton } from './Reading'
 import type { App } from './useSpool'
 
@@ -95,7 +95,7 @@ export function Transfer({packet:p}:{packet:Packet}){
 function Argv({label,command:c}:{label:string;command:Command}){
   return <div className="proposalCommand">
     <div className="between"><h3>{label}</h3><small>{formatNum(c.timeout_ms)} ms timeout</small></div>
-    <pre>{JSON.stringify(c.verify)}</pre>
+    <pre>{plain(JSON.stringify(c.verify))}</pre>
   </div>
 }
 
