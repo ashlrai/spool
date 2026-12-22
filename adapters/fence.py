@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 """Run a program that can write only inside the folders you name.
 
-    python3 -I fence.py --write FOLDER [--write FOLDER ...] -- PROGRAM [ARGUMENT ...]
+    python3 -I fence.py --write FOLDER [--write FOLDER ...] [--local] -- PROGRAM [ARGUMENT ...]
+    python3 -I fence.py --write FOLDER [--write FOLDER ...] --serve
 
 It can still read what you can read, and use the network. On Linux, /tmp and
 /run/user are empty for it. The exit code is its own. Its output ends only when
 all that it started is gone, even after a kill.
+
+With --local it has no network. On this computer it reaches only the servers
+that it starts itself. On Linux, all of /run is empty for it then.
+
+With --serve, an agent runs shell commands like that. This is then a server for
+the Model Context Protocol with one tool, "run". Commands start in the first
+folder.
 
 Uses sandbox-exec on macOS and bubblewrap on Linux. When the fence cannot start,
 the program does not run and the exit code is not 0. To tell the two apart, run
@@ -16,32 +24,71 @@ import argparse
 from contextlib import suppress
 import ctypes
 import json
+import math
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
 
 # The last rule that fits counts. Whoever cannot write here can ask a program
 # outside to do it, so mounting, preferences, other apps, their sockets and
-# their memory are closed too. Only the terminals that it opens itself are its own.
+# their memory are closed too. So are XPC services: macOS starts them outside,
+# also one that the program brings under a known name. WebKit needs some, so it
+# does not work in here. Only the terminals that it opens itself are its own.
 RULES = """(version 1)
 (allow default)
 (deny file-write* file-mount user-preference-write appleevent-send lsopen signal mach-priv-task-port)
 (allow signal mach-priv-task-port (target same-sandbox))
 (deny network-outbound (remote unix-socket))
 (allow network-outbound (literal "/private/var/run/mDNSResponder"))
-(deny mach-lookup (global-name (param "NAME")))
+(deny mach-lookup (global-name (param "NAME")) (xpc-service-name-prefix ""))
 (allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/ptmx") (subpath "/dev/fd")
   (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
+"""
+# Services of macOS can use the network for a program, so all are closed but
+# these: what changed in a folder, who the user is, and where the processes of
+# Chromium meet. Found by closing all and opening one after the other until
+# headless Chromium, Node, npm, Git, Cargo and Python worked. A server that was
+# there before can pass things on, as a proxy does, so its port is closed.
+LOCAL = """(deny network-outbound mach-lookup mach-register)
+(deny network-outbound (remote unix-socket))
+(allow network-outbound (remote tcp4 "localhost:*") (remote tcp6 "localhost:*") (remote udp4 "localhost:*") (remote udp6 "localhost:*"))
+(deny network-outbound {})
+(allow mach-lookup mach-register (global-name-regex #"[.]MachPortRendezvousServer[.][0-9]+$"))
+(allow mach-lookup (global-name "com.apple.FSEvents") (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name (string-append (param "NAME") "-")))
 """
 # Without the last line, the folder itself could make way for a link.
 FOLDER = """(allow file-write* network-outbound (subpath (param "{0}")))
 (deny file-write-unlink (literal (param "{0}")))
 """
+# Of the Model Context Protocol. A newer client asks for more and then takes one of these.
+VERSIONS = "2025-11-25", "2025-06-18"
+# Claude Code and Codex cut the middle out of an answer with more than 10,000 characters.
+KEPT = 8000
+# Claude Code waits half an hour for a server that says nothing.
+LONGEST = 1200
+RUN = {
+    "name": "run",
+    "description": (
+        "Run a shell command in the project folder, in a place where Chromium can start. On macOS, WebKit cannot. It has no"
+        " network. On this computer it reaches only servers that it starts itself, and those end with it. You get its exit code"
+        " and the end of its output."),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "command": {"type": "string"},
+            "seconds": {"type": "number", "minimum": 1, "maximum": LONGEST, "default": 120, "description": "How long it may take."},
+        },
+        "required": ["command"],
+    },
+}
 
 
 def aside(watch, *what):
@@ -81,12 +128,23 @@ def end_the_rest(name, *starters):
             return
 
 
-def on_mac(folders, program):
+def on_mac(folders, program, local=False):
     import fcntl
     import termios
 
     name = "spool-fence-" + os.urandom(8).hex()
     rules, settings = RULES, ["-D", "NAME=" + name]
+    if local:
+        # On macOS 27, netstat gets an empty list and no error below a program
+        # without a developer's signature, such as a Spool built here. So this asks
+        # nettop, and a server of our own has to be in its list.
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            own = "tcp", str(server.getsockname()[1])
+            listed = subprocess.run(["/usr/bin/nettop", "-L", "1", "-n", "-J", "state"], stdout=subprocess.PIPE, check=True).stdout
+        taken = {*re.findall(r"^(tcp|udp).*[.:](\d+)<->[*]", listed.decode(errors="replace"), re.M)}
+        if own not in taken:
+            raise OSError("macOS does not say which servers run on this computer")
+        rules += LOCAL.format(" ".join(f'(remote {kind}{ip} "localhost:{port}")' for kind, port in taken - {own} for ip in "46"))
     for number, folder in enumerate(folders):
         rules += FOLDER.format(f"FOLDER{number}")
         settings += ["-D", f"FOLDER{number}={folder}"]
@@ -108,26 +166,154 @@ def wait_for_the_rest(status, ours):
             time.sleep(0.001)
 
 
-def on_linux(folders, program):
+def on_linux(folders, program, local=False):
     status, ours = os.pipe()
     os.set_inheritable(ours, True)
     aside(wait_for_the_rest, status, ours)
     # Sockets of other programs are mostly in these two.
-    hidden = [word for place in ("/tmp", "/run/user") if os.path.isdir(place) for word in ("--tmpfs", place)]
+    places = "/tmp", "/run" if local else "/run/user"
+    hidden = [word for place in places if os.path.isdir(place) for word in ("--tmpfs", place)]
+    binds = [word for folder in folders for word in ("--bind", folder, folder)]
+    if local:
+        # By its name, a folder could be another one by the next call of a server.
+        # Bubblewrap closes what is open here before the program starts.
+        binds = ["--unshare-net", *(word for folder, held in folders.items() for word in ("--bind-fd", str(held), folder))]
+        for held in folders.values():
+            os.set_inheritable(held, True)
     if os.path.exists("/run/docker.sock"):
         hidden += ["--ro-bind", "/dev/null", "/run/docker.sock"]
     return [
         shutil.which("bwrap"), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
-        *(word for folder in folders for word in ("--bind", folder, folder)),
-        "--unshare-pid", "--die-with-parent", "--new-session", "--json-status-fd", str(ours), "--", *program,
+        *binds, "--unshare-pid", "--die-with-parent", "--new-session", "--json-status-fd", str(ours), "--", *program,
     ]
+
+
+def enter(folders, program, local):
+    """Become this program, in the fence."""
+    argv = (on_mac if sys.platform == "darwin" else on_linux)(folders, program, local)
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python ignores it, and `| head` relies on it.
+    os.execv(argv[0], argv)
+
+
+class Call:
+    """A command in the fence, until all that it started is gone."""
+
+    def __init__(self, request, folders, room, command, seconds):
+        self.request, self.seconds, self.ends = request, seconds, time.monotonic() + seconds
+        self.size, self.kept = 0, b""
+        self.output, theirs = os.pipe()  # One for all it says, in the order it was said.
+        self.pid = os.fork()
+        if not self.pid:
+            try:
+                for stream, file in enumerate((os.open(os.devnull, os.O_RDONLY), theirs, theirs)):
+                    os.dup2(file, stream)
+                os.chdir(room)
+                enter(folders, ["/bin/sh", "-c", command], True)
+            except Exception as error:
+                print(error, file=sys.stderr, flush=True)
+            finally:
+                os._exit(69)
+        os.close(theirs)
+
+    def fileno(self):
+        return self.output
+
+    def read(self):
+        """Take what it said by now. That is nothing only at its end."""
+        said = os.read(self.output, 1 << 16)
+        self.size, self.kept = self.size + len(said), (self.kept + said)[-KEPT:]
+        return said
+
+    def stop(self):
+        os.kill(self.pid, signal.SIGKILL)
+        self.ends = math.inf
+
+    def result(self):
+        os.close(self.output)
+        code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
+        text, late = f"Exit code {code if code >= 0 else 128 - code}.", self.ends == math.inf
+        if late:
+            text = f"Stopped after {self.seconds:g} seconds, with all that it started."
+        if self.size > KEPT:
+            text += f" The first {self.size - KEPT} bytes of its output are left out."
+        return {"content": [{"type": "text", "text": text + "\n" + self.kept.decode(errors="replace")}], "isError": late or code != 0}
+
+
+def serve(folders, room):
+    """Give an agent the tool until its input ends. Commands start in the room."""
+    calls, rest = [], b""
+
+    def say(request, **more):
+        print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
+
+    def take(frame):
+        method, given = frame.get("method"), frame.get("params") or {}
+        if method == "notifications/cancelled":
+            for call in calls:
+                if call.request == given.get("requestId"):
+                    call.request = None
+                    call.stop()
+        if "id" not in frame:
+            return
+        if method == "initialize":
+            asked = given.get("protocolVersion")
+            result = {"protocolVersion": asked if asked in VERSIONS else VERSIONS[0],
+                      "capabilities": {"tools": {}}, "serverInfo": {"name": "spool-fence", "version": "1"}}
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": [RUN]}
+        elif method == "tools/call":
+            words = given.get("arguments") or {}
+            command, seconds = words.get("command"), words.get("seconds", 120)
+            if given.get("name") == "run" and isinstance(command, str) and isinstance(seconds, (int, float)) and 1 <= seconds <= LONGEST:
+                calls.append(Call(frame["id"], folders, room, command, seconds))
+                return
+            result = {"content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}
+        else:
+            say(frame["id"], error={"code": -32601, "message": "Method not found"})
+            return
+        say(frame["id"], result=result)
+
+    with suppress(BrokenPipeError, KeyboardInterrupt):  # The agent is gone.
+        while True:
+            now = time.monotonic()
+            for call in calls:
+                if call.ends <= now:
+                    call.stop()
+            wait = min([call.ends - now for call in calls] + [3600])
+            ready = select.select([0, *calls], [], [], wait)[0]
+            for call in [call for call in calls if call in ready and not call.read()]:
+                calls.remove(call)
+                result = call.result()
+                if call.request is not None:
+                    say(call.request, result=result)
+            if 0 in ready:
+                said = os.read(0, 1 << 16)
+                if not said:
+                    break
+                *lines, rest = (rest + said).split(b"\n")
+                for line in lines:
+                    try:
+                        take(json.loads(line))
+                    except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
+                        say(None, error={"code": -32700, "message": "Parse error"})
+    for call in calls:
+        call.stop()
+    for call in calls:
+        while call.read():
+            pass
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument("--write", action="append", default=[], metavar="FOLDER", help="a folder it may change")
-    parser.add_argument("program", nargs="+", help="after --, what to run")
+    parser.add_argument("--local", action="store_true", help="no network, and on this computer only the servers it starts itself")
+    parser.add_argument("--serve", action="store_true", help="let an agent run commands like that, over the Model Context Protocol")
+    parser.add_argument("program", nargs="*", help="after --, what to run")
     args = parser.parse_args()
+    if args.serve == bool(args.program) or args.serve and not args.write:
+        parser.error("name a program after --, or a folder with --serve")
     mac, reason = sys.platform == "darwin", None
     if not mac and not shutil.which("bwrap"):
         reason = "Install bubblewrap. Its program bwrap keeps this one inside its folders."
@@ -136,9 +322,14 @@ def main():
     if reason:
         print(reason, file=sys.stderr)
         sys.exit(69)
+    # Held once for all calls of a server. An agent could put a link in their place later.
     # An outer folder goes first. After one inside it, it would undo the rules of that one.
-    argv = (on_mac if mac else on_linux)(sorted(set(map(os.path.realpath, args.write))), args.program)
-    os.execv(argv[0], argv)
+    given = [os.path.realpath(folder) for folder in args.write]
+    folders = {folder: os.open(folder, os.O_RDONLY) for folder in sorted({*given})}
+    if args.serve:
+        serve(folders, folders[given[0]])
+    else:
+        enter(folders, args.program, args.local)
 
 
 if __name__ == "__main__":
