@@ -397,6 +397,7 @@ spool improve run improve.json --for-seconds 21600
 spool improve pause
 spool improve continue
 spool check
+spool check --write
 spool check --list
 spool check --only unit,lint
 spool prove --original ../before --test-file test_app.py -- python3 -m unittest

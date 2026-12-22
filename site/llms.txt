@@ -42,8 +42,8 @@ macOS, Linux or Windows with Git and Python 3.9 or newer.
    Somebody signed out? The person signs in with that tool's own command. Never
    ask them for a password or a key.
 
-4. List the project's checks in `checks.json` at the top of the project, and what
-   to improve in `improve.json` inside `spool-home`. Both are short:
+4. Run `spool check --write` in the project. It lists the project's checks in
+   `checks.json`. Say what to improve in `improve.json` inside `spool-home`:
    https://github.com/ashlrai/spool/blob/main/docs/improve.md
 
 5. Look at the plan first. Then let it work. Changes land on a branch of their

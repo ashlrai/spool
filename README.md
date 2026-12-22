@@ -80,8 +80,8 @@ plan runs dry or a computer freezes, [the next one takes over](docs/queue.md)
 with everything found so far.
 
 **It checks before it keeps.** Agents work on copies. A change needs a test that
-fails without it. An agent on another account judges it, and your own checks
-have the last word.
+fails without it. An agent on another account judges it, and
+[your own checks](docs/checks.md) have the last word.
 
 **It gets better.** Every job leaves a trace. Spool learns from it who is good at
 what, and [looks for its own next improvement](docs/improve.md).

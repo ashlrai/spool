@@ -8,11 +8,12 @@ struct Repo(tempfile::TempDir);
 
 impl Repo {
     fn new(groups: Value, files: &[(&str, &str)]) -> Self {
+        let plan = json!({"version":1,"groups":groups}).to_string();
+        Self::plain(&[&[("checks.json", &*plan)], files].concat())
+    }
+    /// One without a plan.
+    fn plain(files: &[(&str, &str)]) -> Self {
         let repo = Self(tempfile::tempdir().unwrap());
-        repo.write(
-            "checks.json",
-            &json!({"version":1,"groups":groups}).to_string(),
-        );
         for (name, text) in files {
             repo.write(name, text);
         }
@@ -45,6 +46,7 @@ impl Repo {
             .arg("check")
             .args(args)
             .current_dir(dir)
+            .env("PATH", self.path())
             .env("XDG_CACHE_HOME", self.0.path().join("cache"))
             .output()
             .unwrap();
@@ -56,6 +58,26 @@ impl Repo {
     }
     fn check(&self, args: &[&str]) -> (bool, Value) {
         self.check_in(&self.root(), args)
+    }
+    fn path(&self) -> String {
+        let path = std::env::var("PATH").unwrap();
+        format!("{}:{path}", self.0.path().join("bin").display())
+    }
+    /// Stands in for a program that not every computer has.
+    fn program(&self, name: &str, text: &str) {
+        let at = self.0.path().join("bin").join(name);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(&at, text).unwrap();
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    /// What a change to one file runs again.
+    fn after(&self, name: &str, text: &str) -> Vec<String> {
+        let was = fs::read_to_string(self.root().join(name)).unwrap_or_default();
+        self.write(name, &format!("{was}{text}"));
+        let (ok, said) = self.check(&["--list"]);
+        assert!(ok, "{said}");
+        let rows = said["run"].as_array().unwrap().iter();
+        rows.map(|r| r["id"].as_str().unwrap().to_owned()).collect()
     }
 }
 
@@ -418,4 +440,235 @@ fn a_new_computer_hears_what_is_missing_before_anything_runs() {
     assert!(!said.contains("./tool") && !said.contains("git"), "{said}");
     assert_eq!(said.matches("cargo is missing").count(), 1, "{said}");
     assert!(!repo.0.path().join("ran").exists());
+}
+
+/// Write a first plan, and find that it holds. Nothing if this disk does not
+/// note what is read, because then every check gets every file.
+fn drafted(repo: &Repo) -> Option<Value> {
+    let (ok, said) = repo.check(&["--write"]);
+    assert!(ok && said["status"] == "written", "{said}");
+    let (ok, again) = repo.check(&[]);
+    assert!(ok && again["ran"] == 0 && again["known"] != 0, "{again}");
+    (!said.to_string().contains("this disk does not note")).then_some(said)
+}
+
+fn left(said: &Value, run: &str) -> String {
+    let mut rows = said["left_out"].as_array().unwrap().iter();
+    let row = rows.find(|r| r["runs"].as_array().unwrap().contains(&json!(run)));
+    row.unwrap_or_else(|| panic!("{run}: {said}"))["why"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_first_plan_for_rust_builds_once_and_splits_the_tests() {
+    let repo = Repo::plain(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"sums\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "Cargo.lock",
+            "version = 3\n\n[[package]]\nname = \"sums\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "pub fn two() -> u8 {\n    2\n}\n"),
+        (
+            "tests/one.rs",
+            "#[test]\nfn one() {\n    assert_eq!(sums::two(), 2);\n}\n",
+        ),
+        (
+            "tests/two.rs",
+            "#[test]\nfn two() {\n    assert!(std::fs::read(\"tests/data/two\").is_ok());\n}\n",
+        ),
+        ("tests/data/two", "2\n"),
+        ("README.md", "# Sums\n"),
+        (
+            ".github/workflows/ci.yml",
+            "jobs:\n  test:\n    steps:\n      - run: cargo fmt --all -- --check\n      - name: All\n        \
+             run: |\n          cargo test --verbose\n          cargo publish\n      - run: ./deploy.sh\n      \
+             - run: cargo test\n        working-directory: tools\n      - run: cargo +nightly test\n      \
+             - run: cargo test ${{ matrix.flags }}\n",
+        ),
+        ("deploy.sh", "touch ../deployed\n"),
+    ]);
+    let Some(said) = drafted(&repo) else { return };
+    assert!(left(&said, "cargo publish").contains("publishes"));
+    assert!(left(&said, "./deploy.sh").contains("cannot tell"));
+    assert!(left(&said, "cargo test").contains("folder of its own"));
+    assert!(left(&said, "cargo +nightly test").contains("cannot tell"));
+    assert!(left(&said, "cargo test ${{ matrix.flags }}").contains("only the workflow has"));
+    assert!(!repo.0.path().join("deployed").exists());
+    assert_eq!(repo.after("README.md", "More\n"), [""; 0]);
+    // The build they share reads it as well.
+    let some = ["style", "unit", "tests/one", "docs"];
+    assert_eq!(repo.after("tests/one.rs", "\n"), some);
+    let (_, broken) = repo.check(&[]);
+    assert_eq!(broken["failed"][0]["id"], "style");
+    let all = ["style", "unit", "tests/one", "tests/two", "docs"];
+    assert_eq!(repo.after("src/lib.rs", "// More\n"), all);
+    // It says how to repair what it found.
+    assert!(repo.check(&["--fix"]).0);
+}
+
+#[test]
+fn a_first_plan_for_python_runs_only_the_tests_that_use_a_module() {
+    let repo = Repo::plain(&[
+        ("pyproject.toml", "[tool.pytest.ini_options]\n"),
+        ("src/words/__init__.py", "from .slug import slug\n"),
+        ("src/words/slug.py", "def slug(text): return text.lower()\n"),
+        ("src/loud.py", "def loud(text): return text.upper()\n"),
+        ("tests/conftest.py", "\n"),
+        (
+            "tests/test_words.py",
+            "import words\nassert words.slug('A') == 'a'\n",
+        ),
+        (
+            "tests/test_loud.py",
+            "from loud import loud\nassert loud('a') == 'A'\n",
+        ),
+        ("docs/index.md", "Words\n"),
+    ]);
+    // An installed copy of the project must not pass for the one here.
+    let real = Command::new("sh")
+        .args(["-c", "command -v python3"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap();
+    let lib = repo.0.path().join("lib");
+    fs::create_dir_all(lib.join("words")).unwrap();
+    fs::write(lib.join("words/__init__.py"), "slug = str.lower\n").unwrap();
+    fs::write(
+        lib.join("pytest.py"),
+        "import glob, runpy, sys\nif '--version' in sys.argv: sys.exit()\nopen('pyproject.toml').read()\n\
+         sys.path[:1] = ['src'] if 'pythonpath=src' in sys.argv else []\n\
+         for path in [a for a in sys.argv[1:] if a.endswith('.py')] or glob.glob('tests/*.py'):\n    \
+         runpy.run_path(path)\n",
+    )
+    .unwrap();
+    let text = format!(
+        "#!/bin/sh\nPYTHONPATH={} exec {} \"$@\"\n",
+        lib.display(),
+        real.trim()
+    );
+    repo.program("python3", &text);
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(said["checks"][0]["from"], "pyproject.toml");
+    assert_eq!(repo.after("docs/index.md", "More\n"), [""; 0]);
+    assert_eq!(repo.after("src/loud.py", "# More\n"), ["tests/loud"]);
+    assert!(repo.check(&[]).0);
+    assert_eq!(
+        repo.after("src/words/slug.py", "slug = str\n"),
+        ["tests/words"]
+    );
+    assert!(!repo.check(&[]).0);
+    assert_eq!(
+        repo.after("tests/conftest.py", "# More\n"),
+        ["tests/loud", "tests/words"]
+    );
+}
+
+#[test]
+fn a_first_plan_for_go_takes_the_tools_out_of_the_makefile() {
+    let repo = Repo::plain(&[
+        ("go.mod", "module example.com/sums\n"),
+        ("sums.go", "package sums\n"),
+        ("deep/deep_test.go", "package deep\n"),
+        ("README.md", "# Sums\n"),
+        (
+            "Makefile",
+            "GO := go\ntest:\n\t@echo Testing\n\tgo test -v ./...\nlint: ; ./lint.sh\nvet: go.mod\n\t$(GO) vet ./...\n\
+             fix-lint:\n\ttouch ../fixed\nrelease: test\n\ttouch ../released\n",
+        ),
+        ("lint.sh", "exit 3\n"),
+    ]);
+    // Without `-count=1` it says what it remembers and opens nothing.
+    repo.program(
+        "go",
+        "#!/bin/sh\ncase \"$*\" in\n'mod download') exec cat go.mod ;;\n'test ./...') exit ;;\n\
+         *' ./...') find . -name '*.go' -exec cat {} + && exec cat go.mod ;;\nesac\n",
+    );
+    let Some(said) = drafted(&repo) else { return };
+    let ids: Vec<_> = said["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["ids"][0])
+        .collect();
+    assert_eq!(ids, ["test", "vet"]);
+    assert_eq!(said["checks"][0]["runs"], "go test ./...");
+    assert_eq!(said["checks"][1]["runs"], "make vet");
+    assert!(left(&said, "make lint").contains("fails here"));
+    for made in ["fixed", "released"] {
+        assert!(!repo.0.path().join(made).exists());
+    }
+    assert_eq!(repo.after("README.md", "More\n"), [""; 0]);
+    assert_eq!(repo.after("Makefile", "# More\n"), ["vet"]);
+    // Also what was not there yet.
+    assert_eq!(repo.after("new/new.go", "package new\n"), ["test", "vet"]);
+}
+
+#[test]
+fn a_first_plan_for_node_starts_only_scripts_that_check() {
+    let package = json!({"scripts":{
+        "test":"for t in test/*.sh; do sh $t || exit 1; done",
+        "lint":"cat lib/*.js", "check":"npm run lint && npm test", "lint:fix":"touch ../fixed",
+        "types":"tsc --watch", "deploy":"touch ../deployed", "test:unit":"sh unit.sh"},
+        "devDependencies":{"tool":"1"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        ("package-lock.json", "{}"),
+        ("lib/a.js", "a\n"),
+        ("test/a.sh", "grep -q a lib/a.js && test -e made/tool\n"),
+        ("test/b.sh", "test -d node_modules/tool\n"),
+        ("unit.sh", "exit 1\n"),
+        ("made/tool", "x\n"),
+        ("README.md", "# A\n"),
+    ]);
+    repo.program(
+        "npm",
+        "#!/bin/sh\ncat package.json > /dev/null\ncase $1 in\nci) cat package-lock.json; exec mkdir -p node_modules/tool ;;\n\
+         run) shift ;;\nesac\nexec sh -c \"$(python3 -c 'import json, sys\n\
+         print(json.load(open(\"package.json\"))[\"scripts\"][sys.argv[1]])' $1)\"\n",
+    );
+    let Some(said) = drafted(&repo) else { return };
+    let ids: Vec<_> = said["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["ids"][0])
+        .collect();
+    assert_eq!(ids, ["lint", "test"]);
+    assert!(left(&said, "npm run check").contains("starts other checks"));
+    assert!(left(&said, "npm run types").contains("never ends"));
+    assert!(left(&said, "npm run test:unit").contains("fails here"));
+    for made in ["fixed", "deployed"] {
+        assert!(!repo.0.path().join(made).exists());
+    }
+    // One of them only looks whether a file is there. No disk notes that, so it
+    // fails with too few and gets all.
+    let note = said["checks"][1]["note"].as_str().unwrap();
+    assert!(note.contains("every file"), "{note}");
+    assert_eq!(repo.after("README.md", "More\n"), ["test"]);
+    assert_eq!(repo.after("lib/a.js", "more\n"), ["lint", "test"]);
+}
+
+#[test]
+fn a_plan_that_is_there_stays_and_nothing_is_made_of_nothing() {
+    let repo = Repo::new(each(), FILES);
+    let before = fs::read(repo.root().join("checks.json")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["check", "--write"])
+        .current_dir(repo.root())
+        .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("stays as it is"));
+    assert_eq!(fs::read(repo.root().join("checks.json")).unwrap(), before);
+
+    let repo = Repo::plain(FILES);
+    let (_, said) = repo.check(&["--write"]);
+    assert_eq!(said["status"], "nothing found");
+    assert!(!repo.root().join("checks.json").exists());
 }

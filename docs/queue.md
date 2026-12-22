@@ -376,7 +376,7 @@ each job becomes one commit, in the order you give. `empty-mean` and
 
 The commits are on a branch of their own, `spool/ready`. It starts at your newest
 commit, so commit first what the jobs started from. Before it moves, the
-[checks](improve.md#checks) that a change can affect run on it together with all
+[checks](checks.md) that a change can affect run on it together with all
 that landed before. Without a `checks.json` the job's own check has to pass
 there. Your checkout and your branch stay as they are.
 

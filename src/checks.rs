@@ -20,6 +20,8 @@ use std::{
     time::Instant,
 };
 
+mod draft;
+
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
 const NAME: &str = "{name}";
@@ -41,6 +43,10 @@ pub struct Options {
     /// First repair what can be repaired, in your files. A group's `fix` says how.
     #[arg(long, conflicts_with_all = ["commit", "list"])]
     fix: bool,
+    /// Write a first `checks.json` from what the project runs as a check. Each
+    /// one is run a few times to see which files it needs.
+    #[arg(long, conflicts_with_all = ["commit", "list", "all", "fix", "only", "except", "part"])]
+    write: bool,
     /// Only these groups, or checks such as `engine/vault`.
     #[arg(
         long,
@@ -95,7 +101,7 @@ pub struct Plan {
     groups: Vec<Group>,
 }
 
-#[derive(schemars::JsonSchema, Deserialize, Serialize)]
+#[derive(Clone, schemars::JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Group {
     id: String,
@@ -368,6 +374,11 @@ fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> Links<'a> {
         names.entry(base).or_default().insert(path);
         let stem = base.split('.').next().unwrap_or(base);
         stems.entry(stem).or_default().insert(path);
+        // A Python package goes by the name of its folder.
+        if let Some(folder) = path.strip_suffix("/__init__.py") {
+            let name = folder.rsplit('/').next().unwrap_or(folder);
+            stems.entry(name).or_default().insert(path);
+        }
     }
     let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
     let mut out = Links::new();
@@ -381,6 +392,17 @@ fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> Links<'a> {
             continue;
         };
         let near = out.entry(path).or_default();
+        if path.ends_with(".py") {
+            // Python and pytest read these on the way to it, and nobody names them.
+            let above = path.match_indices('/').map(|(n, _)| &path[..=n]);
+            for folder in std::iter::once("").chain(above) {
+                let own = ["__init__.py", "conftest.py"].map(|name| format!("{folder}{name}"));
+                near.extend(
+                    own.iter()
+                        .filter_map(|p| Some(among.get_key_value(p)?.0.as_str())),
+                );
+            }
+        }
         for line in String::from_utf8_lossy(body).lines() {
             let start = line.trim_start();
             let import = ["import ", "from ", "mod ", "use ", "export ", "require"]
@@ -726,8 +748,11 @@ fn plan_checks<'a>(
         every.extend(names.iter().map(|(p, _)| ((*p).clone(), files[*p].clone())));
         let links = links(&every, &text);
         for (path, name) in names {
-            let few: Files = follow(path, &links)
-                .into_iter()
+            // Also what the command itself names, such as its settings.
+            let named = group.run.iter().filter_map(|a| every.get_key_value(a));
+            let few = named.flat_map(|(p, _)| follow(p, &links));
+            let few: Files = few
+                .chain(follow(path, &links))
                 .map(|p| (p.to_owned(), every[p].clone()))
                 .collect();
             let mut all = shared.clone();
@@ -1232,6 +1257,9 @@ pub fn run(opts: Options) -> Result<Value> {
         None => home(&repo)?,
     };
     let jobs = opts.jobs.map_or_else(jobs, usize::from);
+    if opts.write {
+        return draft::write(&repo, &memory, jobs);
+    }
     let choice = Choice {
         again: opts.all,
         list: opts.list,
@@ -1289,6 +1317,11 @@ mod tests {
             ("models.py", ""),
             ("tool.sh", "python3 deep.py"),
             ("deep.py", ""),
+            ("conftest.py", ""),
+            ("test_d.py", "from kit import part\n"),
+            ("kit/__init__.py", ""),
+            ("kit/part.py", ""),
+            ("kit/other.py", ""),
         ];
         let files: Files = body
             .map(|(p, _)| (p.into(), (p.into(), String::new())))
@@ -1296,9 +1329,19 @@ mod tests {
         let text = body
             .map(|(p, t)| (p.to_owned(), t.as_bytes().to_vec()))
             .into();
-        let found: Vec<_> = follow("test_a.py", &links(&files, &text))
-            .into_iter()
-            .collect();
-        assert_eq!(found, ["a.py", "b.py", "deep.py", "test_a.py", "tool.sh"]);
+        let links = links(&files, &text);
+        let found = |from| Vec::from_iter(follow(from, &links));
+        let own = [
+            "a.py",
+            "b.py",
+            "conftest.py",
+            "deep.py",
+            "test_a.py",
+            "tool.sh",
+        ];
+        assert_eq!(found("test_a.py"), own);
+        // A package goes by its folder.
+        let own = ["conftest.py", "kit/__init__.py", "kit/part.py", "test_d.py"];
+        assert_eq!(found("test_d.py"), own);
     }
 }
