@@ -47,6 +47,14 @@ class Service(BaseHTTPRequestHandler):
             self.wfile.write(b"half")
             self.close_connection = True
             return
+        if self.path == "/ports":
+            self.send_response(302)
+            host = self.headers["Host"]
+            self.send_header("Location", f"https://{host}:443/next")
+            self.send_header("Link", f'<http://{host}:80/x>; rel="next", <https://{host}:8443/x>; rel="last"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path in ("/moved", "/renamed"):
             self.send_response(302)
             host = self.headers["Host"]
@@ -179,6 +187,16 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.headers["Location"], f"{here}/next")
         self.assertEqual(
             reply.headers["Link"], f'<{here}/x?page=2>; rel="next", <{here}/x?page=9>; rel="last", <//cdn.dev/a>')
+
+    def test_a_moved_page_that_names_the_usual_port_stays_behind_the_door(self):
+        there = lambda _: http.client.HTTPConnection(self.host, timeout=10)
+        with patch.object(vault, "connect", there):
+            reply = self.ask("/api.other.dev/ports", Authorization="spool-other")
+        here = f"http://127.0.0.1:{self.door.server_address[1]}/api.other.dev"
+        self.assertEqual(reply.headers["Location"], f"{here}/next")
+        # Another port is another service.
+        self.assertEqual(
+            reply.headers["Link"], f'<{here}/x>; rel="next", <https://api.other.dev:8443/x>; rel="last"')
 
     def test_a_query_may_follow_the_host_without_a_slash(self):
         reply = self.ask(f"/{self.host}?page=2", Authorization=TICKET)

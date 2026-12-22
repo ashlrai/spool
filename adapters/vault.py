@@ -232,7 +232,7 @@ class Door(BaseHTTPRequestHandler):
             if name.lower() in ("link", "location"):
                 # Stay on this path while the service moves or continues a page.
                 here = f"http://127.0.0.1:{self.server.server_address[1]}/{host}"
-                there = rf"(^|<)(?:(?:https?:)?//{re.escape(host)}(?=[/?#>]|$)|(?=/(?!/)))"
+                there = rf"(^|<)(?:(?:https?:)?//{re.escape(host)}(?::(?:80|443))?(?=[/?#>]|$)|(?=/(?!/)))"
                 value = re.sub(there, rf"\g<1>{here}", value, flags=re.I)
             self.send_header(name, clean(value))
         if stream:
