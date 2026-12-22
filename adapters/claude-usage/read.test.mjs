@@ -76,7 +76,7 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
     }
   `);
   const win = process.platform === "win32";
-  const env = { PATH: root, HOME: root };
+  const env = { PATH: root, HOME: root, TMPDIR: root, TEMP: root };
   if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
   writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
   const run = (...flags) => spawnSync(process.execPath, [join(link, "read.mjs"), ...flags], {
@@ -90,6 +90,16 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   const invalid = run("--models", "--dual");
   assert.equal(invalid.status, 1);
   assert.equal(invalid.stdout, "");
+  // A temporary folder that is still in use does not spoil a good reading.
+  writeFileSync(join(sdk, "read.mjs"), `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    fs.rmSync = () => { throw Object.assign(new Error("busy"), { code: "EBUSY" }) };
+    syncBuiltinESMExports();
+  `, { flag: "a" });
+  const busy = run("--models");
+  assert.equal(busy.status, 0, busy.stderr);
+  assert.deepEqual(JSON.parse(busy.stdout).models, JSON.parse(sample.stdout).models);
 });
 
 test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t) => {

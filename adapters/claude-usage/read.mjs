@@ -286,7 +286,12 @@ async function main() {
     );
     process.stdout.write(JSON.stringify(sample) + "\n");
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    try {
+      rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // A closing client can still hold the folder. That says nothing about
+      // the reading, and must not hide why there is none.
+    }
   }
 }
 
