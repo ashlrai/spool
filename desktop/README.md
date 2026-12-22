@@ -123,13 +123,13 @@ Without it Spool starts without the item.
 
 ## Follow organization credits
 
-On a Mac, with a pool you trust, open **Resources → Usage → Grants**. Inspect
-each provider’s
-[private mapping](../docs/browser.md#refresh-organization-grants-on-macos) and check its
-dedicated Chrome window. You can enable monitoring for OpenAI or Anthropic
-independently. An inactive grant, an expired reading and an unreadable table
-need different responses. Each card shows when Spool can verify a balance and
-expiry. The [extension](../docs/browser.md) also supports Chrome on Linux.
+On a Mac, with a pool you trust and
+[a file that names the accounts](../docs/browser.md#on-a-mac-without-an-extension),
+open **Resources → Usage → Grants**. Each card shows how much is left of the
+credit that ends first, and when it ends. **Check now** reloads the billing page
+you left open in Chrome. **Check regularly** does the same while Spool is open,
+for OpenAI and Anthropic each on its own. When a reading fails, the card says
+what to look at. The [extension](../docs/browser.md) also supports Chrome on Linux.
 
 ## Follow a handoff
 

@@ -1,17 +1,21 @@
 import { identityMark, workerMarks } from './brands/catalog'
 import { owners, type Owner } from './layout'
-import { formatNum, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, percent, pretty, targetLabel, time, usedPercent, workerName, workerState, type Mode } from './model'
-import { hostName, nameOf } from './names'
-import type { Snapshot, TopologyNode, TopologyReport, Worker, WorkerInfo } from './types'
+import { about, blockedBy, elapsed, formatNum, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, percent, pretty, readingValid, targetLabel, time, workerName, workerState, type Mode } from './model'
+import { hostName, loginOf, nameOf } from './names'
+import type { Reading, Snapshot, TopologyNode, TopologyReport, Worker, WorkerInfo } from './types'
 
 // One list of all that can do work here: the workers jobs are sent to, and
 // what was only found on a computer. The fleet map draws from the same rows.
 export const kinds={subscription:'Subscription',cli:'CLI',api:'API key',local:'Local model',sdk:'SDK',agent:'Persistent agent',computer:'Computer'} as const
 export type Kind=keyof typeof kinds
-export type Left={share:number|null;text:string;at:number|null;ends?:boolean;title?:string;old?:boolean}
+export type Left={share:number|null;text:string;at:number|null;ends?:boolean;title?:string;exact?:string
+  /** How old the reading is, where it is too old to go by. */
+  old?:string}
 export type Row={
   key:string;name:string;kind:Kind;owner:Owner;mark:string;host:string|null;tool:string;model?:string|null;detail?:string|null
   mode:Mode;state:string;until?:number|null;left?:Left
+  /** What keeps it from working, or what helps, in a few words. */
+  why?:string
   /** A worker of this pool. Anything else is a node of the topology report. */
   worker?:string;node?:TopologyNode;disabled?:boolean;words:string[]
 }
@@ -30,19 +34,28 @@ function toolOf(id:string,w:WorkerInfo&Partial<Worker>){
   if(w.provider)return w.provider==='claude'?'Claude Code':nameOf(w.provider)
   return w.kind==='local_api'?'Local server':workerName(id)
 }
-/** The tightest reading of what a worker draws from. Without one, Spool's own limit. */
-function leftOf(s:Snapshot,w:WorkerInfo):Left|undefined{
-  const [read]=w.windows.flatMap(id=>{
-    const r=s.windows[id],used=r?usedPercent(r,s.as_of):null
-    return used===null?[]:[{id,left:100-used,at:r.reset_at??r.expires_at,ends:!r.reset_at}]
-  }).sort((a,b)=>a.left-b.left)
-  if(read)return {share:read.left,text:percent(read.left),at:read.at,ends:read.ends,title:meterName(read.id)}
-  if(w.windows.length)return {share:null,text:'No current reading',at:null,old:true}
-  const g=s.groups[w.group]
+/** A credit is gone when its window ends. A plan starts over. */
+export const isCredit=(id:string,r:Reading)=>!r.reset_at||!!r.grant_check||id.endsWith('-grant')
+export const readAt=(r:Reading,now:number)=>r.observed_at?'Read '+elapsed(r.observed_at,now).toLowerCase():'Counted by Spool'
+/** What a group may still use by Spool's own count, or nothing where it sets no limit. */
+export function ownLimit(g:Snapshot['groups'][string]|undefined){
   // The largest number the engine can hold stands for no limit.
   if(!g||g.limit>=4294967295||g.limit<=0)return undefined
   const left=Math.max(0,g.limit-g.used)
-  return {share:left*100/g.limit,text:formatNum(left)+' of '+formatNum(g.limit),at:g.expires_at,ends:true,title:'Spool’s own limit'}
+  return {share:left*100/g.limit,text:formatNum(left)+' of '+formatNum(g.limit)}
+}
+/** The tightest reading of what a worker draws from, or else the last one. Without any, Spool's own limit. */
+function leftOf(s:Snapshot,w:WorkerInfo):Left|undefined{
+  // An old reading that ran past its end says nothing about what comes next.
+  if(w.windows.some(id=>s.windows[id]?.expired&&!s.windows[id].error))return {share:0,text:'0%',at:null,title:'Its credit has ended'}
+  const [read]=w.windows.flatMap(id=>{
+    const r=s.windows[id],used=r?lastUsed(r,s.as_of):null
+    return used===null?[]:[{id,left:100-used,at:r.reset_at??r.expires_at,ends:isCredit(id,r),old:readingValid(r,s.as_of)?undefined:readAt(r,s.as_of)}]
+  }).sort((a,b)=>Number(!!a.old)-Number(!!b.old)||a.left-b.left)
+  if(read)return {share:read.left,text:about(read.left),exact:percent(read.left),at:read.old?null:read.at,ends:read.ends,old:read.old,title:meterName(read.id)}
+  if(w.windows.length)return {share:null,text:'No reading yet',at:null,old:'Never read'}
+  const g=s.groups[w.group],own=ownLimit(g)
+  return own&&{...own,at:g.expires_at,ends:true,title:'Spool’s own limit'}
 }
 
 function workers(s:Snapshot):Row[]{
@@ -50,16 +63,66 @@ function workers(s:Snapshot):Row[]{
     const on=Object.hasOwn(s.workers,id)?s.workers[id]:null
     const kind=kindOf(w),mark=workerMarks(id,w.provider??w.tool,w.model).tool??id,tool=toolOf(id,w)
     const model=w.model&&modelName(w.model),state=on?workerState(s,id,on):'Off',owner=w.billing==='local'||kind==='local'?'local':makers[identityMark(w.provider,id)??'']??'other'
-    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,detail:model??(on?.channel?'Awaiting qualification':null),
-      mode:modeOf(state),state,until:on&&state==='Limited'?limitedUntil(s,on):null,left:leftOf(s,w),worker:id,disabled:!on,
+    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,detail:model??(on?.channel?'Awaiting qualification':on?.target?targetLabel(on.target):null),
+      mode:modeOf(state),state,until:on&&state==='Limited'?limitedUntil(s,on):null,why:on?why(s,id,on)[0]:'In the pool file',left:leftOf(s,w),worker:id,disabled:!on,
       words:[id,w.group,...on?otherCapabilities(on):[],on?.target?.accelerator??'',on?.channel??'']}
   })
 }
 
-const reasons:[RegExp,string][]=[[/^(?:stale|missing) observation|^collector/,'Its usage has no current reading. It gets no work until the next check.'],
-  [/^no free slots/,'All its slots are in use.'],[/^quota exhausted/,'Its allowance is used up.'],[/requires --allow/,'Turn on All-in to use it.']]
-/** Why a worker gets no work now, in plain words where there are any. */
-export const why=(blocked:string)=>reasons.find(([sign])=>sign.test(blocked))?.[1]??pretty(blocked)
+// What the engine or a probe says, what that means, and what helps.
+const reasons:[RegExp,string,string?][]=[
+  [/^collector/,'Usage could not be read','It gets no work until a check can read it.'],
+  [/^missing observation/,'Usage was never read','It gets no work until the next check.'],
+  [/^stale observation|^grant check/,'Last reading is too old','It gets no work until the next check.'],
+  [/^disabled by provider/,'Waits for another limit'],
+  [/^no eligible grant/,'No credit to use now'],
+  [/^quota exhausted in window|paused until/,'Its allowance is used up'],
+  [/^quota exhausted/,'Spool’s own limit is used up','That limit does not start over. The pool file sets it.'],
+  [/^expired/,'Its credit has ended'],
+  [/disk is full/,'Its disk is full','Compute shows what can go.'],
+  [/--allow api$/,'Each call costs money','All-in leaves it out. spool queue work --allow api uses it for one shift.'],
+  [/--allow/,'Turn on all-in to use it'],
+  [/^model requires/,'Its model needs a check','Open Models to check it.'],
+  [/server_unreachable/,'Its server does not answer','Start it, then choose Check now.'],
+  [/cli_missing/,'It is not installed','Install it, then choose Check now.'],
+  [/model_missing/,'Its model was not found','Load it, or name another one in the pool file.'],
+  [/settings_missing/,'Its settings are missing'],
+  [/workspace_invalid/,'Its folder cannot be used'],
+  [/placeholder/,'It is not set up yet','Fill in its command in the pool file.'],
+  [/worker_unavailable/,'It did not answer'],
+  [/billing_mismatch/,'Its billing does not match','Correct the billing of its group in the pool file.'],
+  [/target_unconfirmed|--live/,'Its computer is not confirmed','Check now asks it.'],
+  [/probe_unsupported/,'It has no check'],
+  [/inventory_unknown/,'Its models could not be listed'],
+  [/probe_failed|invalid_probe/,'The last check failed','Choose Check now to try again.'],
+]
+/** Why a worker gets no work now: in a few words, and what helps. */
+export function why(s:Snapshot,id:string,w:Worker):[string?,string?]{
+  const state=workerState(s,id,w)
+  if(state==='Working'||state==='Ready'||state==='Off')return []
+  if(state==='Busy')return [w.slot_limit===1?'Its slot is in use':'All '+w.slot_limit+' slots are in use','It takes more when a call ends.']
+  if(state==='Needs sign-in')return [signIn(w.provider,w.peer)]
+  if(state==='Not checked')return ['Checked before use','You have nothing to do.']
+  // The state follows the last probe, which can be older than what the engine says.
+  const said=(state==='Offline'||state==='Unknown'?w.observation?.evidence:blockedBy(s,w))||(state==='Unverified'?'--live':'')
+  return reasonOf(said)
+}
+function reasonOf(said:string):[string?,string?]{
+  const [,text,help]=reasons.find(([sign])=>sign.test(said))??[,said?pretty(said):undefined]
+  return [text,help]
+}
+/** Why an allowance has no number now. */
+export const unread=(r:Reading)=>reasonOf(r.error??(r.expired?'expired':'stale observation'))[0]!
+function signIn(provider?:string|null,host?:string|null){
+  const login=loginOf(provider,host)
+  return login&&'Run '+login
+}
+/** What a report adds to the state of something that was only found. */
+function noteOf(node:TopologyNode,host:string|null,now:number){
+  if(node.state==='signed_out')return signIn(node.provider,host)
+  if(node.state==='signed_in')return 'Signed in'
+  return node.state==='stale'&&node.observed_at?'Last seen '+elapsed(node.observed_at,now).toLowerCase():undefined
+}
 
 /** What one node is to another, read from either end. */
 export const ties:Record<string,[string,string]>={runs_on:['Runs on','Runs'],launched_from:['Started from','Starts'],draws_from:['Draws from','Pays for'],limited_by:['Limited by','Limits'],
@@ -106,7 +169,7 @@ function found(s:Snapshot,report:TopologyReport):Row[]{
     const maker=identityMark(provider)??(works.length===1?identityMark(works[0].node.provider,works[0].node.id.slice(7)):null)
     const mark=kind==='agent'?maker??'':(kind==='sdk'?null:workerMarks('',provider).tool)??(provider||node.label)
     const [mode,state]=nodeStates[node.state]??['idle',kind==='agent'?'Registered':'Not in use']
-    return [{key:node.id,node,kind,mode,state,mark,host,tool:'',owner:kind==='local'?'local':hosted?'computers':makers[maker??'']??'other',
+    return [{key:node.id,node,kind,mode,state,why:noteOf(node,host,s.as_of),mark,host,tool:'',owner:kind==='local'?'local':hosted?'computers':makers[maker??'']??'other',
       name:kind==='api'?nameOf(provider)+' key':kind==='sdk'?nameOf(node.label)+' SDK':node.kind==='agent'||hosted?node.label:nameOf(node.label),
       detail:kind==='api'?node.label:kind==='sdk'?(node.evidence[0]?.startsWith('python')?'Python':'Node.js'):channel?nameOf(channel):null,
       words:[node.label,provider,...node.evidence]}]
@@ -121,7 +184,7 @@ function computers(s:Snapshot,report:TopologyReport|null):Row[]{
     const [mode,state]:[Mode,string]=here.some(([k,w])=>workerState(s,k,w)==='Working')?['working','Working']:
       id==='local'?['ready','Ready']:nodeStates[node?.state??'']??['idle','Not checked']
     const [load,threads]=node?.evidence.find(line=>line.includes('CPU'))?.split(' · ')??[]
-    return {key:'host:'+id,name:node?.label??hostName(id),kind:'computer',owner:'computers',mark:'',tool:'',host:null,mode,state,node,
+    return {key:'host:'+id,name:node?.label??hostName(id),kind:'computer',owner:'computers',mark:'',tool:'',host:null,mode,state,why:node&&noteOf(node,null,s.as_of),node,
       detail:here.length===1?'1 agent':here.length+' agents',left:load?{share:null,text:load,title:threads,at:null}:undefined,words:[]}
   })
 }
@@ -142,12 +205,15 @@ export const moment=(at:number)=>at-Date.now()/1000<72000?time(at):new Date(at*1
 export const stateOf=({state,until}:Row)=>until?state+' until '+moment(until):state
 /** The state a group of rows is best described by. */
 export const bestMode=(rows:Row[])=>(Object.keys(modes) as Mode[]).find(mode=>rows.some(r=>r.mode===mode))??'idle'
-/** "2 working, 1 ready", in the order that matters. */
-export function tally(rows:Row[]){
+/** How many are in each state, in the order that matters. */
+export function counts(rows:Row[],keep?:Mode|''){
   return (Object.keys(modes) as Mode[]).flatMap(mode=>{
     const same=rows.filter(r=>r.mode===mode),n=same.length
-    // An idle key is not in use. An idle computer only has not been checked.
-    const name=mode==='idle'&&same.every(r=>r.state===same[0].state)?same[0]?.state:modes[mode]
-    return n?[n+' '+(n===1?name:name.replace('Needs','Need')).toLowerCase()]:[]
-  }).join(', ')
+    // An idle key is not in use, an idle computer was only not checked, and
+    // what waits for All-in is not off. A mix goes by the common name.
+    const name=(mode==='idle'||mode==='off')&&n&&same.every(r=>r.state===same[0].state)?same[0].state:modes[mode]
+    return n||mode===keep?[{mode,text:n+' '+name[0].toLowerCase()+(n===1?name:name.replace('Needs','Need')).slice(1)}]:[]
+  })
 }
+/** "2 working, 1 ready" */
+export const tally=(rows:Row[])=>counts(rows).map(c=>c.text).join(', ')

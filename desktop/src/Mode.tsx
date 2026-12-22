@@ -25,12 +25,12 @@ export function Mode({app}:{app:App}){
     {open&&<div className="modeMenu" role="group" aria-label="Spending mode">
       {access.trusted?<>
         <button aria-pressed={!access.allIn} disabled={busy} onClick={()=>choose(false)}><HardDrive size={17}/><span><b>Local only</b>
-          <small>Run local models on this computer. Leave subscriptions and credits alone.</small></span></button>
+          <small>Use only the models on this computer. Your subscriptions and credits stay as they are.</small></span></button>
         <button aria-pressed={access.allIn} disabled={busy} onClick={()=>choose(true)}><Zap size={17}/><span><b>All-in</b>
-          <small>Use connected subscriptions, credits and SSH peers before they reset. Job limits still apply.</small></span></button>
+          <small>Also use your subscriptions, credits and other computers. Each job keeps its limits.</small></span></button>
         {app.working&&<p>Stop the queue before switching.</p>}
       </>:<p>Review this pool before it can use any account.</p>}
-      <button className="link" onClick={()=>{setOpen(false);app.open({type:'access'})}}>{access.trusted?'Early resets and monitoring':'Review access'}</button>
+      <button className="link" onClick={()=>{setOpen(false);app.open({type:'access'})}}>{access.trusted?'More settings':'Review access'}</button>
     </div>}
     {/* Safari leaves a clicked button without focus. Escape has to reach this menu. */}
     <button className="modeButton" aria-expanded={open} aria-label={'Spending mode: '+label} title={'Spending mode: '+label} onClick={e=>{e.currentTarget.focus();setOpen(!open)}}>

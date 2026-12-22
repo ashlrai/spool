@@ -83,7 +83,7 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
   })
   await page.goto('/')
   await visit(page,'Connections')
-  const view=page.getByRole('region',{name:'Machine sign-ins'})
+  const view=page.locator('.connections')
   const details=view.getByRole('region',{name:'Sign-in details'})
   const button=(name:string)=>view.getByRole('button',{name,exact:true})
   if(trusted){
@@ -96,9 +96,9 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
 
 test('compare CLI status and inspect only workers bound to a matching signed-in host',async({page})=>{
   const {calls,errors,view,button,details}=await signs(page)
-  await expect(page.getByRole('button',{name:'Refresh inventory'})).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'Check tools'})).toHaveCount(0)
   await expect(view.getByRole('rowheader')).toHaveCount(6)
-  await expect(button('Refresh sign-ins')).toHaveAttribute('title',/Antigravity may contact Google/)
+  await expect(button('Check sign-ins')).toHaveAttribute('title',/Antigravity may contact Google/)
   await expect(details).toContainText('codex login status')
   const [service,workers]=await details.getByRole('heading').evaluateAll(all=>all.map(e=>e.getBoundingClientRect()).map(r=>(r.top+r.bottom)/2))
   expect(Math.abs(service-workers)).toBeLessThan(1)
@@ -106,7 +106,7 @@ test('compare CLI status and inspect only workers bound to a matching signed-in 
   await button('Claude Code · This computer · Signed out').click()
   await expect(details).toContainText('claude auth status')
   await button('Grok Build · This computer · Unknown').click()
-  await expect(details).toContainText('no supported sign-in check')
+  await expect(details).toContainText('cannot tell whether it is signed in')
   await expect(details.locator('code')).toHaveCount(0)
   await button('Devin · This computer · Signed out').click()
   await expect(details).toContainText('devin auth status')
@@ -131,10 +131,10 @@ test('failed, stale and ambiguous data do not qualify a route even if a cached w
   report.machines.Studio.observed_at=report.as_of-900
   report.machines.local.providers.devin={state:'signed_in',evidence:'unavailable',workers:['codex']}
   Object.assign(report.machines.local.providers.devin,{account:'private-identity-fixture'})
-  await button('Refresh sign-ins').click()
+  await button('Check sign-ins').click()
   await expect(button('Devin · This computer · Unknown')).toBeVisible()
   await expect(button('Devin · Cedar · Check failed')).toBeVisible()
-  await expect(button('Devin · Studio · Stale')).toBeVisible()
+  await expect(button('Devin · Studio · Too old')).toBeVisible()
   await expect(details.getByRole('button',{name:/^Inspect /})).toHaveCount(0)
   await expect(details).not.toContainText('Already signed in')
   await expect(details.locator('code')).toHaveCount(0)
@@ -146,13 +146,13 @@ test('failed, stale and ambiguous data do not qualify a route even if a cached w
 test('local-only sessions hide peer readings and workers even if peer metadata arrives',async({page})=>{
   const {view,button,details,errors}=await signs(page,false)
   await expect(view.getByRole('columnheader')).toHaveCount(2)
-  await expect(view.getByLabel('SSH peer')).toHaveCount(0)
+  await expect(view.getByLabel('Other computer')).toHaveCount(0)
   await button('Devin · This computer · Signed out').click()
   await expect(details.getByRole('button',{name:/^Inspect /})).toHaveCount(0)
   await expect(details).toContainText('devin auth login')
   await expect(view).not.toContainText('Studio')
   await expect(view).not.toContainText('Cedar')
-  await expect(view).toContainText('Peer checks require all-in access')
+  await expect(view).toContainText('Without all-in, only this computer is asked')
   expect(errors).toEqual([])
 })
 
@@ -160,11 +160,11 @@ test('narrow screens can page to the selected service on a different host',async
   await page.setViewportSize({width:730,height:600})
   const {view,button,report,details,errors}=await signs(page)
   for(let i=0;i<32;i++)report.machines['worker-'+i]=report.machines.Studio
-  await button('Refresh sign-ins').click()
+  await button('Check sign-ins').click()
   await button('Claude Code · This computer · Signed out').click()
-  await button('Next machines').click()
-  await expect(button('Previous machines')).toBeEnabled()
-  await view.getByLabel('Sign-in machine').selectOption('Studio')
+  await button('Next computers').click()
+  await expect(button('Previous computers')).toBeEnabled()
+  await view.getByLabel('Show computer').selectOption('Studio')
   await expect(details).toContainText('Claude Code on Studio')
   await expect.poll(()=>page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
   expect(errors).toEqual([])
@@ -172,7 +172,7 @@ test('narrow screens can page to the selected service on a different host',async
 
 test('an untrusted pool never requests an inventory or a status check',async({page})=>{
   const {view,calls,errors}=await signs(page,true,false)
-  await expect(page.getByText('Review this factory to inspect connected resources.')).toBeVisible()
+  await expect(page.getByText('Spool shows this once you trust the factory.')).toBeVisible()
   await expect(view).toHaveCount(0)
   expect(calls).toEqual([])
   expect(errors).toEqual([])
@@ -195,7 +195,7 @@ test('copy only the provider command for the selected host and keep interactive 
       {state:'unknown',evidence:'unsupported',workers:[]}:
       {state:'signed_out',evidence:'status',workers:[]}
   }
-  await button('Refresh sign-ins').click()
+  await button('Check sign-ins').click()
   await expect(button('Codex · This computer · Signed out')).toBeVisible()
   const expected:string[]=[]
   for(const [id,label,onComputer,onPeer] of providers){
@@ -203,7 +203,7 @@ test('copy only the provider command for the selected host and keep interactive 
       const unverified=['gemini','grok'].includes(id)
       await button(label+' · '+host+' · '+(unverified?'Unknown':'Signed out')).click()
       await expect(details).toContainText(label+' on '+(host==='Cedar'?host:'this computer'))
-      if(unverified)await expect(details).toContainText('Verify with the provider.')
+      if(unverified)await expect(details).toContainText('Check with the provider.')
       if(id==='agy')await expect(details).toContainText('Source · agy login --status')
       const steps=button('Sign-in steps')
       if(await steps.getAttribute('aria-expanded')==='false')await steps.click()
@@ -233,7 +233,7 @@ test('an existing worker is separate from remote sign-in and copy failure leaves
   await expect(details).toContainText('Run in a terminal on Cedar.')
   clipboard.blocked=true
   await button('Copy command').click()
-  await expect(details.getByRole('alert')).toContainText('copy it manually')
+  await expect(details.getByRole('alert')).toContainText('copy it yourself')
   expect(await page.evaluate(()=>window.getSelection()?.toString())).toBe('codex login --device-auth')
   expect(clipboard.copies).toEqual([])
   expect(await details.evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(2)
@@ -255,11 +255,11 @@ test('presence-only tools cannot qualify a route and arbitrary report text never
   report.machines.local.providers.grok={state:'signed_in',evidence:'status',workers:[]}
   report.machines.local.providers.gemini={state:'signed_in',evidence:'status',workers:[]}
   Object.assign(peer.providers.grok,{login:'private-instruction',account:'private-identity'})
-  await button('Refresh sign-ins').click()
-  await expect(button('Refresh sign-ins')).toBeEnabled()
+  await button('Check sign-ins').click()
+  await expect(button('Check sign-ins')).toBeEnabled()
   await button('Grok Build · Studio · Unknown').click()
   await expect(details.getByRole('button',{name:/^Inspect /})).toHaveCount(0)
-  await expect(details).toContainText('Verify with the provider.')
+  await expect(details).toContainText('Check with the provider.')
   await button('Sign-in steps').click()
   await button('Copy command').click()
   await expect(button('Copied')).toBeVisible()
@@ -270,7 +270,7 @@ test('presence-only tools cannot qualify a route and arbitrary report text never
     await expect(details.getByRole('button',{name:/Create factory/})).toHaveCount(0)
   }
   await button('Gemini CLI · Studio · Not found').click()
-  await expect(details).toContainText('Check its installation')
+  await expect(details).toContainText('Spool did not find it')
   await expect(button('Copy command')).toHaveCount(0)
   expect(errors).toEqual([])
 })
@@ -282,16 +282,16 @@ for(const [id,label,profile] of [
   test('local '+label+' sign-in can start separate tracking without granting worker access',async({page})=>{
     if(id==='agy')await page.setViewportSize({width:730,height:600})
     const {calls,errors,button}=await signs(page,true,true,id)
-    await expect(page.getByLabel('SSH peer')).toHaveCount(0)
+    await expect(page.getByLabel('Other computer')).toHaveCount(0)
     await button(label+' · This computer · Signed in').click()
     await button('Create factory with '+label).click()
     const dialog=page.getByRole('dialog')
-    await expect(dialog).toContainText('Your current pool and team stay unchanged')
+    await expect(dialog).toContainText('Your current factory and team stay as they are')
     await expect(dialog.getByLabel('New folder name')).toHaveValue(id+'-factory')
     await expect(dialog.getByRole('checkbox',{checked:true})).toHaveCount(1)
-    await expect(dialog).toContainText('Tracking only · no workers enabled')
-    const allIn=dialog.getByRole('checkbox',{name:/Enable these workers/})
-    await dialog.getByRole('button',{name:'Review all-in worker access'}).click()
+    await expect(dialog).toContainText('These agents may not work yet.')
+    const allIn=dialog.getByRole('checkbox',{name:/^Let these agents work/})
+    await dialog.getByRole('button',{name:'Let them work'}).click()
     await expect(allIn).toBeFocused()
     await expect(allIn).toBeInViewport()
     await expect(allIn).not.toBeChecked()
@@ -329,8 +329,8 @@ test('a suggested factory requires current local sign-in evidence without an exi
   await button('Codex · This computer · Signed in').click()
   const local=report.machines.local
   const refresh=async()=>{
-    await button('Refresh sign-ins').click()
-    await expect(button('Refresh sign-ins')).toBeEnabled()
+    await button('Check sign-ins').click()
+    await expect(button('Check sign-ins')).toBeEnabled()
   }
   local.observed_at=report.as_of-900
   await refresh()
@@ -368,7 +368,8 @@ for(const mode of ['empty','tracking','local'] as const){
         trusted:true,allIn:false,autoRefresh:false,rolling:[],
       }},
       enabled:mode==='local'?['ollama']:[],tracking:mode!=='empty',
-      steps:mode==='empty'?[]:[{id:'pool',why:'See what Spool can use',command:'spool pool',contacts:[]}],
+      steps:mode==='empty'?[]:[{id:'refresh',why:'Ask each one how much is left now',command:'spool usage --refresh',contacts:['codex']},
+        {id:'install-claude',why:'Install what reads Claude’s usage',command:'npm ci',contacts:['npm']}],
     }
     const dialog=page.getByRole('dialog')
     await button('Create factory with Codex').click()
@@ -376,18 +377,18 @@ for(const mode of ['empty','tracking','local'] as const){
     if(mode==='local')await dialog.getByLabel('Model ID',{exact:true}).fill('test-model')
     await dialog.getByRole('button',{name:'Choose location'}).click()
     await expect(dialog).toContainText('/fixture/new/pool.json')
-    for(const text of ['spool pool','See what Spool can use'])await expect(dialog.getByText(text,{exact:true})).toHaveCount(mode==='empty'?0:1)
-    if(mode==='empty')await expect(dialog).not.toContainText('Use these commands')
+    for(const text of ['npm ci','Install what reads Claude’s usage','This is left to do in a terminal:'])
+      await expect(dialog.getByText(text,{exact:true})).toHaveCount(mode==='empty'?0:1)
+    // The app has a button for this one.
+    await expect(dialog).not.toContainText('spool usage')
     const preview=dialog.getByRole('button',{name:'Preview first job'})
     if(mode==='local'){
-      await expect(dialog).toContainText('Enabled workers')
-      await expect(dialog).toContainText('Ollama')
+      await expect(dialog).toContainText('These agents may workOllama')
       await preview.click()
       await expect.poll(()=>calls.at(-1)?.op).toBe('firstMission')
     }else{
       await expect(preview).toHaveCount(0)
-      await expect(dialog).toContainText(mode==='empty'?'Empty pool':'Tracking only')
-      await expect(dialog).toContainText('No workers enabled')
+      await expect(dialog).toContainText('No agent may work yet'+(mode==='empty'?'You can keep notes':'Spool shows what is left of your plans.'))
       await dialog.getByRole('button',{name:mode==='empty'?'Create another factory':'View usage'}).click()
       if(mode==='empty')await expect(dialog.getByLabel('New folder name')).toHaveValue('my-factory')
       else await expect(page.getByRole('heading',{name:'Usage',exact:true}).first()).toBeVisible()
@@ -409,32 +410,32 @@ function peerReport(r:PeerRequest,status:string){
 
 test('inspect one enabled SSH peer and explicitly request native installation confirmation',async({page})=>{
   const {calls,errors,view,button,report,peer,details}=await signs(page)
-  const setup=view.getByRole('region',{name:'SSH worker setup'})
-  const picker=setup.getByLabel('SSH peer')
+  const setup=view.getByRole('region',{name:'Agents on another computer'})
+  const picker=setup.getByLabel('Other computer')
   const operations=()=>calls.filter(r=>r.op==='peerSetup')
   peer.reply=r=>peerReport(r,r.expect?'installed':'missing')
-  await expect(button('Inspect worker')).toBeDisabled()
-  await expect(picker.locator('option')).toHaveText(['Choose a peer','Cedar','Studio'])
+  await expect(button('Check file')).toBeDisabled()
+  await expect(picker.locator('option')).toHaveText(['Choose a computer','Cedar','Studio'])
   await picker.selectOption('Cedar')
   await expect(details).toContainText('Codex on Cedar')
-  await expect(button('Inspect worker')).toBeEnabled()
+  await expect(button('Check file')).toBeEnabled()
   expect(operations()).toEqual([])
   const inspect={op:'peerSetup',poolSha256:report.pool_sha256,host:'Cedar'}
-  await button('Inspect worker').click()
-  await expect(setup).toContainText('Worker missing · Cedar')
+  await button('Check file').click()
+  await expect(setup).toContainText('Not there yet · Cedar')
   await expect(setup).toContainText('~/spool-home/worker.py')
   await expect(setup).toContainText('devin-cedar')
   await expect(setup).toContainText(bundleHash)
   await expect(setup).toContainText(reviewHash)
-  await expect(setup).toContainText('native dialog')
+  await expect(setup).toContainText('dialog of the system')
   await expect(setup).not.toContainText('.bak')
   if(process.env.SPOOL_TEST_SHOTS)await setup.screenshot({path:process.env.SPOOL_TEST_SHOTS+'/peer-install.png'})
-  await button('Cancel review').click()
+  await button('Cancel').click()
   await expect(button('Continue to install')).toHaveCount(0)
   expect(operations()).toEqual([inspect])
-  await button('Inspect worker').click()
+  await button('Check file').click()
   await button('Continue to install').click()
-  await expect(setup).toContainText('Worker installed · Cedar')
+  await expect(setup).toContainText('Installed · Cedar')
   await expect(setup).not.toContainText(reviewHash)
   await expect(button('Continue to install')).toHaveCount(0)
   expect(operations()).toEqual([inspect,inspect,{...inspect,expect:reviewHash}])
@@ -448,24 +449,24 @@ test('review a recognized Linux adapter update and verify the exact backup in na
   report.machines.Cedar.platform='linux'
   report.machines.Studio.platform='windows'
   report.machines.Unlinked=report.machines.Cedar
-  await button('Refresh sign-ins').click()
-  const setup=view.getByRole('region',{name:'SSH worker setup'})
-  await expect(setup.locator('option')).toHaveText(['Choose a peer','Cedar'])
+  await button('Check sign-ins').click()
+  const setup=view.getByRole('region',{name:'Agents on another computer'})
+  await expect(setup.locator('option')).toHaveText(['Choose a computer','Cedar'])
   peer.reply=r=>peerReport(r,r.expect?'upgraded':'update')
   await button('Devin · Cedar · Signed in').click()
-  await expect(setup.getByLabel('SSH peer')).toHaveValue('Cedar')
-  await button('Inspect worker').click()
-  await expect(setup).toContainText('Update available · Cedar')
+  await expect(setup.getByLabel('Other computer')).toHaveValue('Cedar')
+  await button('Check file').click()
+  await expect(setup).toContainText('Update ready · Cedar')
   await expect(setup).toContainText('~/spool-home/.worker-'+oldHash+'.bak')
-  await expect(setup).toContainText('Planned backup')
+  await expect(setup).toContainText('Copy it will keep')
   await expect(setup).toContainText(reviewHash)
   await expect(setup).toContainText(bundleHash)
   await expect.poll(()=>page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
   expect(await setup.evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(2)
   if(process.env.SPOOL_TEST_SHOTS)await setup.screenshot({path:process.env.SPOOL_TEST_SHOTS+'/peer-update.png'})
   await button('Continue to update').click()
-  await expect(setup).toContainText('Worker updated · Cedar')
-  await expect(setup).toContainText('Verified backup')
+  await expect(setup).toContainText('Updated · Cedar')
+  await expect(setup).toContainText('Copy it kept')
   await expect(setup).toContainText('~/spool-home/.worker-'+oldHash+'.bak')
   await expect(setup).not.toContainText(reviewHash)
   expect(calls.at(-1)).toEqual({op:'peerSetup',host:'Cedar',poolSha256:report.pool_sha256,expect:reviewHash})
@@ -474,11 +475,11 @@ test('review a recognized Linux adapter update and verify the exact backup in na
 
 test('custom, unmanaged, current, unsafe and mismatched inspections offer no write',async({page})=>{
   const {calls,errors,view,peer}=await signs(page)
-  const setup=view.getByRole('region',{name:'SSH worker setup'})
-  await setup.getByLabel('SSH peer').selectOption('Studio')
-  const inspect=()=>setup.getByRole('button',{name:/^Inspect/}).click()
-  for(const [state,label] of [['custom','Custom routes'],['current','Worker is current'],['unmanaged','Unrecognized file'],
-    ['unavailable','Peer unavailable'],['unsafe','Unsafe destination']]){
+  const setup=view.getByRole('region',{name:'Agents on another computer'})
+  await setup.getByLabel('Other computer').selectOption('Studio')
+  const inspect=()=>setup.getByRole('button',{name:/^Check/}).click()
+  for(const [state,label] of [['custom','Set up by hand'],['current','Up to date'],['unmanaged','Unknown file'],
+    ['unavailable','No answer'],['unsafe','Not safe to write']]){
     peer.reply=r=>peerReport(r,state)
     await inspect()
     await expect(setup).toContainText(label)
@@ -488,7 +489,7 @@ test('custom, unmanaged, current, unsafe and mismatched inspections offer no wri
     {installed_sha256:bundleHash},{backup_sha256:oldHash},{status:'private-diagnostic'},{worker_sha256:'private-text'},{extra:'private-report'}]){
     peer.reply=r=>({...peerReport(r,'missing'),...invalid})
     await inspect()
-    await expect(setup.getByRole('alert')).toContainText('Could not verify')
+    await expect(setup.getByRole('alert')).toContainText('could not be verified')
     await expect(setup.getByRole('button',{name:/Continue/})).toHaveCount(0)
     await expect(setup).not.toContainText('private-')
   }
@@ -498,10 +499,10 @@ test('custom, unmanaged, current, unsafe and mismatched inspections offer no wri
 
 test('every attempted confirmation consumes review, including cancellation and uncertain results',async({page})=>{
   const {calls,errors,view,button,peer}=await signs(page)
-  const setup=view.getByRole('region',{name:'SSH worker setup'})
-  await setup.getByLabel('SSH peer').selectOption('Cedar')
-  for(const [status,label] of [['cancelled','Confirmation cancelled'],['changed','Review expired'],
-    ['unconfirmed','Result unconfirmed'],['unsafe','Unsafe destination'],['unavailable','Peer unavailable'],
+  const setup=view.getByRole('region',{name:'Agents on another computer'})
+  await setup.getByLabel('Other computer').selectOption('Cedar')
+  for(const [status,label] of [['cancelled','Cancelled'],['changed','Something changed meanwhile'],
+    ['unconfirmed','Not certain'],['unsafe','Not safe to write'],['unavailable','No answer'],
     ['wrong-file','may have changed'],['wrong-backup','may have changed'],['lost','may have changed']]){
     peer.reply=r=>{
       if(!r.expect)return peerReport(r,'update')
@@ -511,11 +512,11 @@ test('every attempted confirmation consumes review, including cancellation and u
       return peerReport(r,status)
     }
     const before=calls.length
-    await setup.getByRole('button',{name:/^Inspect/}).click()
+    await setup.getByRole('button',{name:/^Check/}).click()
     await button('Continue to update').click()
     await expect(setup).toContainText(label)
     await expect(setup).not.toContainText('private transport')
-    await expect(setup).not.toContainText('Worker updated')
+    await expect(setup).not.toContainText('Updated ·')
     await expect(button('Continue to update')).toHaveCount(0)
     expect(calls.slice(before).filter(r=>r.op==='peerSetup')).toHaveLength(2)
   }
@@ -524,34 +525,34 @@ test('every attempted confirmation consumes review, including cancellation and u
 
 test('switching peers, lost metadata and a changed pool discard outstanding reviews',async({page})=>{
   const {calls,errors,view,button,peer,report,snapshot,creation}=await signs(page)
-  const setup=view.getByRole('region',{name:'SSH worker setup'})
-  const picker=setup.getByLabel('SSH peer')
+  const setup=view.getByRole('region',{name:'Agents on another computer'})
+  const picker=setup.getByLabel('Other computer')
   let finish!:()=>void
   const delayed=new Promise<void>(done=>{finish=done})
   peer.reply=async r=>{await delayed;return peerReport(r,'missing')}
   await picker.selectOption('Cedar')
-  await button('Inspect worker').click()
-  await expect(setup).toContainText('Inspecting Cedar')
+  await button('Check file').click()
+  await expect(setup).toContainText('Asking Cedar')
   await picker.selectOption('Studio')
   await picker.selectOption('Cedar')
-  await expect(button('Inspect worker')).toBeDisabled()
+  await expect(button('Check file')).toBeDisabled()
   finish()
-  await expect(button('Inspect worker')).toBeEnabled()
+  await expect(button('Check file')).toBeEnabled()
   await expect(button('Continue to install')).toHaveCount(0)
-  await button('Inspect worker').click()
+  await button('Check file').click()
   await expect(button('Continue to install')).toBeVisible()
   await picker.selectOption('Studio')
   await expect(button('Continue to install')).toHaveCount(0)
-  await button('Inspect worker').click()
+  await button('Check file').click()
   await expect(button('Continue to install')).toBeVisible()
   creation.failed=true
-  await button('Refresh sign-ins').click()
-  await expect(setup.getByRole('alert')).toContainText('Refresh this factory')
+  await button('Check sign-ins').click()
+  await expect(setup.getByRole('alert')).toContainText('Check sign-ins first')
   await expect(button('Continue to install')).toHaveCount(0)
   creation.failed=false
-  await button('Refresh sign-ins').click()
-  await expect(button('Inspect worker')).toBeEnabled()
-  await button('Inspect worker').click()
+  await button('Check sign-ins').click()
+  await expect(button('Check file')).toBeEnabled()
+  await button('Check file').click()
   await expect(button('Continue to install')).toBeVisible()
   report.pool_sha256=snapshot.pool_sha256='f'.repeat(64)
   await page.getByRole('button',{name:'Refresh usage and probes',exact:true}).click()
@@ -563,14 +564,14 @@ test('switching peers, lost metadata and a changed pool discard outstanding revi
 
 test('an active queue or unsettled call permits inspection and holds the install action',async({page})=>{
   const {calls,errors,view,button,peer,snapshot}=await signs(page)
-  const setup=view.getByRole('region',{name:'SSH worker setup'})
+  const setup=view.getByRole('region',{name:'Agents on another computer'})
   peer.reply=r=>peerReport(r,'missing')
   const refresh=()=>page.getByRole('button',{name:'Refresh usage and probes',exact:true}).click()
-  await setup.getByLabel('SSH peer').selectOption('Cedar')
+  await setup.getByLabel('Other computer').selectOption('Cedar')
   snapshot.queue.consumer_active=true
   await refresh()
-  await button('Inspect worker').click()
-  await expect(setup.getByRole('alert')).toContainText('Finish active queue work')
+  await button('Check file').click()
+  await expect(setup.getByRole('alert')).toContainText('Wait until no job runs')
   await expect(button('Continue to install')).toBeDisabled()
   snapshot.queue.consumer_active=false
   snapshot.pending_reservations=1

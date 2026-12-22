@@ -28,12 +28,7 @@ impl Bridge {
         let record = self.engine.json(None, args, None)?;
         ensure!(
             record["version"] == 1
-                && record["case_sha256"]
-                    .as_str()
-                    .is_some_and(|hash| hash.len() == 64
-                        && hash
-                            .bytes()
-                            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()))
+                && record["case_sha256"].as_str().is_some_and(digest)
                 && serde_json::to_vec(&record)?.len() <= 4096,
             "Expected a verified public case"
         );

@@ -47,6 +47,10 @@ The computer decides which workers and accounts count, how many jobs run at once
 8). A phone cannot add jobs or see code, patches, commands or the names of files. When
 you open a job, it gets the goal and your notes.
 
+In the app, all this is for the pool as you reviewed it. Once the pool changes, a phone
+can watch, write notes and pause, but starts nothing. Review the pool and turn phone
+access on again.
+
 ## How it stays private
 
 - The server listens on the computer itself only. Tailscale brings it to your

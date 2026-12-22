@@ -3,14 +3,14 @@ import { ArrowRight, Bot, Box, EyeOff, GripVertical, Laptop, LayoutGrid, List, P
 import { Brand, brandKey } from './brands'
 import { Bus } from './Bus'
 import { move, owners, standard, type LayoutState, type Owner } from './layout'
-import { absolute, currentJobs, formatNum, jobName, modes, pretty, soloWriters, tones, until, views, type Mode } from './model'
-import { inventory, kinds, matches, moment, tally, why, type Kind, type Row } from './inventory'
+import { absolute, formatNum, jobName, jobsOf, pretty, soloWriters, tones, until, views, workerName, workerState, type Mode } from './model'
+import { counts, inventory, kinds, matches, moment, tally, type Kind, type Row } from './inventory'
 import { Keys, useVault } from './Keys'
 import { SpoolGauge } from './Spools'
 import { Team } from './Team'
 import { FleetMap } from './Topology'
 import type { InboxThread, Page, TopologyReport } from './types'
-import { Dot, Empty, IconButton, ResourceName, SearchBox, Switch, useWidth, WorkerLabel, WorkerNames } from './ui'
+import { Dot, Empty, IconButton, SearchBox, State, Switch, useWidth, WorkerLabel, WorkerNames } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 import { wordsOf } from './vault'
@@ -29,21 +29,23 @@ export function RowMark({row,size=22}:{row:Pick<Row,'kind'|'mark'|'host'|'key'>;
 
 function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyReport|null;grid:boolean;leads:boolean}){
   const s=app.snapshot!,{worker:id,left,mode}=r,w=id&&!r.disabled?s.workers[id]:undefined,first=!!id&&app.leaders[0]===id
-  const jobs=mode==='working'&&w?currentJobs(s).filter(j=>j.calling?.workers.includes(id!)):[]
+  const jobs=mode==='working'&&w?jobsOf(s,id!):[]
   const open=()=>id?app.open({type:'agent',id,report}):r.node&&report?app.open({type:'node',id:r.node.id,report}):app.setQuery('"'+r.name+'"')
   const low=left?.share!=null&&left.share<=10
+  // Each fact stands once. What is used up and when it starts over is said beside it.
+  const note=mode!=='limited'?r.why:r.until&&r.until!==left?.at?'Until '+moment(r.until):left?.share===0?undefined:r.why
   return <li className={'rsRow rs-'+mode} data-thread={r.mark} onClick={e=>{if(!(e.target as Element).closest('button'))open()}}>
-    <span className="rsWho"><RowMark row={r}/><span><button className="rsName" title={r.name} onClick={open}>{r.name}</button><small>{kinds[r.kind]}</small></span></span>
-    <span className="rsWhat"><span title={r.detail??undefined}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span>{r.detail??(id?'Default model':'')}</span></span>
+    <span className="rsWho"><RowMark row={r}/><span><button className="rsName" title={r.name} onClick={open}>{r.name}</button>{r.kind!=='local'&&r.kind!=='computer'&&<small>{kinds[r.kind]}</small>}</span></span>
+    <span className="rsWhat">{r.detail&&<span title={r.detail}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span>{r.detail}</span></span>}
       {r.host&&<small>{r.host}</small>}</span>
     <span className="rsLeft">{left?<>
-      {left.share!=null&&(grid?<SpoolGauge left={left.share}/>:<i className={'rsBar'+(low?' low':'')}><i style={{width:left.share+'%'}}/></i>)}
-      {left.old?<button className="link" disabled={app.refreshing} onClick={()=>void app.pull(true)}>Check usage</button>:
-        left.share==null?<span>{left.text}</span>:<button title="Open usage" className={low?'warn':undefined} onClick={()=>app.navigate('usage')}>{left.text} left</button>}
-      {!left.old&&<small title={left.at?absolute(left.at):left.title}>{left.at?(left.ends?'Ends in ':'Resets in ')+until(left.at,s.as_of):left.title}</small>}
+      {left.share!=null&&(grid?<SpoolGauge left={left.share} old={!!left.old}/>:<i className={'rsBar'+(left.old?' old':low?' low':'')}><i style={{width:left.share+'%'}}/></i>)}
+      {left.share!=null?<button title={left.title+(left.exact?', '+left.exact+' left':'')} className={left.old?'dim':low?'warn':undefined} onClick={()=>app.navigate('usage')}>{left.text} left</button>:
+        left.old?<button className="link" disabled={app.refreshing} onClick={()=>void app.pull(true)}>Check usage</button>:<span>{left.text}</span>}
+      {(left.share!=null||!left.old)&&<small title={left.at?absolute(left.at):left.title}>{left.old??(left.at?(left.ends?'Ends in ':'Resets in ')+until(left.at,s.as_of):left.title)}</small>}
     </>:id?<span className="dim">No limit set</span>:null}</span>
-    <span className="rsState"><span className={'status '+tones[mode]} title={w?.blocked?why(w.blocked):r.disabled?'Turned off in the pool file':undefined}><Dot tone={tones[mode]}/>{r.state}</span>
-      {jobs.length?<small title={jobs.map(j=>j.id).join(', ')}>{jobs.length>1?jobs.length+' jobs':jobName(jobs[0].id)}</small>:r.until?<small>Until {moment(r.until)}</small>:null}</span>
+    <span className="rsState"><span className={'status '+tones[mode]}><Dot tone={tones[mode]}/>{r.state}</span>
+      {jobs.length?<small title={jobs.map(j=>j.id).join(', ')}>{jobs.length>1?jobs.length+' jobs':jobName(jobs[0].id)}</small>:note&&<small title={note}>{note}</small>}</span>
     {id&&<span className="rsActs">
       {leads&&<button className="iconButton" aria-pressed={first} aria-label={'Ask '+r.name+' first'} title={first?'Asked first when you message the leader':'Ask this one first when you message the leader'}
         onClick={()=>first?app.open({type:'route'}):app.leadFirst(id)}><Star size={15}/></button>}
@@ -60,7 +62,9 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
   // Those stay out of the way until asked for.
   const [parked,setParked]=useState(false),[box,width]=useWidth<HTMLDivElement>(900,20)
   const all=useMemo(()=>inventory(s,report),[s,report]),rows=useMemo(()=>parked?all:all.filter(r=>!r.disabled),[all,parked])
-  const fits=useCallback((r:Row)=>(!kind||r.kind===kind)&&(!mode||r.mode===mode)&&matches(r,query),[kind,mode,query])
+  // A computer takes the state of its agents. Counted beside them it would say it twice.
+  const counted=useCallback((r:Row)=>kind?r.kind===kind:r.kind!=='computer',[kind])
+  const fits=useCallback((r:Row)=>(!kind||r.kind===kind)&&(!mode||r.mode===mode&&counted(r))&&matches(r,query),[kind,mode,counted,query])
   const found=useMemo(()=>rows.filter(fits),[rows,fits]),more=parked?0:all.filter(r=>r.disabled&&fits(r)).length
   const filtered=!!(kind||mode||query.trim()),{vault,failure,again}=useVault(app)
   const kept=useMemo(()=>vault&&!kind&&!mode?[...vault.keys,...vault.accounts].filter(item=>matches({words:wordsOf(item)},query)):[],[vault,kind,mode,query])
@@ -76,11 +80,14 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
   // Until someone arranges them, the providers that agents run on come first.
   const used=(id:Owner)=>Number(rows.some(r=>r.owner===id&&r.worker&&!r.disabled))
   const order=look.order.join()===standard.resources.order.join()?[...look.order].sort((a,b)=>used(b)-used(a)):look.order
-  const groups=order.map(id=>({id,rows:found.filter(r=>r.owner===id)})).filter(g=>g.rows.length)
+  const agents=rows.filter(r=>r.worker&&!r.disabled),watched=Object.keys(s.windows).length>0
+  // A computer without an agent says nothing about a factory without agents.
+  const groups=order.map(id=>({id,rows:found.filter(r=>r.owner===id)})).filter(g=>g.rows.length&&(agents.length||g.id!=='computers'))
   const visible=groups.filter(g=>!look.hidden.includes(g.id)),hidden=groups.filter(g=>look.hidden.includes(g.id))
   const place=(id:Owner,to?:Owner)=>{if(to)save({order:move(order,order.indexOf(id),order.indexOf(to))})}
-  const leads=new Set(soloWriters(s)),agents=rows.filter(r=>r.worker&&!r.disabled),computers=rows.filter(r=>r.key.startsWith('host:')).length
-  const others=rows.filter(r=>!r.worker).length-computers,clear=()=>{setKind('');setMode('');setQuery('')}
+  const leads=new Set(soloWriters(s)),clear=()=>{setKind('');setMode('');setQuery('')}
+  // A handful needs no filters.
+  const tools=rows.length>5||filtered||look.map||look.grid
   const checking=busy||looking||app.refreshing
   // Apps, SDKs and agents are only known once somebody has looked for them.
   const unseen=!!report&&!report.nodes.some(n=>n.surface&&n.surface!=='api')
@@ -98,25 +105,26 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
     const all=[...e.currentTarget.querySelectorAll<HTMLElement>('.rsName')]
     all[all.indexOf(at)+step]?.focus()
   }
-  return <div className={'view resources'+(width<800?' rsSlim':'')} ref={box}>
+  return <div className={'view resources'+(width<800?' rsSlim':'')+(width<600?' rsThin':'')} ref={box}>
     <div className="intro"><div><h1>Everything</h1>
-      <p>{agents.length===1?'1 agent':agents.length+' agents'}{others>0&&' and '+others+(others===1?' other resource':' other resources')} on {computers===1?'1 computer':computers+' computers'}.{unseen&&' Check now also finds the tools, SDKs and agents on them, and can start the MCP servers you have set up.'}</p></div>
-      <SearchBox app={app} what="accounts"/>
+      <div className="segmented rsStates" role="group" aria-label="State">{counts(rows.filter(counted),mode).map(c=>
+        <button key={c.mode} aria-pressed={mode===c.mode} onClick={()=>setMode(mode===c.mode?'':c.mode)}><Dot tone={tones[c.mode]}/>{c.text}</button>)}</div></div>
+      {tools&&<SearchBox app={app} what="accounts"/>}
       <button className="btn" disabled={checking} title="Read usage, sign-ins and what is installed on each computer. This may start MCP servers you have set up."
         onClick={()=>void check()}><RefreshCw size={14} className={checking?'spin':''}/>{checking?'Checking…':'Check now'}</button></div>
     {!app.session?.access.trusted&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>Review this pool to see the tools, keys and agents on its computers.<ArrowRight size={15}/></button>}
     {error&&<p role="alert" className="errorBox">{error}</p>}
-    <div className="filterRow rsFilters">
+    {tools&&<div className="filterRow rsFilters">
       <div className="segmented" role="group" aria-label="Kind">{(['',...Object.keys(kinds)] as (Kind|'')[]).map(id=>{
         const n=id?rows.filter(r=>r.kind===id).length:rows.length
         return (n>0||kind===id)&&<button key={id} aria-pressed={kind===id} onClick={()=>setKind(id)}>{id?kinds[id]:'All'}<span>{n}</span></button>})}</div>
-      <select aria-label="State" value={mode} onChange={e=>setMode(e.target.value as Mode|'')}><option value="">Any state</option>
-        {(Object.keys(modes) as Mode[]).map(m=>[m,rows.filter(r=>r.mode===m).length] as const).filter(([m,n])=>n||m===mode).map(([m,n])=><option key={m} value={m}>{modes[m]+' ('+n+')'}</option>)}</select>
       <IconButton icon={Waypoints} text={look.map?'Hide the fleet map':'Show the fleet map'} active={look.map} run={()=>save({map:!look.map})}/>
       <IconButton icon={look.grid?List:LayoutGrid} text={look.grid?'Show as a list':'Show as a grid'} run={()=>save({grid:!look.grid})}/>
-    </div>
-    {!agents.length&&<Empty icon={Plug} title="No account is connected yet" body="Sign in to a tool such as Claude Code or Codex, or start a local model. Then create a factory that uses it.">
-      <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button></Empty>}
+    </div>}
+    {!agents.length&&<Empty icon={Plug} title={watched?'No agent may work yet':'No account is connected yet'} body={watched?
+      'Spool only shows what is left of your plans. For agents that work, create a factory and choose “Let these agents work”.':
+      'Sign in to a tool such as Claude Code or Codex, or start a local model. Then create a factory that uses it.'}>
+      <button className="btn primary" onClick={()=>app.open({type:'factory'})}>{watched?'Create a factory':'Connect an account'}</button></Empty>}
     {look.map&&agents.length>0&&<FleetMap s={s} query={query} shown={shown} onPick={setQuery} onQueue={queue}/>}
     {filtered&&<p className="caption" role="status">{found.length} of {rows.length} shown. <button className="link" onClick={clear}>Clear filters</button></p>}
     {visible.length>0&&<div className={look.grid?'rsGrid':'rsList'} onKeyDown={arrows}>{visible.map(({id,rows:list},i)=>{
@@ -133,6 +141,7 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
         {!whole&&<button className="link" onClick={()=>setFull([...full,id])}>Show {list.length-few} more</button>}
       </section>})}</div>}
     {!found.length&&!also.length&&!kept.length&&<Empty icon={Workflow} title="Nothing matches" body="Remove a filter to see more."><button className="btn" onClick={clear}>Clear filters</button></Empty>}
+    {unseen&&<p className="caption">Check now also finds the other tools, SDKs and agents on your computers. It can start the MCP servers you have set up.</p>}
     {(more>0||parked)&&<p className="caption">{parked?'Accounts that are turned off in the pool file are shown.':more+(more===1?' more is':' more are')+' turned off in the pool file.'} <button className="link"
       onClick={()=>setParked(!parked)}>{parked?'Hide them':more===1?'Show it':'Show them'}</button></p>}
     {hidden.length>0&&<p className="caption rsHidden">Hidden {hidden.map(({id,rows:list})=>
@@ -140,23 +149,26 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
     {also.length>0&&<section className="rsWays"><h2>Also in this factory</h2><div className="ties">{also.map(n=>
       <button key={n.id} onClick={()=>app.open({type:'node',id:n.id,report:report!})}><span>{pretty(n.kind)}</span><b>{n.label}</b></button>)}</div></section>}
     {failure&&<p role="alert" className="errorBox">{failure}</p>}
-    {vault&&(kept.length>0||!filtered)&&<Keys app={app} vault={vault} items={kept} grid={look.grid} arrows={arrows}/>}
-    <section className="rsWays"><h2>How they work together</h2><dl>
+    {vault&&(kept.length>0||!filtered&&agents.length>0)&&<Keys app={app} vault={vault} items={kept} grid={look.grid} arrows={arrows}/>}
+    {agents.length>0&&<section className="rsWays"><h2>How they work together</h2><dl>
       <div><dt><button className="link" onClick={()=>app.open({type:'route'})}>Leader order</button></dt><dd>Who answers first when you message the leader.</dd></div>
-      {ways.map(([id,text])=><div key={id}><dt><button className="link" onClick={()=>navigate(id)}>{views[id]}</button></dt><dd>{text}</dd></div>)}</dl></section>
+      {ways.map(([id,text])=><div key={id}><dt><button className="link" onClick={()=>navigate(id)}>{views[id]}</button></dt><dd>{text}</dd></div>)}</dl></section>}
   </div>
 }
 
 export function Routes({app}:{app:App}){
   const s=app.snapshot!,all=Object.entries(s.actions).filter(([,r])=>[r.writer,...r.readers].every(id=>s.workers[id]))
-  const list=all.filter(([id,r])=>[id,r.writer,...r.readers].join(' ').toLowerCase().includes(app.query.trim().toLowerCase()))
+  // A route with one agent only repeats its name. Those with readers say more, so they stand first.
+  const list=all.filter(([id,r])=>[id,...[r.writer,...r.readers].flatMap(w=>[w,workerName(w)])].join(' ').toLowerCase().includes(app.query.trim().toLowerCase()))
+    .sort(([,a],[,b])=>Number(!a.readers.length)-Number(!b.readers.length))
+  const held=(r:{readers:string[];writer:string})=>[...r.readers,r.writer].find(id=>workerState(s,id,s.workers[id])!=='Ready')
   return <div className="view">
     <div className="intro"><div><h1>Routes</h1><p>{all.filter(([id])=>s.eligible_actions[id]).length} of {all.length} can start now. Spool checks a mission’s files, skills and budget before it picks one.</p></div>
       <SearchBox app={app} what="routes"/></div>
-    {list.length?<div className="tableWrap"><table><thead><tr><th>Route</th><th>Parallel readers</th><th>Writer</th><th>Funded calls</th></tr></thead>
-      <tbody>{list.map(([id,r])=><tr key={id}><td><ResourceName id={id}><b>{id}</b></ResourceName></td><td>{r.readers.length?<WorkerNames ids={r.readers}/>:'Solo'}</td>
+    {list.length?<div className="tableWrap routes"><table><thead><tr><th>Route</th><th>Read first</th><th>Writes</th><th>Can start</th></tr></thead>
+      <tbody>{list.map(([id,r])=>{const wait=held(r);return <tr key={id}><td title={id}><b>{id}</b></td><td>{r.readers.length?<WorkerNames ids={r.readers}/>:<span className="dim">Nobody</span>}</td>
         <td><button className="rowButton" onClick={()=>app.open({type:'agent',id:r.writer})}><WorkerLabel id={r.writer}/></button></td>
-        <td>{s.eligible_actions[id]?formatNum(s.eligible_actions[id].funded):'Unavailable'}</td></tr>)}</tbody></table></div>:
+        <td>{s.eligible_actions[id]?formatNum(s.eligible_actions[id].funded)+' times':wait?<>{r.readers.length>0&&workerName(wait)+': '}<State s={s} id={wait}/></>:'Not enough left'}</td></tr>})}</tbody></table></div>:
       <Empty icon={Workflow} title="Nothing matches" body="Try the name of a route or an agent."/>}
   </div>
 }

@@ -9,7 +9,7 @@ const names = new Map(Object.entries({
   'google-workspace':'Google Workspace', 'microsoft-teams':'Microsoft Teams', posthog:'PostHog',
   'cloudflare-docs':'Cloudflare Docs', 'openai-docs':'OpenAI Docs', 'chrome-devtools':'Chrome DevTools',
   'claude-agent':'Claude Agent', 'openai-agents':'OpenAI Agents', 'vercel-ai':'Vercel AI',
-  mcp:'MCP', xai:'xAI', 'gemini':'Gemini', lms:'LM Studio CLI', 'lm-studio':'LM Studio',
+  mcp:'MCP', xai:'xAI', 'gemini':'Gemini', 'gemini-cli':'Gemini CLI', lms:'LM Studio CLI', 'lm-studio':'LM Studio',
   'claude-duet':'Claude Duet', 'claude-desktop':'Claude', chatgpt:'ChatGPT', 'codex-app':'Codex',
   'grok-bot':'Grok Bot', 'devin-desktop':'Devin', 'cursor-cli':'Cursor', 'claude':'Claude',
   'grok':'Grok', 'agy':'Antigravity', 'codex':'Codex', 'ollama':'Ollama', 'devin':'Devin',
@@ -36,3 +36,8 @@ export const services:Service[]=[
   {id:'agy',label:'Antigravity',mark:'antigravity',source:'agy login --status',login:'agy login',remote:'agy login --no-browser'},
   {id:'gemini',label:'Gemini CLI',mark:'gemini-cli',login:'gemini'},
 ]
+/** What to run on a computer to sign a tool in there. */
+export function loginOf(provider?:string|null,host?:string|null){
+  const tool=services.find(x=>x.id===(provider==='claude-code'?'claude':provider))
+  return tool&&(hostName(host)!=='This computer'&&tool.remote||tool.login)
+}

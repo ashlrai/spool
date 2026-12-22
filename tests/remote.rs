@@ -556,6 +556,30 @@ fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() 
 }
 
 #[test]
+fn a_phone_starts_nothing_from_a_pool_that_changed_since_it_was_reviewed() {
+    let factory = Factory::new(&["--start", "--leader", "solo"]);
+    let token = factory.join();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    let path = factory.root().join("pool.json");
+    let reviewed = fs::read_to_string(&path).unwrap();
+    fs::write(&path, reviewed.replace("\"limit\":30", "\"limit\":31")).unwrap();
+    let start = || factory.post("/api/start", &token, json!({"hours":0}));
+    let ask = factory.post("/api/leader", &token, json!({"message":"hi"}));
+    for (status, said) in [start(), ask] {
+        assert_eq!(status, 409, "{said}");
+        let why = "The pool changed. Review it in Spool on your computer";
+        assert_eq!(said["error"], why);
+    }
+    assert!(!factory.root().join("goals").exists());
+    // Watching and stopping go on.
+    assert_eq!(factory.get("/api/state", &token).0, 200);
+    let pause = json!({"action":"pause","id":null});
+    assert_eq!(factory.post("/api/queue", &token, pause).0, 200);
+    fs::write(&path, reviewed).unwrap();
+    assert_eq!(start().0, 200);
+}
+
+#[test]
 fn a_problem_on_the_computer_names_no_path_to_a_phone() {
     let factory = Factory::new(&["--start"]);
     let token = factory.join();

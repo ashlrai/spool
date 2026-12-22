@@ -16,7 +16,8 @@ Percentages come from providers. Units include local reservations.
 
 This starts no model. Without `--refresh` you see the last readings. `--watch 120`
 repeats it every two minutes, and `--collector codex` reads only that source. The app
-shows the same in **Resources → Usage**.
+shows what is left in **Resources → Usage**, and whether it lasts at the pace so far.
+An old reading is pale there.
 
 A **window** is one limit, such as a week. The percentage comes from the provider. A
 **unit** is Spool's own measure: a full window has 10,000 units in an all-in pool and
@@ -24,7 +25,8 @@ A **window** is one limit, such as a week. The percentage comes from the provide
 request can take more of your plan than Spool counts.
 
 A window without a fresh reading gives no work. Readings count for five minutes and
-never past the moment the limit starts over.
+never past the moment the limit starts over. A shift with `--all-in` or `--refresh`
+reads what it needs before it starts an agent.
 
 ## Where the numbers come from
 

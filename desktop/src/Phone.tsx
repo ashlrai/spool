@@ -17,7 +17,7 @@ function Permissions({app,policy,set}:{app:App;policy:PhonePolicy;set:(p:PhonePo
   const all=!!app.session?.access.allIn
   return <div className="phoneChoices">
     <CheckRow title="Start work" checked={policy.start} onChange={start=>set({...policy,start})}
-      detail={`Up to 8 hours at a time, using ${all?'your subscriptions and computers':'local workers only'}, as set on this computer.`}/>
+      detail={`Up to 8 hours at a time, using ${all?'your subscriptions and computers':'local models only'}, as set on this computer.`}/>
     <CheckRow title="Message the leader" checked={!!policy.leaders.length} disabled={!app.leaders.length&&!policy.leaders.length}
       onChange={on=>set({...policy,leaders:on?app.leaders:[]})}
       detail={app.leaders.length||policy.leaders.length?`Answered by ${workerName((policy.leaders.length?policy.leaders:app.leaders)[0]!)}. Each message uses one call.`:'Choose a leader on this computer first.'}/>
@@ -89,8 +89,8 @@ export function PhoneAccess({app}:{app:App}){
       {status&&!on&&<>
         <p className="phoneLead">Watch every agent, send notes and stop work from your phone, wherever you are.</p>
         <p>The page is served by this computer and travels only over your own private network. It is never public, and there is no Spool account or server in between. Spool keeps this computer awake while phone access is on.</p>
-        <h3>What a paired phone may also do</h3>
-        <Permissions app={app} policy={draft} set={setDraft}/>
+        <section><h3>What a paired phone may also do</h3>
+          <Permissions app={app} policy={draft} set={setDraft}/></section>
       </>}
       {on&&missing&&<div className="phoneStep"><Link2 size={19}/><div>
         <h3>Get Tailscale running</h3>

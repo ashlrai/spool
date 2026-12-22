@@ -85,7 +85,8 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
 }
 
 fn finish(bridge: &Bridge) {
-    if let Ok(Some(ws)) = bridge.selected()
+    if activation::waiting()
+        && let Ok(Some(ws)) = bridge.selected()
         && ws.access.trusted
         && ws.maintenance.is_some()
         && let Ok(status) = bridge.handle(&ws.token, Request::Upkeep { refresh: false })

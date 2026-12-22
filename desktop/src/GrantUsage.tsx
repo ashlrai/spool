@@ -1,6 +1,6 @@
-import { useState } from 'react'
-import { Clock3, ExternalLink, RefreshCw, Timer } from 'lucide-react'
-import { absolute, duration, elapsed, percent, readingValid, workerName } from './model'
+import { useRef, useState } from 'react'
+import { Clock3, ExternalLink, Gauge, RefreshCw, Timer } from 'lucide-react'
+import { absolute, duration, elapsed, meterName, percent, readingValid, workerName } from './model'
 import type { GrantSource, NativeUsage, Reading } from './types'
 import { ResourceName } from './ui'
 import { useReport } from './useReport'
@@ -40,6 +40,7 @@ function GrantCard({app,source}:{app:App;source:GrantSource}){
   const snapshot=app.snapshot!,poolSha256=snapshot.pool_sha256,now=app.now
   const label=workerName(source),saved=app.session!.grantBindings?.[source]
   const [review,setReview]=useState('')
+  const toggle=useRef<HTMLButtonElement>(null)
   const [requested,setRequested]=useState<string>()
   // Even a local profile inspection needs a click. Only the native scheduler
   // can refresh a reviewed binding in the background.
@@ -76,15 +77,15 @@ function GrantCard({app,source}:{app:App;source:GrantSource}){
   const failed=record?.status==='unavailable'&&!due
   const expired=record?.expired
   const fresh=busy?null:record?.fresh
-  const state=busy?requested?'Checking Chrome…':'Inspecting mapping…':
-    missing?'Mapping unavailable':changed?'Mapping changed':inactive?'No eligible grant':
-    failed?'Check unavailable':expired?'Grant expired':fresh?mapping?'Verified reading':'Recorded reading':
-    overdue?'Check due':record||mapping?.observed_at?'Stale reading':
-    mapping?'No verified reading':saved?'Monitoring saved':'Monitoring off'
+  const state=busy?requested?'Checking…':'Reading the setup…':
+    missing?'Look at the setup':changed?'Setup changed':inactive?'No credit to use now':
+    failed?'Could not be read':expired?'Credit has ended':fresh?'Current':
+    overdue?'Check due':record||mapping?.observed_at?'Last reading is too old':
+    mapping?'No reading yet':saved?'Regular checks are on':'Not checked'
   const seconds=record?.interval??mapping?.interval_seconds
   const interval=seconds===60?'every minute':'every '+(seconds??0)/60+' minutes'
-  const stop=saved&&<button className="link" disabled={blocked} onClick={()=>monitor(null)}>Stop monitoring</button>
-  const reload=<button className={mapping?'link':'btn'} disabled={blocked} onClick={()=>check()}>Inspect mapping</button>
+  const stop=saved&&<button className="link" disabled={blocked} onClick={()=>monitor(null)}>Stop regular checks</button>
+  const reload=<button className={mapping?'link':'btn'} disabled={blocked} onClick={()=>check()}>{mapping||missing?'Read the setup again':'Show credit'}</button>
   return <section className="benefit grantCard" aria-label={label+' API grants'}>
     <div className="benefitTop">
       <h2><ResourceName id={source}>{label}</ResourceName></h2>
@@ -93,41 +94,38 @@ function GrantCard({app,source}:{app:App;source:GrantSource}){
     <p>{source==='anthropic'?'Claude Console · Billing':'OpenAI Platform · Credit grants'}</p>
     {mapping||record?<>
       <div className="benefitStats">
-        <div><span>Grant remaining</span><strong>{fresh?percent(fresh.bps/100):'—'}</strong>
-          <small>{fresh?'Last reading · '+elapsed(fresh.at,now):'Awaiting verification'}</small></div>
-        <div><span><Clock3 size={14}/>Expires in</span><strong>{fresh?duration(fresh.end-now):'—'}</strong>
-          <small>{fresh?absolute(fresh.end):'No verified expiry'}</small></div>
+        <div><span><Gauge size={14}/>Left</span><strong>{fresh?percent(fresh.bps/100):'—'}</strong>
+          <small>{fresh?'Read '+elapsed(fresh.at,now).toLowerCase():'No current reading'}</small></div>
+        <div><span><Clock3 size={14}/>Ends in</span><strong>{fresh?duration(fresh.end-now):'—'}</strong>
+          <small>{fresh?absolute(fresh.end):'Not known'}</small></div>
       </div>
-      {!busy&&(changed?<p role="alert">Stop monitoring and review this new mapping before checking grants.</p>:
-        inactive?<p>No active grant matched the configured organization and scope. A later award needs a new reading.</p>:
-        failed?<p role="alert">Check the signed-in organization, grant table and Mac access, then try again.</p>:
-        expired?<p>Check the grant table again. A new grant needs its own verified balance and expiry.</p>:
-        !fresh?<p>Inspect the mapping and check the tab for a fresh balance.</p>:null)}
-      <p className="wrap">Window <b>{mapping?.window??record?.window}</b> · Mapping <code>{pin?.slice(0,12)}</code></p>
+      {!busy&&(changed?<p role="alert">This is not the setup you allowed. Stop the regular checks, then start them again if it is right.</p>:
+        inactive?<p>The page shows no credit of this organization that can be used. Check again once you have one.</p>:
+        failed?<p role="alert">Look at the page in Chrome. Is it signed in to the right organization, and does it show the credits? Then check again.</p>:
+        expired?<p>Check again to see if there is a new one.</p>:
+        !fresh?<p>Check again for a current reading.</p>:null)}
+      <p className="wrap">Under Allowances this is <b>{meterName(mapping?.window??record!.window)}</b>.</p>
       {mapping&&!changed&&<div className="benefitTop">
-        <button className="btn" disabled={blocked} onClick={()=>check(false)}><RefreshCw size={14}/>Check tab</button>
+        <button className="btn" disabled={blocked} onClick={()=>check(false)}><RefreshCw size={14}/>Check now</button>
         <button className="btn" disabled={blocked} onClick={()=>check(true)}><ExternalLink size={14}/>Open and check</button>
       </div>}
       <div className="grantMonitor">
-        {!changed&&<p className="benefitTop"><Timer size={14}/>
-          {saved?'Monitoring · '+interval:'Monitoring off'}
-          {saved&&record&&!overdue&&' · '+(due?'Check due':'Due in '+duration(record.next-now))}
+        {saved&&!changed&&<p className="benefitTop"><Timer size={14}/>
+          {'Checked '+interval}{record&&!overdue&&' · '+(due?'Check due':'next in '+duration(record.next-now))}
         </p>}
         <div className="benefitTop">
-          {stop||mapping&&review!==mapping.binding_sha256&&<button className="link" disabled={blocked}
-            onClick={()=>setReview(mapping.binding_sha256)}>Review monitoring</button>}
+          {stop||mapping&&<button ref={toggle} className="link" disabled={blocked} aria-expanded={review===mapping.binding_sha256}
+            onClick={()=>setReview(review===mapping.binding_sha256?'':mapping.binding_sha256)}>Check regularly</button>}
           <span className="push"/>{reload}
         </div>
         {!saved&&mapping&&review===mapping.binding_sha256&&<>
-          <p>Check {label} {interval} while Spool is open on this Mac? Monitoring only reloads an existing tab.
-            Changing the mapping requires a new review.</p>
+          <p>Check {label} {interval} while Spool is open? This only reloads the page you left open.</p>
           <div className="benefitTop"><button className="btn primary" disabled={blocked}
-            onClick={()=>monitor(review)}>Enable monitoring</button>
-            <button className="link" disabled={blocked} onClick={()=>setReview('')}>Cancel</button></div>
+            onClick={()=>monitor(review)}>Turn on</button>
+            <button className="link" disabled={blocked} onClick={()=>{setReview('');toggle.current?.focus()}}>Cancel</button></div>
         </>}
       </div>
-    </>:missing&&<p role="alert">Check the {label} organization{source==='anthropic'?' and grant label':''} in the private
-      <code> browser.json</code> beside this pool. Map credit to an observed window.</p>}
+    </>:missing&&<p role="alert">The file browser.json beside the pool has to name the {label} organization{source==='anthropic'?', the credit':''} and the limit it fills.</p>}
     {!mapping&&!record&&<div className="benefitTop">{reload}{stop}</div>}
   </section>
 }
@@ -135,14 +133,12 @@ function GrantCard({app,source}:{app:App;source:GrantSource}){
 export function GrantUsage({app}:{app:App}){
   return <div className="grantUsage">
     <h2>Organization API credits</h2>
-    <p>Sign in to each API console in Chrome. Claude and ChatGPT subscriptions have separate limits.
-      Each percentage covers one eligible grant with the earliest expiry.</p>
+    <p>Spool reads them on each provider’s billing page in Chrome and shows the credit that ends first. A subscription has its own limits.</p>
     <div className="grantCards">
       <GrantCard app={app} source="anthropic"/>
       <GrantCard app={app} source="openai"/>
     </div>
-    <p>Inspect mapping reads local settings and recorded usage for pool <code>{app.snapshot!.pool_sha256.slice(0,12)}</code>.
-      Check tab reloads a dedicated Chrome tab. Open and check can open or raise its window.</p>
-    <p>Verify the API key’s organization and spending limits separately. These checks never buy credits or authorize API spending.</p>
+    <p>“Check now” and regular checks reload the page you left open. Only “Open and check” opens it or brings it forward.
+      Spool never buys anything. It cannot see whether your API key belongs to this organization or what it may spend, so look at both there.</p>
   </div>
 }

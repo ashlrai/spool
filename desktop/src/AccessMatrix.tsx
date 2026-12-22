@@ -1,12 +1,12 @@
 import { useRef, useState } from 'react'
-import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Laptop, RefreshCw, Server, Terminal } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Laptop, Server, Terminal } from 'lucide-react'
 import { Brand } from './brands'
 import { PeerSetup } from './PeerSetup'
 import { absolute, elapsed, workerName, workerState } from './model'
 import { hostName, services, type Service } from './names'
 import type { Snapshot } from './types'
 import { Dot, Empty, IconButton, Spin, useWidth } from './ui'
-import { useReport } from './useReport'
+import type { useReport } from './useReport'
 import type { App } from './useSpool'
 
 type SignIn={state:'signed_in'|'signed_out'|'unknown'|'missing';evidence:'status'|'unsupported'|'unavailable'|'missing';workers:string[]}
@@ -15,14 +15,14 @@ export type AccessReport={version:1;pool_sha256:string;as_of:number;machines:Rec
 
 const systems=new Map([['linux','Linux'],['macos','macOS'],['windows','Windows']])
 const status={
-  yes:{name:'Signed in',tone:'good',detail:'The CLI confirmed a sign-in on this machine.'},
-  no:{name:'Signed out',tone:'warn',detail:'The CLI reported no active sign-in.'},
-  missing:{name:'Not found',tone:'dim',detail:'The CLI was not found. Check its installation and search path on this computer.'},
-  unsupported:{name:'Unknown',tone:'dim',detail:'CLI detected. Spool has no supported sign-in check for this version. Verify with the provider.'},
-  unknown:{name:'Unknown',tone:'dim',detail:'The check did not return a reliable sign-in state.'},
-  failed:{name:'Check failed',tone:'warn',detail:'This machine could not be checked. Refresh to try again.'},
-  stale:{name:'Stale',tone:'warn',detail:'The last check is too old to confirm sign-in. Refresh for a current reading.'},
-  unchecked:{name:'Not checked',tone:'dim',detail:'Refresh sign-ins to check this machine.'},
+  yes:{name:'Signed in',tone:'good',detail:'The tool says that it is signed in.'},
+  no:{name:'Signed out',tone:'warn',detail:'The tool says that it is not signed in.'},
+  missing:{name:'Not found',tone:'dim',detail:'Spool did not find it on this computer.'},
+  unsupported:{name:'Unknown',tone:'dim',detail:'It is installed, but cannot tell whether it is signed in. Check with the provider.'},
+  unknown:{name:'Unknown',tone:'dim',detail:'It gave no clear answer.'},
+  failed:{name:'Check failed',tone:'warn',detail:'This computer did not answer. Check sign-ins to try again.'},
+  stale:{name:'Too old',tone:'dim',detail:'The last reading is too old to count. Check sign-ins for a new one.'},
+  unchecked:{name:'Not checked',tone:'dim',detail:'Check sign-ins to see this computer.'},
 }
 
 // Match src/access.rs between 30-second metadata reads, including wake from sleep.
@@ -86,22 +86,23 @@ function SignInSteps({service,host,show,canCheck}:{
           {copy==='copied'?<><Check size={14}/>Copied</>:<><Copy size={13}/>Copy command</>}
         </button>
       </div>
-      {copy==='failed'&&<span role="alert">Clipboard unavailable. Select the command and copy it manually.</span>}
+      {copy==='failed'&&<span role="alert">The clipboard did not take it. Select the command and copy it yourself.</span>}
       {service.id==='gemini'&&<span>Then enter <code>/auth</code> inside Gemini CLI.</span>}
-      {remote&&<span>{service.id==='agy'?'Follow the link from that terminal and return only to Antigravity to finish.':
-        'Follow the provider’s device sign-in prompt.'}</span>}
-      <span>{canCheck?'Finish with the provider, then refresh sign-ins.':'Confirm sign-in with the provider.'} Keep codes and sessions out of Spool.</span>
+      {remote&&<span>{service.id==='agy'?'Open the link it shows, and give the code only to Antigravity.':
+        'It shows a code to enter on the page of the provider.'}</span>}
+      <span>{canCheck?'Then check sign-ins again.':'Spool cannot see whether it worked.'} Spool never needs a code or password.</span>
     </div>}
   </div>
 }
 
-export function AccessMatrix({app}:{app:App}){
-  if(!app.session?.access.trusted||!app.snapshot)return <Empty title="Inspect a trusted pool" body="Review this factory to inspect sign-ins."/>
-  return <SignIns key={JSON.stringify([app.session.token,app.snapshot.pool_sha256,app.session.access.allIn])} app={app}/>
+type Props={app:App;report:ReturnType<typeof useReport<AccessReport>>}
+
+export function AccessMatrix(props:Props){
+  const {session,snapshot}=props.app
+  return <SignIns key={JSON.stringify([session!.token,snapshot!.pool_sha256,session!.access.allIn])} {...props}/>
 }
 
-function SignIns({app}:{app:App}){
-  const {data,error,busy,load}=useReport<AccessReport>(app,{op:'accessReport',refresh:false},30000)
+function SignIns({app,report:{data,error,busy}}:Props){
   const [service,setService]=useState(services[0])
   const [host,setHost]=useState('local')
   const [frame,width]=useWidth<HTMLElement>(0)
@@ -117,7 +118,6 @@ function SignIns({app}:{app:App}){
   const routes=error?[]:linkedWorkers(machines,service,app.snapshot!,app.now)
   const alternatives=routes.filter(route=>route.host!==current?.[0])
   const other=alternatives.find(r=>r.state==='Ready')??alternatives[0]
-  const checked=current?.[1].observed_at
   const command=(outcome===status.yes||outcome===status.no)&&service.source
   // A sign-in can suggest a local tracking profile. It never identifies
   // a plan, authorizes spending or turns a peer login into a local one.
@@ -125,39 +125,28 @@ function SignIns({app}:{app:App}){
     !routes.length&&current[1].providers[service.id]?.workers.length===0&&
     service.id!=='grok'&&service.id!=='gemini'?service.id:null
 
-  return <section className="am" ref={frame} aria-label="Machine sign-ins" aria-busy={busy}>
-    <div className="amHead">
-      <div>
-        <h2>CLI sign-ins</h2>
-        <p className="caption">{fleet?'Compare the latest status on connected machines.':'Checking this computer only. Peer checks require all-in access.'}</p>
-      </div>
-      <button className="btn" disabled={busy}
-        title="Antigravity may contact Google to verify sign-in. No model calls or credential forwarding."
-        onClick={()=>void load({op:'accessReport',refresh:true})}>
-        <RefreshCw className={busy?'spin':''} size={14}/>Refresh sign-ins</button>
-    </div>
-    {error&&<p role="alert" className="errorBox">Unable to refresh sign-ins.{data?' Showing the previous snapshot.':''}</p>}
-    {!data&&busy?<Spin text="Reading sign-in metadata…"/>:!current?
-      <Empty icon={Laptop} title="No machine readings" body="Refresh sign-ins to check the available tools."/>:
+  return <section className="am" ref={frame} aria-label="Sign-ins" aria-busy={busy}>
+    {error&&<p role="alert" className="errorBox">Sign-ins could not be checked.{data?' These are older.':''}</p>}
+    {!data&&busy?<Spin text="Reading sign-ins…"/>:!machines.some(([,m])=>m.observed_at||m.scan_failed)?
+      <Empty icon={Laptop} title="No computer was checked yet" body="Check sign-ins asks each tool whether it is signed in."/>:
       <>
         {machines.length>columns&&<div className="amPage">
-          <select aria-label="Sign-in machine" value={current[0]} onChange={event=>setHost(event.target.value)}>
+          <select aria-label="Show computer" value={current[0]} onChange={event=>setHost(event.target.value)}>
             {machines.map(([id])=><option key={id} value={id}>{hostName(id)}</option>)}
           </select>
           <span className="push"/><span>{start+1}–{start+visible.length} of {machines.length}</span>
-          <IconButton icon={ChevronLeft} text="Previous machines" run={()=>setHost(machines[start-columns][0])} disabled={!start}/>
-          <IconButton icon={ChevronRight} text="Next machines" run={()=>setHost(machines[start+columns][0])} disabled={start+columns>=machines.length}/>
+          <IconButton icon={ChevronLeft} text="Previous computers" run={()=>setHost(machines[start-columns][0])} disabled={!start}/>
+          <IconButton icon={ChevronRight} text="Next computers" run={()=>setHost(machines[start+columns][0])} disabled={start+columns>=machines.length}/>
         </div>}
         <div className="amTable">
-          <table aria-label="CLI sign-ins by machine">
-            <thead><tr><th scope="col">Service</th>
+          <table aria-label="Sign-ins by computer">
+            <thead><tr><th scope="col">Tool</th>
               {visible.map(([id,m])=>{
                 const Icon=id==='local'?Laptop:Server
                 return <th key={id} scope="col">
                   <div className="amName"><Icon size={15}/><b title={hostName(id)}>{hostName(id)}</b></div>
                   <small title={absolute(m.observed_at??null)}>
-                    {m.platform&&systems.has(m.platform)&&systems.get(m.platform)+' · '}
-                    {m.observed_at?elapsed(m.observed_at,app.now):'No check yet'}</small>
+                    {[systems.get(m.platform??''),m.observed_at?elapsed(m.observed_at,app.now):'Not checked'].filter(Boolean).join(', ')}</small>
                 </th>
               })}
             </tr></thead>
@@ -176,8 +165,6 @@ function SignIns({app}:{app:App}){
             </tr>)}</tbody>
           </table>
         </div>
-        {fleet&&app.snapshot!.all_in&&<PeerSetup app={app} host={current[0]} select={setHost}
-          machines={machines} disabled={busy} stale={!!error||!!app.readError}/>}
         <div className="amDetails" role="region" aria-label="Sign-in details">
           <div>
             <div className="amName"><Brand id={service.mark} size={23}/>
@@ -185,16 +172,15 @@ function SignIns({app}:{app:App}){
             </div>
             <p>{outcome.detail}</p>
             {command&&<small>Source · <code>{command}</code></small>}
-            {checked!=null&&<small>Last reading · {absolute(checked)}</small>}
             {outcome!==status.yes&&outcome!==status.missing&&<SignInSteps
               key={JSON.stringify([service.id,current[0],outcome.name])} service={service} host={current[0]}
               show={outcome===status.no&&!other} canCheck={!!service.source&&outcome!==status.unsupported}/>}
           </div>
           <div>
-            <h3>Workers on signed-in machines</h3>
+            <h3>Agents with this sign-in</h3>
             {other&&outcome!==status.yes&&<p className="amAlternative">
               <Brand id={service.mark} size={19}/>
-              <span>Already signed in on <b>{other.host==='local'?'this computer':other.host}</b>. Inspect its worker before starting another sign-in.</span>
+              <span>Already signed in on <b>{other.host==='local'?'this computer':other.host}</b>. That may be enough.</span>
             </p>}
             {routes.length?routes.map(route=>
               <button key={route.id} className="amRoute" aria-label={'Inspect '+route.id+' on '+hostName(route.host)}
@@ -202,15 +188,17 @@ function SignIns({app}:{app:App}){
                 <span><b>{route.label}</b>{!route.label.endsWith(' · '+hostName(route.host))&&' · '+hostName(route.host)}</span>
                 <small>{route.state}</small><ArrowUpRight size={14}/>
               </button>):starter?<div className="amStarter">
-                <p>No worker in this pool uses this sign-in. Start with usage tracking in a new folder.</p>
+                <p>No agent here uses it. A new factory can start with this account.</p>
                 <button className="btn" disabled={app.pendingOp||app.working} title={app.working?'Finish the active queue before switching factories.':undefined}
                   onClick={()=>app.open({type:'factory',starter})}>
                   <Brand id={service.mark} size={19}/>Create factory with {service.label}<ArrowUpRight size={14}/>
                 </button>
-              </div>:<p>No matching worker with a current sign-in.</p>}
+              </div>:<p>{outcome===status.yes?'No agent here uses it.':'None is known to be signed in.'}</p>}
           </div>
         </div>
-        <p className="caption">A sign-in does not guarantee quota or model access. Open a worker to inspect its route and limits.</p>
+        {!fleet&&<p className="caption">Without all-in, only this computer is asked.</p>}
       </>}
+    {current&&fleet&&app.snapshot!.all_in&&<PeerSetup app={app} host={current[0]} select={setHost}
+      machines={machines} disabled={busy} stale={!!error||!!app.readError}/>}
   </section>
 }

@@ -9,7 +9,7 @@ mod chat;
 mod http;
 
 use crate::{
-    Permissions, activity, compute, fleet, meter, overview,
+    Permissions, activity, compute, fleet, overview,
     queue::{self, improve},
     show::pick,
     spec::{self, Pool, identifier},
@@ -102,7 +102,8 @@ pub struct Serve {
     /// Confirm each return after exhaustion in the same subscription period.
     #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
     rolling_return: Vec<String>,
-    /// Stop when stdin closes, for a parent that starts this server.
+    /// For a parent that reviewed the pool. Start nothing once that changed,
+    /// and stop when stdin closes.
     #[arg(long, hide = true)]
     attached: bool,
     /// Stand-in for the chat adapter, for tests.
@@ -540,6 +541,8 @@ struct Server {
     options: Serve,
     state: PathBuf,
     pool: PathBuf,
+    /// The pool as the parent reviewed it. In a terminal nobody has to.
+    reviewed: Option<String>,
     cache: Mutex<Option<(Instant, Vec<u8>)>>,
     shift: Mutex<Option<Child>>,
     asking: Mutex<Option<Question>>,
@@ -585,6 +588,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         options: Serve { port, ..options },
         state: state.to_owned(),
         pool: pool.canonicalize()?,
+        reviewed: attached.then(|| spec::hash(&config)).transpose()?,
         cache: Mutex::new(None),
         shift: Mutex::new(None),
         asking: Mutex::new(None),
@@ -941,12 +945,11 @@ impl Server {
                 "expired",
                 "valid_until",
                 "error",
+                "reads",
             ],
         );
-        for (id, row) in &mut allowances {
+        for row in allowances.values_mut() {
             row["failed"] = json!(!row["error"].is_null());
-            // Whether Spool reads it, or waits until another program does.
-            row["reads"] = json!(meter::collected(&pool, id));
         }
         let hosts = fleet::machines(&pool);
         // Samples that cannot be read are missing, and the page still works.
@@ -1052,6 +1055,12 @@ impl Server {
 
     /// This program again, for work that outlives a request.
     fn spool(&self, args: &[&str]) -> Result<Command> {
+        if let Some(reviewed) = &self.reviewed {
+            ensure!(
+                spec::hash(&spec::read::<Pool>(&self.pool)?)? == *reviewed,
+                "The pool changed. Review it in Spool on your computer"
+            );
+        }
         let mut command = Command::new(std::env::current_exe()?);
         command
             .current_dir(self.pool.parent().context("pool folder")?)
