@@ -973,6 +973,9 @@ def validate_zip(archive, expected):
                 dest = z.read(item).decode("utf-8")
                 joined = posixpath.normpath(posixpath.join(posixpath.dirname(name), dest))
                 require(joined.startswith(expected + "/") and "\0" not in dest, "unsupported_package")
+                # A ".." after a name can follow another link, unlike the text above.
+                climbs = [p.split("/").count("..") for p in (dest, posixpath.normpath(dest))]
+                require(climbs[0] == climbs[1], "unsupported_package")
                 links.add(name)
             else:
                 require(stat.S_ISREG(mode) or stat.S_ISDIR(mode), "unsupported_package")

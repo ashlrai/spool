@@ -704,6 +704,23 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.validate_zip(archive, "Claude.app")
 
+    def test_archive_links_cannot_climb_out_through_another_link(self):
+        import zipfile
+
+        archive = self.root / "payload"
+        for target, safe in (("up/../../../x", False), ("../../Versions/Current/Claude", True)):
+            with zipfile.ZipFile(archive, "w") as z:
+                for name, dest in (("up", "../.."), ("out", target)):
+                    link = zipfile.ZipInfo("Claude.app/a/b/c/" + name)
+                    link.external_attr = 0o120777 << 16
+                    z.writestr(link, dest)
+            with self.subTest(target=target):
+                if safe:
+                    u.validate_zip(archive, "Claude.app")
+                else:
+                    with self.assertRaisesRegex(u.Refusal, "unsupported_package"):
+                        u.validate_zip(archive, "Claude.app")
+
     def test_grok_dmg_reads_only_its_private_mount_and_always_detaches(self):
         stage = self.root / "stage"
         stage.mkdir()
