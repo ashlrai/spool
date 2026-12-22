@@ -118,6 +118,8 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual(env, {"HOME": str(self.home)})
         with patch.dict(os.environ, {"DISABLE_UPDATES": "1"}), self.assertRaises(u.Refusal):
             u.prepare(self.claude, target, self.root)
+        with patch.dict(os.environ, {"DISABLE_UPDATES": "1"}), self.assertRaises(u.Refusal):
+            u.prepare(self.grok, "1.0.116", self.root)
         for target in ("2.1.345", "2.1.1", "3.0.1"):
             with self.assertRaises(u.Refusal):
                 u.prepare(self.claude, target, self.root)

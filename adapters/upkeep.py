@@ -1208,8 +1208,7 @@ def validate_pair(install, target):
     if tool in {"claude", "grok", "codex", "gemini"}:
         major = {"claude": 2, "grok": 1, "codex": 0, "gemini": 0}[tool]
         require(number(install.current)[0] == number(target)[0] == major, "unsupported_major")
-    if tool == "claude":
-        require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
+    require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
     if number(target) < number(install.current):
         raise Refusal("installed_newer")
     require(target == install.current or number(target) > number(install.current), "ambiguous_version")
