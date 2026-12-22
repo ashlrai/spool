@@ -243,10 +243,18 @@ def write_packet(path, packet):
     require(path.is_absolute() and path.suffix == ".json" and path.parent.resolve(strict=True) == path.parent
             and all(piece.lower() not in (".spool", ".git") for piece in path.parts), "output_path")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(path, flags, 0o600), "wb") as target:
-        target.write(encode(packet) + b"\n")
-        target.flush()
-        os.fsync(target.fileno())
+    fd = os.open(path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as target:
+            target.write(encode(packet) + b"\n")
+            target.flush()
+            os.fsync(target.fileno())
+    except BaseException:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
 
 
 def convert(args):

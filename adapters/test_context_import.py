@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 import zipfile
 
@@ -259,6 +260,16 @@ class Import(unittest.TestCase):
         self.chat.write_bytes(b"\xffPRIVATE_DATA")
         self.run_adapter(args, ok=False)
         self.assertFalse(self.output.exists())
+
+    def test_failed_packet_write_removes_incomplete_output(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        save = [*args, "--expect", key, "--out", str(self.output)]
+        with mock.patch.object(converter.os, "fsync", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.convert(*save)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.convert(*save)["status"], "written")
 
     @unittest.skipUnless(ENGINE, "set SPOOL_BIN for native team import verification")
     def test_real_spool_import_requires_second_review_and_keeps_local_only(self):
