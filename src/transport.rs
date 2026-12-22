@@ -280,7 +280,15 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
     #[cfg(unix)]
     command.env(
         "PATH",
-        std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
+        // An empty or relative entry means the current folder, which can hold
+        // files that a worker wrote.
+        std::env::var_os("PATH")
+            .and_then(|path| {
+                let dirs = std::env::split_paths(&path).filter(|d| d.is_absolute());
+                std::env::join_paths(dirs).ok()
+            })
+            .filter(|path| !path.is_empty())
+            .unwrap_or_else(|| "/usr/bin:/bin".into()),
     );
     #[cfg(windows)]
     for key in ["PATH", "SystemRoot"] {

@@ -70,7 +70,14 @@ fn check(
     path: &Path,
     inspect: impl FnOnce(Option<&str>) -> Result<Permissions>,
 ) -> Result<Value> {
-    let pool = hash(&read::<Pool>(path)?)?;
+    // Parser errors can quote private pool values. Name only the file.
+    let pool = read::<Pool>(path).ok().with_context(|| {
+        format!(
+            "Cannot read a valid pool from {}. Check the file",
+            path.display()
+        )
+    })?;
+    let pool = hash(&pool)?;
     ensure!(
         match options.expect_pool {
             Some(pin) => pin == pool,

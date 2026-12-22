@@ -285,7 +285,13 @@ impl News {
                 .position(|row| self.entries.contains_key(&row.id))
                 .unwrap_or(2);
             for (n, row) in page.entries.into_iter().enumerate() {
-                if self.entries.contains_key(&row.id) {
+                if let Some(e) = self.entries.get_mut(&row.id) {
+                    // Without dates the page's order counts. An edit further
+                    // down must not pass for the newest entry.
+                    if e.at.is_none() {
+                        e.found_at = at;
+                        e.rank = n;
+                    }
                     continue;
                 }
                 // A first look starts from the last two weeks, not from years
@@ -465,10 +471,10 @@ fn hidden(c: char) -> bool {
 /// use here, and is how a page would try to reach the person reading this.
 fn picks(raw: &[u8], changes: usize) -> Option<Vec<Pick>> {
     let line = |s: &str, max: usize| {
-        !s.trim().is_empty()
-            && s.chars().count() <= max
-            && !s.chars().any(hidden)
-            && !["://", "www.", "]("].iter().any(|bad| s.contains(bad))
+        !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(hidden) && {
+            let lower = s.to_ascii_lowercase();
+            !["://", "www.", "]("].iter().any(|bad| lower.contains(bad))
+        }
     };
     let picked = transport::object::<Picked>(raw)?.findings;
     (picked.len() <= 12
@@ -694,6 +700,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
 }
 
 fn improve(pool: &Pool, state: &Path, id: &str, with: &Template) -> Result<Value> {
+    fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
     let mut news = News::load(state)?;
     let f = news
@@ -782,6 +789,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         } => read(pool, state, &resource, &permissions),
         Action::Improve { id, with } => improve(pool, state, &id, &with),
         Action::Dismiss { id } => {
+            fs::create_dir_all(state)?;
             let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
             let mut news = News::load(state)?;
             let f = news.findings.iter_mut().find(|f| f.id == id);

@@ -246,7 +246,8 @@ fn drain(
                         // A turn started elsewhere since selection must not use the allowance.
                         let held = match request.prior(state, &dir, &snapshot, &current.pool_sha256)
                         {
-                            Ok(Prior::Fresh) => None,
+                            // An earlier reply in this pass may have used up the capacity.
+                            Ok(Prior::Fresh) => request.unavailable(pool, &snapshot, opts),
                             Ok(Prior::Held(reason)) => Some(reason),
                             Ok(Prior::Receipt) => Some("existing_turn"),
                             Err(_) => Some("invalid_state"),

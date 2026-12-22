@@ -514,13 +514,13 @@ impl Report {
         lead: bool,
         qualification: bool,
     ) -> bool {
-        self.coverage.records += 1;
-        let serial = self.coverage.records;
         let total = self.workload.calls + self.lead.calls + self.qualifications.calls;
         if total + calls.len() as u64 > MAX_CALLS {
             self.coverage.truncated = true;
             return false;
         }
+        self.coverage.records += 1;
+        let serial = self.coverage.records;
         for c in &calls {
             if lead {
                 self.lead.add(serial, c, previous, true);

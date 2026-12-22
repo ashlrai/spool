@@ -302,6 +302,7 @@ fn forecast_reports_a_verified_record_with_contradictory_times() {
     assert_eq!(f.drain()["counts"], json!({"verified":3}));
     let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
     assert_eq!(f.cli(&args)["forecast"]["unreadable"], 0);
+    assert!(f.cli(&args)["forecast"].get("next").is_none());
     // Other permissions make a run incomparable, not damaged.
     assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
     let record = f.dir.path().join(".spool/runs/q-two/record.json");
@@ -310,6 +311,10 @@ fn forecast_reports_a_verified_record_with_contradictory_times() {
     fs::write(&record, data.to_string()).unwrap();
     let plan = f.cli(&args);
     assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 2);
+    // The count alone does not say which job to look at.
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("saved jobs: two. Inspect"), "{next}");
+    assert!(next.contains("spool queue status ID"), "{next}");
     assert_eq!(plan["forecast"]["unreadable"], 1);
     assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
     // Losing the plan event must not pass for other permissions.
@@ -317,6 +322,30 @@ fn forecast_reports_a_verified_record_with_contradictory_times() {
     fs::write(&record, data.to_string()).unwrap();
     assert_eq!(f.cli(&args)["forecast"]["unreadable"], 1);
     assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
+}
+
+#[test]
+fn forecast_rejects_a_run_that_starts_before_its_job_was_submitted() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    for job in ["one", "two", "three"] {
+        f.add(job, &["a"]);
+    }
+    assert_eq!(f.drain()["counts"], json!({"verified":3}));
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 3);
+    assert_eq!(plan["forecast"]["unreadable"], 0);
+    // The events stay in order, so only the submission time exposes this.
+    let record = f.dir.path().join(".spool/runs/q-two/record.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    data["events"][0]["at"] = json!(0);
+    fs::write(&record, data.to_string()).unwrap();
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 2);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("saved jobs: two. Inspect"), "{next}");
 }
 
 #[test]
@@ -589,6 +618,27 @@ fn a_damaged_job_does_not_hide_the_peer_behind_it() {
         assert_eq!(job["status"], "verified", "{id}");
         assert_eq!(job["writer"], writer, "{id}");
     }
+}
+
+#[test]
+fn jobs_for_a_used_up_plan_do_not_hide_the_peer_behind_them() {
+    let f = wave();
+    let args = ["--jobs", "2", "--all-in", "--live"];
+    f.add("use", &["c"]);
+    assert_eq!(f.work(&args)["counts"], json!({"verified":1}));
+    f.add("flex", &["a", "b"]);
+    for i in 0..8 {
+        f.add(&format!("spent{i}"), &["c"]);
+    }
+    f.add("narrow", &["a"]);
+    f.work(&args);
+    for (id, writer) in [("flex", "b"), ("narrow", "a")] {
+        let job = f.cli(&["queue", "status", id]);
+        assert_eq!(job["status"], "verified", "{id}");
+        assert_eq!(job["writer"], writer, "{id}");
+    }
+    assert_eq!(f.cli(&["queue", "status", "spent0"])["status"], "blocked");
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1,"c":1}));
 }
 
 #[test]

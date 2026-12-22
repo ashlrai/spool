@@ -198,7 +198,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         Action::Sharing { mode, revision } => edit(pool, state, None, |team| {
             ensure!(
                 team.revision - 1 == revision,
-                "team changed, review the current members"
+                "team changed (now revision {}); run `spool team status` to review the current members",
+                team.revision - 1
             );
             let updated = team.share_all != (mode == "all");
             team.share_all = mode == "all";
@@ -211,7 +212,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         } => edit(pool, state, None, |team| {
             ensure!(
                 team.revision - 1 == revision,
-                "team changed, review the current members"
+                "team changed (now revision {}); run `spool team status` to review the current members",
+                team.revision - 1
             );
             ensure!(
                 key(&id)

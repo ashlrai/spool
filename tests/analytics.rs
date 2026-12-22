@@ -576,3 +576,39 @@ fn handoff_credits_named_original_writer_over_prior_writer() {
     assert_eq!(r["workers"]["x"]["handoffs_out"], 1);
     assert_eq!(r["workers"]["b"]["handoffs_in"], 1);
 }
+
+#[test]
+fn does_not_count_a_record_dropped_at_the_call_limit() {
+    let p = Fleet::new();
+    let old = "d".repeat(64);
+    let workers: Vec<String> = (0..16).map(|i| format!("w{i}")).collect();
+    let mut events = Vec::with_capacity(1250 * 18 + 3);
+    for _ in 0..1250 {
+        events.push((
+            "dispatch",
+            json!({"step":1,"role":"reader","workers":workers,"units":16}),
+        ));
+        for w in &workers {
+            events.push(("quota_paused", json!({"step":1,"role":"reader","worker":w})));
+        }
+        events.push(("joined", json!({"step":1,"role":"reader"})));
+    }
+    events.push((
+        "dispatch",
+        json!({"step":1,"role":"writer","workers":["w0"],"units":1}),
+    ));
+    events.push((
+        "quota_paused",
+        json!({"step":1,"role":"writer","worker":"w0"}),
+    ));
+    events.push(("joined", json!({"step":1,"role":"writer"})));
+    for i in 0..5 {
+        let id = format!("r{i}");
+        p.save(&id, &record(&id, &old, p.now, events.clone()));
+    }
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["coverage"]["truncated"], true);
+    assert_eq!(r["workload"]["calls"], 80_004);
+    assert_eq!(r["coverage"]["records"], 4);
+}

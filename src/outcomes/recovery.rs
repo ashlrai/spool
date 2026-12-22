@@ -9,8 +9,10 @@ fn hint_set(ids: &[String]) -> BTreeSet<&str> {
     ids.iter().map(String::as_str).collect()
 }
 
+// A linked history folder could read or replace another project's outcomes.
 fn eligible(engine: &Engine<'_>, rec: &Record) -> bool {
-    rec.batch_sha256.is_some()
+    !engine.state.join("recovery").is_symlink()
+        && rec.batch_sha256.is_some()
         && rec.all_in()
         && engine.permissions.all_in
         && rec.live == engine.permissions.live

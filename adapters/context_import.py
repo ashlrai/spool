@@ -45,7 +45,8 @@ SENSITIVE = re.compile(
 )
 SPEAKER = re.compile(
     r"^[ \t]*(?:#{1,6}[ \t]+|\*{1,2})?"
-    r"(?:user|assistant|system|developer|human|tool|chatgpt|claude|grok|instinct)"
+    r"(?:user|assistant|system|developer|human|tool|chatgpt|claude|grok|instinct|you(?=[ \t]+said))"
+    r"(?:[ \t]+said)?"
     r"(?:\*{1,2})?(?:[ \t]*:|[ \t]*$)", re.IGNORECASE | re.MULTILINE,
 )
 
@@ -80,9 +81,11 @@ def decode(raw):
 
 
 def safe_text(text):
-    require(text.strip() and len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")
+    # Every character needs at least one byte, so refuse a long note before scanning it.
+    require(len(text) <= NOTE_LIMIT, "select_shorter_note")
     require(all(c in "\t\n\r" or unicodedata.category(c) not in ("Cc", "Cf", "Cs") for c in text),
             "control_characters")
+    require(text.strip() and len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")
     normalized = unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
     require(len(SPEAKER.findall(normalized)) < 2, "select_one_note")
@@ -250,7 +253,10 @@ def check_output(path):
 def write_packet(path, packet):
     check_output(path)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags, 0o600)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except FileExistsError:
+        raise Refused("output_exists_choose_new_path")
     try:
         with os.fdopen(fd, "wb") as target:
             target.write(encode(packet) + b"\n")

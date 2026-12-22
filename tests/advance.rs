@@ -270,6 +270,44 @@ fn waiting_for_a_job_that_a_dead_shift_left_does_not_repeat_the_checks() {
 }
 
 #[test]
+fn a_stopping_queue_does_not_repeat_the_checks() {
+    let d = Example::new();
+    let mut mission = d.get("boundary.json");
+    let check = mission["verify"][4].as_str().unwrap();
+    let log = d.root().join("checks");
+    mission["verify"][4] = json!(format!("open({log:?}, 'a').write('.'); {check}"));
+    d.set("boundary.json", mission);
+    let checks = || fs::read_to_string(&log).unwrap().len();
+    let worker = d.root().join("worker.py");
+    let source = fs::read_to_string(&worker).unwrap();
+    // Its agent works until this file is gone, so the shift stays active.
+    let works = r#"import pathlib, time
+    work = pathlib.Path(__file__).with_name("works")
+    work.touch()
+    while work.exists():
+        time.sleep(.05)
+    req = json.load(sys.stdin)"#;
+    let edited = source.replace("req = json.load(sys.stdin)", works);
+    fs::write(worker, edited).unwrap();
+    d.advance();
+    let mut shift = d.cmd(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    while !d.root().join("works").exists() {
+        assert!(shift.try_wait().unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    d.run(&["stop"]);
+    // The first call records the baseline but cannot publish a repair.
+    let other = ["advance", "plan.json", "--id", "other"];
+    let first = d.run(&other);
+    assert_eq!(first["status"], "ready", "{first}");
+    let before = checks();
+    assert_eq!(d.run(&other), first);
+    assert_eq!(checks(), before);
+    fs::remove_file(d.root().join("works")).unwrap();
+    shift.wait().unwrap();
+}
+
+#[test]
 fn infeasible_routes_do_not_leave_permanent_waiters() {
     let d = Example::new();
     let mut pool = d.get("pool.json");
@@ -394,4 +432,46 @@ fn missing_mission_root_names_the_missing_path() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("missing mission root"), "{stderr}");
     assert!(stderr.contains("missing-root"), "{stderr}");
+}
+
+#[test]
+fn missing_mission_file_names_the_missing_path() {
+    let d = Example::new();
+    let mut plan = d.get("plan.json");
+    plan["missions"][1] = json!("absent-mission.json");
+    d.set("plan.json", plan);
+    let out = d
+        .cmd(&["advance", "plan.json", "--id", "fix"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("missing mission file"), "{stderr}");
+    assert!(stderr.contains("absent-mission.json"), "{stderr}");
+    assert_eq!(d.run(&["status"])["jobs"], json!([]));
+}
+
+#[test]
+fn an_interrupted_checkpoint_names_the_torn_write() {
+    let d = Example::new();
+    let first = d.advance();
+    assert_eq!(first["job"], "seq-fix-1");
+    let before = d.run(&["status"]);
+    let path = d.root().join(".spool/queue/plans/fix.json");
+    let saved = fs::read(&path).unwrap();
+    fs::write(&path, "{").unwrap();
+    let out = d
+        .cmd(&["advance", "plan.json", "--id", "fix"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("interrupted plan checkpoint"), "{stderr}");
+    assert!(stderr.contains("fix.json"), "{stderr}");
+    let after = d.run(&["status"]);
+    assert_eq!(after["jobs"], before["jobs"]);
+    fs::write(&path, saved).unwrap();
+    assert_eq!(d.advance()["job"], first["job"]);
 }

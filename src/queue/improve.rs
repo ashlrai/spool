@@ -648,7 +648,14 @@ impl Round<'_> {
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
         });
-        let told = |state: State, head: &str, goal: &mut String| {
+        for (state, head) in [
+            (State::Landed, "\n\nAlready improved here. Do not repeat:"),
+            (
+                State::Refused,
+                "\n\nRefused here. Do not propose these again:",
+            ),
+            (State::Broke, "\n\nThese broke other parts of the project:"),
+        ] {
             let rows: Vec<_> = self
                 .progress
                 .log
@@ -667,22 +674,7 @@ impl Round<'_> {
                     goal.push_str(&format!(" because {}", json!(line(why, 300))));
                 }
             }
-        };
-        told(
-            State::Landed,
-            "\n\nAlready improved here. Do not repeat:",
-            &mut goal,
-        );
-        told(
-            State::Refused,
-            "\n\nRefused here. Do not propose these again:",
-            &mut goal,
-        );
-        told(
-            State::Broke,
-            "\n\nThese broke other parts of the project:",
-            &mut goal,
-        );
+        }
         let files = area.files.iter().chain(&area.tests);
         let files = files
             .filter_map(|n| Some((n.clone(), fs::read_to_string(self.tree.dir.join(n)).ok()?)));

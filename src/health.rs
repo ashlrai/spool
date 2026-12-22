@@ -203,10 +203,12 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
     // A damaged ledger must fail before any probe is spent. Load it again
     // afterwards to include reservations made while the probes ran.
     let ledger = Ledger::load(state)?;
-    // No answer can unblock a worker whose group has spent its limit.
+    // No answer can unblock a worker whose group has spent its limit or
+    // expired. Never hand its secrets to a command after that.
     let ids = pool.resources.keys().filter(|&id| {
         let group = &pool.resources[id].group;
         pool.groups[group].limit > *ledger.spent.get(group).unwrap_or(&0)
+            && pool.groups[group].expires_at.is_none_or(|t| t > now())
     });
     let reports = inspect(pool, permissions, ids);
     let ledger = Ledger::load(state)?;

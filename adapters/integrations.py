@@ -8,7 +8,7 @@ Single file so the Rust binary can supply it over stdin. Never echo provider
 diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 """
 
-from concurrent.futures import Future, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from contextlib import suppress
 import json
 import os
@@ -342,10 +342,11 @@ def server(child, found):
     for index in range(4, 4 + MAX_PAGES):
         page = request("mcpServerStatus/list", index, params)
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
-        rows.extend(page["data"])
+        # One bad row fails the whole listing, so check before asking for more.
+        rows.extend(map(mcp, page["data"]))
         cursor = page["nextCursor"]
         if cursor is None:
-            found["codex_mcp"] = collect(rows, mcp)
+            found["codex_mcp"] = collect(rows, dict)
             return
         require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         seen.add(cursor)
@@ -389,8 +390,14 @@ def run_cli(command, cwd, env, deadline, found=None):
             require(len(raw) <= LIMIT and child.wait(timeout=1) == 0)
             return raw
 
-    job = task(read)
+    job, exited = task(read), task(child.wait)
     try:
+        # A helper can hold the output open after its CLI has answered and exited.
+        timeout = max(0, deadline - time.monotonic())
+        wait([job, exited], timeout=timeout, return_when=FIRST_COMPLETED)
+        if not WINDOWS and exited.done() and not job.done():
+            with suppress(OSError):
+                os.killpg(child.pid, signal.SIGKILL)
         return job.result(timeout=max(0, deadline - time.monotonic()))
     finally:
         if child.poll() is None:
@@ -416,7 +423,7 @@ def scan(cli, binary, keys, deadline):
             os.environ.get("USERPROFILE") if WINDOWS else None
         )
         require(home and os.path.isabs(home))
-        env = {"HOME": home, "PATH": os.environ["PATH"]}
+        env = {"HOME": home, "PATH": os.environ.get("PATH", os.defpath)}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:

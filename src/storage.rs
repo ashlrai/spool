@@ -90,14 +90,11 @@ impl Disk {
         !self.full() && left >= enough
     }
 
-    fn enough(&self) -> u64 {
-        (self.total / 10).min(10 * GIB)
-    }
-
     /// What is short, and how much of it lets jobs start again.
     fn short(&self) -> (u64, u64) {
-        if self.available < self.enough() {
-            (self.available, self.enough())
+        let enough = (self.total / 10).min(10 * GIB);
+        if self.available < enough {
+            (self.available, enough)
         } else {
             (self.free, (self.total / 100).min(2 * GIB))
         }
@@ -150,13 +147,18 @@ impl Snapshot for Look {
         self.observed_at
     }
     fn validate(&self) -> Result<()> {
+        // A terminal shows what a peer refused, so no control codes may be in it.
         ensure!(
             self.version == 1
                 && self.kinds.iter().all(|(kind, row)| {
                     KINDS.iter().any(|(id, _)| id == kind)
                         && row.freed <= row.bytes
                         && row.bytes < 1 << 60
-                }),
+                })
+                && self
+                    .refused
+                    .iter()
+                    .all(|(root, why)| !format!("{root}{why}").contains(char::is_control)),
             "invalid storage report"
         );
         Ok(())

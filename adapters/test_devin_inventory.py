@@ -126,6 +126,8 @@ class DevinCatalogTests(unittest.TestCase):
             "not logged in\nPlan: Teams",
             "Plan: Pro\nPlan: Max",
             "Plan: Max\nPlan: Max",
+            "Logged in\nPlan: Max\nPlan : Free",
+            "Logged in\nPlan : Max",
             "Membership plan: Max",
             "Organization: Plan: Pro",
             "Plan: Max",
@@ -678,6 +680,20 @@ class DevinCommandTests(unittest.TestCase):
             self.assertRaises(TimeoutError),
         ):
             devin.inventory()
+
+    def test_timeout_is_reported_apart_from_other_failures(self):
+        message = "Devin did not answer within 20 seconds; check the connection and try again"
+        for slow in (
+            patch("subprocess.run", side_effect=subprocess.TimeoutExpired(PRIVATE, 1)),
+            patch("devin_inventory.time.monotonic", side_effect=[1, 25]),
+        ):
+            with (
+                patch.object(sys, "argv", [devin.__file__]),
+                slow,
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                runpy.run_path(devin.__file__, run_name="__main__")
+            self.assertEqual(stopped.exception.code, message)
 
     def test_inventory_drops_relative_path_entries(self):
         seen = []

@@ -17,6 +17,133 @@ const DAY: u64 = 86_400;
 const PEER: &str = "peer.invalid";
 const DISABLED: &str = "disabled.invalid";
 
+// The catalog itself, with stand-ins for what it calls, so that a test can
+// count how often it reads a saved inventory.
+#[allow(dead_code)]
+#[path = "../src/integrations.rs"]
+mod catalog;
+
+mod access {
+    pub const PROVIDERS: [&str; 1] = ["goose"];
+}
+
+mod store {
+    pub fn now() -> u64 {
+        0
+    }
+}
+
+mod upkeep {
+    pub mod tools {
+        use crate::spec::Pool;
+        use serde_json::Value;
+        use std::path::Path;
+
+        pub fn inventory(_: &Path, _: &Pool, _: &str, _: bool) -> Value {
+            Value::Null
+        }
+    }
+}
+
+#[allow(dead_code)]
+mod spec {
+    use serde::{Deserialize, Deserializer, Serialize};
+    use std::collections::BTreeMap;
+
+    pub type Map<T> = BTreeMap<String, T>;
+
+    #[derive(Default)]
+    pub struct Pool {
+        pub groups: Map<Group>,
+        pub resources: Map<Resource>,
+    }
+
+    pub struct Group {
+        pub billing: String,
+        pub windows: Vec<String>,
+    }
+
+    pub struct Resource {
+        pub group: String,
+        pub host: Option<String>,
+        pub command: Vec<String>,
+        pub target: Option<Target>,
+        pub disabled: bool,
+        pub probe: bool,
+        pub capabilities: Vec<String>,
+        pub windows: Vec<String>,
+        pub follow: Option<Follow>,
+    }
+
+    #[derive(Serialize)]
+    pub struct Target {
+        pub provider: String,
+    }
+
+    pub struct Follow {
+        pub active: Option<Active>,
+    }
+
+    pub struct Active {
+        pub model: String,
+    }
+
+    pub fn hash(_: &Pool) -> anyhow::Result<String> {
+        Ok(String::new())
+    }
+
+    pub fn unique_map<'de, D, T>(data: D) -> Result<Map<T>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de>,
+    {
+        Map::deserialize(data)
+    }
+}
+
+#[allow(dead_code)]
+mod fleet {
+    use crate::spec::{Map, Pool};
+    use anyhow::{Result, bail};
+    use std::{
+        path::Path,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    pub const LOCAL: &str = "local";
+    pub static READS: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(clap::Args, Default)]
+    pub struct Scope {}
+
+    impl Scope {
+        pub fn select(&self, _: &Pool) -> Result<Vec<String>> {
+            Ok(vec![])
+        }
+    }
+
+    pub trait Snapshot: Sized {
+        const NAME: &'static str;
+        fn observed_at(&self) -> u64;
+        fn validate(&self) -> Result<()>;
+        fn cached(_: &Path, _: &Pool, _: &str) -> Result<Option<Self>> {
+            READS.fetch_add(1, Ordering::SeqCst);
+            bail!("unreadable")
+        }
+        fn store(&self, _: &Path, _: &Pool, _: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    pub fn invoke_script<T>(_: &Pool, _: &str, _: &[u8], _: &[String], _: u64) -> Result<T> {
+        bail!("offline")
+    }
+
+    pub fn parallel<T>(hosts: &[String], read: impl Fn(&str) -> T) -> Map<T> {
+        hosts.iter().map(|h| (h.clone(), read(h))).collect()
+    }
+}
+
 fn private(path: &Path, mode: u32) {
     #[cfg(unix)]
     {
@@ -468,6 +595,52 @@ fn new_machine_readings_are_reported_when_history_cannot_be_saved() {
 
 #[cfg(unix)]
 #[test]
+fn an_unreadable_machine_history_says_how_to_replace_it() {
+    let p = Pool::new();
+    p.stub("ssh", &sample(p.now));
+    let path = p.cache("compute", PEER);
+    let offline = ["compute", "--host", PEER];
+    let mut bad = sample(p.now);
+    bad["sample_ms"] = json!(0);
+    let invalid = json!({"machines":{(PEER):{"trend":[bad],"scan_failed":false}}});
+    // An interrupted write leaves only the start of the file.
+    for damaged in [r#"{"machines":{"local":"#.to_owned(), invalid.to_string()] {
+        write(&path, damaged);
+        p.reject(&offline, "run compute --refresh");
+        p.ok(&[&offline[..], &["--refresh"]].concat());
+        assert_eq!(p.ok(&offline)["machines"][PEER]["fresh"], true);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn machine_history_is_saved_only_when_a_reading_changes_it() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let history = json!({"machines":{(PEER):{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let saves = |answer: &Value, failed: bool| {
+        p.stub("ssh", answer);
+        // Saving the history drops the blank lines at its end.
+        let marked = fs::read_to_string(&path).unwrap() + "\n\n\n";
+        write(&path, &marked);
+        let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+        assert_eq!(report["machines"][PEER]["scan_failed"], failed);
+        assert_eq!(report["machines"][PEER]["sample"]["observed_at"], p.now);
+        usize::from(fs::read_to_string(&path).unwrap() != marked)
+    };
+    let away = json!({"unexpected":"output"});
+    assert_eq!(saves(&away, true), 1);
+    assert_eq!(saves(&away, true) + saves(&away, true), 0);
+    assert_eq!(saves(&sample(p.now), false), 1);
+    // Somebody else already kept a later reading.
+    assert_eq!(saves(&sample(p.now - 2), false), 0);
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 5);
+}
+
+#[cfg(unix)]
+#[test]
 fn new_connector_readings_are_reported_when_they_cannot_be_saved() {
     let p = Pool::new();
     p.stub("ssh", &integrations(p.now));
@@ -486,6 +659,23 @@ fn new_connector_readings_are_reported_when_they_cannot_be_saved() {
     assert_eq!(peer["connectors"], integrations(p.now));
     assert!(peer.get("cache_error").is_none());
     assert!(path.is_file());
+}
+
+#[test]
+fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
+    let hosts = ["local", PEER].map(String::from);
+    let pool = spec::Pool::default();
+    let reads = |refresh: bool| {
+        let view = catalog::observe(&pool, Path::new(""), &hosts, refresh).unwrap();
+        for host in &hosts {
+            assert_eq!(view["machines"][host]["scan_failed"], true);
+            assert!(view["machines"][host]["connectors"].is_null());
+        }
+        fleet::READS.swap(0, std::sync::atomic::Ordering::SeqCst)
+    };
+    assert_eq!(reads(false), 2);
+    // A failed scan still looks for the saved reading.
+    assert_eq!(reads(true), 2);
 }
 
 #[test]
@@ -1308,6 +1498,15 @@ fn a_launcher_separator_does_not_hide_the_provider() {
         assert_eq!(route["kind"], "cli", "{program:?}");
         assert_eq!(route["provider"], "goose", "{program:?}");
     }
+}
+
+#[test]
+fn topology_focus_says_how_to_reach_a_node_on_another_computer() {
+    let p = Pool::new();
+    let focus = ["topology", "--focus", "worker:remote"];
+    p.reject(&focus, "run topology --fleet");
+    let map = p.ok(&[&focus[..], &["--fleet"]].concat());
+    assert!(node(&map, "worker:remote").is_object());
 }
 
 #[test]

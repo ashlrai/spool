@@ -49,6 +49,8 @@ pub(crate) fn allow_sleep(yes: bool) {
 struct States {
     here: &'static str,
     hosts: Map<&'static str>,
+    #[serde(skip)]
+    saved: bool,
 }
 
 #[derive(Default)]
@@ -60,15 +62,17 @@ struct Report {
 impl Report {
     fn set(&self, host: Option<&str>, state: &'static str) {
         let mut states = self.states.lock().expect("awake states");
-        match host {
-            Some(host) => {
-                states.hosts.insert(host.into(), state);
-            }
-            None => states.here = state,
+        let changed = match host {
+            Some(host) => states.hosts.insert(host.into(), state) != Some(state),
+            None => std::mem::replace(&mut states.here, state) != state,
+        };
+        if !changed && states.saved {
+            return;
         }
         if let Some(path) = &self.path {
-            // Only a status line. Failing to write it cannot stop a shift.
-            let _ = save(path, &*states);
+            // Only a status line. Failing to write it cannot stop a shift, and
+            // the next report tries again.
+            states.saved = save(path, &*states).is_ok();
         }
     }
 }
@@ -190,8 +194,12 @@ fn watch(
         let first = lines.recv_timeout(START);
         if first.as_deref() == Ok("held") {
             report.set(host, "held");
-            // Blocks until the holder exits, because it prints nothing else.
-            while lines.recv().is_ok() {}
+            // Blocks until the holder exits, because it prints nothing else. A
+            // process it leaves behind can keep its output open, so look at both.
+            while lines.recv_timeout(GRACE) == Err(RecvTimeoutError::Timeout) && running(slot) {
+                // Writes only if the last save failed.
+                report.set(host, "held");
+            }
         }
         let code = exit(slot);
         if stop.load(Ordering::Acquire) {
@@ -215,6 +223,12 @@ fn watch(
             return;
         }
     }
+}
+
+/// An empty slot means Spool ended this holder itself.
+fn running(slot: &Slot) -> bool {
+    let mut slot = slot.lock().expect("awake slot");
+    matches!(slot.as_mut().map(Child::try_wait), Some(Ok(None)))
 }
 
 /// The holder has closed its output. Give it a moment to leave its exit code.

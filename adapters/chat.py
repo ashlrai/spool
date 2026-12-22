@@ -643,7 +643,12 @@ def serve(setup):
 
     def listen():
         for line in sys.stdin:
-            row = json.loads(line)
+            try:
+                row = json.loads(line)
+            except ValueError:
+                # The engine died while writing this. Read on to the end, or
+                # this would keep polling with nobody left to hear it.
+                continue
             # A stored cursor must not wait behind a reply that is still sending.
             if "ack" in row:
                 deliver(link, row, ended)

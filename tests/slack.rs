@@ -413,7 +413,10 @@ def api(auth, method, params):
         return dict(messages=[])
     return dict(messages=[dict(ts=stamp),dict(ts=reply,thread_ts=stamp,text='HANDOFF_REPLY')],has_more=True)
 fixture['api'] = api
-sys.exit(fixture['main']())
+code = fixture['main']()
+if mode == 'stopped':
+    os._exit(1)
+sys.exit(code)
 "#;
     impl Fixture {
         fn simulated() -> Self {
@@ -807,6 +810,18 @@ sys.exit(fixture['main']())
             assert_eq!(starts.lines().count(), 1);
             assert_eq!(f.attempts(), 1);
         }
+    }
+
+    #[test]
+    fn a_recorded_post_is_delivered_even_when_the_adapter_stops_early() {
+        let f = Fixture::simulated();
+        assert_eq!(
+            f.call(&f.post(), "stopped", 0),
+            json!({"version":1,"pool_sha256":f.pool,"id":"handoff","state":"delivered"})
+        );
+        assert_eq!(f.get("bus status")["deliveries"][0]["state"], "delivered");
+        assert_eq!(f.call(&f.post(), "ok", 1), hold("local_hold"));
+        assert_eq!(f.attempts(), 1);
     }
 
     #[test]

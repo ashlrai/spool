@@ -254,14 +254,14 @@ impl Snapshot {
         let focused_context = if let Some(focus) = &turn.request.focus {
             let (selected, context) = focus.freeze(pool, state, ids, &turn.request.message)?;
             turn.focused = Some(selected);
-            // Include all required files and nested escaping before allowing
-            // even a read-only collector. Optional notes are trimmed later.
-            turn.fleet = fleet(&overview::cached(pool, state, &opts.permissions)?);
-            turn.check_focus_size(pool)?;
             Some(context)
         } else {
             None
         };
+        // Include all required files and nested escaping before allowing
+        // even a read-only collector. Optional notes are trimmed later.
+        turn.fleet = fleet(&overview::cached(pool, state, &opts.permissions)?);
+        turn.check_focus_size(pool)?;
         turn.refresh(pool, state, opts, 0)?;
         turn.fleet = fleet(&overview::cached(pool, state, &opts.permissions)?);
         // A damaged changelog record is no reason to leave the operator without
@@ -355,8 +355,7 @@ impl Snapshot {
         if pool.collectors.is_empty() || left == 0 {
             return Ok(());
         }
-        // A fresh focus includes a cached fleet. Ordinary fresh turns use
-        // a null placeholder. The engine checks the final encoding again.
+        // A fresh turn includes a cached fleet. The engine checks the final encoding again.
         let minimum = InputSizes::minimum(&self.mission()?, &self.files()?)?.writer;
         let keys = self
             .resources

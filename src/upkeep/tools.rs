@@ -161,10 +161,9 @@ impl Report {
         if let Ok(Some(old)) = Report::cached(state, pool, host)
             && old.platform == self.platform
         {
+            merged.observed_at = merged.observed_at.max(old.observed_at);
             for (id, v) in old.tools {
-                if v.observed_at <= self.observed_at {
-                    merged.tools.entry(id).or_insert(v);
-                }
+                merged.tools.entry(id).or_insert(v);
             }
         }
         merged.store(state, pool, host)
@@ -293,6 +292,7 @@ pub fn apply(
     tool: &str,
     current: &str,
     target: &str,
+    seen: Option<&Tool>,
 ) -> Result<Value> {
     fleet::allowed(pool, host)?;
     let tools = [tool.to_owned()];
@@ -316,9 +316,15 @@ pub fn apply(
         );
         if matches!(last.status.as_str(), "started" | "failed" | "unknown") {
             // Only fresh evidence that the exact target or a newer version is
-            // installed can clear an interrupted write.
-            let report = check(state, pool, host, &tools)?;
-            let row = &report.tools[tool];
+            // installed can clear an interrupted write. A maintenance pass
+            // has just seen it, so it does not ask the provider again.
+            let report;
+            let row = if let Some(row) = seen {
+                row
+            } else {
+                report = check(state, pool, host, &tools)?;
+                &report.tools[tool]
+            };
             let installed = row
                 .current
                 .as_deref()

@@ -184,7 +184,8 @@ class ReleaseTests(unittest.TestCase):
         # It signs the engine by writing down everything it was given.
         tauri.write_text("""#!/bin/sh
 printf '%s\\n' "$*" "$APPLE_SIGNING_IDENTITY" "$APPLE_CERTIFICATE" "$APPLE_CERTIFICATE_PASSWORD" \\
-  "$APPLE_API_ISSUER" "$APPLE_API_KEY" "$(cat "$APPLE_API_KEY_PATH")" "$APPLE_API_KEY_PATH" \\
+  "$APPLE_API_ISSUER" "$APPLE_API_KEY" "$(cat "$APPLE_API_KEY_PATH")" \\
+  "${APPLE_API_PRIVATE_KEY-unset}" "$APPLE_API_KEY_PATH" \\
   > src-tauri/target/release/bundle/macos/Spool.app/Contents/MacOS/spool
 exit "$RESULT"
 """, encoding="utf-8")
@@ -205,7 +206,7 @@ exit "$RESULT"
             keys = [(app / "spool").read_text(encoding="utf-8").splitlines()[-1]]
             release.sign({**env, **secrets}, desktop, engine)
         *given, key = engine.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(given, ["bundle --ci --bundles app", "Developer ID Application", *secrets.values()])
+        self.assertEqual(given, ["bundle --ci --bundles app", "Developer ID Application", *secrets.values(), "unset"])
         for key in (*keys, key):
             self.assertFalse(Path(key).parent.exists())
         self.assertEqual(self.said.getvalue().count("keeps its local signature"), 2)

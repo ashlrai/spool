@@ -153,7 +153,10 @@ impl Graph {
         self.edges
             .retain(|e| self.nodes.contains_key(&e.from) && self.nodes.contains_key(&e.to));
         if let Some(key) = focus {
-            ensure!(self.nodes.contains_key(key), "unknown topology node");
+            ensure!(
+                self.nodes.contains_key(key),
+                "unknown topology node on the selected machines; run topology --fleet to list every node id, and keep --fleet with --focus for a node on another computer"
+            );
             self.edges.retain(|e| e.from == key || e.to == key);
             let ids: BTreeSet<_> = self.edges.iter().flat_map(|e| [&e.to, &e.from]).collect();
             self.nodes.retain(|id, _| id == key || ids.contains(id));

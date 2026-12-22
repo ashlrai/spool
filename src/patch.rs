@@ -32,6 +32,15 @@ pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>>
         before.keys().eq(after.keys()) && before.keys().all(|name| source_path(name)),
         "expected a single set of relative source paths"
     );
+    // Leave out unchanged files, so their number adds no work for Git.
+    let changed = |files: &Map<String>| -> Map<String> {
+        files
+            .iter()
+            .filter(|(name, _)| before[*name] != after[*name])
+            .map(|(name, text)| (name.clone(), text.clone()))
+            .collect()
+    };
+    let (before, after) = (&changed(before), &changed(after));
     let expected = hash(after)?;
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
@@ -88,15 +97,14 @@ fn inputs(mission_path: &Path, expected: &str) -> Result<(Mission, Map<String>)>
         base.join(&mission.root).symlink_metadata()?.is_dir(),
         "invalid mission root"
     );
+    // The run could read these files, so a failure now is a change too.
+    let changed = "mission, inputs or verifier changed; restore them or run again with a new --id";
     for file in &mission.verify_files {
-        regular(&base.join(file))?;
+        regular(&base.join(file)).context(changed)?;
     }
-    let before = mission.snapshot(base)?;
-    let verifier = mission.verifier(base)?;
-    ensure!(
-        hash(&(&mission, &before, &verifier))? == expected,
-        "mission, inputs or verifier changed; restore them or run again with a new --id"
-    );
+    let before = mission.snapshot(base).context(changed)?;
+    let verifier = mission.verifier(base).context(changed)?;
+    ensure!(hash(&(&mission, &before, &verifier))? == expected, changed);
     Ok((mission, before))
 }
 

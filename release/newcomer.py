@@ -101,9 +101,11 @@ class Person:
         self.shell = [shell, "-c"] if shell == "sh" else [shell, "-NoProfile", "-Command"]
         self.python = sys.executable
         self.inside = []
-        # They have no account, so the token stays with `gh`. PowerShell 7 starts
+        # They have no account, so the token stays with `gh`, and so do the files
+        # that steer later steps of the job, like GITHUB_ENV. PowerShell 7 starts
         # this program and would lead an older one to the wrong modules.
-        env = {k: v for k, v in os.environ.items() if k.upper() not in ("GH_TOKEN", "PSMODULEPATH")}
+        env = {k: v for k, v in os.environ.items()
+               if not k.upper().startswith(("GH_", "GITHUB_", "ACTIONS_", "PSMODULEPATH"))}
         self.at = {"cwd": tempfile.mkdtemp(), "env": env}
         if image:
             # Nothing stops it. GitHub throws the whole computer away.
@@ -199,22 +201,17 @@ def describe(failing, link):
 
 def decide(failing, issues, link):
     """The calls to GitHub that are due. `issues` holds the number of each open issue and what we said there."""
-    ours = []
-    for number, said in issues:
-        told = STATE.findall("\n".join(said))
-        if told:
-            ours.append((number, told[-1]))
-            if failing:
-                break
+    # Lazy, so no thread is read after the issue in use.
+    ours = ((number, told[-1]) for number, said in issues if (told := STATE.findall("\n".join(said))))
     if not failing:
         done = (f"<!-- newcomer {state(failing)} -->\nEverything works again. "
                 f"[This run]({link}) tried all {len(SYSTEMS)} systems.")
         return [call for number, _ in ours for call in (
             ("POST", f"issues/{number}/comments", {"body": done}),
             ("PATCH", f"issues/{number}", {"state": "closed", "state_reason": "completed"}))]
-    if not ours:
+    number, last = next(ours, (None, None))
+    if number is None:
         return [("POST", "issues", {"title": TITLE, "body": describe(failing, link)})]
-    number, last = ours[0]
     if last == state(failing):
         return []
     return [("POST", f"issues/{number}/comments", {"body": describe(failing, link)})]

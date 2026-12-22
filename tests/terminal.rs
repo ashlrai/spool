@@ -241,6 +241,20 @@ fn a_mistake_in_an_option_shows_an_example_of_that_option() {
 }
 
 #[test]
+fn without_an_agent_the_first_step_is_a_local_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let out = spool.env("PATH", dir.path()).current_dir(dir.path());
+    let hello: Value = serde_json::from_slice(&out.output().unwrap().stdout).unwrap();
+    let summary = hello["summary"].as_str().unwrap();
+    let init = "\n  spool init factory --model qwen3:4b\n";
+    assert!(summary.contains(init), "{hello}");
+    assert!(summary.contains("Install one"), "{hello}");
+    // Nothing that is not installed can be connected.
+    assert!(!summary.contains("--connect"), "{hello}");
+}
+
+#[test]
 fn fixed_routes_do_not_offer_all_in() {
     let dir = tempfile::tempdir().unwrap();
     for name in ["experiment", "cycle"] {
@@ -427,6 +441,50 @@ fn runs_that_are_too_large_use_nothing_of_the_scan_limit() {
     assert_eq!(after["unreadable"], 4, "{after}");
     assert_eq!(after["truncated"], false, "{after}");
     assert_eq!(after["runs"], before["runs"]);
+}
+
+#[test]
+fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let mut folders = vec![dir.path().to_path_buf()];
+    let mut runs = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            }
+        }
+        if folder.ends_with("runs") {
+            runs.push(folder);
+        }
+    }
+    assert!(!runs.is_empty(), "the demo made no runs");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let events = json!([
+        {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}},
+        {"event":"worker_stopped","at":at,
+            "detail":{"step":1,"worker":"a","elapsed_ms":0,"stage":"deadline"}},
+    ]);
+    let record = json!({
+        "id":"q-slow","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+        "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
+    });
+    for folder in runs {
+        let slow = folder.join("q-slow");
+        fs::create_dir_all(&slow).unwrap();
+        fs::write(slow.join("record.json"), record.to_string()).unwrap();
+    }
+    let args = ["--pool", "demo/pool.json", "activity"];
+    let (code, shown) = run(dir.path(), true, &args);
+    assert_eq!(code, 0, "{shown}");
+    let told = "a: it ran out of time (see spool status q-slow)";
+    assert!(shown.contains(told), "{shown}");
 }
 
 #[test]

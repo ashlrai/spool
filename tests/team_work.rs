@@ -1012,6 +1012,27 @@ fn a_byte_order_mark_before_piped_json_does_not_lose_the_handoff() {
 }
 
 #[test]
+fn a_message_cannot_hide_its_reading_order_from_the_operator() {
+    let f = Fixture::new();
+    f.init();
+    let before = f.ok(&["status"]);
+    let args = ["send", "--id", "note", "--from", "a", "--to", "leader"];
+    for mark in ['\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}'] {
+        let body = json!({"text":format!("PRIVATE_REQUEST {mark}txet")});
+        let out = f.child(&args, Some(body)).wait_with_output().unwrap();
+        let message = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, false);
+        assert!(message.contains("direction overrides"), "{message}");
+    }
+    assert_eq!(f.ok(&["status"]), before);
+    let text = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}\u{200f} ok";
+    let out = f.child(&args, Some(json!({"text":text})));
+    Fixture::result(out.wait_with_output().unwrap(), true);
+    let saved = f.ok(&["read", "--kind", "message", "--id", "note"]);
+    assert_eq!(saved["text"], text);
+}
+
+#[test]
 fn a_mailbox_cannot_take_the_name_of_a_disabled_worker() {
     let mut f = Fixture::new();
     f.pool["resources"]["off"]["disabled"] = json!(true);
@@ -1056,6 +1077,21 @@ fn project_import_ignores_a_byte_order_mark() {
 }
 
 #[test]
+#[cfg(unix)]
+fn project_import_refuses_a_linked_folder_however_its_path_ends() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("outside")).unwrap();
+    f.write("outside/AGENTS.md", "Run the tests.\n");
+    std::os::unix::fs::symlink(f.path("outside"), f.path("linked")).unwrap();
+    for path in ["linked", "linked/", "linked/."] {
+        f.error(&["project", path]);
+    }
+    let plain = f.ok(&["project", "outside"]);
+    assert_eq!(f.ok(&["project", "outside/"]), plain);
+}
+
+#[test]
 fn project_import_names_the_file_it_cannot_read() {
     let f = Fixture::new();
     f.init();
@@ -1076,6 +1112,40 @@ fn project_import_names_the_file_it_cannot_read() {
     fs::write(docs.join("CLAUDE.md"), "Keep changes small.\n").unwrap();
     let preview = f.ok(&["project", "docs"]);
     assert_eq!(preview["memories"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_refused_import_names_the_saved_note_it_collides_with() {
+    let f = Fixture::new();
+    f.init();
+    for name in ["one", "two"] {
+        fs::create_dir(f.path(name)).unwrap();
+        f.write(&format!("{name}/AGENTS.md"), "Run the tests.\n");
+    }
+    let preview = f.ok(&["project", "one"]);
+    f.ok(&[
+        "project",
+        "one",
+        "--expect",
+        preview["preview_sha256"].as_str().unwrap(),
+    ]);
+    let note = json!({"id":"project-agents-01","author":"operator","source":"other","text":"Hi."});
+    f.write(
+        "import.json",
+        &json!({"version":1,"memories":[note]}).to_string(),
+    );
+    let before = f.ok(&["status"]);
+    for (args, reason) in [
+        (["project", "two"], "different project root"),
+        (["import", "import.json"], "memory origin changed"),
+    ] {
+        let out = f.child(&args, None).wait_with_output().unwrap();
+        let message = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, false);
+        assert!(message.contains(reason), "{message}");
+        assert!(message.contains("project-agents-01"), "{message}");
+    }
+    assert_eq!(f.ok(&["status"]), before);
 }
 
 #[test]
@@ -1128,6 +1198,32 @@ fn an_offline_worker_is_checked_once_however_many_requests_are_queued() {
     }
     assert!(checks[0] > 0);
     assert_eq!(checks[0], checks[1]);
+}
+
+#[test]
+fn a_worker_that_runs_out_during_a_pass_does_not_use_the_remaining_allowance() {
+    let mut f = Fixture::new();
+    f.pool["windows"]["shared"] = json!({"kind":"expires","limit":1,"expires_at":u64::MAX});
+    f.pool["groups"]["l"]["windows"] = json!(["shared"]);
+    f.init();
+    f.send("a1", "operator", "a", None);
+    f.send("a2", "operator", "a", None);
+    f.send("b", "operator", "b", None);
+    f.write("a.paused", "");
+    let out = f.ok(&[
+        "work", "--agent", "a,b", "--live", "--all-in", "--jobs", "1", "--limit", "2",
+    ]);
+    assert_eq!(out["attempted"], 2, "{out}");
+    assert_eq!(out["verified"], 1, "{out}");
+    assert_eq!(out["held"], 2, "{out}");
+    assert_eq!(out["deferred"], 0, "{out}");
+    let rows = out["results"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row["message_id"] == "a2" && row["reason"] == "capacity"),
+        "{out}"
+    );
+    assert_eq!(f.events("calls"), ["a", "b"]);
 }
 
 #[test]
@@ -1201,4 +1297,27 @@ fn a_missing_mailbox_keeps_inflight_results_and_names_the_rest() {
     );
     assert!(!f.path("c.started").exists(), "{out}");
     assert_eq!(f.events("calls"), ["a", "b"]);
+}
+
+#[test]
+fn stale_team_revision_reports_current_revision_and_status_command() {
+    let f = Fixture::new();
+    f.init();
+    let stale = f.ok(&["status"])["revision"].to_string();
+    f.send("note", "operator", "a", None);
+    let current = f.ok(&["status"])["revision"].to_string();
+    assert_ne!(stale, current);
+    for args in [
+        vec!["sharing", "local", "--revision", &stale],
+        vec!["add-client", "--id", "desk", "--revision", &stale],
+    ] {
+        let out = f.child(&args, None).wait_with_output().unwrap();
+        let message = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, false);
+        assert!(
+            message.contains(&format!("revision {current}")),
+            "{message}"
+        );
+        assert!(message.contains("spool team status"), "{message}");
+    }
 }

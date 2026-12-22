@@ -339,6 +339,8 @@ print(commands[tuple(sys.argv[2:])])
             self.invoke(launch)
             before = len(self.calls)
             self.output.write_text("kept")
+            report = self.invoke(check + ["--out", f"{self.output}/"], 1)
+            self.assertEqual(report["state"], "already_exists")
             report = self.invoke(check + ["--usage", "--out", self.output], 1)
             self.assertEqual(report["state"], "already_exists")
             self.assertEqual(len(self.calls), before)
@@ -352,10 +354,10 @@ print(commands[tuple(sys.argv[2:])])
         with patch("grok.exchange", side_effect=self.provider):
             self.invoke(launch)
             before = len(self.calls)
-            for suffix in [".intent.json", ".run.json", ".INTENT.JSON"]:
-                path = self.state / (other + suffix)
+            for suffix in [".intent.json", ".run.json", ".INTENT.JSON", ".intent.json/", ".run.json/."]:
+                path = f"{self.state}/{other}{suffix}"
                 self.assertEqual(self.invoke(check + ["--out", path], 1)["state"], "arguments")
-                self.assertFalse(path.exists())
+                self.assertFalse(Path(path).exists())
             self.assertEqual(len(self.calls), before)
             self.assertEqual(self.invoke(launch_other)["state"], "submitted")
 
@@ -372,6 +374,21 @@ print(commands[tuple(sys.argv[2:])])
             self.assertEqual(len(self.calls), 5)
             self.assertEqual(self.invoke(launch)["state"], "already_submitted")
             self.assertEqual(len(self.calls), 5)
+            self.assertEqual(sum(body is not None for _, _, body in self.calls), 1)
+
+    def test_torn_run_receipt_is_recovered_without_another_post(self):
+        key, launch, check = self.params()
+        path = self.state / (key + ".run.json")
+        with patch("grok.exchange", side_effect=self.provider):
+            self.invoke(launch)
+            whole = path.read_bytes()
+            for torn in [b"", whole[:20], b"\0" * 20]:
+                with self.subTest(torn=torn):
+                    path.write_bytes(torn)
+                    self.assertEqual(self.invoke(launch, 1)["state"], "uncertain")
+                    self.assertEqual(self.invoke(check)["run_id"], RUN)
+                    self.assertEqual(path.read_bytes(), whole)
+                    self.assertEqual(self.invoke(launch)["state"], "already_submitted")
             self.assertEqual(sum(body is not None for _, _, body in self.calls), 1)
 
     def test_repeated_status_reads_each_receipt_once_and_never_saves_again(self):
