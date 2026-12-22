@@ -792,6 +792,37 @@ impl Chat<'_> {
 }
 
 #[test]
+fn a_chat_message_is_read_again_when_its_place_could_not_be_saved() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    assert!(added.status.success());
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap();
+
+    // A folder in its place makes every write of the cursor fail.
+    let cursor = factory.root().join(".spool/chat/telegram.cursor");
+    fs::create_dir(&cursor).unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    chat.write("7", Chat::now(), code);
+    factory.until("problem", || {
+        let listed = factory.json(&["remote", "chat", "list"]);
+        let problem = listed["services"][0]["problem"].as_str();
+        problem.is_some_and(|p| p.contains("could not save"))
+    });
+    assert!(chat.replies().is_empty());
+
+    // Nobody sends it again. It is answered once its place can be kept.
+    fs::remove_dir(&cursor).unwrap();
+    factory.until("link", || !chat.replies().is_empty());
+    assert!(chat.replies()[0].1.contains("linked to"));
+}
+
+#[test]
 fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     let mut factory = Factory::new(&[]);
     // Start again with the stand-in service and the operator's permissions.
