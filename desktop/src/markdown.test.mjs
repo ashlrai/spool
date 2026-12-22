@@ -131,7 +131,7 @@ test('very long and hostile text stays fast', () => {
     '- item\n', 'word\n', '**a *b _c __d ~~e ', '|a|b|\n|-|-|\n'].map(s => s.repeat(n / s.length))
   hostile.push('# a' + ' '.repeat(n) + 'b', '# ' + '#'.repeat(n) + 'x', '-' + ' '.repeat(n) + 'x', 'a|b\n' + '-'.repeat(n) + 'x', 'https://a.dev/' + ')'.repeat(n),
     ('- a' + '\n'.repeat(400)).repeat(1000), Array.from({length: 900}, (_, i) => '`'.repeat(i + 1)).join('x'), Array.from({length: 900}, (_, i) => ' '.repeat(i) + '- x').join('\n'),
-    '|'.repeat(n / 2) + '\n' + '|-'.repeat(n / 4), '~'.repeat(n) + '`', ' '.repeat(n / 10) + '```' + '\n'.repeat(n / 10))
+    '|'.repeat(n / 2) + '\n' + '|-'.repeat(n / 4), '~'.repeat(n) + '`', ' '.repeat(n / 10) + '```' + '\n'.repeat(n / 10), '` ' + 'a'.repeat(n) + '`')
   for (const text of hostile) {
     const start = performance.now()
     parse(text)

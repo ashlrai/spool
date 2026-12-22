@@ -161,7 +161,7 @@ export function inline(text:string,links=true):Inline[]{
       else{
         const end=closing(text,s,at)
         const code=text.slice(at,end).replace(/\n/g,' ')
-        put({type:'code',text:/^ .*\S.* $/.test(code)?code.slice(1,-1):code})
+        put({type:'code',text:code.startsWith(' ')&&code.endsWith(' ')&&code.trim()?code.slice(1,-1):code})
         at=end+s.length
       }
     }else if(c==='['||c==='!'){
