@@ -98,5 +98,7 @@ if __name__ == "__main__":
         raw = sys.stdin.buffer.read(8193)
         require(len(raw) <= 8192)
         print(json.dumps(parse(json.loads(raw), int(time.time())), separators=(",", ":")))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")
     except Exception:
         sys.exit("Could not confirm Claude offer labels.")

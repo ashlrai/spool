@@ -104,6 +104,22 @@ class OfferReaderTests(unittest.TestCase):
             self.assertEqual(bad.stdout, b"")
             self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_interrupted_input_is_distinct_from_unconfirmed_labels(self):
+        whole = json.dumps(dict(labels(), extra="PRIVATE")).encode()
+        for payload, message in (
+            (b"", b"empty or cut short"),
+            (whole[:-1], b"empty or cut short"),
+            (b'{"timezone": "\xc3', b"empty or cut short"),
+            (whole, b"Could not confirm"),
+        ):
+            with self.subTest(payload=payload):
+                bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                                     input=payload, capture_output=True, timeout=10)
+                self.assertEqual(bad.returncode, 1)
+                self.assertEqual(bad.stdout, b"")
+                self.assertIn(message, bad.stderr)
+                self.assertNotIn(b"PRIVATE", bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
