@@ -120,7 +120,7 @@
     {
       "id": "ui",
       "each": "desktop/tests/{name}.spec.ts",
-      "run": ["sh", "-c", "cd desktop && npx playwright test tests/{name}.spec.ts --workers 3"],
+      "run": ["sh", "-c", "cd desktop && npx playwright test tests/{name}.spec.ts --workers 3 --output test-results/{name}"],
       "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
       "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
       "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
