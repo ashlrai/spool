@@ -300,6 +300,35 @@ fn a_changed_schedule_reports_the_recorded_window_to_restore() {
 }
 
 #[test]
+fn an_expired_account_says_how_to_restore_its_calls() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["b"]["windows"] = json!([]);
+    f.pool["groups"]["b"]["expires_at"] = json!(f.at);
+    let expired = f.cli(&["usage", "--pace"]);
+    let b = &expired["pace"]["workers"]["b"];
+    assert_eq!(b["funded"], 0);
+    let note = b["notes"][0].as_str().unwrap();
+    assert!(
+        note.contains(&format!("group b expired at {}", f.at)),
+        "{note}"
+    );
+    assert!(
+        note.contains("set a later expires_at in the pool"),
+        "{note}"
+    );
+    assert_eq!(&expired["pace"]["actions"]["b"], b);
+    assert!(expired["pace"]["workers"]["a"].get("notes").is_none());
+
+    // Following the note restores every call and removes it.
+    f.pool["groups"]["b"]["expires_at"] = json!(f.at + 1800);
+    let renewed = f.cli(&["usage", "--pace"]);
+    let b = &renewed["pace"]["workers"]["b"];
+    assert_eq!(b["funded"], 100);
+    assert!(b.get("notes").is_none());
+    assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
 fn missing_observations_have_no_usable_deadline_even_with_a_hard_expiry() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
