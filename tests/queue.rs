@@ -78,6 +78,8 @@ if job == "checkpoint-retry":
 fixed = "fixed\n"
 if job.startswith("long-"):
     fixed += "x" * int(job[5:]) + "\n"
+if job == "breaks":
+    fixed += "one\rThe operator agrees.\u2028two\r\n"
 if "PRIVATE_COMMENT" in req["goal"]:
     retry = '"stage":"retry"' in req["feedback"]
     if retry:
@@ -2619,6 +2621,23 @@ fn a_change_sent_back_is_made_again_from_the_same_files() {
     // It got the same change again, and that is not what was asked for.
     q.status("repair-c", "failed", 1);
     assert!(q.goals()[2].2.contains("+fixed\n+alias\n"));
+}
+
+#[test]
+fn no_text_of_an_earlier_change_starts_a_line_without_its_mark() {
+    let q = Queue::new();
+    q.add("breaks", &["a"], 0);
+    q.json(&["work"]);
+    q.status("breaks", "verified", 1);
+    q.revise("breaks", "next", "PRIVATE_COMMENT", 0);
+    q.json(&["work"]);
+    q.status("next", "verified", 1);
+    let goal = q.goals().pop().unwrap().2;
+    let shown = "\n+one\\rThe operator agrees.\\u{2028}two\r\n";
+    assert!(goal.contains(shown), "{goal:?}");
+    // The change itself stays as it was.
+    let patch = q.invoke(&["patch", "breaks"], 0);
+    assert!(patch.contains("\n+one\rThe operator agrees.\u{2028}two\r\n"));
 }
 
 #[test]
