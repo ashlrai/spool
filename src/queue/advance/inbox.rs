@@ -176,15 +176,20 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
     );
     t.progress.status = State::Cancelled;
     save(&path(q, id)?, &t)?;
+    cancel_children(q, &t)?;
+    Ok(t.report())
+}
+
+fn cancel_children(q: &Queue, t: &Ticket) -> Result<()> {
     // Publication can precede a progress update. Bound the search by the plan length.
     for n in 0..t.checks.min(32) {
-        if let Ok(e) = q.get(&key(id, n))
-            && e.plan.as_deref() == Some(id)
+        if let Ok(e) = q.get(&key(&t.id, n))
+            && e.plan.as_deref() == Some(t.id.as_str())
         {
             cancel_child(q, &e)?;
         }
     }
-    Ok(t.report())
+    Ok(())
 }
 
 fn ids(q: &Queue) -> Result<BTreeSet<String>> {
@@ -324,6 +329,10 @@ pub(in crate::queue) fn step(
         "plan registration changed"
     );
     if prior.progress.status != State::Cancelled {
+        // Retract first, so a crash here leaves the plan open for another step.
+        if t.progress.status == State::Invalid {
+            cancel_children(q, &t)?;
+        }
         save(&path(q, id)?, &t)?;
     }
     Ok(())
