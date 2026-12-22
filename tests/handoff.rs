@@ -1513,3 +1513,19 @@ fn fresh_review_cannot_be_funded_by_an_ineligible_backup() {
         assert_eq!(f.calls(), "review\nprimary\n", "{case}");
     }
 }
+
+#[test]
+fn an_unaffordable_incomplete_team_reports_budget_exhausted_after_solo_rejection() {
+    let mut f = Fixture::interrupted_team("edit");
+    f.pool["resources"]["primary"]["units"] = json!(2);
+    f.pool["resources"]["backup"]["units"] = json!(1);
+    f.mission["budget"] = json!(3);
+    f.pool["actions"].as_object_mut().unwrap().remove("solo");
+    fs::write(f.dir.path().join("backup"), "edit").unwrap();
+    let out = f.run(1);
+    assert_eq!(out["status"], "failed");
+    assert_eq!(out["units"], 2);
+    assert!(f.invoke(&["trace", "live"], 0).contains("budget_exhausted"));
+    assert_eq!(f.resume(1), out);
+    assert_eq!(f.calls(), "review\nbackup\n");
+}

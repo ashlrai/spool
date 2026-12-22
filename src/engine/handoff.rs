@@ -455,13 +455,22 @@ impl Engine<'_> {
             Ok(false)
         };
         let rejected_all = had_rejection && pending.is_empty();
+        let pending_min = pending
+            .iter()
+            .map(|keys| keys.iter().map(|key| cost(key)).sum::<u64>())
+            .min();
         pending.retain(|keys| rec.units + keys.iter().map(|key| cost(key)).sum::<u64>() <= budget);
-        if rec.units + cheapest > budget {
+        let required = if pending.is_empty() {
+            pending_min.unwrap_or(cheapest)
+        } else {
+            cheapest
+        };
+        if rec.units + required > budget {
             rec.status = "failed".into();
             rec.event(
                 dir,
                 "budget_exhausted",
-                json!({"step":step,"required":cheapest}),
+                json!({"step":step,"required":required}),
             )?;
         } else if rejected_all {
             rec.status = "failed".into();
