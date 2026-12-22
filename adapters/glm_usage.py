@@ -181,8 +181,6 @@ def readings(rows, now, *, summary=False):
         if period in windows:
             raise QuotaError("Duplicate quota periods. Check the plan in Z.ai before retrying.")
         if row.get("disabled") is True:
-            if not summary:
-                raise QuotaError("A quota period is disabled. Inspect with --summary.")
             windows[period] = {"state": "disabled"}
             continue
         require(row.get("disabled", False) is False)
@@ -252,12 +250,18 @@ def observe(argv):
         # Never use the ledger's windows field, even when both periods look complete.
         return dict(sample, source="glm-coding-plan", periods=windows)
     if mappings:
+        if any(
+            windows.get(period, {}).get("state") == "disabled" for period in mappings
+        ):
+            raise QuotaError("A quota period is disabled. Inspect with --summary.")
         if any(windows.get(period, {}).get("reset_at") is None for period in mappings):
             raise QuotaError(
                 "A selected period or future reset is missing. Inspect with --summary."
             )
         selected = {target: windows[period] for period, target in mappings.items()}
         return dict(sample, windows=selected)
+    if any(window.get("state") == "disabled" for window in windows.values()):
+        raise QuotaError("A quota period is disabled. Inspect with --summary.")
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 

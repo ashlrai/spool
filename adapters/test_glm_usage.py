@@ -142,6 +142,16 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_disabled_unselected_period_does_not_block_a_selected_window(self):
+        self.invoke(
+            envelope(dict(SHORT, disabled=True), WEEK),
+            "--map",
+            "weekly=week",
+            expected={
+                "week": {"remaining_bps": 0, "reset_at": NOW + 4 * 86400},
+            },
+        )
+
     def test_summary_diagnoses_resets_without_creating_an_observation(self):
         for reset, state in (
             (None, "reset_missing"),
