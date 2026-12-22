@@ -333,6 +333,32 @@ fn a_later_failure_does_not_hide_a_verified_duration() {
     assert!(action["verified_p90_seconds"].as_u64().unwrap() >= 1);
 }
 
+#[test]
+fn forecast_reports_a_failed_check_with_contradictory_times() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    f.add("one", &["a"]);
+    assert_eq!(f.drain()["counts"], json!({"verified":1}));
+    fs::write(f.dir.path().join("bad"), "").unwrap();
+    f.add("two", &["a"]);
+    f.drain();
+    assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["tasks"], 2);
+    assert_eq!(plan["forecast"]["unreadable"], 0);
+    let record = f.dir.path().join(".spool/runs/q-two/record.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    data["events"][1]["at"] = json!(0);
+    fs::write(&record, data.to_string()).unwrap();
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["tasks"], 1);
+    assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 1);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    // Other permissions still make the run incomparable, not damaged.
+    assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
+}
+
 fn wave() -> Fleet {
     let mut f = Fleet::new();
     for key in ["c", "d"] {

@@ -140,9 +140,15 @@ pub(crate) fn forecast(
             continue;
         };
         let Some(seconds) = record.duration(e, engine) else {
-            // A verified run under these permissions should have usable times.
+            // A checked run under these permissions should have usable times.
             // Report a contradictory record instead of hiding the lost sample.
-            if e.status == Status::Verified && record.comparable(engine) {
+            // A failed run may also end before its check, which is not damage.
+            let checked = e.status == Status::Verified
+                || record
+                    .events
+                    .last()
+                    .is_some_and(|l| l.event == "check" && l.detail.passed == Some(false));
+            if checked && record.comparable(engine) {
                 skipped += 1;
             }
             continue;
