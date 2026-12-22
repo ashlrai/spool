@@ -155,7 +155,8 @@ export function inline(text:string,links=true):Inline[]{
     if(c==='\\')put(s[1])
     else if(c==='\n'||/^<br/i.test(s))put({type:'break'})
     else if(c==='`'){
-      if(ticks.get(s.length)!<at)put(s)
+      // An escape can take the first tick of a run, so its length may be new.
+      if((ticks.get(s.length)??0)<at)put(s)
       else{
         const end=closing(text,s,at)
         const code=text.slice(at,end).replace(/\n/g,' ')

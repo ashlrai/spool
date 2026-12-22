@@ -2,6 +2,7 @@
 // node --experimental-strip-types --test desktop/src/markdown.test.mjs
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { runInThisContext } from 'node:vm'
 import { inline, parse, plain, webLink } from './markdown.ts'
 
 const em = (...children) => ({type: 'em', children})
@@ -11,6 +12,11 @@ const link = (to, ...children) => ({type: 'link', to, children})
 const br = {type: 'break'}
 const p = (...text) => ({type: 'paragraph', text})
 const reads = (source, ...nodes) => assert.deepEqual(inline(source), nodes, source)
+// Only this can stop a reader that never ends, and say so.
+const ends = work => {
+  globalThis.work = work
+  return runInThisContext('work()', {timeout: 5000})
+}
 
 test('emphasis pairs, nests and stays text when it does not close', () => {
   reads('**bold** and *lean* and ~~gone~~ and _so_', strong('bold'), ' and ', em('lean'), ' and ', {type: 'del', children: ['gone']}, ' and ', em('so'))
@@ -33,6 +39,11 @@ test('code keeps every mark inside it', () => {
   reads('`` ` ``', code('`'))
   reads('`open', '`open')
   reads('\\*plain\\* \\d', '*plain* \\d')
+})
+
+test('an escaped backtick before another one is only text', () => {
+  ends(() => reads('\\``', '``'))
+  ends(() => reads('\\``` and `b`', '``` and ', code('b')))
 })
 
 test('links hold their address and a sentence keeps its full stop', () => {
