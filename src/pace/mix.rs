@@ -53,39 +53,49 @@ struct LastUse<'a> {
 // workers here: a busy slot or an empty renewable window can recover.
 // A spent account cap or expiring grant cannot.
 fn last_use<'a>(pool: &'a Pool, source: Source<'_>, workers: &Map<Pace>, at: u64) -> LastUse<'a> {
-    let consumers: BTreeSet<_> = pool
-        .actions
-        .values()
-        .filter(|a| {
-            let (groups, windows) = demand(pool, &a.readers, &a.writer);
-            let mut keys = a.readers.iter().chain([&a.writer]);
-            keys.all(|id| workers.contains_key(id))
-                && groups
-                    .iter()
-                    .all(|(id, d)| source.group(pool, id, at).0 >= d.units)
-                && windows.iter().all(|(id, units)| {
-                    !matches!(pool.windows[id], Window::Expires { .. })
-                        || source.window(pool, id, at).0 >= *units
-                })
-        })
-        .flat_map(|a| a.readers.iter().chain([&a.writer]))
-        .collect();
+    let consumers = pool.actions.values().filter(|a| {
+        let (groups, windows) = demand(pool, &a.readers, &a.writer);
+        let mut keys = a.readers.iter().chain([&a.writer]);
+        keys.all(|id| workers.contains_key(id))
+            && groups
+                .iter()
+                .all(|(id, d)| source.group(pool, id, at).0 >= d.units)
+            && windows.iter().all(|(id, units)| {
+                !matches!(pool.windows[id], Window::Expires { .. })
+                    || source.window(pool, id, at).0 >= *units
+            })
+    });
     let mut last = LastUse::default();
-    for id in consumers {
-        let worker = &pool.resources[id];
-        let group = &pool.groups[&worker.group];
-        let windows = || group.windows.iter().chain(&worker.windows);
-        let until = windows()
-            .filter_map(|key| match pool.windows[key] {
+    for action in consumers {
+        // A team stops at the first expiry among all its members.
+        let members: Vec<_> = action
+            .readers
+            .iter()
+            .chain([&action.writer])
+            .map(|id| &pool.resources[id])
+            .collect();
+        let windows: BTreeSet<_> = members
+            .iter()
+            .flat_map(|w| pool.groups[&w.group].windows.iter().chain(&w.windows))
+            .collect();
+        let until = windows
+            .iter()
+            .filter_map(|&key| match pool.windows[key] {
                 Window::Expires { expires_at, .. } => Some(expires_at),
                 _ => None,
             })
-            .chain(group.expires_at)
+            .chain(
+                members
+                    .iter()
+                    .filter_map(|w| pool.groups[&w.group].expires_at),
+            )
             .min()
             .unwrap_or(u64::MAX);
-        let end = last.groups.entry(&worker.group).or_default();
-        *end = (*end).max(until);
-        for key in windows() {
+        for worker in members {
+            let end = last.groups.entry(&worker.group).or_default();
+            *end = (*end).max(until);
+        }
+        for key in windows {
             let end = last.windows.entry(key).or_default();
             *end = (*end).max(until);
         }
