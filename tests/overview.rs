@@ -714,6 +714,18 @@ fn a_worker_is_described_by_its_tool_and_model() {
     assert_eq!(is("alias"), (json!("cli"), json!("grok")));
     assert_eq!(is("api"), (json!("api"), json!(null)));
     assert_eq!(is("cpu"), (json!("worker"), json!(null)));
+    // Without an adapter of its own, the program after `--` says it, if Spool knows that one.
+    for (program, known) in [
+        ("/opt/bin/cursor-agent", json!("cursor-cli")),
+        ("goose", json!("goose")),
+        ("PRIVATE_PROGRAM", json!(null)),
+    ] {
+        let words = ["acp", "--project", "/code", "--", program, "acp"];
+        f.pool["resources"]["main"]["command"] = command(&words);
+        f.write("pool.json", &f.pool.to_string());
+        let main = &f.cli(&["status"])["workers"]["main"];
+        assert_eq!((&main["kind"], &main["provider"]), (&json!("cli"), &known));
+    }
 }
 
 #[test]

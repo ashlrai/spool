@@ -33,7 +33,7 @@ export const Workers=createContext<Snapshot['workers']>({})
 /** The tool a worker drives. Where there is room, its model's maker too. */
 export function WorkerMark({id,size=22}:{id:string;size?:number}){
   const workers=useContext(Workers), worker=Object.hasOwn(workers,id)?workers[id]:undefined
-  const {tool,maker}=workerMarks(id,worker?.tool,worker?.model)
+  const {tool,maker}=workerMarks(id,worker?.provider??worker?.tool,worker?.model)
   const mark=<Brand id={tool??id} size={size}/>
   return maker&&size>20?<span className="workerMark" title={worker?.model??undefined}>{mark}<span><Brand id={maker} size={Math.round(size*.5)}/></span></span>:mark
 }

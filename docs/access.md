@@ -53,6 +53,7 @@ about a desktop app or an account on another machine.
 | [Grok Build](https://docs.grok.com/build/cli/reference) | Presence only. An unsupported subcommand can become a prompt. |
 | [Google Antigravity](https://antigravity.google/docs/cli/reference/) | `agy login --status` after checking the advertised flag. A verification or connectivity failure stays unknown. |
 | [Gemini CLI](https://geminicli.com/docs/reference/commands/#auth) | Presence only. The reader never starts the interactive authentication flow. |
+| Cursor, OpenCode, GitHub Copilot, Goose, Qwen Code, Kimi, Kiro, Cline, Droid, Pi and Aider | Presence only. |
 
 ## Use an existing worker or sign in on a new machine
 
@@ -101,7 +102,7 @@ which can include provider connectivity checks.
 
 The standalone reader can run as `python3 -I -S - < adapters/access.py`.
 It returns a versioned JSON object with the observation time, platform and
-six provider entries. Only the state and evidence strings above leave the
+one entry for each tool. Only the state and evidence strings above leave the
 host for each provider. Raw CLI responses, account names, email addresses
 and credentials stay out of Spool's report.
 

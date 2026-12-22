@@ -1,6 +1,7 @@
 //! Account-safe integration catalog. An advertised connector is evidence
 //! about the host application only. It never grants permissions to a worker.
 use crate::{
+    access,
     fleet::{self, LOCAL, Scope, Snapshot},
     spec::{Map, Pool, Resource, hash, unique_map},
     store::now,
@@ -152,11 +153,22 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
         Some("agy") => ("cli", Some("agy")),
         Some("claude") => ("cli", Some("claude")),
         Some("devin") => ("cli", Some("devin")),
+        Some("acp" | "command") => ("cli", program(&r.command)),
         Some("ollama") => ("local_api", Some("ollama")),
         Some("local") => ("local_api", None),
         _ if matches!(billing, "api" | "credit") => ("api", None),
         _ => ("worker", None),
     }
+}
+
+/// The program after `--`, if it is one that Spool knows by name.
+fn program(command: &[String]) -> Option<&'static str> {
+    let mut words = command.iter().skip_while(|word| *word != "--");
+    let name = match words.nth(1)?.rsplit(['/', '\\']).next()? {
+        "cursor-agent" => "cursor-cli",
+        name => name,
+    };
+    access::PROVIDERS.into_iter().find(|id| *id == name)
 }
 
 fn collect(state: &Path, pool: &Pool, host: &str) -> Result<Inventory> {

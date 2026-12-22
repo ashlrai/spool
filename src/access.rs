@@ -11,7 +11,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
 
-const PROVIDERS: [&str; 6] = ["codex", "claude", "devin", "grok", "agy", "gemini"];
+/// Each is also the name of its program. Cursor's is `cursor-agent`.
+pub(crate) const PROVIDERS: [&str; 17] = [
+    "codex",
+    "claude",
+    "devin",
+    "grok",
+    "agy",
+    "gemini",
+    "cursor-cli",
+    "opencode",
+    "copilot",
+    "goose",
+    "qwen",
+    "kimi",
+    "kiro-cli",
+    "cline",
+    "droid",
+    "pi",
+    "aider",
+];
 const FRESH_FOR: u64 = 900;
 const SCRIPT: &[u8] = include_bytes!("../adapters/access.py");
 
