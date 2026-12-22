@@ -58,9 +58,12 @@ fn guidance(
     pending: usize,
     failed: bool,
 ) -> (&'static str, &'static str) {
-    if q["unreadable"] != 0
-        || count(q, "uncertain") + count(q, "held") + count(q, "interrupted") > 0
-    {
+    if count(q, "uncertain") > 0 {
+        (
+            "review",
+            "Inspect uncertain runs with spool queue status and use spool settle when stopped.",
+        )
+    } else if q["unreadable"] != 0 || count(q, "held") + count(q, "interrupted") > 0 {
         (
             "review",
             "Inspect held or interrupted work with spool queue status before retrying.",

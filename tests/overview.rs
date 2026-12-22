@@ -770,3 +770,15 @@ fn a_worker_can_be_turned_off_without_changing_the_pool() {
     assert!(error.contains("disabled in the pool file"));
     f.untouched();
 }
+
+#[test]
+fn uncertain_runs_point_the_operator_to_settle() {
+    let f = Fleet::new();
+    f.write("lost", "");
+    f.add("missing", 1);
+    f.cli(&["queue", "work"]);
+    let view = f.cli(&["status"]);
+    assert_eq!(view["next"], "review");
+    let message = view["message"].as_str().unwrap();
+    assert!(message.contains("uncertain") && message.contains("spool settle"));
+}
