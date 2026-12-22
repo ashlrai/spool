@@ -358,7 +358,8 @@ def stop(child):
         child.poll()
         try:
             os.killpg(child.pid, 0)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            # macOS refuses instead when all that is left has already ended.
             return False
         return True
 

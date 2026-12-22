@@ -413,6 +413,7 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     );
     assert_eq!(f.git(&["status", "--porcelain"]), "");
     assert_eq!(calls("\"merge\""), 1);
+}
 
 #[test]
 fn prove_stops_a_test_run_and_its_processes_at_the_limit() {
