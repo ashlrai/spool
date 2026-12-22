@@ -160,15 +160,16 @@ pub fn table(report: &Value) -> String {
         let error = row["error"].as_str();
         let expired = row["expired"] == true;
         let valid = error.is_none() && !expired;
-        let (used, left) = match row["observed_remaining_bps"].as_u64() {
+        let bps = row["observed_remaining_bps"].as_u64();
+        let units = row["remaining"].as_u64().unwrap();
+        let (used, left) = match bps {
             Some(bps) if valid => (percent(10000 - bps), percent(bps)),
             _ => ("-".into(), "-".into()),
         };
-        let event = if valid {
-            deadline(row).map(|at| countdown(at.saturating_sub(now)))
-        } else {
-            None
-        };
+        let event = valid
+            .then(|| deadline(row))
+            .flatten()
+            .map_or_else(|| "-".into(), |at| countdown(at.saturating_sub(now)));
         let status = if let Some(
             reason @ ("disabled by provider" | "no eligible grant" | "grant check due"),
         ) = error
@@ -192,16 +193,12 @@ pub fn table(report: &Value) -> String {
             }
         } else if row["recovery"]["state"] == "pending" {
             "awaiting confirmation".to_owned()
-        } else if row["recovery"]["state"] == "confirmed" && row["remaining"] != 0 {
+        } else if row["recovery"]["state"] == "confirmed" && units != 0 {
             format!(
                 "{}, recovered",
                 age(now.saturating_sub(row["observed_at"].as_u64().unwrap_or(now)))
             )
-        } else if row["remaining"] == 0
-            && row["observed_remaining_bps"]
-                .as_u64()
-                .is_some_and(|v| v > 0)
-        {
+        } else if units == 0 && bps.is_some_and(|v| v > 0) {
             "no units until reset".to_owned()
         } else if let Some(at) = row["observed_at"].as_u64() {
             age(now.saturating_sub(at))
@@ -210,11 +207,9 @@ pub fn table(report: &Value) -> String {
         };
         unread |= !expired
             && error.is_some_and(|e| e == "collector unavailable" || e.contains("observation"));
-        let units = row["remaining"].as_u64().unwrap();
         write!(
             text,
-            "\n{id:width$}  {used:>8}  {left:>8}  {units:>10}  {:>10}  {status}",
-            event.as_deref().unwrap_or("-")
+            "\n{id:width$}  {used:>8}  {left:>8}  {units:>10}  {event:>10}  {status}"
         )
         .unwrap();
     }
