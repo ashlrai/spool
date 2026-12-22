@@ -204,7 +204,16 @@ fn drain(
                     // A worker in flight may already own a ledger reservation.
                     // Count it exactly once and leave open slots available for
                     // independent accounts without waiting for a slow peer.
-                    let snapshot = Ledger::load(state)?;
+                    let snapshot = match Ledger::load(state) {
+                        Ok(snapshot) => snapshot,
+                        Err(_) => {
+                            // Start nothing without a ledger, but keep in-flight results.
+                            while let Some(request) = queue.pop_front() {
+                                report.record(request.hold("capacity_unreadable"), false);
+                            }
+                            continue;
+                        }
+                    };
                     let mut slots = Map::<u32>::new();
                     let others = snapshot
                         .pending
