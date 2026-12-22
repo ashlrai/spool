@@ -143,7 +143,8 @@ impl Feedback {
                 told["earlier_edits"] = json!(earlier);
                 let text = told.to_string();
                 if text.len() > LIMIT {
-                    break;
+                    earlier.pop();
+                    continue;
                 }
                 writer = text;
             }
