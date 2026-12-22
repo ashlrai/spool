@@ -239,9 +239,14 @@ def selected_text(args, raw):
     safe_text(note)
     return source, note
 
-def write_packet(path, packet):
+
+def check_output(path):
     require(path.is_absolute() and path.suffix == ".json" and path.parent.resolve(strict=True) == path.parent
             and all(piece.lower() not in (".spool", ".git") for piece in path.parts), "output_path")
+
+
+def write_packet(path, packet):
+    check_output(path)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, 0o600)
     try:
@@ -265,6 +270,8 @@ def convert(args):
     if not re.fullmatch(r"(?:gb|w)-[a-f0-9]{32}", args.author):
         safe_text(args.author)
     require((args.expect is None) == (args.out is None), "review_required")
+    if args.out is not None:
+        check_output(Path(args.out))
     # An existing packet can never be replaced, so do not read the source again.
     require(args.out is None or not os.path.lexists(args.out), "source_or_output_unavailable")
     raw = read_source(args)
