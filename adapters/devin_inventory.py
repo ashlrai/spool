@@ -215,7 +215,7 @@ if __name__ == "__main__":
             if not preview_uid(preview):
                 sys.exit(
                     "Devin preview must be one exact model id, not an SWE, default, auto, or latest alias; "
-                    "pass one exact model id and retry"
+                    "run devin_inventory.py with no flags to list model ids by cost tier"
                 )
         else:
             require(args in ([], ["--channels"]))
