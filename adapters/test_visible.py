@@ -19,6 +19,8 @@ PRIVATE = "PRIVATE_BROWSER_DATA"
 NO_OBSERVATION = "No observation. Check the focused usage page, label and options.\n"
 EXPIRED_RESET = ("The reset time has passed. Set --reset-at to a future Unix "
                  "timestamp and retry.\n")
+TIMED_OUT = ("The browser did not answer in time. Check for a macOS permission "
+             "prompt or a hung browser and retry.\n")
 
 
 @unittest.skipUnless(shutil.which("node"), "Node runs the isolated DOM fixture")
@@ -307,7 +309,7 @@ class VisibleTests(unittest.TestCase):
 
     def test_timeout_failure_and_expired_sample(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
-        self.observe()
+        self.observe(error=TIMED_OUT)
         self.child.kill.assert_called_once()
         self.child.wait.side_effect = None
         self.child.wait.return_value = 1

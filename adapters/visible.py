@@ -402,6 +402,10 @@ def main(argv):
         print("The reset time has passed. Set --reset-at to a future Unix timestamp "
               "and retry.", file=sys.stderr)
         return 1
+    except subprocess.TimeoutExpired:
+        print("The browser did not answer in time. Check for a macOS permission prompt "
+              "or a hung browser and retry.", file=sys.stderr)
+        return 1
     except Exception:
         print("No observation. Check the focused usage page, label and options.", file=sys.stderr)
         return 1
