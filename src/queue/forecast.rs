@@ -66,6 +66,8 @@ impl Timing {
             || first.event != "plan"
             || last.event != "check"
             || last.detail.passed != Some(verified)
+            // A run cannot start before its job was submitted.
+            || entry.submitted_ns / 1_000_000_000 > first.at as _
             || last.at > entry.updated_at
             || self
                 .events
