@@ -45,7 +45,7 @@ free += disk.get("free_frees", disk["frees"])
 file.write_text(json.dumps(dict(left=disk["left"] + disk["frees"], free=free, frees=0)))
 kind = lambda size, freed: dict(items=3, bytes=size, removable=freed, freed=freed)
 print(json.dumps(dict(version=1, observed_at=now, complete=True, busy=False, refused=disk.get("refused", {}), kinds=dict(
-    checks=kind(62 << 30, disk["frees"]), caches=kind(0, 0), work=kind(0, 0), leftovers=kind(210 << 30, 0)))))
+    checks=kind(62 << 30, disk["frees"]), caches=kind(0, 0), work=kind(0, 0), leftovers=dict(items=3, bytes=210 << 30, removable=disk.get("old", 0), freed=0)))))
 "#;
 
 const SSH: &str = r#"#!/bin/sh
@@ -318,6 +318,21 @@ fn what_others_left_is_always_told_and_goes_only_when_the_pool_says_so() {
         "local --seconds 900 --free all --leftovers before any call",
     ];
     assert_eq!(place.sweeps(), sweeps);
+}
+
+#[test]
+fn what_others_left_names_the_command_that_frees_it_once_the_pool_allows_it() {
+    let place = Place::new();
+    place.stand_ins();
+    for allowed in [false, true] {
+        place.pool(json!({"storage":{"local":{"leftovers":allowed}}}));
+        let disk = json!({"left":500 * GIB,"frees":0,"old":200 * GIB});
+        place.write("disk-local.json", disk.to_string());
+        let told = place.json("pool", &["storage"]);
+        let text = told["summary"].as_str().unwrap();
+        let named = text.contains("Free it now: spool storage --free");
+        assert_eq!(named, allowed, "{text}");
+    }
 }
 
 #[test]
