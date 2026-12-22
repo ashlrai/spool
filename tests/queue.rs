@@ -1806,6 +1806,26 @@ fn a_job_whose_shift_died_before_its_first_call_can_be_cancelled() {
 }
 
 #[test]
+fn a_verified_change_whose_shift_died_before_the_receipt_is_not_cancelled() {
+    let q = Queue::new();
+    q.add("done", &["a"], 0);
+    q.json(&["work"]);
+    q.status("done", "verified", 1);
+    let path = q.root().join(".spool/queue/jobs/done/receipt.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    receipt["status"] = json!("running");
+    receipt["units"] = json!(0);
+    receipt["candidate_sha256"] = Value::Null;
+    fs::write(&path, receipt.to_string()).unwrap();
+    q.invoke(&["cancel", "done"], 2);
+    // The next shift records the result without another call.
+    q.json(&["work"]);
+    q.status("done", "verified", 1);
+    q.invoke(&["patch", "done"], 0);
+    assert_eq!(q.calls(), "done a\n");
+}
+
+#[test]
 fn a_job_of_a_dead_shift_can_be_dropped_as_soon_as_its_agent_has_ended() {
     let q = Queue::new();
     q.add("interrupted", &["a"], 1);
