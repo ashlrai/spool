@@ -302,10 +302,16 @@ fn forecast_reports_a_verified_record_with_contradictory_times() {
     let record = f.dir.path().join(".spool/runs/q-two/record.json");
     let mut data: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
     data["events"][1]["at"] = json!(0);
-    fs::write(record, data.to_string()).unwrap();
+    fs::write(&record, data.to_string()).unwrap();
     let plan = f.cli(&args);
     assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 2);
     assert_eq!(plan["forecast"]["unreadable"], 1);
+    assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
+    // Losing the plan event must not pass for other permissions.
+    data["events"].as_array_mut().unwrap().remove(0);
+    fs::write(&record, data.to_string()).unwrap();
+    assert_eq!(f.cli(&args)["forecast"]["unreadable"], 1);
+    assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
 }
 
 #[test]

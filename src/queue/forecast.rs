@@ -45,7 +45,8 @@ struct Detail {
 
 impl Timing {
     fn comparable(&self, engine: &Engine<'_>) -> bool {
-        let first = self.events.first();
+        // Only a plan states its permissions. A lost plan is damage, not a mismatch.
+        let first = self.events.first().filter(|e| e.event == "plan");
         self.live == engine.permissions.live
             && first.is_none_or(|e| e.detail.all_in.unwrap_or(false) == engine.permissions.all_in)
     }
