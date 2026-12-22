@@ -206,6 +206,13 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(r.stdout)
         self.assertNotIn(b"PRIVATE",r.stderr)
 
+    def test_windows_cmd_shim_counts_as_installed_cli(self):
+        shim = self.root / "codex.cmd"
+        shim.write_bytes(b"never execute")
+        shim.chmod(0o700)
+        with patch.object(cloud, "WINDOWS", True):
+            self.assertEqual(cloud.executable("codex"), shim)
+
     def test_unreadable_path_folder_does_not_hide_later_ones(self):
         blocked = self.root / "blocked"
         path = self.root / "codex"
