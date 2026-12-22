@@ -952,6 +952,42 @@ fn topology_is_an_offline_scoped_projection_not_an_authorization() {
     assert!(node(&invalid, "tool:local:codex").is_null());
 }
 
+#[cfg(unix)]
+#[test]
+fn new_capability_readings_are_reported_when_they_cannot_be_saved() {
+    let p = Pool::new();
+    p.stub("ssh", &client_caps(p.now));
+    let refresh = ["topology", "--host", PEER, "--refresh"];
+    // A directory in its place keeps the reading from being written.
+    let path = p.cache("cloud-inventory", PEER);
+    fs::create_dir_all(&path).unwrap();
+    let map = p.ok(&refresh);
+    assert_eq!(node(&map, &format!("host:{PEER}"))["state"], "observed");
+    assert_eq!(
+        node(&map, &format!("tool:{PEER}:codex"))["state"],
+        "detected"
+    );
+    assert!(
+        node(&map, &format!("host:{PEER}"))["evidence"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Capability cache could not be saved"))
+    );
+    fs::remove_dir(&path).unwrap();
+    let map = p.ok(&refresh);
+    assert_eq!(
+        node(&map, &format!("tool:{PEER}:codex"))["state"],
+        "detected"
+    );
+    assert!(
+        !node(&map, &format!("host:{PEER}"))["evidence"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Capability cache could not be saved"))
+    );
+    assert!(path.is_file());
+}
+
 fn sign_ins(at: u64) -> Value {
     let mut report = json!({
         "version":1,"observed_at":at,"platform":"linux",
