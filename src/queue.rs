@@ -14,10 +14,11 @@ pub use discover::Discovery;
 pub(crate) use discover::retry_scope;
 
 use crate::{patch, spec::*, store::*};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    cmp::Reverse,
     fs::{self, File},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -25,23 +26,23 @@ use std::{
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// Fingerprint a trusted mission without running its verifier or workers.
+    /// Print the fingerprints of a mission. Runs nothing.
     Inspect { mission: PathBuf },
-    /// Freeze an input snapshot. Repeating the same submission is idempotent.
+    /// Add a mission with its files as they are now. Safe to repeat.
     Add(Submission),
-    /// Advance dependent repairs and export a cumulative patch with --patch.
+    /// Fix problems that build on each other, one after another.
     Advance(advance::Options),
-    /// Find reproducible problems in selected files and fill available queue slots.
+    /// Find problems with a check of your own and add jobs for them.
     Discover(discover::Options),
-    /// Preview one trusted failing check. Use --submit JOB to queue the pinned repair.
+    /// Turn one failing check into a job. Only --submit JOB adds it.
     Repair(discover::repair::Options),
-    /// Drain ready work or listen for arrivals for a bounded time.
+    /// Have the agents do the jobs, and wait for more if you like.
     Work(work::Options),
-    /// Inspect the queue or one submission. Prints no file contents.
+    /// List the jobs, or show one. Prints no file contents.
     Status { id: Option<String> },
-    /// Read the private goal, paths, limits and resource scope of a frozen job.
+    /// Show the goal, files, limits and workers of a job.
     Describe { id: String },
-    /// Audit the reserve on an older rolling subscription from settled queue charges.
+    /// Compare the reserve of an older plan with what its jobs used.
     Reconcile {
         /// One collected subscription window with a legacy reserve.
         window: String,
@@ -49,29 +50,29 @@ pub enum Command {
         #[arg(long, value_name = "PREVIEW_SHA256")]
         apply_shared_history: Option<String>,
     },
-    /// Stop new admissions. In-flight calls may finish.
+    /// Start no new jobs. Those that run may finish.
     Pause,
-    /// Stop discovery and let the active consumer finish its claimed jobs.
+    /// End the shift once the jobs it has begun are done.
     Stop {
         /// Finish reserved calls and pause claimed work before its next reservation.
         #[arg(long)]
         checkpoint: bool,
     },
-    /// Reopen admissions without starting a worker.
+    /// Allow new jobs again. Starts no shift.
     Resume,
-    /// Cancel a job before its first claim.
+    /// Cancel a job that has not begun.
     Cancel { id: String },
-    /// Cancel a registered plan and retract its unclaimed job. Claimed work continues.
+    /// Cancel a plan and its waiting job. A job that runs goes on.
     CancelPlan { id: String },
-    /// Reconsider a held job after resolving the infrastructure problem.
+    /// Put a held job back in line after you fixed what held it.
     Retry { id: String },
-    /// Send a note to an unfinished job. Its next agent call and every later one receive it.
+    /// Send a note to an unfinished job. All its later calls get it.
     ///
     /// Without TEXT, read {"text":"…"} from stdin to keep it out of the process list.
     Note { id: String, text: Option<String> },
-    /// Read a job's private notes and which agents received them.
+    /// Show the notes of a job and which agents received them.
     Notes { id: String },
-    /// Export a verified diff against the frozen source snapshot.
+    /// Print the verified change of a job as a Git diff.
     Patch {
         id: String,
         /// Emit the verified replacement text for changed files as a JSON object.
@@ -82,6 +83,7 @@ pub enum Command {
 
 #[derive(clap::Args)]
 pub struct Submission {
+    /// Mission file. Its checks run on this computer, so trust it first.
     mission: PathBuf,
     /// Stable lowercase identifier, up to 94 characters.
     #[arg(long)]
@@ -89,10 +91,13 @@ pub struct Submission {
     /// Higher values go first, then earlier submissions.
     #[arg(long, default_value_t = 0)]
     priority: u8,
+    /// Add it only with this input_sha256, which inspect prints.
     #[arg(long)]
     expect_input: Option<String>,
+    /// Add it only with this pool_sha256, which inspect prints.
     #[arg(long)]
     expect_pool: Option<String>,
+    /// Add it only with this definition_sha256, which inspect prints.
     #[arg(long)]
     expect_definition: Option<String>,
 }
@@ -177,6 +182,12 @@ impl Entry {
             self.status,
             Status::Queued | Status::Blocked | Status::Running | Status::Paused
         )
+    }
+
+    /// The run and the ledger can know more than the receipt of such a job. Any
+    /// other is what its receipt says.
+    fn in_hand(&self, ledger: &Ledger) -> bool {
+        self.status == Status::Running || ledger.pending.contains_key(&self.run)
     }
 
     fn set(&mut self, status: Status, reason: Option<&str>) {
@@ -396,13 +407,18 @@ impl Queue<'_> {
 
     fn get_at(&self, id: &str, snapshot: Option<&Ledger>) -> Result<Entry> {
         validate_id(id)?;
-        ensure!(self.has_job(id)?, "there is no job called {id}");
+        let (dir, receipt) = (self.path(id), self.receipt(id));
+        let dir = match dir.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                bail!("there is no job called {id}")
+            }
+            found => found?,
+        };
         ensure!(
-            self.path(id).symlink_metadata()?.is_dir()
-                && self.receipt(id).symlink_metadata()?.is_file(),
+            dir.is_dir() && receipt.symlink_metadata()?.is_file(),
             "invalid queue receipt"
         );
-        let mut e: Entry = read(&self.receipt(id))?;
+        let mut e: Entry = read(&receipt)?;
         ensure!(
             e.id == id && e.run == format!("q-{id}") && e.identity.version == 1,
             "invalid submission"
@@ -492,12 +508,8 @@ impl Queue<'_> {
         } else {
             read(&ids, &mut entries, &mut unreadable);
         }
-        entries.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
-                .then(a.submitted_ns.cmp(&b.submitted_ns))
-                .then(a.id.cmp(&b.id))
-        });
+        // Entries are large, so sort their keys and move each entry once.
+        entries.sort_by_cached_key(|e| (Reverse(e.priority), e.submitted_ns, e.id.clone()));
         unreadable.sort();
         Ok((entries, unreadable))
     }
@@ -512,7 +524,7 @@ impl Queue<'_> {
         }
         let pending = ledger.pending.get(&e.run);
         view["pending"] = json!(pending.is_some());
-        if e.status == Status::Running || pending.is_some() {
+        if e.in_hand(ledger) {
             let dir = run_dir(self.state, &e.run)?;
             let record = read::<Record>(&dir.join("record.json"))
                 .ok()
@@ -927,7 +939,11 @@ pub(crate) fn activity(
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
     for e in entries {
-        let row = q.view(&e, ledger, active)?;
+        let row = if include_jobs || e.in_hand(ledger) {
+            q.view(&e, ledger, active)?
+        } else {
+            json!({"status":e.status,"units":e.units})
+        };
         let status = row["status"].as_str().context("invalid receipt status")?;
         *all_counts.entry(status.into()).or_default() += 1;
         if e.identity.pool_sha256 == pool_hash {

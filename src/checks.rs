@@ -39,10 +39,15 @@ pub struct Options {
     #[arg(long)]
     all: bool,
     /// Only these groups, or checks such as `engine/vault`.
-    #[arg(long, value_name = "GROUP", conflicts_with = "except")]
+    #[arg(
+        long,
+        value_name = "GROUP",
+        conflicts_with = "except",
+        value_delimiter = ','
+    )]
     only: Vec<String>,
     /// Everything but these.
-    #[arg(long, value_name = "GROUP")]
+    #[arg(long, value_name = "GROUP", value_delimiter = ',')]
     except: Vec<String>,
     /// One share of the checks, such as `2/3`, for computers that split them.
     #[arg(long, value_name = "K/N", value_parser = share)]

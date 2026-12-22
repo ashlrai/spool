@@ -747,8 +747,8 @@ fn grant_review_never_opens_a_tab_and_separates_provider_consent() {
     assert_ne!(openai["binding_sha256"], pin);
     let review = ["browser", "grants", "openai", "--profile", "profile.json"];
     r.cli(&[&review[..], &["--expect", pin, "--refresh"]].concat(), 2);
-    // Invalid verbs and mutually exclusive modes fail in clap, before
-    // the engine's JSON error handler can run.
+    // Invalid verbs and mutually exclusive modes are mistakes in the command.
+    // It never runs.
     for args in [
         &["browser", "grants", "claude"][..],
         &["browser", "grants", "openai", "--if-due", "--refresh"],
@@ -770,7 +770,8 @@ fn grant_review_never_opens_a_tab_and_separates_provider_consent() {
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
         assert!(out.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&out.stderr).starts_with("error:"));
+        let wrong: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(wrong["help"], "spool browser grants --help");
     }
     assert!(!r.root.join(".spool").exists());
 }

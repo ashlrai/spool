@@ -52,6 +52,9 @@ WIN_CPU = {WIN: 0x8664, WIN_ARM: 0xAA64}
 DEB_ARCH = {LINUX: "amd64", LINUX_ARM: "arm64"}
 DESKTOP = {**dict.fromkeys(MAC_CPU, ".app.zip"), **dict.fromkeys(DEB_ARCH, ".deb"),
            **dict.fromkeys(WIN_CPU, "-setup.exe")}
+# What Apple's technical note TN3127 asks of code signed with a Developer ID.
+DEVELOPER_ID = ("=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+                " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists")
 MIB = 1024 * 1024
 SLOTS = ("installed", "previous", "staged")
 
@@ -418,14 +421,24 @@ def check_binary(path, target, *, nsis=False):
         check_header(stream, target, os.fstat(stream.fileno()).st_size, nsis=nsis)
 
 
+def mac_signature(path, *options):
+    """Check a Mac signature and say whether a Developer ID made it or only a local build."""
+    # codesign answers 3 when the signature is intact and just not from a Developer ID.
+    code, _ = execute(["/usr/bin/codesign", "--verify", *options, "--strict", "-R", DEVELOPER_ID, path],
+                      "invalid_os_signature", codes=(0, 3))
+    return "local" if code else "developer_id"
+
+
 def check_cli(path, target, expected):
     check_binary(path, target)
+    signature = None
     if target in MAC_CPU:
-        execute(["/usr/bin/codesign", "--verify", "--strict", path], "invalid_os_signature")
+        signature = mac_signature(path)
     elif target in WIN_CPU:
         windows_signature(path, False, expected)
     _, body = execute([path, "--version"], "executable_check_failed", timeout=10)
     require(body.strip() == ("spool " + expected).encode("ascii"), "version_mismatch")
+    return signature
 
 
 def check_info(data, expected):
@@ -568,18 +581,19 @@ def sync_app(folder):
 
 
 def probe(path, kind, target, tag, *, development=False):
+    app = None
     if kind == "desktop":
         directory(path)
         check_info((path / "Contents/Info.plist").read_bytes(), tag[1:])
         check_binary(path / "Contents/MacOS/spool-desktop", target)
-        execute(["/usr/bin/codesign", "--verify", "--deep", "--strict", path],
-                "invalid_os_signature")
+        app = mac_signature(path, "--deep")
         # Distribution approval is mandatory for downloaded apps. Local
         # builds are never launched here. macOS controls the user's launch.
         if not development:
             execute(["/usr/sbin/spctl", "--assess", "--type", "execute", path], "os_not_approved")
         path = path / "Contents/MacOS/spool"
-    check_cli(path, target, tag[1:])
+    engine = check_cli(path, target, tag[1:])
+    return app or engine
 
 
 class Installer:
@@ -600,6 +614,10 @@ class Installer:
                       "installed": None, "previous": None, "staged": None}
         self.managed = False
         self.newest = None
+        self.signature = None
+
+    def probe(self, path, tag, **options):
+        self.signature = probe(path, self.kind, self.target, tag, **options)
 
     def result(self, status, row=None, path=None, verified=False, reason=None):
         def label(item):
@@ -614,7 +632,7 @@ class Installer:
             "tag": row["tag"] if row else None, "sha": row.get("sha") if row else None,
             "asset": asset,
             "path": str(path) if path else None, "verified": verified and not adopted, "reason": reason,
-            "source": source, "adopted": adopted,
+            "source": source, "adopted": adopted, "signature": self.signature,
             "source_sha256": row["asset"] if source else None,
             "local_sha256": row.get("local") if row else None,
             "installed_sha": (self.state["installed"] or {}).get("sha"),
@@ -744,7 +762,7 @@ class Installer:
                 self.check_local_package(package, row["tag"])
             if self.kind == "cli":
                 asset.chmod(0o700)
-                probe(asset, self.kind, self.target, row["tag"])
+                self.probe(asset, row["tag"])
             elif not row.get("source"):
                 inspect_package(asset, self.target, row["tag"][1:])
             require(digest(asset) == row["asset"], "digest_mismatch")
@@ -766,7 +784,7 @@ class Installer:
             path = output / "Spool.app"
             payload = fingerprint(path)
             require(expected is None or payload == expected, "digest_mismatch")
-            probe(path, self.kind, self.target, tag, development=True)
+            self.probe(path, tag, development=True)
             require(payload == fingerprint(path), "digest_mismatch")
             return payload
 
@@ -791,7 +809,7 @@ class Installer:
             self.check_local_package(backup, active["tag"], active["payload"])
         else:
             require(active["asset"] == active["payload"], "digest_mismatch")
-            probe(backup, self.kind, self.target, active["tag"], development=True)
+            self.probe(backup, active["tag"], development=True)
 
     def adopt(self, running, checksum, desktop_checksum, *, replace=None):
         # Only register a trusted executable already running for the operator.
@@ -846,7 +864,7 @@ class Installer:
             require(trusted_source() == original, "identity_mismatch")
         else:
             original = fingerprint(path) if existing else None
-        probe(source, self.kind, self.target, tag, development=True)
+        self.probe(source, tag, development=True)
         row = {"tag": tag, "slot": uuid.uuid4().hex, "adopted": True}
         asset, _ = self.paths(row)
         asset.parent.mkdir(mode=0o700)
@@ -983,7 +1001,7 @@ class Installer:
                     os.link(path, folder / "previous")
             payload = measure(candidate)
             require(payload and (not (rollback or replacement) or payload == row["payload"]), "digest_mismatch")
-            probe(candidate, self.kind, self.target, row["tag"], **local)
+            self.probe(candidate, row["tag"], **local)
             if app:
                 sync_app(candidate)
             sync_dir(folder)
@@ -1008,7 +1026,7 @@ class Installer:
             sync_dir(path.parent)
             if replacement:
                 require(measure(path) == payload, "destination_changed")
-            probe(path, self.kind, self.target, row["tag"], **local)
+            self.probe(path, row["tag"], **local)
             if replacement:
                 replacement()
             require(measure(path) == payload, "digest_mismatch")
@@ -1129,7 +1147,7 @@ class Installer:
                 asset, bundle = self.paths(row)
                 directory(asset.parent)
                 verify(asset, bundle, row)
-                probe(asset, self.kind, self.target, row["tag"])
+                self.probe(asset, row["tag"])
                 return self.result("staged", row, asset, verified=True)
             return self.activate(row, False)
 

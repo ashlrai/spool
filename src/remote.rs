@@ -96,7 +96,7 @@ pub struct Serve {
     #[arg(long, value_delimiter = ',', value_name = "WORKERS")]
     leader: Vec<String>,
     /// Confirm each return after exhaustion in the same subscription period.
-    #[arg(long, requires = "all_in", value_name = "ID")]
+    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
     rolling_return: Vec<String>,
     /// Stop when stdin closes, for a parent that starts this server.
     #[arg(long, hide = true)]

@@ -49,6 +49,44 @@ pub fn plain(text: &str) -> String {
     text.replace("\r\n", "\n").replace(hides, "\u{fffd}")
 }
 
+/// Breaks lines at spaces where the terminal would cut a word. What follows
+/// lines up below the last column.
+pub fn wrap(text: &str) -> String {
+    wrapped(text, width())
+}
+
+fn wrapped(text: &str, width: usize) -> String {
+    // Letters that take room. A color is an escape sequence that ends in m.
+    let seen = |s: &str| {
+        let colors = s.split('\x1b').skip(1);
+        s.chars().count() - colors.map(|s| 2 + s.find('m').unwrap_or(0)).sum::<usize>()
+    };
+    let mut out = String::new();
+    for line in text.lines().map(str::trim_end) {
+        let start = line.len() - line.trim_start().len();
+        let column = match line[start..].rfind("  ") {
+            Some(gap) => seen(&line[..start + gap + 2]),
+            // This is a command to copy.
+            None if start == 2 => usize::MAX,
+            None => start,
+        };
+        let mut used = 0;
+        for (at, word) in line.split(' ').enumerate() {
+            if at > 0 && used > column && used + 1 + seen(word) > width {
+                write!(out, "\n{:column$}", "").unwrap();
+                used = column;
+            } else if at > 0 {
+                out.push(' ');
+                used += 1;
+            }
+            out += word;
+            used += seen(word);
+        }
+        out.push('\n');
+    }
+    out
+}
+
 fn page(result: &Value, width: usize) -> String {
     let mut page = Page {
         width,
@@ -163,7 +201,7 @@ fn fields(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
 }
 
 fn rank(key: &str) -> usize {
-    let first = ["id", "name", "label", "run", "status", "state"];
+    let first = ["id", "name", "label", "run", "status", "state", "blocked"];
     first.iter().position(|k| *k == key).unwrap_or(first.len())
 }
 
@@ -348,6 +386,37 @@ Jobs
         assert!(wide.ends_with("1 more with --json"), "{wide}");
         let many = json!({"jobs": vec![json!({"id": "a"}); ROWS + 2]});
         assert!(page(&many, 80).ends_with("  a\n  and 2 more"));
+    }
+
+    #[test]
+    fn what_stops_a_worker_comes_before_its_settings() {
+        let worker = json!({"billing": "local", "blocked": "signed out"});
+        let shown = page(&json!({"workers": {"one": worker}}), 80);
+        assert!(shown.contains("Blocked     Billing"), "{shown}");
+    }
+
+    #[test]
+    fn a_long_line_breaks_below_its_last_column() {
+        let text = "Tells what it is for in a sentence that is long
+  \x1b[1mqueue\x1b[0m   Add jobs and see how each one ended
+
+  spool queue add mission.json --id a-line-to-copy
+      --option-with-a-long-name
+          Tells what it is for
+";
+        let expected = "Tells what it is for in a
+sentence that is long
+  \x1b[1mqueue\x1b[0m   Add jobs and see
+          how each one
+          ended
+
+  spool queue add mission.json --id a-line-to-copy
+      --option-with-a-long-name
+          Tells what it is
+          for
+";
+        assert_eq!(wrapped(text, 26), expected);
+        assert_eq!(wrapped(text, 80), text);
     }
 
     #[test]

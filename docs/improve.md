@@ -84,7 +84,8 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what changed and what the judge said about it.
 2. Once its checks pass there, that exact commit is merged. A check that has
-   not ended after six hours is not waited for any longer.
+   not ended after six hours is not waited for any longer. Name a service that
+   only comments under `ignore`, and nothing waits for it at all.
 3. `then` runs in a clean copy of what was merged. Use it to publish a release.
    `SPOOL_COMMIT` holds the commit. It can run twice after a crash, so it must
    be safe to repeat. It has your environment, keys included, and so has any

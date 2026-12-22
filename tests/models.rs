@@ -125,6 +125,13 @@ fn updates_require_verification_and_use_the_same_ledger_and_pool_fingerprint() {
     let output = f.run("run mission.json --live --id first");
     assert_eq!(output["status"], "verified");
     assert_eq!(f.run("status")["groups"]["shared"]["used"], 2);
+    // Spool alone knows which model the worker follows, like status does.
+    let status = f.run("status --all-in");
+    let hello = f.run("")["summary"].to_string();
+    assert!(
+        hello.contains(status["message"].as_str().unwrap()),
+        "{hello}"
+    );
     assert_eq!(f.events().matches("call example-1").count(), 2);
     f.inventory("example-2", true);
     let update = f.run("models --refresh");

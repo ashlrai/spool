@@ -166,9 +166,9 @@ class UpdateTests(unittest.TestCase):
                         target.chmod((member.external_attr >> 16) & 0o777)
             return 0, b""
         if args[0] in ("/usr/bin/codesign", "/usr/sbin/spctl"):
-            if self.signature == "Invalid" or (args[0].endswith("spctl") and self.signature == "Blocked"):
+            if self.signature == "Invalid" or (args[0].endswith("spctl") and self.signature != "Valid"):
                 raise updater.Stop(reason)
-            return 0, b""
+            return 3 if self.signature == "Local" else 0, b""
         if isinstance(args[0], Path) and args[0].name == "powershell.exe":
             version = self.tag[1:] + ".0\n" if opts["extra"]["SPOOL_VERIFY_APP"] == "1" else ""
             return 0, (self.signature + "\n" + version).encode()
@@ -274,6 +274,7 @@ class UpdateTests(unittest.TestCase):
                     self.assertEqual(result["asset"], f"spool-v1.0.0-{triple}{suffix}")
                     self.assertEqual(Path(result["path"]).name, "spool" + suffix)
                     self.assertEqual(result["target"], triple)
+                    self.assertEqual(result["signature"], "developer_id" if target in updater.MAC_CPU else None)
 
     def test_wrong_machine_or_truncated_cli_never_runs(self):
         for pair in ((updater.MAC_INTEL, updater.MAC), (updater.LINUX_ARM, updater.LINUX),
@@ -988,6 +989,42 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Stop, reason):
                 self.app().run("install", self.tag)
             self.assertFalse(self.app().destination.exists())
+
+    def test_a_mac_answer_says_whether_a_developer_id_signed_the_code(self):
+        self.target = updater.MAC
+        for kind in ("cli", "desktop"):
+            with self.subTest(kind=kind):
+                self.kind, self.signature = kind, "Local"
+                build = self.developer_build("0.9.0", in_place=True)
+                self.assertEqual(self.app().run("adopt", None, **build)["signature"], "local")
+                self.signature = "Valid"
+                self.calls.clear()
+                installed = self.install("v1.0.0")
+                self.assertEqual(installed["signature"], "developer_id")
+                # The answer is about the app. Its engine is still checked and started too.
+                engine = Path(installed["path"]) / ("Contents/MacOS/spool" if kind == "desktop" else "")
+                self.assertIn((engine, "--version"), self.calls)
+                self.signature = "Local"
+                self.release("v1.1.0")
+                self.app().run("stage", self.tag)
+                if kind == "cli":
+                    self.assertEqual(self.app().run("install", self.tag)["signature"], "local")
+                else:
+                    with self.assertRaisesRegex(updater.Stop, "os_not_approved"):
+                        self.app().run("install", self.tag)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Only a Mac has codesign.")
+    def test_codesign_itself_tells_a_local_signature_from_a_missing_or_broken_one(self):
+        program = self.home / "spool"
+        program.write_bytes(b"made-up program")
+        with patch.object(updater, "execute", self.run_command):
+            with self.assertRaisesRegex(updater.Stop, "invalid_os_signature"):
+                updater.mac_signature(program)
+            subprocess.run(["/usr/bin/codesign", "--sign", "-", program], check=True, capture_output=True)
+            self.assertEqual(updater.mac_signature(program), "local")
+            program.write_bytes(b"changed program")
+            with self.assertRaisesRegex(updater.Stop, "invalid_os_signature"):
+                updater.mac_signature(program)
 
     def test_mixed_mac_architectures_cannot_stage(self):
         self.kind = "desktop"

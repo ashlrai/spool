@@ -49,7 +49,7 @@ pub struct Set {
     /// and a slash before it to keep it for that account: work/GH_TOKEN.
     name: String,
     /// The only host this key may go to. Repeat for more.
-    #[arg(long = "for", value_name = "HOST")]
+    #[arg(long = "for", value_name = "HOST", value_delimiter = ',')]
     hosts: Vec<String>,
     /// Hand programs the key itself. For tools that cannot use a stand-in.
     #[arg(long, conflicts_with = "hosts")]
@@ -59,7 +59,7 @@ pub struct Set {
 #[derive(Args)]
 pub struct Run {
     /// Lend this key. Without any, lends every key that is tied to a host.
-    #[arg(long = "with", value_name = "NAME")]
+    #[arg(long = "with", value_name = "NAME", value_delimiter = ',')]
     with: Vec<String>,
     #[arg(last = true, required = true)]
     command: Vec<String>,

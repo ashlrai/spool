@@ -32,7 +32,7 @@ pub struct Add {
     name: String,
     /// A GitHub or GitLab owner this account is for. Repeat for more. Put a
     /// host before it to tell two apart: gitlab.com/acme.
-    #[arg(long = "owner", required = true)]
+    #[arg(long = "owner", required = true, value_delimiter = ',')]
     owners: Vec<String>,
     /// Commit with this address.
     #[arg(long)]

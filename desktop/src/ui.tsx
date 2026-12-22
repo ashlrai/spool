@@ -66,8 +66,9 @@ export function Spin({text}:{text:string}){
 export function Empty({title,body,children,icon:Icon=CircleDot}:{title:string;body:string;children?:ReactNode;icon?:LucideIcon}){
   return <div className="empty"><Icon size={27}/><strong>{title}</strong><p>{body}</p>{children}</div>
 }
-export function MetricBar({value}:{value:number|null}){
-  return <div className={'meterBar '+(value==null?'unknown':value>=97?'urgent':value>=80?'tight':'')} aria-hidden>
+// Only what is being used up warns when the bar fills.
+export function MetricBar({value,spent=false}:{value:number|null;spent?:boolean}){
+  return <div className={'meterBar '+(value==null?'unknown':spent&&value>=97?'urgent':spent&&value>=80?'tight':'')} aria-hidden>
     {value!=null&&<span style={{width:Math.min(100,value)+'%'}}/>}
   </div>
 }

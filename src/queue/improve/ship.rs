@@ -42,6 +42,10 @@ pub struct Ship {
     /// publish a release. It must be safe to run twice.
     #[serde(default)]
     then: Vec<String>,
+    /// Names of checks there that hold nothing up and stop nothing, for a
+    /// service that only comments.
+    #[serde(default)]
+    ignore: Vec<String>,
 }
 fn remote() -> String {
     "origin".into()
@@ -406,9 +410,12 @@ impl Hub<'_> {
             return Ok(None);
         }
         let head = now["headRefOid"].as_str().context("missing commit")?;
-        let checks = now["statusCheckRollup"]
+        let checks: Vec<&Value> = now["statusCheckRollup"]
             .as_array()
-            .context("missing checks")?;
+            .context("missing checks")?
+            .iter()
+            .filter(|c| !self.ship.ignore.iter().any(|name| name == named(c)))
+            .collect();
         // Actions report a conclusion, older services only a state.
         let result = |c: &Value| {
             c["conclusion"]
@@ -420,17 +427,17 @@ impl Hub<'_> {
         };
         let good = |c: &Value| matches!(result(c).as_str(), "SUCCESS" | "NEUTRAL" | "SKIPPED");
         let running = |c: &Value| matches!(result(c).as_str(), "" | "PENDING" | "EXPECTED");
-        if let Some(bad) = checks.iter().find(|c| !good(c) && !running(c)) {
+        if let Some(bad) = checks.iter().find(|&&c| !good(c) && !running(c)) {
             d.stage = Stage::Failing;
             d.why = Some(format!("{} failed on GitHub", named(bad)));
-            return Ok(Some(bad.clone()));
+            return Ok(Some((*bad).clone()));
         }
         // What failed before may have been run again.
         d.stage = Stage::Checking;
         d.why = None;
         let (open, limit) = match checks.as_slice() {
             [] => (true, NO_CHECKS_AFTER),
-            all => (all.iter().any(running), LOST_AFTER),
+            all => (all.iter().copied().any(running), LOST_AFTER),
         };
         if open && store::now() < d.at + limit {
             return Ok(None);
