@@ -1305,6 +1305,8 @@ if mode == 'stop':"#;
         let result = turn.join().unwrap();
         if damaged {
             assert!(start.elapsed() < Duration::from_secs(3));
+            let error = result["error"].as_str().unwrap();
+            assert!(error.contains("spool team recover"));
             f.write(&mailbox, &saved);
             assert_eq!(f.cli(&["team", "recover"], "", 0)["restored"], 1);
         } else {

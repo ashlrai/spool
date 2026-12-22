@@ -306,7 +306,7 @@ pub(super) fn dispatch(
         // concurrent mailbox edit prevents immediate local delivery.
         Err(_) if mode.is_some() => Ok(json!({"status":"held","reason":"delivery_pending",
             "writer":output["writer"],"units":output["units"],"handoffs":output["handoffs"]})),
-        result => result,
+        result => result.context("verified reply saved; deliver it with spool team recover"),
     }
 }
 
