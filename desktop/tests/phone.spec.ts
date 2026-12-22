@@ -1,8 +1,8 @@
-import { devices, expect, type Browser, type Page } from '@playwright/test'
+import { devices, expect, type Browser, type Page, type Route } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer, type AddressInfo } from 'node:net'
 import { soon } from './app'
@@ -27,7 +27,7 @@ async function phone(browser:Browser,scheme:'light'|'dark'='light'){
   await page.clock.install()
   const errors:string[]=[]
   page.on('pageerror',e=>errors.push(String(e)))
-  page.on('console',m=>{if(m.type()==='error'&&!/40[139]/.test(m.text()))errors.push(m.text())})
+  page.on('console',m=>{if(m.type()==='error'&&!/40[139]|ERR_FAILED/.test(m.text()))errors.push(m.text())})
   return {page,async close(){expect(errors).toEqual([]);await context.close()}}
 }
 // The desktop uses the default port. Here every test gets a free one, so none
@@ -54,6 +54,11 @@ async function paired(page:Page,address:string,native:Parameters<typeof code>[0]
   await expect(page.getByRole('navigation')).toBeVisible()
 }
 const tab=(page:Page,name:string)=>page.getByRole('navigation').getByRole('button',{name}).click()
+/** Close the open sheet. The page hears of it a frame later in Chromium. */
+async function shut(page:Page){
+  await page.getByRole('dialog').getByRole('button',{name:'Close'}).click()
+  await expect(page.locator('dialog')).toHaveCount(0)
+}
 
 /** A factory with every kind of plan: read, read long ago, never read, or held only by a limit of Spool's own. */
 function everyPlan(root:string,cli:(...args:string[])=>unknown){
@@ -90,37 +95,95 @@ function improving(root:string,...waits:string[]){
   return {home,save}
 }
 
-/** What this screen cuts off, what is too small to read or tap, and what hardly differs from its background. */
+/** What a job was given is no longer what it was, so the next shift holds the job. */
+function hold(root:string,id:string){
+  const given=join(root,'.spool','queue','jobs',id,'source')
+  for(const file of readdirSync(given))writeFileSync(join(given,file),'changed\n')
+}
+
+/** The engine tells the time in whole seconds, and lists first what changed last. */
+function nextSecond(){
+  const second=()=>Math.floor(Date.now()/1000),now=second()
+  return expect.poll(second,{intervals:[20]}).toBeGreaterThan(now)
+}
+
+/** What this screen cuts off or puts on top of each other, what is too small to read or tap, and what hardly differs from its background. */
 const flaws=(page:Page)=>page.evaluate(()=>{
   const found:string[]=[],top=document.querySelector('dialog[open]')??document.body
   const note=(what:string,e:Element)=>found.push(what+': '+e.tagName.toLowerCase()+' '+(e.getAttribute('aria-label')??e.textContent!).slice(0,60))
   const parts=(color:string)=>color.match(/[\d.]+/g)!.map(Number)
   const light=(color:string)=>{const [r,g,b]=parts(color).map(v=>(v/=255)<=.03928?v/12.92:((v+.055)/1.055)**2.4);return .2126*r+.7152*g+.0722*b}
   const behind=(e:Element):string=>{const color=getComputedStyle(e).backgroundColor;return parts(color)[3]===0&&e.parentElement?behind(e.parentElement):color}
+  // Text has to grow with the size the phone asks for.
+  const unit=parseFloat(getComputedStyle(document.documentElement).fontSize)/16,lines:[Element,DOMRect][]=[]
   if(document.documentElement.scrollWidth>innerWidth)found.push('the page scrolls sideways')
+  const tabs=[...document.querySelectorAll('nav button')].map(b=>b.getBoundingClientRect().top)
+  if(tabs.filter(top=>top===tabs[0]).length%2)found.push('one of four tabs has a row for itself')
   for(const e of top.querySelectorAll('*')){
     const style=getComputedStyle(e),box=e.getBoundingClientRect()
     if(!box.width||!box.height||e.closest('svg'))continue
-    if(style.overflowX==='hidden'&&style.textOverflow!=='ellipsis'&&e.scrollWidth>e.clientWidth)note('cut off',e)
+    if(style.overflowX==='hidden'&&(e.scrollWidth>e.clientWidth||e.scrollHeight>e.clientHeight)||e.matches('input,textarea')&&(e.scrollWidth>e.clientWidth||e.scrollHeight>e.clientHeight))note('cut off',e)
     if(!e.closest('pre,.scroll')&&(box.left<0||box.right>innerWidth+.5))note('outside',e)
     if(e.matches('button,a,input,textarea')&&(box.height<44||box.width<44&&!e.closest('.prose')))note('hard to tap',e)
-    if(![...e.childNodes].some(n=>n.nodeType===3&&n.textContent!.trim())||e.matches(':disabled'))continue
-    if(parseFloat(style.fontSize)<15)note('small',e)
+    if(![...e.childNodes].some(n=>n.nodeType===3&&n.textContent!.trim()))continue
+    if(parseFloat(style.fontSize)<14.9*unit)note('small',e)
     const [a,b]=[light(style.color),light(behind(e))]
     if((Math.max(a,b)+.05)/(Math.min(a,b)+.05)<4.5)note('pale',e)
+    for(const text of e.childNodes)if(text.nodeType===3){
+      const range=document.createRange()
+      range.selectNode(text)
+      for(const line of range.getClientRects())lines.push([e,line])
+    }
   }
+  // The header and the tabs lie over what scrolls below them. Anything else has its own place.
+  const layer=(e:Element)=>e.closest('header,.foot')
+  lines.forEach(([e,a],n)=>{
+    if(lines.slice(n+1).some(([other,b])=>layer(e)===layer(other)&&Math.min(a.right,b.right)-Math.max(a.left,b.left)>2&&
+      Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.3*Math.min(a.height,b.height)))note('under other text',e)
+  })
   return found
 })
 async function fits(page:Page,name:string,scheme:string){
-  for(const width of [320,375,430]){
+  for(const [width,size] of [[320,100],[375,100],[430,100],[320,200],[390,200]]){
     await page.setViewportSize({width,height:width===430?932:667})
-    expect(await flaws(page),name+' at '+width+' in '+scheme).toEqual([])
+    // Stands in for the text size of the phone.
+    await page.evaluate(size=>{
+      document.documentElement.style.fontSize=size===100?'':size+'%'
+      document.querySelectorAll('textarea').forEach(box=>{box.style.height='';box.dispatchEvent(new Event('input'))})
+    },size)
+    expect(await flaws(page),`${name} at ${width} in ${scheme} with text at ${size} percent`).toEqual([])
     // A picture shows the whole page, with the tabs below it.
     const all=await page.evaluate(()=>document.querySelector('dialog')?innerHeight:document.documentElement.scrollHeight)
     await page.setViewportSize({width,height:all})
-    await shot(page,`phone-${name}-${width}-${scheme}`)
+    await shot(page,`phone-${name}-${width}-${scheme}`+(size===100?'':'-large'))
   }
+  await page.evaluate(()=>{document.documentElement.style.fontSize=''})
 }
+
+/** Collects what a screen reader says by itself: what is added to a place that was there before, or all of it where the role asks for that. */
+async function listen(page:Page){
+  await page.evaluate(()=>{
+    const said:string[]=[]
+    Object.assign(window,{said})
+    new MutationObserver(changes=>changes.forEach(({type,target,addedNodes})=>{
+      const place=(target instanceof Element?target:target.parentElement!).closest('[role=log],[role=status],[role=alert],[aria-live]')
+      if(!place||type==='childList'&&!addedNodes.length)return
+      said.push(place.matches('[role=status],[role=alert]')?place.textContent!:[...addedNodes].map(n=>n.textContent).join('')||target.textContent!)
+    })).observe(document,{childList:true,characterData:true,subtree:true})
+  })
+  return ()=>page.evaluate(()=>(window as unknown as {said:string[]}).said)
+}
+/** Whether what has the focus shows it with a whole ring, and nothing lies over it. */
+const ring=(page:Page)=>page.evaluate(()=>{
+  const e=document.activeElement!,style=getComputedStyle(e),box=e.getBoundingClientRect(),out=parseFloat(style.outlineOffset)+parseFloat(style.outlineWidth)
+  const free=(x:number,y:number)=>e.contains(document.elementFromPoint(x,y))
+  let whole=style.outlineStyle!=='none'
+  for(let p=e.parentElement;p;p=p.parentElement){
+    const edge=p.getBoundingClientRect()
+    if(getComputedStyle(p).overflowX==='hidden'&&(box.left-out<edge.left||box.right+out>edge.right||box.top-out<edge.top||box.bottom+out>edge.bottom))whole=false
+  }
+  return whole&&free(box.left+9,box.top+9)&&free(box.right-9,box.bottom-9)
+})
 
 test('a phone pairs from a link, steers a running job and stops the shift',async({browser,native})=>{
   createFleet(native.root)
@@ -143,6 +206,8 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await page.getByRole('button',{name:'Until the queue is empty'}).click()
   await soon(page,expect=>expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible())
   await expect(page.getByLabel('Working now')).toContainText('first-job')
+  // What the bars of the last hour say with a color, they also say in words.
+  await expect(page.getByRole('img',{name:'1 working'})).toBeVisible()
   // A disk that holds new jobs back is named where a person looks first.
   const words='The disk of this computer has 1.1 GB left, and cleaning did not help enough.'
   writeFileSync(join(native.root,'.spool','queue','storage.json'),JSON.stringify({local:{status:'full',words}}))
@@ -161,14 +226,22 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await soon(page,expect=>expect(sheet.locator('.notes li')).toHaveCount(1))
   await expect(box).toBeFocused()
   await expect(box).toHaveValue('Keep the <b>newline</b>.')
-  await sheet.getByRole('button',{name:'Send note'}).click()
+  let sent=0
+  page.on('request',request=>{if(request.url().endsWith('/api/note'))sent++})
+  await sheet.getByRole('button',{name:'Send note'}).dblclick()
   // Shown as typed. Nothing a person or an agent writes is ever markup.
   await expect(sheet.locator('.notes li').last()).toContainText('Keep the <b>newline</b>.')
   await expect(box).toHaveValue('')
+  expect(sent).toBe(1)
   await shot(page,'phone-note')
   await sheet.getByRole('button',{name:'Close'}).click()
 
+  // One tap in passing does not end a shift.
   await page.getByRole('button',{name:'Stop'}).click()
+  await expect(page.getByRole('button',{name:'Tap again to stop'})).toBeVisible()
+  expect(existsSync(join(native.root,'.spool','queue','stop'))).toBe(false)
+  await page.getByRole('button',{name:'Tap again to stop'}).click()
+  await expect(page.getByText('Finishing the current step, then stopping.')).toBeVisible()
   rmSync(join(native.root,'hold'))
   await soon(page,expect=>expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible())
   await page.getByRole('button',{name:'Jobs',exact:true}).click()
@@ -245,6 +318,420 @@ test('a phone without permission to start work says so, and survives a lost serv
   await expect(page.locator('main')).toContainText('first-job')
   expect(existsSync(join(native.root,'goals'))).toBe(false)
   await page.context().close()
+})
+
+test('the whole page is used with a keyboard, and a refresh never takes the focus away',async({browser,browserName,native})=>{
+  createFleet(native.root)
+  for(let n=0;n<12;n++)native.cli('queue','add','mission.json','--id','job-'+n)
+  const server=await serve(native.root,'--start')
+  const {page,close}=await phone(browser)
+  await page.setViewportSize({width:375,height:667})
+  await paired(page,server.address,native)
+  // On an iPhone a button that gets the focus stays out of sight. Here nothing scrolls to what a script gives it to.
+  await page.evaluate(()=>{const focus=HTMLElement.prototype.focus;HTMLElement.prototype.focus=function(){focus.call(this,{preventScroll:true})}})
+  // On a Mac, Safari goes to a button only with the Option key.
+  const next=browserName==='webkit'&&process.platform==='darwin'?'Alt+Tab':'Tab'
+  async function walk(steps:number,key=next){
+    const names:string[]=[]
+    while(names.length<steps){
+      await page.keyboard.press(key)
+      names.push(await page.locator(':focus').innerText())
+      await expect.poll(()=>ring(page),'the ring around '+names.at(-1)).toBe(true)
+    }
+    return names
+  }
+  await expect(page.getByRole('main',{name:'Now'})).toBeFocused()
+  await expect(page.getByRole('button',{name:'Start work'})).toBeVisible()
+  expect(await walk(4)).toEqual(['Start work','Now','Jobs','Usage'])
+
+  // A tab keeps the focus when it is pressed. In a long list no job hides behind the tabs.
+  await page.getByRole('button',{name:'Jobs',exact:true}).press('Enter')
+  await expect(page.getByRole('button',{name:'Jobs',exact:true})).toBeFocused()
+  await page.getByRole('main',{name:'Jobs'}).focus()
+  expect((await walk(12)).every(name=>name.startsWith('job-'))).toBe(true)
+  // Without a marker Safari would not say that it is a list.
+  await expect(page.locator('ol')).not.toHaveCSS('list-style-type','none')
+
+  // The focus goes into a job and back to it, wherever it stands by then.
+  const row=page.getByRole('button',{name:/^job-3\b/}),sheet=page.getByRole('dialog',{name:'job-3'})
+  await row.press('Enter')
+  await expect(sheet.locator(':focus')).toHaveCount(1)
+  // It stays in there when its button goes.
+  await sheet.getByRole('button',{name:'Cancel job'}).focus()
+  native.cli('queue','cancel','job-3')
+  await soon(page,expect=>expect(sheet).toContainText('Cancelled'))
+  await expect(sheet.getByRole('button',{name:'Close'})).toBeFocused()
+  await expect(sheet.getByRole('textbox')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  const finished=page.locator('section',{hasText:'Finished'}).getByRole('button')
+  await expect(finished).toBeFocused()
+  await expect.poll(()=>ring(page)).toBe(true)
+  // When a job in the list goes, it goes along and stays in sight, although the rows above change too.
+  const names=await page.locator('.jobs b').allInnerTexts(),other=page.getByRole('button',{name:new RegExp('^'+names[3]+'\\b')})
+  await other.evaluate(e=>{e.focus();e.scrollIntoView()})
+  for(const id of [names[0],names[3]])native.cli('queue','cancel',id)
+  await soon(page,expect=>expect(finished).toHaveCount(3))
+  await expect(other).toBeFocused()
+  await expect.poll(()=>ring(page)).toBe(true)
+  // The jobs that follow do not push it away, not even from right above the tabs.
+  await other.evaluate(e=>scrollBy(0,e.getBoundingClientRect().bottom-document.querySelector('.foot')!.getBoundingClientRect().top+9))
+  await nextSecond()
+  for(const id of names.slice(4,8))native.cli('queue','cancel',id)
+  await soon(page,expect=>expect(finished).toHaveCount(7))
+  await expect(other).toBeFocused()
+  await expect.poll(()=>ring(page)).toBe(true)
+  // A finger gets the same: Safari gives a button that is tapped no focus by itself.
+  await row.click()
+  await shut(page)
+  await expect(row).toBeFocused()
+  // With a job that is gone for good, it goes to the page, and that stays where it is.
+  await row.press('Shift')
+  await page.evaluate(()=>scrollTo(0,0))
+  await page.route('**/api/state',async route=>{
+    const response=await route.fetch(),all=await response.json()
+    await route.fulfill({response,json:{...all,jobs:all.jobs.filter((j:{id:string})=>j.id!=='job-3')}})
+  })
+  await soon(page,expect=>expect(row).toHaveCount(0))
+  await expect(page.getByRole('main',{name:'Jobs'})).toBeFocused()
+  expect(await page.evaluate(()=>scrollY)).toBe(0)
+
+  // Without a connection the header grows. On the way back up it hides no job, and none with large text.
+  await page.route('**/api/**',route=>route.abort())
+  await soon(page,expect=>expect(page.locator('header')).toContainText('What you see is'))
+  for(const size of ['','200%']){
+    await page.evaluate(size=>{document.documentElement.style.fontSize=size},size)
+    await page.getByRole('button',{name:'Now',exact:true}).focus()
+    expect((await walk(11,next.replace('Tab','Shift+Tab'))).every(name=>name.startsWith('job-'))).toBe(true)
+  }
+  await close();await server.stop()
+})
+
+test('the page says once what agents finished, what needs the person and that the line is gone',async({browser,native})=>{
+  createFleet(native.root)
+  const add=(id:string)=>native.cli('queue','add','mission.json','--id',id),held=['held-1','held-2','held-3','held-4']
+  add('old-job')
+  native.cli('queue','work','--live')
+  for(const id of ['good-job','spare-job',...held])add(id)
+  for(const id of held)hold(native.root,id)
+  const server=await serve(native.root,'--start','--leader','local')
+  const {page,close}=await phone(browser)
+  // The list a phone gets has an end. What was behind it is no news when it comes up.
+  const state='**/api/state'
+  await page.route(state,async route=>{
+    const response=await route.fetch(),all=await response.json()
+    await route.fulfill({response,json:{...all,jobs:all.jobs.filter((j:{id:string})=>j.id!=='old-job')}})
+  },{times:1})
+  await nextSecond()
+  await paired(page,server.address,native)
+  await expect(page.locator('.hero')).toContainText('1 verified change, 6 waiting')
+  const said=await listen(page)
+  // One look takes long. All of this happens before the next one, and then the old one comes in.
+  let arrive=()=>{}
+  const stuck=new Promise<void>(done=>page.route(state,async route=>{
+    const response=await route.fetch()
+    done()
+    await new Promise<void>(done=>{arrive=done})
+    await route.fulfill({response})
+  },{times:1}))
+  await page.clock.fastForward(5000)
+  await stuck
+  // Someone who cancels a job knows that it is.
+  native.cli('queue','cancel','spare-job')
+  add('new-job')
+  native.cli('queue','work','--live')
+  await page.evaluate(()=>dispatchEvent(new Event('online')))
+  await expect(page.locator('.hero')).toContainText('4 need you, 3 verified changes')
+  arrive()
+  const news=await said()
+  expect(news).toHaveLength(1)
+  expect(news[0].split('. ').sort()).toEqual(['Needs you: 4 jobs',expect.stringMatching(/^Verified: (good-job, new-job|new-job, good-job)$/)])
+  await expect(page.locator('.toasts')).toHaveText(news[0])
+
+  // The answer of the leader is announced. All of its text is not.
+  await tab(page,'Leader')
+  await page.getByLabel('Message the leader').fill('What is next?')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await soon(page,expect=>expect(page.locator('.reply')).toContainText('The local worker can take the next job.'))
+  await soon(page,async expect=>expect((await said()).slice(news.length)).toEqual(['Thinking…','The leader answered']))
+
+  // The age of what is shown counts on in silence.
+  await page.route('**/api/**',route=>route.abort())
+  await soon(page,expect=>expect(page.locator('header')).toContainText(/OfflineCan’t reach your computer. What you see is (3\d|4\d)s old./))
+  await page.unroute('**/api/**')
+  await soon(page,expect=>expect(page.locator('header')).toHaveText('AtlasIdle'))
+  expect((await said()).slice(news.length+2)).toEqual(['Can’t reach your computer','Connected again'])
+  await close();await server.stop()
+})
+
+test('a job that needs the person can be put back, and what came of it outlives its page',async({browser,native})=>{
+  createFleet(native.root)
+  native.cli('queue','add','mission.json','--id','held-job')
+  hold(native.root,'held-job')
+  native.cli('queue','work','--live')
+  const server=await serve(native.root)
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  await expect(page.locator('.hero')).toContainText('1 needs you')
+  // What was so before the page opened is no news.
+  expect(await page.locator('.toasts').innerText()).toBe('')
+  await tab(page,'Jobs')
+  await page.getByRole('button',{name:/held-job/}).click()
+  const sheet=page.getByRole('dialog',{name:'held-job'})
+  // It says that there is a reason, and never the text of an error.
+  await expect(sheet).toContainText('HeldYour computer cannot read this job. Look there for the reason.')
+  await expect(sheet).not.toContainText('frozen')
+  const said=await listen(page)
+  await sheet.getByRole('button',{name:'Cancel job'}).click()
+  // Nothing is said twice, not even when more follows at once.
+  await page.route('**/api/queue',route=>route.abort(),{times:1})
+  await sheet.getByRole('button',{name:'Try again'}).click()
+  await expect(sheet.locator('.toasts')).toContainText('Can’t reach your computer')
+  await sheet.getByRole('button',{name:'Try again'}).click()
+  await expect(sheet).toHaveCount(0)
+  await expect(page.getByText('Back in the queue')).toBeInViewport()
+  expect(await said()).toEqual(['Tap again to cancel this job','Can’t reach your computer','Back in the queue'])
+  await expect(page.getByRole('heading',{name:/^Waiting/})).toBeVisible()
+  await expect(page.getByRole('heading',{name:/^Needs you/})).toHaveCount(0)
+  await close();await server.stop()
+})
+
+test('a bad line never stops the page, and what it shows then says its age',async({browser,native})=>{
+  createFleet(native.root)
+  native.cli('queue','add','mission.json','--id','first-job')
+  writeFileSync(join(native.root,'hold'),'')
+  const server=await serve(native.root,'--start')
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  await page.getByRole('button',{name:'Start work'}).click()
+  await page.getByRole('button',{name:'Until the queue is empty'}).click()
+  const head=page.locator('header'),state='**/api/state',back=()=>soon(page,expect=>expect(head).toHaveText('AtlasWorking'))
+  await back()
+  // The page gives a request up after some seconds. From here on it does so after parts of one.
+  await page.evaluate(()=>{const real=AbortSignal.timeout.bind(AbortSignal);AbortSignal.timeout=ms=>real(ms/50)})
+
+  // One look that fails is made up for by the next.
+  const failed=page.waitForEvent('requestfailed')
+  await page.route(state,route=>route.abort(),{times:1})
+  await page.clock.fastForward(2000)
+  await failed
+  expect(await head.innerText()).not.toContain('Offline')
+  // A reply that breaks off is no reply, and does not end the looking.
+  let looks=0
+  await page.route(state,route=>looks++?route.continue():route.fulfill({contentType:'application/json',body:'{"version":1,"as_of":17'}))
+  await soon(page,async expect=>expect(looks).toBeGreaterThan(2))
+  await page.unroute(state)
+  await back()
+  // Nor does a request that nobody answers. A job opens all the same, with what is known of it.
+  await page.route('**/api/**',()=>{})
+  await soon(page,expect=>expect(head).toContainText('OfflineCan’t reach your computer. What you see is'))
+  await page.getByRole('button',{name:'Steer first-job'}).click()
+  await expect(page.getByRole('dialog',{name:'first-job'})).toContainText('Running, Local model is on it')
+  await page.getByLabel('Note to this job’s agents').fill('Keep the newline.')
+  await page.getByRole('button',{name:'Send note'}).click()
+  await expect(page.locator('dialog .toasts')).toHaveText('Can’t reach your computer')
+  await page.keyboard.press('Escape')
+  // When the phone has a line again, the page looks at once. Its own time stands still here.
+  await page.clock.pauseAt(await page.evaluate(()=>Date.now()+1000))
+  await page.unroute('**/api/**')
+  await page.evaluate(()=>dispatchEvent(new Event('online')))
+  await expect(head).toHaveText('AtlasWorking')
+  await page.clock.resume()
+
+  // Out of a pocket after hours, the phone does not pass old news off as new, and no agent has worked for hours.
+  const hidden=(hidden:boolean)=>page.evaluate(hidden=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:hidden})
+    document.dispatchEvent(new Event('visibilitychange'))
+  },hidden)
+  await hidden(true)
+  await page.clock.fastForward('03:00:00')
+  await page.route(state,()=>{})
+  await page.evaluate(()=>{AbortSignal.timeout=()=>new AbortController().signal})
+  await hidden(false)
+  await expect(head).toHaveText('AtlasConnectingWhat you see is 3h 0m old.')
+  await expect(page.locator('.cards time')).toHaveText(/^0:\d\d$/)
+  await page.unroute(state)
+  await hidden(false)
+  rmSync(join(native.root,'hold'))
+  await soon(page,expect=>expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible())
+  await close();await server.stop()
+})
+
+test('what somebody typed is kept until it has arrived',async({browser,native})=>{
+  createFleet(native.root)
+  native.cli('queue','add','mission.json','--id','first-job')
+  const server=await serve(native.root,'--leader','local')
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  const ask=page.getByLabel('Message the leader'),send=page.getByRole('button',{name:'Send',exact:true}),note=page.getByLabel('Note to this job’s agents')
+  const open=()=>page.getByRole('button',{name:/first-job/}).click()
+  // It waits in its box while the person looks at something else, and when the phone loads the page again.
+  await tab(page,'Leader')
+  await ask.fill('What is next?')
+  await tab(page,'Jobs')
+  await open()
+  await note.fill('Keep the newline.')
+  await page.keyboard.press('Escape')
+  await open()
+  await expect(note).toHaveValue('Keep the newline.')
+  await page.reload()
+  await tab(page,'Jobs')
+  await open()
+  await page.getByRole('button',{name:'Send note'}).click()
+  await expect(page.locator('.notes')).toContainText('Keep the newline.')
+  await expect(note).toHaveValue('')
+  // Not even the end of the job takes it out of somebody's hands.
+  await note.fill('And the tests.')
+  native.cli('queue','cancel','first-job')
+  await soon(page,expect=>expect(page.getByRole('dialog')).toContainText('Cancelled'))
+  await expect(note).toBeVisible()
+  await expect(note).toHaveValue('And the tests.')
+  await page.keyboard.press('Escape')
+  await tab(page,'Leader')
+  await expect(ask).toHaveValue('What is next?')
+
+  // A message that never reached the computer comes back, before what was typed since.
+  const talk='**/api/leader',asks=(route:Route)=>route.request().method()==='POST'
+  await page.route(talk,async route=>{
+    if(!asks(route))return route.continue()
+    await ask.fill('And then?')
+    await route.abort()
+  })
+  await send.click()
+  await expect(page.locator('.toasts .bad')).toHaveText('Not sent. Can’t reach your computer')
+  await expect(ask).toHaveValue('What is next?\nAnd then?')
+  await expect(page.locator('.mine')).toHaveCount(0)
+  await page.unroute(talk)
+  await ask.fill('What is next?')
+  // One that did stays sent, although the line breaks before the answer, and even before its turn is written down.
+  writeFileSync(join(native.root,'hold'),'')
+  await page.route(talk,async route=>{
+    if(!asks(route)){
+      const response=await route.fetch(),{turns,asking}=await response.json()
+      return route.fulfill({response,json:{asking,turns:turns.filter((turn:{id:string})=>turn.id!==asking?.id)}})
+    }
+    void route.fetch().catch(()=>{})
+    await expect.poll(()=>existsSync(join(native.root,'holding'))).toBe(true)
+    await route.abort()
+  })
+  const broke=page.waitForEvent('requestfailed')
+  await send.click()
+  await broke
+  await soon(page,expect=>expect(page.locator('.thinking')).toHaveText('Thinking…'))
+  await expect(ask).toHaveValue('')
+  rmSync(join(native.root,'hold'))
+  await soon(page,expect=>expect(page.locator('.reply')).toContainText('The local worker can take the next job.'))
+  await expect(page.locator('.mine')).toHaveText('What is next?')
+  await expect(ask).toHaveValue('')
+
+  // Nothing of it stays on a phone that is removed.
+  await ask.fill('And then?')
+  native.cli('remote','revoke','--all')
+  await soon(page,expect=>expect(page.getByRole('heading',{name:'Pair with Spool'})).toBeVisible())
+  expect(await page.evaluate(()=>localStorage.length)).toBe(0)
+  await close();await server.stop()
+})
+
+test('a refresh leaves everything where the person scrolled it',async({browser,native})=>{
+  createFleet(native.root)
+  writeFileSync(join(native.root,'long.json'),JSON.stringify({...JSON.parse(readFileSync(join(native.root,'mission.json'),'utf8')),goal:'One line of the goal.\n'.repeat(40)}))
+  for(let n=0;n<14;n++)native.cli('queue','add','mission.json','--id','job-'+n)
+  await nextSecond()
+  native.cli('queue','add','long.json','--id','long-job')
+  writeFileSync(join(native.root,'answer.md'),'| Job | Why | Since | Next |\n|---|---|---|---|\n| first-job | '+'It has waited for a long time. '.repeat(9)+'| yesterday | the local worker |\n')
+  const server=await serve(native.root,'--leader','local')
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  await tab(page,'Jobs')
+  await page.getByRole('button',{name:/long-job/}).click()
+  const sheet=page.getByRole('dialog',{name:'long-job'})
+  await expect(sheet).toContainText('1 file in scope')
+  await page.getByLabel('Note to this job’s agents').fill('One\nTwo\nThree\nFour')
+  const end=()=>sheet.evaluate(e=>Math.round(e.scrollHeight-e.clientHeight-e.scrollTop))
+  await sheet.evaluate(e=>e.scrollTo(0,e.scrollHeight))
+  await page.route('**/api/jobs/*',async route=>{await route.continue();looks++})
+  let looks=0
+  await soon(page,async expect=>expect(looks).toBeGreaterThan(1))
+  expect(await end()).toBe(0)
+  await shut(page)
+
+  // The job that was open goes elsewhere, the line breaks and comes back. What a finger moved into sight does not move by a line.
+  const name=await page.locator('.jobs b').nth(9).innerText()
+  const row=page.getByRole('button',{name:new RegExp('^'+name+'\\b')}),place=()=>row.evaluate(e=>e.getBoundingClientRect().top)
+  await row.evaluate(e=>e.scrollIntoView({block:'center'}))
+  // The page sees to it in every browser by itself, because Safari on a phone does not.
+  await expect(page.locator('#app')).toHaveCSS('overflow-anchor','none')
+  const scrolls=await page.evaluateHandle(()=>{
+    const all:unknown[]=[],real=window.scrollBy as (...to:unknown[])=>void
+    window.scrollBy=(...to:unknown[])=>{all.push(to);real(...to)}
+    return all
+  }),calm=async(go:()=>Promise<unknown>)=>{
+    const all=await scrolls.jsonValue()
+    await go()
+    expect(await scrolls.jsonValue()).toEqual(all)
+  }
+  // It only scrolls when something moved. Even by nothing it would stop a scroll that is under way.
+  await calm(async()=>{
+    const look=page.waitForResponse('**/api/state')
+    await page.clock.fastForward(5000)
+    await look
+  })
+  let before=await place()
+  const still=async()=>expect(Math.abs(await place()-before)).toBeLessThan(2)
+  const finished=page.locator('section',{hasText:'Finished'}),finish=async(count:number)=>{
+    native.cli('queue','cancel',await page.locator('.jobs b').first().innerText())
+    await soon(page,expect=>expect(finished.locator('li')).toHaveCount(count))
+  }
+  await finish(1)
+  await still()
+  // On an iPhone a scroll of the page moves the text box above the keyboard. So it waits until the job is closed.
+  await row.click()
+  await page.getByLabel('Note to this job’s agents').click()
+  await calm(()=>finish(2))
+  await shut(page)
+  await still()
+  await page.route('**/api/**',route=>route.abort())
+  await soon(page,expect=>expect(page.locator('header')).toContainText('What you see is'))
+  await still()
+  await page.unroute('**/api/**')
+  await soon(page,expect=>expect(page.locator('header')).toHaveText('AtlasIdle'))
+  await still()
+  // The same with nothing but the space between two groups in the middle.
+  const size=page.viewportSize()!
+  await page.setViewportSize({...size,height:300})
+  await finished.evaluate(e=>scrollBy(0,e.getBoundingClientRect().top-innerHeight/2-9))
+  before=await place()
+  await finish(3)
+  await still()
+  await page.setViewportSize(size)
+  // When the middle one goes itself, the next one takes its place.
+  await row.evaluate(e=>scrollBy(0,e.getBoundingClientRect().top+e.clientHeight/2-innerHeight/2))
+  expect(await page.evaluate(()=>scrollY)).toBeGreaterThan(0)
+  await calm(async()=>{
+    native.cli('queue','cancel',name)
+    await soon(page,expect=>expect(finished.locator('li')).toHaveCount(4))
+  })
+
+  await tab(page,'Leader')
+  const ask=async(words:string)=>{
+    await page.getByLabel('Message the leader').fill(words)
+    await page.getByRole('button',{name:'Send',exact:true}).click()
+  }
+  await ask('What waits?')
+  const table=page.getByRole('region',{name:'Table'}).first()
+  await soon(page,expect=>expect(table).toBeVisible())
+  await table.evaluate(e=>e.scrollTo(90,0))
+  await ask('And what else?')
+  await soon(page,expect=>expect(page.locator('.reply')).toHaveCount(2))
+  expect(await table.evaluate(e=>e.scrollLeft)).toBe(90)
+  // The header grows while somebody types to the leader.
+  await page.getByLabel('Message the leader').click()
+  expect(await page.evaluate(()=>scrollY)).toBeGreaterThan(0)
+  await calm(async()=>{
+    await page.route('**/api/**',route=>route.abort())
+    await soon(page,expect=>expect(page.locator('header')).toContainText('What you see is'))
+  })
+  await close();await server.stop()
 })
 
 test('usage lists every plan and computer by maker, and says why a reading is missing',async({browser,native})=>{
@@ -351,16 +838,22 @@ test('the loop says what it released last and what waits, and can be paused',asy
 
   const {home,save}=improving(native.root,'Say which file is missing','Read a long line once','Name the slowest check','Stop after a full disk')
   const ship=page.locator('.ship')
-  await soon(page,expect=>expect(ship).toContainText('Released last1h 31m agoKeep the last line of a file'))
-  await expect(ship).toContainText(/Waiting4.*And 1 more/)
+  await soon(page,expect=>expect(ship).toContainText('Released last 1h 31m agoKeep the last line of a file'))
+  await expect(ship).toContainText(/Waiting 4.*And 1 more/)
   await expect(ship).toContainText('The loop is not running.')
   await expect(ship.getByRole('link',{name:'Pull request 7'})).toHaveAttribute('href','https://github.com/acme/app/pull/7')
-  await ship.getByRole('button',{name:'Pause improving'}).click()
-  await expect(ship.getByRole('button',{name:'Continue improving'})).toBeVisible()
+  // The button keeps the focus while it works and after it.
+  await ship.getByRole('button',{name:'Pause improving'}).press('Enter')
+  await expect(ship.getByRole('button',{name:'Continue improving'})).toBeFocused()
   expect(existsSync(join(home,'paused'))).toBe(true)
   await ship.getByRole('button',{name:'Continue improving'}).click()
   await expect(ship.getByRole('button',{name:'Pause improving'})).toBeVisible()
   expect(existsSync(join(home,'paused'))).toBe(false)
+
+  // With large text the time moves below its title, before both break into pieces.
+  await page.setViewportSize({width:320,height:667})
+  await page.evaluate(()=>{document.documentElement.style.fontSize='200%'})
+  expect((await ship.locator('h3 span').first().boundingBox())!.height).toBeLessThan(50)
 
   save({stage:'failing',why:'Linux failed on GitHub',url:'javascript:alert(1)'})
   await soon(page,expect=>expect(ship).toContainText('A check failed on GitHub.'))
@@ -372,21 +865,26 @@ test('the loop says what it released last and what waits, and can be paused',asy
 
 test('every page fits a small and a large phone in light and dark, whatever it has to show',async({browser,native})=>{
   test.setTimeout(120_000)
-  const name='Atlas, the importer and everything else that belongs to it',root=join(native.root,name),job='rework-the-importer-so-that-one-broken-row-never-stops-all-of-the-others'
+  const name='Atlas, the importer and everything else that belongs to it',root=join(native.root,name),job='rework-the-importer-so-that-one-broken-row-never-stops-all-of-the-others',held='read-the-last-line-of-a-table-that-ends-without-a-newline'
   mkdirSync(root)
   createFleet(native.root)
   const full=nativeBridge(root)
   everyPlan(root,full.cli)
   full.cli('queue','add','mission.json','--id','importerimporterimporterimporterimporterimporterimporterimporter')
+  full.cli('queue','add','mission.json','--id',held)
+  hold(root,held)
   full.cli('queue','work','--live')
   full.cli('queue','add','mission.json','--id',job)
   improving(root,'Say which file is missing when an import with a very long name cannot be read again','Read a long line once')
   writeFileSync(join(root,'answer.md'),'# Next\n\nRun `'+job+'` first. It is **ready**, see [the plan](https://documentation.example.test/plan).\n\n- One\n- [ ] Two\n\n| Plan | Left | Resets | Used by |\n|---|--:|---|---|\n| Claude | 28% | tomorrow | '+job+' |\n\n```\nspool queue add mission.json --id '+job+'\n```')
   const some=await serve(root,'--start','--leader','local'),none=await serve(native.root,'--leader','local')
   try{
+    // Only an iPhone has the font that follows its text size, so here the rule can only be read.
+    expect(await (await fetch(some.address+'/app.css')).text()).toContain('font:-apple-system-body')
     for(const scheme of ['light','dark'] as const){
       const {page}=await phone(browser,scheme)
       await page.goto(some.address)
+      await page.getByLabel('Code').fill('WWWW-WWWW')
       await fits(page,'pair',scheme)
       await paired(page,none.address,native)
       for(const [title,text] of [['Now','Add a job'],['Jobs','No jobs yet'],['Usage','No reading yet'],['Leader','Ask what to run']]){
@@ -409,6 +907,10 @@ test('every page fits a small and a large phone in light and dark, whatever it h
       await page.getByLabel('Note to this job’s agents').fill('Keep the header row.\nIt is read by another program.')
       await fits(page,'job',scheme)
       await page.getByRole('button',{name:'Close'}).click()
+      await page.getByRole('button',{name:held}).click()
+      await expect(page.getByRole('dialog')).toContainText('Look there for the reason')
+      await fits(page,'held',scheme)
+      await page.getByRole('button',{name:'Close'}).click()
       await tab(page,'Usage')
       await expect(page.locator('main')).toContainText('Your computers')
       await expect(page.locator('main')).toContainText('Devin, Air')
@@ -430,6 +932,27 @@ test('every page fits a small and a large phone in light and dark, whatever it h
       }
       await page.context().close()
     }
+
+    const {page,close}=await phone(browser)
+    await paired(page,some.address,full)
+    writeFileSync(join(root,'hold'),'')
+    await page.getByRole('button',{name:'Start work'}).click()
+    await page.getByRole('button',{name:'Until the queue is empty'}).click()
+    await soon(page,async expect=>{
+      await expect(page.getByLabel('Working now')).toContainText(job)
+      await expect(page.locator('.toasts')).toBeEmpty()
+    })
+    for(const scheme of ['light','dark'] as const){
+      await page.emulateMedia({colorScheme:scheme})
+      await fits(page,'working',scheme)
+      await page.getByRole('button',{name:'Steer '+job}).click()
+      await expect(page.getByRole('dialog')).toContainText('1 file in scope')
+      await fits(page,'steer',scheme)
+      await page.keyboard.press('Escape')
+    }
+    rmSync(join(root,'hold'))
+    await soon(page,expect=>expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible())
+    await close()
   }finally{await some.stop();await none.stop();await full.close()}
 })
 
