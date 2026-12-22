@@ -239,6 +239,15 @@ impl Reservation {
     }
 }
 
+/// Only these windows wait for a collector. A failed poll says nothing about
+/// a local cap that the operator has since put in the place of one.
+fn observed(pool: &Pool, id: &str) -> bool {
+    matches!(
+        pool.windows.get(id),
+        Some(crate::quota::Window::Observed { .. })
+    )
+}
+
 impl Ledger {
     pub fn paused_until(&self, group: &str, at: u64) -> Option<u64> {
         let claim = self.claude_offer.as_ref().and_then(|o| o.hold(group, at));
@@ -263,7 +272,7 @@ impl Ledger {
         let until = windows
             .into_iter()
             .map(|id| {
-                if self.unavailable.contains(id) {
+                if self.unavailable.contains(id) && observed(pool, id) {
                     return fallback;
                 }
                 self.usage
@@ -302,7 +311,7 @@ impl Ledger {
             }
         }
         for key in &self.unavailable {
-            if pool.windows.contains_key(key) {
+            if observed(pool, key) {
                 rows[key]["remaining"] = json!(0);
                 rows[key]["error"] = json!(if self.failures.get(key).is_some_and(|f| f.disabled) {
                     "disabled by provider"
@@ -313,10 +322,7 @@ impl Ledger {
             }
         }
         for (id, check) in &self.grant_checks {
-            if matches!(
-                pool.windows.get(id),
-                Some(crate::quota::Window::Observed { .. })
-            ) {
+            if observed(pool, id) {
                 rows[id]["grant_check"] = json!(check);
                 if check.status == GrantStatus::Inactive
                     && self.unavailable.contains(id)
@@ -406,7 +412,7 @@ impl Ledger {
             );
             for id in g.windows.iter().chain(&r.windows) {
                 ensure!(
-                    !self.unavailable.contains(id),
+                    !self.unavailable.contains(id) || !observed(pool, id),
                     "collector unavailable for {id}"
                 );
             }
