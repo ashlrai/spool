@@ -555,3 +555,13 @@ fn shared_hourly_budget_can_bind_before_the_writers_personal_limit() {
         }
     }
 }
+
+#[test]
+fn missing_case_file_reports_a_clear_error_without_leaking_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    assert_eq!(
+        refusal(root, &["community", "check", "PRIVATE missing.json"]),
+        "community case file not found"
+    );
+}

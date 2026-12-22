@@ -180,10 +180,14 @@ impl Packet {
     }
 
     fn inspect(file: &Path) -> Result<Self> {
-        ensure!(
-            file.symlink_metadata()?.is_file(),
-            "expected a regular case file"
-        );
+        let meta = file.symlink_metadata().map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                anyhow::anyhow!("community case file not found")
+            } else {
+                anyhow::anyhow!("could not read community case file")
+            }
+        })?;
+        ensure!(meta.is_file(), "expected a regular case file");
         let mut input = Vec::new();
         fs::File::open(file)?
             .take(LIMIT + 1)
