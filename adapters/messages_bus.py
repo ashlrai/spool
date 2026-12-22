@@ -73,8 +73,14 @@ def packet(args, action, reviewed=None):
     return row
 
 
-def available():
-    return sys.platform == "darwin" and os.access(SHORTCUTS, os.X_OK)
+def available(name):
+    if sys.platform != "darwin" or not os.access(SHORTCUTS, os.X_OK):
+        return False
+    # A missing Shortcut must not consume the only claim.
+    listed = subprocess.run([SHORTCUTS, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, cwd="/", env={"PATH": "/usr/bin:/bin"},
+                            timeout=10, check=False)
+    return listed.returncode == 0 and name.encode("utf-8") in listed.stdout.splitlines()
 
 
 def bridge(args):
@@ -89,7 +95,7 @@ def bridge(args):
 
     check(args.action == "submit" and args.confirm == args.target
           and re.fullmatch(DIGEST, args.expect), "review_required")
-    check(available(), "shortcuts_unavailable")
+    check(available(name), "shortcuts_unavailable")
     reviewed = packet(args, "preview")
     check(reviewed["expect"] == args.expect, "preview_changed")
     # The engine writes the claim under its lock before returning the packet.
