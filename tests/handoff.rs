@@ -44,6 +44,9 @@ if mode.startswith("once "):
     else:
         (root/key).write_text("fixed")
     mode = mode[5:]
+if mode.startswith('each '):
+    # One word for each call of this worker.
+    mode = mode.split()[(root/'calls').read_text().split().count(key)]
 if key == 'primary' and (root/'drop-review').exists():
     (root/'review.offline').touch()
     (root/'probes').touch()
@@ -258,6 +261,23 @@ fn two_identical_failed_edits_prefer_another_solo_writer_for_the_next_attempt() 
     assert_eq!(f.resume(0), out);
     assert_eq!(f.calls(), "primary\nprimary\nbackup\n");
     assert_eq!(f.cli(&["usage"], 0)["spent"], json!({"first":2,"second":1}));
+}
+
+#[test]
+fn an_attempt_without_an_answer_does_not_hide_a_repeated_edit() {
+    let mut f = Fixture::repeated_solo();
+    f.mission["attempts"] = json!(4);
+    f.mission["budget"] = json!(6);
+    let root = f.dir.path();
+    // Nobody has a usable answer in the third attempt.
+    fs::write(root.join("primary"), "each repeat repeat edit repeat").unwrap();
+    fs::write(root.join("backup"), "each edit solo").unwrap();
+    let out = f.run(0);
+    assert_eq!(out["status"], "verified");
+    assert_eq!(out["writer"], "backup");
+    assert_eq!(out["units"], 5);
+    assert_eq!(f.resume(0), out);
+    assert_eq!(f.calls(), "primary\nprimary\nbackup\nprimary\nbackup\n");
 }
 
 #[test]

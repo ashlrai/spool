@@ -65,6 +65,7 @@ struct RepeatedSnapshot<'a> {
 // Compare the complete checked files, not the reply or its subset of edits.
 // Only the most recent failure can trigger a change of route. A quota stop
 // or a reply waiting for verification has no failed check and cannot count.
+// An attempt without a usable answer has none either and hides no earlier one.
 fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'_>>> {
     if step < 3 {
         return Ok(None);
@@ -79,18 +80,21 @@ fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'
             }
         })
     };
-    let (Some(digest), Some((latest, _))) = (failed(step - 1), saved_writer(rec, step - 1)?) else {
+    let Some(last) = (1..step).rev().find(|&n| failed(n).is_some()) else {
+        return Ok(None);
+    };
+    let (Some(digest), Some((latest, _))) = (failed(last), saved_writer(rec, last)?) else {
         return Ok(None);
     };
     let mut writers = BTreeSet::from([latest]);
     let mut repeated = false;
     let mut consecutive = false;
-    for n in 1..step - 1 {
+    for n in 1..last {
         if failed(n) == Some(digest)
             && let Some((writer, _)) = saved_writer(rec, n)?
         {
             repeated |= !writers.insert(writer);
-            consecutive |= n == step - 2 && writer == latest;
+            consecutive |= n == last - 1 && writer == latest;
         }
     }
     Ok(repeated.then_some(RepeatedSnapshot {
