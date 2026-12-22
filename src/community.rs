@@ -6,7 +6,7 @@ use crate::{
     Permissions,
     engine::Engine,
     patch, queue,
-    spec::{Map, Mission, Pool, find, hash, read},
+    spec::{Map, Mission, Pool, hash, read},
     store::save,
     transport::object,
 };
@@ -180,14 +180,19 @@ impl Packet {
     }
 
     fn inspect(file: &Path) -> Result<Self> {
-        ensure!(
-            file.symlink_metadata()?.is_file(),
-            "expected a regular case file"
-        );
+        let meta = file.symlink_metadata().map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                anyhow::anyhow!("community case file not found")
+            } else {
+                anyhow::anyhow!("could not read community case file")
+            }
+        })?;
+        ensure!(meta.is_file(), "expected a regular case file");
         let mut input = Vec::new();
-        fs::File::open(file)?
-            .take(LIMIT + 1)
-            .read_to_end(&mut input)?;
+        fs::File::open(file)
+            .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut input))
+            .ok()
+            .context("could not read community case file")?;
         ensure!(input.len() as u64 <= LIMIT, "case exceeds 4096 bytes");
         let submitted: Self = object(&input).context("expected a community case object")?;
         ensure!(submitted.version == 1, "expected case version 1");
@@ -267,11 +272,14 @@ fn numbers(data: &[u8]) -> Option<Numbers> {
 fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> {
     // Reuse Spool's locked, settled reconstruction, then require a single
     // known fixture and replay it. Only canonical numbers leave this function.
-    let path = find(pool)?;
+    // No path in a message. What someone types here is about to be shared.
+    let path = pool.canonicalize().ok().context("cannot find the pool")?;
     ensure!(path.is_file(), "expected a pool file");
     let state = path.parent().unwrap().join(".spool");
     let edits: Map<String> = if let Some(file) = mission {
-        let (before, after) = patch::verified(&state, &find(&file)?, &job)?;
+        let file = file.canonicalize().ok();
+        let file = file.context("cannot find the mission")?;
+        let (before, after) = patch::verified(&state, &file, &job)?;
         ensure!(
             before.len() == 1 && before.values().all(|v| v == "[]\n"),
             "expected one fresh community fixture"

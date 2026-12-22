@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,32 @@ class SourceTests(unittest.TestCase):
         self.files = {path: path.encode("ascii") for path in Builder.REQUIRED}
         self.files["src/lead.rs"] = b"module"
         self.files["adapters/browser/read.js"] = b"reader"
+
+    def test_everything_the_code_embeds_is_in_the_archive(self):
+        root = Path(__file__).resolve().parents[1]
+        embeds = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"')
+        names = set()
+        for file in [*root.glob("src/**/*.rs"), *root.glob("desktop/src-tauri/src/**/*.rs")]:
+            for name in embeds.findall(file.read_text(encoding="utf-8")):
+                names.add((file.parent / name).resolve().relative_to(root).as_posix())
+        self.assertIn("adapters/worker.py", names)
+        self.assertEqual([name for name in sorted(names) if not Builder.allowed(name)], [])
+
+    def test_every_script_the_release_runs_on_the_archive_is_in_it(self):
+        root = Path(__file__).resolve().parents[1]
+        config = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        names = []
+        for step in config.split("\n      - "):
+            at = re.search(r"working-directory: target/release-checkout/(\S+)", step)
+            for name in re.findall(r"python3? -I -S -O (\S+)", step) if at else ():
+                names.append((root / at[1] / name).resolve().relative_to(root).as_posix())
+        self.assertIn("tests/desktop_launch.py", names)
+        for name in names:  # It grows by what each script loads itself.
+            self.assertTrue(Builder.allowed(name), name)
+            code = (root / name).read_text(encoding="utf-8")
+            beside = [Path(name).with_name(n).as_posix() for n in re.findall(r'with_name\("([^"]+\.py)"\)', code)]
+            names += {*beside, *re.findall(r'ROOT / "([^"]+\.py)"', code)} - {*names}
+        self.assertIn("tests/platform_smoke.py", names)
 
     def test_git_source_reads_only_the_selected_commit_and_regular_inputs(self):
         source = {**self.files, ".spool/private.json": b"private", "desktop/dist/app.js": b"compiled"}

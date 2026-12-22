@@ -108,7 +108,7 @@ Practice requires the bundled worker and preserves duplicate protection
 on patch export. These commands also work without Python or an account.
 
 ```sh
-spool community prepare weekly-1 practice --budget 1
+spool community prepare weekly-1 practice --practice --budget 1
 spool --pool practice/pool.json queue add practice/mission.json --id my-first
 spool --pool practice/pool.json queue work --live --learn
 spool --pool practice/pool.json community export my-first --out case.json

@@ -1,0 +1,133 @@
+//! Odd text for the tests of everything that reads what others wrote. A seed
+//! always gives the same text, so what went wrong once goes wrong again.
+use std::{
+    ops::Range,
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
+
+/// How much of it each reader gets.
+pub(crate) const MANY: usize = 20_000;
+/// Far longer than the work takes. A busy computer is not a reader that hangs.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Ends of lines and strings, broken and unusual characters, and names that
+/// mean something.
+const PIECES: [&str; 32] = [
+    "\0", "\r", "\n", "\r\n", "\t", " ", "\u{feff}", "\u{202e}", "\u{85}", "é", "😀", "\"", "\\",
+    "\\n", "\\u0000", "\\ud800", "{", "}", "[", "]", "{}", "[]", ",", ":", "\"\"", "null", "true",
+    "/", "..", ".git", "?", "%00",
+];
+/// At the limits of what fits, and past them.
+const NUMBERS: [&str; 12] = [
+    "0",
+    "1",
+    "-1",
+    "1.5",
+    "1e999",
+    "255",
+    "256",
+    "4294967295",
+    "4294967296",
+    "9223372036854775807",
+    "18446744073709551615",
+    "18446744073709551616",
+];
+
+/// SplitMix64, which needs no more than a number to go on.
+pub(crate) struct Odd(u64);
+
+impl Odd {
+    pub(crate) fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    pub(crate) fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    }
+
+    fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
+        &from[self.below(from.len())]
+    }
+
+    /// Now and then pieces and bytes in a row. Mostly a valid example with one
+    /// to three changes, because that gets further into a reader.
+    pub(crate) fn text(&mut self, valid: &[String]) -> Vec<u8> {
+        let mut text = Vec::new();
+        if self.below(16) == 0 {
+            for _ in 0..self.below(12) {
+                text.extend(self.pick(&PIECES).bytes());
+                text.push(self.below(256) as u8);
+            }
+            return text;
+        }
+        text.extend(self.pick(valid).bytes());
+        for _ in 0..=self.below(2) {
+            let other = self.pick(valid);
+            self.change(&mut text, other.as_bytes());
+        }
+        text
+    }
+
+    fn change(&mut self, text: &mut Vec<u8>, other: &[u8]) {
+        let at = self.below(text.len() + 1);
+        let end = (at + self.below(24)).min(text.len());
+        let word = word(text, at);
+        match self.below(10) {
+            0 if at < end => text[at] = self.below(256) as u8,
+            1 => text.truncate(at),
+            2 => drop(text.drain(at..end)),
+            3 => {
+                let part = text[at..end].repeat(1 + self.below(2) * self.below(200));
+                text.splice(at..at, part);
+            }
+            4 => drop(text.splice(at..at, self.pick(&PIECES).bytes())),
+            5 => drop(text.splice(word, self.pick(&PIECES).bytes())),
+            _ if text[word.clone()].iter().any(u8::is_ascii_digit) => {
+                text.splice(word, self.pick(&NUMBERS).bytes());
+            }
+            _ => {
+                let from = self::word(other, self.below(other.len() + 1));
+                text.splice(word, other[from].iter().copied());
+            }
+        }
+    }
+}
+
+/// The name, number or quoted text at a place.
+fn word(text: &[u8], at: usize) -> Range<usize> {
+    let apart = |b: &u8| b" ,:;/{}[]\r\n".contains(b);
+    let from = text[..at].iter().rposition(apart).map_or(0, |i| i + 1);
+    let to = text[at..].iter().position(apart);
+    from..to.map_or(text.len(), |i| at + i)
+}
+
+/// Give a reader a lot of odd text. It says whether it took each one. The one
+/// that makes it panic, or never come back, is named.
+pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Send + 'static) {
+    let given = Arc::new(Mutex::new(Vec::new()));
+    let (done, end) = mpsc::channel();
+    let now = given.clone();
+    std::thread::spawn(move || {
+        let mut give = |text: &[u8]| {
+            text.clone_into(&mut now.lock().unwrap());
+            read(text)
+        };
+        for example in &valid {
+            assert!(give(example.as_bytes()), "an example is no longer valid");
+        }
+        let mut odd = Odd::new(5);
+        let took = (0..MANY).filter(|_| give(&odd.text(&valid))).count();
+        done.send(took)
+    });
+    let took = end.recv_timeout(PATIENCE).unwrap_or_else(|_| {
+        let given = given.lock().unwrap().escape_ascii().to_string();
+        panic!("no answer to {given}")
+    });
+    // What is always turned away at the door tests only the door.
+    assert!(took > MANY / 100, "took only {took}");
+}

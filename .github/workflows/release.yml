@@ -3,13 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing stable version tag at the selected main commit (vX.Y.Z)
-        required: true
+        description: Existing stable version tag at the selected main commit (vX.Y.Z). Leave it empty to try every build of any branch and release nothing
+        required: false
         type: string
 
 permissions: {}
 concurrency:
-  group: spool-release
+  group: spool-release-${{ inputs.tag && 'public' || github.ref }}
   cancel-in-progress: false
 
 env:
@@ -17,7 +17,7 @@ env:
 
 jobs:
   gate:
-    if: github.repository_id == '1505198232' && github.repository == 'ashlrai/spool' && github.ref == 'refs/heads/main'
+    if: github.repository_id == '1505198232' && github.repository == 'ashlrai/spool' && (github.ref == 'refs/heads/main' || !inputs.tag)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -46,7 +46,8 @@ jobs:
     permissions:
       contents: read
     strategy:
-      fail-fast: true
+      # One run shows what is wrong on every system.
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
@@ -152,6 +153,7 @@ jobs:
           retention-days: 1
 
   attest:
+    if: inputs.tag
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -182,6 +184,7 @@ jobs:
           retention-days: 1
 
   draft:
+    if: inputs.tag
     needs: attest
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -83,12 +83,15 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what changed and what the judge said about it.
-2. Once its checks pass there, that exact commit is merged.
+2. Once its checks pass there, that exact commit is merged. A check that has
+   not ended after six hours is not waited for any longer.
 3. `then` runs in a clean copy of what was merged. Use it to publish a release.
    `SPOOL_COMMIT` holds the commit. It can run twice after a crash, so it must
    be safe to repeat.
 4. If a check fails on GitHub, what it said becomes the next request. The fix
    goes on top of the same pull request, and it is tried again.
+5. What others merged in the meantime is taken in. A waiting change that no
+   longer fits, or breaks a check there, is left out and counts as overtaken.
 
 Nobody is asked for approval. What stays is proof: the change's own test, a
 second opinion and the project's checks. Those are what keep a fast loop from
@@ -118,7 +121,9 @@ already passed on the same files. Use the same command by hand and in CI.
 ```
 
 Tests that share a build name it once: `first` builds, `keep` lists the folders
-to hold on to, and `on` limits a group to some systems. Each check is named as
+to hold on to, and `on` limits a group to some systems. A build that grows to
+three times its first size starts again from nothing, and one that nobody used
+for two days is removed. Each check is named as
 it ends. One that takes ten times as long as it used to is stuck, and is stopped
 and reported like any other failure. In CI, `--part 1/3`
 gives each runner its share of the list. Cache the memory folder

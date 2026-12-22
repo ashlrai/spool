@@ -332,6 +332,7 @@ fn api_and_budget_limits_apply_before_calling_a_writer() {
 #[test]
 fn malformed_answers_fail_without_exposing_proposals_or_actions() {
     let f = Fixture::new();
+    assert_eq!(f.cli(&["check-lead"], "", 1)["status"], "failed");
     f.write("primary", "malformed");
     let result = f.cli(LEAD, TURN, 1);
     assert_eq!(result["status"], "failed");

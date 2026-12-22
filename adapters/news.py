@@ -90,7 +90,7 @@ def plain(text, limit):
     # Decode before stripping, twice, so an encoded tag cannot come back.
     for _ in range(2):
         text = html.unescape(text)
-        text = re.sub(r"(?is)<!--.*?-->|<(script|style|svg)\b.*?</\1\s*>", " ", text)
+        text = re.sub(r"(?is)<!--.*?(?:-->|\Z)|<(script|style|svg)\b.*?(?:</\1\s*>|\Z)", " ", text)
         text = re.sub(r"(?i)<li\b[^>]*>", "\n* ", text)
         text = re.sub(r"(?i)</?(?:p|div|br|h[1-6]|ul|ol|pre|tr|table)\b[^>]*>", "\n", text)
         text = re.sub(r"</?[A-Za-z!][^<>]{0,2000}>", "", text)

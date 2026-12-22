@@ -31,6 +31,8 @@ echo "$1" >> "$SPOOL_FAKE/asked"
 case "$1" in *lid*) exit 1;; esac
 [ -e "$SPOOL_FAKE/strict" ] && exit 1
 touch "$SPOOL_FAKE/holding"
+# With the banner and "held" this is exactly as much as Spool reads of it.
+head -c 65508 /dev/zero; echo
 while [ "$1" != /bin/sh ]; do shift; done
 exec "$@"
 "#;
@@ -159,6 +161,9 @@ fn a_live_shift_holds_its_peers_and_releases_them_when_it_ends() {
     if cfg!(target_os = "macos") {
         shift.until("local hold", || shift.awake()["here"] == "held");
     }
+    // Spool lets go of a holder it cannot hear any more within 200 ms.
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(shift.awake()["hosts"]["studio"], "held");
     assert_eq!(shift.json(&["status"])["queue"]["awake"], shift.awake());
     assert!(!shift.root().join("released").exists());
     shift.finish(work);
@@ -175,7 +180,8 @@ fn a_live_shift_holds_its_peers_and_releases_them_when_it_ends() {
 fn a_killed_shift_cannot_leave_a_computer_awake() {
     let shift = Shift::new();
     let mut work = shift.work(&["--live"]);
-    shift.file("holding");
+    // Killed any sooner, the peer finds nobody to tell and lets go at once.
+    shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
     // Look for the real macOS holder too, not only the fake peer.
     let parent = work.id().to_string();
     let holder = || {

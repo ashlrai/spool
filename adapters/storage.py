@@ -328,6 +328,7 @@ def snapshot(kind, data, cutoff):
                            ("cloud", "cloud_key state models billing")):
             if data[key] is not None:
                 fields(data[key], "version observed_at " + shape)
+                require(type(data[key]["version"]) is int and data[key]["version"] == 1)
                 old(data[key]["observed_at"], cutoff)
     elif kind == "software":
         require(data["platform"] in ("linux", "macos", "windows")

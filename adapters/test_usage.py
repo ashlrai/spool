@@ -426,12 +426,28 @@ time.sleep(10)
         ):
             self.reject({"rateLimits": {**limit, **block}}, *CODEX)
         self.reject({"rateLimits": limit, "ordinaryUsageAllowed": False}, *CODEX)
-        self.reject({"rateLimits": {"primary": dict(primary, disabled=True)}}, *CODEX)
+        for block in ({"disabled": True}, {"ordinaryUsageAllowed": False}, {"rateLimitReachedType": "weekly"}):
+            self.reject({"rateLimits": {"primary": dict(primary, **block)}}, *CODEX)
         data = {
             "rateLimitsByLimitId": {"first": dict(limit, spendControlReached=True), "second": limit}
         }
         self.reject(data, *CODEX, "--limit-id", "first")
         self.check(data, *CODEX, "--limit-id", "second", short=9900)
+
+    def test_a_used_up_codex_plan_shows_nothing_left_and_when_it_returns(self):
+        used = {"windowDurationMins": 10080, "usedPercent": 100, "resetsAt": RESET}
+        limit = {"limitId": "codex", "primary": used, "secondary": None, "rateLimitReachedType": "rate_limit_reached"}
+        data = {"ordinaryUsageAllowed": False, "rateLimits": limit, "rateLimitsByLimitId": {"codex": limit}}
+        self.check(data, *CODEX, "--limit-id", "codex", "--require-complete", short=0)
+        self.assertEqual(self.codex_inventory(data)["primary"],
+                         {"remaining_bps": 0, "reset_at": RESET, "duration_minutes": 10080})
+        # The window that ran out has to be among those that were asked for.
+        both = dict(limit, primary=dict(used, usedPercent=20), secondary=used)
+        data["rateLimits"] = data["rateLimitsByLimitId"]["codex"] = both
+        self.check(data, *CODEX, "--map", "secondary=week", short=8000, week=0)
+        self.reject(data, *CODEX)
+        self.reject(dict(data, disabled=True), *CODEX, "--map", "secondary=week")
+        self.reject(dict(data, ordinaryUsageAllowed="no"), *CODEX, "--map", "secondary=week")
 
     def test_codex_same_bucket_respects_both_balances_and_earliest_reset(self):
         default = {
@@ -514,6 +530,10 @@ time.sleep(10)
         self.check(data, *GOOGLE, short=10000)
         bucket["remaining_fraction"] = 0
         self.check(data, *GOOGLE, short=0)
+
+    def test_rfc3339_lowercase_designator_keeps_the_utc_instant(self):
+        bucket = {"remaining_fraction": 1, "reset_time": STAMP[:-1].lower() + "z"}
+        self.check({"quota": {"bucket": bucket}}, *GOOGLE, short=10000)
 
     def test_agy_exact_named_group_and_window(self):
         data = agy()

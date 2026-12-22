@@ -25,6 +25,8 @@ pub(crate) const ASK: &str = "LC_SPOOL_TRACE";
 const MAX_LINE: u64 = 1024;
 const MAX_STEPS: u32 = 2000;
 const MAX_FILE: usize = 1024 * 1024;
+/// No call takes a day, and a sum of times without a limit can overflow.
+const MAX_MS: u64 = 24 * 60 * 60 * 1000;
 const TRUNCATED: &str = "{\"truncated\":true}";
 /// A shorter wait is an ordinary answer time.
 const IDLE_MS: u64 = 30_000;
@@ -86,9 +88,12 @@ impl Step {
 
     /// The worker may be anyone's program, so nothing it sends is taken as is.
     fn clean(mut self, shift: u64, secrets: &[(String, String)]) -> Option<Self> {
-        self.at = self.at.checked_add(shift)?;
+        self.at = self.at.checked_add(shift).filter(|at| *at <= MAX_MS)?;
         self.end = match self.end {
-            Some(end) => Some(end.checked_add(shift).filter(|end| *end >= self.at)?),
+            Some(end) => {
+                let lasts = |end: &u64| (self.at..=MAX_MS).contains(end);
+                Some(end.checked_add(shift).filter(lasts)?)
+            }
             None => None,
         };
         self.target = self.target.and_then(|t| {
@@ -148,6 +153,11 @@ pub(crate) fn record(
                 Ok(1..)
             ) {
                 return;
+            }
+            // What follows in a line that is too long is not a line of its own.
+            if line.len() as u64 == MAX_LINE && !line.ends_with(b"\n") {
+                let _ = from.skip_until(b'\n');
+                continue;
             }
             let Some(step) = crate::transport::object::<Step>(&line) else {
                 continue;
@@ -587,4 +597,61 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
         }
     });
     note
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn odd_steps_are_dropped_or_kept_within_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let record: Record = serde_json::from_value(json!({
+            "id":"q-job","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+            "status":"verified","units":1,"candidate_sha256":null,"replies":{},
+            "events":[{"event":"dispatch","at":1,"detail":{"step":1,"role":"writer","workers":["ann"]}}]
+        }))
+        .unwrap();
+        let kinds = ["reading", "testing", "editing", "waiting"];
+        let targets = ["src/a b.rs", "cargo hunter2 test", "😀"];
+        let steps = (1..=40).map(|n| {
+            json!({"n":n,"kind":kinds[n % 4],"at":n * 10,"end":n * 10 + 5,"target":targets[n % 3],
+                "failed":n % 2 == 0,"undone":n % 5 == 0,"tokens":n,"digest":"0a1b"})
+            .to_string()
+        });
+        let steps: Vec<_> = steps.collect();
+        let mut lines = Vec::new();
+        crate::odd::each(steps.clone(), move |line| {
+            lines.push(line.to_vec());
+            // One call with all of them, as a worker sends them.
+            if lines.len() == steps.len() {
+                let (from, mut to) = std::io::pipe().unwrap();
+                let file = path(dir.path(), 0, "ann");
+                let secrets = vec![("KEY".to_owned(), "hunter2".to_owned())];
+                let all_read = super::record(from, file.clone(), secrets);
+                let sent = lines.join(&b'\n');
+                to.write_all(&sent).unwrap();
+                drop(to);
+                all_read.recv().unwrap_err();
+                let whole = sent.split(|b| *b == b'\n').filter(|l| {
+                    l.len() < MAX_LINE as usize && crate::transport::object::<Step>(l).is_some()
+                });
+                let kept = fs::read_to_string(&file).unwrap_or_default();
+                assert!(kept.len() <= MAX_FILE && !kept.contains("hunter2"));
+                assert!(kept.lines().count() <= whole.count());
+                for row in kept.lines().filter(|row| *row != TRUNCATED) {
+                    let step: Step = serde_json::from_str(row).unwrap();
+                    assert!(step.n <= MAX_STEPS && step.at <= step.end.unwrap_or(MAX_MS));
+                    assert!(step.end.is_none_or(|end| end <= MAX_MS));
+                    assert!(step.target.is_none_or(|t| !t.contains(char::is_control)));
+                }
+                let mut sum = Sum::default();
+                sum.add(dir.path(), &record, false);
+                assert!(told(&sum, ROWS).contains("1 agent call took"));
+                let _ = fs::remove_file(&file);
+                lines.clear();
+            }
+            crate::transport::object::<Step>(line).is_some()
+        });
+    }
 }

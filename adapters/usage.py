@@ -73,23 +73,37 @@ def reset_seconds(text):
     # Absolute RFC 3339 timestamps only. A countdown in an old snapshot
     # would incorrectly extend the window if added to the current time.
     match = re.fullmatch(
-        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
-        r"(?:\.[0-9]{1,9})?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt]([0-9]{2}:[0-9]{2}:[0-9]{2})"
+        r"(?:\.[0-9]{1,9})?([Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
         text,
     )
     require(match)
-    stamp, offset = match.groups()
-    return int(datetime.fromisoformat(stamp + offset.replace("Z", "+00:00")).timestamp())
+    date, clock, offset = match.groups()
+    if offset[0] in "Zz":
+        offset = "+00:00"
+    return int(datetime.fromisoformat(date + "T" + clock + offset).timestamp())
 
 
 def require_codex_access(record):
     # A non-empty time window does not override a provider-side block.
     require(isinstance(record, dict))
-    require(record.get("rateLimitReachedType") is None)
     for flag in ("spendControlReached", "disabled", "permissionDenied"):
         require(record.get(flag) is None or record[flag] is False)
-    for flag in ("ordinaryUsageAllowed", "hasPermission", "enabled"):
+    for flag in ("hasPermission", "enabled"):
         require(record.get(flag) is None or record[flag] is True)
+
+
+def codex_out(record):
+    allowed = record.get("ordinaryUsageAllowed")
+    require(allowed is None or type(allowed) is bool)
+    return allowed is False or record.get("rateLimitReachedType") is not None
+
+
+def require_codex_reason(data, views, readings):
+    """A plan that is used up has to show the window with nothing left. Only
+    that one tells when it comes back."""
+    out = [codex_out(view) for view in (data.get("result", data), *views) if view is not None]
+    require(not any(out) or any(reading["remaining_bps"] == 0 for reading in readings))
 
 
 def codex_limits(data, limit_id):
@@ -130,7 +144,9 @@ def codex_window(window, now):
     require(duration is None or (type(duration) is int and duration > 0))
     reset = window["resetsAt"]
     require(type(reset) is int and now < reset <= 253402300799)
-    return remaining_bps(window["usedPercent"]), reset, duration
+    remaining = remaining_bps(window["usedPercent"])
+    require(remaining == 0 or not codex_out(window))
+    return remaining, reset, duration
 
 
 def codex_sources(limits, alias):
@@ -172,6 +188,7 @@ def codex_inventory(data, now):
         report[source] = {"remaining_bps": remaining, "reset_at": reset}
         if duration is not None:
             report[source]["duration_minutes"] = duration
+    require_codex_reason(data, (limits, alias), [report[source] for source in sources])
     return report
 
 
@@ -298,6 +315,8 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
             reset = reset_seconds(window["reset_time"])
         require(type(reset) is int and now < reset <= 253402300799)  # through year 9999
         windows[target] = {"remaining_bps": remaining, "reset_at": reset}
+    if provider == "codex":
+        require_codex_reason(data, (limits, alias), windows.values())
     result = {"version": 1, "observed_at": now, "windows": windows}
     if disabled:
         # Only a simultaneous explicit zero in the same group justifies

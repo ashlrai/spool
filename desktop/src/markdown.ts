@@ -15,7 +15,8 @@ export type Block=
 const RULE=/^ {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$/
 const HEADING=/^ {0,3}(#{1,6})[ \t]+(.+)$/
 const UNDERLINE=/^ {0,3}(?:={3,}|-{3,})[ \t]*$/
-const FENCE=/^[ \t]*(`{3,}|~{3,})([^`]*)$/
+// The whole run or none of it. A shorter one would be tried again for each mark.
+const FENCE=/^[ \t]*(`{3,}(?!`)|~{3,}(?!~))([^`]*)$/
 const ITEM=/^[ \t]*([-*+]|\d{1,9}[.)])(?:[ \t]+(.*))?$/
 const QUOTE=/^ {0,3}> ?/
 const DEEPEST=8
@@ -86,11 +87,11 @@ function blocks(lines:string[],depth:number):Block[]{
     const line=lines[i], fence=FENCE.exec(line), heading=HEADING.exec(line), align=columns(lines,i)
     if(!line.trim())i++
     else if(fence){
-      const [,mark,info]=fence
+      const [,mark,info]=fence, inner=indent(line)
       i++
       const text=take(l=>{const end=l.trim();return end.length<mark.length||end!==mark[0].repeat(end.length)})
       i++
-      out.push({type:'code',info:info.trim(),text:text.map(l=>outdent(l,indent(line))).join('\n')})
+      out.push({type:'code',info:info.trim(),text:text.map(l=>outdent(l,inner)).join('\n')})
     }else if(heading){
       let text=heading[2].trim(), end=text.length
       while(text[end-1]==='#')end--
@@ -155,11 +156,12 @@ export function inline(text:string,links=true):Inline[]{
     if(c==='\\')put(s[1])
     else if(c==='\n'||/^<br/i.test(s))put({type:'break'})
     else if(c==='`'){
-      if(ticks.get(s.length)!<at)put(s)
+      // An escape can take the first tick of a run, so its length may be new.
+      if((ticks.get(s.length)??0)<at)put(s)
       else{
         const end=closing(text,s,at)
         const code=text.slice(at,end).replace(/\n/g,' ')
-        put({type:'code',text:/^ .*\S.* $/.test(code)?code.slice(1,-1):code})
+        put({type:'code',text:code.startsWith(' ')&&code.endsWith(' ')&&code.trim()?code.slice(1,-1):code})
         at=end+s.length
       }
     }else if(c==='['||c==='!'){
@@ -167,7 +169,7 @@ export function inline(text:string,links=true):Inline[]{
       const link=links&&LINK.exec(text)
       if(link){
         put({type:'link',to:link[2].replace(/^<|>$/g,''),children:inline(link[1]||(c==='!'?'Image':link[2]),false)})
-        at=LINK.lastIndex
+        at=m.index+link[0].length
       }else put(s)
     }else if(/^<?http/i.test(s)){
       // The full stop, or the bracket around an address, is not part of it.

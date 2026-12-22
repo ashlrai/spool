@@ -19,6 +19,9 @@ const RETRY: Duration = Duration::from_secs(300);
 const ASK_AGAIN: u64 = 3600;
 /// A project without checks on GitHub is merged on the strength of its own.
 const NO_CHECKS_AFTER: u64 = 120;
+/// GitHub stops its own checks after six hours. What has not ended by then
+/// belongs to a service that never answers, and holds nothing up.
+const LOST_AFTER: u64 = 6 * 3600;
 const THEN_MS: u64 = 3 * 3_600_000;
 
 /// Deliver accepted changes without asking anyone. Off unless you add it.
@@ -246,23 +249,28 @@ impl Hub<'_> {
             &[],
         )?;
         let range = format!("{}..{head}", self.there());
+        let left = self.tree.left_out(&range)?;
+        let made = "--format=%H%n%s%n%n%b";
         let made = self
             .tree
-            .text(&["log", "--no-merges", "--reverse", "--format=%s", &range])?;
-        let titles: Vec<&str> = made.lines().collect();
-        let title = match titles.as_slice() {
-            [] => "Bring the branches together".into(),
-            [one] => (*one).to_owned(),
-            many => format!("{} and {} more", many[0], many.len() - 1),
+            .text(&["log", "--no-merges", "--reverse", "-z", made, &range])?;
+        let made: Vec<&str> = made
+            .split('\0')
+            .filter_map(|c| c.split_once('\n'))
+            .filter(|(commit, _)| !left.contains(commit))
+            .map(|(_, text)| text.trim())
+            .collect();
+        let first = made.first().and_then(|text| text.lines().next());
+        let title = match (first, made.len()) {
+            (None, _) => "Bring the branches together".into(),
+            (Some(one), 1) => one.to_owned(),
+            (Some(one), all) => format!("{one} and {} more", all - 1),
         };
-        let details = self.tree.text(&[
-            "log",
-            "--no-merges",
-            "--reverse",
-            "--format=### %s%n%n%b",
-            &range,
-        ])?;
-        let mut body = format!("Written, judged and tested by Spool.\n\n{details}");
+        let mut body = "Written, judged and tested by Spool.".to_owned();
+        for text in made {
+            body.push_str("\n\n### ");
+            body.push_str(text);
+        }
         shorten(&mut body, 60_000);
         let (into, branch) = (self.ship.into.as_str(), branch.as_str());
         let known = self.hub(
@@ -367,7 +375,7 @@ impl Hub<'_> {
                 "view",
                 &number,
                 "--json",
-                "state,headRefOid,mergeCommit,statusCheckRollup",
+                "state,headRefOid,mergeCommit,mergeable,statusCheckRollup",
             ],
             &[],
         )?;
@@ -392,6 +400,11 @@ impl Hub<'_> {
             Some("OPEN") => {}
             _ => bail!("GitHub gave no state for the pull request"),
         }
+        if now["mergeable"] == "CONFLICTING" {
+            // Someone else's merge came in between. Checks do not even start.
+            self.send(d)?;
+            return Ok(None);
+        }
         let head = now["headRefOid"].as_str().context("missing commit")?;
         let checks = now["statusCheckRollup"]
             .as_array()
@@ -412,8 +425,14 @@ impl Hub<'_> {
             d.why = Some(format!("{} failed on GitHub", named(bad)));
             return Ok(Some(bad.clone()));
         }
-        let early = checks.is_empty() && store::now() < d.at + NO_CHECKS_AFTER;
-        if early || checks.iter().any(running) {
+        // What failed before may have been run again.
+        d.stage = Stage::Checking;
+        d.why = None;
+        let (open, limit) = match checks.as_slice() {
+            [] => (true, NO_CHECKS_AFTER),
+            all => (all.iter().any(running), LOST_AFTER),
+        };
+        if open && store::now() < d.at + limit {
             return Ok(None);
         }
         // Only the exact commit whose checks were read here.
@@ -515,14 +534,16 @@ pub fn step(
             );
             let head = tree.head()?;
             let new = !hub.within(&head, &hub.there())? && head != d.commit;
+            let behind = !hub.within(&hub.there(), &head)?;
             let failing = d.stage == Stage::Failing;
-            if new && (failing || store::now() >= d.at + ship.every_minutes * 60) {
+            // What came in there since can be the cause, or the cure.
+            if failing && (new || behind) || new && store::now() >= d.at + ship.every_minutes * 60 {
                 hub.send(&mut d)?;
             } else if failing {
                 // It may have been a passing trouble, or run again by someone.
                 watch.next = Some(Instant::now() + RETRY);
                 return hub.look(&mut d);
-            } else if !new && !hub.within(&hub.there(), &head)? {
+            } else if !new && behind {
                 tree.take(&hub.there())?;
             }
             Ok(None)

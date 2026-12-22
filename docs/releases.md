@@ -74,7 +74,7 @@ Select the exact filename above. Use a new directory for each download.
 ```sh
 set -eu
 repo=ashlrai/spool
-tag=v0.1.5
+tag=v0.1.7
 sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
 file="spool-$tag-aarch64-apple-darwin"
 bundle="spool-$tag.intoto.jsonl"
@@ -146,7 +146,7 @@ the next version must be newer. Set `pool` to the pool you use and stop
 all other active work before applying a change.
 
 ```sh
-tag=v0.1.5
+tag=v0.1.7
 pool=/absolute/path/to/pool.json
 spool upkeep self stage --kind cli --tag "$tag"
 spool --pool "$pool" upkeep self install --kind cli --tag "$tag"
@@ -270,7 +270,7 @@ the lockfiles and refresh missing caches from a trusted checkout before
 retrying. The installed copy and last successfully staged package stay in place.
 
 ```sh
-tag=v0.1.5
+tag=v0.1.7
 spool upkeep self build --kind desktop --tag "$tag"
 spool upkeep self status --kind desktop
 spool --pool "$pool" upkeep self install --kind desktop --tag "$tag" --source
@@ -351,7 +351,14 @@ It takes the next version, waits for the checks on `main`, tags the commit,
 builds every package and publishes the page. Run it again at any time: it
 carries on where it stopped, and does nothing when nothing changed. Give it a
 page of your own with `--notes FILE`. A Spool [improvement loop](improve.md)
-can run it after every merge. The steps below do the same by hand.
+can run it after every merge. `--every 24` keeps it to one release a day. The steps below do the same by hand.
+
+Changed how a release is built? Try your branch first. This builds and opens
+every package, and signs and releases nothing:
+
+```sh
+gh workflow run release.yml --ref YOUR_BRANCH
+```
 
 ## Prepare a draft
 

@@ -199,8 +199,10 @@ reply with a future reset can look current. Use
 `recommended_track` in `spool init --track`. A single primary returns
 `codex`, even for a weekly plan. A primary and secondary return
 `codex-dual`, including when one has zero remaining. Each window reports
-`remaining_bps`, `reset_at` and `duration_minutes` when known. A blocked
-account, expired reset or invalid reading gives no recommendation.
+`remaining_bps`, `reset_at` and `duration_minutes` when known. A plan that is
+used up shows which window has nothing left and when it comes back. An account
+blocked for another reason, an expired reset or an invalid reading gives no
+recommendation.
 Inventory cannot fund dispatch or feed `spool observe`.
 
 Generated Codex collectors use `--require-complete`. A new secondary window

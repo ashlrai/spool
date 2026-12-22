@@ -281,6 +281,7 @@ print(json.dumps(packet))
             ("inbox", {"revision": True}), ("inbox", {"revision": 0}),
             ("brief", {"query": "--agent operator"}), ("brief", {"query": "upper\nlower"}),
             ("inbox", {"pool": "PRIVATE"}), ("send", {"id": "x", "text": "PRIVATE", "to": "alice"}),
+            ("send", {"id": "x", "text": "PRIVATE", "to": "bob", "reply_to": "x"}),
             ("send", {"id": "x", "text": "PRIVATE", "to": "bob", "from": "operator"}),
             ("remember", {"id": "x", "text": "ok", "expect": "bad"}),
             ("remember", {"id": "x", "text": "•" * 1366}), ("remember", {"id": "x", "text": "\x00x"}),

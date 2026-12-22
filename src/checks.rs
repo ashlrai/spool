@@ -21,7 +21,7 @@ use std::{
 };
 
 pub(crate) const FILE: &str = "checks.json";
-const MONTH: u64 = 30 * 86_400;
+const DAY: u64 = 86_400;
 const NAME: &str = "{name}";
 
 #[derive(clap::Args)]
@@ -517,6 +517,18 @@ impl Room<'_> {
     }
 }
 
+/// Bytes of all files in a folder and below.
+fn weight(dir: &Path) -> u64 {
+    let items = fs::read_dir(dir).into_iter().flatten().flatten();
+    items
+        .map(|item| match item.metadata() {
+            Ok(m) if m.is_dir() => weight(&item.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
 /// A folder kept between runs, for a group that builds something first.
 pub(crate) struct Kept {
     pub(crate) dir: PathBuf,
@@ -538,6 +550,14 @@ impl Kept {
             };
             let dir = base.join(n.to_string());
             let list = base.join(format!("{n}.json"));
+            // A build tool adds files for every change and rarely takes any
+            // away. Grown to several times its first size, it starts again.
+            let (size, size_at) = (weight(&dir), dir.with_extension("size"));
+            match read::<u64>(&size_at) {
+                Ok(first) if size > 3 * first.max(1 << 30) => Self::remove(&dir)?,
+                Err(_) if size > 0 => save(&size_at, &size)?,
+                _ => {}
+            }
             fs::create_dir_all(&dir)?;
             let was: Files = if list.exists() {
                 read(&list)?
@@ -555,24 +575,31 @@ impl Kept {
         unreachable!()
     }
 
-    /// The locks of folders that were last laid out more than a week ago.
-    fn unused(memory: &Path) -> Result<Vec<PathBuf>> {
-        let mut found = Vec::new();
-        for group in fs::read_dir(memory.join("built")).into_iter().flatten() {
-            for item in fs::read_dir(group?.path())? {
-                let path = item?.path();
-                let list = path.with_extension("json");
-                let old = |p: &Path| {
-                    let at = p.metadata().and_then(|m| m.modified()).ok();
-                    let age = at.and_then(|at| at.elapsed().ok());
-                    age.is_some_and(|age| age.as_secs() > 7 * 86400)
-                };
-                if path.extension().is_some_and(|e| e == "lock") && old(&list) {
-                    found.push(path);
-                }
-            }
+    /// The folders that were last laid out more than two days ago.
+    fn unused(memory: &Path) -> Vec<PathBuf> {
+        let inside = |at: &Path| -> Vec<PathBuf> {
+            let items = fs::read_dir(at).into_iter().flatten().flatten();
+            items.map(|item| item.path()).collect()
+        };
+        let groups = inside(&memory.join("built"));
+        let mut found: Vec<_> = groups.iter().flat_map(|at| inside(at)).collect();
+        found.retain(|dir| {
+            // Without a list, it was interrupted.
+            let [list, lock] = ["json", "lock"].map(|of| dir.with_extension(of));
+            let last = if list.exists() { list } else { lock };
+            let at = last.metadata().and_then(|m| m.modified()).ok();
+            let age = at.and_then(|at| at.elapsed().ok()).unwrap_or_default();
+            dir.is_dir() && age.as_secs() > 2 * DAY
+        });
+        found
+    }
+
+    /// What is left when this is interrupted counts as nothing.
+    fn remove(dir: &Path) -> Result<()> {
+        for of in ["json", "size"] {
+            let _ = fs::remove_file(dir.with_extension(of));
         }
-        Ok(found)
+        Ok(fs::remove_dir_all(dir)?)
     }
 
     /// Hold these files, with the caller's own in place of some of them.
@@ -1026,17 +1053,23 @@ pub(crate) fn run_all(
     save(&habits_at, &habits.into_inner().expect("habits"))?;
     for item in fs::read_dir(memory.join("passed"))?.filter_map(|e| e.ok()) {
         let age = item.metadata()?.modified()?.elapsed().unwrap_or_default();
-        if age.as_secs() > MONTH {
+        if age.as_secs() > 30 * DAY {
             let _ = fs::remove_file(item.path());
         }
     }
-    // A kept build nobody has used for a week belongs to an older plan.
-    for lock_at in Kept::unused(memory)? {
-        let dir = lock_at.with_extension("");
-        if let Ok(_guard) = lock(&lock_at) {
-            fs::remove_dir_all(dir)?;
-            let _ = fs::remove_file(lock_at.with_extension("json"));
-            let _ = fs::remove_file(lock_at);
+    // A kept build nobody uses belongs to an older plan, or to a repository
+    // that is gone. In Spool's own folder, those of all others lie beside it.
+    let beside = memory.parent().filter(|at| at.ends_with("spool/checks"));
+    let memories = match beside {
+        Some(at) => fs::read_dir(at)?.flatten().map(|e| e.path()).collect(),
+        None => vec![memory.clone()],
+    };
+    for dir in memories.iter().flat_map(|at| Kept::unused(at)) {
+        // The lock stays. Another run may be about to take it.
+        if let Ok(_guard) = lock(&dir.with_extension("lock"))
+            && dir.exists()
+        {
+            Kept::remove(&dir)?;
         }
     }
     outcomes.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));

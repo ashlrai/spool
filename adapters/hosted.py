@@ -493,25 +493,27 @@ def reservation(args, data, meter_key, pool_key):
     state = directory(location(args.pool).parent)
     ledger = decode(read(state / "capacity.json"))
     now = int(time.time())
-    require(ledger["spent"][account] == 1, "reservation_required")
+    require(type(ledger["spent"][account]) is int and ledger["spent"][account] == 1, "reservation_required")
     for name, window in windows.items():
         usage = ledger["usage"][name]
         observation = usage["observation"]
         require(name not in ledger.get("unavailable", [])
-                and usage["window"] == window and 1 <= usage["used"] <= window["limit"]
+                and usage["window"] == window
+                and type(usage["used"]) is int and 1 <= usage["used"] <= window["limit"]
                 and 0 <= now - observation["observed_at"] < window["max_age_seconds"]
-                and now < observation["reset_at"] and observation["local_units"] >= 1
+                and now < observation["reset_at"]
+                and type(observation["local_units"]) is int and observation["local_units"] >= 1
                 and 0 <= now - observation["last_charge_at"] <= 120, "meter_required")
     matches = [(k, r) for k, r in ledger["pending"].items() if account in r["groups"]]
     require(len(matches) == 1, "reservation_required")
     run, pending = matches[0]
     require(NAME.fullmatch(run) and pending["role"] == "writer" and pending["groups"] == [account]
-            and pending["total_units"] == 1, "reservation_required")
+            and type(pending["total_units"]) is int and pending["total_units"] == 1, "reservation_required")
     folder = directory(directory(state / "runs") / run)
     record = decode(read(folder / "record.json"))
     start, end = record["events"][0], record["events"][-1]
     require(record["id"] == run and record["live"] is True and record["status"] == "running"
-            and record["action"] in allowed and record["units"] == 1
+            and record["action"] in allowed and type(record["units"]) is int and record["units"] == 1
             and start["event"] == "plan" and start["detail"]["all_in"] is True
             and start["detail"]["pool_sha256"] == record["pool_sha256"] == pool_key
             and end["event"] == "dispatch" and end["run"] == run
@@ -519,8 +521,10 @@ def reservation(args, data, meter_key, pool_key):
     event = end["detail"]
     require(event["family"] == "community-pace" and event["role"] == "writer"
             and event["step"] == pending["step"] and event["workers"] == [args.resource]
-            and event["units"] == 1 and event["groups"] == {args.resource: account}
+            and type(event["units"]) is int and event["units"] == 1
+            and event["groups"] == {args.resource: account}
             and event["worker_units"] == {args.resource: 1}
+            and type(event["worker_units"][args.resource]) is int
             and event["input_bytes"] == len(data) and event["request_sha256"] == sha(data),
             "dispatch_required")
 

@@ -217,8 +217,8 @@ def proof(packet, row, reply=False):
           and not row.get("files") and not row.get("attachments"))
     message = row.get("text")
     check(isinstance(message, str) and message.strip() and len(message.encode("utf8")) <= 4096)
-    stamp = row["ts"]
-    check(re.fullmatch(STAMP, stamp))
+    stamp = row.get("ts")
+    check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
     thread = None
     if reply:
         thread = packet.get("thread")
@@ -273,16 +273,16 @@ def reconcile(local, token, msg, digest, stamp, sender):
               "oldest": stamp, "inclusive": "true", "limit": 1}
     root = packet.get("thread")
     if root is None:
-        rows = api(token, "conversations.history", fields)["messages"]
+        rows = api(token, "conversations.history", fields).get("messages")
     else:
         # Thread replies normally do not appear on a channel's timeline.
         check(re.fullmatch(STAMP, root) and stamp != root)
         fields.update(ts=root, limit=2)
-        rows = api(token, "conversations.replies", fields)["messages"]
-        check(isinstance(rows, list) and len(rows) <= 2)
+        rows = api(token, "conversations.replies", fields).get("messages")
+        check(isinstance(rows, list) and len(rows) <= 2 and all(isinstance(row, dict) for row in rows))
         rows = [row for row in rows if row.get("ts") != root]
-    check(isinstance(rows, list) and len(rows) == 1
-          and rows[0]["ts"] == stamp and rows[0].get("user") == user)
+    check(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+          and rows[0].get("ts") == stamp and rows[0].get("user") == user)
     return local.call("deliver", msg, digest, proof(packet, rows[0]))
 
 
@@ -316,7 +316,7 @@ def receive(local, token, msg, after=None, replay=False):
         args.update(oldest=after, inclusive="false")
     connected(token, packet["workspace"], packet["target"])
     data = api(token, "conversations.replies", args)
-    rows = data["messages"]
+    rows = data.get("messages")
     check(isinstance(rows, list) and len(rows) <= 16)
     receipts = []
     for index, row in enumerate(rows):

@@ -1,5 +1,6 @@
 """A release states one version everywhere, and never the same one twice."""
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
 import sys
@@ -23,7 +24,7 @@ class PublishTests(unittest.TestCase):
             shutil.copy(publish.ROOT / name, self.root / name)
         self.now = publish.version(self.root)
         self.did, self.tags, self.head = [], {}, NEW
-        self.rows = []
+        self.rows, self.merges = [], []
 
     def test_one_version_is_written_everywhere(self):
         kept = {n: (self.root / n).read_text().splitlines() for n in publish.VERSIONED}
@@ -37,11 +38,13 @@ class PublishTests(unittest.TestCase):
     def draft(self, tag, draft=True):
         return dict(tag_name=tag, draft=draft, prerelease=False, body="Built.", assets=[{}] * publish.ASSETS)
 
-    def run_all(self, checks="success"):
+    def run_all(self, checks="success", every=0):
         def run(*argv, timeout=60):
             self.did.append(" ".join(argv))
             if argv[1] == "rev-parse":
                 return self.head
+            if argv[1] == "fetch" and self.merges:
+                self.head = self.merges.pop(0)
             if argv[1] == "commit":
                 self.head = "c" * 40
             if argv[1] == "ls-remote":
@@ -59,7 +62,7 @@ class PublishTests(unittest.TestCase):
 
         with patch.multiple(publish, ROOT=self.root, run=run, api=api, say=lambda _: None), \
                 patch.object(publish.subprocess, "run") as edit:
-            publish.publish(None)
+            publish.publish(None, every)
         return edit.call_args[0][0] if edit.called else None
 
     def test_a_new_version_is_checked_tagged_built_and_published(self):
@@ -69,6 +72,11 @@ class PublishTests(unittest.TestCase):
         order = [next(i for i, d in enumerate(self.did) if part in d)
                  for part in ("git tag", "git push", "gh workflow run")]
         self.assertEqual(order, sorted(order))
+
+    def test_a_merge_while_the_checks_run_is_taken_along(self):
+        self.merges = [NEW, OLD]
+        self.assertEqual(self.run_all()[3], f"v{self.now}")
+        self.assertEqual([d for d in self.did if "git tag" in d], [f"git tag -m Spool v{self.now} v{self.now} {OLD}"])
 
     def test_a_version_that_is_taken_moves_on(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
@@ -84,6 +92,13 @@ class PublishTests(unittest.TestCase):
         with self.assertRaisesRegex(publish.ReleaseError, "the checks on main ended with failure"):
             self.run_all("failure")
         self.assertFalse([d for d in self.did if "git tag" in d])
+
+    def test_a_young_release_is_not_followed_by_another_at_once(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        for hours, published in ((23, False), (25, True)):
+            out = datetime.now(timezone.utc) - timedelta(hours=hours)
+            self.rows[0]["published_at"] = out.strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.assertEqual(self.run_all(every=24) is not None, published)
 
     def test_a_finished_draft_is_only_published(self):
         self.rows, self.tags = [self.draft(f"v{self.now}")], {f"v{self.now}": NEW}

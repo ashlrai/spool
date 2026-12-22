@@ -306,6 +306,7 @@ fn supervise(command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> R
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
     use std::time::{Duration, Instant};
 
     fn run(script: &str, input: &[u8], timeout: u64, limit: usize) -> Result<Output> {
@@ -317,6 +318,23 @@ mod tests {
             limit,
             &[],
         )
+    }
+
+    #[test]
+    fn odd_replies_are_refused_or_read_as_they_are() {
+        let reply = json!({
+            "brief":"Fixed the é limit.","edits":{"src/a.rs":"fn a() {\n}\n","b":""},"tokens":12
+        });
+        crate::odd::each(vec![reply.to_string()], |raw| {
+            let Some(reply) = object::<crate::spec::Reply>(raw) else {
+                return false;
+            };
+            let mut plain: Value = serde_json::from_slice(raw).unwrap();
+            assert_eq!(plain["tokens"].take().as_u64(), reply.tokens);
+            plain.as_object_mut().unwrap().remove("tokens");
+            assert_eq!(plain, json!({"brief":reply.brief,"edits":reply.edits}));
+            true
+        });
     }
 
     #[test]

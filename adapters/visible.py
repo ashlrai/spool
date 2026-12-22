@@ -139,8 +139,9 @@ _TABLE = r"""
         if (!visible(table) || !table.tHead || table.tHead.rows.length !== 1) return false;
         const headers = Array.from(table.tHead.rows[0].cells);
         return headers.length === expected.length && headers.every((cell, i) =>
-            visible(cell) && (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
-                                                   : text(cell) === expected[i]));
+            visible(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
+            (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
+                                  : text(cell) === expected[i]));
     });
     if (tables.length !== 1) return '';
     const table = tables[0];

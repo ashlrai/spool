@@ -103,6 +103,18 @@ print(json.dumps(dict(version=1,observed_at=now,
                       windows={"codex-primary":dict(remaining_bps=10000,reset_at=now+3600)})))
 """
 
+REOPEN = """
+import json, os, subprocess, sys
+command = [ENGINE, *sys.argv[1:]]
+if command[1:] != ["community", "list"]:
+    os.execv(ENGINE, command)
+catalog = json.loads(subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout)
+for row in catalog["challenges"]:
+    if row["id"] == "alias-3":
+        row["status"] = "open"
+print(json.dumps(catalog))
+"""
+
 
 def pool(cmd):
     return {
@@ -237,13 +249,24 @@ class Fixture(unittest.TestCase):
             with self.assertRaises(hosted.Stop):
                 hosted.reservation(args, body + b"\n", meter_key, self.key)
             for diff in (dict(pending={}), dict(unavailable=[WINDOW]), dict(spent={GROUP: 0}),
+                         dict(spent={GROUP: True}),
                          dict(pending={run: pending, "another": pending}),
                          dict(pending={run: dict(pending, step=3)}),
+                         dict(pending={run: dict(pending, total_units=True)}),
+                         dict(usage={WINDOW: dict(usage, used=True)}),
                          *(dict(usage={WINDOW: dict(usage, observation=dict(observation, **item))})
                            for item in [dict(observed_at=NOW-301), dict(observed_at=NOW+1),
-                                        dict(last_charge_at=NOW-121), dict(local_units=0), dict(reset_at=NOW)])):
+                                        dict(last_charge_at=NOW-121), dict(local_units=0),
+                                        dict(local_units=True), dict(reset_at=NOW)])):
                 (self.state / "capacity.json").write_bytes(hosted.canonical(dict(ledger, **diff)))
                 with self.subTest(diff=diff), self.assertRaises(hosted.Stop):
+                    hosted.reservation(args, body, meter_key, self.key)
+            (self.state / "capacity.json").write_bytes(hosted.canonical(ledger))
+            for bad in (dict(record, units=True),
+                        dict(record, events=[start, dict(event, detail=dict(event["detail"], units=True))]),
+                        dict(record, events=[start, dict(event, detail=dict(event["detail"], worker_units={RESOURCE: True}))])):
+                (folder / "record.json").write_bytes(hosted.canonical(bad))
+                with self.subTest(bad=bad), self.assertRaises(hosted.Stop):
                     hosted.reservation(args, body, meter_key, self.key)
 
     def test_scope_fails_closed(self):
@@ -380,10 +403,15 @@ class Process(unittest.TestCase):
 
     def exercise(self, interrupt):
         engine = str(Path(ENGINE).resolve(strict=True))
+        # Every public case can be covered by now. The stand-in reopens one in
+        # the list and leaves the rest to the real engine.
+        reopened = self.bin / "spool"
+        reopened.write_text(f"#!{sys.executable} -I\nENGINE = {engine!r}\n" + REOPEN)
+        reopened.chmod(0o700)
         task = self.root / "mission"
         draft = self.root / "private-hosted.json"
         setup = [engine, "--pool", draft]
-        args = ["--pool", str(self.pool), "--spool", engine, "--resource", RESOURCE, "--window", WINDOW,
+        args = ["--pool", str(self.pool), "--spool", str(reopened), "--resource", RESOURCE, "--window", WINDOW,
                 "--challenge", "alias-3", "--model", MODEL, "--environment", ENV]
         cfg = pool(["pending"])
         for k in ("resources", "groups", "actions"):
@@ -420,7 +448,10 @@ class Process(unittest.TestCase):
         self.assertFalse((self.bin / "calls").exists())
         if interrupt:
             (self.bin / "fail").touch()
-        self.invoke(setup + ["community", "prepare", "alias-3", task, "--resource", RESOURCE, "--budget", "1"])
+        self.invoke(setup + ["community", "prepare", "alias-3", task, "--practice", "--budget", "1"])
+        mission = json.loads((task / "mission.json").read_bytes())
+        mission["allow_resources"] = [RESOURCE]
+        (task / "mission.json").write_bytes(hosted.canonical(mission))
         run = setup + ["run", task / "mission.json", "--live", "--all-in", "--refresh", "--id", "proof"]
         ret = self.invoke(run, ok=not interrupt)
         ledger = json.loads((self.root / ".spool/capacity.json").read_bytes())

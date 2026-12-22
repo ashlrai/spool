@@ -10,7 +10,6 @@
 mod ship;
 use super::*;
 use crate::{checks, store::Record, transport};
-use anyhow::bail;
 use std::{
     collections::BTreeSet,
     time::{Duration, Instant},
@@ -469,7 +468,8 @@ impl Tree {
         self.take(String::from_utf8(base.stdout)?.trim())
     }
 
-    /// Add another line of work to the branch, or fail and leave it as it was.
+    /// Add another line of work to the branch. It moves once, to a commit that
+    /// passed its checks, and keeps its history, so it can always be pushed.
     fn take(&self, base: &str) -> Result<()> {
         let within = |a: &str, b: &str| {
             Ok::<_, anyhow::Error>(
@@ -480,28 +480,72 @@ impl Tree {
         if within(base, "HEAD")? {
             return Ok(());
         }
-        if within("HEAD", base)? {
-            self.text(&["reset", "--hard", base])?;
-        } else if !self
-            .git(
-                &[
-                    "merge",
-                    "--no-edit",
-                    "-m",
-                    "Merge the project's latest commits",
-                    base,
-                ],
-                &[],
-            )?
+        let to = match within("HEAD", base)? {
+            true => Ok(base.to_owned()),
+            false => self.join(base),
+        };
+        // Also ends a merge that was only tried.
+        self.text(&["reset", "--hard", "HEAD"])?;
+        self.text(&["reset", "--hard", &to?])?;
+        Ok(())
+    }
+
+    /// Both lines of work as one commit. Where they do not go together, the
+    /// changes here are put on top of `base` one by one, and those that no
+    /// longer fit or break a check there are left out.
+    fn join(&self, base: &str) -> Result<String> {
+        let head = self.head()?;
+        let commit = |tree: &str, note: &str| {
+            let message = format!("Merge the project's latest commits\n\n{note}");
+            let args = ["commit-tree", tree, "-p", &head, "-p", base, "-F", "-"];
+            let made = self.git(&args, message.as_bytes())?;
+            ensure!(made.success, "cannot commit the merge");
+            Ok::<_, anyhow::Error>(String::from_utf8(made.stdout)?.trim().to_owned())
+        };
+        if self
+            .git(&["merge", "--no-commit", "--no-ff", base], &[])?
             .success
         {
-            self.git(&["merge", "--abort"], &[])?;
-            bail!(
-                "`{}` conflicts with your latest commits. Merge it, or delete it to start over",
-                self.branch
-            );
+            let both = commit(&self.text(&["write-tree"])?, "")?;
+            if self.failing(&both)?.is_empty() {
+                return Ok(both);
+            }
         }
-        Ok(())
+        let failing = self.failing(base)?;
+        ensure!(
+            failing.is_empty(),
+            "the project's latest commits fail its own checks: {}",
+            failing.join(", ")
+        );
+        let range = format!("{base}..{head}");
+        let left = self.left_out(&range)?;
+        let mut tree = self.text(&["rev-parse", &format!("{base}^{{tree}}")])?;
+        let mut note = String::new();
+        let own = self.text(&["rev-list", "--reverse", "--no-merges", &range])?;
+        for change in own.lines().filter(|c| !left.contains(c)) {
+            self.text(&["read-tree", "--reset", "-u", &tree])?;
+            let patch = self.git(&["diff-tree", "-p", "--binary", change], &[])?;
+            if self.apply(&patch.stdout)? {
+                let next = self.text(&["write-tree"])?;
+                if self.failing(&commit(&next, "")?)?.is_empty() {
+                    tree = next;
+                    continue;
+                }
+            }
+            note.push_str(&format!("Left-out: {change}\n"));
+        }
+        commit(&tree, &note)
+    }
+
+    /// The commits that merges in this range left out.
+    fn left_out(&self, range: &str) -> Result<String> {
+        let trailer = "--format=%(trailers:key=Left-out,valueonly)";
+        self.text(&["log", "--merges", trailer, range])
+    }
+
+    fn apply(&self, patch: &[u8]) -> Result<bool> {
+        let args = ["apply", "--3way", "--index", "--whitespace=nowarn", "-"];
+        Ok(self.git(&args, patch)?.success)
     }
 
     fn head(&self) -> Result<String> {
@@ -532,11 +576,7 @@ impl Tree {
     fn land(&self, patch: &[u8], message: &str) -> Result<Landing> {
         let head = self.head()?;
         let outcome = (|| {
-            let applied = self.git(
-                &["apply", "--3way", "--index", "--whitespace=nowarn", "-"],
-                patch,
-            )?;
-            if !applied.success {
+            if !self.apply(patch)? {
                 return Ok(Landing::Overtaken);
             }
             let tree = self.text(&["write-tree"])?;
@@ -1253,7 +1293,16 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let mut notes: Vec<_> = fs::read_dir(item.path())?.filter_map(|e| e.ok()).collect();
             notes.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
             for note in notes {
-                let (area, text): (String, String) = read(&note.path())?;
+                let (area, text): (String, String) = match read(&note.path()) {
+                    Ok(idea) => idea,
+                    Err(err) => {
+                        eprintln!(
+                            "skipping an unreadable idea in {}; fix or delete it: {err}",
+                            note.path().display()
+                        );
+                        continue;
+                    }
+                };
                 if p.program.area(&area).is_some() {
                     let ideas = &mut p.progress.areas.entry(area).or_default().ideas;
                     ideas.insert(0, Idea { text, judge: false });
@@ -1270,6 +1319,13 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         moved |= p.land()?;
         moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
+        // What the latest merges left out has not landed after all.
+        let left = p.tree.left_out("-9")?;
+        for change in &mut p.progress.log {
+            if change.commit.as_ref().is_some_and(|c| left.contains(c)) {
+                change.state = State::Overtaken;
+            }
+        }
         let extra = p.progress.log.len().saturating_sub(LOG);
         if extra > 0 && p.progress.log[..extra].iter().all(|c| !c.state.open()) {
             p.progress.log.drain(..extra);

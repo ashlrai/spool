@@ -23,7 +23,9 @@ seen = dict(argv=argv, said=said, cwd=os.getcwd(), env=dict(os.environ), remotes
 pathlib.Path(os.environ["HOME"], "seen.json").write_text(json.dumps(seen))
 exec(said.split("DO:", 1)[1].split("END", 1)[0])
 text = "Fixed the sum. Ran the tests."
-usage = dict(input_tokens=5, output_tokens=2)
+# Claude counts what came from its cache apart. The others include it.
+usage = dict(input_tokens=1, cache_creation_input_tokens=1, cache_read_input_tokens=3) if name == "claude" else dict(input_tokens=5, cached_input_tokens=3)
+usage["output_tokens"] = 2
 for event in [
     dict(type="item.completed", item=dict(type="agent_message", text=text)), dict(type="turn.failed" if "FAIL" in said else "turn.completed", usage=usage),
 ] if name == "codex" else [dict(type="result", subtype="success", is_error="FAIL" in said, result=text, usage=usage)]:

@@ -222,4 +222,23 @@ mod tests {
             assert_eq!(refused(&head), status, "{head}");
         }
     }
+
+    #[test]
+    fn odd_requests_are_refused_or_stay_within_limits() {
+        let get = "GET /api/state?x=1 HTTP/1.1\r\nHost: 127.0.0.1:7777\r\nAuthorization: Bearer abc\r\n\
+                   Tailscale-User-Login: me@example.com\r\nX-Forwarded-For: 192.0.2.1\r\nAccept: */*";
+        let post = "POST /api/note HTTP/1.1\r\nHost: a.ts.net\r\nOrigin: https://a.ts.net\r\n\
+                    Content-Type: application/json; charset=utf-8\r\nContent-Length: 12";
+        crate::odd::each(vec![get.into(), post.into()], |head| {
+            let Ok((request, length)) = parse(head) else {
+                return false;
+            };
+            assert_eq!(request.post, head.starts_with(b"POST /"));
+            assert!(request.path.starts_with('/') && request.path.len() <= 160);
+            assert!(!request.path.contains(['?', ' ']));
+            assert!(length <= if request.post { MAX_BODY } else { 0 });
+            assert!(request.body.is_empty());
+            true
+        });
+    }
 }

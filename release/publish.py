@@ -5,6 +5,7 @@ when everything on main is already released.
 """
 
 import argparse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
 import subprocess
@@ -93,16 +94,21 @@ def notes(tag, before, given):
     return words
 
 
-def publish(given):
-    run("git", "fetch", "--quiet", "--tags", "origin", "main", timeout=300)
-    head = run("git", "rev-parse", "origin/main")
-    require(run("git", "rev-parse", "HEAD") == head, "Run this in a checkout of the newest main.")
+def publish(given, every=0):
     require(not run("git", "status", "--porcelain", "--untracked-files=no"), "Commit or undo your changes first.")
+    run("git", "fetch", "--quiet", "--tags", "origin", "main", timeout=300)
+    run("git", "merge", "--quiet", "--ff-only", "origin/main")
+    head = run("git", "rev-parse", "origin/main")
+    require(run("git", "rev-parse", "HEAD") == head, "Push your own commits first.")
     known = {r["tag_name"]: r for r in releases()}
     public = [r["tag_name"] for r in releases() if not r["draft"] and not r["prerelease"]]
     before = public[0] if public else None
     if before and tagged(before) == head:
         return say(f"{before} is already released, and nothing changed since.")
+    if before and every:
+        out = datetime.strptime(known[before]["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) < out + timedelta(hours=every):
+            return say(f"{before} is less than {every} hours old. What came since waits for the next one.")
     tag = "v" + version(ROOT)
     release = known.get(tag)
     at = tagged(tag)
@@ -121,6 +127,10 @@ def publish(given):
     if not release:
         wait("the checks on main", lambda: newest("ci.yml", head, "push"), 90)
         if not at:
+            run("git", "fetch", "--quiet", "origin", "main", timeout=300)
+            if run("git", "rev-parse", "origin/main") != head:
+                # GitHub builds the newest commit there. Take along what came in.
+                return publish(given)
             run("git", "tag", "-m", f"Spool {tag}", tag, head)
             run("git", "push", "--quiet", "origin", f"refs/tags/{tag}", timeout=300)
         begun = newest("release.yml", head, "workflow_dispatch")
@@ -147,9 +157,10 @@ def publish(given):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--notes", metavar="FILE", help="Markdown to lead the release page with")
+    parser.add_argument("--every", metavar="HOURS", type=int, default=0, help="Do nothing if the last one is younger")
     options = parser.parse_args()
     try:
-        publish(options.notes)
+        publish(options.notes, options.every)
     except ReleaseError as error:
         sys.exit(f"Release stopped. {error}")
     except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:

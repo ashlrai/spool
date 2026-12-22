@@ -439,3 +439,37 @@ fn caps_resource_rows_without_losing_overall_counts() {
     assert_eq!(r["workload"]["calls"], 1025);
     assert_eq!(r["workers"].as_object().unwrap().len(), 1024);
 }
+
+#[test]
+fn handoff_credits_named_original_writer_over_prior_writer() {
+    let p = Fleet::new();
+    let id = "named_handoff";
+    let events = vec![
+        (
+            "dispatch",
+            json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+        ),
+        ("reply", json!({"step":1,"role":"writer","worker":"a"})),
+        ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
+        ("check", json!({"step":1,"changed":false,"passed":false})),
+        (
+            "handoff",
+            json!({"step":2,"original_writer":"x","writer":"b"}),
+        ),
+        (
+            "dispatch",
+            json!({"step":2,"role":"writer","workers":["b"],"units":4}),
+        ),
+        ("reply", json!({"step":2,"role":"writer","worker":"b"})),
+        ("joined", json!({"step":2,"role":"writer","elapsed_ms":20})),
+        (
+            "check",
+            json!({"step":2,"changed":true,"passed":true,"snapshot_sha256":"2".repeat(64)}),
+        ),
+    ];
+    p.save(id, &record(id, &p.current, p.now, events));
+    let r = p.analytics(&[]);
+    assert_eq!(r["workers"]["a"]["handoffs_out"], 0);
+    assert_eq!(r["workers"]["x"]["handoffs_out"], 1);
+    assert_eq!(r["workers"]["b"]["handoffs_in"], 1);
+}
