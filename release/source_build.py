@@ -210,6 +210,12 @@ class SourceBuild:
                 except subprocess.TimeoutExpired:
                     os.killpg(child.pid, signal.SIGKILL)
                     raise SourceError("source_build_timeout")
+                except BaseException:
+                    # Ctrl-C does not reach a child in its own session.
+                    if child.poll() is None:
+                        os.killpg(child.pid, signal.SIGKILL)
+                        child.wait()
+                    raise
         except OSError as error:
             raise SourceError(reason) from error
 
