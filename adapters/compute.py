@@ -138,8 +138,11 @@ def linux_memory(raw):
     values = {}
     for line in raw.splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[-1] == "kB" and parts[1].isdigit():
+        if len(parts) == 3 and parts[0] in ("MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:") \
+                and parts[-1] == "kB" and parts[1].isdigit():
             values[parts[0].rstrip(":")] = int(parts[1]) * 1024
+            if len(values) == 4:
+                break
     total = values.get("SwapTotal")
     free = values.get("SwapFree")
     used = total - free if total is not None and free is not None and free <= total else None

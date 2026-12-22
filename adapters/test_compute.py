@@ -275,6 +275,22 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(host.snapshot(), ((6, 4), 16384, 49152))
         self.assertEqual(visited, ["nr_free_pages 9", "pswpin 4", "pswpout 12"] * 2)
 
+    def test_linux_memory_stops_reading_meminfo_after_the_four_values_it_needs(self):
+        visited = []
+
+        class Lines(str):
+            def splitlines(self):
+                for line in str.splitlines(self):
+                    visited.append(line)
+                    yield line
+
+        needed = ["MemTotal: 10 kB", "MemFree: 1 kB", "MemAvailable: 6 kB", "SwapTotal: 4 kB", "SwapFree: 1 kB"]
+        raw = Lines("\n".join(needed + ["Slab: 3 kB"] * 100))
+        for _ in range(2):
+            self.assertEqual(m.linux_memory(raw), dict(ram_total_bytes=10240, ram_available_bytes=6144,
+                                                       swap_total_bytes=4096, swap_used_bytes=3072))
+        self.assertEqual(visited, needed * 2)
+
     def test_linux_missing_data_stays_unknown_and_zero_swap_is_distinct(self):
         short = m.linux_memory("MemTotal: 10 kB\nMemFree: 1 kB\nSwapFree: 0 kB")
         self.assertIsNone(short["ram_available_bytes"])
