@@ -330,6 +330,60 @@ fn a_second_try_uses_the_build_that_is_there() {
 }
 
 #[test]
+fn a_group_uses_what_another_one_built_and_sees_only_its_own_files() {
+    let repo = Repo::new(
+        json!([{"id":"own","each":"{name}.test","run":["sh","{name}.test"],"keep":["out"],
+            "first":["sh","-c","mkdir -p out; cat main.in > out/built; echo x >> BUILDS"],
+            "needs":["*.in","*.test"]},
+            {"id":"use","each":"{name}.use","run":["sh","{name}.use"],"needs":["*.use"],"from":"own"}]),
+        &[("main.in", "1\n"), ("a.test", "cat out/built")],
+    );
+    let builds = repo.0.path().join("builds");
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    repo.write(
+        "checks.json",
+        &plan.replace("BUILDS", builds.to_str().unwrap()),
+    );
+    repo.write("a.use", "test \"$(cat out/built)\" = 1");
+    repo.write("b.use", "! test -e main.in && ! test -e a.test");
+    let run = |args: &[&str]| {
+        fs::write(&builds, "").unwrap();
+        let (ok, said) = repo.check(args);
+        let built = fs::read_to_string(&builds).unwrap().len() / 2;
+        (ok, said["ran"].as_u64().unwrap(), built)
+    };
+    // Both groups with one build. Alone, only what was asked for runs.
+    assert_eq!(run(&[]), (true, 3, 1));
+    assert_eq!(run(&["--all", "--only", "use"]), (true, 2, 1));
+    assert_eq!(run(&["--all", "--only", "use/b"]), (true, 1, 1));
+    // A test of the other group says nothing about these.
+    repo.write("a.test", "cat out/built out/built");
+    assert_eq!(run(&[]), (true, 1, 1));
+    // What is built does.
+    repo.write("main.in", "2\n");
+    assert_eq!(run(&[]), (false, 3, 1));
+}
+
+#[test]
+fn only_a_build_can_be_used_by_another_group() {
+    let group = |id| json!({"id":id,"run":["true"],"needs":["*"]});
+    for (field, value) in [("keep", json!(["out"])), ("from", json!("gone"))] {
+        let mut other = group("other");
+        other["from"] = json!("plain");
+        other[field] = value;
+        let repo = Repo::new(json!([group("plain"), other]), &[]);
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .arg("check")
+            .current_dir(repo.root())
+            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains("group other needs a group"));
+    }
+}
+
+#[test]
 fn a_build_can_be_asked_for_by_itself() {
     let repo = Repo::new(
         json!([{"id":"b","each":"{name}.test","run":["false"],"needs":["*.test"],
