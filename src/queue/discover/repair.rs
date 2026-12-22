@@ -53,9 +53,12 @@ impl Options {
         let root = self.root.canonicalize().context("invalid repair root")?;
         let mut resources = BTreeSet::new();
         for key in &self.resource {
-            ensure!(resources.insert(key), "duplicate repair resource");
-            let r = pool.resources.get(key).context("unknown repair resource")?;
-            ensure!(!r.disabled, "disabled repair resource");
+            ensure!(resources.insert(key), "duplicate repair resource {key:?}");
+            let r = pool
+                .resources
+                .get(key)
+                .with_context(|| format!("unknown repair resource {key:?}"))?;
+            ensure!(!r.disabled, "disabled repair resource {key:?}");
         }
         let least = pool
             .actions
