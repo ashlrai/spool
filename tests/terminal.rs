@@ -444,6 +444,50 @@ fn runs_that_are_too_large_use_nothing_of_the_scan_limit() {
 }
 
 #[test]
+fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let mut folders = vec![dir.path().to_path_buf()];
+    let mut runs = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            }
+        }
+        if folder.ends_with("runs") {
+            runs.push(folder);
+        }
+    }
+    assert!(!runs.is_empty(), "the demo made no runs");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let events = json!([
+        {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}},
+        {"event":"worker_stopped","at":at,
+            "detail":{"step":1,"worker":"a","elapsed_ms":0,"stage":"deadline"}},
+    ]);
+    let record = json!({
+        "id":"q-slow","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+        "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
+    });
+    for folder in runs {
+        let slow = folder.join("q-slow");
+        fs::create_dir_all(&slow).unwrap();
+        fs::write(slow.join("record.json"), record.to_string()).unwrap();
+    }
+    let args = ["--pool", "demo/pool.json", "activity"];
+    let (code, shown) = run(dir.path(), true, &args);
+    assert_eq!(code, 0, "{shown}");
+    let told = "a: it ran out of time (see spool status q-slow)";
+    assert!(shown.contains(told), "{shown}");
+}
+
+#[test]
 fn a_closed_error_stream_still_returns_the_error_code() {
     let dir = tempfile::tempdir().unwrap();
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
