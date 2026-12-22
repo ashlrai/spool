@@ -43,6 +43,8 @@ pub struct View {
 pub struct Look {
     /// When the queue was read last, by the window or for the item.
     pub asked: Instant,
+    /// Whether that was for the item, because no window asks.
+    pub alone: bool,
     /// The agents as the last live check found them. A plain report leaves
     /// that out, and the window remembers it for a while too.
     pub checked: Value,
@@ -52,6 +54,7 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             asked: Instant::now(),
+            alone: false,
             checked: Value::Null,
             view: only("No factory is open"),
         }
@@ -315,6 +318,7 @@ impl Bridge {
                 let _ = self.handle(&ws.token, Request::Snapshot { refresh: false });
             }
             look = self.look.lock().unwrap();
+            look.alone = true;
             if selected.is_err() {
                 look.view = only(LOST);
             }
@@ -343,6 +347,14 @@ impl Bridge {
         if let Some(item) = self.item.get() {
             item.unpark();
         }
+    }
+
+    /// Whether the readings go stale unless somebody else asks for them. A
+    /// visible window does, and so does a shift.
+    #[allow(dead_code)] // The desktop_test harness has no supervisor.
+    pub fn unattended(&self) -> bool {
+        let alone = self.look.lock().unwrap().alone;
+        alone && self.menu_bar() && self.worker.try_lock().is_ok()
     }
 
     /// Whether the person wants the item. A file of its own keeps the choice,

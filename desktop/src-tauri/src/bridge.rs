@@ -1184,7 +1184,10 @@ impl Bridge {
                     args.extend(["--refresh", "--live"]);
                     ws.rolling(&mut args);
                 }
-                self.look.lock().unwrap().asked = Instant::now();
+                {
+                    let mut look = self.look.lock().unwrap();
+                    (look.asked, look.alone) = (Instant::now(), false);
+                }
                 let report = call(&args);
                 self.tell(&report, refresh, ws.access.trusted);
                 report

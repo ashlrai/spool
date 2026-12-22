@@ -1210,6 +1210,7 @@ fn the_menu_bar_lives_on_what_the_window_reads_and_reads_only_without_it() -> Re
     let started = Instant::now();
     thread::park_timeout(Duration::from_secs(60));
     assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(!app.unattended());
     // No engine answers now, so this is what the window read.
     let engine = std::mem::replace(&mut app.engine, Engine(root.path().join("gone")));
     assert_eq!(line(&app), "Nothing is running");
@@ -1218,11 +1219,17 @@ fn the_menu_bar_lives_on_what_the_window_reads_and_reads_only_without_it() -> Re
     app.engine = engine;
     later(&app);
     assert_eq!(line(&app), "Nothing is running");
+    // Nobody else keeps the readings current now, except a shift.
+    assert!(app.unattended());
+    let shift = app.worker.lock().unwrap();
+    assert!(!app.unattended());
+    drop(shift);
 
     // Turned off, it reads nothing.
     app.handle("", Request::MenuBar { on: Some(false) })?;
     later(&app);
     assert_eq!(app.glance(), None);
+    assert!(!app.unattended());
     assert!(app.look.lock().unwrap().asked.elapsed() >= glance::EVERY);
     app.handle("", Request::MenuBar { on: Some(true) })?;
     // Facts of a pool that changed since the person chose it are not shown.

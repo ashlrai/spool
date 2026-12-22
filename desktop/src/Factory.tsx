@@ -9,11 +9,12 @@ import type { Draft, Setup, StarterProvider } from './types'
 function toggle<T>(list:T[],item:T){return list.includes(item)?list.filter(x=>x!==item):[...list,item]}
 
 const mac=navigator.platform.toLowerCase().includes('mac')
+const bar=mac?'menu bar':'system tray'
 /** It belongs to the app and not to a factory, so it changes at once. */
 function MenuBar({app:{call,report}}:{app:App}){
   const [on,setOn]=useState<boolean>()
   useEffect(()=>{call<boolean>({op:'menuBar'}).then(setOn,()=>undefined)},[call])
-  return <CheckRow title={'Show Spool in the '+(mac?'menu bar':'system tray')} checked={!!on} disabled={on===undefined}
+  return <CheckRow title={'Show Spool in the '+bar} checked={!!on} disabled={on===undefined}
     onChange={on=>void call<boolean>({op:'menuBar',on}).then(setOn,report)}
     detail={'See what runs and what needs you without this window.'+(mac?' Closing the window then keeps Spool open.':'')+' Changes at once, for every factory.'}/>
 }
@@ -47,7 +48,7 @@ export function Settings({app}:{app:App}){
           detail="After two matching checks, use a free weekly reset when exhausted or in its final 30 minutes. Never buys credits."/>
       </>}
       <CheckRow title="Keep readings current" checked={trusted&&autoRefresh} disabled={!trusted} onChange={setAuto}
-        detail="Run configured read-only probes and collectors every minute while the desktop is visible."/>
+        detail={`Run configured read-only probes and collectors every minute while this window is visible, or closed with Spool in the ${bar}.`}/>
       {ws.grokBinding&&<p>{trusted?'Manage the separate Grok monitor in Usage → Grok.':'Saving will also stop Grok monitoring.'}</p>}
       {(ws.grantBindings?.anthropic||ws.grantBindings?.openai)&&<p>{trusted?'Manage API credit monitoring by provider in Usage → Grants.':'Saving will also stop API credit monitoring.'}</p>}
       {trusted&&allIn&&supported.length>0&&<section className="formSection">

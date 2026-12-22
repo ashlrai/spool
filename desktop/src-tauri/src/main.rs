@@ -25,6 +25,7 @@ enum Monitor {
     #[cfg(target_os = "macos")]
     BrowserUsage,
     Maintenance,
+    Readings,
 }
 fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
     let owner = Arc::downgrade(app);
@@ -34,6 +35,7 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
         #[cfg(target_os = "macos")]
         Monitor::BrowserUsage => ("spool-browser-usage", 60),
         Monitor::Maintenance => ("spool-upkeep", 60),
+        Monitor::Readings => ("spool-readings", 60),
     };
     std::thread::Builder::new()
         .name(name.into())
@@ -46,6 +48,9 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
                     let op = match monitor {
                         Monitor::Maintenance if ws.maintenance.is_some() => {
                             Some(Request::Maintain { if_due: true })
+                        }
+                        Monitor::Readings if ws.access.auto_refresh && app.unattended() => {
+                            Some(Request::Snapshot { refresh: true })
                         }
                         Monitor::Compute if ws.access.monitor_compute => {
                             Some(Request::Compute { refresh: true })
@@ -137,6 +142,7 @@ fn main() {
             let bridge = Arc::new(Bridge::new(engine::Engine::bundled()?, data, default_pool));
             observe(&bridge, Monitor::Compute)?;
             observe(&bridge, Monitor::Maintenance)?;
+            observe(&bridge, Monitor::Readings)?;
             observe(&bridge, Monitor::Offers)?;
             #[cfg(target_os = "macos")]
             observe(&bridge, Monitor::BrowserUsage)?;

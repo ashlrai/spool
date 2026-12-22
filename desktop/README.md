@@ -103,8 +103,9 @@ what runs, what needs you and what is left of each plan. Choose a line to
 open its place in the window. In a pool you trust, you can also pause new work.
 
 The item uses what the window has read. While the window is closed it reads
-the same report itself, about every five seconds. It runs no probes and no
-usage collectors, so a plan can then be without a current reading.
+the same report itself, about every five seconds. With **Keep readings current**
+on, Spool goes on checking agents and plans every minute. Without it, a plan can
+then be without a current reading.
 
 On a Mac, closing the window leaves Spool in the menu bar. Quit with `Cmd+Q`
 or in the menu. If a shift runs, Spool first says what stops. The shift itself
