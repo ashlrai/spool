@@ -167,17 +167,18 @@ pub(crate) fn record(
             };
             // Its first line is sent at once, so that is when its clock started
             // on ours. Another computer's own time would not help.
-            let shift = *shift.get_or_insert_with(|| {
+            let offset = shift.unwrap_or_else(|| {
                 let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
                 now.saturating_sub(step.end.unwrap_or(step.at))
             });
             let over = step.n > MAX_STEPS;
             let Some(row) = step
-                .clean(shift, &secrets)
+                .clean(offset, &secrets)
                 .and_then(|s| serde_json::to_string(&s).ok())
             else {
                 continue;
             };
+            shift = Some(offset);
             if left == 0 {
                 continue;
             }

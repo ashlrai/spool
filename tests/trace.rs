@@ -277,6 +277,21 @@ fn a_step_that_lasts_longer_than_any_call_is_not_kept() {
 }
 
 #[test]
+fn a_dropped_first_step_does_not_set_the_clock() {
+    let f = Factory::new();
+    f.steps(&[
+        json!("sleep 0.3"),
+        json!({"n":1,"kind":"editing","at":500,"end":400}),
+        step(2, "thinking", 0, 10, json!({})),
+    ]);
+    f.work("app", "one");
+    let steps = f.call("one")["steps"].clone();
+    let steps = steps.as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert!(steps[0]["at"].as_u64().unwrap() >= 150, "{steps:?}");
+}
+
+#[test]
 fn a_name_that_reorders_text_is_not_kept() {
     let f = Factory::new();
     f.steps(&[
