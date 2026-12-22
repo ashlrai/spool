@@ -662,6 +662,42 @@ fn a_fresh_measurement_taken_before_the_link_replaces_the_report() {
 }
 
 #[test]
+fn a_refused_measurement_says_how_to_get_a_usable_one() {
+    let s = Workspace::new();
+    let sample = json!({"version":1,"platform":"linux","observed_at":now(),"sample_ms":100,"cpu_threads":8,
+        "cpu_busy_bps":1,"ram_total_bytes":8192,"pressure":"normal","memory_pressure":"normal",
+        "disk_free_bytes":128,"disk_total_bytes":256});
+    let file = s.0.path().join("sample.json");
+    for (field, n, message) in [
+        (
+            "observed_at",
+            now() - 3600,
+            "stale computer receipt, run adapters/compute.py there again",
+        ),
+        (
+            "cpu_busy_bps",
+            10001,
+            "invalid computer receipt, pass on what adapters/compute.py prints",
+        ),
+    ] {
+        let mut bad = sample.clone();
+        bad[field] = json!(n);
+        fs::write(&file, bad.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(s.0.path())
+            .args(["bus", "device", "--agent", "assistant", "--measurement"])
+            .stdin(fs::File::open(&file).unwrap())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(message), "{stderr}");
+    }
+    assert_eq!(s.ok("bus status")["devices"], json!([]));
+}
+
+#[test]
 fn a_later_operating_system_report_keeps_the_hardware_sample() {
     let s = Workspace::new();
     s.ok("bus device --agent assistant --hosted linux");
