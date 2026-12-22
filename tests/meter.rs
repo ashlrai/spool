@@ -219,6 +219,23 @@ fn a_scoped_refresh_checks_every_selector_before_starting_any_collector() {
 }
 
 #[test]
+fn an_unknown_collector_error_names_it_and_the_available_ones() {
+    let f = Fixture::new();
+    f.usage(); // Writes pool.json.
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--refresh", "--collector", "misspelled"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for text in ["misspelled", "[provider]", "pool.json"] {
+        assert!(stderr.contains(text), "{stderr}");
+    }
+    assert!(!f.dir.path().join("polls").exists());
+}
+
+#[test]
 fn recovery_requires_a_collector_and_only_subscription_consumers() {
     let mut f = Fixture::new();
     let check = |id| ["usage", "--refresh", "--recover-window", id];
