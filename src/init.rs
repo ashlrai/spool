@@ -679,7 +679,7 @@ pub fn init(options: Options) -> Result<Value> {
                 && follow_models
                 && crate::providers::public_id(uid)
                 && parts().next() != Some("swe")
-                && !matches!(parts().next_back(), Some("auto" | "latest" | "default")),
+                && parts().all(|part| !matches!(part, "auto" | "latest" | "default")),
             "pin one non-SWE Devin preview UID with --follow-models"
         );
     }
