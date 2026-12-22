@@ -41,7 +41,7 @@ FIELDS = {
     "query": dict(type="string", maxLength=128, pattern=QUERY, description="Up to 12 public search terms."),
     "id": dict(type="string", pattern=KEY),
     "to": dict(type="string", pattern=KEY, description="Team ID of another member."),
-    "reply_to": dict(type="string", pattern=KEY),
+    "reply_to": dict(type="string", pattern=KEY, description="ID of the handoff being answered, never this call's own id."),
     "text": dict(type="string", minLength=1, maxLength=4096, description="Plain text up to 4096 UTF-8 bytes."),
     "expect": dict(type="string", pattern=DIGEST, description="Required prior content SHA-256 for an edit."),
 }

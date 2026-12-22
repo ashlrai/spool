@@ -323,6 +323,16 @@ print(json.dumps(packet))
         self.assertIn("another member", send["inputSchema"]["properties"]["to"]["description"])
         self.native.call.assert_not_called()
 
+    def test_refused_self_reply_points_to_the_published_rule(self):
+        self.native.contribute = True
+        listing, refused = self.exchange(request(1, "tools/list"),
+                                         call(2, "send", id="x", to="bob", reply_to="x", text="hi"))
+        self.assertTrue(refused["result"]["isError"])
+        self.assertIn("descriptions", refused["result"]["content"][0]["text"])
+        [send] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_send"]
+        self.assertIn("never this call's own id", send["inputSchema"]["properties"]["reply_to"]["description"])
+        self.native.call.assert_not_called()
+
     def test_errors_do_not_echo_exceptions_or_input(self):
         self.native.call.side_effect = RuntimeError("PRIVATE_FAILURE")
         [failure] = self.exchange(call(1, "brief", query="PRIVATE"), structured=True)
