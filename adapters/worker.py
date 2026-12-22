@@ -30,6 +30,7 @@ API = {"openai": "api.openai.com", "anthropic": "api.anthropic.com", "xai": "api
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin")
 STOPS = ("agy", "codex", "grok", "devin")
 WINDOWS = os.name == "nt"
+KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$")
 
 
 def instructions(role, replace=False):
@@ -1361,7 +1362,65 @@ def run_cli(args, argv, prompt, cwd, env, tmp, *, terminal=None):
         return text, completed.returncode, None
 
 
-def project_copy(args, request, room):
+# Setup gets a process group of its own, so that all it started can be ended. Its
+# input closes when the worker is killed, and then the reader ends that group.
+SETUP = 'exec 3<&0 </dev/null; { read -r line <&3; kill -s KILL 0; } & /bin/sh -c "$1" 3<&-; exit $?'
+
+
+def prepare(args, request, room, env):
+    """Carry over what the pool named and run its setup command. A failure here
+    is no wrong answer. The agent never starts."""
+    project, steps = args.project.resolve(), args.steps
+    places = {name: (room / name).resolve() for name in request["files"]}
+    reason = None
+    steps.finish("model")
+    steps.begin("setup", "command", "setup")
+    steps.flush()
+    try:
+        for name in args.carry:
+            source, target = project / name, room / name
+            # What is in Git and in the request is here already and stays as it is.
+            require(not os.path.lexists(target), "the copy already has a carried name")
+            inside = source.resolve().is_relative_to(project) and target.resolve().is_relative_to(room)
+            require(inside and source.exists(), "a carried name is missing or leads outside the project")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Python's own copy of a folder would swallow the deadline.
+            subprocess.run(["cp", "-RPp", source, target], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        # Links can lead to each other, so look when all of them are here.
+        for path in [room / name for name in args.carry]:
+            links = [path] if path.is_symlink() else [p for p in path.rglob("*") if p.is_symlink()]
+            inside = path.exists() and all(p.resolve().is_relative_to(room) for p in links)
+            require(inside, "a carried link leads out of the copy")
+        if args.setup:
+            # Package managers also read names in small letters.
+            env = {k: v for k, v in env.items() if not KEYS.search(k.upper())}
+            with subprocess.Popen(
+                ["/bin/sh", "-c", SETUP, "setup", args.setup], cwd=room, env={**env, "SPOOL_PROJECT": str(args.project)},
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            ) as child:
+                try:
+                    require(child.wait(timeout=args.setup_timeout) == 0, "setup failed")
+                finally:
+                    # Something it left running could still change the copy.
+                    with suppress(OSError):
+                        os.killpg(child.pid, signal.SIGKILL)
+            for name, text in request["files"].items():
+                path = room / name
+                same = path.resolve() == places[name] and path.is_file() and path.read_bytes() == text.encode()
+                require(same, "setup changed a file of the request")
+    except (TimeoutError, subprocess.TimeoutExpired):
+        reason = "setup took too long"
+    except Refusal as error:
+        reason = str(error)
+    except Exception:
+        reason = "setup failed"
+    steps.finish("setup", failed=bool(reason))
+    require(not reason, reason)
+    steps.begin("model", "waiting")
+    steps.flush()
+
+
+def project_copy(args, request, room, agent_env):
     """The project at one commit, with the request's own files on top. It reads
     the original's history but cannot change it, and has nowhere to push.
     Returns what lists the files that changed since."""
@@ -1383,6 +1442,8 @@ def project_copy(args, request, room):
         require(path.resolve() == path, "the project has a link here")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.encode())
+    if args.setup or args.carry:
+        prepare(args, request, room, agent_env)
     git(room, "add", "--all")
     # The agent sees only its own work in `git diff`.
     git(room, "-c", "user.name=Spool", "-c", "user.email=spool@localhost", "commit", "--quiet", "--allow-empty", "-m", "Start here")
@@ -1454,17 +1515,17 @@ def hands_request(args, request, tmp):
     """Let the agent work in a copy of the project with its own tools, and turn
     what it left in the writable files into an ordinary proposal."""
     room, scratch, prompt = tmp / "project", tmp / "scratch", tmp / "input.md"
-    changed = project_copy(args, request, room)
     scratch.mkdir()
-    prompt.write_bytes(hands_prompt(request))
     # What the operator's pool passed on, except keys. One of those could turn
     # a call on the plan into a paid one.
-    env = {k: v for k, v in os.environ.items() if not re.search(r"(KEY|TOKEN|SECRET|PASSWORD)$", k)}
+    env = {k: v for k, v in os.environ.items() if not KEYS.search(k)}
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch))
     if args.provider == "claude" and sys.platform == "darwin":
         import pwd
 
         env["USER"] = pwd.getpwuid(os.geteuid()).pw_name
+    changed = project_copy(args, request, room, env)
+    prompt.write_bytes(hands_prompt(request))
     argv, given = hands_command(args, room, prompt)
     text, _, tokens = run_cli(args, argv, given, room, env, tmp)
     require(text.strip(), "the agent said nothing")
@@ -1540,6 +1601,16 @@ def options():
         help="let Claude Code, Codex or Grok use its own tools in a private, sandboxed copy of this Git repository",
     )
     parser.add_argument("--at", default="HEAD", metavar="COMMIT", help="with --project, the commit or branch to copy")
+    parser.add_argument(
+        "--setup", metavar="COMMAND", help="with --project, a shell command to run in the copy before the agent starts"
+    )
+    parser.add_argument(
+        "--setup-timeout", type=int, default=300, metavar="SECONDS", help="1 to 3600, and never past --timeout"
+    )
+    parser.add_argument(
+        "--carry", action="append", default=[], metavar="NAME",
+        help="with --project, a file or folder outside Git to copy from the original, once for each name",
+    )
     parser.add_argument("--timeout", type=int, default=90, help="seconds, 1 to 3600")
     parser.add_argument("--max-tokens", type=int, help="HTTP output token cap, default 4096")
     args = parser.parse_args()
@@ -1584,6 +1655,13 @@ def options():
         require(args.provider in ("claude", "codex", "grok") and not WINDOWS, "--project needs Claude Code, Codex or Grok on macOS or Linux")
         require(not (args.replace or args.quota_events), "--project returns whole files")
         require(args.project.is_absolute() and not args.at.startswith("-"), "--project needs an absolute path")
+    require(args.project or not (args.setup or args.carry), "--setup and --carry need --project")
+    require(1 <= args.setup_timeout <= 3600, "invalid setup timeout")
+    for name in map(Path, args.carry):
+        require(
+            name.parts and not name.is_absolute() and {"..", ".git"}.isdisjoint(name.parts),
+            "--carry needs a name inside the project",
+        )
     if args.devin_preview is not None:
         require(
             args.devin_included and args.provider == "devin" and args.model == args.devin_preview

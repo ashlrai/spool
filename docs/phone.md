@@ -44,8 +44,9 @@ spool remote pair
 
 | Action | Needs |
 | --- | --- |
-| See work, results, jobs and allowances | Pairing |
+| See work, results, jobs, allowances and computers | Pairing |
 | Send a note, pause, resume, stop, cancel or retry a job | Pairing |
+| See what the [improvement loop](improve.md) released and what waits, and pause it | Pairing |
 | Start work for a limited time | `--start` on the computer |
 | Message the leader | `--leader` with the workers that may answer |
 
@@ -64,8 +65,9 @@ read a command. Paths, commands and credentials are never sent to it.
 * Requests from Tailscale Funnel, which is public, are refused. `connect`
   won't run while Funnel is on for the address, and won't replace something
   else that you already serve there.
-* The page loads nothing from other sites. Notes and replies are always shown
-  as plain text.
+* The page loads nothing from other sites. Notes are shown as plain text.
+  Answers of the leader are laid out from Markdown. HTML in them stays text,
+  and a link names the site it opens.
 * `.spool/remote.log` records each action, the phone and the time. It does not
   record what you wrote.
 

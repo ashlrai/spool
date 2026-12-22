@@ -96,9 +96,12 @@ class Site(unittest.TestCase):
             self.assertEqual(re.findall("[\u2013\u2014\u00b7\u2192]", text), [], name)
 
     def test_the_readme_installs_it_the_same_way(self):
-        code = re.findall(r"<code>(git clone.*?)</code>", (SITE / "index.html").read_text(), re.S)
+        code = re.findall(r"<code>(curl .*?)</code>", (SITE / "index.html").read_text(), re.S)
         self.assertEqual(len(code), 1)
         self.assertIn(code[0], (ROOT / "README.md").read_text())
+        self.assertIn(code[0].replace("\n", "\n   "), (SITE / "llms.txt").read_text())
+        for name in re.findall(re.escape(OURS) + r"/(install\.\w+)", (ROOT / "README.md").read_text()):
+            self.assertTrue((SITE / name).is_file(), name)
 
     def test_it_loads_at_once(self):
         first = ["index.html", "site.css", "site.js", "logos.svg", "spool.woff2", "mark.svg"]

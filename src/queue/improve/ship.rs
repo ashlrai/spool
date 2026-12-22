@@ -20,8 +20,8 @@ const ASK_AGAIN: u64 = 3600;
 /// A project without checks on GitHub is merged on the strength of its own.
 const NO_CHECKS_AFTER: u64 = 120;
 /// GitHub stops its own checks after six hours. What has not ended by then
-/// belongs to a service that never answers, and holds nothing up.
-const LOST_AFTER: u64 = 6 * 3600;
+/// belongs to a service that never answers, and somebody should know.
+const LATE_AFTER: u64 = 6 * 3600;
 const THEN_MS: u64 = 3 * 3_600_000;
 
 /// Deliver accepted changes without asking anyone. Off unless you add it.
@@ -108,11 +108,45 @@ pub struct Delivery {
     then: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     released: Option<String>,
+    /// The last merge with nothing left to do, and when that was so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last: Option<(String, u64)>,
+    /// Where it delivers to, as Git calls it here. Empty while it does not.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    there: String,
 }
 
 impl Delivery {
     pub fn open(&self) -> bool {
         self.stage == Stage::Checking || self.then.is_some()
+    }
+
+    /// The record, and in the words of its commits what waits and what went
+    /// out last.
+    pub fn view(&self, tree: &Tree) -> Value {
+        let mut all = json!(self);
+        if self.there.is_empty() {
+            return all;
+        }
+        let titles = |from: &str, to: &str| {
+            let made = tree.made(&format!("{from}..{to}")).unwrap_or_default();
+            let first = |text: &String| text.lines().next().map(str::to_owned);
+            made.iter().filter_map(first).collect::<Vec<_>>()
+        };
+        let before = |merge: &String| format!("{merge}^");
+        // What is merged and not released yet still waits.
+        let from = match (&self.then, &self.last) {
+            (None, _) => self.there.clone(),
+            (Some(_), Some((last, _))) => last.clone(),
+            (Some(first), None) => before(first),
+        };
+        all["waits"] = json!(titles(&from, "HEAD"));
+        if let Some((last, at)) = &self.last {
+            let released = self.released.as_ref() == Some(last);
+            let titles = titles(&before(last), last);
+            all["last"] = json!({"titles":titles, "at":at, "released":released});
+        }
+        all
     }
 }
 
@@ -120,7 +154,8 @@ impl Delivery {
 #[derive(Default)]
 pub struct Watch {
     next: Option<Instant>,
-    then: Option<JoinHandle<Result<bool>>>,
+    /// The follow-up that runs, and the merge it is for.
+    then: Option<(String, JoinHandle<Result<bool>>)>,
 }
 
 fn shorten(text: &mut String, max: usize) {
@@ -252,18 +287,7 @@ impl Hub<'_> {
             ],
             &[],
         )?;
-        let range = format!("{}..{head}", self.there());
-        let left = self.tree.left_out(&range)?;
-        let made = "--format=%H%n%s%n%n%b";
-        let made = self
-            .tree
-            .text(&["log", "--no-merges", "--reverse", "-z", made, &range])?;
-        let made: Vec<&str> = made
-            .split('\0')
-            .filter_map(|c| c.split_once('\n'))
-            .filter(|(commit, _)| !left.contains(commit))
-            .map(|(_, text)| text.trim())
-            .collect();
+        let made = self.tree.made(&format!("{}..{head}", self.there()))?;
         let first = made.first().and_then(|text| text.lines().next());
         let title = match (first, made.len()) {
             (None, _) => "Bring the branches together".into(),
@@ -273,7 +297,7 @@ impl Hub<'_> {
         let mut body = "Written, judged and tested by Spool.".to_owned();
         for text in made {
             body.push_str("\n\n### ");
-            body.push_str(text);
+            body.push_str(&text);
         }
         shorten(&mut body, 60_000);
         let (into, branch) = (self.ship.into.as_str(), branch.as_str());
@@ -393,7 +417,11 @@ impl Hub<'_> {
                 d.stage = Stage::Idle;
                 d.merged += 1;
                 d.why = None;
-                d.then = (!self.ship.then.is_empty()).then(|| commit.to_owned());
+                if self.ship.then.is_empty() {
+                    d.last = Some((commit.into(), store::now()));
+                } else {
+                    d.then = Some(commit.into());
+                }
                 return Ok(None);
             }
             Some("CLOSED") => {
@@ -435,11 +463,16 @@ impl Hub<'_> {
         // What failed before may have been run again.
         d.stage = Stage::Checking;
         d.why = None;
-        let (open, limit) = match checks.as_slice() {
-            [] => (true, NO_CHECKS_AFTER),
-            all => (all.iter().copied().any(running), LOST_AFTER),
-        };
-        if open && store::now() < d.at + limit {
+        if let Some(open) = checks.iter().find(|&&c| running(c)) {
+            if store::now() >= d.at + LATE_AFTER {
+                d.why = Some(format!(
+                    "{} has not answered. Name it in `ignore` if nothing depends on it.",
+                    named(open)
+                ));
+            }
+            return Ok(None);
+        }
+        if checks.is_empty() && store::now() < d.at + NO_CHECKS_AFTER {
             return Ok(None);
         }
         // Only the exact commit whose checks were read here.
@@ -486,17 +519,19 @@ impl Hub<'_> {
 
 /// Take in how the follow-up went, waiting for it if it still runs.
 fn ended(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
-    match watch.then.take().map(JoinHandle::join) {
-        Some(Ok(Ok(true))) => {
-            d.released = d.then.take();
-            d.why = None;
-        }
-        Some(_) => {
-            let log = dir.join("shipped.log");
-            d.why = Some(format!("the follow-up failed: see {}", log.display()));
-            watch.next = Some(Instant::now() + RETRY);
-        }
-        None => {}
+    let Some((commit, run)) = watch.then.take() else {
+        return;
+    };
+    if matches!(run.join(), Ok(Ok(true))) {
+        // A merge that came in the meantime still needs its own.
+        d.then = d.then.take().filter(|next| *next != commit);
+        d.released = Some(commit.clone());
+        d.last = Some((commit, store::now()));
+        d.why = None;
+    } else {
+        let log = dir.join("shipped.log");
+        d.why = Some(format!("the follow-up failed: see {}", log.display()));
+        watch.next = Some(Instant::now() + RETRY);
     }
 }
 
@@ -515,12 +550,18 @@ pub fn step(
     watch: &mut Watch,
 ) -> bool {
     let Some(ship) = &program.ship else {
+        progress.delivery.there.clear();
         return false;
     };
     let hub = Hub { ship, tree };
     let mut d = progress.delivery.clone();
     let before = json!(d);
-    if watch.then.as_ref().is_some_and(JoinHandle::is_finished) {
+    d.there = hub.there();
+    if watch
+        .then
+        .as_ref()
+        .is_some_and(|(_, run)| run.is_finished())
+    {
         ended(&mut d, dir, watch);
     }
     let due = watch.next.is_none_or(|t| Instant::now() >= t);
@@ -528,7 +569,7 @@ pub fn step(
         watch.next = Some(Instant::now() + LOOK);
         let heard = (|| {
             if let (Some(commit), None) = (&d.then, &watch.then) {
-                watch.then = Some(hub.then(commit, dir)?);
+                watch.then = Some((commit.clone(), hub.then(commit, dir)?));
             }
             if d.stage == Stage::Checking {
                 return hub.look(&mut d);
@@ -591,4 +632,24 @@ pub fn step(
     let changed = json!(d) != before;
     progress.delivery = d;
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_merge_during_a_release_gets_its_own() {
+        let mut d = Delivery {
+            then: Some("second".into()),
+            ..Default::default()
+        };
+        let mut watch = Watch {
+            next: None,
+            then: Some(("first".into(), std::thread::spawn(|| Ok(true)))),
+        };
+        ended(&mut d, Path::new("."), &mut watch);
+        assert_eq!(d.released.as_deref(), Some("first"));
+        assert_eq!(d.then.as_deref(), Some("second"));
+    }
 }

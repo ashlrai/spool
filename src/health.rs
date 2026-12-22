@@ -191,7 +191,16 @@ pub fn require<'a>(
 pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Value> {
     let reports = inspect(pool, permissions, pool.resources.keys());
     let ledger = Ledger::load(state)?;
-    diagnose(pool, permissions, &reports, &ledger, now())
+    let mut report = diagnose(pool, permissions, &reports, &ledger, now())?;
+    report["checks"] = json!({
+        "sandboxed":pool.check_inside.is_some(),
+        "blocked":crate::sandbox::prove(pool).err().map(|e| e.to_string()),
+    });
+    if pool.check_inside.is_none() {
+        report["checks"]["note"] =
+            json!("Checks run with all your rights. Name a sandbox in check_inside to limit them.");
+    }
+    Ok(report)
 }
 
 pub(crate) fn diagnose(

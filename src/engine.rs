@@ -4,6 +4,7 @@ mod refresh;
 use crate::{
     feedback, health, pace,
     queue::{Queue, notes::Note},
+    sandbox,
     spec::*,
     store::*,
     transport::{invoke, worker},
@@ -980,7 +981,7 @@ impl Engine<'_> {
         let dir = tempfile::tempdir()?;
         materialize(dir.path(), files)?;
         admitted()?;
-        let out = invoke(command, dir.path(), &[], timeout_ms, MAX, &[])?;
+        let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
         ensure!(
             matches!(out.code, Some(0 | 1)),
             "verifier infrastructure failure: {:?}",
@@ -1164,6 +1165,9 @@ impl Engine<'_> {
                 ..previous
             }
         };
+        // A resume may come after a restart, so its sandbox is tried again too.
+        sandbox::prove(self.pool)?;
+        let sandboxed = self.pool.check_inside.is_some();
         if !rec.events.iter().any(|e| e["event"] == "baseline") {
             let (passed, ids) = self.assess(&self.files)?;
             let hint_count = ids.len();
@@ -1176,7 +1180,8 @@ impl Engine<'_> {
             rec.event(
                 dir,
                 "baseline",
-                json!({"passed":passed,"snapshot_sha256":hash(&self.files)?,"hint_count":hint_count}),
+                json!({"passed":passed,"snapshot_sha256":hash(&self.files)?,"hint_count":hint_count,
+                    "sandboxed":sandboxed}),
             )?;
             if passed {
                 return Ok(rec);
@@ -1234,6 +1239,10 @@ impl Engine<'_> {
             }
             let mut detail = json!({"step":step,"changed":changed,"passed":passed,
                 "snapshot_sha256":sha,"hint_count":hint_count});
+            // Unchanged files are not checked again.
+            if changed {
+                detail["sandboxed"] = json!(sandboxed);
+            }
             // Freeze the recommendation with the rejection. A resume must
             // not recalculate it against another job's newer history.
             if step == 1

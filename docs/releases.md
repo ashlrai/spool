@@ -6,6 +6,20 @@ If your platform has no package, build the [CLI](../README.md#install)
 or [desktop app](../desktop/README.md#run-from-source) from a trusted checkout.
 Normal CI packages expire and have no release attestations.
 
+## Install in one line
+
+```sh
+curl -fsSL https://spool.ashlr.ai/install.sh | sh
+```
+
+On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`.
+[install.sh](../site/install.sh) and [install.ps1](../site/install.ps1) take the
+newest command line for your system, compare it with its checksum and see that it
+starts. Then they put it in `~/.local/bin`, on Windows in
+`%LOCALAPPDATA%\Programs\Spool`, or in the folder you name in
+`SPOOL_INSTALL_DIR`. Run the line again to update. To check who built a file as
+well, download it by hand.
+
 ## Choose a download
 
 Choose the row for your operating system and physical CPU. Replace
@@ -18,8 +32,8 @@ entire desktop package together.
 | --- | --- | --- |
 | Apple silicon | `spool-vX.Y.Z-aarch64-apple-darwin` | `Spool-vX.Y.Z-aarch64-apple-darwin.app.zip` |
 | Intel Mac | `spool-vX.Y.Z-x86_64-apple-darwin` | `Spool-vX.Y.Z-x86_64-apple-darwin.app.zip` |
-| Ubuntu 24.04 x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
-| Ubuntu 24.04 Arm64 | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
+| Linux x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
+| Linux Arm64 | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
 | Windows x64 | `spool-vX.Y.Z-x86_64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-x86_64-pc-windows-msvc-setup.exe` |
 | Windows Arm64 | `spool-vX.Y.Z-aarch64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-aarch64-pc-windows-msvc-setup.exe` |
 
@@ -29,8 +43,9 @@ On Windows, check **Settings → System → About → System type**. On Linux,
 x86 launcher for either architecture. Choose by the filename of the
 verified package.
 
-These builds target 64-bit systems. The Linux builds use glibc on Ubuntu
-24.04. The desktop requires WebKitGTK 4.1 and GTK 3. The updater needs
+These builds target 64-bit systems. The command line for Linux needs glibc 2.34,
+which came with Ubuntu 22.04, Debian 12 and Fedora 35. The app is built on Ubuntu
+24.04 and needs WebKitGTK 4.1 and GTK 3. The updater needs
 `/usr/bin/dpkg-deb` to inspect a Debian package. Other distributions and
 older OS releases need separate testing. This workflow supplies no 32-bit
 or musl packages.

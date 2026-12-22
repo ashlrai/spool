@@ -40,8 +40,8 @@ hashes. No provider or network connection is required.
 
 **The temporary directories isolate files. They do not sandbox code.**
 A build or test may execute a contributor’s code with your OS permissions.
-For unfamiliar code, use a verifier that only inspects bytes or an
-independently isolated runner. Include external test files in
+For unfamiliar code, use a verifier that only inspects bytes or put the checks
+[inside a sandbox](sandbox.md). Include external test files in
 `verify_files`. Use trusted executables and keep dependencies fixed.
 
 ## Exchange files with the CLI

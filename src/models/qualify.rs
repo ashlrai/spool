@@ -101,6 +101,7 @@ pub(super) fn run(
             files: Map::from([("slots.py".into(), init::SOURCE.into())]),
             verifier: Map::new(),
         };
+        crate::sandbox::prove(&check)?;
         ensure!(
             !engine.check(&engine.files)?
                 && engine.check(&Map::from([(
