@@ -165,7 +165,15 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
 
 pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
     let _edit = q.edit()?;
-    let mut t = ticket(q, id)?;
+    let mut t = match ticket(q, id) {
+        Ok(t) => t,
+        // A damaged registration publishes nothing, but a begun child could go on.
+        Err(_) if path(q, id)?.try_exists()? => {
+            cancel_children(q, id, 32)?;
+            return Ok(json!({"version":1,"id":id,"status":State::Invalid}));
+        }
+        Err(e) => return Err(e),
+    };
     ensure!(
         matches!(
             t.progress.status,
@@ -178,15 +186,15 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
         save(&path(q, id)?, &t)?;
     }
     // A crash after that save can leave children, so always finish them.
-    cancel_children(q, &t)?;
+    cancel_children(q, id, t.checks)?;
     Ok(t.report())
 }
 
-fn cancel_children(q: &Queue, t: &Ticket) -> Result<()> {
+fn cancel_children(q: &Queue, id: &str, checks: usize) -> Result<()> {
     // Publication can precede a progress update. Bound the search by the plan length.
-    for n in 0..t.checks.min(32) {
-        if let Ok(e) = q.get(&key(&t.id, n))
-            && e.plan.as_deref() == Some(t.id.as_str())
+    for n in 0..checks.min(32) {
+        if let Ok(e) = q.get(&key(id, n))
+            && e.plan.as_deref() == Some(id)
         {
             cancel_child(q, &e)?;
         }
@@ -290,7 +298,7 @@ pub(in crate::queue) fn step(
     let mut t = ticket(q, id)?;
     if matches!(t.progress.status, State::Cancelled | State::Invalid) {
         let _edit = q.edit()?;
-        return cancel_children(q, &t);
+        return cancel_children(q, id, t.checks);
     }
     if !t.ready(q) {
         return Ok(());
@@ -341,7 +349,7 @@ pub(in crate::queue) fn step(
     if prior.progress.status != State::Cancelled {
         // Retract first, so a crash here leaves the plan open for another step.
         if t.progress.status == State::Invalid {
-            cancel_children(q, &t)?;
+            cancel_children(q, id, t.checks)?;
         }
         save(&path(q, id)?, &t)?;
     }

@@ -312,6 +312,18 @@ fn cancelling_a_plan_retracts_its_published_unclaimed_child() {
 }
 
 #[test]
+fn cancelling_a_plan_with_a_damaged_registration_retracts_its_child() {
+    let d = Shift::blocked();
+    let file = d.root().join(".spool/queue/registered/fix.json");
+    fs::write(&file, "{\"id\":").unwrap();
+    assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "invalid");
+    assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
+    // The damaged file is kept as it was found.
+    assert_eq!(fs::read_to_string(file).unwrap(), "{\"id\":");
+    d.remains_cancelled("invalid");
+}
+
+#[test]
 fn repeated_cancellation_finishes_retraction_without_rewriting_the_plan() {
     use std::os::unix::fs::MetadataExt;
     let d = Shift::blocked();
