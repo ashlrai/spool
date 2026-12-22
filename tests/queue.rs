@@ -2930,6 +2930,24 @@ fn a_job_that_cannot_be_sent_back_says_its_status_and_what_to_do() {
     refused(["bad is failed", "again under a new ID"]);
 }
 
+#[test]
+fn a_failed_revision_names_the_verified_job_to_send_back_again() {
+    let q = Queue::new();
+    q.add("good", &["a"], 0);
+    q.json(&["work"]);
+    q.revise("good", "same", "PRIVATE_COMMENT slow", 0);
+    q.json(&["work"]);
+    q.status("same", "failed", 1);
+    let sent = q.revise("same", "next", "PRIVATE_COMMENT", 2);
+    let said = sent["error"].as_str().unwrap();
+    assert!(said.contains("same is failed"), "{said}");
+    assert!(said.contains("`spool queue revise good --id "), "{said}");
+    // That keeps the verified change, which the mission alone does not have.
+    q.revise("good", "next", "PRIVATE_COMMENT", 0);
+    q.json(&["work"]);
+    q.status("next", "verified", 1);
+}
+
 /// Stands in for an agent program with its own tools. It can apply the change
 /// it is shown as it is, and does with it what the comment says.
 #[cfg(unix)]

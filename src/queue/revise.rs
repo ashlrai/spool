@@ -64,14 +64,21 @@ pub(super) fn reason(rec: &Record) -> Option<&'static str> {
 }
 
 /// Why a job cannot be sent back yet, and where its comment can go instead.
-fn unready(job: &str, status: &Status) -> String {
+/// A failed revision leaves the verified change that it started from.
+fn unready(job: &str, status: &Status, first: Option<&str>) -> String {
     let status = serde_json::json!(status);
     let status = status.as_str().unwrap_or_default();
     let next = match status {
         "queued" | "blocked" | "paused" | "running" => {
             format!("To tell its next agent, use `spool queue note {job}`.")
         }
-        "failed" => "Add its mission again under a new ID, with the comment in the goal.".into(),
+        "failed" => match first {
+            Some(first) => format!(
+                "Send {first} back again with `spool queue revise {first} --id NEW`, \
+                 and say all that should change."
+            ),
+            None => "Add its mission again under a new ID, with the comment in the goal.".into(),
+        },
         _ => format!("`spool queue status {job}` says more."),
     };
     format!("only a verified job can be sent back, and {job} is {status}. {next}")
@@ -89,10 +96,12 @@ impl Queue<'_> {
             "that ID already belongs to a different submission"
         );
         let entry = self.get(job)?;
+        let row = serde_json::json!(entry);
+        let first = row["revises"].as_str();
         ensure!(
             entry.status == Status::Verified,
             "{}",
-            unready(job, &entry.status)
+            unready(job, &entry.status, first)
         );
         self.check_verified(&entry)?;
         let mut snapshot = self.frozen(&entry)?;
