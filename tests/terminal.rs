@@ -266,3 +266,17 @@ fn a_reader_that_left_does_not_fail_the_command() {
     let error = String::from_utf8(done.stderr).unwrap();
     assert_eq!((done.status.code(), error.as_str()), (Some(0), ""));
 }
+
+#[test]
+fn a_closed_error_stream_still_returns_the_error_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    drop(ours);
+    let done = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["pool"])
+        .current_dir(dir.path())
+        .stderr(std::os::fd::OwnedFd::from(theirs))
+        .output()
+        .unwrap();
+    assert_eq!(done.status.code(), Some(2));
+}

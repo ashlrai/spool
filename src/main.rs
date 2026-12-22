@@ -872,7 +872,8 @@ fn serve() -> std::process::ExitCode {
                 if let Err(err) = writeln!(std::io::stdout().lock(), "{out}")
                     && err.kind() != std::io::ErrorKind::BrokenPipe
                 {
-                    eprintln!(
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
                         "{}",
                         json!({"error":format!("cannot print the result: {err}")})
                     );
@@ -894,11 +895,21 @@ fn serve() -> std::process::ExitCode {
             }
         }
         Err(err) if person => {
-            eprintln!("spool: {}", show::plain(&format!("{err:#}")));
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "spool: {}",
+                show::plain(&format!("{err:#}"))
+            );
             2.into()
         }
         Err(err) => {
-            eprintln!("{}", json!({"error":format!("{err:#}")}));
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "{}",
+                json!({"error":format!("{err:#}")})
+            );
             2.into()
         }
     }
