@@ -80,6 +80,8 @@ def decode(raw):
 
 
 def safe_text(text):
+    # Every character needs at least one byte, so refuse a long note before scanning it.
+    require(len(text) <= NOTE_LIMIT, "select_shorter_note")
     require(all(c in "\t\n\r" or unicodedata.category(c) not in ("Cc", "Cf", "Cs") for c in text),
             "control_characters")
     require(text.strip() and len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")

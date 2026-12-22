@@ -201,6 +201,17 @@ class Import(unittest.TestCase):
         self.note.write_bytes(("é" * 2048).encode())
         self.assertEqual(self.convert(*self.args("markdown", self.note))["memories"][0]["bytes"], 4096)
 
+    def test_oversize_note_is_refused_without_scanning_characters(self):
+        category = converter.unicodedata.category
+        for size in (converter.NOTE_LIMIT + 1, converter.NOTE_LIMIT * 4):
+            with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
+                with self.subTest(size=size), self.assertRaisesRegex(converter.Refused, "select_shorter_note"):
+                    converter.safe_text("x" * size)
+            self.assertEqual(scan.call_count, 0)
+        with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
+            converter.safe_text("x" * converter.NOTE_LIMIT)
+        self.assertEqual(scan.call_count, converter.NOTE_LIMIT)
+
     def test_surrogate_in_message_is_control_characters(self):
         self.chat.write_bytes(self.chat.read_bytes().replace(ANS.encode(), b"A\\uD800B"))
         args = self.args("chatgpt", self.chat, *SCOPE)
