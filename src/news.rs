@@ -500,14 +500,24 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         (1..=16).contains(&by.len()) && by.iter().collect::<BTreeSet<_>>().len() == by.len(),
         "choose 1–16 distinct workers"
     );
+    let solo: BTreeSet<_> = pool
+        .actions
+        .values()
+        .filter(|a| a.readers.is_empty())
+        .map(|a| a.writer.as_str())
+        .collect();
+    let ready: Vec<_> = solo
+        .iter()
+        .filter(|id| !pool.resources[**id].disabled)
+        .copied()
+        .collect();
     let mut units = 0u32;
     let mut largest = 0;
     for id in by {
         ensure!(
-            pool.actions
-                .values()
-                .any(|a| a.writer == *id && a.readers.is_empty()),
-            "no solo action for {id}"
+            solo.contains(id.as_str()),
+            "no solo action for {id}, choose from {}",
+            ready.join(", ")
         );
         units = units.saturating_add(pool.resources[id].units);
         largest = largest.max(pool.resources[id].units);

@@ -417,6 +417,16 @@ fn a_worker_that_hides_its_model_server_is_named() {
 }
 
 #[test]
+fn an_unknown_reader_is_answered_with_the_workers_that_can_read() {
+    let f = Factory::new();
+    let out = f.run(&["news", "read", "--resource", "claude", "--live"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("claude, choose from solo"), "{err}");
+    assert!(f.asked().is_empty());
+}
+
+#[test]
 fn maintenance_pins_the_approved_mission_and_readers() {
     let f = Factory::new();
     let base = ["upkeep", "configure", "--news", "--news-reader"];
