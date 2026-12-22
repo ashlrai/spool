@@ -146,6 +146,8 @@ impl Options {
 }
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
+    let p = &opts.permissions;
+    let probes = health::inspect(pool, p, pool.resources.keys());
     let collectors = meter::collect_usage(
         pool,
         state,
@@ -154,8 +156,6 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &opts.rolling_return,
         &[],
     )?;
-    let p = &opts.permissions;
-    let probes = health::inspect(pool, p, pool.resources.keys());
     let ledger = Ledger::load(state)?;
     let at = now();
     let usage = meter::snapshot(pool, &ledger, at, collectors)?;
