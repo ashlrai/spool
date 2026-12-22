@@ -238,12 +238,8 @@ impl Packet {
         if let Some(path) = out {
             // Keep JSON and patch bytes independent of shell redirection and
             // platform encoding. A retry never overwrites a reviewed file.
-            let dir = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
             // Errors from tempfile can include private workspace paths.
-            let mut tmp = tempfile::NamedTempFile::new_in(dir)
+            let mut tmp = tempfile::NamedTempFile::new_in(folder(&path))
                 .ok()
                 .context(OUTPUT_FAILED)?;
             if patch {
@@ -266,6 +262,13 @@ impl Packet {
         }
         Ok(record)
     }
+}
+
+/// Where a new path goes. A bare name goes in the current directory.
+fn folder(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }
 
 fn filename(c: Challenge) -> String {
@@ -414,9 +417,7 @@ fn prepare(
     }))?;
     // Never reuse a directory, import a pool into the public record or copy
     // the contributor's account configuration into a generated mission.
-    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
+    fs::create_dir_all(folder(dir))?;
     fs::create_dir(dir).context("choose a new directory for this challenge")?;
     let root = dir.canonicalize()?;
     let pool_path = if offline {
@@ -486,11 +487,7 @@ fn check_out(out: &Option<PathBuf>) -> Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => bail!(OUTPUT_FAILED),
         }
-        let dir = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        ensure!(dir.is_dir(), OUTPUT_FAILED);
+        ensure!(folder(path).is_dir(), OUTPUT_FAILED);
     }
     Ok(())
 }
