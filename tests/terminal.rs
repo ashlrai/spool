@@ -214,6 +214,22 @@ fn help_and_mistakes_lead_to_the_next_command() {
 }
 
 #[test]
+fn fixed_routes_do_not_offer_all_in() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["experiment", "cycle"] {
+        let (code, shown) = run(dir.path(), false, &[name, "--help"]);
+        assert_eq!(code, 0, "{shown}");
+        assert!(shown.contains("--live"), "{shown}");
+        assert!(!shown.contains("--all-in"), "{shown}");
+        // The parser refuses it before anything looks for a pool.
+        let args = [name, "spec.json", "--out", "out", "--all-in"];
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 2, "{shown}");
+        assert!(!shown.contains("cannot open pool.json"), "{shown}");
+    }
+}
+
+#[test]
 fn a_long_report_is_one_write() {
     // Each write to this socket is a message of its own.
     let (ours, theirs) = std::os::unix::net::UnixDatagram::pair().unwrap();
