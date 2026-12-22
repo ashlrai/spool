@@ -215,6 +215,16 @@ class Import(unittest.TestCase):
         self.run_adapter(["--PRIVATE_INVALID"], ok=False)
         self.assertFalse(self.output.exists())
 
+    def test_url_password_without_username_is_refused(self):
+        args = self.args("markdown", self.note)
+        for scheme in ("redis", "rediss", "amqp"):
+            self.note.write_text("Cache: " + scheme + "://:PRIVATE@example.invalid:6379/0", encoding="utf-8")
+            with self.subTest(scheme=scheme), self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text("Cache: redis://example.invalid:6379/0", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_review_binds_source_selector_and_author_prevents_overwrite(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
