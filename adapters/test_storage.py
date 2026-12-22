@@ -372,6 +372,17 @@ class StorageTests(unittest.TestCase):
         self.assertTrue(target.exists())
         self.assertFalse(file.exists())
 
+    def test_hostname_lookup_failure_blocks_report_without_crashing(self):
+        file = self.cache_row()
+        plan = self.preview()
+        with patch("socket.gethostname", side_effect=OSError("no hostname")):
+            blocked = self.preview()
+            applied = self.apply(plan)
+        self.assertEqual(blocked["state"], "blocked")
+        self.assertEqual(applied["state"], "blocked")
+        self.assertEqual(applied["reclaimed_files"], 0)
+        self.assertTrue(file.is_file())
+
     def test_cli_rejects_arbitrary_paths_missing_or_invalid_plans_without_echo(self):
         script = Path(storage.__file__).resolve()
         env = dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root))
