@@ -591,6 +591,22 @@ fn two_entries_on_the_same_day_both_stay_readable() {
 
 #[cfg(unix)]
 #[test]
+fn a_fetched_title_loses_its_invisible_characters() {
+    let f = Factory::new();
+    // A zero-width space, a direction override and a tag letter. The accent stays.
+    let title = "Caf\u{e9} v\u{200b}0.40\u{202e}\u{e0041}";
+    serve_changelog(f.root(), &changelog(&[("a", title)]));
+    let view = check_news(&f);
+    let rows = view["sources"].as_array().unwrap();
+    let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
+    assert_eq!(ollama["latest"]["title"], "Caf\u{e9} v0.40");
+    f.answer(json!([{"change":0,"kind":"fix","summary":"A flag.","advice":"Go.","spool":true}]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["findings"][0]["title"], "Caf\u{e9} v0.40");
+}
+
+#[cfg(unix)]
+#[test]
 fn an_entry_still_on_a_long_page_is_never_read_twice() {
     let f = Factory::new();
     f.answer(json!([]));

@@ -297,7 +297,8 @@ impl News {
                     row.id,
                     Entry {
                         source: id.clone(),
-                        title: row.title,
+                        // Copied into goals later, where no reader's check applies.
+                        title: row.title.chars().filter(|c| !hidden(*c)).collect(),
                         at: row.at,
                         url: row.url,
                         text: wanted.then_some(row.text),
