@@ -143,7 +143,10 @@ fn split(name: &str) -> Result<(Option<&str>, &str)> {
 /// Accepts a pasted address too, and keeps only its host.
 fn host(text: &str) -> Result<String> {
     let text = text.trim().to_ascii_lowercase();
-    let text = text.strip_prefix("https://").unwrap_or(&text);
+    let text = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))
+        .unwrap_or(&text);
     let host = text.split('/').next().unwrap_or_default();
     let (name, port) = host.split_once(':').unwrap_or((host, "443"));
     ensure!(
