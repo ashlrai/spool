@@ -281,7 +281,21 @@ fn finish_pair(
 /// When both are managed, prepare both before swapping either. The active
 /// desktop can finish the paired activation on a normal exit. Running
 /// workers stay on their existing executable until the next process starts.
+/// `DISABLE_UPDATES=1` stops this automatic path, never a manual `run`.
 pub fn maintain(cli: bool, desktop: bool, source: bool, finish: bool) -> Value {
+    if env::var_os("DISABLE_UPDATES").is_some_and(|v| v == "1") {
+        let held = |wanted: bool, kind: &str| {
+            if !wanted {
+                return Value::Null;
+            }
+            let mut status = safe_call("status", kind, None, false);
+            if status["status"] != "error" {
+                status["reason"] = json!("updates_disabled");
+            }
+            status
+        };
+        return json!({"cli":held(cli,"cli"),"desktop":held(desktop,"desktop")});
+    }
     let prepare = |kind: &str, build: bool| {
         if finish {
             safe_call("status", kind, None, false)

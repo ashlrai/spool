@@ -274,6 +274,98 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
     assert!(!news(&["check", "--source", "elsewhere"]).status.success());
 }
 
+// Spool's own updater, built here against a stand-in for the installer, so
+// nothing is downloaded or replaced.
+#[allow(dead_code)]
+#[path = "../src/upkeep/self_update.rs"]
+mod self_update;
+
+mod spec {
+    pub fn digest(_: &[u8]) -> String {
+        unreachable!("no local build is adopted here")
+    }
+}
+
+mod transport {
+    use serde_json::{Value, json};
+    pub const PYTHON: &str = super::PYTHON;
+    pub struct Output {
+        pub stdout: Vec<u8>,
+        pub success: bool,
+        pub code: Option<i32>,
+    }
+    /// A newer release is staged, and an install always succeeds.
+    pub fn invoke(
+        argv: &[String],
+        _: &std::path::Path,
+        _: &[u8],
+        _: u64,
+        _: usize,
+        _: &[String],
+    ) -> anyhow::Result<Output> {
+        let status = match argv[4].as_str() {
+            "install" => "installed",
+            _ => "ready",
+        };
+        let sha = "a".repeat(40);
+        let reply = json!({"version":1,"kind":argv[6],"status":status,"managed":true,
+            "pending":false,"staged":"9.9.9","source":false,"tag":"v9.9.9",
+            "staged_sha":sha,"sha":sha,"verified":true});
+        Ok(Output {
+            stdout: reply.to_string().into_bytes(),
+            success: true,
+            code: Some(0),
+        })
+    }
+    pub fn object(bytes: &[u8]) -> anyhow::Result<Value> {
+        Ok(serde_json::from_slice(bytes)?)
+    }
+}
+
+#[test]
+fn disabled_updates_stop_only_the_automatic_update_of_spool() {
+    use clap::Parser;
+    #[derive(Parser)]
+    struct Manual {
+        #[command(flatten)]
+        options: self_update::Options,
+    }
+    // The setting belongs to a whole process, so this test runs itself again.
+    if std::env::var("DISABLE_UPDATES").as_deref() != Ok("1") {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "disabled_updates_stop_only_the_automatic_update_of_spool",
+            ])
+            .env("DISABLE_UPDATES", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        return;
+    }
+    for finish in [false, true] {
+        let both = self_update::maintain(true, true, false, finish);
+        for kind in ["cli", "desktop"] {
+            assert_eq!(both[kind]["reason"], "updates_disabled", "{both}");
+            assert_eq!(both[kind]["status"], "ready");
+        }
+        let cli = self_update::maintain(true, false, false, finish);
+        assert_eq!(cli["cli"]["reason"], "updates_disabled", "{cli}");
+        assert_eq!(cli["desktop"], Value::Null);
+    }
+    // A person who asks for an install still gets it.
+    let manual = Manual::try_parse_from(["self", "install", "--tag", "v9.9.9"])
+        .ok()
+        .unwrap();
+    let done = self_update::run(manual.options).unwrap();
+    assert_eq!(done["status"], "installed");
+    assert!(done.get("reason").is_none());
+}
+
 #[test]
 fn a_worker_that_hides_its_model_server_is_named() {
     let f = Factory::new();
