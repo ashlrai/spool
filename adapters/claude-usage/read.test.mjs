@@ -35,9 +35,8 @@ function report(limits = [week, scoped]) {
     rate_limits: { limits, extra_usage: { is_enabled: false } },
   };
 }
-const tools = { tools: [], mcp_servers: [], plugins: [] };
 const events = () => [
-  { type: "system", subtype: "init", session_id: "s", ...tools },
+  { type: "system", subtype: "init", session_id: "s", tools: [], mcp_servers: [], plugins: [] },
   { type: "assistant", session_id: "s", usage_report: report() },
   {
     type: "result",
@@ -285,9 +284,24 @@ test("a client that never answers is late, which is no bad report", async (t) =>
   t.mock.timers.tick(30000);
   await assert.rejects(reading, { exitCode: 75 });
   assert.deepEqual(state, { closed: true });
-  const data = events();
-  data[1].usage_report.rate_limits.extra_usage.is_enabled = true;
-  await assert.rejects(collect(mock([builtin], data, {}), {}, {}), (e) => !("exitCode" in e));
+});
+
+test("limits that could not be fetched are late too, a paid or missing plan is not", async () => {
+  const ends = async (edit) => {
+    const data = events();
+    edit(data[1].usage_report);
+    const end = await collect(mock([builtin], data, {}), {}, {}).catch((e) => e);
+    assert.ok(end instanceof Error);
+    return end.exitCode;
+  };
+  assert.equal(await ends((r) => (r.rate_limits.limits = null)), 75);
+  assert.equal(await ends((r) => (r.rate_limits.limits = undefined)), undefined);
+  assert.equal(await ends((r) => (r.rate_limits = null)), undefined);
+  assert.equal(await ends((r) => (r.rate_limits.extra_usage.is_enabled = true)), undefined);
+  assert.equal(await ends((r) => {
+    r.rate_limits.limits = null;
+    r.rate_limits.extra_usage.is_enabled = true;
+  }), undefined);
 });
 
 test("an unexpected session window blocks the weekly profile, dual requires both", () => {

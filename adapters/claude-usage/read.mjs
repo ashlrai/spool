@@ -6,7 +6,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Spool then goes on with the last reading until that is too old.
-const late = Object.assign(new Error("Timed out"), { exitCode: 75 });
+const late = (why) => Object.assign(new Error(why), { exitCode: 75 });
 
 function check(value) {
   if (!value) throw new Error("No reliable Claude usage observation");
@@ -56,8 +56,11 @@ export function observation(report, options, now) {
       session.total_lines_removed === 0 &&
       empty(session.model_usage),
   );
-  check(Array.isArray(rates.limits) && rates.limits.length <= 32);
   check(rates.extra_usage == null || rates.extra_usage.is_enabled === false);
+  // Null while Claude Code cannot fetch them, as when it asked too often.
+  // Without a plan there is no rate_limits at all.
+  if (rates.limits === null) throw late("Claude Code could not fetch your limits just now.");
+  check(Array.isArray(rates.limits) && rates.limits.length <= 32);
   const windows = {};
   for (const row of rates.limits) {
     const scope = row.scope;
@@ -223,7 +226,8 @@ export async function collect(query, options, config) {
   };
   try {
     const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(late), 30000);
+      const why = "Claude Code did not answer in 30 seconds. The computer or the network may be busy.";
+      timer = setTimeout(() => reject(late(why)), 30000);
     });
     return await Promise.race([run(), timeout]);
   } finally {
@@ -298,11 +302,10 @@ function isMain() {
 
 if (isMain()) {
   main().catch((error) => {
+    const why = error?.exitCode === 75 && error.message;
     process.stderr.write(
-      error === late
-        ? "Claude Code did not answer in 30 seconds. The computer or the network may be busy.\n"
-        : "No reliable Claude report. Check the CLI, SDK, account and reader options.\n",
+      (why || "No reliable Claude report. Check the CLI, SDK, account and reader options.") + "\n",
     );
-    process.exitCode = error?.exitCode ?? 1;
+    process.exitCode = why ? 75 : 1;
   });
 }

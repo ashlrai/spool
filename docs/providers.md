@@ -294,8 +294,8 @@ Spool puts [a fence](../adapters/fence.py) of its own around them:
 - On [another computer](three-macs.md#use-a-coding-agent-there), put `fence.py` beside
   `worker.py`, write `--keep .cursor` without the `~/`, and leave out `env` and `{prompt}`.
 
-`spool init` writes both files. If your pool is from an older version, make a new one in
-another folder and copy `worker.py` and `fence.py` from there.
+`spool init` writes both files, and an update
+[renews them](releases.md#what-an-update-brings-to-your-pool).
 
 Cursor 2026.12.15 worked both ways. Gemini CLI 0.74.1 starts with `gemini --acp` and
 `--keep ~/.gemini`, but did no work here, because Google turned down the personal account it

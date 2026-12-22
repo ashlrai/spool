@@ -186,6 +186,25 @@ impl Fixture {
 }
 
 #[test]
+fn the_first_refresh_after_an_update_brings_the_new_reader() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    let reader = f.dir.path().join("usage.py");
+    let earlier = "raise SystemExit('an earlier version')\n";
+    fs::write(&reader, earlier).unwrap();
+    let notes = json!({"usage.py":[format!("{:x}", Sha256::digest(earlier))]});
+    fs::write(f.dir.path().join(".scripts.json"), notes.to_string()).unwrap();
+    // Only looking changes nothing.
+    f.usage();
+    assert_eq!(fs::read_to_string(&reader).unwrap(), earlier);
+    f.cli(&["usage", "--refresh"], "", 0);
+    assert_eq!(
+        fs::read_to_string(&reader).unwrap(),
+        include_str!("../adapters/usage.py")
+    );
+}
+
+#[test]
 fn a_scoped_refresh_checks_every_selector_before_starting_any_collector() {
     let mut t = Fixture::new();
     t.pool["collectors"]["second"] = json!({

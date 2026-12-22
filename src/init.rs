@@ -1,4 +1,5 @@
 //! Generate an offline starter kit. Enable only explicitly selected workers.
+use crate::kit;
 use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, find, hash};
 use crate::store::save;
 use crate::transport::PYTHON;
@@ -87,21 +88,13 @@ const CLAUDE_INSTALL: [&str; 8] = [
     "--no-audit",
     "--no-fund",
 ];
-const CLAUDE_USAGE: [(&str, &str); 3] = [
+const CLAUDE_USAGE: [(&str, &str); 2] = [
+    kit::PACKAGE,
     (
-        "read.mjs",
-        include_str!("../adapters/claude-usage/read.mjs"),
-    ),
-    (
-        "package.json",
-        include_str!("../adapters/claude-usage/package.json"),
-    ),
-    (
-        "package-lock.json",
+        "claude-usage/package-lock.json",
         include_str!("../adapters/claude-usage/package-lock.json"),
     ),
 ];
-const WORKER: &str = include_str!("../adapters/worker.py");
 pub(crate) const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
 // Compare bytes instead of importing a model's proposed Python program.
 pub(crate) const CHECK: &str = r#"from pathlib import Path
@@ -893,43 +886,19 @@ pub fn init(options: Options) -> Result<Value> {
         path: root.clone(),
         armed: true,
     };
-    fs::write(&script, WORKER)?;
-    if follow_models {
-        fs::write(
-            root.join("models.py"),
-            include_str!("../adapters/models.py"),
-        )?;
-    }
     if claude_cli {
-        let dir = root.join("claude-usage");
-        create_private(&dir)?;
+        create_private(&root.join("claude-usage"))?;
         for (name, content) in CLAUDE_USAGE {
-            fs::write(dir.join(name), content)?;
+            fs::write(root.join(name), content)?;
         }
     }
-    fs::write(root.join("usage.py"), include_str!("../adapters/usage.py"))?;
-    fs::write(
-        root.join("visible.py"),
-        include_str!("../adapters/visible.py"),
-    )?;
-    fs::write(
-        root.join("dashboard.py"),
-        include_str!("../adapters/dashboard.py"),
-    )?;
-    for (name, content) in [
-        (
-            "devin_inventory.py",
-            include_str!("../adapters/devin_inventory.py"),
-        ),
-        ("fence.py", include_str!("../adapters/fence.py")),
-        ("glm_usage.py", include_str!("../adapters/glm_usage.py")),
-        ("grok.py", include_str!("../adapters/grok.py")),
-        ("desktop.py", include_str!("../adapters/desktop.py")),
-        ("watch.py", include_str!("../adapters/watch.py")),
-        ("desktop.swift", include_str!("../adapters/desktop.swift")),
-    ] {
-        fs::write(root.join(name), content)?;
-    }
+    let mut scripts = kit::SCRIPTS.to_vec();
+    scripts.retain(|(name, _)| match *name {
+        kit::MODELS => follow_models,
+        kit::CLAUDE => claude_cli,
+        _ => true,
+    });
+    kit::put(&root, &scripts, Map::new())?;
     fs::write(root.join("slots.py"), SOURCE)?;
     fs::write(root.join("check.py"), CHECK)?;
     fs::write(
@@ -974,7 +943,7 @@ pub fn init(options: Options) -> Result<Value> {
         "summary": summary,
         "track":track,"all_in":all_in,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
         "enabled": enabled,
-        "peers":peer_info, "worker": script, "worker_sha256":digest(WORKER.as_bytes()), "contacted":false,
+        "peers":peer_info, "worker": script, "worker_sha256":digest(&fs::read(&script)?), "contacted":false,
         "pool_sha256": hash(&pool)?, "steps": steps, "next": steps[0].command,
         "team_plan": steps.iter().find(|s| s.id == "team-plan").map(|s| &s.command)
     }))
@@ -1572,7 +1541,7 @@ mod tests {
             #[cfg(unix)]
             assert_eq!(reader.metadata()?.permissions().mode() & 0o777, 0o700);
             for (name, content) in CLAUDE_USAGE {
-                assert_eq!(fs::read_to_string(reader.join(name))?, content);
+                assert_eq!(fs::read_to_string(dir.join(name))?, content);
             }
             assert!(!reader.join("node_modules").exists());
             assert!(
