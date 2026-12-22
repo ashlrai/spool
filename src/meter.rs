@@ -391,7 +391,7 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Re
 /// Poll up to four sources concurrently. Each source commits all its windows
 /// together, and the capacity lock never spans a command or a thread join.
 pub fn refresh(pool: &Pool, state: &Path) -> Result<Map<bool>> {
-    refresh_with(pool, state, &Policy::default())
+    refresh_with(pool, state, &Policy::default(), &[])
 }
 
 /// A reset uses an independent, authenticated CLI reading. An offer label
@@ -510,13 +510,30 @@ pub(crate) fn duet(
     sample.apply(pool, ledger, at, None)
 }
 
-fn refresh_with(pool: &Pool, state: &Path, policy: &Policy) -> Result<Map<bool>> {
-    Ok(
-        collect(pool, state, pool.collectors.iter().collect(), policy)?
-            .into_iter()
-            .map(|(id, committed_at)| (id, committed_at.is_some()))
-            .collect(),
-    )
+fn refresh_with(
+    pool: &Pool,
+    state: &Path,
+    policy: &Policy,
+    selected: &[String],
+) -> Result<Map<bool>> {
+    let sources = if selected.is_empty() {
+        pool.collectors.iter().collect()
+    } else {
+        let mut unique = BTreeSet::new();
+        selected
+            .iter()
+            .map(|name| {
+                ensure!(unique.insert(name), "duplicate collector");
+                pool.collectors
+                    .get_key_value(name)
+                    .context("unknown collector")
+            })
+            .collect::<Result<Vec<_>>>()?
+    };
+    Ok(collect(pool, state, sources, policy)?
+        .into_iter()
+        .map(|(id, committed_at)| (id, committed_at.is_some()))
+        .collect())
 }
 
 /// Queue-only polling state. Deadlines wake a collector; only fresh, committed
@@ -665,9 +682,23 @@ pub(crate) fn collect_usage(
     collect: bool,
     recovery: &[String],
     rolling: &[String],
+    selected: &[String],
 ) -> Result<Map<bool>> {
     if collect {
-        refresh_with(pool, state, &Policy::configured(pool, recovery, rolling)?)
+        ensure!(
+            selected.is_empty()
+                || recovery
+                    .iter()
+                    .chain(rolling)
+                    .all(|id| selected.iter().any(|name| collected_by(pool, name, id))),
+            "select the collector for every recovery window"
+        );
+        refresh_with(
+            pool,
+            state,
+            &Policy::configured(pool, recovery, rolling)?,
+            selected,
+        )
     } else {
         Ok(Map::new())
     }
@@ -679,8 +710,9 @@ pub fn usage(
     collect: bool,
     recovery: &[String],
     rolling: &[String],
+    selected: &[String],
 ) -> Result<Value> {
-    let collectors = collect_usage(pool, state, collect, recovery, rolling)?;
+    let collectors = collect_usage(pool, state, collect, recovery, rolling, selected)?;
     snapshot(pool, &Ledger::load(state)?, now(), collectors)
 }
 

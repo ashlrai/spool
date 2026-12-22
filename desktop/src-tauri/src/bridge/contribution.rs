@@ -13,7 +13,7 @@ pub(super) fn destination(name: &str) -> Option<PathBuf> {
         .save_file()
 }
 
-fn persist(path: &Path, bytes: &[u8]) -> Result<Value> {
+pub(super) fn persist(path: &Path, bytes: &[u8]) -> Result<Value> {
     // Validate the receipt path before committing a file. Serializing an
     // arbitrary native path with json! can panic after a successful save.
     let file = path_str(path)?;

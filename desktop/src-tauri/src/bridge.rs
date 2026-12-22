@@ -28,6 +28,8 @@ use grok::Meter;
 mod mission;
 #[path = "bridge/peer.rs"]
 mod peer;
+#[path = "bridge/proposal.rs"]
+mod proposal;
 #[path = "bridge/relay.rs"]
 mod relay;
 #[path = "bridge/slack.rs"]
@@ -54,6 +56,7 @@ pub struct Bridge {
     maintenance: Mutex<()>,
     compute: Mutex<()>,
     peer: peer::Gate,
+    proposal: proposal::Gate,
     slack: slack::Gate,
     #[cfg(test)]
     case_save_dir: Option<PathBuf>,
@@ -86,6 +89,7 @@ impl Bridge {
             maintenance: Mutex::new(()),
             compute: Mutex::new(()),
             peer: peer::Gate::default(),
+            proposal: proposal::Gate::default(),
             slack: Mutex::default(),
             #[cfg(test)]
             case_save_dir: None,
@@ -127,6 +131,7 @@ impl Bridge {
         }
         let mut state = self.current()?;
         self.peer.clear()?;
+        self.proposal.clear()?;
         *self
             .slack
             .try_lock()
@@ -438,6 +443,35 @@ impl Bridge {
             call(args)
         };
         match op {
+            proposal @ (Request::ProposalList { .. }
+            | Request::ChooseProposal { .. }
+            | Request::ShareProposal { .. }
+            | Request::ProposalPacket { .. }
+            | Request::SaveProposalPacket { .. }
+            | Request::ImportProposal { .. }
+            | Request::ReviewProposal { .. }
+            | Request::VerifyProposal { .. }
+            | Request::ProposalPatch { .. }
+            | Request::SaveProposalPatch { .. }
+            | Request::CloseProposal { .. }) => {
+                ws.trusted()?;
+                let saving = matches!(
+                    proposal,
+                    Request::SaveProposalPatch { .. } | Request::SaveProposalPacket { .. }
+                );
+                self.proposal.handle(proposal, checked_call, |title| {
+                    if saving {
+                        return FileDialog::new()
+                            .set_title("Save proposal to a new file")
+                            .set_file_name(title)
+                            .save_file();
+                    }
+                    FileDialog::new()
+                        .set_title(title)
+                        .add_filter("JSON", &["json"])
+                        .pick_file()
+                })
+            }
             Request::PeerSetup {
                 pool_sha256,
                 host,

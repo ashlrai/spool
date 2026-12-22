@@ -32,6 +32,10 @@ def call(index, op, modern=True, **args):
     return request(index, "tools/call", modern, name="spool_team_" + op, arguments=args)
 
 
+def proposal(index, op, **args):
+    return request(index, "tools/call", name="spool_proposal_" + op, arguments=args)
+
+
 def frames(*items):
     return b"".join((m.encode(item) if not isinstance(item, bytes) else item) + b"\n" for item in items)
 
@@ -69,6 +73,153 @@ class Wire(unittest.TestCase):
         self.assertEqual(inbox["id"], "inbox")
         self.assertEqual(inbox["result"]["resultType"], "complete")
         self.assertEqual(self.native.call.call_count, 1)
+
+    def test_proposal_tools_are_scoped_and_mutually_exclusive(self):
+        self.native.contribute = True
+        team = self.exchange(proposal(1, "request"), proposal(2, "submit"))
+        self.assertTrue(all(p["error"]["code"] == -32602 for p in team))
+        self.native.call.assert_not_called()
+        self.native.proposal = "repair"
+        for write in (False, True):
+            self.native.contribute = write
+            listing, *denied = self.exchange(request(1, "tools/list"),
+                                             *(request(i+2, "tools/call", name=op) for i, op in enumerate(m.TOOLS)))
+            self.assertTrue(all(p["error"]["code"] == -32602 for p in denied))
+            self.assertEqual(listing["result"]["_meta"][m.NAMESPACE+"serverInfo"]["name"], "spool-proposal")
+            available = listing["result"]["tools"]
+            self.assertEqual([t["name"] for t in available],
+                             ["spool_proposal_request"] + ["spool_proposal_submit"] * write)
+            self.assertTrue(available[0]["annotations"]["readOnlyHint"])
+            self.assertEqual(available[0]["inputSchema"]["properties"], {})
+            self.assertTrue(all(t["inputSchema"]["additionalProperties"] is False for t in available))
+            if write:
+                self.assertFalse(available[1]["annotations"]["readOnlyHint"])
+                self.assertTrue(available[1]["annotations"]["idempotentHint"])
+                self.assertEqual(available[1]["inputSchema"]["required"], ["request_sha256", "edits"])
+            else:
+                [blocked] = self.exchange(proposal(44, "submit", request_sha256=SCOPE, edits={"a":"b"}))
+                self.assertEqual(blocked["error"]["code"], -32602)
+        self.native.call.assert_not_called()
+        [hello] = self.exchange(request(1, "initialize", False, protocolVersion=m.LEGACY[0],
+                                        clientInfo=CLIENT, capabilities={}))
+        self.assertEqual(hello["result"]["serverInfo"]["name"], "spool-proposal")
+        [read] = self.exchange(proposal(2, "request"), structured=True)
+        self.assertEqual(read["result"]["structuredContent"], {"ok": True})
+        self.native.call.assert_called_once()
+
+    def test_proposal_only_passes_bound_names_and_sends_exact_edits_on_stdin(self):
+        self.native.proposal, self.native.contribute = "repair", True
+        changes = dict(request_sha256=SCOPE, edits={"src/π file.txt":"PRIVATE\r\n--agent other\n", "foo":""})
+        cmd = ["proposal", "request", "--agent", "alice", "--id", "repair"]
+        self.assertEqual(m.arguments("spool_proposal_request", {}, "alice", "repair"), (cmd, b""))
+        args, body = m.arguments("spool_proposal_submit", changes, "alice", "repair")
+        self.assertEqual(args, ["proposal", "submit", *cmd[2:], "--mcp"])
+        self.assertEqual(m.decode(body), dict(version=1, **changes))
+        bad = [
+            {}, {"request_sha256":SCOPE}, dict(changes, request_sha256="A"*64),
+            dict(changes, id="other"), dict(changes, verify=["PRIVATE"]), dict(changes, agent="other"),
+            *(dict(changes, edits=edits) for edits in
+              [None, [], {}, {"src/a":False}, {"x":"", "X":""}, {str(i):"" for i in range(129)},
+               {"a":"\rhidden"}, {"a":"\x00"}, {"a":"\u202Etext"}, {"a":"\x7f"}]),
+            *(dict(changes, edits={name:"PRIVATE"}) for name in
+              ["", ".", "src/./a", "/tmp/foo", "../src", "src//a", ".git/index", "src/.GIT/config",
+               "C:/Windows", "aux.txt", "dir/coM².txt", "a /b", "src/a.", "foo*", "C:\\tmp", "\\\\pc\\share", "dir/", "nul\x00", "bad\nname"]),
+        ]
+        replies = self.exchange(proposal(1, "request", id="other"),
+                                *(proposal(i+2, "submit", **fields) for i, fields in enumerate(bad)))
+        self.assertTrue(all(p["result"]["isError"] for p in replies))
+        self.assertNotIn("PRIVATE", str(replies))
+        raw = m.encode(proposal(2, "submit", **changes))
+        repeated = raw.replace(b'"foo":""', b'"foo":"PRIVATE","foo":""')
+        oversized = raw.replace(b"PRIVATE", b"x" * m.FRAME_LIMIT)
+        for packet in self.exchange(repeated, oversized):
+            self.assertEqual(packet["error"]["code"], -32700)
+        self.native.call.assert_not_called()
+
+    def test_proposal_projection_rejects_malformed_or_unrelated_native_evidence(self):
+        base = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE)
+        source = dict(base, role="writer", goal="Fix the bug.", files={"src/a":"initial", "b":""},
+                      writable=["src/a"])
+        receipt = dict(base, submission_sha256="b"*64, status="submitted", replayed=False)
+        fields = dict(request_sha256=SCOPE, edits={"src/a":"new"})
+        for row, args, invalid in [
+            (source, {}, [dict(role="reader"), dict(goal=""), dict(writable=[]), dict(writable=["a"]),
+                          dict(files={"src/a":2}), dict(writable=["b","b"]), dict(files={"src/a":"x"*m.PROPOSAL_LIMIT}),
+                          dict(files={"/PRIVATE":"oops"}), dict(root="/PRIVATE"), dict(verify=["PRIVATE"])]),
+            (receipt, fields, [dict(request_sha256="d"*64), dict(replayed=0), dict(status="verified"),
+                               dict(submission_sha256="bad"), dict(edits=fields["edits"])])
+        ]:
+            self.assertEqual(m.proposal_view(row, "alice", "repair", args), row)
+            for change in invalid + [dict(id="other"), dict(agent="other"), dict(version=True),
+                                     dict(request_sha256="bad"), dict(extra="PRIVATE")]:
+                with self.subTest(change=list(change)), self.assertRaises(ValueError):
+                    m.proposal_view(dict(row, **change), "alice", "repair", args)
+        self.assertTrue(m.proposal_view(dict(receipt, replayed=True), "alice", "repair", fields)["replayed"])
+
+    def test_proposal_launch_and_direct_native_calls_preserve_authority(self):
+        options = dict(actor="alice", proposal="repair", expect_pool=SCOPE, contribute=False,
+                       spool=sys.executable, pool=str(Path(__file__).resolve()))
+        for bad in [dict(actor="leader"), dict(actor="operator"), dict(proposal="../foo"), dict(proposal=""),
+                    dict(proposal="A"*65), dict(proposal="--pool")]:
+            with self.assertRaises(ValueError):
+                m.Native(SimpleNamespace(**dict(options, **bad)))
+        for proposal_id, write, op in [("repair", False, "spool_proposal_submit"),
+                                       ("repair", True, "spool_team_brief"), (None, True, "spool_proposal_request")]:
+            native = m.Native(SimpleNamespace(**dict(options, proposal=proposal_id, contribute=write)))
+            with patch.object(subprocess, "Popen") as run, self.assertRaises(ValueError):
+                native.call(op, {}, threading.Event())
+            run.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable fixtures")
+    def test_standalone_proposal_session_rejects_misdirected_private_receipts(self):
+        with tempfile.TemporaryDirectory() as td:
+            directory = Path(td).resolve()
+            pool = directory / "pool file.json"
+            pool.write_text("{}")
+            exe = directory / "spool"
+            exe.write_text(f"#!{sys.executable} -I\n" + r"""
+import json, os, sys
+from pathlib import Path
+assert "PRIVATE_PROVIDER" not in os.environ
+op = sys.argv[7]
+assert sys.argv[1:] == ["--pool", str(Path.cwd() / "pool file.json"), "team", "--expect-pool", "a"*64,
+                        "proposal", op, "--agent", "alice", "--id", "repair"] + (["--mcp"] if op == "submit" else [])
+packet = dict(version=1, id="repair", agent="alice", request_sha256="b"*64)
+raw = sys.stdin.buffer.read()
+if op == "request":
+    assert not raw
+    packet.update(role="writer", goal="Replace text.", files={"a":"old"}, writable=["a"])
+elif op == "submit":
+    data = json.loads(raw)
+    assert data == dict(version=1, request_sha256="b"*64, edits={"a":"PRIVATE_FILE"})
+    Path("received").write_bytes(b"ok")
+    packet.update(agent="other", status="submitted", replayed=False, submission_sha256="c"*64)
+else:
+    raise AssertionError()
+print("PRIVATE_FAILURE", file=sys.stderr)
+print(json.dumps(packet))
+""")
+            exe.chmod(0o700)
+            cmd = [sys.executable, "-B", "-I", "-S", str(Path(m.__file__).resolve()), "--spool", exe,
+                   "--pool", pool, "--expect-pool", SCOPE, "--actor", "alice", "--proposal", "repair",
+                   "--structured", "--contribute"]
+            wire = frames(proposal(1, "request"), proposal(2, "submit", request_sha256="b"*64,
+                                                         edits={"a":"PRIVATE_FILE"}))
+            result = subprocess.run(cmd, cwd=directory, input=wire, env={"PRIVATE_PROVIDER":"PRIVATE"},
+                                    capture_output=True, timeout=12, check=True)
+            self.assertEqual(result.stderr, b"")
+            self.assertEqual((directory / "received").read_bytes(), b"ok")
+            self.assertNotIn(b"PRIVATE", result.stdout)
+            self.assertNotIn(str(directory).encode(), result.stdout)
+            first, failed = map(json.loads, result.stdout.splitlines())
+            self.assertEqual(first["result"]["structuredContent"]["files"], {"a":"old"})
+            self.assertTrue(failed["result"]["isError"])
+            self.assertNotIn("structuredContent", failed["result"])
+
+    def test_embedded_python_fits_a_windows_command_line(self):
+        # Include quoting overhead and leave room for canonical executable and pool paths.
+        script = Path(m.__file__).read_text(encoding="utf-8")
+        self.assertLess(len(subprocess.list2cmdline([script]).encode("utf-16-le")) // 2, 28000)
 
     def test_legacy_requires_completed_initialization(self):
         for version in m.LEGACY:

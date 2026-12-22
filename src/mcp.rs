@@ -18,13 +18,16 @@ pub struct Options {
     /// Bind exactly one shared, non-operator team member.
     #[arg(long)]
     agent: String,
+    /// Restrict the server to this member's single reviewed proposal.
+    #[arg(long)]
+    proposal: Option<String>,
     /// Print a private mcpServers configuration and exit without starting Python.
     #[arg(long)]
     config: bool,
     /// Reviewed canonical pool digest, required to serve.
     #[arg(long, required_unless_present = "config")]
     expect_pool: Option<String>,
-    /// Also allow local send, remember and acknowledge operations.
+    /// Enable proposal submission, or local team writes in ordinary mode.
     #[arg(long)]
     contribute: bool,
     /// Include the structuredContent copy of tool results.
@@ -35,6 +38,8 @@ pub struct Options {
 impl Options {
     fn flags(&self) -> impl Iterator<Item = &str> {
         [
+            self.proposal.as_ref().map(|_| "--proposal"),
+            self.proposal.as_deref(),
             self.contribute.then_some("--contribute"),
             self.structured.then_some("--structured"),
         ]
@@ -95,6 +100,9 @@ pub fn run(path: &Path, opts: Options) -> Result<Value> {
         .context("missing pool directory")?
         .join(".spool");
     team::validate_actor(&pool, &state, &opts.agent)?;
+    if let Some(id) = &opts.proposal {
+        team::proposal::validate_offer(&pool, &state, &opts.agent, id)?;
+    }
     let exe = env::current_exe()?.canonicalize()?;
     ensure!(
         exe.is_file() && exe.to_str().is_some(),
@@ -112,7 +120,12 @@ pub fn run(path: &Path, opts: Options) -> Result<Value> {
             &scope,
         ];
         args.extend(opts.flags());
-        return Ok(json!({"mcpServers":{"spool-team":{"command":exe,"args":args}}}));
+        let name = if opts.proposal.is_some() {
+            "spool-proposal"
+        } else {
+            "spool-team"
+        };
+        return Ok(json!({"mcpServers":{(name):{"command":exe,"args":args}}}));
     }
     serve(&exe, &path, &scope, &opts)
 }

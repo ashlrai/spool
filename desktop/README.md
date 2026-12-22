@@ -5,6 +5,12 @@ The app uses React and Tauri 2. The native process runs a sibling Spool
 executable built from this checkout. The CLI and desktop can use the
 same pool, reservations, team and run history.
 
+For a packaged app, [select your platform](../docs/releases.md#choose-a-download)
+and verify the download. Start with **Try offline**. Desktop packages include
+their own CLI, so you can install the standalone command separately if needed.
+Keep OS protections enabled. If your platform requires a publisher signature,
+use the source build below.
+
 ## Run from source
 
 Install [Tauri's platform prerequisites](https://v2.tauri.app/start/prerequisites/),
@@ -80,7 +86,10 @@ also supports Chrome on Linux.
    can include shared notes and pending messages for the leader. The
    selected provider can see that material. Check its advice against
    **Usage**, **Compute** and **Work queue** before acting on it.
-5. Open **Changes** to review a verified patch. A mailbox answer only
+5. In **Agents → Shared memory → Code proposals**, [choose a mission](../docs/proposals.md)
+   and share the selected files with one teammate. Inspect their response,
+   verify it locally and save a patch to a new file.
+6. Open **Changes** to review a verified queue patch. A mailbox answer only
    passes a format check. Engineering missions run their own verifier.
 
 ![The Network tab shows route activity, receipts and device evidence beside the leader conversation. All data is synthetic.](../docs/images/network.png)

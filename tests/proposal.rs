@@ -1,0 +1,347 @@
+//! A code handoff crosses a file boundary. No worker owns a checkout, no
+//! arbitrary command comes back with the edits and no message proves work.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+
+struct Lab {
+    temp: tempfile::TempDir,
+    scope: String,
+}
+const OFFER: &[&str] = &["offer", "mission.json", "--id", "sample", "--agent", "peer"];
+const READ: &[&str] = &["request", "--id", "sample", "--agent", "peer"];
+const SUBMIT: &[&str] = &["submit", "--id", "sample", "--agent", "peer"];
+const REVIEW: &[&str] = &["review", "--id", "sample"];
+
+impl Lab {
+    fn new() -> Self {
+        let mut lab = Self {
+            temp: tempfile::tempdir().unwrap(),
+            scope: String::new(),
+        };
+        let pool = json!({"version":1,"default":"one","groups":{"local":{"billing":"local","limit":1,"slots":1}},
+            "resources":{"writer":{"group":"local","units":1,"context_bytes":4096,"command":["PRIVATE_WORKER"]}},"actions":{"one":{"writer":"writer"}}});
+        lab.write("pool.json", pool.to_string());
+        lab.write("hidden.txt", "PRIVATE_CONTEXT");
+        lab.write("slot.txt", "CASE_ORIGINAL\n");
+        lab.write("expected.txt", "CASE_CORRECT\n");
+        lab.write("private-dependency", "PRIVATE_SUITE");
+        lab.write(
+            "mission.json",
+            json!({"version":1,"family":"proposal","goal":"Correct one file.","root":".",
+            "files":["slot.txt","expected.txt"],"writable":["slot.txt"],
+            "verify":["git","diff","--no-index","--quiet","--","slot.txt","expected.txt"],
+            "guards":[{"verify":["git","--version"],"timeout_ms":5000}],
+            "verify_files":["private-dependency"],"timeout_ms":5000,"budget":1})
+            .to_string(),
+        );
+        let t = lab.cmd(&["team", "init", "--share-all"], None, 0);
+        lab.scope = t["pool_sha256"].as_str().unwrap().to_owned();
+        lab.cmd(
+            &[
+                "team",
+                "add-client",
+                "--id",
+                "peer",
+                "--revision",
+                &t["revision"].to_string(),
+            ],
+            None,
+            0,
+        );
+        lab
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.temp.path().join(name)
+    }
+    fn write(&self, name: &str, body: impl AsRef<[u8]>) {
+        fs::write(self.path(name), body).unwrap()
+    }
+    fn cmd(&self, args: &[&str], body: Option<&str>, code: i32) -> Value {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.temp.path())
+            .arg("--pool")
+            .arg("pool.json")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(body) = body {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(body.as_bytes())
+                .unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+        if code == 2 {
+            assert!(out.stdout.is_empty());
+            let error = String::from_utf8(out.stderr).unwrap();
+            assert!(!error.contains("PRIVATE_") && !error.contains("CASE_"));
+            Value::Null
+        } else {
+            assert!(out.stderr.is_empty());
+            serde_json::from_slice(&out.stdout).unwrap()
+        }
+    }
+    fn proposal(&self, args: &[&str], input: Option<&str>, code: i32) -> Value {
+        self.cmd(
+            &[
+                &["team", "--expect-pool", &self.scope, "proposal"][..],
+                args,
+            ]
+            .concat(),
+            input,
+            code,
+        )
+    }
+    fn get(&self, args: &[&str]) -> Value {
+        self.proposal(args, None, 0)
+    }
+    fn row(&self) -> Value {
+        self.get(&["list"])["proposals"][0].clone()
+    }
+    fn with_pin(&self, op: &str, pin: &str, code: i32) -> Value {
+        self.proposal(&[op, "--id", "sample", "--expect", pin], None, code)
+    }
+    fn share(&self) -> Value {
+        let preview = self.get(OFFER);
+        let pin = preview["offer_sha256"].as_str().unwrap();
+        let response = self.get(&[OFFER, &["--expect", pin]].concat());
+        assert_eq!(response["status"], "offered");
+        let request = self.get(READ);
+        assert_eq!(request, preview["request"]);
+        assert!(!request.to_string().contains("PRIVATE_"));
+        assert!(!request.to_string().contains("private-dependency"));
+        assert!(!request.to_string().contains("verify"));
+        assert_eq!(request["files"].as_object().unwrap().len(), 2);
+        request
+    }
+    fn candidate(&self, value: &str) -> Value {
+        let req = self.share();
+        json!({"version":1,"request_sha256":req["request_sha256"],"edits":{"slot.txt":value}})
+    }
+    fn stage(&self, value: &str) -> Value {
+        let body = self.candidate(value).to_string();
+        let row = self.proposal(SUBMIT, Some(&body), 0);
+        assert_eq!(row["source"], "file");
+        assert_eq!(row, self.proposal(SUBMIT, Some(&body), 0));
+        self.get(REVIEW)
+    }
+    fn clean(&self) {
+        assert_eq!(
+            fs::read_to_string(self.path("slot.txt")).unwrap(),
+            "CASE_ORIGINAL\n"
+        );
+        for name in ["capacity.json", "runs", "queue"] {
+            assert!(!self.path(".spool").join(name).exists());
+        }
+    }
+}
+
+#[test]
+fn a_portable_change_is_verified_once_and_exports_the_exact_diff() {
+    let t = Lab::new();
+    let body = t.candidate("CASE_CORRECT\n");
+    let offered = t.row();
+    t.write("return proposal.json", body.to_string());
+    let receipt = t.get(&[SUBMIT, &["--file", "return proposal.json"]].concat());
+    assert_eq!(receipt["status"], "submitted");
+    assert_eq!(receipt, t.proposal(SUBMIT, Some(&body.to_string()), 0));
+    t.with_pin("close", offered["close_sha256"].as_str().unwrap(), 2);
+    let review = t.get(REVIEW);
+    assert_eq!(review["source"], "file");
+    assert_eq!(review["verify"][0], "git");
+    assert_eq!(review["guards"][0]["verify"][1], "--version");
+    assert_eq!(review["verify_files"].as_object().unwrap().len(), 1);
+    let pin = review["review_sha256"].as_str().unwrap();
+    t.with_pin("verify", &"a".repeat(64), 2);
+    t.with_pin("patch", pin, 2);
+    assert_eq!(t.row(), receipt);
+    assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+    let patch = t.with_pin("patch", pin, 0);
+    assert_eq!(patch["patch"], review["patch"]);
+    assert!(patch["patch"].as_str().unwrap().contains("+CASE_CORRECT"));
+    assert_eq!(patch["patch_sha256"], review["patch_sha256"]);
+    t.with_pin("verify", pin, 2);
+    let verified = t.row();
+    t.write("private-dependency", "PRIVATE_CHANGED");
+    t.with_pin("patch", pin, 2);
+    let closed = t.with_pin("close", verified["close_sha256"].as_str().unwrap(), 0);
+    assert_eq!(closed["status"], "closed");
+    t.proposal(READ, None, 2);
+    t.proposal(OFFER, None, 2);
+    let events = t.cmd(&["bus", "status"], None, 0);
+    for doc in [
+        events.clone(),
+        t.get(&["list"]),
+        t.cmd(&["team", "status"], None, 0),
+    ] {
+        assert!(
+            !doc.to_string().contains("CASE_") && !doc.to_string().contains("private-dependency")
+        );
+    }
+    let kinds = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["kind"].as_str())
+        .filter(|s| s.starts_with("proposal_"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [
+            "proposal_offered",
+            "proposal_submitted",
+            "proposal_checking",
+            "proposal_verified",
+            "proposal_closed"
+        ]
+    );
+    let saved =
+        fs::read_to_string(t.path(".spool/team").join(&t.scope).join("state.json")).unwrap();
+    assert!(!saved.contains("CASE_") && !saved.contains("mission.json"));
+    t.clean();
+}
+
+#[test]
+fn a_changed_verification_receipt_cannot_label_a_new_review_verified() {
+    let t = Lab::new();
+    let review = t.stage("CASE_CORRECT\n");
+    let pin = review["review_sha256"].as_str().unwrap();
+    t.with_pin("verify", pin, 0);
+    let state = t.path(".spool/team").join(&t.scope).join("state.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    data["proposals"]["sample"]["review_sha256"] = json!("a".repeat(64));
+    fs::write(state, data.to_string()).unwrap();
+    t.proposal(REVIEW, None, 2);
+    t.with_pin("patch", pin, 2);
+    let row = t.row();
+    t.with_pin("close", row["close_sha256"].as_str().unwrap(), 0);
+    t.clean();
+}
+
+#[test]
+fn a_rejected_candidate_never_creates_a_verified_patch_or_a_second_attempt() {
+    let t = Lab::new();
+    let review = t.stage("CASE_WRONG\n");
+    let pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(t.with_pin("verify", pin, 1)["status"], "failed");
+    assert_eq!(t.proposal(REVIEW, None, 1)["status"], "failed");
+    t.with_pin("verify", pin, 2);
+    t.with_pin("patch", pin, 2);
+    let corrected = json!({"version":1,"request_sha256":review["request_sha256"],"edits":{"slot.txt":"CASE_CORRECT\n"}});
+    t.proposal(SUBMIT, Some(&corrected.to_string()), 2);
+    t.clean();
+}
+
+#[test]
+fn relabeling_a_message_or_an_agent_cannot_change_the_approved_files() {
+    let t = Lab::new();
+    let preview = t.get(OFFER);
+    let pin = preview["offer_sha256"].as_str().unwrap();
+    let commit = [OFFER, &["--expect", pin]].concat();
+    t.proposal(READ, None, 2);
+    t.write("slot.txt", "CASE_CHANGED\n");
+    t.proposal(&commit, None, 2);
+    t.write("slot.txt", "CASE_ORIGINAL\n");
+    t.write("private-dependency", "PRIVATE_NEW");
+    t.proposal(&commit, None, 2);
+    assert!(t.get(&["list"])["proposals"].as_array().unwrap().is_empty());
+    let candidate = t.candidate("CASE_CORRECT\n");
+    let other = &["request", "--id", "sample", "--agent", "writer"];
+    t.proposal(other, None, 2);
+    let sha = candidate["request_sha256"].as_str().unwrap();
+    for invalid in [
+        json!({"hidden.txt":"bad"}),
+        json!({"expected.txt":"bad"}),
+        json!({"../slot.txt":"bad"}),
+        json!({"slot.txt":"CASE_ORIGINAL\n"}),
+        json!({"slot.txt":"\u{202e}"}),
+        json!({}),
+    ] {
+        let body = json!({"version":1,"request_sha256":sha,"edits":invalid});
+        t.proposal(SUBMIT, Some(&body.to_string()), 2);
+    }
+    let body = candidate.to_string();
+    for bad in [
+        body.replace("slot.txt\":", "slot.txt\":\"X\",\"slot.txt\":"),
+        body.replace("\"version\":1", "\"version\":1,\"version\":1"),
+        body.replace("\"version\":1", "\"version\":1,\"verify\":[\"bad\"]"),
+        body.replace(sha, &"a".repeat(64)),
+        format!("{body}{}", " ".repeat(256 * 1024)),
+    ] {
+        t.proposal(SUBMIT, Some(&bad), 2);
+    }
+    assert_eq!(t.row()["status"], "offered");
+    t.clean();
+}
+
+#[test]
+fn disabling_sharing_revokes_pending_packets_even_after_reenable() {
+    let t = Lab::new();
+    let review = t.stage("CASE_CORRECT\n");
+    for mode in ["local", "all"] {
+        let rev = t.cmd(&["team", "status"], None, 0)["revision"].to_string();
+        t.cmd(&["team", "sharing", mode, "--revision", &rev], None, 0);
+        t.proposal(READ, None, 2);
+        t.with_pin("verify", review["review_sha256"].as_str().unwrap(), 2);
+        assert_eq!(t.row()["status"], "closed");
+    }
+    t.clean();
+}
+
+#[cfg(unix)]
+#[test]
+fn revoking_a_running_check_stops_the_next_command() {
+    let t = Lab::new();
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(t.path("mission.json")).unwrap()).unwrap();
+    // Pause the candidate's primary check until the coordinator revokes
+    // sharing. The guard must never start, even if sharing is restored.
+    mission["timeout_ms"] = json!(15000);
+    mission["verify"] = json!([
+        "sh",
+        "-c",
+        r#"cmp -s slot.txt expected.txt || exit 1
+        touch "$1"
+        while [ ! -f "$2" ]; do sleep .05; done"#,
+        "test",
+        t.path("ready"),
+        t.path("resume")
+    ]);
+    mission["guards"][0]["verify"] = json!(["touch", t.path("guard")]);
+    t.write("mission.json", mission.to_string());
+    let review = t.stage("CASE_CORRECT\n");
+    let pin = review["review_sha256"].as_str().unwrap();
+    std::thread::scope(|scope| {
+        let check = scope.spawn(|| t.with_pin("verify", pin, 2));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !t.path("ready").exists() {
+            assert!(!check.is_finished() && std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let row = t.row();
+        assert_eq!(row["status"], "checking");
+        t.with_pin("verify", pin, 2);
+        t.with_pin("close", row["close_sha256"].as_str().unwrap(), 2);
+        for mode in ["local", "all"] {
+            let rev = t.cmd(&["team", "status"], None, 0)["revision"].to_string();
+            t.cmd(&["team", "sharing", mode, "--revision", &rev], None, 0);
+        }
+        t.write("resume", "");
+        check.join().unwrap();
+    });
+    assert!(!t.path("guard").exists());
+    assert_eq!(t.row()["status"], "closed");
+    t.with_pin("patch", pin, 2);
+    t.clean();
+}

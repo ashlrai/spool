@@ -1,8 +1,9 @@
-# Verify and prepare a Spool release
+# Download and verify Spool
 
-[Draft release](../.github/workflows/release.yml) runs on manual dispatch only.
-It produces a private GitHub draft for maintainer review. Until a maintainer
-publishes it, build from a reviewed checkout with `cargo install --locked --path .`.
+Start on [GitHub Releases](https://github.com/ashlrai/spool/releases).
+Choose a stable release and match its tag to the version in the filenames.
+If your platform has no package, build the [CLI](../README.md#try-it-offline)
+or [desktop app](../desktop/README.md#run-from-source) from a trusted checkout.
 Normal CI packages expire and have no release attestations.
 
 ## Choose a download
@@ -22,6 +23,29 @@ The release also includes a `Spool-vX.Y.Z-source.tar.gz` build archive,
 `spool-vX.Y.Z.intoto.jsonl` provenance bundle. An adjacent checksum alone
 cannot establish who built a download.
 
+### First launch
+
+[Verify the file](#verify-a-published-file-before-running-it) first. Keep
+your OS protections enabled. These builds have GitHub provenance but lack
+Apple Developer ID notarization and Windows Authenticode signatures.
+If a package is blocked, use the source build above.
+
+* **macOS** — Unzip the app for Apple silicon. Keep the bundle together
+  and open Spool from Applications.
+* **Linux** — Open the x64 Debian package in the Ubuntu software installer
+  to install the app and its runtime dependencies.
+* **Windows** — Open the x64 setup program, then start Spool from the
+  Start menu. See [Windows setup](windows.md) for local workers.
+
+In the app, choose **Try offline**. With a verified standalone CLI run
+`./"$file" community demo` on macOS or Linux after making the file
+executable, or `& ".\$file" community demo` in PowerShell. Look for
+`challenge` and `evidence` in the output. No sign-in is required.
+
+Next, [create a pool](usage.md#get-a-live-report), [connect a teammate](proposals.md)
+or [measure your computers](compute.md). Use the same private pool for
+both the desktop and CLI so they see the same queue and allowances.
+
 ## Verify a published file before running it
 
 Use [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) 2.88.1 or newer.
@@ -32,7 +56,7 @@ Select the exact filename above. Use a new directory for each download.
 ```sh
 set -eu
 repo=ashlrai/spool
-tag=v0.1.0
+tag=v0.1.4
 sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
 file="spool-$tag-aarch64-apple-darwin"
 bundle="spool-$tag.intoto.jsonl"
@@ -50,7 +74,7 @@ For Windows PowerShell, run the same verification with the Windows filenames.
 
 ```powershell
 $repo = 'ashlrai/spool'
-$tag = 'v0.1.0'
+$tag = 'v0.1.4'
 $sha = git rev-parse --verify "refs/tags/$tag^{commit}"
 if ($LASTEXITCODE) { throw 'Check the release tag' }
 $file = "spool-$tag-x86_64-pc-windows-msvc.exe"
@@ -102,7 +126,7 @@ the next version must be newer. Set `pool` to the pool you use and stop
 all other active work before applying a change.
 
 ```sh
-tag=v0.1.0
+tag=v0.1.4
 pool=/absolute/path/to/pool.json
 spool upkeep self stage --kind cli --tag "$tag"
 spool --pool "$pool" upkeep self install --kind cli --tag "$tag"
@@ -223,7 +247,7 @@ the lockfiles and refresh missing caches from a trusted checkout before
 retrying. The installed copy and last successfully staged package stay in place.
 
 ```sh
-tag=v0.1.0
+tag=v0.1.4
 spool upkeep self build --kind desktop --tag "$tag"
 spool upkeep self status --kind desktop
 spool --pool "$pool" upkeep self install --kind desktop --tag "$tag" --source

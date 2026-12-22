@@ -163,6 +163,62 @@ pub enum Request {
         expect: Option<String>,
     },
     Team {},
+    ProposalList {
+        pool_sha256: String,
+    },
+    ChooseProposal {
+        pool_sha256: String,
+        id: String,
+        agent: String,
+    },
+    ShareProposal {
+        pool_sha256: String,
+        id: String,
+        agent: String,
+        offer_sha256: String,
+    },
+    #[serde(rename = "proposalRequest")]
+    ProposalPacket {
+        pool_sha256: String,
+        id: String,
+        agent: String,
+    },
+    SaveProposalPacket {
+        pool_sha256: String,
+        id: String,
+        agent: String,
+        request_sha256: String,
+    },
+    ImportProposal {
+        pool_sha256: String,
+        id: String,
+        agent: String,
+        request_sha256: String,
+    },
+    ReviewProposal {
+        pool_sha256: String,
+        id: String,
+    },
+    VerifyProposal {
+        pool_sha256: String,
+        id: String,
+        review_sha256: String,
+    },
+    ProposalPatch {
+        pool_sha256: String,
+        id: String,
+        review_sha256: String,
+    },
+    SaveProposalPatch {
+        pool_sha256: String,
+        id: String,
+        review_sha256: String,
+    },
+    CloseProposal {
+        pool_sha256: String,
+        id: String,
+        close_sha256: String,
+    },
     AddClient {
         pool_sha256: String,
         revision: u64,

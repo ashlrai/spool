@@ -105,9 +105,14 @@ impl Fixture {
             &self.scope,
         ];
         expected.extend(extra);
+        let name = if extra.contains(&"--proposal") {
+            "spool-proposal"
+        } else {
+            "spool-team"
+        };
         assert_eq!(
             value,
-            json!({"mcpServers":{"spool-team":{
+            json!({"mcpServers":{(name):{
                 "command":self.exe.canonicalize().unwrap(),"args":expected
             }}})
         );
@@ -115,7 +120,12 @@ impl Fixture {
     }
     fn server(&self, extra: &[&str]) -> Server {
         let config = self.config(extra);
-        let entry = &config["mcpServers"]["spool-team"];
+        let entry = config["mcpServers"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap();
         let mut cmd = Command::new(entry["command"].as_str().unwrap());
         cmd.args(
             entry["args"]
@@ -199,6 +209,13 @@ impl Server {
             id,
             "tools/call",
             json!({"name":format!("spool_team_{op}"),"arguments":args}),
+        )
+    }
+    fn proposal(&mut self, id: u64, op: &str, args: Value) -> Value {
+        self.modern(
+            id,
+            "tools/call",
+            json!({"name":format!("spool_proposal_{op}"),"arguments":args}),
         )
     }
     fn finish(mut self) {
@@ -723,4 +740,175 @@ fn add_client_is_revision_bound_and_grants_neither_a_worker_nor_team_sharing() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn installed_proposal_client_is_bound_to_one_reviewed_writer_request() {
+    let mut f = Fixture::new();
+    f.install();
+    f.init(true);
+    let folder = f.pool.parent().unwrap();
+    let source = folder.join("input");
+    fs::create_dir_all(source.join("src")).unwrap();
+    fs::write(source.join("src/value.txt"), "old\n").unwrap();
+    fs::write(source.join("guide.txt"), "Only edit value.txt.").unwrap();
+    fs::write(source.join("hidden"), "PRIVATE_UNLISTED").unwrap();
+    let mission = json!({
+        "version":1,"family":"example","goal":"Return the new value.","root":"input",
+        "files":["src/value.txt","guide.txt"],"writable":["src/value.txt"],
+        "verify":["PRIVATE_VERIFIER_NEVER_RUN"],"budget":1,"timeout_ms":2000
+    });
+    fs::write(folder.join("task.json"), mission.to_string()).unwrap();
+    f.input(
+        &[
+            "team", "send", "--from", "operator", "--to", "alice", "--id", "private",
+        ],
+        json!({"text":"PRIVATE_MAIL"}),
+    );
+
+    let mut offer = vec![
+        "team",
+        "--expect-pool",
+        &f.scope,
+        "proposal",
+        "offer",
+        "task.json",
+        "--agent",
+        "alice",
+        "--id",
+        "repair",
+    ];
+    let preview = f.get(&offer);
+    let config = |agent, id| ["mcp", "--config", "--agent", agent, "--proposal", id];
+    f.refused(&config("alice", "repair"));
+    offer.extend(["--expect", preview["offer_sha256"].as_str().unwrap()]);
+    f.get(&offer);
+    for (agent, id) in [
+        ("alice", "other"),
+        ("bob", "repair"),
+        ("operator", "repair"),
+        ("leader", "repair"),
+        ("alice", "../repair"),
+        ("alice", ""),
+    ] {
+        f.refused(&config(agent, id));
+    }
+    f.refused(&[
+        "mcp",
+        "--agent",
+        "alice",
+        "--proposal",
+        "repair",
+        "--expect-pool",
+        &"0".repeat(64),
+    ]);
+    let mut team = f.server(&["--contribute"]);
+    assert_eq!(
+        team.proposal(1, "request", json!({}))["error"]["code"],
+        -32602
+    );
+    team.finish();
+
+    let mut read = f.server(&["--proposal", "repair", "--structured"]);
+    let list = read.modern(1, "tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "spool_proposal_request");
+    assert_eq!(
+        read.proposal(2, "submit", json!({}))["error"]["code"],
+        -32602
+    );
+    assert_eq!(read.call(3, "inbox", json!({}))["error"]["code"], -32602);
+    assert_eq!(
+        read.proposal(4, "request", json!({"id":"other"}))["result"]["isError"],
+        true
+    );
+    let answer = read.proposal(5, "request", json!({}));
+    assert!(!answer.to_string().contains("PRIVATE"));
+    assert!(!answer.to_string().contains(&f.scope));
+    let packet = &answer["result"]["structuredContent"];
+    let digest = packet["request_sha256"].as_str().unwrap();
+    assert_eq!(digest.len(), 64);
+    assert_eq!(
+        packet,
+        &json!({
+            "version":1,"agent":"alice","id":"repair","request_sha256":digest,"role":"writer",
+            "goal":mission["goal"],"writable":mission["writable"],
+            "files":{"src/value.txt":"old\n","guide.txt":"Only edit value.txt."}
+        })
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(answer["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap(),
+        *packet
+    );
+    read.finish();
+
+    let mut writer = f.server(&["--proposal", "repair", "--contribute", "--structured"]);
+    let listed = writer.modern(1, "tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[1]["name"], "spool_proposal_submit");
+    assert_eq!(
+        writer.call(
+            2,
+            "send",
+            json!({"to":"bob","id":"unwanted","text":"PRIVATE"})
+        )["error"]["code"],
+        -32602
+    );
+    assert_eq!(
+        writer.proposal(3, "request", json!({}))["result"]["structuredContent"],
+        *packet
+    );
+    let edits = json!({"src/value.txt":"new π\n"});
+    for (n, bad) in [
+        json!({"request_sha256":"0".repeat(64),"edits":edits}),
+        json!({"request_sha256":digest,"edits":{"hidden":"PRIVATE"}}),
+        json!({"request_sha256":digest,"edits":{"guide.txt":"PRIVATE"}}),
+        json!({"request_sha256":digest,"edits":edits,"id":"other"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let result = writer.proposal(n as u64 + 4, "submit", bad);
+        assert_eq!(result["result"]["isError"], true);
+        assert!(!result.to_string().contains("PRIVATE"));
+    }
+    let submit = json!({"request_sha256":digest,"edits":edits});
+    let result = writer.proposal(8, "submit", submit.clone());
+    let mut receipt = result["result"]["structuredContent"].clone();
+    assert_eq!(receipt["status"], "submitted");
+    assert_eq!(receipt["replayed"], false);
+    assert_eq!(receipt["request_sha256"], digest);
+    assert_eq!(receipt["submission_sha256"].as_str().unwrap().len(), 64);
+    assert!(!result.to_string().contains("new π"));
+    receipt["replayed"] = json!(true);
+    assert_eq!(
+        writer.proposal(9, "submit", submit.clone())["result"]["structuredContent"],
+        receipt
+    );
+    let changed = json!({"request_sha256":digest,"edits":{"src/value.txt":"different"}});
+    assert_eq!(
+        writer.proposal(10, "submit", changed)["result"]["isError"],
+        true
+    );
+    let revision = f.get(&["team", "status"])["revision"].to_string();
+    f.get(&["team", "sharing", "local", "--revision", &revision]);
+    f.refused(&config("alice", "repair"));
+    assert_eq!(
+        writer.proposal(11, "request", json!({}))["result"]["isError"],
+        true
+    );
+    assert_eq!(
+        writer.proposal(12, "submit", submit)["result"]["isError"],
+        true
+    );
+    writer.finish();
+    assert_eq!(
+        fs::read_to_string(source.join("src/value.txt")).unwrap(),
+        "old\n"
+    );
+    assert!(!folder.join(".spool/capacity.json").exists());
+    assert!(!folder.join(".spool/queue").exists());
 }

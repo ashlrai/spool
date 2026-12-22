@@ -107,6 +107,12 @@ pub(super) struct Team {
         skip_serializing_if = "Map::is_empty"
     )]
     pub promoted: Map<String>,
+    #[serde(
+        default,
+        deserialize_with = "unique_map",
+        skip_serializing_if = "Map::is_empty"
+    )]
+    pub proposals: Map<proposal::Record>,
     pub roster: Option<roster::Roster>,
     #[serde(default)]
     pub bus: bus::Bus,
@@ -184,6 +190,7 @@ impl Team {
             memories: Map::new(),
             messages: Map::new(),
             promoted: Map::new(),
+            proposals: Map::new(),
             roster: None,
             bus: bus::Bus::default(),
         })
@@ -267,6 +274,7 @@ impl Team {
             "invalid team scope or size"
         );
         self.bus.validate(pool, self)?;
+        proposal::validate(self)?;
         if let Some(roster) = &self.roster {
             roster.validate()?
         }
@@ -473,6 +481,7 @@ pub(super) fn edit_checked(
         .context("team revision overflow")?;
     let changed = f(&mut team)?;
     if changed {
+        proposal::revoke_changed(&mut team)?;
         ensure!(team.messages.len() <= MAX_MESSAGES, MailboxFull);
         before.record(&mut team)?;
         team.validate(pool)?;

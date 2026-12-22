@@ -4,6 +4,7 @@ pub(crate) mod bus;
 mod context;
 mod focus;
 mod promote;
+pub(crate) mod proposal;
 mod respond;
 mod roster;
 mod sources;
@@ -40,6 +41,8 @@ pub struct Options {
 
 #[derive(clap::Subcommand)]
 enum Action {
+    /// Share a scoped code request and check one proposed change locally.
+    Proposal(proposal::Options),
     /// Inspect members, memory metadata and handoff receipts. Omits message text.
     Status,
     /// Restore missed queue links and settled, verified replies offline.
@@ -174,13 +177,14 @@ fn get(pool: &Pool, state: &Path) -> Result<Team> {
     load(pool, state)?.context("initialize the team first")
 }
 
-pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
+pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Value> {
     let scope = hash(pool)?;
     ensure!(
         opts.expect_pool.as_ref().is_none_or(|s| s == &scope),
         "pool changed, review the connected team"
     );
     match opts.command {
+        Action::Proposal(command) => proposal::run(pool, state, path, command),
         Action::Status => Ok(load(pool, state)?.map(|t| t.status()).unwrap_or_else(|| {
             json!({
                 "version":1,"enabled":false,"pool_sha256":scope,"revision":0,"share_all":false,

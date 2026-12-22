@@ -133,8 +133,11 @@ pub fn table(report: &Value) -> String {
         } else {
             None
         };
-        let status = if error == Some("disabled by provider") {
-            "disabled by provider".to_owned()
+        let status = if let Some(
+            reason @ ("disabled by provider" | "no eligible grant" | "grant check due"),
+        ) = error
+        {
+            reason.to_owned()
         } else if row["unavailable_at"].is_u64() {
             "unavailable".to_owned()
         } else if expired {
@@ -285,6 +288,21 @@ mod tests {
         assert!(table(&sample).contains("12 units already charged"));
         sample["windows"]["week"]["rolling_return"]["legacy_bound"] = json!(12);
         assert!(table(&sample).contains("legacy reserve 12 units"));
+    }
+
+    #[test]
+    fn distinguish_inactive_grants_from_missing_dashboard_evidence() {
+        for (error, label) in [
+            ("no eligible grant", "no eligible grant"),
+            ("grant check due", "grant check due"),
+            ("collector unavailable", "unavailable"),
+        ] {
+            let output = table(&json!({"as_of":150,"windows":{
+                "grant":{"error":error,"remaining":0,"unavailable_at":144,"observed_remaining_bps":7000}
+            }}));
+            assert!(output.lines().nth(1).unwrap().ends_with(label));
+            assert!(!output.contains("70.00%"));
+        }
     }
 
     #[test]

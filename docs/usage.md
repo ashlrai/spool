@@ -23,6 +23,14 @@ until you stop it. Initialization is offline. These commands start no model
 tasks and enable no workers. Without `--refresh`, reports use local state
 only. A watcher reads its pool file at startup. Restart it after edits.
 
+To avoid a second poll when another dashboard has just checked an account,
+use `spool usage --refresh --collector codex --collector agy --table`.
+Use the exact keys from `pool.json` under `collectors`. The report includes
+all windows. Only the named sources run or appear in the `collectors`
+result. Unselected readings keep their original timestamps and expiry.
+Unknown or duplicate names, or a recovery window outside the selection,
+stop the command before any poll.
+
 ### Follow the setup steps
 
 `spool init` returns JSON. Copy the decoded `next` or a later

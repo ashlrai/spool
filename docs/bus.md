@@ -5,6 +5,11 @@ observations for one [team](team.md). Receiving a message never runs a
 worker. The operator separately decides which work may spend capacity.
 Keep each pool under a trusted OS account.
 
+Use [Code proposals](proposals.md) when a teammate can return code.
+The bus records the offer, submission, start of verification, outcome
+and closure. The packet, diff and verifier stay out of the event stream.
+A Slack or mailbox response cannot trigger verification.
+
 ![Spool Network showing delivery events, route evidence and shared devices with synthetic data.](images/network.png)
 
 ## Read the activity stream

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Bot, CheckCheck, ChevronRight, Copy, Eye, FileText, Inbox,
+  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Bot, CheckCheck, ChevronRight, Copy, Eye, FileDiff, FileText, Inbox,
   LockKeyhole, Mail, MessageSquare, Network, Pencil, Plus, RefreshCw, Reply, Search,
   Play, Send, Trash2, UserRound, Users, X,
 } from 'lucide-react'
@@ -12,6 +12,7 @@ import { useReport } from './useReport'
 import { TeamFocus } from './TeamFocus'
 import { TeamRelay } from './TeamRelay'
 import { TeamClient } from './TeamClient'
+import { ProposalView } from './ProposalView'
 import type { ExecutionTarget, InboxThread, Operation } from './types'
 import './team.css'
 
@@ -29,7 +30,7 @@ type Agent=TeamReport['agents'][number]
 type MemoryItem=TeamReport['memories'][number]
 type Mail=TeamReport['messages'][number]
 type Body={pool_sha256:string; id:string; text:string; sha256:string}
-type Page='memory'|'mail'|'members'
+type Page='memory'|'mail'|'members'|'proposals'
 type Panel={kind:'memory'; item?:MemoryItem; text?:string; forget?:boolean}|
   {kind:'message'; item?:Mail; text?:string; to?:string; reply?:string; threadRoot?:string; proof?:{sha256:string; revision:number}}
 type Change=Extract<Operation,{op:'teamInit'|'teamSharing'|'teamRemember'|'teamForget'|'teamSend'}>|{op:'teamSync'}|{op:'teamAck'; id:string}
@@ -89,6 +90,9 @@ function TeamView({app,thread,back}:TeamProps){
   const [savedThread,setSavedThread]=useState<InboxThread>()
   const [working,setWorking]=useState(false)
   const lock=useRef(false)
+  useEffect(()=>{
+    if(page==='proposals'&&!report?.share_all)setPage('memory')
+  },[page,report?.share_all])
 
   if(!report)return error?<div className="errorBox" role="alert">Team unavailable.
     <button className="link" disabled={busy} onClick={()=>void load({op:'team'})}>Reload team</button></div>:<Spin text="Reading team metadata…"/>
@@ -171,7 +175,8 @@ function TeamView({app,thread,back}:TeamProps){
       </fieldset>
       <button className="btn primary" disabled={disabled} onClick={()=>void save({op:'teamInit',shareAll:share},'Team initialized.')}>
         <Plus size={15}/>Initialize team</button>
-      <p className="caption">Local delivery to named agents requires team sharing.</p>
+      <p className="caption">After initialization, connect a teammate under Members → MCP setup.
+        Local delivery and code proposals require sharing with all workers.</p>
     </div>:<>
       <div className="tmHeader">
         <span className="tmSymbol">{report.share_all?<Users size={20}/>:<LockKeyhole size={19}/>}</span>
@@ -200,9 +205,16 @@ function TeamView({app,thread,back}:TeamProps){
         <button onClick={()=>change('memory')} aria-pressed={page==='memory'}><BookOpen size={15}/>Memories <span>{report.memories.length}</span></button>
         <button onClick={()=>change('mail')} aria-pressed={page==='mail'}><Mail size={15}/>Local mailbox <span>{report.messages.length}</span></button>
         <button onClick={()=>change('members')} aria-pressed={page==='members'}><Users size={15}/>Members <span>{members.size}</span></button>
+        {report.share_all&&<button onClick={()=>change('proposals')} aria-pressed={page==='proposals'}><FileDiff size={15}/>Code proposals</button>}
       </div>
       {notice&&<p className="tmNotice" role="status"><CheckCheck size={16}/>{notice}
         {savedThread&&report.share_all&&<button className="link" onClick={()=>back(savedThread)}>View deliveries <ArrowRight size={13}/></button>}</p>}
+      {!report.share_all&&page!=='mail'&&<div className="tmStarter">
+        <span>Connect a teammate under Members → MCP setup. To exchange code proposals, review Sharing first.
+          Enabling it also shares existing memories with all workers.</span>
+        {page!=='members'&&<button className="link" onClick={()=>change('members')}>View members <ArrowRight size={13}/></button>}
+      </div>}
+      {page==='proposals'?report.share_all&&!error&&<ProposalView app={app} team={report}/>:<>
       <div className="tmControls">
         <div className="search"><Search size={15}/>
           <input value={query} aria-label="Search team metadata" placeholder="Search metadata" onChange={e=>{setQuery(e.target.value);setLimit(40)}}/>
@@ -286,6 +298,7 @@ function TeamView({app,thread,back}:TeamProps){
             </div>)}
         </div>}
       {total>limit&&<button className="link" onClick={()=>setLimit(n=>n+40)}>Show more <ChevronRight size={14}/></button>}
+      </>}
       <div className="tmFooter"><span>Metadata only until you open an entry</span><span>Team revision {report.revision}</span></div>
       {review&&<WorkDialog app={app} team={report} items={work} members={members} stale={!!error}
         refresh={()=>load({op:'team'})} close={()=>setReview(false)}

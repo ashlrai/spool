@@ -25,8 +25,7 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
 
 // Windows also recognizes reserved basenames with extensions or trailing
 // spaces. Verbatim paths and ordinary applications must agree on each file.
-#[cfg(any(windows, test))]
-fn windows_component(name: &str) -> bool {
+pub(crate) fn windows_component(name: &str) -> bool {
     if name.is_empty()
         || name.ends_with([' ', '.'])
         || name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])

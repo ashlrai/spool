@@ -1,0 +1,316 @@
+//! One explicit, revocable, source-only handoff. Source and edit payloads
+//! stay in the private team transaction. Only lifecycle metadata reaches the
+//! bus. An ordinary mailbox message can neither submit nor verify a change.
+mod lifecycle;
+mod review;
+use super::{LEADER, OPERATOR, Team, edit, get, key, now, state};
+use crate::{
+    queue::Snapshot,
+    spec::{self, Map, Mission, Pool, digest, hash, unique_map},
+    store::lock,
+};
+use anyhow::{Context, Result, ensure};
+pub(super) use lifecycle::{Record, revoke_changed, validate};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+const MAX_PACKET: usize = 256 * 1024;
+const MAX_FILES: usize = 128;
+
+#[derive(clap::Args)]
+pub struct Options {
+    #[command(subcommand)]
+    action: Action,
+}
+
+#[derive(clap::Args)]
+struct Assignment {
+    /// Unique proposal ID. Closed IDs cannot be reused.
+    #[arg(long)]
+    id: String,
+    /// Exact shared team member.
+    #[arg(long)]
+    agent: String,
+}
+
+#[derive(clap::Subcommand)]
+enum Action {
+    /// Show assignments, outcomes and close digests. Omits source and edits.
+    List,
+    /// Preview an exact packet. Repeat with --expect to share that packet locally.
+    Offer {
+        mission: PathBuf,
+        #[command(flatten)]
+        target: Assignment,
+        #[arg(long)]
+        expect: Option<String>,
+    },
+    /// Return the selected writer packet, without verifier or pool details.
+    Request {
+        #[command(flatten)]
+        target: Assignment,
+    },
+    /// Record one edit map from a JSON file or stdin. Never executes the edits.
+    Submit {
+        #[command(flatten)]
+        target: Assignment,
+        #[arg(long, conflicts_with = "mcp")]
+        file: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        mcp: bool,
+    },
+    /// Preview the diff, trusted commands and review digest. Runs no verifier.
+    Review {
+        #[arg(long)]
+        id: String,
+    },
+    /// Run a reviewed check once on private copies. Use an external sandbox for untrusted code.
+    Verify {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        expect: String,
+    },
+    /// Return a verified patch in JSON after rechecking the original inputs.
+    Patch {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        expect: String,
+    },
+    /// Revoke access and discard the stored packet and edits. Retain the receipt.
+    Close {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        expect: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Offer {
+    id: String,
+    agent: String,
+    mission_path: PathBuf,
+    mission_sha256: String,
+    input_sha256: String,
+    definition_sha256: String,
+    request_sha256: String,
+    goal: String,
+    #[serde(deserialize_with = "unique_map")]
+    files: Map<String>,
+    writable: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Submission {
+    request_sha256: String,
+    actor: String,
+    source: String,
+    #[serde(deserialize_with = "unique_map")]
+    edits: Map<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    version: u8,
+    request_sha256: String,
+    #[serde(deserialize_with = "unique_map")]
+    edits: Map<String>,
+}
+
+fn regular(path: &Path, max: usize) -> Result<Vec<u8>> {
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= max as u64,
+        "expected a bounded regular file"
+    );
+    let mut data = Vec::new();
+    fs::File::open(path)?
+        .take(max as u64 + 1)
+        .read_to_end(&mut data)?;
+    ensure!(data.len() <= max, "file too large");
+    Ok(data)
+}
+
+fn signature(team: &Team, agent: &str) -> Result<String> {
+    ensure!(
+        key(agent) && !matches!(agent, OPERATOR | LEADER),
+        "select a teammate"
+    );
+    hash(team.agent(agent)?)
+}
+
+impl Offer {
+    fn binding(&self, pool: &str, profile: &str) -> Result<String> {
+        // Bind the private verifier, scope and exact assignment without
+        // exposing those inputs to a teammate.
+        hash(&(
+            "team-proposal-v1",
+            pool,
+            profile,
+            &self.id,
+            &self.agent,
+            &self.mission_path,
+            &self.mission_sha256,
+            &self.input_sha256,
+            &self.definition_sha256,
+            &self.goal,
+            &self.files,
+            &self.writable,
+        ))
+    }
+    fn packet(&self) -> Value {
+        json!({"version":1,"id":self.id,"agent":self.agent,"request_sha256":self.request_sha256,
+          "role":"writer","goal":self.goal,"files":self.files,"writable":self.writable})
+    }
+    fn check(&self, pool: &str, profile: &str) -> Result<()> {
+        let mut portable = std::collections::BTreeSet::new();
+        ensure!(
+            key(&self.id)
+                && key(&self.agent)
+                && self.mission_path.is_absolute()
+                && self.request_sha256 == self.binding(pool, profile)?
+                && (1..=MAX_FILES).contains(&self.files.len())
+                && !self.writable.is_empty()
+                && self.writable.iter().all(|p| self.files.contains_key(p))
+                && self
+                    .writable
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    == self.writable.len()
+                && self.files.iter().all(|(name, body)| spec::source_path(name)
+                    && name.split('/').all(spec::windows_component)
+                    && !name.chars().any(char::is_control)
+                    && portable.insert(name.to_lowercase())
+                    && review::visible(name)
+                    && review::visible(body))
+                && review::visible(&self.goal)
+                && serde_json::to_vec(&self.packet())?.len() <= MAX_PACKET,
+            "select up to 128 portable text files and a packet up to 256 KiB"
+        );
+        Ok(())
+    }
+    fn create(
+        pool: &Pool,
+        team: &Team,
+        mission: &Path,
+        target: Assignment,
+    ) -> Result<(Self, String)> {
+        let Assignment { id, agent } = target;
+        let profile = signature(team, &agent)?;
+        ensure!(
+            key(&id) && !team.proposals.contains_key(&id),
+            "choose a new proposal ID"
+        );
+        let raw = regular(mission, spec::MAX)?;
+        let mission_path = mission.canonicalize()?;
+        let snapshot = Snapshot::capture(&mission_path, pool)?;
+        ensure!(
+            regular(mission, spec::MAX)? == raw && mission.canonicalize()? == mission_path,
+            "mission changed during capture"
+        );
+        let mut offer = Self {
+            id,
+            agent,
+            mission_path,
+            mission_sha256: digest(&raw),
+            input_sha256: snapshot.identity.input_sha256,
+            definition_sha256: snapshot.identity.definition_sha256,
+            request_sha256: String::new(),
+            goal: snapshot.mission.goal,
+            files: snapshot.files,
+            writable: snapshot.mission.writable,
+        };
+        offer.request_sha256 = offer.binding(&team.pool_sha256, &profile)?;
+        offer.check(&team.pool_sha256, &profile)?;
+        let pin = hash(&("proposal-offer-v1", team.revision, &offer))?;
+        Ok((offer, pin))
+    }
+}
+
+impl Submission {
+    fn check(&self, offer: &Offer) -> Result<()> {
+        ensure!(
+            self.actor == offer.agent
+                && self.request_sha256 == offer.request_sha256
+                && matches!(self.source.as_str(), "mcp" | "file")
+                && (1..=MAX_FILES).contains(&self.edits.len())
+                && self
+                    .edits
+                    .iter()
+                    .all(|(name, body)| offer.writable.contains(name) && review::visible(body))
+                && self
+                    .edits
+                    .iter()
+                    .any(|(p, s)| offer.files.get(p) != Some(s)),
+            "expected a matching packet and a change to writable text files only"
+        );
+        Ok(())
+    }
+    fn read(target: &Assignment, file: Option<PathBuf>, mcp: bool) -> Result<Self> {
+        let bytes = if let Some(path) = file {
+            regular(&path, MAX_PACKET)?
+        } else {
+            let mut data = vec![];
+            io::stdin()
+                .take(MAX_PACKET as u64 + 1)
+                .read_to_end(&mut data)?;
+            ensure!(data.len() <= MAX_PACKET, "submission exceeds 256 KiB");
+            data
+        };
+        let input: Input =
+            crate::transport::object(&bytes).context("expected a versioned proposal object")?;
+        ensure!(input.version == 1, "expected proposal v1");
+        Ok(Self {
+            actor: target.agent.clone(),
+            request_sha256: input.request_sha256,
+            edits: input.edits,
+            source: if mcp { "mcp" } else { "file" }.into(),
+        })
+    }
+}
+
+pub(crate) fn validate_offer(pool: &Pool, state: &Path, agent: &str, id: &str) -> Result<()> {
+    let team = get(pool, state)?;
+    lifecycle::assigned(&team, id, agent)?;
+    Ok(())
+}
+
+pub(super) fn run(pool: &Pool, state: &Path, pool_path: &Path, opts: Options) -> Result<Value> {
+    let hub = lifecycle::Hub {
+        pool,
+        state,
+        pool_path,
+    };
+    match opts.action {
+        Action::List => hub.list(),
+        Action::Offer {
+            mission,
+            target,
+            expect,
+        } => hub.offer(&mission, target, expect.as_deref()),
+        Action::Request { target } => {
+            let t = get(pool, state)?;
+            Ok(lifecycle::assigned(&t, &target.id, &target.agent)?.packet())
+        }
+        Action::Submit { target, file, mcp } => {
+            validate_offer(pool, state, &target.agent, &target.id)?;
+            let submission = Submission::read(&target, file, mcp)?;
+            hub.submit(&target, submission, mcp)
+        }
+        Action::Review { id } => hub.review(&id),
+        Action::Verify { id, expect } => hub.verify(&id, &expect),
+        Action::Patch { id, expect } => hub.patch(&id, &expect),
+        Action::Close { id, expect } => hub.close(&id, &expect),
+    }
+}

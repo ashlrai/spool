@@ -170,6 +170,51 @@ impl Fixture {
 }
 
 #[test]
+fn a_scoped_refresh_checks_every_selector_before_starting_any_collector() {
+    let mut t = Fixture::new();
+    t.pool["collectors"]["second"] = json!({
+        "command":["git","--version"],"windows":["other"]
+    });
+    let one = ["usage", "--refresh", "--collector", "provider"];
+    for name in ["unknown", "provider"] {
+        t.cli(&[&one[..], &["--collector", name]].concat(), "", 2);
+    }
+    t.cli(
+        &[
+            "usage",
+            "--refresh",
+            "--collector",
+            "second",
+            "--rolling-return",
+            "day",
+        ],
+        "",
+        2,
+    );
+    assert!(!t.dir.path().join("polls").exists());
+    let good = t.cli(&one, "", 0);
+    assert_eq!(good["collectors"], json!({"provider":true}));
+    let failed = t.cli(&["usage", "--refresh", "--collector", "second"], "", 1);
+    assert_eq!(failed["collectors"], json!({"second":false}));
+    for id in ["account", "day"] {
+        assert_eq!(
+            good["windows"][id]["observed_at"],
+            failed["windows"][id]["observed_at"]
+        );
+        assert_eq!(failed["windows"][id]["error"], Value::Null);
+    }
+    assert_eq!(
+        fs::read_to_string(t.dir.path().join("polls"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    let both = t.cli(&[&one[..], &["--collector", "second"]].concat(), "", 1);
+    assert_eq!(both["collectors"], json!({"provider":true,"second":false}));
+}
+
+#[test]
 fn recovery_requires_a_collector_and_only_subscription_consumers() {
     let mut f = Fixture::new();
     let check = |id| ["usage", "--refresh", "--recover-window", id];

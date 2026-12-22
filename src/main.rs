@@ -184,6 +184,9 @@ enum Command {
         /// Poll configured read-only usage collectors before reporting.
         #[arg(long)]
         refresh: bool,
+        /// Poll only these collectors, retaining other readings. Repeat per source.
+        #[arg(long, requires = "refresh", value_name = "NAME")]
+        collector: Vec<String>,
         /// Confirm one return per subscription period across two fresh polls. Repeat per window.
         #[arg(long, requires = "refresh", value_name = "ID")]
         recover_window: Vec<String>,
@@ -400,7 +403,7 @@ fn app(cli: Cli) -> Result<Value> {
         return team::bus::run(&pool, state, options, &path);
     }
     if let Command::Team(options) = cmd {
-        return team::run(&pool, state, options);
+        return team::run(&pool, state, options, &path);
     }
     if let Command::Analytics(options) = cmd {
         return analytics::run(&pool, state, options);
@@ -435,6 +438,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Batch(options) => return batch::run(&pool, state, &options),
         Command::Usage {
             refresh,
+            collector,
             recover_window,
             rolling_return,
             watch,
@@ -442,8 +446,14 @@ fn app(cli: Cli) -> Result<Value> {
             pace,
         } => {
             let snapshot = || -> Result<Value> {
-                let mut value =
-                    meter::usage(&pool, state, refresh, &recover_window, &rolling_return)?;
+                let mut value = meter::usage(
+                    &pool,
+                    state,
+                    refresh,
+                    &recover_window,
+                    &rolling_return,
+                    &collector,
+                )?;
                 if pace {
                     pace::add_report(&pool, &mut value);
                 }

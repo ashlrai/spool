@@ -86,6 +86,13 @@ export type Operation =
   | {op:'busRelay';poolSha256:string;source:string;agent:string;expect?:string}
   | {op:'addClient';poolSha256:string;revision:number;agent:string;provider:string}
   | {op:'clientConfig';poolSha256:string;agent:string;contribute:boolean}
+  | {op:'proposalList';poolSha256:string}
+  | {op:'chooseProposal'|'proposalRequest';poolSha256:string;id:string;agent:string}
+  | {op:'shareProposal';poolSha256:string;id:string;agent:string;offerSha256:string}
+  | {op:'importProposal'|'saveProposalPacket';poolSha256:string;id:string;agent:string;requestSha256:string}
+  | {op:'reviewProposal';poolSha256:string;id:string}
+  | {op:'verifyProposal'|'proposalPatch'|'saveProposalPatch';poolSha256:string;id:string;reviewSha256:string}
+  | {op:'closeProposal';poolSha256:string;id:string;closeSha256:string}
   | {op:'teamInit';shareAll:boolean}
   | {op:'teamSharing';shareAll:boolean;revision:number}
   | {op:'teamRemember';id:string;text:string;expect?:string;shareAll:boolean}

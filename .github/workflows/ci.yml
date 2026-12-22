@@ -32,6 +32,7 @@ jobs:
       - run: python3 -m unittest discover -s bench -v
       - run: python3 -m unittest discover -s examples/discover -v
       - run: python3 examples/recovery.py target/debug/spool
+      - run: SPOOL_BIN=target/debug/spool python3 -I -S -O examples/proposals.py
       - run: SPOOL_BIN=target/debug/spool python3 -m unittest discover -s adapters -v
       - run: node --test adapters/browser/*.test.js adapters/claude-usage/read.test.mjs
       - run: python3 -m unittest discover -s training -v
@@ -68,7 +69,7 @@ jobs:
         --bin spool
         --test analytics --test bus --test community --test declined
         --test grants --test init_devin --test inventory --test lead
-        --test mcp --test models --test overview --test peer --test repair
+        --test mcp --test models --test overview --test peer --test proposal --test repair
         --test schema --test slack --test team_cases --test team_work
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,6 +95,9 @@ jobs:
           test_storage test_context_import test_team_mcp test_slack_bus test_grokbot
       - run: python -I -S -O -m unittest discover -s release -v
       - run: python -I -S -O tests/platform_smoke.py target/debug/spool.exe
+      - run: python -I -S -O examples/proposals.py
+        env:
+          SPOOL_BIN: ${{ github.workspace }}/target/debug/spool.exe
 
   desktop:
     name: Desktop / ${{ matrix.os }}

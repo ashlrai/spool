@@ -10,7 +10,7 @@ directory and returns a patch. Your checkout stays unchanged.
 Use the Rust CLI, the desktop app or an agent over stdio. The same pool
 defines who can work, what each call costs and which limits overlap.
 
-[Try it offline](#try-it-offline) · [Open the desktop app](desktop/README.md) · [Connect an agent](docs/team-mcp.md) · [Start a factory](examples/community/README.md#start-your-own-factory) · [Contribute a test](CONTRIBUTING.md)
+[Download Spool](https://github.com/ashlrai/spool/releases) · [Try it offline](#try-it-offline) · [Open the desktop app](desktop/README.md) · [Connect an agent](docs/team-mcp.md) · [Start a factory](examples/community/README.md#start-your-own-factory) · [Contribute a test](CONTRIBUTING.md)
 
 ![Spool's Agents view shows how one worker connects to its model, computer, account and allowance. A leader conversation is open alongside.](docs/images/topology.png)
 
@@ -31,8 +31,13 @@ defines who can work, what each call costs and which limits overlap.
 
 ## Try it offline
 
-Use Rust 1.89+, Git and Python 3.9+. The build downloads Rust dependencies.
-The demo needs no model, account, daemon or network connection.
+For a quick check, [choose and verify a download](docs/releases.md#choose-a-download).
+In the desktop app choose **Try offline**. With the standalone CLI run
+`spool community demo` to see a small scheduling example. Both work
+without an account or a model.
+
+To try the learned router from source, use Rust 1.89+, Git and Python 3.9+.
+The build downloads Rust dependencies. The demo runs offline.
 
 ```sh
 git clone https://github.com/ashlrai/spool.git
@@ -96,8 +101,11 @@ a job. When an approved worker answers, check its claims against the evidence.
 * In **Members → MCP setup**, give an agent a local inbox. You can
   [hand off a selected Slack reply](docs/bus.md#share-one-reply-with-an-mcp-teammate)
   and follow its answer without forwarding the rest of the thread.
-* For a code change, open a request you sent and [attach a trusted
+* To run your own workers, open a request you sent and [attach a trusted
   mission](docs/team-promote.md). Inspect the verified patch from the queue.
+* To accept code from another computer, use [Code proposals](docs/proposals.md).
+  Share selected files with one teammate, review their diff and run your
+  checks locally. Try it offline with `python3 examples/proposals.py`.
 
 ## Put expiring capacity to work
 

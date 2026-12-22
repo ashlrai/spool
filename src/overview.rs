@@ -131,6 +131,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         opts.refresh,
         &opts.recover_window,
         &opts.rolling_return,
+        &[],
     )?;
     let p = &opts.permissions;
     let probes = health::inspect(pool, p, pool.resources.keys());

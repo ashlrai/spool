@@ -9,6 +9,12 @@ By default that member can read a brief and its own pending inbox.
 The bridge exposes no shell, model launch, account access, team
 administration, import or external messaging tool.
 
+For a single code task, [create a proposal](proposals.md) first. Add
+`--proposal ID` to bind a separate `spool-proposal` server to that task.
+It can only return the approved files. With `--contribute`, it can also
+accept one proposed change. The mailbox tools below apply to ordinary
+team connections only.
+
 ## Choose the audience first
 
 Run `spool --pool /absolute/pool.json team status` locally. Use the exact

@@ -38,6 +38,12 @@ type People={agents:Map<string,Agent>; selected:string; choose:(agent:string)=>v
 type Kind={label:string; icon:LucideIcon; tone:string; detail?:string}
 
 const kinds=new Map<string,Kind>([
+  ['proposal_offered',{label:'Code requested',icon:Inbox,tone:'blue',detail:'One teammate can read the selected files.'}],
+  ['proposal_submitted',{label:'Edits received',icon:Mail,tone:'blue',detail:'Check the diff in Code proposals. The submission is unverified.'}],
+  ['proposal_checking',{label:'Checking code',icon:Activity,tone:'warn'}],
+  ['proposal_verified',{label:'Checks passed',icon:CheckCheck,tone:'good',detail:'The original failed and the proposed change passed in a private copy.'}],
+  ['proposal_failed',{label:'Check failed',icon:Activity,tone:'warn'}],
+  ['proposal_closed',{label:'Proposal closed',icon:Check,tone:'dim'}],
   ['queued',{label:'Queued',icon:Inbox,tone:'dim',detail:'Waiting in the local mailbox.'}],
   ['awaiting_review',{label:'Awaiting review',icon:Mail,tone:'blue',detail:'Local draft. Nothing has been sent to this service.'}],
   ['submitted',{label:'Submitted',icon:Send,tone:'warn',detail:'Released to the bridge. Service acceptance is unconfirmed and retry is held.'}],

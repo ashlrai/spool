@@ -1,5 +1,13 @@
 # Spool on Windows
 
+For Windows x64, [verify the standalone CLI or desktop installer](releases.md#choose-a-download).
+Try the verified CLI from its download directory with
+`& .\spool-v0.1.4-x86_64-pc-windows-msvc.exe community demo`.
+If Windows blocks an unsigned package, keep protections enabled and
+build locally from a reviewed checkout.
+
+## Build the CLI
+
 Use PowerShell 7 with Git, the stable Rust toolchain and Python 3 on `PATH`.
 Build from the checkout root. The Windows CLI uses `python.exe` for local
 workers and checks. The offline community demo runs entirely inside Spool.

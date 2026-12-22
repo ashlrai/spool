@@ -830,7 +830,22 @@ impl Engine<'_> {
     }
 
     pub(crate) fn assess(&self, files: &Map<String>) -> Result<(bool, Vec<String>)> {
-        let out = self.test_command(files, &self.mission.verify, self.mission.timeout_ms)?;
+        self.assess_while(files, &|| Ok(()))
+    }
+
+    /// A long verification may outlive the assignment that authorized it.
+    /// Check again at each command boundary without locking the team mailbox.
+    pub(crate) fn assess_while(
+        &self,
+        files: &Map<String>,
+        admitted: &dyn Fn() -> Result<()>,
+    ) -> Result<(bool, Vec<String>)> {
+        let out = self.test_command(
+            files,
+            &self.mission.verify,
+            self.mission.timeout_ms,
+            admitted,
+        )?;
         if !out.success {
             if let Some(expected) = &self.mission.verify_failure_line {
                 // A different failure can indicate a broken test environment.
@@ -852,7 +867,7 @@ impl Engine<'_> {
         // check's diagnostics or interpret them as the current goal's hints.
         for guard in &self.mission.guards {
             if !self
-                .test_command(files, &guard.verify, guard.timeout_ms)?
+                .test_command(files, &guard.verify, guard.timeout_ms, admitted)?
                 .success
             {
                 return Ok((false, vec![]));
@@ -866,10 +881,12 @@ impl Engine<'_> {
         files: &Map<String>,
         command: &[String],
         timeout_ms: u64,
+        admitted: &dyn Fn() -> Result<()>,
     ) -> Result<crate::transport::Output> {
         self.verify_inputs()?;
         let dir = tempfile::tempdir()?;
         materialize(dir.path(), files)?;
+        admitted()?;
         let out = invoke(command, dir.path(), &[], timeout_ms, MAX, &[])?;
         ensure!(
             matches!(out.code, Some(0 | 1)),

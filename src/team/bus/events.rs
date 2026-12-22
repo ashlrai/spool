@@ -30,6 +30,7 @@ pub(in crate::team) struct Before {
     routes: BTreeSet<String>,
     deliveries: Map<bool>,
     devices: Map<String>,
+    proposals: Map<&'static str>,
 }
 fn signatures<T: Serialize>(data: &Map<T>) -> Result<Map<String>> {
     data.iter()
@@ -64,6 +65,11 @@ impl Before {
                 .map(|(id, d)| (id.clone(), d.delivered.is_some()))
                 .collect(),
             devices: signatures(&team.bus.devices)?,
+            proposals: team
+                .proposals
+                .iter()
+                .map(|(id, p)| (id.clone(), p.event()))
+                .collect(),
         })
     }
     pub(in crate::team) fn record(self, team: &mut Team) -> Result<()> {
@@ -89,6 +95,16 @@ impl Before {
                 }
                 Ok(())
             };
+        for (id, p) in &team.proposals {
+            if self.proposals.get(id).copied() != Some(p.event()) {
+                let (from, to) = if p.event() == "proposal_submitted" {
+                    (p.agent.as_str(), OPERATOR)
+                } else {
+                    (OPERATOR, p.agent.as_str())
+                };
+                emit(p.event(), Some(from), Some(to), Some(id))?;
+            }
+        }
         if self.share != Some(team.share_all) {
             emit(
                 if team.share_all {
@@ -190,6 +206,12 @@ pub(super) fn validate(events: &VecDeque<Event>, head: u64) -> bool {
                 && matches!(
                     e.kind.as_str(),
                     "sharing_enabled"
+                        | "proposal_offered"
+                        | "proposal_submitted"
+                        | "proposal_checking"
+                        | "proposal_verified"
+                        | "proposal_failed"
+                        | "proposal_closed"
                         | "sharing_disabled"
                         | "joined"
                         | "profile_changed"

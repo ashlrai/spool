@@ -918,3 +918,181 @@ else:
     );
     Ok(())
 }
+
+#[test]
+fn proposal_bridge_requires_native_files_and_an_exact_single_review() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let call = |args: &[&str]| app.engine.json(Some(&ws.file), args, None);
+    let pool = call(&["team", "init", "--share-all"])?["pool_sha256"].clone();
+    let id = "fix-1";
+    let choose =
+        || request(json!({"op":"chooseProposal","id":id,"agent":"local","poolSha256":pool}));
+    let file = root.path().join("mission name.json");
+    let reply = root.path().join("return.json");
+    let item = root.path().join("answer.txt");
+    fs::write(&item, "original\n")?;
+    fs::write(root.path().join("example.txt"), "expected\n")?;
+    fs::write(
+        &file,
+        serde_json::to_vec(&json!({
+            "version":1,"family":"check","goal":"Correct the file","root":".",
+            "files":["answer.txt","example.txt"],"writable":["answer.txt"],
+            "verify":["git","diff","--no-index","--quiet","--","answer.txt","example.txt"],
+            "budget":1,"timeout_ms":5000
+        }))?,
+    )?;
+    for extra in [
+        json!({"path":"alternate.json"}),
+        json!({"verify":["another"]}),
+        json!({"edits":{"x":"bad"}}),
+    ] {
+        let mut op = json!({"op":"chooseProposal","id":id,"agent":"local","poolSha256":pool});
+        op.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert!(serde_json::from_value::<Request>(op).is_err());
+    }
+    let run = |op| app.handle(&ws.token, request(op));
+    assert_eq!(app.proposal.handle(choose(), call, |_| None)?, Value::Null);
+    let preview = app
+        .proposal
+        .handle(choose(), call, |_| Some(file.clone()))?;
+    let share = |pin: &Value| json!({"op":"shareProposal","poolSha256":pool,"id":id,"agent":"local","offerSha256":pin});
+    let token = &preview["offer_sha256"];
+    assert!(run(share(&json!("c".repeat(64)))).is_err());
+    assert!(run(share(token)).is_err());
+    assert_eq!(
+        app.proposal
+            .handle(choose(), call, |_| Some(file.clone()))?,
+        preview
+    );
+    assert_eq!(run(share(token))?["status"], "offered");
+    assert!(run(share(token)).is_err());
+    let packet = run(json!({"op":"proposalRequest","id":id,"agent":"local","poolSha256":pool}))?;
+    assert_eq!(packet, preview["request"]);
+    let export = |sha: &Value| {
+        request(
+            json!({"op":"saveProposalPacket","id":id,"agent":"local","poolSha256":pool,"requestSha256":sha}),
+        )
+    };
+    let packet_path = root.path().join("packet.json");
+    let pin = &packet["request_sha256"];
+    assert_eq!(
+        app.proposal.handle(export(pin), call, |_| None)?,
+        Value::Null
+    );
+    assert!(
+        app.proposal
+            .handle(export(&json!("c".repeat(64))), call, |_| Some(
+                packet_path.clone()
+            ))
+            .is_err()
+    );
+    assert!(!packet_path.exists());
+    let saved = app.proposal.handle(export(pin), call, |name| {
+        assert_eq!(name, "spool-fix-1.json");
+        Some(packet_path.clone())
+    })?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&packet_path)?)?,
+        packet
+    );
+    assert_eq!(saved["bytes"], fs::metadata(&packet_path)?.len());
+    assert!(saved.get("file").is_none());
+    assert!(
+        app.proposal
+            .handle(export(pin), call, |_| Some(file.clone()))
+            .is_err()
+    );
+    fs::write(
+        &reply,
+        serde_json::to_vec(
+            &json!({"version":1,"request_sha256":packet["request_sha256"],
+        "edits":{"answer.txt":"expected\n"}}),
+        )?,
+    )?;
+    let import = || {
+        request(
+            json!({"op":"importProposal","poolSha256":pool,"agent":"local",
+        "id":id,"requestSha256":packet["request_sha256"]}),
+        )
+    };
+    assert_eq!(
+        app.proposal
+            .handle(import(), call, |_| Some(reply.clone()))?["status"],
+        "submitted"
+    );
+    let review = || run(json!({"op":"reviewProposal","poolSha256":pool,"id":id}));
+    let check = review()?;
+    let pin = &check["review_sha256"];
+    let verify =
+        || run(json!({"op":"verifyProposal","poolSha256":pool,"id":id,"reviewSha256":pin}));
+    let patch = || run(json!({"op":"proposalPatch","poolSha256":pool,"id":id,"reviewSha256":pin}));
+    assert!(patch().is_err());
+    assert!(verify().is_err());
+    assert_eq!(review()?, check);
+    app.proposal.clear()?;
+    assert!(verify().is_err());
+    assert_eq!(review()?, check);
+    assert_eq!(verify()?["status"], "verified");
+    assert!(verify().is_err());
+    assert!(patch().is_err());
+    assert_eq!(review()?["status"], "verified");
+    assert_eq!(patch()?["patch"], check["patch"]);
+    assert_eq!(patch()?["patch"], check["patch"]);
+    let save =
+        || request(json!({"op":"saveProposalPatch","id":id,"poolSha256":pool,"reviewSha256":pin}));
+    let destination = root.path().join("verified.patch");
+    assert_eq!(app.proposal.handle(save(), call, |_| None)?, Value::Null);
+    assert!(
+        app.proposal
+            .handle(save(), call, |_| Some(root.path().join("text.sh")))
+            .is_err()
+    );
+    assert!(!root.path().join("text.sh").exists());
+    let saved = app.proposal.handle(save(), call, |name| {
+        assert_eq!(name, "spool-fix-1.patch");
+        Some(destination.clone())
+    })?;
+    assert_eq!(
+        fs::read(&destination)?,
+        check["patch"].as_str().unwrap().as_bytes()
+    );
+    assert_eq!(
+        saved,
+        json!({"bytes":fs::metadata(&destination)?.len(),"sha256":check["patch_sha256"]})
+    );
+    assert!(
+        app.proposal
+            .handle(save(), call, |_| Some(destination.clone()))
+            .is_err()
+    );
+    let stale = root.path().join("stale.patch");
+    assert!(
+        app.proposal
+            .handle(save(), call, |_| {
+                fs::write(&item, "changed while choosing a directory").unwrap();
+                Some(stale.clone())
+            })
+            .is_err()
+    );
+    assert!(!stale.exists());
+    fs::write(&item, "original\n")?;
+    let list = run(json!({"op":"proposalList","poolSha256":pool}))?;
+    let closed = run(json!({"op":"closeProposal","poolSha256":pool,"id":id,
+        "closeSha256":list["proposals"][0]["close_sha256"]}))?;
+    assert_eq!(closed["status"], "closed");
+    assert!(review().is_err());
+    assert!(
+        app.proposal
+            .handle(export(&packet["request_sha256"]), call, |_| Some(
+                root.path().join("closed.json")
+            ))
+            .is_err()
+    );
+    assert!(!root.path().join("closed.json").exists());
+    assert_eq!(fs::read_to_string(item)?, "original\n");
+    Ok(())
+}
