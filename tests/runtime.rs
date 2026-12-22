@@ -902,7 +902,10 @@ fn a_worker_that_runs_out_of_time_or_is_killed_ends_its_call() {
     for (command, why) in [
         (json!(["sleep", "30"]), "command timed out"),
         (json!(["sh", "-c", "kill -9 $$"]), "it was killed"),
-        (json!(["no-such-program"]), "could not start command"),
+        (
+            json!(["no-such-program"]),
+            "could not start command no-such-program. Check that it is installed",
+        ),
     ] {
         let mut p = Project::new();
         p.mission["timeout_ms"] = json!(500);

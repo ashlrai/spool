@@ -84,7 +84,10 @@ pub(super) fn run(
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms);
     let mut group = Group {
-        child: super::spawn(&mut command).context("could not start command")?,
+        child: super::spawn(&mut command).with_context(|| {
+            let program = Path::new(command.get_program()).display();
+            format!("could not start command {program}. Check that it is installed and on PATH")
+        })?,
         stopped: false,
     };
     started(group.child.id());
