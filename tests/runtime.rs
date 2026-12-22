@@ -239,6 +239,39 @@ print(json.dumps(dict(brief='fix',edits=dict(code='new'))))
 }
 
 #[test]
+fn ssh_probe_does_not_request_trace_environment() {
+    let mut p = Project::new();
+    let r = &mut p.pool["resources"]["a"];
+    r["host"] = json!("spool-mini");
+    r["probe"] = json!(true);
+    r["command"] = json!(["python3", "-I", "spool-home/worker.py", "local"]);
+    let ssh = p.root().join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/usr/bin/env python3
+import sys,json
+assert not any(a.startswith('-oSendEnv=') for a in sys.argv), sys.argv
+print(json.dumps(dict(version=1,state='available',evidence='worker_ready')))
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = p
+        .command(&["doctor", "--live", "--allow", "ssh"])
+        .env(
+            "PATH",
+            format!("{}:{}", p.root().display(), std::env::var("PATH").unwrap()),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{:?}", output);
+    assert_eq!(
+        parse(&output.stdout)["resources"]["a"]["observation"]["state"],
+        "available"
+    );
+}
+
+#[test]
 fn a_check_that_deletes_a_file_is_told_which_one() {
     for (own, expected) in [
         (false, "cannot read code after the check"),

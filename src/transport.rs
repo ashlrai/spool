@@ -116,7 +116,9 @@ pub fn worker(
     let mut env = r.env.clone();
     if let Some(alias) = &r.host {
         argv = ssh(alias);
-        argv.insert(1, format!("-oSendEnv={}", crate::trace::ASK));
+        if steps.is_some() {
+            argv.insert(1, format!("-oSendEnv={}", crate::trace::ASK));
+        }
         env = SSH_ENV.map(String::from).to_vec();
     }
     argv.extend(crate::models::command(r)?);
