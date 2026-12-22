@@ -577,7 +577,18 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     // The fix goes on top of the same request. Once it passes, everything
     // else happens by itself.
     assert_eq!(calls("\"create\""), 1);
-    ci("SUCCESS");
+    let passed = json!({"name":"Windows","status":"COMPLETED","conclusion":"SUCCESS"});
+    let silent = json!({"name":"A reviewer","status":"IN_PROGRESS","conclusion":""});
+    fs::write(root.join("ci"), json!([passed, silent]).to_string()).unwrap();
+    f.pass();
+    f.pass();
+    assert_eq!(calls("\"merge\""), 0);
+    // One that never answers holds nothing up after six hours.
+    let progress = root.join(".spool/improve/main/progress.json");
+    let mut old: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
+    let sent = old["delivery"]["at"].as_u64().unwrap();
+    old["delivery"]["at"] = json!(sent - 6 * 3600);
+    fs::write(&progress, old.to_string()).unwrap();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let done = loop {
         let done = f.pass();

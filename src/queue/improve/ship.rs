@@ -19,6 +19,9 @@ const RETRY: Duration = Duration::from_secs(300);
 const ASK_AGAIN: u64 = 3600;
 /// A project without checks on GitHub is merged on the strength of its own.
 const NO_CHECKS_AFTER: u64 = 120;
+/// GitHub stops its own checks after six hours. What has not ended by then
+/// belongs to a service that never answers, and holds nothing up.
+const LOST_AFTER: u64 = 6 * 3600;
 const THEN_MS: u64 = 3 * 3_600_000;
 
 /// Deliver accepted changes without asking anyone. Off unless you add it.
@@ -412,8 +415,11 @@ impl Hub<'_> {
             d.why = Some(format!("{} failed on GitHub", named(bad)));
             return Ok(Some(bad.clone()));
         }
-        let early = checks.is_empty() && store::now() < d.at + NO_CHECKS_AFTER;
-        if early || checks.iter().any(running) {
+        let (open, limit) = match checks.as_slice() {
+            [] => (true, NO_CHECKS_AFTER),
+            all => (all.iter().any(running), LOST_AFTER),
+        };
+        if open && store::now() < d.at + limit {
             return Ok(None);
         }
         // Only the exact commit whose checks were read here.
