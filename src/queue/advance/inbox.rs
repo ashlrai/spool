@@ -50,7 +50,12 @@ fn ticket(q: &Queue, id: &str) -> Result<Ticket> {
         "invalid plan registration"
     );
     let item: Ticket = read(&file)?;
-    ensure!(item.id == id, "plan registration changed");
+    // The file names a job to look up. Never follow it to another plan's work.
+    let owned = |job: &String| (0..item.checks.min(32)).any(|n| *job == key(&item.id, n));
+    ensure!(
+        item.id == id && item.progress.job.as_ref().is_none_or(owned),
+        "plan registration changed"
+    );
     Ok(item)
 }
 
