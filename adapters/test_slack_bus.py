@@ -88,6 +88,29 @@ class SlackTests(unittest.TestCase):
                          [dict(ROUTE, external_id=answer, thread=parent, text="answer")])
 
 
+    def test_replies_also_sent_to_the_channel_are_received_and_do_not_block_the_thread(self):
+        root = "1700000000.000001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        shared = dict(ts="1700000000.000002", thread_ts=root, text="shared", subtype="thread_broadcast")
+        plain = dict(ts="1700000000.000003", thread_ts=root, text="plain")
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": [dict(ts=root, text=BODY), shared, plain]}):
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["imported"], result["after"]), (2, plain["ts"]))
+        self.assertEqual([row["text"] for row in pages[0]["rows"]], ["shared", "plain"])
+        # Our own posts are never broadcast, so their receipts stay strict.
+        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+            bus.proof(dict(packet, thread=root), dict(shared, text=BODY))
+
     def test_identity_and_external_shares_are_checked_before_release(self):
         with patch.object(bus, "api", return_value={"team_id": "T1111111111"}) as api:
             with self.assertRaisesRegex(bus.Hold, "different_workspace"):
