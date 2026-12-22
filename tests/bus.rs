@@ -333,6 +333,37 @@ fn a_read_position_survives_a_clock_that_steps_back_after_delivery() {
 }
 
 #[test]
+fn a_read_position_survives_a_clock_that_steps_back_after_a_reply() {
+    let s = Workspace::new();
+    let args = s.message("work");
+    let sent = s.ok("bus pending --id work")["submitted"].as_u64().unwrap();
+    let mut packet = route();
+    packet["external_id"] = json!(format!("{sent}.123456"));
+    packet["text"] = json!("PRIVATE_HANDOFF");
+    s.input(&format!("bus deliver {args}"), packet.clone(), true);
+    let reply = format!("{}.000001", sent + 20);
+    packet["thread"] = packet["external_id"].clone();
+    packet["external_id"] = json!(reply);
+    packet["text"] = json!("PRIVATE_FROM_SLACK");
+    s.input(&format!("bus receive {args}"), packet, true);
+    let status = s.ok("bus status");
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(status["pool_sha256"].as_str().unwrap())
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    saved["bus"]["deliveries"]["work"]["scan"] =
+        json!({"after":reply,"more":false,"checked_at":sent - 15});
+    fs::write(&state, saved.to_string()).unwrap();
+    s.ok("team status");
+    // A position without a saved reply is still damaged state.
+    saved["bus"]["deliveries"]["work"]["scan"]["after"] = json!(format!("{}.000002", sent + 20));
+    fs::write(&state, saved.to_string()).unwrap();
+    s.deny("team status");
+}
+
+#[test]
 fn a_receipt_survives_a_clock_that_steps_back_after_the_claim() {
     let s = Workspace::new();
     let args = s.message("work");
