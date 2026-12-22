@@ -764,6 +764,29 @@ fn ambiguous_tool_update_holds_until_observed_and_is_never_replayed() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_provider_scan_keeps_the_last_catalog() {
+    let p = Pool::new();
+    let known = providers(p.now);
+    write(&p.cache("providers", PEER), known.to_string());
+    let refresh = ["providers", "--host", PEER, "--refresh"];
+    p.stub("ssh", &json!({"unexpected":"output"}));
+    assert_eq!(
+        p.ok(&refresh)["machines"][PEER],
+        json!({"scan_failed":true})
+    );
+    let cached = p.ok(&["providers", "--host", PEER]);
+    assert_eq!(cached["machines"][PEER], known);
+    // One reader that answers is enough to replace the catalog.
+    let mut devin = known["devin"].clone();
+    devin["plan"] = json!("max");
+    p.stub("ssh", &devin);
+    assert_eq!(p.ok(&refresh)["machines"][PEER]["devin"], devin);
+    let cached = p.ok(&["providers", "--host", PEER]);
+    assert_eq!(cached["machines"][PEER]["devin"], devin);
+}
+
 fn client_caps(time: u64) -> Value {
     let absent = json!({"state":"missing","cli_version":null,"local":false,"cloud":false,"evidence":[],"active_local":null});
     json!({"version":1,"observed_at":time,"computer_use":{"freefall":true,"noca":false,"chatgpt_desktop":true},
