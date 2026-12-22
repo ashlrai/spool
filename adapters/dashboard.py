@@ -256,6 +256,14 @@ def main():
         args = cli.parse_args()
         require(bool(args.account) == (args.source != "claude"))
         require(bool(args.grant) == (args.source == "anthropic"))
+        if args.account is not None:
+            require(
+                0 < len(args.account) <= 128
+                and args.account.isprintable()
+                and args.account == " ".join(args.account.split())
+            )
+        if args.grant is not None:
+            require(0 < len(args.grant) <= 128 and args.grant.isprintable())
         zone = ZoneInfo(args.timezone)
         # A mapping that can never be accepted must not cost a capture on every run.
         destinations(args.source, args.map)
