@@ -161,6 +161,10 @@ fn timeout() -> u64 {
 #[serde(deny_unknown_fields)]
 struct Area {
     id: String,
+    /// What matters in this part, in your words. Added to the program's `aim`.
+    #[serde(default)]
+    #[schemars(length(max = 4096))]
+    aim: String,
     /// Files a change may edit.
     #[schemars(length(min = 1))]
     files: Vec<String>,
@@ -218,8 +222,8 @@ impl Program {
         for a in &p.areas {
             validate_id(&a.id)?;
             ensure!(
-                a.id.len() <= 32 && ids.insert(&a.id),
-                "area names must be short and distinct"
+                a.id.len() <= 32 && ids.insert(&a.id) && a.aim.len() <= 4096,
+                "areas need short and distinct names and at most 4096 bytes of `aim`"
             );
             ensure!(
                 !a.files.is_empty() && !a.tests.is_empty() && command(&a.test),
@@ -564,8 +568,10 @@ impl Round<'_> {
     fn goal(&self, next: &Next) -> String {
         let area = &self.program.areas[next.index];
         let mut goal = String::new();
-        if !self.program.aim.trim().is_empty() {
-            goal = format!("About this project: {}\n\n", self.program.aim.trim());
+        for (what, aim) in [("project", &self.program.aim), ("part", &area.aim)] {
+            if !aim.trim().is_empty() {
+                goal.push_str(&format!("About this {what}: {}\n\n", aim.trim()));
+            }
         }
         goal.push_str("Make one improvement to this part of the project. ");
         match &next.idea {

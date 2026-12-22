@@ -579,6 +579,25 @@ fn a_program_that_could_judge_itself_is_refused() {
 }
 
 #[test]
+fn a_request_says_what_matters_in_the_project_and_then_in_this_part() {
+    let f = Factory::new();
+    let program = fs::read(f.root().join("improve.json")).unwrap();
+    let mut areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+    areas[0]["aim"] = json!("Its callers pass thousands of rows.");
+    f.program(json!({"areas":areas}));
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    let goal = plan["next"][0]["goal"].as_str().unwrap();
+    assert!(
+        goal.starts_with(
+            "About this project: Small, exact sums.\n\n\
+             About this part: Its callers pass thousands of rows.\n\n\
+             Make one improvement to this part of the project. "
+        ),
+        "{goal}"
+    );
+}
+
+#[test]
 fn an_area_goes_only_to_a_worker_that_can_do_what_it_requires() {
     let f = Factory::new();
     let pool = fs::read(f.root().join("pool.json")).unwrap();
