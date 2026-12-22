@@ -1,5 +1,6 @@
 """The key reaches the one service it is for, and nothing else sees it."""
 import base64
+import gzip
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -39,6 +40,15 @@ class Service(BaseHTTPRequestHandler):
                 if part.endswith(b"one\n\n"):
                     self.server.heard.wait(5)
             self.wfile.write(b"0\r\n\r\n")
+            return
+        if self.path == "/packed":
+            data = gzip.compress(SECRET.encode())
+            self.send_response(200)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
             return
         if self.path == "/short":
             self.send_response(200)
@@ -176,6 +186,12 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.read1(), b"data: one\n\n")
         self.service.heard.set()
         self.assertEqual(reply.read(), b"data: [KEY] end sk-r")
+
+    def test_a_compressed_answer_that_could_hide_a_key_is_refused(self):
+        reply = self.ask(f"/{self.host}/packed", Authorization=TICKET)
+        self.assertEqual((reply.status, b"compressed" in reply.read()), (502, True))
+        # Without a body there is nothing to hide a key in.
+        self.assertEqual(self.ask(f"/{self.host}/packed", "HEAD", Authorization=TICKET).status, 200)
 
     def test_a_moved_page_stays_behind_the_door(self):
         moved = self.ask(f"/{self.host}/moved", Authorization=TICKET).headers["Location"]
