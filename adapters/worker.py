@@ -1852,6 +1852,25 @@ def end_children():
     time.sleep(0.5)
 
 
+@contextmanager
+def workplace(project):
+    """A folder for one call. A killed call leaves it, and storage.py finds it by
+    this note and a lock that nobody holds."""
+    # Agents' sandboxes let them write below /tmp on every system.
+    below = os.path.realpath(tempfile.gettempdir()).startswith(os.path.realpath("/tmp") + os.sep)
+    with tempfile.TemporaryDirectory(prefix="spool-", dir="/tmp" if project and not below else None) as tmp:
+        room = Path(tmp) / "t"
+        room.mkdir()
+        with open(Path(tmp) / "lock", "w") as lock:
+            if not WINDOWS:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock.write("Spool made this folder for one program and removes it afterwards.\n")
+                lock.flush()
+            yield room
+
+
 def dispatch(args, terminal):
     started = time.monotonic()
     alarm(args.timeout)
@@ -1864,13 +1883,12 @@ def dispatch(args, terminal):
         if args.timeout <= 0:
             deadline()
     if args.provider in CLI:
-        # Agents' sandboxes let them write below /tmp on every system.
-        with tempfile.TemporaryDirectory(prefix="spool-", dir="/tmp" if args.project else None) as tmp:
+        with workplace(args.project) as tmp:
             try:
                 if args.project:
-                    result = hands_request(args, request, Path(tmp).resolve())
+                    result = hands_request(args, request, tmp.resolve())
                 else:
-                    result = cli_request(args, task, request["role"], Path(tmp), terminal=terminal)
+                    result = cli_request(args, task, request["role"], tmp, terminal=terminal)
             except EditRejected:
                 raise
             except DispatchDeclined:

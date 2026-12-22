@@ -101,9 +101,9 @@ fn history_is_bounded_stale_values_omit_live_metrics_and_new_platform_restarts_t
     assert_eq!(host.trend.len(), HISTORY);
     assert_eq!(host.current(40).unwrap().cpu_busy_bps, Some(1000));
     assert!(host.current(40).unwrap().live_metrics(86).is_none());
+    // Two that sample side by side can store in either order.
     host.receive(Some(reading(39, 2000)), 40);
-    assert!(host.scan_failed);
-    assert!(host.current(40).is_none());
+    assert_eq!(host.current(40).unwrap().cpu_busy_bps, Some(1000));
     assert_eq!(host.trend.last().unwrap().observed_at, 40);
     let mut changed = reading(41, 40);
     changed.platform = "windows".into();
@@ -115,4 +115,41 @@ fn history_is_bounded_stale_values_omit_live_metrics_and_new_platform_restarts_t
     host.receive(Some(reading(1110, 90)), 1050);
     assert!(host.scan_failed);
     assert_eq!(host.trend.last().unwrap().observed_at, 1050);
+}
+
+#[test]
+fn a_filling_disk_says_how_fast_and_when_it_is_full() {
+    let mut host = Machine::default();
+    let mut look = |at: u64, free: u64, available: Option<u64>| {
+        let mut s = reading(at, 100);
+        (s.disk_free_bytes, s.disk_available_bytes) =
+            (Some(free << 20), available.map(|n| n << 20));
+        assert!(s.valid());
+        host.receive(Some(s), at);
+        host.forecast()
+    };
+    assert!(look(1000, 100, None).is_none());
+    assert!(look(1239, 90, None).is_none());
+    let row = look(1300, 95, None).unwrap();
+    assert_eq!(row["bytes_per_hour"], 60 << 20);
+    assert_eq!(row["full_at"], 1300 + 95 * 60);
+    // What a Mac would give back counts as room, once it says how much.
+    look(5000, 40, Some(100));
+    let row = look(5300, 30, Some(90)).unwrap();
+    assert_eq!(row["full_at"], 5300 + 9 * 300);
+    let row = look(5600, 20, Some(128)).unwrap();
+    assert!(row["bytes_per_hour"].as_i64().unwrap() < 0);
+    assert!(row["full_at"].is_null());
+    // So slow that a few samples cannot tell when.
+    let mut slow = reading(5900, 100);
+    slow.disk_available_bytes = Some((100 << 20) - 9);
+    host.receive(Some(slow), 5900);
+    let row = host.forecast().unwrap();
+    assert_eq!(
+        (&row["bytes_per_hour"], &row["full_at"]),
+        (&json!(36), &Value::Null)
+    );
+    let mut wrong = reading(9000, 1);
+    wrong.disk_available_bytes = Some(1 << 28);
+    assert!(!wrong.valid());
 }

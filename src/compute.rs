@@ -1,8 +1,9 @@
 //! Live host pressure is a short-lived routing hint, never budget authority.
 //! Cached status is offline and never starts an SSH connection.
 use crate::{
-    fleet::{self, LOCAL, Scope},
+    fleet::{self, Scope},
     spec::{Map, Pool, hash, read, unique_map},
+    storage::Disk,
     store::{lock, now, save},
 };
 use anyhow::{Result, ensure};
@@ -27,7 +28,7 @@ pub struct Options {
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "snake_case")]
-enum Pressure {
+pub(crate) enum Pressure {
     Normal,
     Elevated,
     Critical,
@@ -57,6 +58,8 @@ pub(crate) struct Sample {
     memory_pressure: Pressure,
     disk_total_bytes: Option<u64>,
     pub(crate) disk_free_bytes: Option<u64>,
+    /// With what the system would give back when it is needed.
+    disk_available_bytes: Option<u64>,
     disk_pressure: Option<Pressure>,
 }
 impl Sample {
@@ -76,6 +79,7 @@ impl Sample {
             && self.ram_total_bytes > 0
             && pair(self.ram_available_bytes, Some(self.ram_total_bytes))
             && pair(self.disk_free_bytes, self.disk_total_bytes)
+            && pair(self.disk_available_bytes, self.disk_total_bytes)
             && self.disk_total_bytes != Some(0)
             && self.disk_free_bytes.is_some() == self.disk_total_bytes.is_some()
             && pair(self.swap_used_bytes, self.swap_total_bytes)
@@ -90,6 +94,18 @@ impl Sample {
         let values = v.as_object_mut()?;
         values.retain(|_, x| !x.is_null());
         Some(std::mem::take(values))
+    }
+    pub(crate) fn disk(&self) -> Option<Disk> {
+        Some(Disk {
+            total: self.disk_total_bytes?,
+            free: self.disk_free_bytes?,
+            available: self.disk_available_bytes.or(self.disk_free_bytes)?,
+            pressure: self.disk_pressure?,
+        })
+    }
+    /// Whether it belongs to a clock near this one.
+    fn current(&self, at: u64) -> bool {
+        self.valid() && self.observed_at.abs_diff(at) <= 15
     }
     pub(crate) fn fresh(&self, at: u64) -> bool {
         at.checked_sub(self.observed_at)
@@ -111,8 +127,7 @@ impl Machine {
     }
     fn receive(&mut self, reading: Option<Sample>, at: u64) {
         self.scan_failed = true;
-        let Some(mut sample) = reading.filter(|s| s.valid() && s.observed_at.abs_diff(at) <= 15)
-        else {
+        let Some(mut sample) = reading.filter(|s| s.current(at)) else {
             return;
         };
         sample.observed_at = sample.observed_at.min(at);
@@ -123,6 +138,8 @@ impl Machine {
             {
                 self.trend.clear()
             } else if prev.observed_at > sample.observed_at {
+                // Somebody else read it a moment later.
+                self.scan_failed = false;
                 return;
             } else if prev.observed_at == sample.observed_at {
                 self.trend.pop();
@@ -133,6 +150,24 @@ impl Machine {
         if self.trend.len() > HISTORY {
             self.trend.remove(0);
         }
+    }
+    /// How fast the disk fills and when it would be full, from the oldest to
+    /// the newest sample. They have to be a few minutes apart, and what is more
+    /// than a week away nobody can tell from them.
+    fn forecast(&self) -> Option<Value> {
+        let (first, last) = (self.trend.first()?, self.trend.last()?);
+        let room = |s: &Sample| s.disk_available_bytes.or(s.disk_free_bytes);
+        let (before, left) = (i128::from(room(first)?), i128::from(room(last)?));
+        let seconds = i128::from(last.observed_at.checked_sub(first.observed_at)?);
+        if seconds < 240 {
+            return None;
+        }
+        let hourly = (before - left) * 3600 / seconds;
+        let full_at = (hourly > 0)
+            .then(|| left * 3600 / hourly)
+            .filter(|ahead| *ahead < 7 * 86_400)
+            .map(|ahead| last.observed_at + ahead as u64);
+        Some(json!({"bytes_per_hour":i64::try_from(hourly).ok()?,"full_at":full_at}))
     }
 }
 
@@ -196,13 +231,7 @@ impl History {
         pool: &Pool,
         at: u64,
     ) -> Option<(&'a String, Value)> {
-        let host = |id: &String| {
-            let r = &pool.resources[&pool.actions[id].writer];
-            // A remote job consumes the target's compute, not the CLI host's.
-            r.target
-                .is_none()
-                .then_some(r.host.as_deref().unwrap_or(LOCAL))
-        };
+        let host = |id: &String| pool.resources[&pool.actions[id].writer].computer();
         let from = host(default)?;
         let first = self.metric(from, at)?;
         let (score, id) = peers
@@ -224,23 +253,37 @@ impl History {
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     report(pool, state, opts.scope.select(pool)?, opts.refresh)
 }
+/// A new sample of each computer, with the time when it arrived.
+type Readings = Map<(Option<Sample>, u64)>;
+fn measure(pool: &Pool, hosts: &[String]) -> Readings {
+    fleet::parallel(hosts, |host| {
+        let s = fleet::invoke_script::<Sample>(pool, host, SAMPLE, &[], 12_000).ok();
+        (s, now())
+    })
+}
+// The lock is held only here. A shift, the app and a person sample side by side.
+fn keep(file: &Path, readings: Readings) -> Result<History> {
+    fs::create_dir_all(file.parent().unwrap())?;
+    let _guard = lock(&file.with_extension("lock"))?;
+    let mut h = History::load(file).unwrap_or_default();
+    for (host, (sample, at)) in readings {
+        h.machines.entry(host).or_default().receive(sample, at);
+    }
+    ensure!(h.machines.len() <= 65, "too many hosts for one report");
+    save(file, &h)?;
+    Ok(h)
+}
+/// One new sample. It counts also when a full disk has no room to keep it.
+pub(crate) fn reading(pool: &Pool, state: &Path, host: &str) -> Option<Sample> {
+    let readings = measure(pool, &[host.to_owned()]);
+    let (sample, at) = readings.get(host).cloned()?;
+    let _ = History::path(state, pool).and_then(|file| keep(&file, readings));
+    sample.filter(|s| s.current(at))
+}
 pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> Result<Value> {
     let file = History::path(state, pool)?;
     let mut history = if refresh {
-        let dir = file.parent().unwrap();
-        fs::create_dir_all(dir)?;
-        let _guard = lock(&file.with_extension("lock"))?;
-        let mut h = History::load(&file).unwrap_or_default();
-        let readings = fleet::parallel(&hosts, |host| {
-            let s = fleet::invoke_script::<Sample>(pool, host, SAMPLE, &[], 12_000).ok();
-            (s, now())
-        });
-        for (host, (sample, at)) in readings {
-            h.machines.entry(host).or_default().receive(sample, at);
-        }
-        ensure!(h.machines.len() <= 65, "too many hosts for one report");
-        save(&file, &h)?;
-        h
+        keep(&file, measure(pool, &hosts))?
     } else {
         History::load(&file)?
     };
@@ -251,12 +294,11 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
         let workers: Vec<_> = pool
             .resources
             .iter()
-            .filter(|(_, r)| {
-                !r.disabled && r.target.is_none() && r.host.as_deref().unwrap_or(LOCAL) == host
-            })
+            .filter(|(_, r)| !r.disabled && r.computer() == Some(&host))
             .map(|(id, _)| id)
             .collect();
-        machines.insert(host,json!({"sample":m.trend.last(),"trend":m.trend,"fresh":m.current(at).is_some(),"workers":workers,"scan_failed":m.scan_failed}));
+        machines.insert(host,json!({"sample":m.trend.last(),"trend":m.trend,"fresh":m.current(at).is_some(),"workers":workers,
+            "scan_failed":m.scan_failed,"disk_forecast":m.forecast()}));
     }
     Ok(json!({"version":1,"as_of":at,"pool_sha256":hash(pool)?,"machines":machines}))
 }

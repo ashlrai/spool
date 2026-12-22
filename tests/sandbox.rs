@@ -36,7 +36,14 @@ struct Lab {
 
 impl Lab {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        // Spool leaves the temp folder of a Mac for this one, whose path is short.
+        let short = cfg!(target_os = "macos");
+        let place = if short {
+            "/tmp".into()
+        } else {
+            std::env::temp_dir()
+        };
+        let dir = tempfile::tempdir_in(place).unwrap();
         let root = dir.path();
         fs::create_dir(root.join("a folder")).unwrap();
         for (name, text) in [("stand-in.py", BOX), ("worker.py", WORKER), ("code", "old")] {
@@ -377,7 +384,7 @@ fn holds(inside: Vec<String>, processes: usize) {
     };
     // Reaching this address takes a route. Nothing is sent to it.
     const ESCAPE: &str = r#"
-import socket, sys
+import os, socket, sys
 from pathlib import Path
 def works(act):
     try:
@@ -386,6 +393,7 @@ def works(act):
     except OSError:
         return False
 Path("made here").write_text("x")
+Path(os.environ.get("TMPDIR", "."), "made in the temp folder").write_text("x")
 link = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 wrote = works(lambda: Path(sys.argv[1]).write_text("x"))
 linked = works(lambda: link.connect(("192.0.2.1", 9)))

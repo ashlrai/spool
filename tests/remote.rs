@@ -182,6 +182,25 @@ impl Factory {
 }
 
 #[test]
+fn a_comment_on_a_change_never_reaches_a_phone() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    factory.json(&["queue", "work"]);
+    let comment = "Keep the newline.";
+    factory.json(&["queue", "revise", "job", "--id", "job-2", comment]);
+    for path in ["/api/state", "/api/jobs/job-2"] {
+        let (status, shown) = factory.get(path, &token);
+        assert_eq!(status, 200);
+        let shown = shown.to_string();
+        assert!(
+            shown.contains("job-2") && !shown.contains("newline"),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
 fn a_phone_pairs_once_watches_steers_and_can_be_removed() {
     let factory = Factory::new(&[]);
     assert_eq!(factory.get("/api/state", "").0, 401);
@@ -853,6 +872,18 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
         working.contains("1 agent working") && working.contains("solo on fix-auth"),
         "{working}"
     );
+    // A disk that stays full is told once, and named while it lasts.
+    let full = factory.root().join(".spool/queue/storage.json");
+    let mut holds = json!({});
+    for host in ["here", "studio"] {
+        let before = chat.replies().len();
+        let words = format!("The disk of {host} has 1.1 GB left.");
+        holds[host] = json!({"status":"full","words":words});
+        fs::write(&full, holds.to_string()).unwrap();
+        factory.until("full disk", || chat.replies().len() > before);
+        assert_eq!(chat.replies()[before].1, words);
+    }
+    assert!(chat.ask("status").contains("The disk of studio has"));
     let before = chat.replies().len();
     fs::remove_file(factory.root().join("hold")).unwrap();
     factory.until("news", || chat.replies().len() > before);

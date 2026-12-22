@@ -305,6 +305,7 @@ spool queue cancel-plan bounds
 spool queue retry first
 spool queue note first "Keep the old name working"
 spool queue notes first
+spool queue revise first --id first-again "Keep the old name as an alias"
 spool run mission.json --id first
 spool run mission.json --id first --all-in --live
 spool plan mission.json --all-in
@@ -434,7 +435,7 @@ spool compute
 spool compute --refresh --fleet
 spool storage
 spool storage --fleet
-spool storage --host local --apply --expect-plan DIGEST
+spool storage --free
 spool peer --host studio
 spool peer --host studio --check
 spool schema mission

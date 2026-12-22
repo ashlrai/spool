@@ -13,7 +13,6 @@ use crate::{
     transport,
 };
 use std::{
-    collections::BTreeSet,
     path::PathBuf,
     process::Child,
     sync::{
@@ -111,16 +110,8 @@ impl Awake {
             return awake;
         }
         awake.keep(None, &report);
-        if permissions.live {
-            let hosts: BTreeSet<_> = pool
-                .resources
-                .iter()
-                .filter(|(id, _)| health::authorize(pool, permissions, id).is_ok())
-                .filter_map(|(_, resource)| resource.host.as_ref())
-                .collect();
-            for host in hosts.into_iter().take(MAX_HOSTS) {
-                awake.keep(Some(host.clone()), &report);
-            }
+        for host in health::peers(pool, permissions).into_iter().take(MAX_HOSTS) {
+            awake.keep(Some(host), &report);
         }
         awake
     }

@@ -26,6 +26,8 @@ The coordinator sends the built-in sampler to enabled SSH aliases and links
 each reply to the workers on that host. A saved sample more than 45 seconds
 old is stale. The history holds up to 30 samples per machine and pool
 revision. It resets on a platform change or after a gap over 15 minutes.
+From samples at least four minutes apart, `disk_forecast` tells how many bytes
+the disk loses in an hour, and when it is full if that is within a week.
 If a refresh fails, the previous sample remains visible and stops influencing
 routing. Check clock synchronization when a peer responds but its sample
 is rejected. The coordinator expects clocks to agree within 15 seconds.
@@ -85,6 +87,10 @@ means one percentage point, so 9,460 represents 94.60% CPU usage.
   "swap_out_bytes_per_sec": 0,
   "commit_limit_bytes": null,
   "commit_used_bytes": null,
+  "disk_total_bytes": 1995218165760,
+  "disk_free_bytes": 48318382080,
+  "disk_available_bytes": 368293445632,
+  "disk_pressure": "normal",
   "memory_pressure": "normal",
   "pressure": "elevated"
 }
@@ -101,7 +107,8 @@ means one percentage point, so 9,460 represents 94.60% CPU usage.
 | `swap_total_bytes`, `swap_used_bytes` | Currently allocated swap capacity and its used portion. macOS can allocate more as needed. |
 | `swap_in_bytes_per_sec`, `swap_out_bytes_per_sec` | Recent page movements on macOS and Linux, multiplied by the native page size. Compression can change actual disk throughput. |
 | `commit_limit_bytes`, `commit_used_bytes` | Windows system commit limit and current committed memory. |
-| `memory_pressure`, `pressure` | Memory signal and overall signal, each one of `normal`, `elevated`, `critical` or `unknown`. |
+| `disk_total_bytes`, `disk_free_bytes`, `disk_available_bytes` | Size of the disk with the home folder, what is free right now, and what a program can really have. On a Mac the last one includes deleted files in snapshots, which the system gives back when it needs the room. Elsewhere it is the same as free. |
+| `memory_pressure`, `disk_pressure`, `pressure` | Memory signal, disk signal and overall signal, each one of `normal`, `elevated`, `critical` or `unknown`. |
 
 A zero is a measured value. `null` means unsupported or unavailable. Counter
 regressions, unchanged CPU counters and sampling intervals outside
@@ -139,7 +146,11 @@ On Linux, [memory stall averages](https://www.kernel.org/doc/html/latest/account
 of at least 1% over ten seconds raise pressure to elevated for partial
 stalls or critical for full stalls.
 
-Overall pressure follows memory pressure. It rises to at least elevated
+Disk pressure is critical below 5 GiB available or 2 GiB free, and elevated below
+20 GiB available. On a small disk 5%, 1% and 10% of its size count instead. See
+[what a shift does then](storage.md#when-a-disk-stays-full).
+
+Overall pressure follows memory and disk pressure. It rises to at least elevated
 when CPU use reaches 95%, or when CPU use reaches 90% and one-minute load
 reaches the thread count. Without a usable CPU sample, otherwise normal
 pressure becomes unknown. These are Spool's scheduling hints. A single

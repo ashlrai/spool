@@ -79,6 +79,7 @@ class UpdateTests(unittest.TestCase):
         self.kind, self.target = "cli", updater.LINUX
         self.busy = False
         self.signature = "Valid"
+        self.installed = None
         self.bad_subject = False
         self.release("v1.0.0")
         self.run_command = updater.execute
@@ -166,9 +167,15 @@ class UpdateTests(unittest.TestCase):
                         target.chmod((member.external_attr >> 16) & 0o777)
             return 0, b""
         if args[0] in ("/usr/bin/codesign", "/usr/sbin/spctl"):
-            if self.signature == "Invalid" or (args[0].endswith("spctl") and self.signature != "Valid"):
+            signature = self.signature
+            if self.installed and args[-1] == self.app().destination:
+                signature = self.installed
+            code = 1 if signature == "Invalid" else 3 if signature != "Valid" else 0
+            if args[0].endswith("codesign") and signature == "Blocked":
+                code = 0
+            if code not in opts.get("codes", (0,)):
                 raise updater.Stop(reason)
-            return 3 if self.signature == "Local" else 0, b""
+            return code, b""
         if isinstance(args[0], Path) and args[0].name == "powershell.exe":
             version = self.tag[1:] + ".0\n" if opts["extra"]["SPOOL_VERIFY_APP"] == "1" else ""
             return 0, (self.signature + "\n" + version).encode()
@@ -913,10 +920,10 @@ class UpdateTests(unittest.TestCase):
         self.app().run("stage", self.tag)
         app = self.app()
         normal = updater.probe
-        def fault(path, *args):
+        def fault(path, *args, **options):
             if path == app.destination:
                 raise error
-            normal(path, *args)
+            normal(path, *args, **options)
         with patch.object(updater, "probe", side_effect=fault):
             with self.assertRaises(type(error)):
                 app.run("install", self.tag)
@@ -1004,14 +1011,31 @@ class UpdateTests(unittest.TestCase):
                 # The answer is about the app. Its engine is still checked and started too.
                 engine = Path(installed["path"]) / ("Contents/MacOS/spool" if kind == "desktop" else "")
                 self.assertIn((engine, "--version"), self.calls)
-                self.signature = "Local"
-                self.release("v1.1.0")
-                self.app().run("stage", self.tag)
-                if kind == "cli":
-                    self.assertEqual(self.app().run("install", self.tag)["signature"], "local")
-                else:
-                    with self.assertRaisesRegex(updater.Stop, "os_not_approved"):
-                        self.app().run("install", self.tag)
+
+    def test_an_app_that_apple_did_not_approve_replaces_only_another_one(self):
+        self.kind, self.target, self.signature = "desktop", updater.MAC, "Local"
+        def refused(tag):
+            self.release(tag)
+            self.app().run("stage", self.tag)
+            with self.assertRaisesRegex(updater.Stop, "os_not_approved"):
+                self.app().run("install", self.tag)
+        # Nobody opened one here yet.
+        refused("v1.0.0")
+        self.assertFalse(self.app().destination.exists())
+        self.app().run("adopt", None, **self.developer_build("0.9.0", in_place=True))
+        self.assertEqual(self.install("v1.0.0")["signature"], "local")
+        self.assertEqual(self.app().run("rollback", None)["installed"], "0.9.0")
+        self.signature = "Valid"
+        self.assertEqual(self.install("v1.1.0")["signature"], "developer_id")
+        self.signature, self.installed = "Local", "Valid"
+        refused("v1.2.0")
+        self.assertEqual(self.app().run("status", None)["installed"], "1.1.0")
+        # GitHub has to vouch for it as before.
+        self.installed = "Local"
+        with patch.object(updater, "verify", side_effect=updater.Stop("attestation_failed")):
+            with self.assertRaisesRegex(updater.Stop, "attestation_failed"):
+                self.app().run("install", self.tag)
+        self.assertEqual(self.app().run("install", self.tag)["installed"], "1.2.0")
 
     @unittest.skipUnless(sys.platform == "darwin", "Only a Mac has codesign.")
     def test_codesign_itself_tells_a_local_signature_from_a_missing_or_broken_one(self):
@@ -1160,10 +1184,10 @@ class UpdateTests(unittest.TestCase):
         self.app().run("stage", None)
         app = self.app()
         normal = updater.probe
-        def fault(path, *args):
+        def fault(path, *args, **options):
             if path == app.destination:
                 raise PowerLoss()
-            normal(path, *args)
+            normal(path, *args, **options)
         with patch.object(updater,"probe",side_effect=fault), self.assertRaises(PowerLoss):
             app.run("install",self.tag)
         self.assertTrue(app.destination.exists())

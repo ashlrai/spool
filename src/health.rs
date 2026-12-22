@@ -40,6 +40,15 @@ pub fn authorize(pool: &Pool, permissions: &Permissions, id: &str) -> Result<()>
     Ok(())
 }
 
+/// The SSH peers that a shift with these permissions may use.
+pub fn peers(pool: &Pool, permissions: &Permissions) -> BTreeSet<String> {
+    pool.resources
+        .iter()
+        .filter(|(id, _)| permissions.live && authorize(pool, permissions, id).is_ok())
+        .filter_map(|(_, r)| r.host.clone())
+        .collect()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {

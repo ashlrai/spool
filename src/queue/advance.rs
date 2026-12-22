@@ -170,6 +170,8 @@ impl Suite {
             pool_sha256: self.pool_sha256.clone(),
             team_sha256: None,
             team_revision: None,
+            revises: None,
+            revision_sha256: None,
         };
         Ok(Snapshot {
             mission,

@@ -11,7 +11,9 @@ one command with its arguments. Spool adds the check's own command at the end.
 * `{dir}` in any argument stands for the fresh folder of that check. The command
   also starts in that folder. The folder is new each time, and so is its name.
 * `{seconds}` stands for the time limit of that check, rounded up.
-* The command gets `PATH` and no other variable, like the checks themselves.
+* The command gets `PATH` and a temp folder, and no other variable, like the
+  checks themselves. The temp folder has other names on Windows. Where the
+  sandbox hides it, name one that is there.
 * Name programs on your `PATH` or by their full path. A path that starts in the
   check's folder does not work, because a mission could then bring its own.
 
@@ -49,7 +51,7 @@ image. Add this to the pool:
     "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
     "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", "{dir}", "{dir}",
     "--chdir", "{dir}", "--unshare-all", "--die-with-parent", "--new-session",
-    "--", "env"
+    "--", "env", "TMPDIR=/tmp"
   ]
 }
 ```

@@ -1,187 +1,481 @@
-//! Inspect rebuildable artifacts. An approval is scoped to one preview on
-//! one machine. Paths are never accepted over the inventory protocol.
+//! Keep disks free. Every program gets a temp folder of its own that goes when
+//! the program ends. One script, adapters/storage.py, finds what can be made
+//! again and takes it away. A shift runs it by itself on each of its computers,
+//! and starts no new job on one whose disk stays full.
 use crate::{
-    fleet::{self, LOCAL, Scope},
+    compute::{self, Pressure},
+    fleet::{self, LOCAL, Scope, Snapshot},
+    report::countdown,
+    show::size,
     spec::{Map, Pool, hash},
-    store::{lock, now},
-    transport::{self, PYTHON},
+    store::now,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{fmt::Write, fs, path::Path};
 
-const ADAPTER: &[u8] = include_bytes!("../adapters/storage.py");
+mod folder;
+mod keeper;
+pub(crate) use folder::Folder;
+pub(crate) use keeper::Keeper;
+
+const SCRIPT: &str = include_str!("../adapters/storage.py");
+const GIB: u64 = 1 << 30;
+/// What the script knows, in the words people read.
+const KINDS: [(&str, &str); 4] = [
+    ("checks", "builds kept by spool check"),
+    ("caches", "folders tagged as a cache"),
+    ("work", "work folders of programs"),
+    ("leftovers", "what others left in the temp folder"),
+];
+
+/// What cleaning may take on one computer beside what is Spool's own.
+#[derive(Clone, Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cleaning {
+    /// Folders in which every folder with a CACHEDIR.TAG may go. Each starts with / or ~/.
+    #[serde(default)]
+    #[schemars(extend("items" = {"type":"string","minLength":2,"maxLength":1024}))]
+    pub caches: Vec<String>,
+    /// Large and old folders and files that others left in the temp folder may go too.
+    #[serde(default)]
+    pub leftovers: bool,
+}
+
+impl Cleaning {
+    pub(crate) fn valid(&self) -> bool {
+        self.caches.iter().all(|root| {
+            let path = root.replace('\\', "/");
+            let drive = |s: &str| s.get(1..3) == Some(":/");
+            let inside = path
+                .strip_prefix("~/")
+                .or_else(|| path.strip_prefix('/'))
+                .or_else(|| path.get(3..).filter(|_| drive(&path)));
+            root.len() <= 1024
+                && !root.contains(char::is_control)
+                && inside.is_some_and(|path| {
+                    path.split('/').any(|part| !matches!(part, "" | "."))
+                        && path.split('/').all(|part| part != "..")
+                })
+        })
+    }
+}
+
+/// One reading of a disk. A program can really have `available`: a Mac gives
+/// back what deleted files still take in its snapshots, but not in an instant.
+#[derive(Clone, Copy)]
+pub(crate) struct Disk {
+    pub(crate) total: u64,
+    pub(crate) free: u64,
+    pub(crate) available: u64,
+    pub(crate) pressure: Pressure,
+}
+
+impl Disk {
+    fn read(pool: &Pool, state: &Path, host: &str) -> Option<Self> {
+        compute::reading(pool, state, host)?.disk()
+    }
+
+    fn full(&self) -> bool {
+        self.pressure == Pressure::Critical
+    }
+
+    /// Room for new jobs again after it was full.
+    fn roomy(&self) -> bool {
+        !self.full() && self.available >= self.enough()
+    }
+
+    fn enough(&self) -> u64 {
+        (self.total / 10).min(10 * GIB)
+    }
+
+    /// What is short, and how much of it lets jobs start again.
+    fn short(&self) -> (u64, u64) {
+        if self.available < self.enough() {
+            (self.available, self.enough())
+        } else {
+            (self.free, (self.total / 100).min(2 * GIB))
+        }
+    }
+
+    /// How much a sweep should free. Nothing while there is plenty.
+    fn need(&self) -> u64 {
+        if !matches!(self.pressure, Pressure::Elevated | Pressure::Critical) {
+            return 0;
+        }
+        let lacks =
+            |has: u64, part: u64, most: u64| (self.total / part).min(most).saturating_sub(has);
+        lacks(self.available, 5, 40 * GIB).max(lacks(self.free, 50, 4 * GIB))
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Kind {
+    items: u64,
+    bytes: u64,
+    removable: u64,
+    freed: u64,
+}
+
+/// What one pass of the script found and took.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Look {
+    version: u8,
+    observed_at: u64,
+    /// It saw all it knows.
+    complete: bool,
+    /// Another cleaning was at work, so this one took nothing.
+    busy: bool,
+    kinds: Map<Kind>,
+    /// Folders it did not search, and why.
+    refused: Map<String>,
+    /// The folders that the pool named for it.
+    #[serde(default)]
+    roots: Vec<String>,
+    /// How much an earlier look found, to tell what grew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<(u64, Map<u64>)>,
+}
+
+impl Snapshot for Look {
+    const NAME: &'static str = "storage";
+    fn observed_at(&self) -> u64 {
+        self.observed_at
+    }
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.version == 1
+                && self.kinds.iter().all(|(kind, row)| {
+                    KINDS.iter().any(|(id, _)| id == kind)
+                        && row.freed <= row.bytes
+                        && row.bytes < 1 << 60
+                }),
+            "invalid storage report"
+        );
+        Ok(())
+    }
+}
+
+impl Look {
+    fn freed(&self) -> u64 {
+        self.kinds.values().map(|row| row.freed).sum()
+    }
+
+    fn left(&self) -> Map<u64> {
+        let left = |(kind, row): (&String, &Kind)| (kind.clone(), row.bytes - row.freed);
+        self.kinds.iter().map(left).collect()
+    }
+
+    /// A shift looks every few minutes, and what grew in so short a time tells
+    /// nothing. So an earlier look stays the one to compare with, for a day.
+    fn compare(&mut self, old: Self) {
+        let close = self.observed_at < old.observed_at + 3600;
+        self.before = match old.before {
+            Some(before) if close && self.observed_at < before.0 + 86_400 => Some(before),
+            _ => Some((old.observed_at, old.left())),
+        };
+    }
+
+    /// Bytes by kind since the earlier look.
+    fn grew(&self) -> Map<i64> {
+        let before = self.before.as_ref().map(|(_, kinds)| kinds);
+        let grew = |(kind, left): (String, u64)| {
+            let old = *before?.get(&kind)?;
+            Some((kind, left as i64 - old as i64))
+        };
+        self.left().into_iter().filter_map(grew).collect()
+    }
+
+    /// The largest first, for a sentence.
+    fn takes(&self) -> String {
+        let left = self.left();
+        let mut rows: Vec<_> = KINDS
+            .iter()
+            .filter_map(|(id, name)| Some((*left.get(*id)?, name)))
+            .filter(|(bytes, _)| *bytes > GIB / 10)
+            .collect();
+        rows.sort_by_key(|(bytes, _)| std::cmp::Reverse(*bytes));
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(bytes, name)| format!("{name} {}", size(*bytes)))
+            .collect();
+        rows.join(", ")
+    }
+}
+
+/// Run the script on one computer. Without `free` it only looks. A number is
+/// how much it should free, and `all` takes everything that can be made again.
+fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64) -> Result<Look> {
+    let allowed = pool.storage.get(host).cloned().unwrap_or_default();
+    // Text and lists look the same in JSON and in Python.
+    let mut script = format!("CACHES = {}\n", json!(allowed.caches));
+    if host == LOCAL {
+        for (name, path) in [("WORK", folder::base()), ("TEMP", std::env::temp_dir())] {
+            writeln!(script, "{name} = {}", json!(path.to_string_lossy()))?;
+        }
+    }
+    script += SCRIPT;
+    let mut args = vec!["--seconds".to_owned(), seconds.to_string()];
+    if let Some(free) = free {
+        args.extend(["--free".to_owned(), free.to_owned()]);
+        if allowed.leftovers {
+            args.push("--leftovers".into());
+        }
+    }
+    // It has six parts at most, and each stops after `seconds`.
+    let limit = (6 * seconds + 60) * 1000;
+    let mut look: Look = fleet::invoke_script(pool, host, script.as_bytes(), &args, limit)?;
+    look.validate()?;
+    look.roots = allowed.caches;
+    if look.complete && !look.busy {
+        // What lies in a folder that was not searched before did not grow.
+        if let Ok(Some(old)) = Look::cached(state, pool, host)
+            && old.roots == look.roots
+        {
+            look.compare(old);
+        }
+        let _ = look.store(state, pool, host);
+    }
+    Ok(look)
+}
+
+/// Remove what can never be used again, and unused caches too when space is short.
+fn tidy(pool: &Pool, state: &Path, host: &str, disk: Option<&Disk>) -> Result<Look> {
+    let need = disk.map_or(0, Disk::need).to_string();
+    pass(pool, state, host, Some(&need), 120)
+}
+
+/// The same for an idle factory, by its maintenance policy.
+pub fn maintain(pool: &Pool, state: &Path, hosts: &[String]) -> Value {
+    json!(fleet::parallel(hosts, |host| {
+        let disk = Disk::read(pool, state, host);
+        match tidy(pool, state, host, disk.as_ref()) {
+            Ok(look) => json!({"freed_bytes":look.freed(),"busy":look.busy}),
+            Err(_) => json!({"scan_failed":true}),
+        }
+    }))
+}
+
+/// Leave the address of a repository with its cache, so that the cache can go
+/// when the repository is gone.
+pub(crate) fn belongs(cache: &Path, repository: &Path) -> Result<()> {
+    let file = cache.join("repository");
+    if let Some(text) = repository.to_str()
+        && fs::read(&file).ok().as_deref() != Some(text.as_bytes())
+    {
+        fs::create_dir_all(cache)?;
+        fs::write(file, text)?;
+    }
+    Ok(())
+}
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Remove eligible artifacts on one idle host only if the exact plan still matches.
-    #[arg(
-        long,
-        requires = "expect_plan",
-        requires = "host",
-        conflicts_with = "fleet"
-    )]
-    apply: bool,
-    /// Use the plan_sha256 from a preview on that host.
-    #[arg(long, requires = "apply", value_name = "SHA256")]
-    expect_plan: Option<String>,
+    /// Remove now what can be made again. Without this nothing is removed.
+    #[arg(long)]
+    free: bool,
     #[command(flatten)]
     scope: Scope,
 }
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Totals {
-    files: u64,
-    bytes: u64,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Breakdown {
-    inventory: Totals,
-    scratch: Totals,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Plan {
-    version: u8,
-    observed_at: u64,
-    platform: String,
-    state: String,
-    plan_sha256: String,
-    scanned_files: u64,
-    eligible_files: u64,
-    eligible_bytes: u64,
-    reclaimed_files: u64,
-    reclaimed_bytes: u64,
-    skipped_files: u64,
-    truncated: bool,
-    categories: Breakdown,
-}
 
-fn digest(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-impl Plan {
-    fn valid(&self, expected: Option<&str>) -> bool {
-        let cats = &self.categories;
-        // Receipts can come from another machine. Cross-check the adapter's
-        // bounds and all totals before showing or acting on a preview.
-        let counts = |files: u64, bytes: u64| (files == 0) == (bytes == 0) && bytes >= files;
-        let approved = expected == Some(self.plan_sha256.as_str());
-        let untouched = self.reclaimed_files == 0 && self.reclaimed_bytes == 0;
-        let complete = self.reclaimed_files == self.eligible_files
-            && self.reclaimed_bytes == self.eligible_bytes;
-        self.version == 1
-            && self.observed_at.abs_diff(now()) <= 120
-            && matches!(self.platform.as_str(), "macos" | "linux" | "windows")
-            && digest(&self.plan_sha256)
-            && self.scanned_files <= 16_384
-            && self.skipped_files.checked_add(self.eligible_files) == Some(self.scanned_files)
-            && cats.inventory.files <= 128
-            && cats.inventory.bytes <= 32 * 1024 * 1024
-            && counts(cats.inventory.files, cats.inventory.bytes)
-            && counts(cats.scratch.files, cats.scratch.bytes)
-            && cats.inventory.files.checked_add(cats.scratch.files) == Some(self.eligible_files)
-            && cats.inventory.bytes.checked_add(cats.scratch.bytes) == Some(self.eligible_bytes)
-            && self.eligible_files <= 4096
-            && self.eligible_bytes <= 8 * 1024 * 1024 * 1024
-            && cats.scratch.bytes >= 8 * cats.scratch.files
-            && counts(self.reclaimed_files, self.reclaimed_bytes)
-            && self.reclaimed_files <= self.eligible_files
-            && self.reclaimed_bytes <= self.eligible_bytes
-            && counts(
-                self.eligible_files - self.reclaimed_files,
-                self.eligible_bytes - self.reclaimed_bytes,
-            )
-            && (!self.truncated || self.state == "blocked")
-            && match self.state.as_str() {
-                "applied" => approved && complete,
-                "partial" => approved,
-                "preview" => expected.is_none() && untouched,
-                "changed" => expected.is_some() && untouched,
-                "blocked" => untouched,
-                _ => false,
-            }
-    }
-}
-
-fn inspect(pool: &Pool, state: &Path, host: &str, expected: Option<&str>) -> Result<Plan> {
-    let mut args = Vec::new();
-    if let Some(sha) = expected {
-        ensure!(digest(sha), "invalid storage plan");
-        args.extend(["--apply".to_string(), "--expect-plan".into(), sha.into()]);
-    }
-    let plan: Plan = if host == LOCAL {
-        let mut cmd = vec![
-            PYTHON.into(),
-            "-I".into(),
-            "-S".into(),
-            "-".into(),
-            "--pool-inventory".into(),
-        ];
-        cmd.extend(args);
-        let result = transport::invoke(
-            &cmd,
-            state,
-            ADAPTER,
-            20_000,
-            16384,
-            &[
-                "HOME".into(),
-                "USERPROFILE".into(),
-                "LOCALAPPDATA".into(),
-                "APPDATA".into(),
-                "TEMP".into(),
-                "TMP".into(),
-            ],
-        )?;
-        ensure!(result.success, "local storage unavailable");
-        transport::object(&result.stdout).context("invalid cleanup receipt")?
-    } else {
-        fleet::invoke_script(pool, host, ADAPTER, &args, 30_000)?
-    };
-    ensure!(plan.valid(expected), "invalid storage receipt");
-    Ok(plan)
-}
-
-fn scan(
-    pool: &Pool,
-    state: &Path,
-    hosts: &[String],
-    expected: Option<&str>,
-    automatic: bool,
-) -> Map<Value> {
-    fleet::parallel(hosts, |host| {
-        let attempt = || -> Result<Plan> {
-            let plan = inspect(pool, state, host, expected)?;
-            if automatic && plan.state == "preview" && !plan.truncated && plan.eligible_files > 0 {
-                return inspect(pool, state, host, Some(&plan.plan_sha256));
-            }
-            Ok(plan)
-        };
-        match attempt() {
-            Ok(v) => json!(v),
-            Err(_) => json!({"scan_failed":true}),
-        }
-    })
-}
-pub fn maintain(pool: &Pool, state: &Path, hosts: &[String]) -> Result<Value> {
-    let _guard = lock(&state.join("storage.lock"))?;
-    Ok(json!(scan(pool, state, hosts, None, true)))
-}
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let hosts = opts.scope.select(pool)?;
-    ensure!(
-        opts.apply == opts.expect_plan.is_some()
-            && (!opts.apply || hosts.len() == 1 && opts.expect_plan.as_deref().is_some_and(digest)),
-        "expected one host and its exact storage plan"
-    );
-    fs::create_dir_all(state)?;
-    let _idle = opts.apply.then(|| crate::upkeep::idle(state)).transpose()?;
-    let _guard = lock(&state.join("storage.lock"))?;
-    let machines = scan(pool, state, &hosts, opts.expect_plan.as_deref(), false);
-    Ok(json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"machines":machines}))
+    let looks = fleet::parallel(&hosts, |host| {
+        if opts.free {
+            pass(pool, state, host, Some("all"), 900)
+        } else {
+            pass(pool, state, host, None, 300)
+        }
+    });
+    // The looks took long. A sample that fails now must not lose them.
+    let computers = compute::report(pool, state, hosts.clone(), true)
+        .or_else(|_| compute::report(pool, state, hosts, false))?;
+    let (mut machines, mut pages) = (Map::new(), Vec::new());
+    for (host, look) in looks {
+        let look = look.ok();
+        let row = &computers["machines"][&host];
+        let sample = &row["sample"];
+        let mut out = json!({
+            "disk":{"total_bytes":sample["disk_total_bytes"],"free_bytes":sample["disk_free_bytes"],
+                "available_bytes":sample["disk_available_bytes"],"pressure":sample["disk_pressure"]},
+            "forecast":row["disk_forecast"],
+            "leftovers":pool.storage.get(&host).is_some_and(|c| c.leftovers),
+            "look":look,
+        });
+        if let Some(look) = &look {
+            out["grew"] = json!(look.grew());
+            out["since"] = json!(look.before.as_ref().map(|(at, _)| at));
+            out["look"].as_object_mut().unwrap().remove("before");
+        }
+        pages.push(page(&host, &out, look.as_ref(), opts.free)?);
+        machines.insert(host, out);
+    }
+    Ok(
+        json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"machines":machines,
+        "summary":pages.join("\n\n")}),
+    )
+}
+
+fn name(host: &str) -> &str {
+    if host == LOCAL { "this computer" } else { host }
+}
+
+/// One computer for a person at a terminal.
+fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<String> {
+    let mut text = if host == LOCAL {
+        "This computer".into()
+    } else {
+        host.to_owned()
+    };
+    let disk = &row["disk"];
+    let bytes = |key: &str| disk[key].as_u64();
+    match (bytes("total_bytes"), bytes("free_bytes")) {
+        (Some(total), Some(now_free)) => {
+            let available = bytes("available_bytes").unwrap_or(now_free);
+            write!(text, "\n  {} of {} available", size(available), size(total))?;
+            if available > now_free {
+                write!(
+                    text,
+                    ". {} at once, the system clears the rest when it is needed",
+                    size(now_free)
+                )?;
+            }
+        }
+        _ => text += "\n  Its disk could not be read",
+    }
+    let ahead = &row["forecast"];
+    if let (Some(hourly), Some(at)) = (ahead["bytes_per_hour"].as_i64(), ahead["full_at"].as_u64())
+    {
+        let (hourly, left) = (
+            size(hourly.unsigned_abs()),
+            countdown(at.saturating_sub(now())),
+        );
+        write!(
+            text,
+            "\n  It fills by {hourly} an hour, and is full in {left} if that goes on"
+        )?;
+    }
+    let Some(look) = look else {
+        text += "\n  What takes the space could not be read. Check the connection and Python there";
+        return Ok(text);
+    };
+    let since = row["since"]
+        .as_u64()
+        .map(|at| format!("  since {} ago", countdown(now().saturating_sub(at))));
+    let freed = if free { "freed" } else { "can go" };
+    write!(
+        text,
+        "\n\n  {:<36}{:>10}{freed:>10}{}",
+        "",
+        "size",
+        since.unwrap_or_default()
+    )?;
+    for (id, label) in KINDS {
+        let Some(kind) = look.kinds.get(id).filter(|kind| kind.bytes >= 1_000_000) else {
+            continue;
+        };
+        let label = label[..1].to_uppercase() + &label[1..];
+        let goes = size(if free { kind.freed } else { kind.removable });
+        let grew = row["grew"][id].as_i64().filter(|n| *n != 0).map(|n| {
+            format!(
+                "  {}{}",
+                if n < 0 { '-' } else { '+' },
+                size(n.unsigned_abs())
+            )
+        });
+        write!(
+            text,
+            "\n  {label:<36}{:>10}{goes:>10}{}",
+            size(kind.bytes),
+            grew.unwrap_or_default()
+        )?;
+    }
+    text += "\n";
+    for (root, why) in &look.refused {
+        write!(text, "\n  Not searched: {root} {why}")?;
+    }
+    if look.busy {
+        text += "\n  Another cleaning is at work, so this one removed nothing";
+    } else if !look.complete {
+        text += "\n  There was not enough time to look at everything";
+    }
+    let place = if host == LOCAL {
+        String::new()
+    } else {
+        format!(" --host {host}")
+    };
+    let can = |id: &str| look.kinds.get(id).map_or(0, |kind| kind.removable);
+    if !free && can("checks") + can("caches") + can("work") > 0 {
+        write!(text, "\n  Free it now: spool storage --free{place}")?;
+    }
+    let left = look.kinds.get("leftovers").map_or(0, |kind| kind.bytes);
+    if left > 0 && row["leftovers"] == false {
+        write!(
+            text,
+            "\n  What others left in the temp folder stays. To let it go, add to the pool file:\n  \"storage\": {{\"{host}\": {{\"leftovers\": true}}}}"
+        )?;
+    }
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sweep_frees_what_is_missing_and_nothing_while_there_is_plenty() {
+        let need = |available: u64, free: u64, pressure| {
+            let (total, free, available) = (1000 * GIB, free * GIB, available * GIB);
+            let disk = Disk {
+                total,
+                free,
+                available,
+                pressure,
+            };
+            (disk.need() / GIB, disk.short().1 / GIB)
+        };
+        assert_eq!(need(30, 1, Pressure::Normal).0, 0);
+        assert_eq!(need(15, 15, Pressure::Elevated), (25, 2));
+        assert_eq!(need(4, 4, Pressure::Critical), (36, 10));
+        // Much would come back, but next to nothing is free at once.
+        assert_eq!(need(300, 1, Pressure::Critical), (3, 2));
+        assert_eq!(need(4, 4, Pressure::Unknown).0, 0);
+    }
+
+    #[test]
+    fn what_grew_is_told_since_an_earlier_look_of_the_last_day() {
+        let look = |minute: u64, bytes: u64| -> Look {
+            let kind = json!({"items":1,"bytes":bytes,"removable":9,"freed":1});
+            serde_json::from_value(
+                json!({"version":1,"observed_at":minute * 60,"complete":true,
+                "busy":false,"refused":{},"kinds":{"checks":kind}}),
+            )
+            .unwrap()
+        };
+        let mut last = look(0, 100);
+        assert!(last.grew().is_empty());
+        for (minute, bytes, since, grew) in [
+            (5, 111, 0, 11),
+            (50, 151, 0, 51),
+            // Nobody looked for hours.
+            (500, 141, 50, -10),
+            (501, 142, 50, -9),
+        ] {
+            let mut next = look(minute, bytes);
+            next.compare(last);
+            assert_eq!(next.before.as_ref().unwrap().0, since * 60);
+            assert_eq!(next.grew()["checks"], grew);
+            last = next;
+        }
+        // A shift that never ends must not compare with last week.
+        for minute in (510..3000).step_by(30) {
+            let mut next = look(minute, 100);
+            next.compare(last);
+            assert!(next.before.as_ref().unwrap().0 + 86_400 + 1800 > minute * 60);
+            last = next;
+        }
+    }
 }

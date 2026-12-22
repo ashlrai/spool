@@ -33,7 +33,7 @@ export type Worker = WorkerInfo & {
 }
 export type Job = {
   id:string; run:string; priority:number; status:string; action:string|null; writer:string|null; handoffs:number; units:number; submitted_ns:number; updated_at:number; pending:boolean;
-  binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; recovery_recorded?:boolean; reason:string|null; pool_sha256:string; notes?:number
+  binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; recovery_recorded?:boolean; reason:string|null; why?:string|null; pool_sha256:string; notes?:number; revises?:string
   // Agents on a call this moment. Only a live consumer reports it.
   calling?:{workers:string[];role:string;step:number;at:number}
 }
@@ -44,7 +44,9 @@ export type Snapshot = {
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
-  queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake}
+  queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
+    // Computers whose disk holds new jobs back.
+    storage?:Record<string,{status:'cleaning'|'full';words:string}>}
 }
 export type PhonePolicy = {start:boolean;leaders:string[]}
 export type PhoneStatus = {policy:PhonePolicy|null;running:boolean;error:string|null;address:string|null;pairing_expires_at:number|null
@@ -160,7 +162,7 @@ export type Operation =
   | {op:'grokMonitor';poolSha256:string;bindingSha256:string|null}
   | {op:'grantUsage';source:GrantSource;poolSha256:string;bindingSha256?:string;openUsage?:boolean}
   | {op:'grantMonitor';source:GrantSource;poolSha256:string;bindingSha256:string|null}
-  | {op:'storage';host?:string;expectPlan?:string}
+  | {op:'storage';host?:string;free?:boolean}
   | {op:'models';refresh:boolean;qualify:boolean;resource?:string;expectModel?:string}
   | {op:'maintenance';policy:Maintenance|null}
   | {op:'maintain';ifDue:boolean}
@@ -176,6 +178,7 @@ export type Operation =
   | {op:'improveHold';paused:boolean}
   | {op:'work';jobs:number;seconds:number}
   | {op:'note';id:string;text:string}
+  | {op:'revise';id:string;newId:string;text:string}
   | {op:'trace';run:string}
   | {op:'describe'|'notes'|'export'|'patch'|'resumeLead';id:string}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}

@@ -404,6 +404,7 @@ fn starter_pool(
         default: writer.into(),
         planner: vec![],
         check_inside: None,
+        storage: Map::new(),
     }
 }
 

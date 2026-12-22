@@ -41,6 +41,7 @@ export function Home({app,panels,customize}:{app:App;panels:Panel[];customize:()
   if(jobs)needs.push([jobs+(jobs===1?' job needs':' jobs need')+' review before work can continue.',queue])
   if(signIn.length===1)needs.push([workerName(signIn[0])+' needs you to sign in again.',()=>app.open({type:'agent',id:signIn[0]})])
   else if(signIn.length)needs.push([signIn.length+' agents need you to sign in again.',()=>pick('"needs sign-in"')])
+  for(const {words} of Object.values(s.queue.storage??{}))needs.push([words,()=>navigate('compute')])
   const sections:Record<Panel,React.ReactNode>={
     map:<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
       {agents.length?<FleetMap s={s} onPick={pick} onQueue={queue}/>:<Empty title="No agent is turned on" body="Connect an account, or turn one on in Resources.">

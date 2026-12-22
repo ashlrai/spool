@@ -326,48 +326,40 @@ class SourceTests(unittest.TestCase):
         self.assertFalse(list(outside.iterdir()))
 
     @unittest.skipUnless(sys.platform == "darwin" and sys.version_info >= (3, 11), "macOS source build")
-    def test_killed_offline_build_is_recognized_only_after_expiry(self):
+    def test_what_a_killed_build_leaves_goes_after_some_hours(self):
         import subprocess
-        import time
         self.prepare_targets()
         Builder.unpack(self.source, TAG, SHA, self.output)
-        reader = Path(__file__).resolve().parents[1] / "adapters/storage.py"
         env = {"HOME": str(self.root), "PATH": os.defpath}
+
+        def python(*args, **more):
+            return subprocess.run([sys.executable, "-I", "-S", "-c", *map(str, args)], cwd=self.root, env=env,
+                                  check=True, timeout=60, **more)
+
         # Go through a real interrupted subprocess. Never run a compiler or
         # select the developer's real home directory as a cleanup target.
-        program = """
+        python("""
 import os, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from source_build import SourceBuild
 home = Path.home()
 with SourceBuild.targets(home, home/"output", {"tag":"v1.2.3","sha":"a"*40}) as root:
-    folder = root / "desktop/release/deps"
-    folder.mkdir(parents=True)
-    (folder / "libexample-0123456789abcdef.rlib").write_bytes(b"!<arch>\\ncompiled")
-    (root / "desktop/release/bundle.zip").write_bytes(b"keep")
+    (root / "desktop").mkdir()
+    # Cargo writes this into every target folder.
+    (root / "desktop/CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\\n")
+    (root / "desktop/library.rlib").write_bytes(bytes(11 << 20))
     os._exit(0)
-"""
-        subprocess.run([sys.executable, "-I", "-S", "-c", program, str(Path(__file__).resolve().parent)],
-                       env=env, cwd=self.root, check=True, timeout=10)
-
-        def read():
-            result = subprocess.run([sys.executable, "-I", "-S", reader], cwd=self.root, env=env,
-                                    capture_output=True, timeout=10, check=True)
-            return json.loads(result.stdout)
-
-        self.assertEqual(read()["eligible_files"], 0)
-        folder, = (self.root / "Library/Application Support/Spool/build-cache/v1").glob("build-*")
-        marker = folder / ".spool-build.json"
-        old = int(time.time()) - 14 * 86400
-        data = json.loads(marker.read_bytes())
-        marker.write_text(json.dumps({**data, "created_at": old}))
-        os.utime(marker, (old, old))
-        self.assertEqual(read()["eligible_files"], 0)
-        file, = folder.rglob("*.rlib")
-        os.utime(file, (old, old))
-        report = read()
-        self.assertEqual(report["categories"]["scratch"], {"files": 1, "bytes": file.stat().st_size})
-        self.assertEqual(report["state"], "preview")
-        self.assertTrue(file.exists())
-        self.assertTrue((folder / "desktop/release/bundle.zip").exists())
+""", Path(__file__).resolve().parent)
+        target, = (self.root / "Library/Application Support/Spool/build-cache/v1").glob("build-*/desktop")
+        script = Path(__file__).resolve().parents[1] / "adapters/storage.py"
+        # Spool names the temp folders to it. Here that is this sandbox too.
+        script = f"WORK = TEMP = {str(self.root)!r}\n" + script.read_text(encoding="utf-8")
+        later = "import sys, time; at = time.time; hours = int(sys.argv.pop(1)); " \
+                "time.time = lambda: at() + hours * 3600; exec(sys.stdin.read())"
+        for hours in (2, 4):
+            self.assertTrue(target.exists())
+            out = python(later, hours, "--free", "all", input=script, text=True, stdout=subprocess.PIPE).stdout
+            freed = json.loads(out)["kinds"]["caches"]["freed"]
+            self.assertEqual(freed >= 11 << 20, hours == 4)
+        self.assertFalse(target.exists())

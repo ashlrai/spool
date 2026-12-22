@@ -6,8 +6,9 @@ use super::*;
 use crate::{
     Permissions,
     awake::Awake,
-    engine::{Choice, Engine},
+    engine::{Choice, Desk, Engine, Running, Waits},
     health, meter, outcomes,
+    storage::Keeper,
 };
 use std::{
     collections::BTreeSet,
@@ -33,7 +34,8 @@ pub struct Options {
     /// Refresh relevant meters on placement, after spending, at resets and once a minute.
     #[arg(long)]
     refresh: bool,
-    /// Learn from completed jobs to break routing ties and, in all-in mode, rank solo retries.
+    /// Prefer agents that lately delivered checked results of a kind of job sooner, wait for a
+    /// busy one when it would still be first and, in all-in mode, rank solo retries.
     #[arg(long)]
     learn: bool,
     /// Confirm one return per subscription period across two fresh polls. Repeat per window.
@@ -126,7 +128,7 @@ struct Task {
 impl Task {
     fn load(queue: &Queue, entry: Entry) -> Result<Self> {
         let root = queue.path(&entry.id);
-        let mission: Mission = read(&root.join("mission.json"))?;
+        let mut mission: Mission = read(&root.join("mission.json"))?;
         ensure!(mission.root == Path::new("source"), "changed frozen root");
         let files = mission.snapshot(&root)?;
         let verifier = mission.verifier(&root)?;
@@ -135,6 +137,11 @@ impl Task {
             "changed frozen input"
         );
         discover::Grant::bound(queue, &entry, mission.budget)?;
+        if let Some(expected) = &entry.identity.revision_sha256 {
+            let revision = read(&root.join("revision.json"))?;
+            ensure!(hash(&revision)? == *expected, "changed revision");
+            mission.revision = Some(revision);
+        }
         Ok(Self {
             mission,
             files,
@@ -299,15 +306,13 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         }
         Status::Paused => Some("waiting_for_capacity"),
         Status::Uncertain => Some("unconfirmed_dispatch"),
+        Status::Verified | Status::Failed => revise::reason(rec),
         _ => None,
     };
     e.set(status, reason);
     // A telemetry storage error cannot void a verified repair or cause replay.
     if options.learn && matches!(status, Status::Verified | Status::Failed) {
-        match outcomes::record(engine.state, engine.pool, engine, rec) {
-            Ok(accepted) => e.evidence_recorded = accepted,
-            Err(_) => e.reason = Some("history_write_failed".into()),
-        }
+        e.evidence_recorded = outcomes::proof(engine.pool, engine, rec).is_some();
         if options.permissions.all_in {
             match outcomes::recovery::record(engine, rec) {
                 Ok(true) => e.recovery_recorded = Some(true),
@@ -355,6 +360,7 @@ impl Queue<'_> {
         }
         if current.status != new.status
             || current.reason != new.reason
+            || current.why != new.why
             || admission.is_some()
             || current.units != new.units
         {
@@ -366,6 +372,7 @@ impl Queue<'_> {
     fn defer(&self, old: &Entry, status: Status, why: &str) -> Result<()> {
         let mut next = old.clone();
         next.set(status, Some(why));
+        next.why = None;
         self.replace(old, &next, None, None)?;
         Ok(())
     }
@@ -373,9 +380,19 @@ impl Queue<'_> {
 
 struct Slot<'a> {
     entry: Entry,
+    family: String,
     releases_at_start: usize,
     resume_group: Option<String>,
     handle: thread::ScopedJoinHandle<'a, Entry>,
+}
+
+// Counted from the claim, so a job in its second try soon looks overdue.
+fn running(slot: &Slot, history: &outcomes::History, ledger: &Ledger, at: u64) -> Option<Running> {
+    Some(Running {
+        groups: ledger.pending.get(&slot.entry.run)?.groups.clone(),
+        past: at.saturating_sub(slot.entry.updated_at) * 1000,
+        usual: history.usual(&slot.family, slot.entry.action.as_ref()?, at)?,
+    })
 }
 
 fn reserve_projection(queue: &Queue, ledger: &mut Ledger, pool: &Pool, e: &Entry, at: u64) {
@@ -454,6 +471,14 @@ fn prepare(
     if e.binding.as_ref().is_some_and(|v| v != &binding) {
         return Ok(None);
     }
+    // A job that already has its team goes on where it was, once there is room.
+    if e.binding.is_some()
+        && let Some(action) = e.action.as_ref().and_then(|name| pool.actions.get(name))
+        && let Some(host) = pool.resources[&action.writer].computer()
+        && ledger.full.contains(host)
+    {
+        return Ok(None);
+    }
     let mut task = match Task::load(queue, e.clone()) {
         Ok(t) => t,
         Err(_) => {
@@ -485,7 +510,9 @@ fn prepare(
                 && rec.events[0]["run"] == e.run
                 && rec.events[0]["detail"]["action"] == rec.action
             {
-                task.entry.learned = !rec.events[0]["detail"]["learning"].is_null();
+                let plan = &rec.events[0]["detail"];
+                task.entry.learned = !plan["learning"].is_null();
+                task.entry.why = plan["why"].as_str().map(str::to_owned);
                 task.entry.action = Some(rec.action);
                 task.entry.binding = Some(binding);
                 task.entry.set(Status::Running, None);
@@ -503,18 +530,36 @@ fn prepare(
             verifier: std::mem::take(&mut task.verifier),
         };
         let at = now();
-        let Ok(mut choice) = engine.choose_on(None, None, false, ledger, &mut cache.live, at)
-        else {
-            queue.defer(e, Status::Blocked, "no_eligible_route")?;
+        let mut choose =
+            |ledger: &Ledger| engine.choose_on(None, None, false, ledger, &mut cache.live, at);
+        let Ok(mut choice) = choose(ledger) else {
+            let mut roomy = ledger.clone();
+            roomy.full.clear();
+            let why = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
+                "disk_full"
+            } else {
+                "no_eligible_route"
+            };
+            queue.defer(e, Status::Blocked, why)?;
             cache
                 .blocked
-                .insert(e.id.clone(), Blocked::new(&engine, ledger, at));
+                .insert(e.id.clone(), Blocked::new(&engine, ledger, at, at + 30));
             return Ok(None);
         };
-        if opts.learn && engine.rank_queue_choice(&mut choice, ledger, at).is_err() {
-            // Do not let damaged optional history starve unrelated jobs.
-            queue.defer(e, Status::Held, "history_unavailable")?;
-            return Ok(None);
+        if let Some(costs) = cache.history.costs(pool, &task.mission.family, at) {
+            engine.rank_queue_choice(&mut choice, &costs, ledger, at)?;
+            let desk = &mut cache.desk;
+            if let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)? {
+                let mut next = e.clone();
+                next.set(Status::Queued, None);
+                next.why = Some(waits.why.clone());
+                queue.replace(e, &next, None, None)?;
+                *desk.waiting.entry(waits.group.clone()).or_default() += waits.work;
+                let mut blocked = Blocked::new(&engine, ledger, at, waits.until);
+                blocked.waits = Some(waits);
+                cache.blocked.insert(e.id.clone(), blocked);
+                return Ok(None);
+            }
         }
         peers.place(queue, &engine, &mut choice, ledger, at)?;
         choice.learn_retries = opts.learn
@@ -522,6 +567,7 @@ fn prepare(
             && pool.actions[&choice.action].readers.is_empty();
         task.entry.action = Some(choice.action.clone());
         task.entry.learned = choice.learning.is_some();
+        task.entry.why = Some(choice.why.clone());
         fs::create_dir_all(dir.parent().unwrap())?;
         let stage = tempfile::tempdir_in(dir.parent().unwrap())?;
         let rec = engine.write_plan(stage.path(), &e.run, choice, Some(&binding))?;
@@ -544,14 +590,19 @@ struct Checks {
     // Positive observations are shared only within one placement snapshot.
     live: Map<health::Observation>,
     blocked: Map<Blocked>,
+    history: outcomes::History,
+    desk: Desk,
 }
 
 // For unclaimed work, only changes to a possible recipient can lift a block.
 // Include projected debits and slots. An already-passing peer releases its
 // slot without changing the durable ledger at all.
 struct Blocked {
+    /// Set when the job could start, but waits for a quicker agent.
+    waits: Option<Waits>,
     until: u64,
     off: BTreeSet<String>,
+    full: BTreeSet<String>,
     groups: Map<(u64, usize, Option<u64>)>,
     windows: Map<(bool, Option<u64>, Option<u64>)>,
 }
@@ -579,7 +630,7 @@ impl Blocked {
         )
     }
 
-    fn new(engine: &Engine, ledger: &Ledger, at: u64) -> Self {
+    fn new(engine: &Engine, ledger: &Ledger, at: u64, latest: u64) -> Self {
         let pool = engine.pool;
         let mut groups = Map::new();
         let mut windows = Map::new();
@@ -603,10 +654,12 @@ impl Blocked {
             .chain(groups.keys().filter_map(|id| ledger.paused_until(id, at)))
             .chain(groups.keys().filter_map(|id| pool.groups[id].expires_at))
             .filter(|&end| end > at)
-            .fold(at.saturating_add(30), u64::min);
+            .fold(latest, u64::min);
         Self {
+            waits: None,
             until,
             off: ledger.off.clone(),
+            full: ledger.full.clone(),
             groups,
             windows,
         }
@@ -615,6 +668,7 @@ impl Blocked {
     fn changed(&self, pool: &Pool, ledger: &Ledger, at: u64) -> bool {
         at >= self.until
             || self.off != ledger.off
+            || self.full != ledger.full
             || self
                 .groups
                 .iter()
@@ -657,6 +711,7 @@ impl Wait {
 struct Signals {
     cancelled: AtomicBool,
     released: AtomicBool,
+    disks: Keeper,
 }
 
 struct Cancel<'a>(&'a AtomicBool);
@@ -685,8 +740,12 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         guard
     };
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
+    let file = queue.dir.join("storage.json");
+    let signals = Signals {
+        disks: Keeper::shift(pool, &opts.permissions, queue.state, file),
+        ..Default::default()
+    };
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
-    let signals = Signals::default();
     let feeds = discover::prepare(queue, pool, pool_path, profiles, &signals.cancelled, end)?;
     let (report, mut results) = thread::scope(|scope| -> Result<_> {
         // A one-shot drain sees one full pass before admitting any work.
@@ -779,8 +838,15 @@ fn consume(
     let mut waiting_for_peer = BTreeSet::new();
     let mut skipped = Map::<String>::new();
     let mut next_scan = Instant::now();
-    let watched = ["queue/jobs", "queue/registered", "capacity.json"].map(|p| queue.state.join(p));
-    let mut last_saved = [None; 3];
+    let watched = [
+        "queue/jobs",
+        "queue/registered",
+        "queue/storage.json",
+        "capacity.json",
+    ]
+    .map(|p| queue.state.join(p));
+    let mut last_saved = [None; 4];
+    let mut left = false;
     let mut final_rescan = false;
     let mut finished = 0usize;
     let mut inbox = advance::inbox::Inbox::default();
@@ -865,7 +931,9 @@ fn consume(
             if stopping && active.is_empty() {
                 break;
             }
-            // A new job, a new plan or a changed ledger is worth a look at once.
+            let cleaning = signals.disks.cleaning();
+            // A new job, a new plan, a changed ledger or room on a disk is worth
+            // a look at once.
             let latest = watched.each_ref().map(|path| saved(path));
             if latest != last_saved {
                 last_saved = latest;
@@ -939,7 +1007,8 @@ fn consume(
                         jobs.push(e);
                     }
                 }
-                if !jobs.is_empty() {
+                left = !jobs.is_empty();
+                if left {
                     ensure!(
                         hash(&read::<Pool>(pool_path)?)? == digest,
                         "pool changed, restart the queue"
@@ -957,10 +1026,14 @@ fn consume(
                         for slot in slots {
                             reserve_projection(queue, &mut ledger, pool, &slot.entry, now());
                         }
+                        // After the jobs that already run, which may finish.
+                        ledger.full = signals.disks.full();
                         ledger
                     };
                     let mut ledger = project(&observed, &active);
                     cache.live.clear();
+                    cache.desk.waiting.clear();
+                    let mut learned = !opts.learn;
                     let interrupted = || -> Result<bool> {
                         Ok((timed && Instant::now() >= end)
                             || cancelled.load(Ordering::Acquire)
@@ -999,13 +1072,13 @@ fn consume(
                             }
                         }
                         let at = now();
-                        if e.status == Status::Blocked
-                            && !ledger.pending.contains_key(&e.run)
-                            && cache
-                                .blocked
-                                .get(&e.id)
-                                .is_some_and(|wait| !wait.changed(pool, &ledger, at))
+                        if !ledger.pending.contains_key(&e.run)
+                            && let Some(wait) = cache.blocked.get(&e.id)
+                            && !wait.changed(pool, &ledger, at)
                         {
+                            if let Some(Waits { group, work, .. }) = &wait.waits {
+                                *cache.desk.waiting.entry(group.clone()).or_default() += work;
+                            }
                             continue;
                         }
                         if e.status == Status::Paused
@@ -1016,6 +1089,16 @@ fn consume(
                             continue;
                         }
                         cache.blocked.remove(&e.id);
+                        if !learned {
+                            // Without readable runs, the usual order decides.
+                            let live = opts.permissions.live;
+                            let _ = cache.history.refresh(queue.state, &digest, live, at);
+                            learned = true;
+                        }
+                        cache.desk.running = active
+                            .iter()
+                            .filter_map(|slot| running(slot, &cache.history, &ledger, at))
+                            .collect();
                         let peers = placement::Lookahead {
                             entries: jobs.as_slice(),
                             slots: usize::from(opts.jobs) - active.len(),
@@ -1072,6 +1155,7 @@ fn consume(
                         reserve_projection(queue, &mut ledger, pool, &task.entry, now());
                         active.push(Slot {
                             entry: task.entry.clone(),
+                            family: task.mission.family.clone(),
                             releases_at_start: releases,
                             resume_group,
                             handle: scope.spawn(move || {
@@ -1104,7 +1188,13 @@ fn consume(
                     }
                 }
             }
-            if active.is_empty() && producers.is_empty() && (!timed || Instant::now() >= end) {
+            // A drain without an end waits only for room that is being made.
+            let over = if timed {
+                Instant::now() >= end
+            } else {
+                !(left && cleaning)
+            };
+            if active.is_empty() && producers.is_empty() && over {
                 break;
             }
             if !started && let Ok(id) = notices.recv_timeout(Duration::from_millis(75)) {

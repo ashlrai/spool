@@ -276,6 +276,10 @@ impl Lookahead<'_> {
         }
         if winner != &choice.action {
             choice.policy = hash(&("queue-peer-v2", &choice.policy, &choice.action, winner))?;
+            choice.why = format!(
+                "{winner} leaves {} free for a later job that needs it.",
+                choice.action
+            );
             engine.update_choice(choice, winner.clone(), ledger, at);
         }
         Ok(())

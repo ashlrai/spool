@@ -440,7 +440,7 @@ pub fn summary(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     }))
 }
 
-fn long(ms: u64) -> String {
+pub(crate) fn long(ms: u64) -> String {
     match ms {
         0..1000 => format!("{ms} ms"),
         1000..120_000 => format!("{} s", ms / 1000),
@@ -448,7 +448,7 @@ fn long(ms: u64) -> String {
     }
 }
 
-fn many(count: u64, what: &str) -> String {
+pub(crate) fn many(count: u64, what: &str) -> String {
     format!("{count} {what}{}", if count == 1 { "" } else { "s" })
 }
 

@@ -51,23 +51,42 @@ const fn source(
 const CLI: &str = "Runs headless as a worker: prompt on stdin, structured output, model and effort flags, read-only tools, usage and reset readings";
 const API: &str =
     "Direct model API: model IDs, request shape, structured output, rate limits, retirements";
+const LOCAL: &str = "Local model server on the loopback address";
 const SOURCES: &[Source] = &[
     source("claude-code", "Claude Code", &["claude", "glm"], CLI),
     source("claude-api", "Claude API", &["anthropic", "claude"], API),
     source("codex", "Codex", &["codex"], CLI),
     source("openai-api", "OpenAI API", &["openai"], API),
     source("gemini-cli", "Gemini CLI", &["gemini"], CLI),
+    source("antigravity", "Antigravity CLI", &["agy"], CLI),
     source("gemini-api", "Gemini API", &["agy", "gemini"], API),
-    source("grok-build", "Grok Build", &["grok"], CLI),
+    // Cursor's command line agent became part of Grok Build.
+    source("grok-build", "Grok Build", &["grok", "cursor-agent"], CLI),
     source("grok-api", "Grok API", &["grok", "xai"], API),
     source("devin-cli", "Devin CLI", &["devin"], CLI),
     source("glm", "GLM models", &["glm"], API),
-    source("cursor", "Cursor", &["cursor"], CLI),
+    source("cursor", "Cursor", &["cursor", "cursor-agent"], CLI),
+    source("opencode", "OpenCode", &["opencode"], CLI),
+    source("qwen-code", "Qwen Code", &["qwen"], CLI),
+    source("kimi-code", "Kimi Code", &["kimi"], CLI),
+    source("copilot-cli", "GitHub Copilot CLI", &["copilot"], CLI),
+    source("goose", "Goose", &["goose"], CLI),
+    source("aider", "Aider", &["aider"], CLI),
+    source("ollama", "Ollama", &["ollama"], LOCAL),
+    source("lm-studio", "LM Studio", &[], LOCAL),
+    source("vllm", "vLLM", &[], LOCAL),
     source(
-        "ollama",
-        "Ollama",
-        &["ollama"],
-        "Local model server on the loopback address",
+        "mlx",
+        "MLX",
+        &[],
+        "Array library that local model servers use on Apple silicon",
+    ),
+    source("mlx-lm", "MLX LM", &[], LOCAL),
+    source(
+        "acp",
+        "Agent Client Protocol",
+        &["acp"],
+        "Protocol between a program and the coding agent it runs",
     ),
     source(
         "mcp",
@@ -250,18 +269,20 @@ impl News {
             if known(&id).is_none() {
                 continue;
             }
-            let first = !self.sources.contains_key(&id);
             let feed = self.sources.entry(id.clone()).or_default();
             feed.failing = !page.ok;
             if !page.ok {
-                // Never seen yet. The next good page is still the first one.
-                if first {
-                    self.sources.remove(&id);
-                }
                 continue;
             }
             feed.url = page.url;
             feed.read_at = at;
+            // Without dates, only what stands above a known entry is new. When none
+            // is known, the page is new or was rewritten, and the newest two will do.
+            let fresh = page
+                .entries
+                .iter()
+                .position(|row| self.entries.contains_key(&row.id))
+                .unwrap_or(2);
             for (n, row) in page.entries.into_iter().enumerate() {
                 if self.entries.contains_key(&row.id) {
                     continue;
@@ -269,7 +290,7 @@ impl News {
                 // A first look starts from the last two weeks, not from years
                 // of history. Later, an old entry only means a page was edited.
                 let recent = row.at.map(|t| at.saturating_sub(t) <= 14 * DAY);
-                let wanted = recent.unwrap_or(if first { n < 2 } else { true });
+                let wanted = recent.unwrap_or(n < fresh);
                 // The content id is the identity. The same title can be two notes.
                 self.entries.insert(
                     row.id,
@@ -559,6 +580,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         requires: vec![],
         allow_resources: by.to_vec(),
         last_time: String::new(),
+        revision: None,
     };
     let engine = Engine {
         pool,
@@ -788,6 +810,21 @@ mod tests {
             ("m", "2.1", None),
         ]));
         assert_eq!(unread(&plain), ["2.3", "2.2"]);
+        // Later, what stands above a known entry. An edit further down is not news.
+        plain.merge(page(&[
+            ("n", "2.4", None),
+            ("z", "2.3", None),
+            ("b", "2.2", None),
+            ("m", "2.1", None),
+        ]));
+        assert!(plain.entries["n"].text.is_some() && plain.entries["b"].text.is_none());
+        // The whole page laid out anew is not a history of new entries either.
+        plain.merge(page(&[
+            ("p", "2.4", None),
+            ("q", "2.3", None),
+            ("r", "2.2", None),
+        ]));
+        assert!(plain.entries["q"].text.is_some() && plain.entries["r"].text.is_none());
         let failed = Fetched {
             sources: BTreeMap::from([(
                 "ollama".into(),
@@ -801,6 +838,33 @@ mod tests {
         };
         news.merge(failed);
         assert!(news.sources["ollama"].failing && news.sources["ollama"].read_at > 0);
+    }
+
+    #[test]
+    fn a_page_that_never_worked_is_reported_and_then_starts_like_any_other() {
+        let mut news = News::default();
+        let mut failed = page(&[]);
+        failed.sources.get_mut("ollama").unwrap().ok = false;
+        news.merge(failed);
+        assert!(news.sources["ollama"].failing);
+        news.merge(page(&[
+            ("c", "3", None),
+            ("b", "2", None),
+            ("a", "1", None),
+        ]));
+        assert!(!news.sources["ollama"].failing);
+        assert_eq!(unread(&news), ["3", "2"]);
+    }
+
+    #[test]
+    fn the_program_a_worker_runs_decides_what_is_followed() {
+        let pool: Pool = serde_json::from_value(json!({"version":1,"default":"solo",
+            "resources":{"solo":{"group":"here","units":1,"context_bytes":32768,
+                "command":["python3","worker.py","acp","--","cursor-agent","acp"]}},
+            "groups":{"here":{"billing":"local","slots":1,"limit":30}},
+            "actions":{"solo":{"writer":"solo","max_attempts":1}}}))
+        .unwrap();
+        assert_eq!(used(&pool), BTreeSet::from(["acp", "cursor", "grok-build"]));
     }
 
     #[test]
@@ -869,8 +933,8 @@ mod tests {
     #[test]
     fn every_source_has_a_fixed_official_page() {
         for s in SOURCES {
-            assert!(SCRIPT.contains(&format!("\n    \"{}\": (\"https://", s.id)));
+            assert!(SCRIPT.contains(&format!("\n    \"{}\": \"https://", s.id)));
         }
-        assert_eq!(SCRIPT.matches("\": (\"https://").count(), SOURCES.len());
+        assert_eq!(SCRIPT.matches("\": \"https://").count(), SOURCES.len());
     }
 }
