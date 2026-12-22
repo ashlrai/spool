@@ -169,6 +169,11 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(self.service.seen["authorization"], pair(SECRET))
         self.assertEqual(self.ask(Authorization="Basic %%%").status, 400)
 
+    def test_an_unrelated_basic_header_is_not_treated_as_a_key(self):
+        reply = self.ask(x_api_key=TICKET, Authorization="Basic ")
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
+
     def test_uploads_of_unknown_length_and_empty_answers(self):
         reply = self.ask(method="POST", body=iter([b"ab", b"cd" * 40000]), Authorization=TICKET)
         self.assertEqual(json.loads(reply.read())["body"], "ab" + "cd" * 40000)
