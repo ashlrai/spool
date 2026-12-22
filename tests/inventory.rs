@@ -1037,6 +1037,25 @@ fn a_windows_program_suffix_does_not_hide_the_provider() {
 }
 
 #[test]
+fn topology_says_when_machine_history_cannot_be_read() {
+    let p = Pool::new();
+    let unreadable = || {
+        node(&p.ok(&["topology"]), "host:local")["evidence"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Machine history could not be read"))
+    };
+    assert!(!unreadable());
+    // An interrupted write leaves only the start of the file.
+    let path = p.cache("compute", "local");
+    write(&path, r#"{"machines":{"local":"#);
+    assert!(unreadable());
+    let history = json!({"machines":{"local":{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&path, history.to_string());
+    assert!(!unreadable());
+}
+
+#[test]
 fn shared_topology_windows_do_not_keep_one_workers_provider() {
     let mut p = Pool::new();
     let single = p.ok(&["topology"]);

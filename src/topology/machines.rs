@@ -160,6 +160,10 @@ impl Graph {
             if scan.failed {
                 node.evidence.push("Last capability scan failed".into())
             }
+            if compute.is_none() {
+                node.evidence
+                    .push("Machine history could not be read".into())
+            }
             if let Some(s) = scan.catalog {
                 self.execution(&host, &s, recent, at);
             }
