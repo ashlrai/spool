@@ -1018,6 +1018,45 @@ fn a_service_that_only_comments_holds_nothing_up() {
     assert_eq!(f.pass()["delivery"]["merged"], 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_project_with_workflows_waits_longer_for_checks_to_start() {
+    let age = |f: &Factory, seconds: u64| {
+        let progress = f.root().join(".spool/improve/main/progress.json");
+        let mut old: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
+        let sent = old["delivery"]["at"].as_u64().unwrap();
+        old["delivery"]["at"] = json!(sent - seconds);
+        fs::write(&progress, old.to_string()).unwrap();
+    };
+
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    fs::write(f.root().join("ci"), "[]").unwrap();
+    f.round();
+    age(&f, 120);
+    f.pass();
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+
+    let f = on_github();
+    let workflows = f.root().join("app/.github/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    fs::write(workflows.join("ci.yml"), "name: CI\n").unwrap();
+    f.commit("Add workflow");
+    f.git(&["push", "-q", "origin", "main"]);
+    f.program(json!({"ship":{"every_minutes":0}}));
+    fs::write(f.root().join("ci"), "[]").unwrap();
+    f.round();
+    age(&f, 120);
+    let waiting = f.pass();
+    assert_eq!(waiting["delivery"]["stage"], "checking");
+    assert_eq!(waiting["delivery"]["merged"], 0);
+    let why = waiting["delivery"]["why"].as_str().unwrap();
+    assert!(why.contains("workflow"), "{why}");
+    age(&f, 30 * 60);
+    f.pass();
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+}
+
 /// An issue as GitHub lists it: opened by a stranger, labeled at noon by
 /// somebody with rights to the project, and not changed since.
 #[cfg(unix)]
