@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { expect, type Page } from '@playwright/test'
 import { visit } from './app'
 import { createFleet, nativeBridge, test } from './native'
+import type { Operation, Reading, Snapshot, TopologyReport, Worker } from '../src/types'
 
 const row=(page:Page,name:string)=>page.locator('.rsRow',{has:page.getByRole('button',{name,exact:true})})
 const groups=(page:Page)=>page.locator('.rsGroup:not(.rsVault)').evaluateAll(all=>all.map(x=>x.getAttribute('aria-label')))
@@ -28,7 +29,8 @@ test('each account shows by provider with its kind, computer, model, allowance a
     await expect(codex).toContainText('This computer')
     await expect(codex.locator('.rsWhat')).toContainText('gpt-5.6')
     await expect(codex.locator('.rsWhat [data-brand=openai]')).toBeVisible()
-    await expect(codex.locator('.rsState')).toContainText('No reading')
+    // With all-in, a shift reads it before it starts the agent.
+    await expect(codex.locator('.rsState')).toHaveText('Not checkedChecked before use')
     await codex.getByRole('button',{name:'Check usage'}).click()
     await expect(codex.locator('.rsLeft')).toContainText('57% left')
     await expect(codex.locator('.rsLeft')).toContainText('Resets in 2d')
@@ -36,7 +38,7 @@ test('each account shows by provider with its kind, computer, model, allowance a
     await expect.poll(()=>groups(page)).toEqual(['Anthropic','OpenAI','Google','Local models','Your computers'])
     await expect(row(page,'OpenAI key')).toContainText('OPENAI_API_KEY')
     await expect(row(page,'OpenAI key')).toContainText('Not in use')
-    await expect(page.getByText('Check now also finds the tools, SDKs and agents on them, and can start the MCP servers you have set up.')).toBeVisible()
+    await expect(page.getByText('Check now also finds the other tools, SDKs and agents on your computers. It can start the MCP servers you have set up.')).toBeVisible()
     // What the pool file turns off stays folded, and only that file turns it on.
     await expect(row(page,'retired')).toHaveCount(0)
     await page.getByRole('button',{name:'Show it'}).click()
@@ -98,9 +100,14 @@ test('filters, search and the fleet map narrow the same list',async({page,native
   await page.getByRole('group',{name:'Kind'}).getByRole('button',{name:/^CLI/}).click()
   await expect.poll(()=>shown(page)).toEqual(['Local model'])
   await page.getByRole('button',{name:'Clear filters'}).click()
-  await page.getByLabel('State',{exact:true}).selectOption('ready')
-  await expect.poll(()=>shown(page)).toEqual(['Local model','This computer'])
-  await page.getByRole('button',{name:'Clear filters'}).click()
+  // The first line counts the agents. A computer only takes the state of its own.
+  const state=page.getByRole('group',{name:'State'}).getByRole('button')
+  await expect(state).toHaveText(['1 ready','4 not checked'])
+  await state.first().click()
+  await expect.poll(()=>shown(page)).toEqual(['Local model'])
+  await expect(state.first()).toHaveAttribute('aria-pressed','true')
+  await state.first().click()
+  await expect(page.getByRole('button',{name:'Clear filters'})).toHaveCount(0)
   await page.getByRole('searchbox',{name:'Filter accounts'}).fill('anthropic subscription')
   await expect.poll(()=>shown(page)).toEqual(['Claude','Claude Fable'])
   await page.getByRole('searchbox',{name:'Filter accounts'}).fill('')
@@ -169,17 +176,120 @@ test('an agent without an adapter of its own shows as the tool it is',async({pag
   await expect(spot.locator('[data-brand=opencode]')).toBeVisible()
 })
 
-test('a factory without accounts says how to connect the first one',async({page,native})=>{
+for(const watched of [false,true])test('a factory whose accounts are '+(watched?'only watched':'missing')+' says what to do first',async({page,native})=>{
   createFleet(native.root)
   const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8'))
   for(const worker of Object.values(pool.resources) as {disabled?:boolean}[])worker.disabled=true
+  if(!watched){
+    pool.windows={};pool.collectors={}
+    for(const part of [...Object.values(pool.groups),...Object.values(pool.resources)] as {windows?:string[]}[])delete part.windows
+  }
   writeFileSync(file,JSON.stringify(pool))
   await native.trust(false)
   await native.load(page)
   await visit(page,'Everything')
-  await expect(page.getByText('No account is connected yet')).toBeVisible()
+  await expect(page.getByText(watched?'No agent may work yet':'No account is connected yet')).toBeVisible()
+  // Nothing stands around the one thing to do.
+  await expect(page.getByRole('searchbox',{name:'Filter accounts'})).toHaveCount(0)
+  await expect(page.locator('.rsRow')).toHaveCount(0)
+  await expect(page.getByText('How they work together')).toHaveCount(0)
   await page.getByRole('button',{name:'Show them'}).click()
   await expect(page.locator('.rsRow',{hasText:'Off'})).toHaveCount(5)
-  await page.getByRole('button',{name:'Connect an account'}).click()
+  await page.getByRole('button',{name:watched?'Create a factory':'Connect an account'}).click()
   await expect(page.getByRole('dialog')).toContainText('Open an existing pool')
+})
+
+test('whatever keeps an agent from work is said beside it in plain words, and only once',async({page})=>{
+  const now=Math.floor(Date.now()/1000),hash='b'.repeat(64),errors:string[]=[]
+  const reading=(over:object)=>({kind:'observed',limit:100,remaining:0,used:0,observed_at:now-9,observed_remaining_bps:0,reset_at:now+5000,expires_at:null,valid_until:now+900,expired:false,error:null,...over}) as unknown as Reading
+  const funding={free_slots:1,funded:9,paused:false,spend_by:null,next_hour:null,limiting_windows:[],limiting_groups:[]}
+  const make=(blocked:string|null,over:Partial<Worker>={}):Worker=>({group:'own',billing:'subscription',kind:'cli',peer:null,remote:false,windows:[],probe:true,state:blocked?'blocked':'ready',blocked,
+    model:null,channel:null,capabilities:[],slot_limit:2,units:1,context_bytes:4096,observation:null,funding,...over})
+  const probe=(evidence:string,state='unavailable')=>make('probe '+state+': x ('+evidence+')',{observation:{state,evidence,checked_at:now-9}})
+  const late={observed_at:now-3200,valid_until:now-2900},date=new Date((now+300000)*1000).toLocaleDateString('en-US',{month:'short',day:'numeric'})
+  const said:[string,Worker,string][]=[
+    ['a',make('no free slots in own'),'BusyAll 2 slots are in use'],
+    ['b',make('group own paused until '+(now+900)),'LimitedIts allowance is used up'],
+    ['c',make('quota exhausted in window tight',{windows:['tight']}),'Limited'],
+    ['d',make('expired window over',{windows:['over']}),'Limited'],
+    ['e',make('stale observation for tight'),'No readingLast reading is too old'],
+    ['f',make('collector unavailable for tight'),'No readingUsage could not be read'],
+    ['g',make('requires --allow subscription'),'Needs all-inTurn on all-in to use it'],
+    ['h',make('requires --allow api',{billing:'api'}),'Not allowedEach call costs money'],
+    ['i',probe('server_unreachable'),'OfflineIts server does not answer'],
+    ['j',probe('cli_missing'),'OfflineIt is not installed'],
+    ['k',probe('probe_failed','unknown'),'UnknownThe last check failed'],
+    ['l',make('the disk is full where l works'),'BlockedIts disk is full'],
+    ['m',make('probe unavailable: m (signed_out)',{provider:'codex',peer:'studio'}),'Needs sign-inRun codex login --device-auth'],
+    ['n',make(null),'Ready'],
+    // Between two calls, while its checks run, a job still belongs to its agent.
+    ['o',make(null,{model:'made-up-2'}),'Workingparser-42'],
+    ['p',make('stale observation for old',{windows:['old']}),'Not checkedChecked before use'],
+    // Nothing gives back what was used up before its time.
+    ['q',make('stale observation for spent',{windows:['spent']}),'LimitedUntil '+date],
+    // A provider turns off the other limits of a plan while one is used up.
+    ['r',make('collector unavailable for paused',{windows:['paused','tight']}),'Limited'],
+  ]
+  const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},
+    workers:Object.fromEntries(said.map(([id,w])=>['agent-'+id,w])),actions:{alone:{readers:[],writer:'agent-n'},paired:{readers:['agent-n'],writer:'agent-i'}},eligible_actions:{alone:funding},groups:{},windows:{tight:reading({}),over:reading({expires_at:now-60,reset_at:null,expired:true}),
+      old:reading({...late,observed_remaining_bps:6400,error:'stale observation for old',reads:true}),spent:reading({...late,reset_at:now+300000,error:'stale observation for spent'}),paused:reading({observed_remaining_bps:9000,error:'disabled by provider'})},
+    queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[{id:'parser-42',run:'q-parser-42',status:'running',action:'alone',writer:'agent-o',calling:null,pool_sha256:hash,units:1,handoffs:0,submitted_ns:now*1e9,updated_at:now-60}]}} as unknown as Snapshot
+  const report:TopologyReport={version:1,as_of:now,pool_sha256:hash,edges:[],nodes:[
+    {id:'tool:local:codex',kind:'tool',label:'codex',provider:'codex',surface:'cli',state:'signed_in',evidence:[]},
+    {id:'host:studio',kind:'host',label:'studio',state:'stale',observed_at:now-7300,evidence:[]}]}
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.exposeFunction('stateFixture',({request:r}:{request:Operation})=>({bootstrap:{name:'Test',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}},
+    catalog:{open:0,covered:0,challenges:[]},history:{turns:[],unreadable:0},snapshot,topology:report,keys:{keys:[],accounts:[]}} as Record<string,unknown>)[r.op]??null)
+  await page.addInitScript(()=>{
+    const shell=window as unknown as {stateFixture:(frame:unknown)=>Promise<unknown>}
+    Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{invoke:(_:string,frame:unknown)=>shell.stateFixture(frame)}})
+  })
+  await page.goto('/')
+  await visit(page,'Everything')
+  for(const [id,,text] of said)await expect(row(page,'agent-'+id).locator('.rsState')).toHaveText(text)
+  // What the allowance beside it already says is not said again.
+  await expect(row(page,'agent-c').locator('.rsLeft')).toHaveText(/^0% leftResets in 1h \d+m$/)
+  await expect(row(page,'agent-d').locator('.rsLeft')).toHaveText('0% leftIts credit has ended')
+  await expect(row(page,'agent-p').locator('.rsLeft')).toHaveText('64% leftRead 53m ago')
+  await expect(row(page,'agent-q').locator('.rsLeft')).toHaveText('0% leftRead 53m ago')
+  await expect(row(page,'agent-r').locator('.rsLeft')).toHaveText(/^0% leftResets in 1h \d+m$/)
+  await expect(row(page,'Codex').locator('.rsState')).toHaveText('Not in useSigned in')
+  await expect(row(page,'studio').locator('.rsState')).toHaveText('Not seen latelyLast seen 2h 1m ago')
+  await expect(page.getByRole('group',{name:'State'})).toHaveText('1 working1 ready1 busy1 not checked5 limited1 needs sign-in6 need a look1 not in use2 off')
+  await row(page,'agent-i').locator('.rsName').click()
+  await expect(page.getByRole('dialog').locator('.hint')).toHaveText('Its server does not answer. Start it, then choose Check now.')
+  await page.keyboard.press('Escape')
+  // The sheet of an agent says what it does and what is left. The numbers of the engine are folded.
+  const sheet=page.getByRole('dialog')
+  await row(page,'agent-c').locator('.rsName').click()
+  await expect(sheet).toContainText(/Allowancestight, 0% left, resets in 1h \d+m/)
+  await expect(sheet.getByText('Context')).toBeHidden()
+  await sheet.getByText('Details').click()
+  await expect(sheet.getByText('Context')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await row(page,'agent-o').locator('.rsName').click()
+  await sheet.getByRole('button',{name:'parser-42'}).click()
+  await expect(page.getByRole('dialog',{name:'parser-42'})).toBeVisible()
+  await page.keyboard.press('Escape')
+  // A route waits for one of its agents, and says for which.
+  await visit(page,'Routes')
+  await expect(page.locator('tbody tr')).toHaveText(['pairedagent-nagent-iagent-i: Offline','aloneNobodyagent-n9 times'])
+  await expect(page.locator('tbody .status')).toHaveAttribute('title','Its server does not answer. Start it, then choose Check now.')
+  // Its last column stays on the page in the narrowest window, whatever the names.
+  const long='openrouter-reasoner-with-a-long-context-preview'
+  Object.assign(snapshot.workers,{[long]:make(null),'reviewer-studio':make(null)})
+  Object.assign(snapshot.actions,{[long]:{readers:[],writer:long}})
+  await page.setViewportSize({width:700,height:600})
+  await page.reload()
+  await visit(page,'Routes')
+  await expect(page.locator('tbody tr')).toHaveCount(3)
+  expect(await page.locator('.tableWrap').evaluate(e=>e.scrollWidth-e.clientWidth)).toBe(0)
+  // Beside a wide leader an account takes two lines, so that its name stays whole.
+  await page.setViewportSize({width:1140,height:800})
+  await page.reload()
+  await visit(page,'Everything')
+  const grip=page.getByRole('separator',{name:'Resize leader'})
+  for(let i=0;i<14;i++)await grip.press('ArrowLeft')
+  await expect.poll(()=>row(page,'reviewer-studio').locator('.rsName').evaluate(e=>e.scrollWidth-e.clientWidth)).toBe(0)
+  expect(errors).toEqual([])
 })

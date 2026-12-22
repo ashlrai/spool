@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { AlertCircle, ArrowUpRight, CheckCheck, ChevronDown, Copy, FlaskConical, GitBranch, LoaderCircle, RefreshCw, Search, Settings2, ShieldCheck } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, CheckCheck, ChevronDown, Copy, Download, FlaskConical, GitBranch, LoaderCircle, RefreshCw, Search, ShieldCheck } from 'lucide-react'
 import { absolute, duration, elapsed, pretty, shortId, until, workerName } from './model'
+import { readable } from './MacAccess'
+import { Providers, type ProviderReport } from './Providers'
 import { Dot, Empty, IconButton, ResourceName, Spin, WorkerLabel } from './ui'
+import { useReport } from './useReport'
 import type { App } from './useSpool'
 
 type Entry={id:string;channels:string[]}
@@ -37,9 +40,9 @@ function State({tone,children}:{tone:string;children:string}){
   return <span className={'status '+tone}><Dot tone={tone}/>{children}</span>
 }
 const outcomes:Record<string,string>={
-  verified:'Repair verified',already_checked:'Already checked',no_candidate:'No current candidate',waiting_for_idle:'Waiting for idle',
-  failed:'Repair failed',paused:'Paused',held:'Held for review',started:'Started',uncertain:'Uncertain result',
-  requires_permission:'Access required',unavailable:'No capacity available',
+  verified:'Passed',already_checked:'Checked before',no_candidate:'No new model',waiting_for_idle:'Waits until nothing runs',
+  failed:'Did not pass',paused:'Paused',held:'Needs a look',started:'Started',uncertain:'Broke off',
+  requires_permission:'Needs all-in',unavailable:'No room now',
 }
 function Result({status}:{status:string}){
   const tone=['verified','already_checked'].includes(status)?'good':status==='failed'?'bad':'warn'
@@ -52,29 +55,31 @@ function Run({app,id}:{app:App;id:string}){
   </span>
 }
 
+const needsAllIn='A check needs all-in'
+/** Why a new model cannot be checked now. Null where it can, empty where there is none. */
 function blockReason(app:App,report:Report,id:string){
   const {snapshot:s,now,session:ws}=app
   const track=report.tracks[id], source=report.sources[track.source]
-  if(track.disabled)return 'This worker is disabled.'
-  if(!usable(source,now))return 'Refresh the signed-in catalog.'
-  if(!track.candidate)return 'No model matches this channel.'
+  if(track.disabled)return 'This agent is off.'
+  if(!usable(source,now))return 'The list of its account is too old. Check models first.'
+  if(!track.candidate)return 'Its account offers no model on this channel.'
   if(!track.pending||track.candidate===track.model)return ''
   const prior=track.last_check
   if(prior?.model===track.candidate){
     const open=['started','uncertain'].includes(prior.status)
     if(open&&now-prior.at<3660)return prior.status==='started'?'This check has started and not ended yet.':
       'This check broke off, and its agent may still work.'
-    if(open||prior.status==='failed')return 'Review the failed repair before retrying through the CLI.'
-    if(prior.status==='verified')return 'The saved verification needs review.'
+    if(open||prior.status==='failed')return 'It did not pass. Read its run before you try again in a terminal.'
+    if(prior.status==='verified')return 'Its earlier check no longer counts.'
   }
-  if(!ws?.access.trusted||!ws.access.allIn)return 'Review all-in access to run a live repair.'
-  if(!s||!s.all_in||s.pool_sha256!==report.pool_sha256)return 'Waiting for matching factory settings.'
+  if(!ws?.access.trusted||!ws.access.allIn)return needsAllIn
+  if(!s||!s.all_in||s.pool_sha256!==report.pool_sha256)return 'Waits for the current settings.'
   const worker=s.workers[id]
   if(!worker||worker.channel!==track.channel||!s.model_sources.includes(track.source)
-    ||!source.models.some(row=>row.id===track.candidate&&row.channels.includes(track.channel)))return 'Review the worker and its model source.'
+    ||!source.models.some(row=>row.id===track.candidate&&row.channels.includes(track.channel)))return 'The pool file and the list of its account do not match.'
   const pause=s.groups[worker.group]?.paused_until
-  if(pause&&pause>now)return 'Account cooldown · '+until(pause,now)+' left'
-  if(s.pending_reservations>0)return 'Waiting for active calls to finish.'
+  if(pause&&pause>now)return 'Its account is paused for '+until(pause,now)+' more.'
+  if(s.pending_reservations>0)return 'Waits until no call is open.'
   return null
 }
 
@@ -82,17 +87,17 @@ function Evidence({app,track:t}:{app:App;track:Track}){
   const prior=t.last_check
   if(!prior&&!t.verified_run)return null
   return <details className="modelEvidence">
-    <summary><ShieldCheck size={14}/>Verification evidence<ChevronDown size={13}/></summary>
+    <summary><ShieldCheck size={14}/>How it was checked<ChevronDown size={13}/></summary>
     {t.verified_run&&<div>
-      <span>Approved run</span><code>{t.model}</code><Run app={app} id={t.verified_run}/>
+      <span>Passed</span><code>{t.model}</code><Run app={app} id={t.verified_run}/>
     </div>}
     {prior&&<div>
-      <span>Last repair</span><code>{prior.model}</code>
+      <span>Last check</span><code>{prior.model}</code>
       <Result status={prior.status}/><time title={absolute(prior.at)}>{absolute(prior.at)}</time>
       {prior.run!==t.verified_run&&<Run app={app} id={prior.run}/>}
     </div>}
     {prior?.status==='paused'&&prior.at+retry>app.now&&
-      <p className="caption">Automatic qualification can retry in {duration(prior.at+retry-app.now)}.</p>}
+      <p className="caption">Spool may try it again by itself in {duration(prior.at+retry-app.now)}.</p>}
   </details>
 }
 
@@ -110,50 +115,52 @@ function Route({app,report,id,busy,request,review,onReview,onRun}:RouteProps){
   const running=typeof request==='object'&&request?.worker===id
   const receipt=report.checks[id]
   const age=t.valid_until&&t.valid_until>now?until(t.valid_until,now):null
-  const last=t.last_check
+  const last=t.last_check, toggle=useRef<HTMLButtonElement>(null)
   return <article className="modelRoute" aria-label={workerName(id)+' model channel'}>
     <div className="modelRow">
       <div className="modelWorker">
-        {worker?<button title={'Open worker '+id} onClick={()=>app.open({type:'agent',id})}><WorkerLabel id={id}/><ArrowUpRight size={13}/></button>:
+        {worker?<button title={'Open '+workerName(id)} onClick={()=>app.open({type:'agent',id})}><WorkerLabel id={id}/><ArrowUpRight size={13}/></button>:
           <WorkerLabel id={id}/>}
-        <small>{t.source} · {t.channel}{worker?.peer?' · '+worker.peer:''}</small>
+        <small>{t.channel==='default'?'Follows the default model':'Follows '+t.channel}{worker?.peer&&', '+worker.peer}</small>
       </div>
       <div className="modelChoice">
-        <small>Approved model</small>
+        <small>Uses now</small>
         <code>{active?t.model:'—'}</code>
-        {t.disabled?<State tone="dim">Disabled</State>:active?<State tone="good">{'Verified · '+age+' left'}</State>:
-          <span className="secondary">{t.model?'Expired':'No verified model'}</span>}
+        {t.disabled?<State tone="dim">Off</State>:active?<State tone="good">{'Checked, good for '+age}</State>:
+          <span className="secondary">{t.model?'Its check has expired':'No model has passed yet'}</span>}
       </div>
       <div className="modelChoice">
-        <small>Channel candidate</small>
-        <code>{candidate??'—'}</code>
-        {candidate&&active&&candidate===t.model?<State tone="good">Matches approval</State>:
-          last&&candidate===last.model?<Result status={last.status}/>:t.pending?<State tone="blue">Needs verification</State>:null}
+        <small>New model</small>
+        {candidate&&active&&candidate===t.model?<span className="secondary">None</span>:<>
+          <code>{candidate??'—'}</code>
+          {last&&candidate===last.model?<Result status={last.status}/>:t.pending?<State tone="blue">Not checked yet</State>:null}
+        </>}
       </div>
       <div className="modelRouteAction">
-        {t.pending&&candidate&&reason===null&& !reviewing&&<button className="btn" disabled={busy}
-          aria-label={'Review qualification for '+id} onClick={()=>onReview({worker:id,candidate})}>
-          <FlaskConical size={14}/>Qualify
+        {t.pending&&candidate&&reason===null&&<button ref={toggle} className="btn" disabled={busy} aria-expanded={reviewing}
+          aria-label={'Check the new model of '+workerName(id)} onClick={()=>onReview(reviewing?null:{worker:id,candidate})}>
+          <FlaskConical size={14}/>Check it
         </button>}
       </div>
     </div>
     {(t.verified_run||last||reason||receipt)&&<div className="modelFooter">
       <Evidence app={app} track={t}/>
-      {reason&&<span className="caption">{reason}</span>}
+      {reason===needsAllIn?<button className="link" onClick={()=>app.open({type:'access'})}>{reason}</button>:
+        reason&&<span className="caption">{reason}</span>}
       {receipt&&<span className="modelReceipt" role="status"><Result status={receipt.status}/>
         {receipt.units!=null&&<small>{count(receipt.units,'unit')}</small>}
       </span>}
     </div>}
     {reviewing&&<div className="modelConfirm">
       <div>
-        <b>Run a live repair with {workerName(id)}?</b>
-        <p>This can spend up to one writer call{worker?' ('+count(worker.units,'unit')+')':''} from {worker?.group??'the worker account'}.
-          {' '}Spool tests <code>{review.candidate}</code> on a bundled Python repair. A verified result approves it for future work.</p>
+        <b>Check {review.candidate} with {workerName(id)}?</b>
+        <p>It repairs a small Python program that comes with Spool. That uses up to one call{worker?' ('+count(worker.units,'unit')+')':''} of {worker?.group??'its account'}.
+          {' '}If it passes, {workerName(id)} works with it from then on.</p>
       </div>
       <div className="modelButtons">
-        <button className="btn" disabled={busy} onClick={()=>onReview(null)}>Cancel</button>
+        <button className="btn" disabled={busy} onClick={()=>{onReview(null);toggle.current?.focus()}}>Cancel</button>
         <button className="btn primary" disabled={busy||reason!==null} onClick={()=>onRun(review)}>
-          {running?<LoaderCircle className="spin" size={14}/>:<CheckCheck size={15}/>}{running?'Verifying…':'Run live repair'}
+          {running?<LoaderCircle className="spin" size={14}/>:<CheckCheck size={15}/>}{running?'Checking…':'Start the check'}
         </button>
       </div>
     </div>}
@@ -163,28 +170,13 @@ function Route({app,report,id,busy,request,review,onReview,onRun}:RouteProps){
 type RoutesProps=Omit<RouteProps,'id'>
 function Routes(props:RoutesProps){
   const {app,report}=props
-  const [filter,setFilter]=useState<'All'|'Pending'|'Verified'>('All')
-  const tracks=Object.entries(report.tracks)
-  const verified=tracks.filter(([,t])=>!t.disabled&&approved(t,app.now)&&usable(report.sources[t.source],app.now))
-  const pending=tracks.filter(([,t])=>!t.disabled&&t.pending&&usable(report.sources[t.source],app.now))
-  const choices={All:tracks,Pending:pending,Verified:verified}
-  const visible=choices[filter]
+  // What waits for a check stands first.
+  const waits=(t:Track)=>!t.disabled&&t.pending&&usable(report.sources[t.source],app.now)
+  const tracks=Object.entries(report.tracks).sort(([,a],[,b])=>Number(waits(b))-Number(waits(a)))
   return <section>
-    <div className="sectionHead">
-      <h2>Worker channels</h2>
-      <div className="segmented" role="group" aria-label="Show channels">
-        {(['All','Pending','Verified'] as const).map(key=><button key={key} aria-pressed={filter===key}
-          onClick={()=>{props.onReview(null);setFilter(key)}} disabled={!!props.request&&typeof props.request==='object'}>
-          {key} <span>{choices[key].length}</span>
-        </button>)}
-      </div>
-    </div>
-    {!tracks.length?<Empty icon={GitBranch} title="No model channels configured" body="Workers keep their existing model settings. Add a model source and a follow rule in the pool, or enable model tracking when creating a factory."/>:
-      <>
-        <p className="caption">Recommendations need a verified repair. A previous model can keep serving while it remains listed and verified.</p>
-        {!visible.length?<p className="modelNoMatch">No {filter.toLowerCase()} channels.</p>:
-          <div className="modelRoutes">{visible.map(([id])=><Route key={id} {...props} id={id}/>)}</div>}
-      </>}
+    <div className="sectionHead"><h2>Agents that follow new models</h2></div>
+    {!tracks.length?<Empty icon={GitBranch} title="No agent follows new models" body="Each one stays with the model of its tool, or the one in the pool file. To follow new ones, choose Follow new models when you create a factory."/>:
+      <div className="modelRoutes">{tracks.map(([id])=><Route key={id} {...props} id={id}/>)}</div>}
   </section>
 }
 
@@ -204,7 +196,7 @@ function Inventory({items}:{items:Entry[]}){
   return <div className="modelInventory">
     {items.length>8&&<label className="search"><Search size={14}/><input aria-label="Filter model IDs or channels"
       placeholder="Find model or channel" value={query} onChange={e=>set(e.target.value)}/></label>}
-    {!rows.length&&<span className="secondary">{items.length?'No matches.':'No model IDs recorded.'}</span>}
+    {!rows.length&&<span className="secondary">{items.length?'No model matches.':'It named no models.'}</span>}
     {rows.map((row,i)=><div key={i} className="modelEntry">
       <code>{row.id}</code>
       {row.channels.length>0&&<span>{row.channels.join(' · ')}</span>}
@@ -212,63 +204,50 @@ function Inventory({items}:{items:Entry[]}){
   </div>
 }
 
-function cooldown(at:number|null,failed:boolean,now:number){
-  if(!at)return 'No check yet'
-  const next=at+(failed?retry:21600)
-  return next<=now?'Eligible now':'Eligible in '+until(next,now)
-}
 function Catalogs({report,now}:{report:Report;now:number}){
   const sources=Object.entries(report.sources)
   const release=report.releases
   const releaseFresh=report.release_fresh&&recent(release?.observed_at??null,now)
   return <>
     {sources.length>0&&<section>
-      <div className="sectionHead">
-        <h2>Signed-in catalogs</h2>
-        <small>{sources.filter(([,s])=>usable(s,now)).length} of {sources.length} current</small>
-      </div>
+      <div className="sectionHead"><h2>What your accounts offer</h2></div>
       <div className="modelSources">
-        {sources.map(([id,s])=>{
-          const current=usable(s,now)
-          const label=s.failed?current?'Saved catalog':'Check failed':current?'Current':s.observed_at?'Expired':'Not checked'
-          return <Listing key={id} summary={<>
-              <span className="modelName"><SourceName id={id}/><small>{count(s.models.length,'model')}</small></span>
-              <span className="modelAge">
-                <State tone={s.failed?'warn':current?'good':'dim'}>{label}</State>
-                <small>Observed · {saved(s.observed_at,now)}</small>
-              </span>
-              <span className="modelDue">
-                <span>{cooldown(s.attempted_at,s.failed,now)}</span>
-                <small>{s.failed?'Failed':'Attempted'} · {saved(s.attempted_at,now)}</small>
-              </span>
-            </>}>
-            <Inventory items={s.models}/>
-          </Listing>
-        })}
+        {sources.map(([id,s])=><Listing key={id} summary={<>
+            <span className="modelName"><SourceName id={id}/></span>
+            <span className="secondary">{count(s.models.length,'model')}</span>
+            <span className="modelAge">
+              {s.failed?<State tone="warn">Check failed</State>:!s.observed_at?<State tone="dim">Not checked</State>:!usable(s,now)&&<State tone="dim">Too old</State>}
+              {s.observed_at&&<small>Read {saved(s.observed_at,now)}</small>}
+            </span>
+          </>}>
+          <Inventory items={s.models}/>
+        </Listing>)}
       </div>
-      <p className="caption">During scheduled maintenance, Spool checks each catalog at most every six hours and retries failures after 15 minutes. Saved listings expire after 24 hours.</p>
     </section>}
     <section>
-      <div className="sectionHead"><h2>Public releases</h2>
-        <span className="secondary">Last attempt · {saved(report.release_checked_at,now)}</span>
+      <div className="sectionHead"><h2>What the makers announced</h2>
+        {report.release_checked_at>0&&<small>Read {saved(report.release_checked_at,now)}</small>}
       </div>
-      <p className="caption">Public documentation is advisory. Only a current signed-in listing and a verified repair can approve a model.</p>
-      {report.release_failed&&<p className="modelWarning">Some public sources could not be checked.</p>}
-      {release?<div className="modelSources modelNews">
+      {report.release_failed&&<p className="modelWarning">Some of their pages could not be read.</p>}
+      {release?<div className="modelSources">
         {Object.entries(release.providers).map(([id,feed])=><Listing key={id} summary={<>
             <span className="modelName"><SourceName id={id}/></span>
             <span className="secondary">{count(feed.ids.length,'model')}</span>
-            <State tone={!feed.ok?'warn':releaseFresh?'blue':'dim'}>{!feed.ok?'Unavailable':releaseFresh?'Advisory':'Expired'}</State>
+            <span className="modelAge">{!feed.ok?<State tone="warn">Could not be read</State>:!releaseFresh&&<State tone="dim">Too old</State>}</span>
           </>}>
           <Inventory items={feed.ids.map(name=>({id:name,channels:[]}))}/>
         </Listing>)}
-      </div>:<p className="modelNoMatch">Refresh catalogs to check public releases.</p>}
+      </div>:<p className="modelNoMatch">Check models reads their public pages.</p>}
     </section>
   </>
 }
 
 function Browser({app}:Props){
   const {call,session,snapshot,pull}=app
+  // Devin and Grok tell their own tools what they offer, and what it costs.
+  const makers=['devin','grok'].filter(id=>[...Object.values(snapshot!.workers),...Object.values(snapshot!.disabled_workers)].some(w=>w.provider===id))
+  const [chosen,setOwn]=useState(false),own=chosen&&makers.length>0
+  const lists=useReport<ProviderReport>(app,own?{op:'providers',refresh:false}:null)
   const [report,update]=useState<Report|null>(null)
   const [request,start]=useState<Request|null>(null)
   const [review,choose]=useState<Target|null>(null)
@@ -290,11 +269,11 @@ function Browser({app}:Props){
         {op:'models',refresh:false,qualify:true,resource:next.worker,expectModel:next.candidate}:
         {op:'models',refresh:next==='refresh',qualify:false})
       if(ticket!==generation.current)return
-      if(result.version!==1)throw Error('Unsupported model report. Check your Spool version.')
+      if(result.version!==1)throw Error('This list comes from another version of Spool.')
       update(result)
       if(live){
         const check=result.checks[next.worker]
-        if(!check||check.model&&check.model!==next.candidate)throw Error('The repair receipt could not be matched. Reload the saved status before continuing.')
+        if(!check||check.model&&check.model!==next.candidate)throw Error('The result does not belong to this check. Read it again before you go on.')
         say(workerName(next.worker)+' · '+(outcomes[check.status]??pretty(check.status))+(check.units==null?'':' · '+count(check.units,'unit')))
       }
       if(next!=='read')void pull(false)
@@ -322,24 +301,34 @@ function Browser({app}:Props){
   }
   return <div className="view modelsView">
     <div className="intro">
-      <div><h1>Models</h1><p>Follow provider channels and verify changes before routing work.</p></div>
+      <div><h1>Models</h1><p>{own?'What each computer offers, and at what price.':'An agent that follows new models gets one once it has passed a small repair.'}</p></div>
       <div className="modelButtons">
-        <button className="link" onClick={()=>app.navigate('updates')}><Settings2 size={15}/>Maintenance</button>
-        <button className="btn" disabled={busy||mismatch} title="Read provider catalogs and public releases without sending prompts"
-          onClick={()=>trusted?void read('refresh'):app.open({type:'access'})}>
-          <RefreshCw size={15} className={request==='refresh'?'spin':''}/>{request==='refresh'?'Refreshing…':'Refresh catalogs'}
+        {!own&&<button className="btn" onClick={()=>app.navigate('updates')}><Download size={15}/>Updates</button>}
+        <button className="btn" disabled={own?lists.busy:busy||mismatch} title="Asks which models there are. No model runs."
+          onClick={()=>!trusted?app.open({type:'access'}):void(own?lists.load({op:'providers',refresh:true,cloud:false}):read('refresh'))}>
+          <RefreshCw size={15} className={(own?lists.busy:request==='refresh')?'spin':''}/>{(own?lists.busy:request==='refresh')?'Checking…':'Check models'}
         </button>
       </div>
     </div>
-    {!allIn&&<div className="modelPolicy"><span>{trusted?'Refresh checks local catalogs and public releases. Live qualification requires all-in access.':'Viewing saved inventories. Trust this factory to refresh catalogs.'}</span>
+    {makers.length>0&&<div className="segmented" role="group" aria-label="Model views">
+      <button aria-pressed={!own} onClick={()=>setOwn(false)}>New models</button>
+      <button aria-pressed={own} onClick={()=>setOwn(true)}>{makers.map(workerName).join(' and ')}</button></div>}
+    {!trusted&&<div className="modelPolicy"><span>Review this factory to check models.</span>
       <button className="link" onClick={()=>app.open({type:'access'})}>Review access</button></div>}
-    {(error||mismatch)?<div className="modelError" role="alert"><AlertCircle size={16}/>
-      <span>{mismatch?'The factory changed. Reload its saved inventory to review the new channels.':error}</span>
-      <button className="btn" disabled={busy} onClick={()=>void read('read')}>Reload status</button>
-    </div>:message&&<div className="modelPolicy" role="status">{message}</div>}
-    {!report?!error&&<Spin text="Reading saved model channels…"/>:!mismatch&&<>
-      <Routes app={app} report={report} busy={busy||!!error} request={request} review={review} onReview={choose} onRun={qualify}/>
-      <Catalogs report={report} now={app.now}/>
+    {own?<>
+      {lists.error&&<div className="fleetError" role="alert">{lists.error}</div>}
+      <Providers data={lists.data} snapshot={snapshot!} busy={lists.busy} allIn={allIn}
+        onCloud={()=>void lists.load({op:'providers',refresh:true,cloud:true})} onWorker={id=>app.open({type:'agent',id})}
+        onSettings={()=>app.open({type:'access'})} onGrok={readable(app).grok?()=>app.navigate('usage','Grok'):undefined} onCopy={app.copy}/>
+    </>:<>
+      {(error||mismatch)?<div className="modelError" role="alert"><AlertCircle size={16}/>
+        <span>{mismatch?'The factory changed. Read its models again.':error}</span>
+        <button className="btn" disabled={busy} onClick={()=>void read('read')}>Read again</button>
+      </div>:message&&<div className="modelPolicy" role="status">{message}</div>}
+      {!report?!error&&<Spin text="Reading models…"/>:!mismatch&&<>
+        <Routes app={app} report={report} busy={busy||!!error} request={request} review={review} onReview={choose} onRun={qualify}/>
+        <Catalogs report={report} now={app.now}/>
+      </>}
     </>}
   </div>
 }

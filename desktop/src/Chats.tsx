@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowLeft, Check, ChevronRight, Copy, ExternalLink, Mail, MessageCircle, Send, Trash2, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, Check, ChevronRight, CircleAlert, Copy, ExternalLink, Mail, MessageCircle, Send, Trash2, type LucideIcon } from 'lucide-react'
 import { Brand } from './brands'
 import { time } from './model'
 import { QrCode } from './QrCode'
@@ -34,6 +34,8 @@ export const about:Record<ChatService,About>={
     secret:['App password','abcd efgh ijkl mnop'],person:['Your email address','you@gmail.com','email']},
 }
 const order:ChatService[]=['telegram','slack','discord','email']
+// What does not pass by itself.
+const lasting=['bad_secret','bad_person','missing_scope']
 
 export function ServiceMark({id,size=20}:{id:ChatService;size?:number}){
   const {brand,icon:Icon}=about[id]
@@ -110,8 +112,10 @@ export function Chats({app,on,leader}:{app:App;on:boolean;leader:boolean}){
         <p className="caption">Works once, until {time(link.expires_at)}.{!on&&' Turn access on below so Spool can hear it.'}</p>
         <button type="button" className="btn" onClick={()=>app.copy(link.link)}><Copy size={14}/>Copy link</button></div>
     </div>:<>
-      {found?.linked.length?<div className="phoneStep good" role="status"><Check size={19}/><div><h3>Your chat is linked</h3>
-        <p>Ask the leader anything in your own words, or send “status”, “usage”, “run”, “pause” or “help”.</p></div></div>
+      {found?.linked.length?<div className={'phoneStep'+(found.problem?'':' good')} role="status">{found.problem?<CircleAlert className="warn" size={19}/>:<Check size={19}/>}
+        <div><h3>{found.problem?info.name+' does not work now':'Your chat is linked'}</h3>
+          <p>{found.problem?found.problem+'.'+(lasting.includes(found.state)?' Disconnect it, then connect it again.':''):!on?'Turn access on below to use it.':
+            (leader?'Ask the leader anything in your own words, or send':'Send')+' “status”, “usage”, “run”, “pause” or “help”.'}</p></div></div>
         :<div className="phoneStep"><MessageCircle size={19}/><div><h3>{found?.name||info.name} is connected</h3>
           <p>{found?.problem??'Link your own chat so Spool knows it is you.'}</p>
           <button type="button" className="btn primary" disabled={busy} onClick={()=>act(()=>call<ChatLink>({op:'chatLink',service:pick}),setLink)}>Link my chat</button></div></div>}

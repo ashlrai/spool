@@ -2,6 +2,7 @@ import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon } from 'lucide-react'
+import { why } from './inventory'
 import { agentColor, jobState, pretty, workerName, workerState } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
@@ -55,8 +56,7 @@ export function Status({state}:{state:string}){
 export function State({s,id}:{s:Snapshot;id:string}){
   const w=s.workers[id]
   const label=workerState(s,id,w)
-  const title=label==='Unverified'?'Refresh probes to check this execution target':w.blocked||w.observation?.evidence||'Eligible before a live probe'
-  return <span className={'status '+agentColor(label)} title={title}><Dot tone={agentColor(label)}/>{label}</span>
+  return <span className={'status '+agentColor(label)} title={why(s,id,w).filter(Boolean).join('. ')||undefined}><Dot tone={agentColor(label)}/>{label}</span>
 }
 export function Mark({size=26}:{size?:number}){
   return <img src="/spool.svg" alt="" width={size} height={size}/>

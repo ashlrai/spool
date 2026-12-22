@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, Check, Clipboard, Copy, Download, FileDiff, GitFork, ListTodo, Play, Search, Settings2 } from 'lucide-react'
+import { ArrowRight, Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, ListTodo, Play, Search, Settings2 } from 'lucide-react'
 import { Brand } from './brands'
-import { inventory, kinds, linksOf, nodeStates, ties, why } from './inventory'
+import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, count, currentJobs, duration, elapsed, formatNum, jobName, jobSays, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, recent, runName, shortId, targetLabel, targetReady, tones, until, usedPercent, views, waits, workerName, workerState } from './model'
-import { hostIn, hostName, services } from './names'
+import { absolute, count, currentJobs, duration, elapsed, formatNum, jobName, jobSays, jobsOf, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
+import { hostIn, hostName, loginOf } from './names'
 import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
@@ -45,8 +45,7 @@ function NodeDetail({app,id,report}:{app:App;id:string;report:TopologyReport}){
   </Modal>
 }
 function SignIn({app,provider,host}:{app:App;provider?:string|null;host?:string|null}){
-  const [copied,setCopied]=useState(false)
-  const away=hostName(host)!=='This computer',tool=services.find(x=>x.id===(provider==='claude-code'?'claude':provider)),command=tool&&(away&&tool.remote||tool.login)
+  const [copied,setCopied]=useState(false),command=loginOf(provider,host)
   return <p className="hint">Sign in again in a terminal on {hostIn(hostName(host))}, then choose Check now. {command&&<><code>{command}</code> <button className="link" onClick={async()=>setCopied(await app.copy(command))}>{copied?'Copied':'Copy'}</button></>}</p>
 }
 function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
@@ -54,39 +53,43 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
   if(!w)return s.disabled_workers[id]?<Modal app={app} title={workerName(id)}><div className="body"><p>Turned off in the pool file. Remove <code>"disabled": true</code> from <code>{id}</code> there to use it again.</p>
     <Ties app={app} id={'worker:'+id} report={report}/></div></Modal>:<Modal app={app} title="Agent unavailable"><p className="body">Reopen the pool to see its current agents.</p></Modal>
   const jobs=currentJobs(s).filter(j=>j.writer===id)
-  const routes=Object.entries(s.actions).filter(([,a])=>a.writer===id||a.readers.includes(id))
+  // The route of an agent alone, with its own name, says nothing new.
+  const routes=Object.entries(s.actions).filter(([name,a])=>(a.readers.length||name!==id)&&(a.writer===id||a.readers.includes(id)))
   const row=inventory(s,null).find(r=>r.worker===id)!,g=s.groups[w.group],near=Object.keys(s.workers).filter(k=>k!==id&&s.workers[k].group===w.group)
-  const capabilities=otherCapabilities(w)
+  const capabilities=otherCapabilities(w),[reason,help]=why(s,id,w),own=ownLimit(g),now=jobsOf(s,id)
   return <Modal app={app} title={workerName(id)}>
     <div className="body">
       <div className="between"><span className="inlineName"><WorkerMark id={id} size={22}/>{kinds[row.kind]} on {hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
       {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new work.</p>:
-        workerState(s,id,w)==='Needs sign-in'?<SignIn app={app} provider={w.provider} host={w.peer}/>:w.blocked&&<p className="hint">{why(w.blocked)}</p>}
-      <Detail label="Launch host"><Host name={w.peer}/></Detail>
-      {w.target&&<Detail label="Execution target">{targetLabel(w.target)}</Detail>}
+        row.mode==='signin'?<SignIn app={app} provider={w.provider} host={w.peer}/>:reason&&<p className="hint">{reason}. {help}</p>}
+      {now.length>0&&<Detail label="Works on"><span className="resourceNames">{now.map(j=><button className="link" key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}>{jobName(j.id)}</button>)}</span></Detail>}
+      {w.target&&<><Detail label="Launch host"><Host name={w.peer}/></Detail><Detail label="Execution target">{targetLabel(w.target)}</Detail></>}
       {w.target?.accelerator&&<Detail label="Hardware request">{w.target.accelerator} · {targetReady(s,w)?'Matched by probe':'Unconfirmed'}</Detail>}
-      <Detail label="Group"><ResourceName id={w.group}>{w.group}, {pretty(w.billing).toLowerCase()}</ResourceName></Detail>
+      {(w.model||w.channel)&&<Detail label="Model">{w.model?<code title={w.model}>{modelName(w.model)}</code>:'None has passed a check yet'}{w.channel&&(w.channel==='default'?', follows the default model':', follows '+w.channel)}</Detail>}
+      {w.windows.length>0&&<Detail label="Allowances"><span className="resourceNames">{w.windows.map(k=>{
+        const r=s.windows[k],used=r?lastUsed(r,app.now):null,end=r?.reset_at??r?.expires_at,old=used!==null&&!readingValid(r,app.now)
+        return <ResourceName key={k} id={k}>{meterName(k)}{used===null?', no reading':', '+percent(100-used)+' left'+(old?', '+readAt(r,app.now).toLowerCase():'')+(end&&end>app.now?(isCredit(k,r)?', ends in ':', resets in ')+until(end,app.now):'')}</ResourceName>})}</span></Detail>}
+      {own&&<Detail label="Spool’s own limit">{own.text} left</Detail>}
       {near.length>0&&<Detail label="Shares limits with"><WorkerNames ids={near}/></Detail>}
-      {!!capabilities.length&&<Detail label="Capabilities">{capabilities.join(', ')}</Detail>}
-      {(w.model||w.channel)&&<Detail label="Model"><code title={w.model??undefined}>{w.model?modelName(w.model):'Awaiting qualification'}</code>{w.channel&&' · '+w.channel}</Detail>}
-      <Detail label="Context">{formatNum(w.context_bytes)} bytes per request</Detail>
-      <Detail label="Cost">{w.units} {w.units===1?'unit':'units'} per call</Detail>
-      <Detail label="Group slots">{w.funding.free_slots} of {w.slot_limit} free</Detail>
-      <Detail label="Funded calls">{formatNum(w.funding.funded)} before other claims</Detail>
-      {g&&<Detail label="Group spend">{formatNum(g.used)} local units</Detail>}
-      <Detail label="Allowances">{w.windows.length?<span className="resourceNames">{w.windows.map(k=>{
-        const used=s.windows[k]?usedPercent(s.windows[k],app.now):null
-        return <ResourceName key={k} id={k}>{meterName(k)}{used===null?', no reading':', '+percent(100-used)+' left'}</ResourceName>})}</span>:'Local ledger'}</Detail>
-      <Detail label="Last probe">{w.observation?pretty(w.observation.evidence)+' · '+elapsed(w.observation.checked_at,app.now):w.probe?'No fresh probe':'Unsupported'}</Detail>
-      <div className="formSection"><h3>Routes</h3>
+      {jobs.length>0&&<Detail label="Jobs">{formatNum(jobs.filter(j=>j.status==='verified').length)} verified of {formatNum(jobs.length)}</Detail>}
+      {routes.length>0&&<div className="formSection"><h3>Routes</h3>
         {routes.map(([name,a])=><div className="routeSummary" key={name}><b>{name}</b>
-          <span className="resourceNames">{a.readers.length?<><WorkerNames ids={a.readers}/> → </>:null}<WorkerLabel id={a.writer}/></span>
-          {s.eligible_actions[name]&&<Check size={15} className="good"/>}</div>)}
-      </div>
-      <Detail label="Writer jobs">{jobs.filter(j=>j.status==='verified').length} verified of {jobs.length}</Detail>
+          <span className="resourceNames">{a.readers.length>0&&<><WorkerNames ids={a.readers}/> → </>}<WorkerLabel id={a.writer}/></span>
+          {s.eligible_actions[name]&&<Check size={15} className="good" aria-label="Can start now"/>}</div>)}
+      </div>}
+      <details className="record"><summary><ChevronRight size={13}/>Details</summary>
+        <Detail label="Group"><ResourceName id={w.group}>{w.group}, {pretty(w.billing).toLowerCase()}</ResourceName></Detail>
+        {!!capabilities.length&&<Detail label="Capabilities">{capabilities.join(', ')}</Detail>}
+        <Detail label="Context">{formatNum(w.context_bytes)} bytes per request</Detail>
+        <Detail label="Cost">{w.units} {w.units===1?'unit':'units'} per call</Detail>
+        <Detail label="Group slots">{w.funding.free_slots} of {w.slot_limit} free</Detail>
+        <Detail label="Calls left">{formatNum(w.funding.funded)}</Detail>
+        {g&&<Detail label="Used so far">{formatNum(g.used)} {g.used===1?'unit':'units'}</Detail>}
+        <Detail label="Last check">{w.observation?pretty(w.observation.evidence)+', '+elapsed(w.observation.checked_at,app.now).toLowerCase():w.probe?'Not lately':'It has none'}</Detail>
+      </details>
       <Ties app={app} id={'worker:'+id} report={report}/>
     </div>
-    <div className="modalActions"><button className="btn" onClick={()=>app.navigate('usage')}>Inspect usage</button>
+    <div className="modalActions"><button className="btn" onClick={()=>app.navigate('usage')}>Show usage</button>
       <button className="btn primary" onClick={()=>app.navigate('queue',id)}>View work <ArrowRight size={15}/></button></div>
   </Modal>
 }

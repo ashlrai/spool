@@ -3,15 +3,19 @@ import { expect, test, visit } from './app'
 import type { ProviderReport } from '../src/Providers'
 import type { Operation, Snapshot } from '../src/types'
 
-async function resources(page:Page,allIn=true){
+async function resources(page:Page,allIn=true,tools=['devin','grok']){
   const token='a'.repeat(64)
   const hash='b'.repeat(64)
   const now=Math.floor(Date.now()/1000)
   const settings={grok_build:{configured:true}}
   const snapshot:Snapshot={
     pool_sha256:hash,as_of:now,all_in:allIn,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
-    workers:{},actions:{},eligible_actions:{},groups:{},
+    model_sources:[],recovery_windows:[],windows:{},collectors:{},mix:{calls:{}},
+    disabled_workers:Object.fromEntries(tools.map(id=>[id,{billing:'subscription',group:id,remote:false,windows:[],provider:id}])),
+    workers:{helper:{billing:'subscription',group:'devin',remote:false,windows:[],provider:'devin',peer:null,state:'ready',blocked:null,probe:true,model:'glm-5.2',channel:null,
+      capabilities:[],units:1,context_bytes:16_384,slot_limit:1,observation:null,
+      funding:{free_slots:1,funded:7,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]}}},
+    actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
       other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},
   }
@@ -27,6 +31,8 @@ async function resources(page:Page,allIn=true){
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
+    if(r.op==='models')return {version:1,as_of:now,pool_sha256:hash,sources:{},tracks:{},releases:null,release_failed:false,release_checked_at:0,release_fresh:false,checks:{}}
+    if(r.op==='grokUsage')return null
     if(r.op!=='providers'){errors.push(r.op);return null}
     calls.push(r)
     const stamp=r.refresh?now-8:now-80
@@ -35,7 +41,8 @@ async function resources(page:Page,allIn=true){
       {id:'glm',tiers:r.refresh?{free:['glm-5.3','glm-5.4'],low:['glm-5.2']}:{low:['glm-5.3','glm-5.2']}},
     ]})
     const host=(at:number)=>({version:1,observed_at:at,devin:offer(at),grok:null,cloud:null})
-    const report:ProviderReport={version:1,as_of:now,pool_sha256:hash,settings,accounts:{},
+    const report:ProviderReport={version:1,as_of:now,pool_sha256:hash,settings,accounts:{devin:{billing:'subscription',slots:1,active:0,spent:0,limit:9,windows:{},
+      workers:{helper:{enabled:true,host:'local',model:'glm-5.2',windows:[],included_only:false}}}},
       machines:{local:host(stamp),peer:host(stamp),older:host(now-900),other:{scan_failed:true}}}
     if(r.cloud)report.machines.local={...host(stamp),cloud:{version:1,observed_at:now,
       state:'ok',models:['grok-4.6'],cloud_key:true,billing:'unknown'}}
@@ -51,9 +58,9 @@ async function resources(page:Page,allIn=true){
     }}})
   })
   await page.goto('/')
-  await visit(page,'Usage')
-  await page.getByRole('button',{name:'Catalogs',exact:true}).click()
-  const machine=page.getByLabel('Provider machine')
+  await visit(page,'Models')
+  await page.getByRole('button',{name:tools.length>1?'Devin and Grok':'Devin',exact:true}).click()
+  const machine=page.getByLabel('Computer',{exact:true})
   await expect(machine).toBeVisible()
   expect(calls).toEqual([{op:'providers',refresh:false}])
   return {calls,errors,copies,machine,button:(name:string)=>page.getByRole('button',{name,exact:true})}
@@ -63,33 +70,33 @@ test('provider catalogs expose only fresh, exact preview setup and keep cloud di
   const {calls,errors,copies,machine,button}=await resources(page)
   await page.getByLabel('Search Devin models').fill('glm-5.3')
   await expect(button('Copy preview command')).toHaveCount(0)
-  await button('Refresh catalogs').click()
+  await button('Check models').click()
   await button('Clear model search').click()
   await button('Changes 2').click()
-  await expect(page.getByText(/Previously low/)).toBeVisible()
+  await expect(page.getByText(/Its price was low/)).toBeVisible()
   await button('Copy preview command').click()
   await expect.poll(()=>copies.length).toBe(1)
   expect(copies[0]).toBe('spool init devin-preview --track devin-max --all-in --connect devin --devin-workspace "TRUSTED_EMPTY_FOLDER" --follow-models --devin-preview glm-5.3')
   await button('glm-5.4 Free').click()
-  await expect(page.getByText(/Added to this catalog/)).toBeVisible()
+  await expect(page.getByText(/New since/)).toBeVisible()
   await machine.selectOption('peer')
   await expect(button('Changes 2')).toHaveCount(0)
   await button('glm-5.3 Free').click()
-  await expect(page.getByText(/local CLI must also list/)).toBeVisible()
+  await expect(page.getByText(/Devin on this computer must list it as free as well/)).toBeVisible()
   await expect(button('Check cloud')).toHaveCount(0)
   await machine.selectOption('older')
   await button('glm-5.3 Free').click()
-  await expect(page.getByText('Refresh catalogs for a current preview command.')).toBeVisible()
+  await expect(page.getByText('Check models to get a current command for it.')).toBeVisible()
   await expect(button('Copy preview command')).toHaveCount(0)
   await machine.selectOption('other')
-  await expect(page.getByText('Machine check failed')).toBeVisible()
+  await expect(page.getByText('The check failed')).toBeVisible()
   await machine.selectOption('local')
   expect(calls.at(-1)).toEqual({op:'providers',refresh:true,cloud:false})
   await button('Check cloud').click()
   await expect(page.getByText('grok-4.6')).toBeVisible()
   expect(calls.at(-1)).toEqual({op:'providers',refresh:true,cloud:true})
-  const words=(await page.getByText(/^Usage command/).boundingBox())!,link=(await button('Review weekly usage').boundingBox())!
-  expect(link.y).toBeGreaterThan(words.y+words.height/2)
+  await button('Show weekly usage').click()
+  await expect(page.getByRole('region',{name:'Grok weekly usage'})).toBeVisible()
   expect(errors).toEqual([])
 })
 
@@ -97,10 +104,21 @@ test('local-only view still offers CLI refresh without enabling Build Cloud chec
   await page.setViewportSize({width:790,height:580})
   const {button,calls,errors}=await resources(page,false)
   await expect(button('Check cloud')).toHaveCount(0)
-  await expect(button('Access settings')).toBeVisible()
-  await button('Refresh catalogs').click()
+  await expect(button('Review access')).toBeVisible()
+  await button('Check models').click()
   await expect(button('Changes 2')).toBeVisible()
   expect(await page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(3)
   expect(calls).toEqual([{op:'providers',refresh:false},{op:'providers',refresh:true,cloud:false}])
+  expect(errors).toEqual([])
+})
+
+test('a model names the agents that use it, and what nobody uses has no section',async({page})=>{
+  const {errors,button}=await resources(page,true,['devin'])
+  const model=page.getByRole('complementary',{name:'Selected Devin model'})
+  await expect(model).toContainText('No agent uses it')
+  await button('glm-5.2 Low').click()
+  await expect(model).toContainText('Used byhelper')
+  await expect(page.getByRole('heading',{name:/^Devin/,level:2})).toBeVisible()
+  await expect(page.getByRole('heading',{name:/Grok/})).toHaveCount(0)
   expect(errors).toEqual([])
 })

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, KeyRound,
-  Monitor, Network, RefreshCw, Search, Settings2, X,
+  Monitor, Network, RefreshCw, Search, X,
 } from 'lucide-react'
 import { Brand, brandKey } from './brands'
-import { absolute, elapsed, formatNum, pretty } from './model'
+import { absolute, elapsed, formatNum, pretty, workerName } from './model'
 import { hostName } from './names'
 import type { Reading, Snapshot } from './types'
 import { Dot, Empty, IconButton, WorkerLabel } from './ui'
@@ -38,7 +38,7 @@ export type ProviderReport = {
 }
 type Props = {
   data:ProviderReport|null; snapshot:Snapshot; busy:boolean; allIn:boolean
-  onRefresh:(cloud:boolean)=>void; onWorker:(id:string)=>void; onSettings:()=>void
+  onCloud:()=>void; onWorker:(id:string)=>void; onSettings:()=>void
   onCopy?:(text:string)=>Promise<boolean>
   onGrok?:()=>void
 }
@@ -48,19 +48,20 @@ const PAGE_SIZE = 30
 const local = 'local'
 
 function Seen({at,now}:{at:number;now:number}) {
-  return <span title={absolute(at)} className="pvSeen">{at>now+120?'Check clock':elapsed(at,now)}</span>
+  return <span title={absolute(at)} className="pvSeen">{at>now+120?'Its clock is ahead':'Read '+elapsed(at,now)}</span>
 }
 
-function Workers({scope,groups}:{scope:Scope;groups:string[]}) {
+/** The agents on this computer that use an account, or one model of it. */
+function Workers({scope,groups,model}:{scope:Scope;groups:string[];model?:string}) {
   const {host,report,snapshot,onWorker}=scope
   const routes=groups.flatMap(group=>Object.entries(report.accounts[group]?.workers??{}))
-    .filter(([,route])=>route.host===host)
+    .filter(([,route])=>route.host===host&&(!model||route.model===model))
   const active=routes.filter(([id,route])=>route.enabled&&Object.hasOwn(snapshot.workers,id)
     &&(snapshot.workers[id].peer??local)===host)
-  if(!active.length)return <span className="pvSeen">{routes.some(([,r])=>r.enabled)?'Worker unavailable':routes.length?'Worker disabled':'No worker'}</span>
-  return <div className="pvWorkers">{active.map(([id,r])=>
+  if(!active.length)return <span className="pvSeen">{routes.length?'Its agent is off':'No agent uses it'}</span>
+  return <div className="pvWorkers"><span className="pvSeen">Used by</span>{active.map(([id,r])=>
     <button type="button" className="link" key={id} onClick={()=>onWorker(id)}
-      title={r.model?'Qualified model · '+r.model:'View worker '+id}>
+      title={r.model?'Works with '+r.model:'Open '+workerName(id)}>
       <WorkerLabel id={id}/><ArrowUpRight size={13}/>
     </button>)}</div>
 }
@@ -85,15 +86,15 @@ function PreviewCommand({uid,host,devin,onCopy,now}:{
   const command='spool init devin-preview --track devin-'+devin.plan+
     ' --all-in --connect devin --devin-workspace "TRUSTED_EMPTY_FOLDER" --follow-models --devin-preview '+uid
   return <div className="pvPreview">
-    <strong>Free in Devin CLI · {absolute(devin.observed_at)}</strong>
-    {recent?<><p>Replace TRUSTED_EMPTY_FOLDER with a trusted absolute path. The setup pins this UID for a separate qualification.</p>
-      {host!==local&&<p>This offer was observed on {host}. The local CLI must also list the exact UID as Free.</p>}
+    <strong>Free in Devin, {absolute(devin.observed_at)}</strong>
+    {recent?<><p>Put the full path of an empty folder in place of TRUSTED_EMPTY_FOLDER. The new factory tries this one model.</p>
+      {host!==local&&<p>It is free on {host}. Devin on this computer must list it as free as well.</p>}
       <button type="button" className="link" onClick={async()=>setCopied(await copyText(command,onCopy))}>
         {copied?<Check size={14}/>:<Copy size={14}/>}Copy preview command
       </button>
-      {copied!==null&&<small role="status">{copied?'Setup copied. No work started.':'Select and copy the command below.'}</small>}
+      {copied!==null&&<small role="status">{copied?'Copied. Nothing was started.':'Select and copy the command below.'}</small>}
       {copied===false&&<code>{command}</code>}
-    </>:<p>Refresh catalogs for a current preview command.</p>}
+    </>:<p>Check models to get a current command for it.</p>}
   </div>
 }
 
@@ -114,33 +115,30 @@ function Variant({model,devin,onCopy,scope,now,change}:{
     if(!ok)uidText.current?.select()
   }
   const swe=/^swe(?:$|[._-])/.test(uid)||/^swe(?:$|[._-])/.test(family)
-  const note = tier==='unknown'?'Price unavailable. Check this UID in Devin before choosing it.':
-    tier!=='free'?'Metered on Devin. Check quota and on-demand settings before enabling this UID.':
-    !['max','pro','team','teams'].includes(devin.plan)?'Free in the catalog. This plan cannot confirm included SWE access.':
-    swe?'Spool rechecks the plan and exact SWE variant before every included dispatch.':
-    'Catalog prices can change. A preview checks for Free before every prompt.'
-  const active = ['devin-included','devin'].some(g=>Object.values(scope.report.accounts[g]?.workers??{})
-    .some(r=>r.enabled&&r.host===scope.host&&r.model===uid))
+  const note = tier==='unknown'?'Devin names no price. Look there before you choose it.':
+    tier!=='free'?'It uses up your Devin plan. Look at the on-demand settings there before you choose it.':
+    !['max','pro','team','teams'].includes(devin.plan)?'Listed as free. Your plan does not say whether it is included.':
+    swe?'Included in your plan. Spool checks that again before each job.':
+    'Prices can change. A preview checks that it is still free before each prompt.'
   return <aside className="pvVariant" aria-label="Selected Devin model">
     <div className="pvVariantHead">
       <Brand id={brandKey(family)??brandKey(uid)??'devin'} size={25}/>
-      <div><small>Devin family</small><strong>{family}</strong></div>
+      <div><small>Family</small><strong>{family}</strong></div>
       <span className={'pvPrice '+tier}>{prices[tier]}</span>
     </div>
     <div className="pvCopy">
-      <label>Model UID<input value={uid} ref={uidText} readOnly onFocus={e=>e.target.select()}/></label>
-      <button type="button" className="btn" onClick={copy} aria-label="Copy model UID">
-        {copied==='success'?<Check size={14}/>:<Copy size={14}/>}{copied==='success'?'Copied':'Copy UID'}
+      <label>Model ID<input value={uid} ref={uidText} readOnly onFocus={e=>e.target.select()}/></label>
+      <button type="button" className="btn" onClick={copy} aria-label="Copy model ID">
+        {copied==='success'?<Check size={14}/>:<Copy size={14}/>}{copied==='success'?'Copied':'Copy ID'}
       </button>
     </div>
-    <span className="pvFeedback" role="status">{copied==='manual'?'Select the UID and copy it manually.':copied==='success'?'UID copied. Worker settings are unchanged.':''}</span>
-    {active&&<span className="status good"><Dot tone="good"/>Qualified on this machine</span>}
+    <span className="pvFeedback" role="status">{copied==='manual'?'Select the ID and copy it yourself.':copied==='success'?'Copied. No agent was changed.':''}</span>
     {change&&<small className="blue">{change}</small>}
     <p>{note}</p>
     {!swe&&tier==='free'&&<PreviewCommand key={devin.observed_at}
       uid={uid} host={scope.host} devin={devin} onCopy={onCopy} now={now}/>}
-    {brandKey(uid)==='zai'&&<p>This model uses Devin. GLM Lite has a separate Coding Plan key.</p>}
-    <div className="pvWorkerLine"><span>Devin route</span><Workers scope={scope} groups={['devin','devin-included']}/></div>
+    {brandKey(uid)==='zai'&&<p>This one runs through Devin, not through a Z.ai plan.</p>}
+    <div className="pvWorkerLine"><Workers scope={scope} groups={['devin','devin-included']} model={uid}/></div>
   </aside>
 }
 
@@ -165,8 +163,8 @@ function DevinCatalog({devin,scope,onCopy,now}:{devin:Devin;scope:Scope;onCopy:P
       const at=absolute(before.at)
       for(const row of rows){
         const tier=before.tiers.get(row.uid)
-        if(!tier)next.set(row.uid,'Added to this catalog since '+at)
-        else if(tier!==row.tier)next.set(row.uid,'Previously '+prices[tier].toLowerCase()+' on '+at)
+        if(!tier)next.set(row.uid,'New since '+at)
+        else if(tier!==row.tier)next.set(row.uid,'Its price was '+prices[tier].toLowerCase()+' on '+at)
       }
       setDelta(next)
     }
@@ -189,14 +187,12 @@ function DevinCatalog({devin,scope,onCopy,now}:{devin:Devin;scope:Scope;onCopy:P
   return <section className="pvDevin">
     <div className="pvHead">
       <h2><Brand id="devin" size={25}/>Devin CLI <span>{devin.plan==='unknown'?'Plan unknown':pretty(devin.plan)}</span></h2>
-      <div className="pvByline">{formatNum(rows.length)} models · {formatNum(devin.families.length)} families
-        <Seen at={devin.observed_at} now={now}/>
-      </div>
+      <div className="pvByline">{formatNum(rows.length)} models · {formatNum(devin.families.length)} families</div>
     </div>
     <div className="pvCatalog">
       <div className="pvFilters">
         <label className="pvSearch">
-          <Search size={15}/><input type="search" aria-label="Search Devin models" placeholder="Search models or UIDs" value={query}
+          <Search size={15}/><input type="search" aria-label="Search Devin models" placeholder="Search models" value={query}
             onChange={e=>{setQuery(e.currentTarget.value);setPage(0)}}/>
           {query&&<IconButton text="Clear model search" icon={X} run={()=>{setQuery('');setPage(0)}}/>}
         </label>
@@ -215,7 +211,7 @@ function DevinCatalog({devin,scope,onCopy,now}:{devin:Devin;scope:Scope;onCopy:P
           <i className={'dot '+t}/>{prices[t]} <span>{formatNum(search.filter(r=>r.tier===t).length)}</span>
         </button>)}
       </div>
-      {!pick?<Empty title="No matching models" body="Try a different search or cost tier.">
+      {!pick?<Empty title="No model matches" body="Try another word or price.">
         <button className="btn" onClick={reset}>Clear filters</button>
       </Empty>:<div className="pvSplit">
         <div className="pvIndex">
@@ -241,18 +237,18 @@ function DevinCatalog({devin,scope,onCopy,now}:{devin:Devin;scope:Scope;onCopy:P
           now={now} change={delta.get(pick.uid)}/>
       </div>}
     </div>
-    <p className="caption">Selecting a model leaves the worker unchanged.
-      {delta.size>0?' Blue dots mark added UIDs or price changes since the previous check in this view.':''}
-      {devin.other>0?' '+formatNum(devin.other)+' variants hidden because their identifiers could not be displayed.':''}</p>
+    <p className="caption">Choosing one here changes no agent.
+      {delta.size>0?' A blue dot marks what is new or has another price since the last check.':''}
+      {devin.other>0?' '+formatNum(devin.other)+' more have a name that cannot be shown.':''}</p>
   </section>
 }
 
 const cloudStatus:Record<Cloud['state'],string> = {
-  ok:'Catalog available', missing:'No Build key', unauthorized:'Key rejected',
-  forbidden:'Access denied', rate_limited:'Rate limited', failed:'Check failed',
+  ok:'Answered', missing:'No key', unauthorized:'Key refused',
+  forbidden:'Access refused', rate_limited:'Asked too often', failed:'Check failed',
 }
 
-function GrokAccess({scope,grok,cloud,now,allIn,busy,onRefresh,onSettings,onGrok}:Pick<Props,'allIn'|'busy'|'onRefresh'|'onSettings'|'onGrok'>&{
+function GrokAccess({scope,grok,cloud,now,allIn,busy,onCloud,onSettings,onGrok}:Pick<Props,'allIn'|'busy'|'onCloud'|'onSettings'|'onGrok'>&{
   scope:Scope;grok?:Grok|null;cloud?:Cloud|null;now:number
 }) {
   const here=scope.host===local
@@ -264,75 +260,63 @@ function GrokAccess({scope,grok,cloud,now,allIn,busy,onRefresh,onSettings,onGrok
     </div>
     <div className="pvLines">
       <div className="pvLine">
-        <div className="pvTitle"><Monitor size={17}/><div><strong>Terminal CLI</strong>
+        <div className="pvTitle"><Monitor size={17}/><div><strong>Command line</strong>
           <small>{cli}{grok?.cli_version?' · '+grok.cli_version:''}</small></div></div>
-        <div className="pvMeta">
-          <b>Usage command · {grok?pretty(grok.usage):'Unknown'}</b>
-          <p>{here&&onGrok?<button className="link" onClick={onGrok}>Review weekly usage</button>:
-            'Weekly usage comes from the account meter.'}</p>
-        </div>
-        {grok&&<Seen at={grok.observed_at} now={now}/>}
+        {here&&onGrok&&<button className="link" onClick={onGrok}>Show weekly usage</button>}
       </div>
       {here?<div className="pvLine">
         <div className="pvTitle"><KeyRound size={17}/><div><strong>Build Cloud</strong>
-          <small>{key?'Build key present':'No Build key detected'}</small></div></div>
+          <small>{key?'Key found':'No key'}</small></div></div>
         <div className="pvMeta">
-          <b>{cloud?cloudStatus[cloud.state]:'Catalog not checked'}</b>
+          <b>{cloud?cloudStatus[cloud.state]:'Not checked'}</b>
           {cloud&&<Seen at={cloud.observed_at} now={now}/>}
-          <p>{!allIn?'Cloud discovery needs all-in access.':key?'Checks model access only. Billing remains unknown.':'The coordinator needs a dedicated Build key.'}</p>
+          <p>{!allIn?'Asking the cloud needs all-in.':key?'A check shows what the key may use, not what it costs.':'It needs a key of its own on this computer.'}</p>
         </div>
-        {allIn?<button className="btn" disabled={busy||!key} onClick={()=>onRefresh(true)}
-          title="Read the Build Cloud model list and refresh CLI catalogs. Starts no agent.">
+        {allIn?<button className="btn" disabled={busy||!key} onClick={onCloud}
+          title="Asks Build Cloud and each tool for their models. No model runs.">
           <RefreshCw size={13}/>Check cloud
-        </button>:<button className="link" disabled={busy} onClick={onSettings}><Settings2 size={14}/>Access settings</button>}
+        </button>:<button className="link" disabled={busy} onClick={onSettings}>Review access</button>}
         {cloud?.state==='ok'&&<div className="pvCloud">
           {cloud.models.length?cloud.models.map((id,i)=><code key={id+'-'+i}>{id}</code>):'No cloud models returned'}
         </div>}
-      </div>:<p className="caption">Build Cloud discovery runs on the coordinator. Select This computer to check its catalog.</p>}
+      </div>:<p className="caption">Build Cloud is only asked from this computer.</p>}
     </div>
   </section>
 }
 
-export function Providers({data,snapshot,busy,onRefresh,onWorker,onCopy,allIn,onSettings,onGrok}:Props) {
-  const report=data?.pool_sha256===snapshot.pool_sha256?data:null
+export function Providers({data,snapshot,busy,onCloud,onWorker,onCopy,allIn,onSettings,onGrok}:Props) {
   const [selected,setSelected]=useState(local)
-  const hosts=Object.keys(report?.machines??{}).sort((a,b)=>a===local?-1:b===local?1:a.localeCompare(b))
+  const hosts=Object.keys(data?.machines??{}).sort((a,b)=>a===local?-1:b===local?1:a.localeCompare(b))
   const host=hosts.includes(selected)?selected:hosts[0]
-  const current=report?.machines[host]
+  const current=data?.machines[host]
   const failed=current&&'scan_failed' in current
   const machine=current&&!('scan_failed' in current)?current:null
-  const scope=report&&host?{host,snapshot,report,onWorker}:null
-  const now=Math.max(snapshot.as_of,report?.as_of??0,Math.floor(Date.now()/1000))
+  const scope=data&&Object.values(data.machines).some(Boolean)?{host,snapshot,report:data,onWorker}:null
+  const now=Math.max(snapshot.as_of,data?.as_of??0,Math.floor(Date.now()/1000))
+  const used=(id:string)=>[...Object.values(snapshot.workers),...Object.values(snapshot.disabled_workers)].some(w=>w.provider===id)
   return <div className="pvPanel">
-    <div className="pvToolbar">
-      {scope?<label className="pvHost">
+    {scope&&<div className="pvToolbar">
+      <label className="pvHost">
         {host===local?<Monitor size={16}/>:<Network size={16}/>}
-        <select aria-label="Provider machine" value={host} title={hostName(host)} onChange={e=>setSelected(e.currentTarget.value)}>
+        <select aria-label="Computer" value={host} title={hostName(host)} onChange={e=>setSelected(e.currentTarget.value)}>
           {hosts.map(id=><option value={id} key={id}>{hostName(id)}</option>)}
         </select>
-      </label>:<h2>Provider catalogs</h2>}
+      </label>
       {machine&&<Seen at={machine.observed_at} now={now}/>}
-      <div className="pvActions">
-        <IconButton text="Provider settings" icon={Settings2} run={onSettings}/>
-        <button className="btn" disabled={busy} aria-busy={busy} aria-label="Refresh catalogs"
-          title="Check CLI metadata across enabled machines. Starts no model turn." onClick={()=>onRefresh(false)}>
-          <RefreshCw size={14} className={busy?'spin':''}/>{busy?'Checking…':'Refresh catalogs'}
-        </button>
-      </div>
-    </div>
-    {!scope?<Empty icon={Monitor} title={busy?'Reading catalogs…':data&&!report?'The pool changed':'Check your providers'}
-      body="Refresh catalogs to read model tiers and CLI capabilities across this factory."/>:<>
+    </div>}
+    {!scope?<Empty icon={Monitor} title={busy?'Checking…':'No models were read yet'}
+      body="Check models asks each tool on your computers what it offers, and at what price."/>:<>
       {machine?.devin?<DevinCatalog key={[scope.report.pool_sha256,host,machine.devin.plan].join(':')}
-        devin={machine.devin} scope={scope} onCopy={onCopy} now={now}/>:
+        devin={machine.devin} scope={scope} onCopy={onCopy} now={now}/>:(!machine||used('devin'))&&
         <div className="pvMissing" role="status">
           {failed?<CircleAlert size={17}/>:<Brand id="devin" size={23}/>}
-          <div><strong>{failed?'Machine check failed':!machine?'No catalog for this machine':'Devin catalog unavailable'}</strong>
-            <p>{failed?'Check the connection and try refreshing.':!machine?'Refresh catalogs to read model tiers and CLI capabilities.':
-              'Check the Devin CLI installation and sign-in on this machine, then refresh.'}</p>
+          <div><strong>{failed?'The check failed':!machine?'Not checked yet':'Devin did not answer'}</strong>
+            <p>{failed?'Make sure that this computer answers, then try again.':!machine?'Check models asks the tools there what they offer.':
+              'Make sure that it is installed and signed in there, then try again.'}</p>
           </div>
         </div>}
-      <GrokAccess scope={scope} grok={machine?.grok} cloud={machine?.cloud} now={now}
-        busy={busy} onRefresh={onRefresh} allIn={allIn} onSettings={onSettings} onGrok={onGrok}/>
+      {(used('grok')||machine?.grok)&&<GrokAccess scope={scope} grok={machine?.grok} cloud={machine?.cloud} now={now}
+        busy={busy} onCloud={onCloud} allIn={allIn} onSettings={onSettings} onGrok={onGrok}/>}
     </>}
   </div>
 }

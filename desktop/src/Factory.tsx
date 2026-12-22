@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowRight, ArrowUp, Check, CircleCheck, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
+import { ArrowDown, ArrowRight, ArrowUp, Check, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
 import { commandLine, count, displayName, meterName, soloWriters, waitingJobs, workerName } from './model'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
+import { mac } from './MacAccess'
 import { Markdown, Phrase } from './Reading'
 import type { App } from './useSpool'
 import type { Draft, Setup, StarterProvider } from './types'
 
 function toggle<T>(list:T[],item:T){return list.includes(item)?list.filter(x=>x!==item):[...list,item]}
 
-const mac=navigator.platform.toLowerCase().includes('mac')
 const bar=mac?'menu bar':'system tray'
 /** It belongs to the app and not to a factory, so it changes at once. */
 function MenuBar({app:{call,report}}:{app:App}){
@@ -35,26 +35,26 @@ export function Settings({app}:{app:App}){
       {!!s?.updates&&<button className="noticeRow" onClick={()=>app.navigate('updates')}>{s.updates===1?'1 update waits':s.updates+' updates wait'} for you.<ArrowRight size={15}/></button>}
       <div className="miniHeader"><Layers3 size={19}/><b>{displayName(ws)}</b></div>
       <code className="wrap">{ws.file}</code>
-      <p>Your pool defines executable commands. Only trust a file and the programs it points to if you control them. Changes to the pool reset access.</p>
-      <CheckRow title="Trust this pool" detail="Allow worker commands, checks, usage collectors and private job details." checked={trusted} onChange={setTrust}/>
+      <p>A pool file names the programs that Spool runs. Trust it only if you control the file and those programs. When it changes, you are asked again.</p>
+      <CheckRow title="Trust this pool" detail="Lets Spool run its agents and checks, read usage and show the details of jobs." checked={trusted} onChange={setTrust}/>
       <CheckRow title="All-in mode" checked={trusted&&allIn} disabled={!trusted} onChange={setAllIn}
-        detail="Use enabled subscriptions, promotional credits and SSH peers. Each job keeps its limits. Metered API workers stay excluded."/>
+        detail="Also uses your subscriptions, credits and other computers. Each job keeps its limits. An API that charges for each call stays out."/>
       <CheckRow title="Monitor connected computers" checked={trusted&&monitor} disabled={!trusted} onChange={setMonitor}
-        detail="Sample CPU, memory, swap and free disk space every 20 seconds while Spool is open. Includes enabled SSH peers when using all resources."/>
+        detail="Reads processor, memory and disk every 20 seconds while Spool is open. With all-in, on your other computers too."/>
       {s?.windows['claude-week']&&mac&&<>
         <CheckRow title="Watch Claude offers" checked={trusted&&offers} disabled={!trusted} onChange={setOffers}
-          detail="Read the Chrome Usage dialog on this Mac and compare it with Claude Code. Needs Accessibility access."/>
+          detail="Reads the usage panel of Claude in Chrome on this Mac and compares it with Claude Code. Needs Accessibility access."/>
         <CheckRow title="Use free weekly resets" checked={trusted&&allIn&&offers&&redeem} disabled={!trusted||!allIn||!offers} onChange={setRedeem}
-          detail="After two matching checks, use a free weekly reset when exhausted or in its final 30 minutes. Never buys credits."/>
+          detail="After two checks that agree, uses a free weekly reset once nothing is left, or in its last 30 minutes. It never buys credits."/>
       </>}
       <CheckRow title="Keep readings current" checked={trusted&&autoRefresh} disabled={!trusted} onChange={setAuto}
-        detail={`Run configured read-only probes and collectors every minute while this window is visible, or closed with Spool in the ${bar}.`}/>
-      {ws.grokBinding&&<p>{trusted?'Manage the separate Grok monitor in Usage → Grok.':'Saving will also stop Grok monitoring.'}</p>}
-      {(ws.grantBindings?.anthropic||ws.grantBindings?.openai)&&<p>{trusted?'Manage API credit monitoring by provider in Usage → Grants.':'Saving will also stop API credit monitoring.'}</p>}
+        detail={`Checks sign-ins and usage every minute while this window is visible, or closed with Spool in the ${bar}.`}/>
+      {ws.grokBinding&&<p>{trusted?'Regular checks of Grok are set in Usage → Grok.':'Saving also stops the regular checks of Grok.'}</p>}
+      {(ws.grantBindings?.anthropic||ws.grantBindings?.openai)&&<p>{trusted?'Regular checks of API credits are set in Usage → Grants.':'Saving also stops the regular checks of API credits.'}</p>}
       {trusted&&allIn&&supported.length>0&&<section className="formSection">
         <div className="between"><h3>Early resets</h3><button className="link" onClick={()=>setRolling(rolling.length===supported.length?[]:supported)}>
           {rolling.length===supported.length?'Clear':'Select all'}</button></div>
-        <p>Restore capacity after two fresh checks confirm the same exhausted subscription has regained units before reset.</p>
+        <p>A plan can get room back before its reset. Once two fresh checks say so, Spool works with it again.</p>
         <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<ResourceName id={id}>{meterName(id)}</ResourceName>} checked={rolling.includes(id)} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
       </section>}
       {app.working&&<p>Stop the active queue before switching its access.</p>}
@@ -67,17 +67,15 @@ export function Settings({app}:{app:App}){
 }
 
 const options=[
-  ['codex','Codex','Weekly usage from the signed-in CLI'],
-  ['agy','Google Antigravity','Short and weekly Gemini limits'],
-  ['claude','Claude Code','Weekly usage through the Claude SDK'],
-  ['fable','Claude Fable','Shares the Claude account and adds a model limit'],
-  ['glm','GLM Coding Plan','Lite and other plans · Five-hour and weekly limits'],
-  ['grok','Grok','Weekly usage from a connected meter'],
-  ['devin','Devin CLI','Pro or Max · Included SWE or a metered model'],
-]
-const grants=[
-  ['openai','OpenAI credits','Organization and project scope'],
-  ['anthropic','Anthropic credits','Workspace scope'],
+  ['claude','Claude Code','A Claude plan. Needs Node.js 22'],
+  ['fable','Claude Fable','A Claude plan that counts Fable apart'],
+  ['codex','Codex','A ChatGPT plan'],
+  ['agy','Google Antigravity','A Google plan'],
+  ['grok','Grok','A Grok plan. Read from its usage page'],
+  ['devin','Devin CLI','Pro or Max'],
+  ['glm','GLM Coding Plan','A Z.ai plan and its key'],
+  ['openai','OpenAI credits','A key. The credit is read from its page'],
+  ['anthropic','Anthropic credits','A key. The credit is read from its page'],
 ]
 export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
   const access=useRef<HTMLDivElement>(null)
@@ -107,11 +105,6 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
     if(!chosen.includes('claude'))setOpus(false)
     if(!chosen.includes('devin'))setMetered(false)
   }
-  function choices(rows:string[][]){
-    return <div className="choiceGrid">{rows.map(([id,title,detail])=>
-      <CheckRow key={id} title={<ResourceName id={id}>{title}</ResourceName>} detail={detail}
-        checked={has(id)} onChange={()=>select(id)}/>)}</div>
-  }
   function pin(id:string,title:string,placeholder:string,pattern:string){
     return <label className="field">{title}
       <input autoComplete="off" spellCheck={false} required maxLength={id==='glm'?128:127}
@@ -136,24 +129,20 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
   return <Modal app={app} title={app.session&&!starter?'Switch factory':'Create a factory'} wide>
     <form onSubmit={e=>{e.preventDefault();submit()}}>
       <div className="body">
-        {starter?<div className="hint">
-          <ResourceName id={starter}>{workerName(starter)}</ResourceName> · Tracking is selected by default. Your current pool and team stay unchanged.{' '}
-          {providers.length>0&&<button type="button" className="link" onClick={()=>access.current?.querySelector('input')?.focus()}>
-            Review all-in worker access <ArrowDown size={13}/>
-          </button>}
-        </div>:<RadioItem icon={FolderOpen} title="Open an existing pool" description="Select a pool.json file to inspect the queue." onClick={app.choose}/>}
+        {starter?<p>Your current factory and team stay as they are.</p>:
+          app.session&&<RadioItem icon={FolderOpen} title="Open an existing pool" description="Choose its pool.json file." onClick={app.choose}/>}
         <label className="field">New folder name<input required pattern="[a-zA-Z0-9_][a-zA-Z0-9_\-]{0,63}" value={name} onChange={e=>setName(e.target.value)}/></label>
-        <p>You’ll choose its parent folder next. Pool files, adapters and a first repair stay on this computer.</p>
-        <div className="formSection"><h3>Local compute</h3>
-          <div className="inputRow">
-            <label className="field">Model ID<input value={model} onChange={e=>setModel(e.target.value)} placeholder="Ollama or a local server"/></label>
-            <label className="field">Local port<input type="number" min={1} max={65535} disabled={!model} value={port} onChange={e=>setPort(e.target.value)} placeholder="Ollama"/></label>
-          </div>
-          {model&&<label className="field">SSH peers, one per line<textarea rows={2} value={peers} onChange={e=>setPeers(e.target.value)} placeholder="alias=model or alias@port=model"/></label>}
+        <p>You choose where to put it next.</p>
+        <div className="formSection"><h3>Your accounts</h3>
+          <p>Spool uses the tools on this computer that you are signed in to.</p>
+          <div className="choiceGrid">{options.map(([id,title,detail])=>
+            <CheckRow key={id} title={<ResourceName id={id}>{title}</ResourceName>} detail={detail}
+              checked={has(id)} onChange={()=>select(id)}/>)}</div>
         </div>
-        <div className="formSection"><h3>Track subscriptions</h3>
-          <p>Use existing CLI sign-ins. Tracking leaves workers off until you enable them.</p>
-          {choices(options)}
+        {providers.length>0&&<div className="formSection" ref={access}>
+          <CheckRow title="Let these agents work"
+            detail="This is all-in: they get the jobs you queue and may use each plan or credit to its end. A provider that sells extra usage may charge for the call that crosses the line. Without it, Spool only shows what is left."
+            checked={enabled} onChange={setAllIn}/>
           {has('devin')&&<label className="field">Devin plan
             <select value={devinPlan} required onChange={e=>setDevinPlan(e.currentTarget.value)}>
               <option value="" disabled>Choose the signed-in plan</option>
@@ -161,34 +150,34 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
               <option value="devin-max">Max · Weekly usage</option>
             </select>
           </label>}
-          {has('codex')&&<CheckRow title="Codex also reports a secondary limit" checked={dual} onChange={setDual}/>}
-          {has('claude')&&<CheckRow title="Claude also reports a session limit" checked={claudeDual} onChange={setClaudeDual}/>}
-        </div>
-        <div className="formSection"><h3>Track API credits</h3>
-          {choices(grants)}
-          <p>Keep API keys in the host environment. Confirm the account scope, grant coverage and spending controls before connecting.</p>
-        </div>
-        {providers.length>0&&<div className="formSection" ref={access}>
-          <CheckRow title="Enable these workers in all-in mode"
-            detail="Send approved jobs to selected workers and use the available allowance down to the last local unit. Providers may charge overages."
-            checked={enabled} onChange={setAllIn}/>
+          {has('codex')&&<CheckRow title="Codex also has a limit for a few hours" detail="If its usage shows two limits." checked={dual} onChange={setDual}/>}
+          {has('claude')&&<CheckRow title="Claude also has a limit for a few hours" detail="If its usage shows two limits." checked={claudeDual} onChange={setClaudeDual}/>}
+          {(has('openai')||has('anthropic'))&&<p>Keep the key in the environment of this computer. Set a hard limit at the provider before agents use the credit.</p>}
           {active('claude')&&<CheckRow title={<ResourceName id="opus">Include Claude Opus</ResourceName>}
-            detail="Adds a writer sharing the Claude Code allowance." checked={opus} onChange={setOpus}/>}
+            detail="A second agent on the same plan." checked={opus} onChange={setOpus}/>}
           {active('devin')&&<>
-            <div className="hint">After choosing the factory location, select a separate empty folder already trusted by Devin. The included worker checks SWE High’s current free tier before each prompt.</div>
+            <div className="hint">After the location you choose a second, empty folder that Devin already trusts. The agent uses SWE High and checks before each prompt that it is still free.</div>
             <CheckRow title="Use a metered Devin model" checked={metered} onChange={setMetered}
-              detail="Pin an exact UID and require current quota readings. Check on-demand billing first."/>
+              detail="It uses up your plan. Check first what Devin charges beyond it."/>
             {metered&&pin('devin','Devin model UID','Copy a UID from the Devin catalog','[a-z0-9][a-z0-9._\\-]*')}
           </>}
           {active('glm')&&pin('glm','Included GLM model','Exact name on your Coding Plan','[gG][lL][mM]-[a-zA-Z0-9.\\-]+')}
           {active('openai')&&pin('openai','OpenAI grant model','gpt-…','gpt-[a-z0-9][a-z0-9._\\-]*')}
           {active('anthropic')&&pin('anthropic','Anthropic grant model','claude-…','claude-[a-z0-9][a-z0-9._\\-]*')}
-          {canFollow&&<CheckRow title="Follow qualified models" checked={follow} onChange={setFollow}
-            detail="Follow supported Claude, Codex, Antigravity and included Devin channels. Each new model must pass a live repair before it can run jobs."/>}
+          {canFollow&&<CheckRow title="Follow new models" checked={follow} onChange={setFollow}
+            detail="Claude, Codex, Antigravity and the included Devin move to a newer model once it has passed a small repair. They get no work before the first one has, so check them on the Models page."/>}
         </div>}
+        <div className="formSection"><h3>A model on this computer</h3>
+          <div className="inputRow">
+            <label className="field">Model ID<input value={model} onChange={e=>setModel(e.target.value)} placeholder="Its name in Ollama or your local server"/></label>
+            <label className="field">Local port<input type="number" min={1} max={65535} disabled={!model} value={port} onChange={e=>setPort(e.target.value)} placeholder="Empty for Ollama"/></label>
+          </div>
+          {model&&<label className="field">Other computers, one per line<textarea rows={2} value={peers} onChange={e=>setPeers(e.target.value)} placeholder="alias=model or alias@port=model"/></label>}
+        </div>
       </div>
       <div className="modalActions"><span className="secondary" role="status">
-        {hasWorker?'No provider calls during creation':providers.length?'Tracking only · no workers enabled':'Empty pool · no workers enabled'}
+        {hasWorker?'Nobody is contacted yet.':!providers.length?'No agent yet.':<>These agents may not work yet. <button type="button" className="link"
+          onClick={()=>access.current?.querySelector('input')?.focus()}>Let them work</button></>}
       </span><button className="btn primary" disabled={app.pendingOp}><Plus size={15}/>Choose location</button></div>
     </form>
   </Modal>
@@ -196,15 +185,18 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
 
 export function SetupGuide({app,setup}:{app:App;setup:Setup}){
   const hasWorkers=setup.enabled.length>0
+  // The app has a button for every other step.
+  const installs=setup.steps.filter(step=>step.id.startsWith('install'))
   return <Modal app={app} title={hasWorkers?'Your factory is ready':'Factory created'}>
     <div className="body">
-      <div className="miniHeader good"><CircleCheck size={18}/><strong>{setup.workspace.file}</strong></div>
-      {hasWorkers?<Detail label="Enabled workers"><WorkerNames ids={setup.enabled}/></Detail>:
-        <div className="hint"><strong>{setup.tracking?'Tracking only':'Empty pool'} · No workers enabled</strong>
-          <p>{setup.tracking?'Review usage and finish setting up your collectors.':'You can save team notes in this pool.'} To run jobs, create a factory with a local model or explicitly enable a connected worker.</p>
-        </div>}
-      {setup.steps.length>0&&<p>Use these commands with the Spool CLI. Complete any install step before refreshing a new collector.</p>}
-      {setup.steps.map(step=><div key={step.id} className="codeBlock"><div className="between">
+      <div className="hint"><strong>{hasWorkers?'These agents may work':'No agent may work yet'}</strong>
+        <p>{hasWorkers?<WorkerNames ids={setup.enabled}/>:
+          setup.tracking?'Spool shows what is left of your plans. For agents that work, create a factory and choose “Let these agents work”.':
+          'You can keep notes for your team here. For agents that work, create a factory with an account or a local model.'}</p></div>
+      <Detail label="Pool file"><code>{setup.workspace.file}</code></Detail>
+      {setup.steps.some(step=>step.id==='qualify-models')&&<p>Agents that follow new models wait for a first check. <button className="link" onClick={()=>app.navigate('models')}>Open Models</button></p>}
+      {installs.length>0&&<p>This is left to do in a terminal:</p>}
+      {installs.map(step=><div key={step.id} className="codeBlock"><div className="between">
         <b>{step.why}</b><IconButton text="Copy step" icon={Copy} run={()=>app.copy(step.command)}/></div>
         <code>{step.command}</code><small>{step.contacts.length?'Contacts '+step.contacts.join(', '):'Runs locally'}</small></div>)}
     </div>
@@ -226,7 +218,7 @@ export function LeaderOrder({app}:{app:App}){
   }
   return <Modal app={app} title="Leader order">
     <div className="body">
-      <p>Ask the first eligible solo writer. Only the workers you choose here may see your messages, selected history and fleet totals. Spool can hand off within this list in all-in mode.</p>
+      <p>The first one here that can work answers you. Only the agents in this list may see your messages, the history you choose and the totals of your fleet. With all-in, the next one takes over when one cannot go on.</p>
       {order.map((id,index)=><div className="orderRow" key={id}>
         <span className="index">{index+1}</span><WorkerLabel id={id}/><State s={s} id={id}/><span className="push"/>
         <IconButton icon={ArrowUp} text={'Prioritize '+workerName(id)} disabled={index===0} run={()=>move(id,-1)}/>
@@ -236,7 +228,7 @@ export function LeaderOrder({app}:{app:App}){
       {!!others.length&&<h3>Available to add</h3>}
       {others.map(id=><button className="orderRow clickable" key={id} disabled={order.length>=16} onClick={()=>setOrder([...order,id])}>
         <Plus size={15}/><WorkerLabel id={id}/><State s={s} id={id}/></button>)}
-      {!available.length&&<div className="hint">A leader needs an enabled model with a solo route and a live probe. Subscription and SSH workers also need all-in access.</div>}
+      {!available.length&&<div className="hint">No agent can answer you yet. It has to be turned on, may write alone in the pool file, and can be checked by Spool. One of a subscription or on another computer also needs all-in.</div>}
     </div>
     <div className="modalActions"><button className="btn" onClick={()=>app.open({type:'access'})}>Review access</button>
       {available.length?<button className="btn primary" onClick={()=>app.saveRouting(order)}>Save order</button>:<button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect a model</button>}</div>

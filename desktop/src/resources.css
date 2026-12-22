@@ -1,10 +1,11 @@
 .resources{gap:18px}
 .rsFilters{gap:8px;flex-wrap:nowrap;align-items:flex-start}
-.rsFilters .segmented{flex:1;min-width:0;background:none;border:0;padding:0;gap:2px;flex-wrap:wrap}
-.rsFilters .segmented button{padding:5px 7px}
-.rsFilters .segmented button[aria-pressed=true]{background:var(--tint);color:var(--brand);box-shadow:none}
+.resources .segmented{flex:1;min-width:0;background:none;border:0;padding:0;gap:2px;flex-wrap:wrap}
+.resources .segmented button{padding:5px 7px}
+.resources .segmented button[aria-pressed=true]{background:var(--tint);color:var(--brand);box-shadow:none}
+.rsStates{margin-left:-7px}
+.resources .rsStates button{font-size:12.5px;color:var(--text)}
 .rsFilters .segmented button[aria-pressed=true] span{color:inherit}
-.rsFilters select{width:122px;height:31px;padding:4px 8px;font-size:12px}
 .rsFilters .iconButton+.iconButton{margin-left:-6px}
 .rsList{border:1px solid var(--rule);border-radius:12px;overflow:hidden}
 .rsGrid{display:flex;flex-direction:column;gap:20px}
@@ -30,7 +31,7 @@
 .ksName:not(:placeholder-shown){text-transform:uppercase}
 .rsGroup ul{list-style:none;margin:0;padding:0}
 .rsRow{display:grid;align-items:center;gap:0 14px;cursor:pointer;line-height:1.35;
-  grid-template-columns:minmax(0,1.15fr) minmax(0,1.15fr) minmax(0,1.25fr) minmax(94px,.85fr) 68px}
+  grid-template-columns:minmax(0,1.15fr) minmax(0,1.1fr) minmax(0,1.15fr) minmax(94px,1.1fr) 68px}
 .rsList .rsRow{min-height:49px;padding:6px 14px 6px 13px}
 .rsList .rsRow+.rsRow{border-top:1px solid var(--rule)}
 .rsRow:hover{background:var(--float)}
@@ -47,9 +48,10 @@
 .rsLeft>button{display:block}
 .rsLeft>button:not(.link):hover{color:var(--brand)}
 .rsLeft>:is(.rsBar,.spoolGauge){grid-column:1;grid-row:1/span 2}
-.rsBar{width:54px;height:4px;border-radius:2px;background:var(--edge);overflow:hidden}
+.rsBar{width:42px;height:4px;border-radius:2px;background:var(--edge);overflow:hidden}
 .rsBar i{display:block;height:100%;border-radius:2px;background:var(--thread)}
 .rsBar.low i{background:var(--warn)}
+.rsBar.old{opacity:.45}
 .rsState small{margin-left:13px}
 .rsActs{grid-column:-2;display:flex;align-items:center;justify-content:flex-end;gap:7px}
 .rsActs .iconButton{width:27px;height:27px;opacity:0}
@@ -83,7 +85,16 @@
 .evidence{margin:0;padding-left:17px;font-size:12.5px;line-height:1.65;color:var(--soft)}
 @media(hover:none){.rsGroup>header .iconButton,.rsActs .iconButton{opacity:1}}
 .rsSlim .rsList .rsRow{column-gap:10px;grid-template-columns:minmax(0,1.65fr) minmax(0,1.35fr) minmax(98px,1fr) minmax(98px,1fr) 62px}
+.rsSlim .intro{flex-wrap:wrap}
+.rsSlim.view .intro>div:first-child{flex-basis:100%}
+.rsSlim .search{flex:1}
 .rsSlim .rsList .rsBar{display:none}
 .rsSlim .rsList .rsLeft{column-gap:0}
-@media(max-width:600px){.rsSlim .rsList .rsRow{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 68px;gap:6px 12px;padding:10px 12px}.rsList .rsLeft{order:1}.rsList .rsState{order:1}.rsList .rsActs{grid-column:3;grid-row:1}
-  .rsVault :is(.rsWho,.rsState){grid-column:1/3}}
+.rsThin .rsList .rsRow{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 68px;gap:6px 12px;padding:10px 12px}
+.rsThin .rsList .rsLeft{order:1;grid-column:1}
+.rsThin .rsList .rsState{order:1;grid-column:2}
+.rsThin .rsList .rsActs{grid-column:3;grid-row:1}
+.rsThin .rsVault :is(.rsWho,.rsState){grid-column:1/3}
+/* A long name takes a second line before the last column leaves the page. */
+.routes td{max-width:none}
+.routes td *{white-space:normal}

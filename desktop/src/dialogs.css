@@ -47,10 +47,11 @@ dialog::backdrop{background:#0b153c45;backdrop-filter:blur(2px)}
 .body .statement{font-size:14px;color:var(--ink);line-height:1.58}
 .hint,.errorBox{background:var(--haze);color:var(--text);border-radius:9px;line-height:1.6;font-size:12.5px;padding:12px 15px;overflow-wrap:anywhere}
 .hint.warn{background:var(--warn-bg);color:var(--warn)}
+/* A command moves to the next line whole. */
+.hint code{display:inline-block}
 .errorBox{background:var(--bad-bg);color:var(--bad);max-height:25vh;overflow:auto}
 .modalContent>.errorBox{margin:13px 22px 0;flex-shrink:0;max-height:18vh}
 .miniHeader{align-items:start;overflow-wrap:anywhere}
-.miniHeader.good strong{color:inherit}
 .miniHeader+code{display:block;margin-top:8px}
 .formSection{display:grid;gap:12px;border-top:1px solid var(--rule);padding-top:16px;margin-top:17px}
 .formSection>p{font-size:12px}

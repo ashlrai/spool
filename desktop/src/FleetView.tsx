@@ -1,17 +1,16 @@
 import { useState } from 'react'
-import { ArrowRight, CheckCircle2, Clock3, RotateCw, TicketCheck } from 'lucide-react'
+import { ArrowRight, Clock3, Gauge, RotateCw, TicketCheck } from 'lucide-react'
 import { Analytics, type AnalyticsReport } from './Analytics'
 import { Compute, type ComputeReport } from './Compute'
 import { Connections, type ConnectionReport } from './Connections'
-import { Providers, type ProviderReport } from './Providers'
 import { Models } from './Models'
 import { Updates } from './Updates'
 import { TimeSpent } from './TimeSpent'
 import { Usage } from './Overview'
 import { GrokUsage } from './GrokUsage'
 import { GrantUsage } from './GrantUsage'
-import { MacAccess } from './MacAccess'
-import { absolute, duration, elapsed, views } from './model'
+import { mac, MacAccess, readable } from './MacAccess'
+import { absolute, duration, elapsed, percent, views } from './model'
 import { ResourceName } from './ui'
 import type { Operation, TraceSummary } from './types'
 import { useReport, type Report } from './useReport'
@@ -21,7 +20,7 @@ import './fleet-view.css'
 type Props={app:App}
 
 function NeedAccess({app}:Props){
-  return <div className="reviewAccess"><p>Review this factory to inspect connected resources.</p>
+  return <div className="reviewAccess"><p>Spool shows this once you trust the factory.</p>
     <button className="link" onClick={()=>app.open({type:'access'})}>Review access <ArrowRight size={15}/></button></div>
 }
 function Failure({error}:{error:string}){
@@ -56,9 +55,9 @@ type Benefit={observed_at:number;weekly_expires_at:number|null;boost_until:numbe
   remaining_bps:number;reset_at:number;source:string;duet:boolean;claim:{status:string;requested_at:number}|null}
 type OfferReport=Report&{state:string;native:boolean;supported:boolean;offer:Benefit|null}
 const states:Record<string,string>={
-  unknown:'No reading',unmatched:'Check account',stale:'Refresh needed',available:'Banked',ready:'Ready',
-  submitted:'Awaiting a new balance',unconfirmed:'Review in Claude',observed:'Reset observed',expired:'Expired',
-  confirming:'Confirming balance',boost:'Bonus active',none:'No active offer',
+  unknown:'No reading yet',unmatched:'The numbers do not agree',stale:'Last reading is too old',available:'You have a free reset',ready:'Ready to use',
+  submitted:'Used, waiting for the new week',unconfirmed:'Look in Claude',observed:'The week started over',expired:'Has ended',
+  confirming:'Checking twice',boost:'A bonus is on',none:'No offer now',
 }
 
 function Offers({app}:Props){
@@ -71,67 +70,51 @@ function Offers({app}:Props){
   const claim=o?.claim
   const state=stale&&!claim?'stale':data?.state??'unknown'
   const remaining=expires?expires-app.now:0
-  const labels=claim?.status==='observed'?'The usage panel shows restored capacity. The ledger checks the new balance separately.':
-    claim?'The request was recorded. Spool won’t repeat it. Check the provider’s displayed balance.':
-    state==='unmatched'?'The usage panel and CLI must agree on the weekly reset and percentage.':
-    stale?'Refresh the usage panel to confirm your offer.':
+  const labels=claim?.status==='observed'?'Claude shows a new week. Spool works with it once its own reading says the same.':
+    claim?'Spool asked for the reset once and will not do it again. Look at the balance in Claude.':
+    state==='unmatched'?'The usage page and Claude Code show different numbers. Are both signed in to the same account?':
+    stale?'Check again to see if the offer still stands.':
     o?.weekly_expires_at&&remaining>0?access.redeemFree?
-    'Spool will check twice and use this reset at exhaustion or in the final 30 minutes if you have usage to restore.':
-    'Use your remaining allowance before resetting. Scheduled redemption is off.':
-    'Spool checks the weekly meter and the expiry shown on your account.'
+    'Spool uses it by itself once the week is used up, or in its last 30 minutes.':
+    'Use up the week first. Spool does not use the reset by itself.':
+    'Spool looks for free resets and bonuses on the usage page of Claude.'
   return <>
     <Failure error={error}/>
     <div className="benefit">
       <div className="benefitTop">
         <h2><ResourceName id="claude">Claude</ResourceName></h2>
-        <span className="subtle">{states[state]??'Check usage'}</span>
+        <span className="subtle" role="status">{states[state]??'Look in Claude'}</span>
         <span className="push"/>
         {data?.native&&<button className="btn" disabled={busy||!data.supported}
           onClick={()=>void load({op:'offers',refresh:true,openUsage:true})}>
           <RotateCw size={14} className={busy?'spin':''}/>{busy?'Reading…':'Check offers'}</button>}
       </div>
-      <div className="benefitStats">
-        <div><span><TicketCheck size={15}/>Weekly reset</span><strong>{claim?states[claim.status]:expires?remaining>0?duration(remaining)+' left':'Expired':'—'}</strong>
-          <small>{expires?absolute(expires):'No verified deadline'}</small></div>
+      {o&&<div className="benefitStats">
+        <div><span><TicketCheck size={15}/>Free reset</span><strong>{claim?'Used':expires?remaining>0?duration(remaining)+' left':'Has ended':'—'}</strong>
+          <small>{expires?absolute(expires):'None on offer'}</small></div>
         <div><span><Clock3 size={15}/>Usage bonus</span><strong>{bonus&&bonus>app.now&&!stale?'Up to 2×':'—'}</strong>
-          <small>{bonus?'Ends '+absolute(bonus):'No current bonus reading'}</small></div>
-        <div><span><CheckCircle2 size={15}/>Weekly usage</span><strong>{o&&!stale?(100-o.remaining_bps/100).toLocaleString()+'%':'—'}</strong>
-          <small>{o?'Panel checked '+elapsed(o.observed_at,app.now):'Waiting for Usage'}</small></div>
-      </div>
+          <small>{bonus?'Ends '+absolute(bonus):'None now'}</small></div>
+        <div><span><Gauge size={15}/>Left this week</span><strong>{stale?'—':percent(o.remaining_bps/100)}</strong>
+          <small>Read {elapsed(o.observed_at,app.now).toLowerCase()}</small></div>
+      </div>}
       <p>{labels}</p>
-      {o?.holiday_weekly&&<p>Weekly and five-hour usage reset together, including eligible Fable usage. API credits and Duet keep their own balances.</p>}
-      {!data?.native&&data&&<p>Use the Spool browser reader to sync the displayed offer. Free resets can be used in Claude Settings under Usage.</p>}
+      {o?.holiday_weekly&&<p>It starts the week and the five hours over, also for Fable. API credits and Duet stay as they are.</p>}
+      {!data?.native&&data&&<p>On this computer Spool’s Chrome extension reads the offer. You can use a free reset in the settings of Claude, under Usage.</p>}
       {data?.native&&<button className="link" onClick={()=>app.open({type:'access'})}>Offer settings <ArrowRight size={14}/></button>}
     </div>
   </>
 }
 
-function ResourceCatalog({app,onGrok}:Props&{onGrok?:()=>void}){
-  const {data,error,busy,load}=useReport<ProviderReport>(app,{op:'providers',refresh:false})
-  return <>
-    <Failure error={error}/>
-    <Providers data={data} snapshot={app.snapshot!} busy={busy} allIn={!!app.session?.access.allIn}
-      onRefresh={cloud=>void load({op:'providers',refresh:true,cloud})}
-      onWorker={id=>app.open({type:'agent',id})} onSettings={()=>app.open({type:'access'})} onGrok={onGrok} onCopy={app.copy}/>
-  </>
-}
 export function UsageView({app}:Props){
-  const [tab,setTab]=useState('Allowances')
-  const canRead=app.session?.access.trusted
-  const week=app.snapshot!.windows['claude-week']
-  // Custom profiles can map Grok to any observed window.
-  const mac=navigator.platform.toLowerCase().includes('mac')
-  const grok=mac&&
-    (!!app.session?.grokBinding||Object.values(app.snapshot!.windows).some(r=>r.kind==='observed'))
-  const choices=['Allowances','Catalogs',...(week?['Offers']:[]),...(grok?['Grok']:[]),...(mac?['Grants']:[])]
-  return <Usage app={app} show={tab==='Allowances'} showRefresh={tab!=='Grok'&&tab!=='Grants'}>
-    <div className="segmented" role="group" aria-label="Usage views">
+  const [chosen,setTab]=useState(app.query),{grok,grants}=readable(app)
+  const choices=['Allowances',...(app.snapshot!.windows['claude-week']?['Offers']:[]),...(grok?['Grok']:[]),...(grants?['Grants']:[])]
+  const tab=choices.includes(chosen)?chosen:'Allowances'
+  return <Usage app={app} show={tab==='Allowances'} showRefresh={tab==='Allowances'}>
+    {choices.length>1&&<div className="segmented" role="group" aria-label="Usage views">
       {choices.map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}
-    </div>
-    {tab!=='Allowances'&&!canRead?<NeedAccess app={app}/>:tab==='Catalogs'?
-      <ResourceCatalog app={app} onGrok={grok?()=>setTab('Grok'):undefined}/>:
-      tab==='Offers'?<Offers app={app}/>:tab==='Grok'&&grok?<GrokUsage app={app}/>:
-      tab==='Grants'&&mac?<GrantUsage app={app}/>:null}
-    {mac&&canRead&&(tab==='Offers'||tab==='Grok'||tab==='Grants')&&<MacAccess app={app}/>}
+    </div>}
+    {tab!=='Allowances'&&(app.session?.access.trusted?<>
+      {tab==='Offers'?<Offers app={app}/>:tab==='Grok'?<GrokUsage app={app}/>:<GrantUsage app={app}/>}
+      {mac&&<MacAccess app={app}/>}</>:<NeedAccess app={app}/>)}
   </Usage>
 }

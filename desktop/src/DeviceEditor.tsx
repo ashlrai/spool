@@ -73,20 +73,20 @@ export function DeviceEditor({app,initial,owner,stale,label,close,refresh}:Props
       <div className="modalTitle"><h2>{title}</h2>
         <IconButton icon={X} text="Close computer links" disabled={saving} run={dismissed}/></div>
       <div className="body">
-        {failed?<p role="alert" className="errorBox">Change unconfirmed. Close this review and check the current links before trying again.</p>:
-          invalid&&!saving&&<p role="alert" className="errorBox">Network activity changed or is unavailable. Close and reopen to review current links.</p>}
+        {failed?<p role="alert" className="errorBox">Spool does not know whether this was saved. Close this and look at the links before you try again.</p>:
+          invalid&&!saving&&<p role="alert" className="errorBox">Something changed meanwhile. Close this and open it again.</p>}
         {review?<div className="bsSummary">
-          <strong>{review.kind==='connected'?hostLabel:'Hosted session · '+review.owner}</strong>
-          {review.kind==='hosted'?<p>Platform · {platforms[review.platform]}. Other teammates can be linked after saving.</p>:
+          <strong>{review.kind==='connected'?hostLabel:'Hosted session · '+label(review.owner)}</strong>
+          {review.kind==='hosted'?<p>Platform · {platforms[review.platform]}. You can link others once it is saved.</p>:
             <>
-              {review.kind==='share'&&<p>This replaces the manual member list. The owner and automatic roster links remain.</p>}
-              <div><b>{review.kind==='share'?'Manual members':'Add links for'}</b>
-                <p>{review.agents.join(', ')||'None'}</p></div>
-              {prior.some(id=>!ids.includes(id))&&<div className="warn"><b>Remove manual links</b>
-                <p>{prior.filter(id=>!ids.includes(id)).join(', ')}</p></div>}
+              {review.kind==='share'&&<p>This replaces the members you linked before. The owner and those linked automatically stay.</p>}
+              <div><b>{review.kind==='share'?'Linked by you':'Add links for'}</b>
+                <p>{review.agents.map(label).join(', ')||'None'}</p></div>
+              {prior.some(id=>!ids.includes(id))&&<div className="warn"><b>Remove links for</b>
+                <p>{prior.filter(id=>!ids.includes(id)).map(label).join(', ')}</p></div>}
             </>}
         </div>:<>
-          {owner?<p>Hosted session · <strong>{owner}</strong>. Select the members who use this same computer.</p>:
+          {owner?<p>Hosted session · <strong>{label(owner)}</strong>. Who else uses this computer?</p>:
             <div className="segmented" role="group" aria-label="Computer type">
               <button aria-pressed={!hosted} onClick={()=>setHosted(false)}><Monitor size={15}/>Connected</button>
               <button aria-pressed={hosted} onClick={()=>setHosted(true)}><Cloud size={15}/>Hosted</button>
@@ -94,12 +94,12 @@ export function DeviceEditor({app,initial,owner,stale,label,close,refresh}:Props
           {hosted?<>
             <label className="field">Hosted session owner<select value={agent} onChange={e=>setAgent(e.target.value)}>
               <option value="">Choose a team member</option>
-              {owners.map(a=><option key={a.id} value={a.id}>{a.id} · {a.role}</option>)}
+              {owners.map(a=><option key={a.id} value={a.id}>{label(a.id)} · {a.role}</option>)}
             </select></label>
             <label className="field">Platform<select value={platform} onChange={e=>setPlatform(e.target.value as keyof typeof platforms)}>
               {Object.entries(platforms).map(([key,text])=><option key={key} value={key}>{text}</option>)}
             </select></label>
-            <p className="caption">Register a provider computer once under its owner. To add teammates to an existing computer, use Edit links. Grok Bot roster members share their account computer.</p>
+            <p className="caption">Add each hosted computer once, under its owner. To add others to it later, use “Edit links”. Grok Bots share the computer of their account.</p>
           </>:<>
             {!owner&&<label className="field">Computer<select value={host} onChange={e=>{setHost(e.target.value);setIds([]);setQuery('')}}>
               <option value="local">This computer</option>
@@ -123,7 +123,7 @@ export function DeviceEditor({app,initial,owner,stale,label,close,refresh}:Props
             </div>
           </>}
         </>}
-        <p className="caption">Reported access only. Spool saves team metadata locally. No computer is contacted, no permissions change and no worker slots are added.</p>
+        <p className="caption">This is only a note for your team. Spool contacts no computer, changes no permission and adds no agent.</p>
       </div>
       <div className="modalActions">
         <button className="btn" disabled={saving} onClick={()=>review&&!invalid&&!failed?setReview(null):dismissed()}>

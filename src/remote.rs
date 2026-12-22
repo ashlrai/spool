@@ -9,7 +9,7 @@ mod chat;
 mod http;
 
 use crate::{
-    Permissions, activity, compute, fleet, meter, overview,
+    Permissions, activity, compute, fleet, overview,
     queue::{self, improve},
     show::pick,
     spec::{self, Pool, identifier},
@@ -941,12 +941,11 @@ impl Server {
                 "expired",
                 "valid_until",
                 "error",
+                "reads",
             ],
         );
-        for (id, row) in &mut allowances {
+        for row in allowances.values_mut() {
             row["failed"] = json!(!row["error"].is_null());
-            // Whether Spool reads it, or waits until another program does.
-            row["reads"] = json!(meter::collected(&pool, id));
         }
         let hosts = fleet::machines(&pool);
         // Samples that cannot be read are missing, and the page still works.

@@ -46,7 +46,7 @@ const managers:Record<string,string>={
   'homebrew-formula':'Homebrew','homebrew-cask':'Homebrew Cask',npm:'npm',app:'Desktop app',
   native:'Native',system:'System',unknown:'Unknown manager',none:'',
 }
-const states:Record<string,string>={
+export const states:Record<string,string>={
   available:'Update ready',current:'Up to date',missing:'Not installed',running:'In use',
   manual:'Manual update',unknown:'Unknown',installed:'Installed',no_release:'No release',ready:'Registered',
 }
