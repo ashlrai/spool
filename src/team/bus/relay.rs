@@ -146,7 +146,12 @@ pub(super) fn run(
         let r = review(team, revision, source, agent)?;
         ensure!(
             r.expect == expected,
-            "relay changed, review this Slack reply again"
+            "{}",
+            if r.existing {
+                "this Slack reply was already relayed to this member under another approval"
+            } else {
+                "relay changed, review this Slack reply again"
+            }
         );
         receipt = json!({"id":r.id,"source":source,"root":r.root,"agent":agent,
             "state":if r.existing {"existing"} else {"queued"}});

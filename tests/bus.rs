@@ -310,6 +310,32 @@ fn relay_survives_a_clock_that_steps_back_after_the_reply_arrived() {
 }
 
 #[test]
+fn relay_says_when_an_outdated_approval_was_already_relayed() {
+    let s = Workspace::new();
+    let (scope, source) = s.relay_source();
+    let args = format!("bus --expect-pool {scope} relay --source {source} --agent qa");
+    let old = s.ok(&args)["expect"].as_str().unwrap().to_owned();
+    s.input(
+        "team send --from operator --to other --id unrelated",
+        json!({"text":"PRIVATE_ORDINARY"}),
+        true,
+    );
+    let new = s.ok(&args)["expect"].as_str().unwrap().to_owned();
+    assert_ne!(old, new);
+    assert_eq!(s.ok(&format!("{args} --expect {new}"))["state"], "queued");
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(s.0.path())
+        .args(format!("{args} --expect {old}").split_ascii_whitespace())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("already relayed"), "{stderr}");
+    assert_eq!(s.ok("team inbox --agent qa")["total"], 1);
+}
+
+#[test]
 fn relay_rejects_reserved_names_and_damaged_source_or_copy() {
     let s = Workspace::new();
     let (scope, source) = s.relay_source();
