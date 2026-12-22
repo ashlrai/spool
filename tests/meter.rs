@@ -35,6 +35,10 @@ if role == "collect":
     elif mode == "invalid":
         readings["account"]["remaining_bps"] = 0
         readings["day"]["remaining_bps"] = 10001
+    elif mode == "disabled":
+        readings["account"]["remaining_bps"] = 0
+        del readings["day"]
+        sample["disabled_windows"] = ["day"]
     elif mode == "malformed":
         print('{"version":"PRIVATE_PAYLOAD"}')
         sys.exit(0)
@@ -681,4 +685,19 @@ print(json.dumps(dict(version=1, observed_at=at,
     let usage = f.usage();
     assert_eq!(usage["windows"]["late"]["error"], "collector unavailable");
     assert_eq!(usage["windows"]["fast"]["remaining"], 5);
+}
+
+#[test]
+fn disabled_collector_window_supersedes_an_older_passive_failure() {
+    let f = Fixture::new();
+    let failure = json!({"version":1,"observed_at":now() - 5,"windows":["day"]});
+    f.cli(UNAVAILABLE, &failure.to_string(), 0);
+    f.mode("disabled");
+    let refreshed = f.cli(&["usage", "--refresh"], "", 0);
+    assert_eq!(refreshed["status"], "ok");
+    assert_eq!(refreshed["collectors"], json!({"provider":true}));
+    assert!(refreshed["windows"]["account"]["observed_at"].is_u64());
+    assert_eq!(refreshed["windows"]["account"]["error"], Value::Null);
+    assert_eq!(refreshed["windows"]["account"]["remaining"], 0);
+    assert_eq!(refreshed["windows"]["day"]["remaining"], 0);
 }
