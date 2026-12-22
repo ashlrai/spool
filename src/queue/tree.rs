@@ -148,22 +148,28 @@ impl Tree {
             .map(|c| Ok((patch(c)?.stdout, c.to_owned())))
             .collect::<Result<Vec<_>>>()?;
         let (mut last, mut lost) = (base.to_owned(), vec![]);
+        let mut made: Vec<Option<String>> = vec![];
         // Where a check failed before, one change can repair it and the next
         // one break it again. Together that would not show.
         let alone = !self.strict && !self.failing(base, &[])?.is_empty();
         while !own.is_empty() {
             let most = if alone { 1 } else { own.len() };
-            let made = self.stack(&last, &own[..most])?;
+            // Those before one that was taken out are still good.
+            let on = made.iter().flatten().next_back().unwrap_or(&last).clone();
+            made.extend(self.stack(&on, &own[made.len()..most])?);
             match self.trial(&last, &made)? {
                 Trial::Passed => {
-                    for ((_, change), made) in own.drain(..most).zip(made) {
+                    for ((_, change), made) in own.drain(..most).zip(made.drain(..)) {
                         match made {
                             Some(commit) => last = commit,
                             None => lost.push(change),
                         }
                     }
                 }
-                Trial::Broke(index, _) => lost.push(own.remove(index).1),
+                Trial::Broke(index, _) => {
+                    made.truncate(index);
+                    lost.push(own.remove(index).1);
+                }
                 Trial::Unsound(failing) => bail!(
                     "the project's latest commits fail its own checks: {}",
                     failing.join(", ")

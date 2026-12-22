@@ -424,7 +424,8 @@ fn four_wait(whole: &str) -> Factory {
     fs::write(app.join("whole.py"), whole + &count("passed")).unwrap();
     fs::write(app.join("other.py"), count("others")).unwrap();
     let mut plan: Value = serde_json::from_str(CHECKS).unwrap();
-    plan["groups"][0]["fix"] = json!(["sh", "-c", "touch litter"]);
+    let fix = format!("touch litter; printf x >> {:?}", f.root().join("tidied"));
+    plan["groups"][0]["fix"] = json!(["sh", "-c", fix]);
     let other = json!({"id":"other","run":["python3","-B","other.py"],"needs":["*.py"]});
     plan["groups"].as_array_mut().unwrap().push(other);
     fs::write(app.join("checks.json"), plan.to_string()).unwrap();
@@ -558,6 +559,7 @@ fn four_meet(theirs: &str, whole: &str) -> Factory {
     fs::write(f.root().join("app/whole.py"), whole.to_owned() + &count).unwrap();
     f.commit("By somebody else");
     f.counted("passed");
+    f.counted("tidied");
     f.pass();
     f
 }
@@ -565,10 +567,11 @@ fn four_meet(theirs: &str, whole: &str) -> Factory {
 #[test]
 fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
     let theirs = "def value():\n    return 0 * 7\n";
-    for (whole, lost, runs) in [
-        ("import a, b, c, d", "a", 1),
+    for (whole, lost, runs, tidied) in [
+        ("import a, b, c, d", "a", 1, 3),
         // Together they fail. One is found, and the others pass without it.
-        ("import a, b, c, d\nassert c.value() == 0", "ac", 2),
+        // Only the change after it is put in order again, not the one before.
+        ("import a, b, c, d\nassert c.value() == 0", "ac", 2, 4),
     ] {
         let f = four_meet(theirs, whole);
         assert_eq!(f.git(&["show", "spool/improve:a.py"]), theirs.trim());
@@ -578,7 +581,7 @@ fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
         }
         let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
         assert_eq!(said.matches("Left-out: ").count(), lost.len(), "{said}");
-        assert_eq!(f.counted("passed"), runs);
+        assert_eq!((f.counted("passed"), f.counted("tidied")), (runs, tidied));
     }
 }
 
