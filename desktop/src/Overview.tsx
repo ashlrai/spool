@@ -65,19 +65,21 @@ export function Home({app,panels,customize}:{app:App;panels:Panel[];customize:()
 }
 
 function JobList({app,jobs,changes=false}:{app:App;jobs:Job[];changes?:boolean}){
+  const [limit,setLimit]=useState(50)
   if(!jobs.length)return <Empty icon={changes?FileDiff:ListTodo} title={app.query?'No matches':changes?'No verified changes here':'No jobs here'}
     body={app.query?'Try another job ID, writer or status.':changes?'A patch appears after an independent check passes.':'Submit a mission or try a community challenge.'}>
     {!app.query&&<button className="btn" onClick={()=>app.open({type:'add'})}><Plus size={15}/>New job</button>}
   </Empty>
-  return <div className="tableWrap"><table className="jobs">
+  return <><div className="tableWrap"><table className="jobs">
     <thead><tr><th>Job</th><th>{changes?'Evidence':'Status'}</th><th>Writer</th><th>Units</th><th>Updated</th><th/></tr></thead>
-    <tbody>{jobs.map(j=><tr key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id,diff:changes})}}>
+    <tbody>{jobs.slice(0,limit).map(j=><tr key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id,diff:changes})}}>
       <td><button className="rowButton" title={j.id}>{jobName(j.id)}</button>
         {!!j.notes&&<span className="noteCount" title={j.notes+(j.notes===1?' note':' notes')+' to its agents'}><MessageSquareText size={12}/>{j.notes}</span>}</td>
       <td>{changes?<span className="inlineName good"><CircleCheck size={15}/>{j.evidence_recorded?'Recorded':'Verified'}</span>:<Status state={j.status}/>}</td>
       <td>{j.calling?<WorkerNames ids={j.calling.workers}/>:<WorkerLabel id={j.writer}/>}</td><td className="number">{j.units}</td><td title={absolute(j.updated_at)}>{elapsed(j.updated_at,app.now)}</td>
       <td>{changes?<FileCode2 size={16}/>:<ChevronRight size={14}/>}</td>
     </tr>)}</tbody></table></div>
+    {jobs.length>limit&&<button className="btn" onClick={()=>setLimit(limit+50)}>Show {Math.min(jobs.length-limit,50)} more</button>}</>
 }
 
 function Timeline({s,now}:{s:Snapshot;now:number}){
@@ -127,7 +129,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
     </div>
     <div className="between"><span className="secondary">{rangeCount(filtered.length,changes?'patch':'job').replace('patchs','patches')}</span>
       <label className="inlineCheck"><input type="checkbox" checked={previous} onChange={e=>setPrevious(e.target.checked)}/>Include previous revisions</label></div>
-    <JobList app={app} jobs={filtered} changes={changes}/>
+    <JobList key={filter+app.query} app={app} jobs={filtered} changes={changes}/>
   </div>
 }
 
