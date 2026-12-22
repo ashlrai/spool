@@ -342,7 +342,7 @@ impl Queue<'_> {
         if let Some(stage) = staged {
             let dir = run_dir(self.state, &old.run)?;
             ensure!(!dir.try_exists()?, "run directory already exists");
-            fs::rename(stage.path(), &dir)?;
+            rename(stage.path(), &dir)?;
             sync_directory(dir.parent().unwrap())?;
         }
         if current.status != new.status

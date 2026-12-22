@@ -777,9 +777,7 @@ fn rewrite(file: &Path, text: &str) -> Result<()> {
     let mut new = tempfile::NamedTempFile::new_in(file.parent().unwrap())?;
     new.write_all(text.as_bytes())?;
     fs::set_permissions(new.path(), fs::metadata(&file)?.permissions())?;
-    sync_file(new.as_file())?;
-    new.persist(&file)?;
-    Ok(())
+    replace(new, &file)
 }
 
 fn import(file: &Path, clean: bool) -> Result<Value> {

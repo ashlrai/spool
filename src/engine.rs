@@ -1207,7 +1207,7 @@ impl Engine<'_> {
                 if dest.try_exists()? {
                     ensure!(tree_hash(&dest)? == sha, "candidate drift");
                 } else {
-                    fs::rename(staged.path(), dest)?;
+                    rename(staged.path(), &dest)?;
                 }
                 rec.candidate_sha256 = Some(sha.clone());
                 rec.status = "verified".into();

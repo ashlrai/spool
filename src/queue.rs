@@ -859,7 +859,7 @@ impl Queue<'_> {
             recovery_recorded: None,
         };
         save(&stage.path().join("receipt.json"), &e)?;
-        fs::rename(stage.path(), self.path(&id))?;
+        rename(stage.path(), &self.path(&id))?;
         sync_directory(&self.dir.join("jobs"))?;
         let mut result = serde_json::to_value(e)?;
         result["duplicate"] = json!(false);

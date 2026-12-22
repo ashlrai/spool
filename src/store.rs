@@ -39,14 +39,35 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let raw = serde_json::to_vec_pretty(value)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     std::io::Write::write_all(&mut temp, &raw)?;
-    sync_file(temp.as_file())?;
-    let persisted = temp.persist(path)?;
-    // Windows FlushFileBuffers requires a writable file handle. Flush again
-    // after the temporary attribute has been removed and the file renamed.
-    #[cfg(windows)]
-    sync_file(&persisted)?;
-    drop(persisted);
+    replace(temp, path)?;
     sync_directory(dir)
+}
+
+/// Put a finished file in the place of an older one.
+pub(crate) fn replace(new: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    // Windows does not flush a file that is still marked as temporary.
+    let (file, new) = new.keep()?;
+    let done = sync_file(&file).and_then(|()| Ok(rename(&new, path)?));
+    if done.is_err() {
+        let _ = fs::remove_file(new);
+    }
+    done
+}
+
+/// Windows moves nothing that somebody has open, which can be another Spool
+/// or a virus scanner that looks at every new file. Both are soon done.
+pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut left = if cfg!(windows) { 300 } else { 0 };
+    loop {
+        let done = fs::rename(from, to);
+        // Access denied, or in use.
+        let busy = |e: &std::io::Error| matches!(e.raw_os_error(), Some(5 | 32));
+        if left == 0 || !done.as_ref().is_err_and(busy) {
+            return done;
+        }
+        left -= 1;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// Only a power failure can lose what is not flushed yet. A development build
@@ -591,6 +612,31 @@ pub fn settle(state: &Path, id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::quota::Window;
+
+    #[test]
+    fn what_someone_looks_at_for_a_moment_can_still_be_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let [file, folder] = ["state.json", "folder"].map(|n| dir.path().join(n));
+        save(&file, &0).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inside"), "").unwrap();
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
+        let open = [&file, &folder.join("inside")].map(|p| options.open(p).unwrap());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                drop(open);
+            });
+            save(&file, &1).unwrap();
+            rename(&folder, &dir.path().join("moved")).unwrap();
+        });
+        assert_eq!(read::<u8>(&file).unwrap(), 1);
+        assert!(dir.path().join("moved/inside").exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
 
     #[test]
     fn nested_candidate_paths_use_mission_separators() -> Result<()> {

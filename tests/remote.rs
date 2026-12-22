@@ -667,7 +667,10 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     assert!(answer.starts_with("Two jobs are ready."), "{answer}");
     assert!(answer.ends_with("Send “run” to do that."), "{answer}");
     let turn = factory.json(&["activity"])["runs"][0]["run"].clone();
-    let turn = factory.root().join(".spool/runs").join(turn.as_str().unwrap());
+    let turn = factory
+        .root()
+        .join(".spool/runs")
+        .join(turn.as_str().unwrap());
     let asked = fs::read_to_string(turn.join("lead.json")).unwrap();
     assert!(asked.contains("the rest on GitHub now?"), "{asked}");
 
