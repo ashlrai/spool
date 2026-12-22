@@ -255,6 +255,17 @@ time.sleep(10)
         self.reject({}, *AGY, "--fetch", "--timeout", "1")
         self.assertFalse(Path((home / "called").read_text()).exists())
 
+    def test_fetch_timeout_says_what_happened_and_what_to_do(self):
+        self.fake_cli("agy", "time.sleep(10)")
+        result = self.invoke({}, *AGY, "--fetch", "--timeout", "1")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(
+            result.stderr.strip(),
+            b"No observation. The CLI did not answer before the deadline. Check that it is "
+            b"online and signed in, then retry with --timeout up to 15.",
+        )
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
