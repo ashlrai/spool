@@ -577,6 +577,34 @@ fn a_held_update_is_checked_once_in_each_maintenance_pass() {
     assert_eq!(repaired, (json!("observed"), 4));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_held_update_says_what_releases_it() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let page = json!({"version":1,"observed_at":now,"platform":"linux","tools":{"claude":{
+        "current":"1.9.0","available":"1.9.0","manager":"npm","state":"failed","detail":"checked"}}});
+    serve_changelog(f.root(), &page.to_string());
+    let apply = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .args(["upkeep", "apply", "--tool", "claude"])
+            .args(["--expect-current", "1.9.0", "--expect-available", "1.10.0"])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        serde_json::from_slice::<Value>(&out.stdout).expect(&err)
+    };
+    assert_eq!(apply()["status"], "failed");
+    let held = apply();
+    assert_eq!(held["status"], "held", "{held}");
+    let next = held["next"].as_str().unwrap_or_default();
+    for part in ["claude to 1.10.0", "newer one on local by hand"] {
+        assert!(next.contains(part), "{held}");
+    }
+}
+
 #[test]
 fn a_worker_that_hides_its_model_server_is_named() {
     let f = Factory::new();
