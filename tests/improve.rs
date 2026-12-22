@@ -1146,6 +1146,25 @@ fn a_conflicting_pull_request_fetches_the_remote_target_branch() {
     assert_eq!(f.git(&["show", "spool/improve:code_.py"]), theirs.trim());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_delivery_to_a_missing_branch_says_which_setting_names_it() {
+    let f = on_github();
+    f.git(&["-C", "../hub.git", "branch", "-m", "main", "trunk"]);
+    f.program(json!({"ship":{"every_minutes":0}}));
+    let done = f.pass();
+    let why = done["delivery"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("origin has no branch main. Set `into` in `ship`"),
+        "{why}"
+    );
+
+    // Doing what it says is enough.
+    f.program(json!({"ship":{"every_minutes":0,"into":"trunk"}}));
+    let done = f.round();
+    assert_eq!(done["delivery"]["stage"], "checking", "{done}");
+}
+
 #[test]
 fn a_failed_delivery_keeps_the_loop_from_resting() {
     let f = Factory::new();
