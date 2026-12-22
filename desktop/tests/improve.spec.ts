@@ -189,8 +189,10 @@ test('a long record starts with the newest, and says what is under way and what 
   git(tree,'update-ref','refs/remotes/origin/main','HEAD')
   made('Waits');made('Waits too')
   const last=execFileSync('git',['rev-parse','HEAD~2'],{cwd:tree,encoding:'utf8'}).trim()
-  // Eleven, one every five hours, so more than two days.
-  const log=Array.from({length:11},(_,n)=>({job:'improve-main-mean-'+n,area:'mean',angle:'defect',at:1700000000+n*18000,state:'landed',title:'Change '+n,by:'ann',judged_by:'bob'}))
+  // Eleven, one every five hours, so more than two days. A bar is a day where
+  // the reader is, so they start at one in the morning there.
+  const start=new Date(2023,10,14,1).getTime()/1000
+  const log=Array.from({length:11},(_,n)=>({job:'improve-main-mean-'+n,area:'mean',angle:'defect',at:start+n*18000,state:'landed',title:'Change '+n,by:'ann',judged_by:'bob'}))
   const open=[['writing','mean'],['writing','spare'],['judging','parse'],['landing','print']].map(([state,area],n)=>({job:'improve-main-'+area+'-'+(20+n),area,angle:'defect',at:1700300000,state}))
   writeFileSync(join(tree,'..','progress.json'),JSON.stringify({serial:30,granted:3,areas:{},log:[...log,...open],sound:'',
     delivery:{stage:'idle',at:1700000000,commit:last,asked:0,merged:1,last:[last,1700000000],there:'refs/remotes/origin/main'},
