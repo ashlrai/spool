@@ -339,7 +339,8 @@ impl Usage {
         if let Some(counter) = prior {
             ensure!(
                 counter.window.clock() == window.clock(),
-                "window {id} schedule changed"
+                "window {id} schedule changed; restore {} in the pool to keep its usage",
+                json!(counter.window)
             );
             ensure!(
                 counter.last_at <= at,

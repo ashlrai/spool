@@ -258,6 +258,23 @@ fn a_reading_after_the_reset_accepts_a_changed_observed_limit() {
 }
 
 #[test]
+fn a_changed_schedule_reports_the_recorded_window_to_restore() {
+    let mut f = Fleet::new();
+    f.cli(&["observe"]);
+    f.pool["windows"]["short"]["max_age_seconds"] = json!(600);
+    let changed = f.cli(&["usage"]);
+    let error = changed["windows"]["short"]["error"].as_str().unwrap();
+    let (_, rest) = error.split_once("restore ").unwrap();
+    let (recorded, _) = rest.split_once(" in the pool").unwrap();
+    f.pool["windows"]["short"] = serde_json::from_str(recorded).unwrap();
+    let restored = f.cli(&["usage"]);
+    let short = &restored["windows"]["short"];
+    assert_eq!(short["error"], Value::Null);
+    assert_eq!(short["max_age_seconds"], 300);
+    assert_eq!(short["remaining"], 40);
+}
+
+#[test]
 fn missing_observations_have_no_usable_deadline_even_with_a_hard_expiry() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
