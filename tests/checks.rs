@@ -344,6 +344,21 @@ fn what_a_check_did_to_its_files_is_undone_in_a_kept_folder() {
 }
 
 #[test]
+fn an_edit_as_old_as_the_list_of_a_kept_folder_is_undone_too() {
+    // As if it was written in the very moment the list was.
+    let run = "grep -q 1 a && echo 22 > a && touch -r ../0.json a";
+    let repo = Repo::new(
+        json!([{"id":"b","run":["sh","-c",run],"needs":["a"],"keep":["out"]}]),
+        &[("a", "1\n")],
+    );
+    for _ in 0..2 {
+        let (ok, said) = repo.check(&["--all"]);
+        assert!(ok && said["ran"] == 1, "{said}");
+        assert_eq!(said["unsteady"], json!([]));
+    }
+}
+
+#[test]
 fn groups_can_be_picked_and_kept_to_one_system() {
     let group = |id, on: &str| json!({"id":id,"run":["true"],"needs":["a"],"on":[on]});
     let here = std::env::consts::OS;

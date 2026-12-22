@@ -17,7 +17,7 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 mod draft;
@@ -634,6 +634,14 @@ fn weight(dir: &Path) -> u64 {
         .sum()
 }
 
+/// When a file was last written, and its size. Nothing if it is not there.
+type Stamp = Option<(SystemTime, u64)>;
+
+fn stamp(at: &Path) -> Stamp {
+    let about = at.symlink_metadata().ok()?;
+    Some((about.modified().ok()?, about.len()))
+}
+
 /// A folder kept between runs, for a group that builds something first.
 pub(crate) struct Kept {
     pub(crate) dir: PathBuf,
@@ -665,13 +673,12 @@ impl Kept {
             }
             fs::create_dir_all(&dir)?;
             // Without a list that can be read, it is laid out again from nothing.
-            let mut was: Files = read(&list).unwrap_or_default();
+            let (mut was, laid): (Files, Map<Stamp>) = read(&list).unwrap_or_default();
             // So is a file that a check changed or took away since.
-            let laid = list.metadata().and_then(|m| m.modified()).ok();
             was.retain(|path, _| {
-                let at = dir.join(path).symlink_metadata();
-                let at = at.and_then(|m| m.modified()).ok();
-                keep.iter().any(|k| Path::new(path).starts_with(k)) || at.is_some() && at <= laid
+                let at = stamp(&dir.join(path));
+                keep.iter().any(|k| Path::new(path).starts_with(k))
+                    || at.is_some() && laid.get(path) == Some(&at)
             });
             Self::clear(&dir, Path::new(""), &was, keep)?;
             return Ok(Self {
@@ -730,7 +737,9 @@ impl Kept {
             now.insert(path.clone(), (format!("own-{}", hash(body)?), mode));
         }
         source.lay(&self.dir, &self.was, &now, own)?;
-        save(&self.list, &now)?;
+        let stamps = now.keys().map(|p| (p, stamp(&self.dir.join(p))));
+        let laid: BTreeMap<_, _> = stamps.collect();
+        save(&self.list, &(&now, laid))?;
         self.was = now;
         Ok(())
     }
