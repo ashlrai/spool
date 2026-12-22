@@ -166,6 +166,20 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(row["pressure"], "unknown")
         self.assertEqual(row["memory_pressure"], "normal")
 
+    def test_a_late_wake_up_on_a_saturated_machine_still_reports_pressure(self):
+        def read(seconds):
+            host = Fixture()
+            host.readings = iter([((100, 100), 1024, 2048), ((198, 102), 2048, 4096)])
+            return sample(host, seconds)
+        row = read(0.8)
+        self.assertEqual(row["cpu_busy_bps"], 9800)
+        self.assertEqual(row["swap_in_bytes_per_sec"], 1280)
+        self.assertEqual(row["swap_out_bytes_per_sec"], 2560)
+        self.assertEqual(row["pressure"], "elevated")
+        stale = read(2.5)
+        self.assertIsNone(stale["cpu_busy_bps"])
+        self.assertEqual(stale["pressure"], "unknown")
+
     def test_linux_guest_time_is_not_counted_twice_and_affinity_selects_only_matching_cores(self):
         ticks = ("cpu  60 10 20 90 20 10 5 5 55 5\n"
                  "cpu0 50 10 10 50 0 0 0 0 40 5\n"
