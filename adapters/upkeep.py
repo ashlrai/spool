@@ -172,6 +172,7 @@ def public(host, path):
                 break
             raw.extend(chunk)
         require(len(raw) <= LIMIT, "release_unavailable")
+        require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
         return bytes(raw)
     finally:
         conn.close()

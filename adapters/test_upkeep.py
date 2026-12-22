@@ -130,6 +130,15 @@ class UpkeepTests(unittest.TestCase):
             actual = u.release(self.claude, "stable", self.root)
             self.assertEqual(actual, "2.1.346")
 
+    def test_public_refuses_body_closed_before_content_length(self):
+        with patch.object(u.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.length = 7
+            response.read.side_effect = [b"2.1.34", b""]
+            with self.assertRaises(u.Refusal):
+                u.public("downloads.claude.ai", "/claude-code-releases/stable")
+
     def test_grok_validates_local_identity_channel_and_native_version(self):
         row = {
             "installer": "internal",
