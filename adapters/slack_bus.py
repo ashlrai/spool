@@ -218,7 +218,9 @@ def proof(packet, row, reply=False):
     check(re.fullmatch(STAMP, stamp))
     thread = None
     if reply:
-        thread = packet["external_id"]
+        thread = packet.get("thread")
+        if thread is None:
+            thread = packet["external_id"]
         check(row.get("thread_ts") == thread and stamp != thread)
     else:
         thread = packet.get("thread")
@@ -292,13 +294,19 @@ def stamp(value):
 def receive(local, token, msg, after=None, replay=False):
     packet = local.call("thread", msg)
     root = packet["external_id"]
+    thread = packet.get("thread")
+    if thread is None:
+        thread = root
     page_key = packet.get("page_sha256")
     check(isinstance(page_key, str) and re.fullmatch(SCOPE, page_key) and "after" in packet)
     replay = replay or after is not None
     if not replay:
         after = packet["after"]
     boundary = stamp(root)
-    args = {"ts": root, "channel": packet["target"], "limit": 15}
+    check(stamp(thread) <= boundary)
+    args = {"ts": thread, "channel": packet["target"], "limit": 15}
+    if thread != root:
+        args.update(oldest=root, inclusive="false")
     if after is not None:
         check(stamp(after) > boundary)
         boundary = stamp(after)
@@ -310,9 +318,9 @@ def receive(local, token, msg, after=None, replay=False):
     receipts = []
     for index, row in enumerate(rows):
         check(isinstance(row, dict))
-        if row.get("ts") == root:
+        if row.get("ts") == thread:
             check(index == 0 and not row.get("edited")
-                  and row.get("thread_ts") in (None, root))
+                  and row.get("thread_ts") in (None, thread))
             continue
         item = proof(packet, row, True)
         current = stamp(item["external_id"])
