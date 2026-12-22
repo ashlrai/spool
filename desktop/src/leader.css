@@ -5,10 +5,8 @@
 .leaderTitle>svg{color:var(--brand)}
 .leaderTitle .iconButton{width:28px}
 .thread{display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;gap:21px;min-height:80px;flex:1;padding:20px 19px 8px;overflow-wrap:anywhere}
-.digest,.turn{display:flex;flex-direction:column;align-items:flex-start;gap:9px;line-height:1.55}
-.digest>strong{margin-top:4px;font-size:15px;font-weight:580}
-.digest p{font-size:13px;line-height:1.5;color:var(--text)}
-.digest p+p{margin-top:-3px}
+.thread .empty{margin:auto;padding:0 12px;border:0;background:none}
+.turn{display:flex;flex-direction:column;align-items:flex-start;gap:9px;line-height:1.55}
 .speaker,.thinking,.turnMeta{display:flex;align-items:center;gap:7px;color:var(--soft);font-size:12px}
 .speaker b{font-size:12.5px}
 .speaker small{font-size:11px}
@@ -30,6 +28,7 @@
 .suggestions button{text-align:left;border-radius:9px;min-height:27px;padding:5px 10px}
 .composer{display:flex;flex-direction:column;gap:4px;background:var(--paper);border:1px solid var(--edge);border-radius:14px;
   padding:5px 9px 8px;box-shadow:0 1px 6px #27345509,0 2px 2px #12234705}
+.composer:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px var(--tint)}
 .composer textarea,.composer textarea:focus{background:transparent;display:block;width:100%;padding:8px 4px 4px;resize:vertical;min-height:67px;max-height:22vh;
   font-size:13px;line-height:1.5;box-shadow:none;outline:none;border:none}
 .composer .routeButton{font-size:12px;gap:6px;min-width:0;max-width:75%;padding:6px}
@@ -38,8 +37,11 @@
 .routeButton span:not(.workerMark){color:var(--soft);font-size:11px}
 .composer .send{width:30px;height:30px;border-radius:9px}
 .composer .send:disabled{opacity:1;color:var(--quiet);background:var(--hover);border-color:transparent;box-shadow:none}
-.disclosure{display:flex;align-items:baseline;gap:7px;line-height:1.45;padding:0 3px;font-size:11px}
-.disclosure .dot{width:5px;height:5px;position:relative;top:-1px}
+.disclosure{line-height:1.45;padding:0 3px;font-size:11px;color:var(--soft)}
+.disclosure summary{list-style:none;cursor:pointer}
+.disclosure summary::-webkit-details-marker{display:none}
+.disclosure p{margin-top:6px;font-size:inherit}
+.disclosure .link{display:inline;font-size:inherit}
 @media(max-width:1139px){.shell .leader{position:fixed;right:0;top:0;bottom:0;width:min(362px,96vw);box-shadow:-12px 0 30px #15192912;z-index:6}
  .shell .panelBackdrop{display:block;position:fixed;inset:0;background:#16223d38;border-radius:0;z-index:5}}
 @media(max-height:690px){.composeArea .suggestions{display:none}}

@@ -1,5 +1,6 @@
 import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon } from 'lucide-react'
 import { agentColor, jobState, pretty, workerName, workerState } from './model'
 import type { Snapshot } from './types'
@@ -59,6 +60,19 @@ export function State({s,id}:{s:Snapshot;id:string}){
 }
 export function Mark({size=26}:{size?:number}){
   return <img src="/spool.svg" alt="" width={size} height={size}/>
+}
+/** How much of a long list to show, and the button for more, right after the list.
+ * It starts over when `of` changes, such as a filter. */
+export function useMore(first:number,step=first,of=''){
+  const [at,setAt]=useState({of,shown:first}), shown=at.of===of?at.shown:first
+  const more=(total:number)=>total>shown&&<button type="button" className="btn more" onClick={e=>{
+    const list=e.currentTarget.previousElementSibling, rows=(list?.querySelector('tbody')??list)?.children, inside='button,summary,a'
+    flushSync(()=>setAt({of,shown:shown+step}))
+    // The button may be gone now, so a keyboard goes on at the first new row.
+    const row=rows?.[shown] as HTMLElement|undefined
+    ;(row?.matches(inside)?row:row?.querySelector<HTMLElement>(inside))?.focus()
+  }}>Show {Math.min(total-shown,step)} more</button>
+  return [shown,more] as const
 }
 export function Spin({text}:{text:string}){
   return <div className="loading" role="status"><LoaderCircle size={20} className="spin"/>{text}</div>

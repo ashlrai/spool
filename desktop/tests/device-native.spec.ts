@@ -40,7 +40,7 @@ test('trusted operator reviews local, hosted and shared computer claims without 
   const directory=page.getByRole('complementary',{name:'Network directory'})
   const dialog=page.getByRole('dialog')
   const member=(id:string)=>dialog.getByRole('checkbox',{name:'Link '+id,exact:true})
-  await expect(directory).toContainText('No device claims')
+  await expect(directory).toContainText('No computer is linked yet')
   await button('Link computer').click()
   await expect(button('Review links')).toBeDisabled()
   await member('local').check()

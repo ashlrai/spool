@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { Brand, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty, soloWriters, targetLabel, targetReady, workerName } from './model'
-import { Dot, Empty, IconButton, Spin, openDialog } from './ui'
+import { Dot, Empty, IconButton, Spin, openDialog, useMore } from './ui'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import { useReport } from './useReport'
@@ -66,7 +66,8 @@ async function readEntry(app:App,pool:string,kind:'message'|'memory',id:string,l
 
 type TeamProps={app:App; thread?:InboxThread; back:(target?:InboxThread)=>void}
 export function Team({app,thread,back}:TeamProps){
-  if(!app.session?.access.trusted)return <Empty title="Inspect a trusted pool" body="Review this factory to manage local team memory."/>
+  if(!app.session?.access.trusted)return <Empty icon={Users} title="Not trusted yet" body="Review the access of this factory to see what its team knows and writes.">
+    <button className="btn" onClick={()=>app.open({type:'access'})}>Review access</button></Empty>
   return <TeamView key={JSON.stringify([app.session.token,app.snapshot?.pool_sha256])} app={app} thread={thread} back={back}/>
 }
 
@@ -81,7 +82,7 @@ function TeamView({app,thread,back}:TeamProps){
   const [page,setPage]=useState<Page>(thread?'mail':'memory')
   const [query,setQuery]=useState('')
   const [filter,setFilter]=useState(thread?'thread':'all')
-  const [limit,setLimit]=useState(40)
+  const [shown,more]=useMore(40,40,page+filter+query)
   const [panel,setPanel]=useState<Panel|null>(null)
   const [client,setClient]=useState(false)
   const [review,setReview]=useState(false)
@@ -106,6 +107,7 @@ function TeamView({app,thread,back}:TeamProps){
     (filter==='all'||(filter==='thread'&&inThread(m))||(filter==='inbox'&&m.to===operator)||(filter==='sent'&&m.from===operator)||(filter==='pending'&&pending(m))))
     .sort((a,b)=>b.at-a.at)
   const agents=report.agents.filter(a=>match(a.id,a.role,a.provider,a.parent,a.worker,a.channel))
+  const kind=page==='memory'?'memories':page==='mail'?'messages':'members'
   const total=page==='memory'?memories.length:page==='mail'?mail.length:agents.length
   const disabled=working||busy
   const roster=report.roster
@@ -113,7 +115,7 @@ function TeamView({app,thread,back}:TeamProps){
   const canWrite=report.share_all&&report.agents.some(a=>a.id!==operator)
   const work=page==='mail'&&filter!=='thread'&&report.share_all?workOptions(app,report,members):[]
   function change(view:Page,folder='all'){
-    setPage(view);setQuery('');setFilter(folder);setLimit(40);setIssue('');setNotice('')
+    setPage(view);setQuery('');setFilter(folder);setIssue('');setNotice('')
   }
   function show(next:Panel|null){setPanel(next);setIssue('');setNotice('');setSavedThread(undefined)}
 
@@ -164,14 +166,14 @@ function TeamView({app,thread,back}:TeamProps){
     {error&&<div role="alert" className="errorBox">Team refresh failed. Showing previous metadata.</div>}
     {!report.enabled?<div className="tmSetup">
       <span className="tmSymbol"><BookOpen size={23}/></span>
-      <h2>Give agents a shared record</h2>
-      <p>Keep project decisions and handoffs with this factory. Choose who can read project memories.</p>
+      <h2>Give your agents a shared memory</h2>
+      <p>Notes for whoever works on the project next, such as a decision and its reason. You choose who may read them.</p>
       <fieldset disabled={working}>
-        <legend>Memory access</legend>
+        <legend>Who may read them</legend>
         <label><input type="radio" name="tmScope" checked={!share} onChange={()=>setShare(false)}/>
-          <span><b>Local only</b><small>Keep memories out of provider requests and agent bridges.</small></span></label>
+          <span><b>Local only</b><small>You alone. No agent gets them.</small></span></label>
         <label><input type="radio" name="tmScope" checked={share} onChange={()=>setShare(true)}/>
-          <span><b>All connected workers</b><small>Every team member can read project memories. Shared text may enter provider requests.</small></span></label>
+          <span><b>All connected workers</b><small>Every agent of the team, and through it the provider of its model.</small></span></label>
       </fieldset>
       <button className="btn primary" disabled={disabled} onClick={()=>void save({op:'teamInit',shareAll:share},'Team initialized.')}>
         <Plus size={15}/>Initialize team</button>
@@ -181,7 +183,7 @@ function TeamView({app,thread,back}:TeamProps){
       <div className="tmHeader">
         <span className="tmSymbol">{report.share_all?<Users size={20}/>:<LockKeyhole size={19}/>}</span>
         <div><h2>{report.share_all?'Shared with all workers':'Local memories'}</h2>
-          <p className="caption">{report.share_all?'All team members can read project memories.':'Memories stay outside provider requests and agent bridges.'}</p>
+          <p className="caption">{report.share_all?'Every member can read them, and through it the provider of its model.':'You alone can read them. No agent gets them.'}</p>
         </div>
         <div className="push"/>
         {inbox>0&&<button className="tmPending" onClick={()=>change('mail','inbox')}><Inbox size={15}/>{inbox} for you</button>}
@@ -217,10 +219,10 @@ function TeamView({app,thread,back}:TeamProps){
       {page==='proposals'?report.share_all&&!error&&<ProposalView app={app} team={report}/>:<>
       <div className="tmControls">
         <div className="search"><Search size={15}/>
-          <input value={query} aria-label="Search team metadata" placeholder="Search metadata" onChange={e=>{setQuery(e.target.value);setLimit(40)}}/>
-          {query&&<IconButton icon={X} text="Clear metadata search" run={()=>setQuery('')}/>}
+          <input value={query} aria-label={'Search '+kind} placeholder={'Search '+kind} onChange={e=>setQuery(e.target.value)}/>
+          {query&&<IconButton icon={X} text="Clear search" run={()=>setQuery('')}/>}
         </div>
-        {page==='mail'&&<select aria-label="Local mailbox filter" value={filter} onChange={e=>{setFilter(e.target.value);setLimit(40)}}>
+        {page==='mail'&&<select aria-label="Local mailbox filter" value={filter} onChange={e=>setFilter(e.target.value)}>
           {thread&&<option value="thread">This Slack thread</option>}
           <option value="all">All messages</option><option value="inbox">For me</option>
           <option value="sent">Sent by me</option><option value="pending">Pending</option>
@@ -250,30 +252,30 @@ function TeamView({app,thread,back}:TeamProps){
         <span className="caption">{formatNum(mail.length)} {mail.length===1?'reply':'replies'} · {thread.root}</span>
         <div className="push"/><button className="link" onClick={()=>change('mail','inbox')}>All replies for me</button>
       </div>}
-      {page==='mail'&&filter!=='thread'&&<p className="caption">{report.share_all?'Local delivery only. You can inspect all mail and acknowledge messages addressed to you.':'Sending is disabled in local-only mode. Review Sharing to enable the mailbox.'}</p>}
+      {page==='mail'&&filter!=='thread'&&<p className="caption">{report.share_all?'What agents on this computer write to each other and to you. You can read all of it.':'Sending is disabled in local-only mode. Review Sharing to enable the mailbox.'}</p>}
       {page==='mail'&&app.snapshot&&Object.keys(app.snapshot.workers).every(id=>id==='search')&&
         <div className="tmStarter">
           <span>{app.snapshot.workers.search?'The offline search worker only solves its practice case.':'This factory has no enabled model.'} To get worker replies, create or open a factory with a local model.</span>
           <button className="link" onClick={()=>app.open({type:'factory'})}>Set up a local model <ArrowUpRight size={14}/></button>
         </div>}
       {!total?<Empty icon={page==='memory'?BookOpen:page==='mail'?Inbox:Users}
-        title={query?'No matching metadata':page==='memory'?'No memories yet':page==='mail'?'No messages here':'No members reported'}
+        title={query?'No matches':page==='memory'?'No memories yet':page==='mail'?'No messages here':'No members yet'}
         body={query?'Try a different name or ID.':page==='memory'?'Save a decision, a constraint or a handoff for later.':
-          page==='mail'?canWrite?'Choose another mailbox filter or write to a team member.':'Delivery requires team sharing and a recipient.':'Check the local roster.'}/>:
+          page==='mail'?canWrite?'Choose another filter or write to a member.':'To send messages, share with all workers and connect a teammate.':'Connect one with MCP setup.'}/>:
         <div className="tmList">
-          {page==='memory'&&memories.slice(0,limit).map(item=>{
+          {page==='memory'&&memories.slice(0,shown).map(item=>{
             const expired=isExpired(item,app.now)
             return <button key={item.id} className="tmRow" disabled={working}
               aria-label={(expired?'Review expired memory ':'Read memory ')+item.id}
               onClick={()=>expired?show({kind:'memory',item,forget:true}):void reveal({kind:'memory',item})}>
               <FileText size={17}/><span className="tmTitle"><b>{item.id}</b>
-                <small>{pretty(item.source)} · Revision {item.revision} · {formatNum(item.bytes)} bytes</small></span>
+                <small>{pretty(item.source)} · {formatNum(item.bytes)} bytes</small></span>
               <Identity members={members} id={item.author}/>
               <span className="tmDate" title={absolute(item.updated_at)}>{expired?'Expired':elapsed(item.updated_at,app.now)}</span>
               {expired?<LockKeyhole size={15}/>:<Eye size={16}/>}
             </button>
           })}
-          {page==='mail'&&mail.slice(0,limit).map(item=>
+          {page==='mail'&&mail.slice(0,shown).map(item=>
             <button key={item.id} className="tmRow" disabled={working}
               aria-label={'Read message '+item.id} onClick={()=>void reveal({kind:'message',item})}>
               {item.relay?<Brand id="slack" size={21}/>:item.reply_to?<Reply size={17}/>:<Mail size={17}/>}
@@ -284,7 +286,7 @@ function TeamView({app,thread,back}:TeamProps){
                 <Dot tone={pending(item)?'blue':'good'}/>{pending(item)?'Pending':'Acknowledged'}</span>
               <span className="tmDate" title={absolute(item.at)}>{elapsed(item.at,app.now)}</span><Eye size={16}/>
             </button>)}
-          {page==='members'&&agents.slice(0,limit).map(agent=>
+          {page==='members'&&agents.slice(0,shown).map(agent=>
             <div className="tmRow" key={agent.id}>
               <span className="tmTitle"><Identity members={members} id={agent.id}/>
                 <small>{alias(agent.id).toLowerCase()!==agent.id.toLowerCase()&&agent.id+' · '}{pretty(agent.role)}{agent.parent?' · Reports to '+alias(agent.parent):''}</small></span>
@@ -297,9 +299,8 @@ function TeamView({app,thread,back}:TeamProps){
                 run={()=>show({kind:'message',to:agent.id})}/>:<UserRound size={16}/>}
             </div>)}
         </div>}
-      {total>limit&&<button className="link" onClick={()=>setLimit(n=>n+40)}>Show more <ChevronRight size={14}/></button>}
+      {more(total)}
       </>}
-      <div className="tmFooter"><span>Metadata only until you open an entry</span><span>Team revision {report.revision}</span></div>
       {review&&<WorkDialog app={app} team={report} items={work} members={members} stale={!!error}
         refresh={()=>load({op:'team'})} close={()=>setReview(false)}
         openReply={item=>{setReview(false);void reveal({kind:'message',item})}}/>}
@@ -708,7 +709,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
   const [ids,setIds]=useState<string[]>([])
   const [confirm,setConfirm]=useState(false)
   const [query,setQuery]=useState('')
-  const [limit,setLimit]=useState(32)
+  const [shown,more]=useMore(32,32,query)
   const [reading,setReading]=useState('')
   const [body,setBody]=useState<{id:string; text?:string}|null>(null)
   const [running,setRunning]=useState(false)
@@ -722,7 +723,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
   const changed=stale||!team.share_all||!app.session?.access.trusted||team.pool_sha256!==scope.hash||
     team.revision!==scope.revision||scope.allIn!==allIn||selected.some(r=>!matches(r))
   const filtered=scope.items.filter(r=>[r.id,r.agent,r.worker].join(' ').toLowerCase().includes(query.toLowerCase().trim()))
-  const rows=confirm?selected:filtered.slice(0,limit)
+  const rows=confirm?selected:filtered.slice(0,shown)
   const units=selected.reduce((n,r)=>n+r.units,0)
   const count=selected.length
   const locked=running||!!reading
@@ -778,7 +779,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
           <p>Select up to eight pending messages you wrote. Only requests with a funded solo worker appear. View the text locally before running a reply.</p>}
         {reviewing&&!confirm&&!changed&&scope.items.length>8&&<div className="search"><Search size={15}/>
           <input aria-label="Find eligible messages" placeholder="Find a message, agent or worker" value={query}
-            onChange={e=>{setQuery(e.target.value);setLimit(32)}}/></div>}
+            onChange={e=>setQuery(e.target.value)}/></div>}
         {(!reviewing||!changed)&&<div className="tmWorkList">
           {rows.map(r=>{
             const checked=ids.includes(r.id)
@@ -812,8 +813,8 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
             </div>
           })}
           {!rows.length&&<p className="caption">No matching requests</p>}
-          {!confirm&&filtered.length>limit&&<button className="link" onClick={()=>setLimit(n=>n+32)}>Show more requests</button>}
         </div>}
+        {!confirm&&more(filtered.length)}
       </div>
       <div className="modalActions">
         {reviewing&&!changed&&<span className="secondary" aria-live="polite">

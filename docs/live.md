@@ -3,25 +3,27 @@
 **Live** in the [app](../desktop/README.md) shows who is working now and on what, what
 each agent did in the last hour, and how it ended.
 
-- At the top, each open call has a card with a timer. **Steer** opens the job, where you
-  can send it a [note](queue.md#steer-a-job-with-a-note). Home shows the same cards.
-- A line above the cards names the [Mac apps](hands.md) that agents use, with a button
-  that stops it for all of them, in every project.
 - **The timeline** has a row for each agent and reaches back up to a day. A solid bar
   passed its check, a hatched one failed it, a pale one ended without a change. A line
   between two bars means that another agent took over.
+- A call that is still open has its job and a timer beside its bar. The button next to
+  them opens the job, where you can send it a [note](queue.md#steer-a-job-with-a-note).
+  Home lists the six longest of these calls.
+- A line above the timeline names the [Mac apps](hands.md) that agents use, with a button
+  that stops it for all of them, in every project.
 - **What happened** lists the results, newest first.
 - The cup counts the computers that Spool [keeps
   awake](queue.md#keep-computers-awake).
 
-Select a bar, a result or the steps button on a card to follow that call.
+Select a bar, an open call or a result to follow that call.
 
 ## Follow a call step by step
 
 You see what the agent did, in order: thinking, reading, searching, editing, running a
 command, running tests, waiting for the provider and replying. Each step has its exact
-time and the file or program. The bar on top shows how the time splits. All of it grows
-while the agent works. A job has it under **Trace**.
+time and the file or program. What it did in a [Mac app](hands.md) stands between them,
+with the name of the app. The bar on top shows how the time splits. All of it grows while
+the agent works. A job has it under **Trace**.
 
 Claude Code, Codex, Grok, Antigravity and [agents that speak the Agent Client
 Protocol](providers.md#use-any-other-agent) tell their steps, on Windows only Antigravity.

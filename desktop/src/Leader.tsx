@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ArrowRight, ArrowUp, Check, ChevronDown, CircleAlert, History, ListRestart, LoaderCircle, MessageSquareText, Settings2, X } from 'lucide-react'
-import { currentJobs, elapsed, meterName, percent, pretty, sortedWindows, time, usedPercent, workerName } from './model'
-import {ResourceName} from './ui'
+import { ArrowRight, ArrowUp, Check, ChevronDown, CircleAlert, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, X } from 'lucide-react'
+import { pretty, time, workerName } from './model'
 import type { Action, Turn } from './types'
 import type { App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
-import { Dot, IconButton, Mark, WorkerMark } from './ui'
+import { Empty, IconButton, Mark, WorkerMark } from './ui'
 import { Markdown } from './Reading'
 
 const actions:Record<Exclude<Action,'none'>,string>={
@@ -46,23 +45,6 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   </div>
 }
 
-function Digest({app}:{app:App}){
-  const s=app.snapshot
-  if(!s)return null
-  const rows=sortedWindows(s,app.now).filter(([,r])=>usedPercent(r,app.now)!==null)
-  const highest=[...rows].sort(([,a],[,b])=>usedPercent(b,app.now)!-usedPercent(a,app.now)!)[0]
-  const last=currentJobs(s).filter(j=>j.status==='verified').sort((a,b)=>b.updated_at-a.updated_at)[0]
-  const q=s.queue
-  const headline=q.paused?'Admissions paused':q.stopping?'Draining the queue':q.consumer_active?'Queue active':(q.counts.queued??0)>0?'Ready to start':'Queue idle'
-  return <div className="digest">
-    <div className="speaker"><Mark size={18}/><b>Factory update</b><small>Local</small></div>
-    <strong>{headline}</strong>
-    <p>{q.counts.verified??0} {q.counts.verified===1?'job':'jobs'} verified{last?' · latest '+elapsed(last.updated_at,app.now):''}.</p>
-    {highest&&<p><ResourceName id={highest[0]}>{meterName(highest[0])}</ResourceName> is {percent(usedPercent(highest[1],app.now))} used.</p>}
-    {s.pending_reservations>0&&<p>{s.pending_reservations} {s.pending_reservations===1?'call':'calls'} reserved.</p>}
-    {!app.leaders.length&&<p>Choose a model with a live probe to start a conversation.</p>}
-  </div>
-}
 function Resize({state}:{state:LayoutState}){
   const [moving,setMoving]=useState(false)
   const width=useRef(0)
@@ -91,13 +73,14 @@ function Resize({state}:{state:LayoutState}){
       if(step){e.preventDefault();state.change({leader:clamp(now()+(side==='left'?step:-step))})}
     }}/>
 }
-export function Leader({app,state}:{app:App;state:LayoutState}){
+export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>void}){
   const [input,setInput]=useState('')
   const [useContext,setContext]=useState(false)
   const [all,setAll]=useState(false)
   const ref=useRef<HTMLDivElement>(null)
   const box=useRef<HTMLTextAreaElement>(null)
   const ready=app.session?.access.trusted&&!!app.leaders.length
+  const names=app.leaders.map(workerName)
   const prompts=state.layout.prompts.filter(x=>x.trim())
   const shown=app.history.turns.slice(0,all?40:4).reverse()
   const latest=app.history.turns[0]?.id
@@ -114,36 +97,39 @@ export function Leader({app,state}:{app:App;state:LayoutState}){
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   return <aside className="leader" aria-label="Leader"><Resize state={state}/>
     <div className="leaderTitle"><MessageSquareText size={18}/><h2>Leader</h2><span className="push"/>
-      <IconButton text="Reload conversation" icon={History} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
-      <IconButton text="Leader order" icon={Settings2} run={pickRoute}/>
-      <IconButton text="Close leader" icon={X} run={()=>app.setPanel(false)}/>
+      <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
+      <IconButton text="Close leader" icon={X} run={close}/>
     </div>
     <div className="thread" ref={ref}>
-      {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable} unreadable turns hidden.</p>}
-      {shown.length>0&&app.history.turns.length>4&&<button className="link" onClick={()=>setAll(!all)}>{all?'Show recent turns':'Show earlier turns'}</button>}
-      {!shown.length&&<Digest app={app}/>}
+      {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}
+      {shown.length>0&&app.history.turns.length>4&&<button className="link" onClick={()=>setAll(!all)}>{all?'Show only recent questions':'Show earlier questions'}</button>}
+      {!shown.length&&!app.pending&&<Empty icon={MessageSquareText} title="Ask about your fleet" body={ready||!app.session?.access.trusted?
+        'One of your agents answers. It knows how your jobs went, who can work now and what is left of each limit.':'Choose which of your agents may answer.'}/>}
       {shown.map(t=><Reply app={app} key={t.id} turn={t}/>)}
       {app.pending&&<><div className="question">{app.pending.message}</div><div className="thinking" role="status"><LoaderCircle size={15} className="spin"/>Waiting for a checked reply…</div></>}
     </div>
     <div className="composeArea">
       {ready&&!app.sending&&!input&&prompts.length>0&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
-      {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={useContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent turns{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
+      {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={useContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder="Message the leader…" aria-label="Message the leader" rows={3} value={input}
           disabled={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
         <div className="between">
-          <button className="routeButton" title={app.leaders.map(workerName).join(' → ')} onClick={pickRoute}>
-            <WorkerMark id={app.leaders[0]} size={20}/><b>{workerName(app.leaders[0])}</b>
-            {app.leaders.length>1&&<span>+{app.leaders.length-1}</span>}<ChevronDown size={13}/>
+          <button className="routeButton" title={'Leader order: '+names.join(', ')} onClick={pickRoute}>
+            <WorkerMark id={app.leaders[0]} size={20}/><b>{names[0]}</b>
+            {names.length>1&&<span>+{names.length-1}</span>}<ChevronDown size={13}/>
           </button>
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>
       </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>{app.session?.access.trusted?'Set up a leader':'Review access'}</button>}
-      <small className="disclosure"><Dot tone={ready?'teal':'dim'}/>{ready?
-        'Selected workers can receive your message, included history and fleet data. Team sharing may add project notes, pending leader handoffs and a network summary.':
-        'Conversation stays on this device until you send a message.'}</small>
+      {ready&&<details className="disclosure">
+        <summary>Goes to {names[0]}{names.length>1&&' or its stand-ins'}, with data on your fleet and any notes you share with a team. <span className="link">Details</span></summary>
+        {names.length>1&&<p>{names[0]} answers first. If it can’t, the next one gets the same: {names.slice(1).join(', ')}.</p>}
+        <p>Fleet data is how many jobs are in which state, your agents and accounts by name, who can work now, what is left of each limit and what is new in your tools.</p>
+        <p>Team sharing may add project notes, pending leader handoffs and a network summary.</p>
+        <p>No code, goals, commands, paths or computer names are in it, unless your notes say them.</p></details>}
     </div>
   </aside>
 }

@@ -1746,6 +1746,26 @@ fn after_a_shift_died_in_a_call_the_next_one_waits_for_the_agent_to_end() {
 }
 
 #[test]
+fn a_job_whose_shift_died_before_its_first_call_can_be_cancelled() {
+    let q = Queue::new();
+    q.add("taken", &["a"], 0);
+    let path = q.root().join(".spool/queue/jobs/taken/receipt.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    receipt["status"] = json!("running");
+    fs::write(&path, receipt.to_string()).unwrap();
+    q.status("taken", "interrupted", 0);
+    // Whoever has it now decides.
+    let shift = fs::File::create(q.root().join(".spool/queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    q.invoke(&["cancel", "taken"], 2);
+    drop(shift);
+    q.invoke(&["cancel", "taken"], 0);
+    q.status("taken", "cancelled", 0);
+    q.json(&["work"]);
+    assert!(q.calls().is_empty());
+}
+
+#[test]
 fn a_job_of_a_dead_shift_can_be_dropped_as_soon_as_its_agent_has_ended() {
     let q = Queue::new();
     q.add("interrupted", &["a"], 1);

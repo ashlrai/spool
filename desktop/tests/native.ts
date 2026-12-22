@@ -48,8 +48,9 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
       child.stdin.write(JSON.stringify({seq,token,request})+'\n')
     }) as Promise<T>
   }
-  async function load(page:Page){
-    await page.exposeFunction('spoolDispatch',invoke)
+  /** `change` can turn what the engine said into what it takes a year to get. */
+  async function load(page:Page,change=async(_:Operation,said:unknown)=>said){
+    await page.exposeFunction('spoolDispatch',async(frame:Frame)=>change(frame.request,await invoke(frame)))
     // The deployed build has no browser fallback and no network command port.
     await page.addInitScript(()=>{
       const target=window as unknown as {spoolDispatch:(input:Frame)=>Promise<unknown>}
@@ -99,6 +100,11 @@ export const test=base.extend<{native:ReturnType<typeof nativeBridge>}>({
   }
 })
 
+/** From now on the page gets this answer, or this error, as if the factory had given it. */
+export const answer=(page:Page,op:Operation['op'],value:unknown,fails=false)=>page.evaluate(([op,value,fails])=>{
+  const shell=(window as unknown as {__TAURI_INTERNALS__:{invoke:(command:string,frame:Frame)=>unknown}}).__TAURI_INTERNALS__,real=shell.invoke
+  shell.invoke=(command,frame)=>frame.request.op===op?Promise[fails?'reject':'resolve'](value):real(command,frame)
+},[op,value,fails] as const)
 export function createFleet(root:string) {
   const python=process.platform==='win32'?'python':'python3'
   const helper=resolve('tests','worker.py')

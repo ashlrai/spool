@@ -5,6 +5,8 @@ import type { ExecutionTarget, Job, Page, Reading, Snapshot, Worker, Workspace }
 const {workers:providers,meters:labels}: Record<string,Record<string,string>> = names
 // Characters that turn the text direction can make a line read as something else.
 export function plain(text:string){return text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,'\ufffd')}
+/** The exact arguments, with quotes where the parts would not be clear. */
+export const commandLine=(argv:string[])=>plain(argv.map(arg=>/^[\w@%+=:,./-]+$/.test(arg)?arg:JSON.stringify(arg)).join(' '))
 export function pretty(id:string){return id.replace(/[_-]/g,' ').replace(/^./,s=>s.toUpperCase())}
 /** Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
 export function workerName(id:string){
@@ -29,6 +31,7 @@ export function revisionId(id:string,jobs:Job[]){
 }
 export function runName(run:string){return run.startsWith('q-')?jobName(run.slice(2)):run.startsWith('lead')?'Leader chat':run}
 export function formatNum(n:number){return n.toLocaleString('en-US')}
+export function count(n:number,noun:string,many=noun+'s'){return formatNum(n)+' '+(n===1?noun:many)}
 export function duration(seconds:number):string{
   const n=Math.max(0,Math.floor(seconds))
   if(n>=86400)return Math.floor(n/86400)+'d '+Math.floor(n%86400/3600)+'h'
@@ -87,6 +90,48 @@ export function jobState(state:string){
   if(state==='running'||state==='queued')return 'blue'
   return 'dim'
 }
+/** Nobody takes a job whose pool changed after it was added. */
+export const outdated=(s:Snapshot,j:Job)=>j.pool_sha256!==s.pool_sha256&&[...waits,'held'].includes(j.status)
+/** Whether a person has to settle this job, as needsYou counts them. */
+export const toReview=(s:Snapshot,j:Job)=>j.status==='held'||outdated(s,j)
+const answers:Record<string,string>={
+  no_new_change:'The last answer was the earlier change again, or none.',
+  earlier_patch_did_not_fit:'The last agent had no room for the earlier change and got only your comment.',
+}
+/** What the state of a job means and what to do about it. */
+export function jobSays(s:Snapshot,j:Job){
+  if(outdated(s,j))return 'The pool changed after it was added, so nobody takes it.'+(j.pending?'':' Cancel it, and add it again if you still want it.')
+  const {consumer_active:on,paused}=s.queue
+  const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
+  switch(j.status){
+    case 'queued':return j.why?named(j.why,s):paused?'It starts when you allow new work.':on?'It waits for its turn.':'It starts when you run the queue.'
+    case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
+    case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
+      :'No agent may or can take it now. Resources says what each one waits for.'
+    case 'held':return j.reason==='input_changed'?'A file it names changed after it was added. Put it back and try again, or cancel this job and add it anew.'
+      :'The check itself broke. Repair it, then try again.'
+    case 'uncertain':return 'An agent call broke off'+(j.pending?', and the agent may still work. ':'. ')+(j.pending&&!j.until?'':
+      on&&!paused&&(j.until??0)>s.as_of?'It goes on by itself in '+until(j.until!,s.as_of)+' at the latest.':again)
+    case 'interrupted':return 'The queue stopped in the middle. '+again
+    case 'failed':return (answers[j.reason??'']??'No attempt passed the check, or its budget is used up.')
+      +' Read its trace, then add it again with a clearer goal or a larger budget.'
+    case 'already_passing':return 'The check passed before anyone started. Write a check that fails without the change.'
+    case 'abandoned':return 'A call broke off, and somebody gave the job up. Add it again if you still want it.'
+    case 'verified':return answers[j.reason??'']??''
+  }
+  return ''
+}
+/** Why it does not go on, for a list. */
+export function jobWaits(s:Snapshot,j:Job){
+  return toReview(s,j)||waits.includes(j.status)&&(j.status!=='queued'||j.why)?jobSays(s,j).replace(/\. .*/,'.'):''
+}
+/** The name of a model. One that is a folder on this computer is called like that folder. */
+export function modelName(id:string){
+  if(!/^(?:[/~]|[A-Z]:\\)/i.test(id))return id
+  const path=id.split(/[/\\]/).filter(Boolean)
+  // Hugging Face keeps each version in a folder that only has the name of a commit.
+  return path.find(p=>p.startsWith('models--'))?.replace(/^models--(?:.+?--)?/,'')??path.pop()??id
+}
 const targetKinds={hosted_session:'Hosted session',vm:'VM',serverless:'Serverless',computer:'Computer use'}
 export function targetLabel(target:ExecutionTarget){
   const provider=Object.hasOwn(providers,target.provider)?providers[target.provider]:pretty(target.provider)
@@ -141,6 +186,8 @@ export function needsYou(s:Snapshot){
   return {jobs:(c.held??0)+unreadable+other_pool_pending,
     signIn:Object.keys(s.workers).filter(id=>workerState(s,id,s.workers[id])==='Needs sign-in')}
 }
+/** Jobs that start or go on once the queue gets to them. */
+export const waitingJobs=(s:Snapshot)=>waits.reduce((n,state)=>n+(s.queue.counts[state]??0),0)
 export function soloWriters(s:Snapshot){
   const candidates=new Set(Object.values(s.actions).filter(a=>!a.readers.length).map(a=>a.writer))
   const order=['codex','opus','fable','claude','agy','grok','glm','local']

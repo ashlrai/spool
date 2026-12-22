@@ -10,7 +10,7 @@
 .tmSetup label:has(:checked){background:var(--haze);border-color:var(--tint-edge)}
 .tmSetup label:focus-within{outline:2px solid var(--brand);outline-offset:2px}
 .tmSetup small{display:block;margin-top:4px;font-size:12px;line-height:1.5}
-.tmHeader,.tmNotice,.tmTabs,.tmPending,.tmControls,.tmFooter,.tmIdentity,.tmRoute,.tmRoster{display:flex;align-items:center;gap:9px}
+.tmHeader,.tmNotice,.tmTabs,.tmPending,.tmControls,.tmIdentity,.tmRoute,.tmRoster{display:flex;align-items:center;gap:9px}
 .tmHeader{gap:12px;flex-wrap:wrap}
 .tmHeader .caption{margin-top:4px}
 .tmHeader .tmSymbol+div{flex:1 1 220px}
@@ -51,9 +51,8 @@ button.tmRow:not(:disabled):hover>svg:last-child{color:var(--brand)}
 /* As wide as a brand mark, so names in a column start at one line. */
 .tmIdentity>.lucide{width:20px}
 .tmRoute{min-width:0;color:var(--soft);gap:8px}
-.tmDate,.tmFooter{font-size:11.5px;color:var(--soft);font-variant-numeric:tabular-nums}
+.tmDate{font-size:11.5px;color:var(--soft);font-variant-numeric:tabular-nums}
 .tmDate{text-align:right}
-.tmFooter{justify-content:space-between;flex-wrap:wrap}
 .tmBody{padding:13px 15px;background:var(--float);border:1px solid var(--rule);border-radius:10px;overflow-wrap:anywhere}
 .tmBody>.md{max-height:42vh;overflow:auto}
 .tmDialog .field textarea{font:inherit;font-size:13px;line-height:1.6}
@@ -95,8 +94,8 @@ dialog.tmWork{width:min(610px,94vw)}
 .tmWorkScope b{padding:5px 8px;border-radius:6px;color:var(--brand);background:var(--haze);font-weight:550}
 .tmWork .search{max-width:none}
 .tmWorkList{border:1px solid var(--rule);border-radius:10px;overflow:hidden}
-.tmWorkList>p,.tmWorkList>.link,.tmRequest{padding:11px 13px}
-.tmRequest+.tmRequest,.tmWorkList>.link{border-top:1px solid var(--rule)}
+.tmWorkList>p,.tmRequest{padding:11px 13px}
+.tmRequest+.tmRequest{border-top:1px solid var(--rule)}
 .tmRequest[data-selected=true]{background:var(--haze)}
 .tmRequest{display:grid;gap:9px;min-width:0}
 .tmWorkLine{display:flex;align-items:center;gap:10px;font-size:12.5px;min-width:0}

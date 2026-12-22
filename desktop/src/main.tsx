@@ -46,7 +46,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
     <div className="brand"><Mark size={28}/><strong><Wordmark working={!!q?.consumer_active&&!!q.counts.running}/></strong></div>
     <button className="workspace" onClick={()=>app.open({type:'factory'})} aria-label="Switch factory" title={app.session?.file}>
       <Layers3 size={17}/><b>{app.session?displayName(app.session):'Open factory'}</b><ChevronsUpDown size={14}/></button>
-    <button className="railLink command" aria-label="Search and commands" onClick={()=>app.open({type:'command'})}><Search size={17}/><span>Search</span><Kbd command>K</Kbd></button>
+    <button className="railLink command" aria-label="Search and commands" title="Search and commands" onClick={()=>app.open({type:'command'})}><Search size={17}/><span>Search</span><Kbd command>K</Kbd></button>
     <div className="navList">
       {shown.map(id=>{const Icon=placeIcons[id],[n,what]=counts[id]??[0,''];return <button className="railLink" key={id} onClick={()=>app.navigate(tabsOf(state.layout,id)[0])}
         aria-label={places[id]} aria-current={here===id?'page':undefined} title={n?places[id]+', '+n+what:places[id]}>
@@ -55,7 +55,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
     </div>
     <div className="push"/>
     <div className="railTools">{tools.map(([name,Icon,run],i)=>
-      <button key={i} className="iconButton" id={i===2?'customize':undefined} aria-label={name} onClick={run}><Icon size={17}/>{i===3&&updates>0&&<Dot tone="blue"/>}</button>)}</div>
+      <button key={i} className="iconButton" id={i===2?'customize':undefined} aria-label={name} title={name} onClick={run}><Icon size={17}/>{i===3&&updates>0&&<Dot tone="blue"/>}</button>)}</div>
     <Mode app={app}/>
   </nav>
 }
@@ -65,7 +65,7 @@ function Tabs({app,state}:{app:App;state:LayoutState}){
   return <nav className="tabs" aria-label={places[place]}>{tabs.map(id=>
     <button key={id} aria-current={id===app.page?'page':undefined} onClick={()=>app.navigate(id)}>{views[id]}</button>)}</nav>
 }
-function Topbar({app,state}:{app:App;state:LayoutState}){
+function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
   const s=app.snapshot,place=placeOf(app.page)
   const active=app.working||!!s?.queue.consumer_active
   return <header className="topbar">
@@ -80,7 +80,7 @@ function Topbar({app,state}:{app:App;state:LayoutState}){
     </button>
     <button className="btn primary" disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'add'})}}><Plus size={16}/>New job</button>
     <span className="divider"/>
-    <IconButton icon={PanelRight} text={app.panel?'Hide leader':'Show leader'} active={app.panel} run={()=>app.setPanel(!app.panel)}/>
+    <IconButton icon={PanelRight} text={app.panel?'Hide leader':'Show leader'} active={app.panel} run={leader}/>
   </header>
 }
 
@@ -101,7 +101,7 @@ function Welcome({app}:{app:App}){
     </div>
   </main>
 }
-function Content({app,state,customize}:{app:App;state:LayoutState;customize:()=>void}){
+function Content({app,state,left,customize}:{app:App;state:LayoutState;left:number;customize:()=>void}){
   if(app.page==='community')return <Community app={app}/>
   if(!app.snapshot)return app.readError?<div className="view"><h2>Open a working pool</h2><p>{app.readError}</p><button className="btn" onClick={app.choose}>Open pool</button></div>:<Spin text="Reading fleet…"/>
   switch(app.page){
@@ -117,26 +117,49 @@ function Content({app,state,customize}:{app:App;state:LayoutState;customize:()=>
     case 'improve':return <Improve key={app.session!.token} app={app}/>
     default:{
       const {order,hidden}=state.layout.overview
-      return <Home app={app} panels={order.filter(id=>!hidden.includes(id))} customize={customize}/>
+      return <Home app={app} left={left} panels={order.filter(id=>!hidden.includes(id))} customize={customize}/>
     }
   }
 }
+const BREAK=1800, seenKey='spool.seen'
+/** When this person last did something here, and when they did before their last long break. */
+function lastSeen():[number,number]{try{const [seen,left]=JSON.parse(localStorage.getItem(seenKey)??'[]');return [Number(seen)||0,Number(left)||0]}catch{return [0,0]}}
+/** Since when this person was away for half an hour or more, or 0. */
+function useLeft(now:number){
+  // The clock of the app draws it. A new state here would redraw in the middle of a key press, and lose it.
+  const mark=useRef<[number,number]>(null)
+  const [seen,left]=mark.current??=lastSeen()
+  useEffect(()=>{
+    const here=()=>{
+      const at=Date.now()/1000,[seen,left]=mark.current!
+      if(at-seen<30)return
+      mark.current=[at,seen&&at-seen>BREAK?seen:left]
+      try{localStorage.setItem(seenKey,JSON.stringify(mark.current))}catch{/* Private storage can be full or disabled. */}
+    }
+    const signs=['pointermove','pointerdown','keydown']
+    signs.forEach(e=>window.addEventListener(e,here));return()=>signs.forEach(e=>window.removeEventListener(e,here))
+  },[])
+  return seen&&now-seen>BREAK?seen:left
+}
 function Desktop(){
   const app=useSpool()
-  const state=useLayout()
+  const state=useLayout(),left=useLeft(app.now)
   const [editing,setEditing]=useState(false)
   const customize=()=>setEditing(true)
   const stopEditing=()=>{setEditing(false);document.getElementById('customize')?.focus()}
+  // In a small window it lies over the page, so the focus goes into it and back to its button.
+  const showLeader=()=>{app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}
+  const hideLeader=()=>{app.setPanel(false);document.querySelector<HTMLElement>('.topbar>:last-child')?.focus()}
   const main=useRef<HTMLElement>(null)
   useEffect(()=>{main.current?.scrollTo(0,0)},[app.page])
   // Before the screen is drawn, so no key pressed on what is shown gets lost.
   useLayoutEffect(()=>{
     function keyboard(e:KeyboardEvent){
       const key=e.key.toLowerCase()
-      if(e.key==='Escape'&&!app.sheet&&window.innerWidth<1140&&app.panel)app.setPanel(false)
+      if(e.key==='Escape'&&!app.sheet&&window.innerWidth<1140&&app.panel)hideLeader()
       if(!(e.ctrlKey||e.metaKey)||e.altKey||app.sheet||!app.session)return
       if(key==='k'){e.preventDefault();app.open({type:'command'})}
-      else if(key==='l'){e.preventDefault();app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}
+      else if(key==='l'){e.preventDefault();showLeader()}
       else if(key==='b'){e.preventDefault();state.toggleRail()}
       else if(key==='n'){e.preventDefault();if(app.requireTrust())app.open({type:'add'})}
       else if(key===','){e.preventDefault();app.open({type:'access'})}
@@ -161,12 +184,12 @@ function Desktop(){
       <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+(state.layout.side==='left'?' leaderLeft':'')}
         style={state.layout.leader?{'--leader':state.layout.leader+'px'} as CSSProperties:undefined}>
         <Navigation app={app} state={state} customize={customize}/>
-        <div className="workbench"><Topbar app={app} state={state}/>
+        <div className="workbench"><Topbar app={app} state={state} leader={app.panel?hideLeader:showLeader}/>
           {app.readError&&<button className="noticeRow warn" onClick={app.choose}>{app.readError} Choose pool <ArrowRight size={15}/></button>}
           <Tabs app={app} state={state}/>
-          <main ref={main}><Content app={app} state={state} customize={customize}/></main>
+          <main ref={main}><Content app={app} state={state} left={left} customize={customize}/></main>
         </div>
-        {app.panel&&<><button className="panelBackdrop" aria-label="Dismiss leader" onClick={()=>app.setPanel(false)}/><Leader key={app.session.token} app={app} state={state}/></>}
+        {app.panel&&<><button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/><Leader key={app.session.token} app={app} state={state} close={hideLeader}/></>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
       </div>}
     {app.sheet&&<Sheets key={app.sheet.type} app={app} sheet={app.sheet}/>}

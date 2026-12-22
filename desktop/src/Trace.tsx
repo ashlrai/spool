@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useId, useState, type KeyboardEvent } from 'react'
-import { Brain, ChevronRight, FileText, FlaskConical, Hourglass, MessageSquareText, Pencil, Search, SquareTerminal, Undo2, X, type LucideIcon } from 'lucide-react'
+import { AppWindow, Brain, ChevronRight, FileText, FlaskConical, Hourglass, MessageSquareText, Pencil, Search, SquareTerminal, Undo2, X, type LucideIcon } from 'lucide-react'
 import { absolute, duration, formatNum, ms, pretty, time as clock } from './model'
 import { Spin, Validator, WorkerLabel, WorkerNames } from './ui'
 import './trace.css'
@@ -60,16 +60,40 @@ function split(steps:Step[],total:number){
   return time
 }
 
-const says=(s:Step,total:number)=>[
-  ms((s.end??total)-s.at),kinds[s.kind].label+(s.target?' '+s.target:''),
-  (s.end==null?'Since ':'From ')+ms(s.at)+(s.end==null?', still going':' to '+ms(s.end))+', '+share((s.end??total)-s.at,total)+' of the call',
-  ...(s.failed?['Failed']:[]),...(s.undone?['Put back what was there before']:[]),...(s.tokens?[formatNum(s.tokens)+' tokens']:[]),
+type Hand={worker:string;did:string;app:string;control?:string;item?:string;failed?:string}
+/** A step in an app says which one, and why it failed. Below 0 its number means that only its start is known. */
+type Shown=Step&{app?:string;why?:string}
+const act=({did,control,item}:Hand)=>item?'choose '+item+' in '+control:
+  did==='see'?'look':did==='picture'?'take a picture':did+(control?(did==='type'?' into ':' ')+control:'')
+/** What an agent did in apps, in place of the tool calls it did it with. */
+function withApps(c:TraceCall,hands:Trace[]):Shown[]{
+  const told=c.steps??[]
+  const left=hands.filter(e=>e.detail.worker===c.worker&&e.at>=c.start&&e.at<=(c.end??Infinity)).map(e=>({at:(e.at-c.start)*1000,hand:e.detail as Hand}))
+  if(!left.length)return told
+  const shown=(h:Hand)=>({kind:'command' as const,app:h.app,target:act(h),...(h.failed?{failed:true,why:h.failed}:{})})
+  const steps=told.map(s=>{
+    const tool=/(?:^|__)([a-z]+)$/.exec(s.target??'')?.[1]
+    // These lines only know the second.
+    const i=left.findIndex(l=>l.hand.did===tool&&l.at>s.at-2000&&l.at<(s.end??Infinity)+2000)
+    if(i<0)return s
+    const [{hand}]=left.splice(i,1),next=left[i]?.hand
+    // Why it failed is a line of its own, after the one that says what was tried.
+    if(s.failed&&!hand.failed&&next?.did===tool&&next?.failed)left.splice(i,1)
+    return {...s,...shown(s.failed&&next?.failed?{...hand,failed:next.failed}:hand)}
+  })
+  return [...steps,...left.map(({at,hand},i)=>({n:-1-i,at,end:at,...shown(hand)}))].sort((a,b)=>a.at-b.at)
+}
+
+const says=(s:Shown,total:number)=>[
+  s.n<0?'—':ms((s.end??total)-s.at),(s.app?'Using '+s.app+',':kinds[s.kind].label)+(s.target?' '+s.target:''),
+  s.n<0?'After '+ms(s.at):(s.end==null?'Since ':'From ')+ms(s.at)+(s.end==null?', still going':' to '+ms(s.end))+', '+share((s.end??total)-s.at,total)+' of the call',
+  ...(s.failed?['Failed'+(s.why?': '+s.why:'')]:[]),...(s.undone?['Put back what was there before']:[]),...(s.tokens?[formatNum(s.tokens)+' tokens']:[]),
 ]
-const Row=memo(function Row({id,s,total,tip,show}:{id:string;s:Step;total:number;tip:''|'above'|'below';show:(n:number)=>void}){
-  const {label,icon:Icon}=kinds[s.kind], end=s.end??total, middle=Math.min(100,(s.at+end)/2/total*100)
+const Row=memo(function Row({id,s,total,tip,show}:{id:string;s:Shown;total:number;tip:''|'above'|'below';show:(n:number)=>void}){
+  const {label,icon}=kinds[s.kind], Icon=s.app?AppWindow:icon, end=s.end??total, middle=Math.min(100,(s.at+end)/2/total*100)
   const [took,what,...rest]=says(s,total)
   return <li id={id+s.n} role="option" aria-selected={!!tip} aria-label={[what,took,...rest].join('. ')} onPointerEnter={()=>show(s.n)}>
-    <span className="stepName"><Icon size={13} style={{color:color(s.kind)}}/>{label}{s.target&&<Target text={s.target}/>}
+    <span className="stepName"><Icon size={13} style={{color:color(s.kind)}}/>{s.app?<><span className="stepApp">Using {s.app}</span><span className="target"><span>{s.target}</span></span></>:<>{label}{s.target&&<Target text={s.target}/>}</>}
       {s.failed&&<em className="bad"><X size={12}/>Failed</em>}{s.undone&&<em className="warn"><Undo2 size={12}/>Taken back</em>}</span>
     <span className="stepTrack"><i className={s.failed?'failed':s.end==null?'open':undefined}
       style={{left:'min('+s.at/total*100+'%, 100% - 3px)',width:'max(3px, '+Math.min(end,total)/total*100+'% - '+s.at/total*100+'%)',background:color(s.kind)}}/>
@@ -81,7 +105,7 @@ const Row=memo(function Row({id,s,total,tip,show}:{id:string;s:Step;total:number
 
 const ticks=[100,200,500,1000,2000,5000,10_000,15_000,30_000,60_000,120_000,300_000,600_000,1_200_000,3_600_000]
 const FIRST=200
-function Steps({steps,total}:{steps:Step[];total:number}){
+function Steps({steps,total}:{steps:Shown[];total:number}){
   const [tip,setTip]=useState<{n:number;side:'above'|'below'}>()
   const [all,setAll]=useState(false)
   const id=useId()
@@ -113,12 +137,14 @@ function Steps({steps,total}:{steps:Step[];total:number}){
 
 const outcomes:Record<ActivityCall['outcome'],string>={working:'Working now',replied:'',quota:'Out of quota',declined:'Declined',
   rejected:'The answer could not be used',stopped:'Ended without an answer',lost:'Lost contact'}
-function Call({c,total,first,alone}:{c:TraceCall;total:number;first:boolean;alone:boolean}){
+function Call({c,steps,total,first,alone}:{c:TraceCall;steps:Shown[];total:number;first:boolean;alone:boolean}){
   const [open,setOpen]=useState(first)
-  const steps=c.steps??[]
+  // What it does right now is the last of its steps, which can be far below.
+  const step=steps.filter(s=>s.end==null).at(-1),now=c.outcome==='working'&&step?says(step,total)[1]:''
+  const end=outcomes[c.outcome],how=end&&end+(c.why?': '+c.why:now&&': '+now[0].toLowerCase()+now.slice(1))
   return <details className="traceCall" id={callKey(c)} open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary><ChevronRight size={13}/><WorkerLabel id={c.worker}/><span>{c.role==='reader'?'Reviewing':'Writing'}{c.notes>0&&(c.notes===1?' with your note':' with '+c.notes+' notes')}</span>
-      {outcomes[c.outcome]&&<span className={c.outcome==='working'?'blue':'warn'}>{outcomes[c.outcome]}{c.why&&': '+c.why}</span>}
+      {how&&<span className={c.outcome==='working'?'blue':'warn'} title={now||undefined}>{how}</span>}
       <span className="push"/>{!alone&&<Split time={split(steps,total)} total={total}/>}<time>{ms(total)}</time></summary>
     {open&&(steps.length?<Steps steps={steps} total={total}/>:<p className="caption">{c.outcome==='working'?'No steps yet.':'This worker did not tell its steps, so only the whole call was timed.'}</p>)}
     {open&&c.truncated&&<p className="caption">This call had more steps than Spool keeps.</p>}
@@ -127,26 +153,28 @@ function Call({c,total,first,alone}:{c:TraceCall;total:number;first:boolean;alon
 
 function Record({events}:{events:Trace[]}){
   return <details className="record"><summary><ChevronRight size={13}/>Record<span>{events.length} events</span></summary>
-    <div className="events">{[...events].reverse().map(e=><details key={e.seq}>
-      <summary><ChevronRight size={13}/><time title={absolute(e.at)}>{clock(e.at)}</time><b>{pretty(e.event)}</b>
+    <div className="events">{events.map((e,i)=><details key={i}>
+      <summary><ChevronRight size={13}/><time title={absolute(e.at)}>{clock(e.at)}</time>
+        {e.event==='hands'?<><b>Using {String(e.detail.app)}</b><span>{act(e.detail as Hand)}</span></>:<b>{pretty(e.event)}</b>}
         {Array.isArray(e.detail.workers)&&<WorkerNames ids={e.detail.workers}/>}
         {Array.isArray(e.detail.notes)&&<span className="brandText">With {e.detail.notes.length===1?'your note':e.detail.notes.length+' notes'}</span>}
         {typeof e.detail.passed==='boolean'&&<span className={e.detail.passed?'good':'bad'}>{e.detail.passed?'Passed':'Failed'}</span>}
         {typeof e.detail.elapsed_ms==='number'&&<span>{ms(e.detail.elapsed_ms)}</span>}
       </summary>
       <pre>{JSON.stringify(e.detail,null,2)}</pre>
-    </details>)}</div></details>
+    </details>).reverse()}</div></details>
 }
 
-type Attempt={step:number;calls:{c:TraceCall;total:number}[];check?:{passed:boolean;took:number}}
-function attempts(events:Trace[],now:number){
+type Attempt={step:number;calls:{c:TraceCall;steps:Shown[];total:number}[];check?:{passed:boolean;took:number}}
+function attempts(all:Trace[],now:number){
   const rows:Attempt[]=[]
+  const hands=all.filter(e=>e.event==='hands'),events=all.filter(e=>e.event!=='hands')
   events.forEach((e,i)=>{
     const step=Number(e.detail.step??1)
     let row=rows.at(-1)
     if(e.calls?.length){
       if(row?.step!==step)rows.push(row={step,calls:[]})
-      row.calls.push(...e.calls.map(c=>({c,total:length(c,now)})))
+      row.calls.push(...e.calls.map(c=>({c,steps:withApps(c,hands),total:length(c,now)})))
     }
     if(e.event==='check'&&row?.step===step)row.check={passed:e.detail.passed===true,took:e.at-events[i-1].at}
   })
@@ -176,19 +204,19 @@ export function TraceView({app,run,live=false,focus}:{app:App;run:string;live?:b
   },[call,run,live])
   const ready=!!events
   useEffect(()=>{if(ready&&focus)document.getElementById(focus)?.scrollIntoView({block:'nearest'})},[ready,focus])
-  if(!events)return failure?<div className="errorBox">{failure}</div>:<Spin text="Reading receipt…"/>
+  if(!events)return failure?<div className="errorBox" role="alert">{failure}</div>:<Spin text="Reading the steps…"/>
   const rows=attempts(events,now), calls=rows.flatMap(r=>r.calls)
   const total=calls.reduce((n,r)=>n+r.total,0), tokens=calls.reduce((n,r)=>n+(r.c.tokens??0),0)
   const time:TimeSplit={}
-  for(const r of calls)for(const [kind,took] of Object.entries(split(r.c.steps??[],r.total)) as [StepKind,number][])time[kind]=(time[kind]??0)+took
+  for(const r of calls)for(const [kind,took] of Object.entries(split(r.steps,r.total)) as [StepKind,number][])time[kind]=(time[kind]??0)+took
   const chosen=calls.some(r=>callKey(r.c)===focus)?focus:calls.length?callKey(calls.at(-1)!.c):''
   return <div className="trace">
-    {failure&&<div className="errorBox">{failure}</div>}
+    {failure&&<div className="errorBox" role="alert">{failure}</div>}
     {calls.length>0&&<div className="traceTotal"><p><b>{ms(total)}</b> of agent time in {calls.length===1?'1 call':calls.length+' calls'}{tokens>0&&', '+formatNum(tokens)+' tokens'}</p>
       <Split time={time} total={total}/><SplitList time={time} total={total}/></div>}
     {rows.map((r,i)=><section key={i}>
       <h3>Attempt {r.step}{r.check&&<><Validator passed={r.check.passed}/>{r.check.took>0&&<span>checks took {duration(r.check.took)}</span>}</>}</h3>
-      {r.calls.map(({c,total})=><Call key={callKey(c)} c={c} total={total} first={callKey(c)===chosen||c.outcome==='working'} alone={calls.length===1}/>)}
+      {r.calls.map(({c,steps,total})=><Call key={callKey(c)} c={c} steps={steps} total={total} first={callKey(c)===chosen||c.outcome==='working'} alone={calls.length===1}/>)}
     </section>)}
     <Record events={events}/>
   </div>

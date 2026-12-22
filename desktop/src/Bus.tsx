@@ -10,7 +10,7 @@ import { bytes } from './Storage'
 import { DeviceEditor } from './DeviceEditor'
 import { SlackReview, type OpenReview } from './SlackReview'
 import type { ComputeSample } from './Compute'
-import { Dot, Empty, IconButton, Spin } from './ui'
+import { Dot, Empty, IconButton, Spin, useMore } from './ui'
 import type { App } from './useSpool'
 import type { InboxThread } from './types'
 import { useReport } from './useReport'
@@ -43,11 +43,11 @@ const kinds=new Map<string,Kind>([
   ['proposal_verified',{label:'Checks passed',icon:CheckCheck,tone:'good',detail:'The original failed and the proposed change passed in a private copy.'}],
   ['proposal_failed',{label:'Check failed',icon:Activity,tone:'warn'}],
   ['proposal_closed',{label:'Proposal closed',icon:Check,tone:'dim'}],
-  ['queued',{label:'Queued',icon:Inbox,tone:'dim',detail:'Waiting in the local mailbox.'}],
-  ['awaiting_review',{label:'Awaiting review',icon:Mail,tone:'blue',detail:'Local draft. Nothing has been sent to this service.'}],
-  ['submitted',{label:'Submitted',icon:Send,tone:'warn',detail:'Released to the bridge. Service acceptance is unconfirmed and retry is held.'}],
-  ['delivered',{label:'Delivered',icon:Check,tone:'teal',detail:'A matching service receipt was verified. The recipient may not have read it.'}],
-  ['acknowledged',{label:'Acknowledged',icon:CheckCheck,tone:'good',detail:'The named recipient acknowledged the message locally.'}],
+  ['queued',{label:'Queued',icon:Inbox,tone:'dim',detail:'It waits on this computer.'}],
+  ['awaiting_review',{label:'Awaiting review',icon:Mail,tone:'blue',detail:'A draft on this computer. Nothing was sent yet.'}],
+  ['submitted',{label:'Submitted',icon:Send,tone:'warn',detail:'Handed over, but the service has not confirmed it. Spool does not send it again on its own.'}],
+  ['delivered',{label:'Delivered',icon:Check,tone:'teal',detail:'The service confirmed it. The recipient may not have read it.'}],
+  ['acknowledged',{label:'Acknowledged',icon:CheckCheck,tone:'good',detail:'The recipient confirmed that it has the message.'}],
   ['received',{label:'Received',icon:Mail,tone:'blue'}],
   ['reply_verified',{label:'Verified reply',icon:CheckCheck,tone:'good'}],
   ['route_bound',{label:'Route bound',icon:Link2,tone:'teal'}],
@@ -290,18 +290,18 @@ function DeviceRow({row,people,now,edit}:{row:Device; people:People; now:number;
 }
 
 function Slice<T>({rows,step,render,empty}:{rows:T[]; step:number; render:(row:T)=>ReactNode; empty:string}){
-  const [limit,setLimit]=useState(step)
+  const [shown,more]=useMore(step)
   if(!rows.length)return <p className="caption bsNone">{empty}</p>
   return <>
-    {rows.slice(0,limit).map(render)}
-    {rows.length>limit&&<button className="link bsMore" onClick={()=>setLimit(n=>n+step)}>
-      Show {Math.min(step,rows.length-limit)} more</button>}
+    <div>{rows.slice(0,shown).map(render)}</div>
+    {more(rows.length)}
   </>
 }
 
 type NetworkProps={app:App; openInbox:(target:InboxThread)=>void; initialThread?:InboxThread}
 export function Bus({app,openInbox,initialThread}:NetworkProps){
-  if(!app.session?.access.trusted)return <Empty title="Inspect a trusted pool" body="Review this factory to inspect its agent network."/>
+  if(!app.session?.access.trusted)return <Empty icon={Network} title="Not trusted yet" body="Review the access of this factory to see what its agents tell each other.">
+    <button className="btn" onClick={()=>app.open({type:'access'})}>Review access</button></Empty>
   return <NetworkView key={JSON.stringify([app.session.token,app.snapshot?.pool_sha256])} app={app} openInbox={openInbox} initialThread={initialThread}/>
 }
 
@@ -328,8 +328,8 @@ function NetworkView({app,openInbox,initialThread}:NetworkProps){
   if(!data||!report)return error?<Empty icon={Network} title="Network unavailable" body="Could not read activity from this factory.">
     <button className="btn" disabled={busy} onClick={check}>Retry network</button></Empty>:<Spin text="Reading agent activity…"/>
   if(!report.enabled)return <Empty icon={Network} title="No team network yet"
-    body="Open Shared memory and initialize a team to begin recording local activity.">
-    <button className="btn" disabled={busy} onClick={check}>Refresh network</button></Empty>
+    body="Once agents form a team, this page shows who writes to whom and which computers they use.">
+    <button className="btn" onClick={()=>app.navigate('memory')}>Set up a team</button></Empty>
 
   const frozen=paused===report
   const now=frozen?report.as_of:app.now
@@ -450,23 +450,23 @@ function NetworkView({app,openInbox,initialThread}:NetworkProps){
               <option key={id} value={id}>{item.label} ({counts.get(id)??0})</option>)}
           </select>}
         </div>
-        {receipts&&<p className="caption bsExplanation">Queued items wait in the local mailbox. A submission holds retries until a service receipt is checked.</p>}
+        {receipts&&<p className="caption bsExplanation">Messages to services outside this computer, such as Slack, and how far each one got.</p>}
         <div className="bsRows" role="region" aria-label={title} tabIndex={0} key={JSON.stringify([receipts,selected,kind])}>
-          {receipts?<Slice rows={deliveries} step={18} empty="No external delivery receipts."
+          {receipts?<Slice rows={deliveries} step={18} empty="No message left this computer yet."
             render={d=><Delivery row={d} people={people} controls={controls} saved={d===saved} key={d.id}/>}/>:
-            <Slice rows={events} step={24} empty="No matching events in this snapshot."
+            <Slice rows={events} step={24} empty={kind||selected?'Nothing like that happened.':'Nothing happened yet. What agents tell each other shows up here.'}
               render={e=><EventRow key={e.seq} event={e} people={people} delivery={e.id?ledger.get(e.id):undefined}/>}/>}
         </div>
         <div className="bsStreamFoot">
-          <span>Metadata only</span>
+          <span>Without the text of messages</span>
           <span>{receipts?(drafts.length?drafts.length+' awaiting review · ':'')+deliveries.filter(d=>d.state==='submitted').length+' awaiting a service receipt':
-            report.events.length?'Latest events #'+report.events[0].seq+'–'+report.head:'No events recorded'}</span>
+            report.events.length?'Latest events #'+report.events[0].seq+'–'+report.head:''}</span>
         </div>
       </div>
       <aside className="bsDirectory" aria-label="Network directory" key={selected}>
         <section>
           <div className="bsSection"><Link2 size={16}/><h3>Routes</h3><span>{routes.length}</span></div>
-          <Slice rows={routes} step={5} empty="No messaging routes bound."
+          <Slice rows={routes} step={5} empty="No agent has a route yet. A route is how a message reaches it, such as Slack."
             render={r=><div className="bsRoute" key={r.agent}>
               <div className="bsLine"><Person people={people} id={r.agent}/><State state={r.state}/></div>
               <div className="bsLine"><Transport id={r.transport}/>{r.checked_at!=null&&
@@ -479,10 +479,10 @@ function NetworkView({app,openInbox,initialThread}:NetworkProps){
           <div className="bsSection"><Monitor size={16}/><h3>Devices</h3><span>{devices.length}</span>
             <button className="link" disabled={stale} onClick={()=>setEditor({initial:report})}><Link2 size={13}/>Link computer</button>
           </div>
-          <Slice rows={devices} step={5} empty="No device claims or measurements."
+          <Slice rows={devices} step={5} empty="No computer is linked yet. Link one to say which agents can use it."
             render={d=><DeviceRow row={d} people={people} now={Math.max(app.now,data.as_of)} key={JSON.stringify([d.agent,d.kind,d.host])}
               edit={stale?undefined:()=>setEditor({initial:report,owner:d.agent})}/>}/>
-          {devices.length>0&&<p className="caption bsExplanation">Reported access is a team claim. Measurements appear for 45 seconds and apply to the whole device.</p>}
+          {devices.length>0&&<p className="caption bsExplanation">Reported means that a teammate said so. Measurements are of the whole computer and disappear after 45 seconds.</p>}
         </section>
       </aside>
     </div>

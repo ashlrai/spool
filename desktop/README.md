@@ -67,7 +67,8 @@ The window offers these until you open a pool.
 
 The sidebar has five places.
 
-- **Home** says what is happening and what needs you, with a map of the fleet.
+- **Home** says what came out since you left, what needs you and who works now, with a
+  map of the fleet below.
 - **Live** follows the work while it runs.
 - **Work** holds the queue and the changes that came out of it.
 - **Resources** holds every account, its usage, models, computers and connections.
