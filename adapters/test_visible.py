@@ -60,6 +60,34 @@ if (styles !== 53) process.exit(2);
                              capture_output=True, timeout=5)
         self.assertEqual(run.returncode, 0, run.stderr)
 
+    def test_wrapped_label_does_not_give_its_amount_to_an_earlier_label(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(middle) {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const line = top => ({left:0, top, right:90, bottom:top + 16, width:90, height:16});
+    const nodes = [["Promotional credits", [line(0)]], middle, ["$5", [line(48)]]].map(
+        ([data, rects]) => ({data, rects, length:data.length,
+            parentElement:{parentElement:root, closest:()=>null}}));
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return result;
+}
+const line = top => ({left:0, top, right:90, bottom:top + 16, width:90, height:16});
+if (capture([" ", []]) !== '[["Promotional credits","$5"]]') process.exit(1);
+if (capture(["Expired credits from last year", [line(16), line(32)]]) !== "[]") process.exit(2);
+"""
+        run = subprocess.run([shutil.which("node"), "-"], input=harness.replace("BODY", body).encode(),
+                             capture_output=True, timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_incomplete_or_paginated_focused_grant_tables_are_not_evidence(self):
         # Run just the fixed local table projection against synthetic rows.
         # No AppleScript, browser, extension, live page or network access.
