@@ -279,6 +279,13 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(Authorization=TICKET)
         self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
 
+    def test_an_unknown_host_names_the_hosts_that_are_allowed(self):
+        reply = self.ask("/evil.example/", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 404)
+        self.assertIn(self.host, error)
+        self.assertIn("api.other.dev", error)
+
     def test_it_ends_with_the_program_that_started_it(self):
         path = Path(vault.__file__)
         with subprocess.Popen(
