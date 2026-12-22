@@ -1,7 +1,9 @@
 """The website keeps its promises: every link leads somewhere, nothing comes from
 another server, and what it shows is what is really in this repository."""
 import gzip
+import itertools
 import json
+import math
 import re
 import unittest
 from datetime import datetime
@@ -84,6 +86,8 @@ class Site(unittest.TestCase):
         names = [a["data-mark"] for _, a in PAGES[0].tags if "data-mark" in a]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual((SITE / "logos.svg").read_text(), logos.picture(), "run python3 brand/logos.py")
+        thread = {a["data-mark"]: a.get("data-thread") for _, a in PAGES[0].tags if "data-mark" in a}
+        self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
 
     def test_the_night_says_the_times_it_draws(self):
         times = PAGES[0].times
@@ -108,7 +112,6 @@ class Site(unittest.TestCase):
         size = sum(len(gzip.compress((SITE / name).read_bytes())) for name in first)
         self.assertLess(size, 64_000)
 
-
     def test_the_film_has_every_tool_and_needs_nothing_else(self):
         tools = set(re.findall(r'<view id="([^"]+)"', (SITE / "logos.svg").read_text()))
         for name in ("story", "story-dark", "story-still", "story-still-dark"):
@@ -119,6 +122,14 @@ class Site(unittest.TestCase):
             self.assertNotIn("http", text.replace("http://www.w3.org/", ""))
             self.assertEqual("still" in name, "<animate" not in text)
             self.assertIn(f"docs/images/{name}.svg", (ROOT / "README.md").read_text())
+
+    def test_every_tool_on_the_loop_shows_whole(self):
+        text = (ROOT / "docs/images/story-still.svg").read_text()
+        spots = [tuple(map(float, spot)) for spot in re.findall(
+            r'<g transform="translate\((\S+) (\S+)\)" opacity="1"><g transform="scale\((\S+)\)"', text)]
+        self.assertEqual(len(spots), len(re.findall("<view id=", (SITE / "logos.svg").read_text())))
+        for (x, y, size), (u, v, _) in itertools.combinations(spots, 2):
+            self.assertGreater(math.hypot(x - u, y - v), 62 * size)
 
 
 if __name__ == "__main__":

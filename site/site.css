@@ -89,7 +89,9 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   .top nav a:nth-child(-n + 3) {display: none}
   .story {display: flex; flex-direction: column}
   .track {display: contents}
-  .stage {z-index: 2; order: 1; height: 56vh; height: 56svh; background: var(--paper)}
+  .stage {z-index: 2; order: 1; height: 56vh; height: 56svh; overflow: visible; background: var(--paper)}
+  /* The words go under it. This way no line is cut in half. */
+  .stage::after {content: ''; position: absolute; inset: 100% 0 auto; height: 36px; background: linear-gradient(var(--paper), transparent); pointer-events: none}
   .step {order: 2; justify-content: flex-start; gap: 18px; width: auto; min-height: 70vh; margin: 0 var(--edge) 12vh; padding: 28px 0 0}
   .step:first-of-type {order: 0; min-height: 0; margin-bottom: 0; padding: 112px 0 8px}
 }

@@ -190,7 +190,7 @@ function story(canvas) {
     const across = way => ({long: 2 * reach, at: t => [way * mix(-1, 1, t) * (half - r * cos(lean)), mix(-1, 1, t) * r * sin(lean)]})
     const parts = [turn(-half, -PI / 2, -lean), across(1), turn(half, PI - lean, PI / 2), turn(half, PI / 2, lean - PI), across(-1), turn(-half, lean, 1.5 * PI)]
     const total = parts.reduce((sum, p) => sum + p.long, 0), upto = m => parts.slice(0, m).reduce((sum, p) => sum + p.long, 0) / total
-    const x = box.x + box.w / 2, y = box.y + box.h / 2, n = tools.length, size = min(wide ? 52 : 34, total / n * .94)
+    const x = box.x + box.w / 2, y = box.y + box.h / 2, n = tools.length
     const at = u => {
       let s = (u - floor(u)) * total, p
       for (p of parts) {
@@ -203,9 +203,16 @@ function story(canvas) {
     // Each tool's piece lies on one side of the place where the color changes.
     const behind = upto(3), few = Math.round(behind * n)
     const cut = j => j <= few ? behind * j / few : behind + (1 - behind) * (j - few) / (n - few)
-    ring = {at, cut, behind, size, band: size * 1.5, cross: (upto(4) + upto(5)) / 2}
-    return {
-      line: tools.map((_, i) => thread(t => at(min(.99999, mix(cut(i), cut(i + 1) + (i + 1 === few ? 0 : .001), t))))),
+    // Where the thread crosses itself, the tools spread out and pass in turn. So one reel holds half a tool more.
+    const cross = (upto(4) + upto(5)) / 2, most = floor(n / 2) + .5, size = min(wide ? 52 : 34, total / (most + 2) * .47)
+    const reel = (i, m) => (i + 1 + Math.tanh(i / .7) + Math.tanh((i - m) / .7)) / (m + 2) / 2
+    const spot = u => {
+      const i = (u - floor(u)) * n
+      return at(cross + (i < most ? .5 + reel(i, most) : reel(i - most, n - most)))
+    }
+    ring = {spot, cut, behind, size, band: size * 1.7, cross}
+    return { // A little longer than its share, and the part behind at both ends, so that no seam shows.
+      line: tools.map((_, i) => thread(t => at(mix(i ? cut(i) : -.001, min(.99999, cut(i + 1) + .001), t)))),
       width: 3, alpha: 1, own: 0,
     }
   }
@@ -261,9 +268,9 @@ function story(canvas) {
     ctx.lineCap = swell ? 'butt' : 'round'
     ctx.lineJoin = 'round'
     spots = tools.map((tool, i) => {
-      const q = gone(i), u = (i / n + t / TURN) % 1, to = winding ? [...ring.at(u), ring.size, 0, 1] : b.at[i]
+      const q = gone(i), to = winding ? [...ring.spot(i / n + t / TURN), ring.size, 0, 1] : b.at[i]
       const [x, y, size, turn, alpha] = a.at[i].map((v, j) => mix(v, to[j], q)), loose = sway * (1 - q)
-      return {tool, i, u, size, alpha, x: x + sin(t * .5 + i * 1.7) * 5 * loose, y: y + cos(t * .4 + i * 2.3) * 5 * loose, turn: turn + sin(t * .3 + i) * .06 * loose}
+      return {tool, i, size, alpha, x: x + sin(t * .5 + i * 1.7) * 5 * loose, y: y + cos(t * .4 + i * 2.3) * 5 * loose, turn: turn + sin(t * .3 + i) * .06 * loose}
     })
     const pieces = tools.map((_, i) => {
       const q = gone(i)
@@ -278,20 +285,17 @@ function story(canvas) {
     }
     const place = o => bead(o.tool.cell, o.x, o.y, o.size * (hot === o.i ? 1.25 : 1), o.turn, o.alpha)
     if (swell) {
-      const back = o => o.u < ring.behind, front = o => !back(o)
-      pieces.filter(back).forEach(pull)
-      spots.filter(back).forEach(place)
+      pieces.filter(o => o.u < ring.behind).forEach(pull)
       // The part behind stops just short of the part in front.
-      for (const o of pieces) if (Math.abs(o.u - ring.cross) < .06) stroke(o.line, (ring.band + ring.size * .5) * swell, color.paper)
-      pieces.filter(front).forEach(pull)
-      spots.filter(front).forEach(place)
+      for (const o of pieces) if (Math.abs(o.u - ring.cross) < .06) stroke(o.line, ring.band * 4 / 3 * swell, color.paper)
+      pieces.filter(o => o.u >= ring.behind).forEach(pull)
     } else {
       pieces.forEach(pull)
       if (shown(1) > .98) jobs(t, pieces)
       if (shown(1)) center(shown(1) ** 3)
       if (shown(2)) hours(shown(2) ** 3, clamp((s - 1.55) / .42))
-      spots.forEach(place)
     }
+    spots.forEach(place)
     name(spots[hot])
     if (seen && !still.matches && shown(2) < .98) ask()
   }
