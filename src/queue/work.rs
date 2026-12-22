@@ -798,6 +798,8 @@ struct Drain {
 }
 
 const MAX_PRODUCERS: usize = 4;
+const POOL_CHANGED: &str =
+    "pool changed, restart the queue. For jobs added before, undo the edit or use new IDs";
 
 // Wake the scheduler on success, early return and unwind. Never block a
 // child during scope teardown. Joining the handle still determines the result.
@@ -1010,10 +1012,7 @@ fn consume(
                 left = !jobs.is_empty();
                 // A job skipped for its pool can mean that ours is the old one.
                 if left || skipped.values().any(|why| why == "pool_changed") {
-                    ensure!(
-                        hash(&read::<Pool>(pool_path)?)? == digest,
-                        "pool changed, restart the queue"
-                    );
+                    ensure!(hash(&read::<Pool>(pool_path)?)? == digest, POOL_CHANGED);
                 }
                 if left {
                     // Poll on admission. A slow collector needed only by later work
@@ -1146,10 +1145,7 @@ fn consume(
                         if cancelled.load(Ordering::Acquire) || (timed && Instant::now() >= end) {
                             break;
                         }
-                        ensure!(
-                            hash(&read::<Pool>(pool_path)?)? == digest,
-                            "pool changed, restart the queue"
-                        );
+                        ensure!(hash(&read::<Pool>(pool_path)?)? == digest, POOL_CHANGED);
                         if !queue.replace(&e, &task.entry, Some(pool), task.staged.as_ref())? {
                             checked.remove(&e.id);
                             continue;
