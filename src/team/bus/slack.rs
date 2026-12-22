@@ -1,6 +1,6 @@
 //! The local delivery ledger owns the only claim. This entry point launches
 //! one isolated adapter and never interprets a hold as permission to retry.
-use super::{Pool, delivery, key};
+use super::{Pool, delivery, key, load};
 use crate::transport;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -247,7 +247,17 @@ fn accepted(
                 pool_sha256,
                 id,
             },
-        ) => pool_sha256 == scope && *id == opts.id,
+        ) => {
+            pool_sha256 == scope
+                && *id == opts.id
+                && load(pool, state).ok().flatten().is_some_and(|t| {
+                    t.pool_sha256 == scope
+                        && t.bus
+                            .deliveries
+                            .get(id)
+                            .is_some_and(|d| d.delivered.is_some())
+                })
+        }
         (
             Action::Replies {
                 after: prior,

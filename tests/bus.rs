@@ -543,6 +543,25 @@ fn hosted_compute_requires_a_fresh_bounded_observation_and_is_never_a_new_worker
 }
 
 #[test]
+fn a_fresh_measurement_taken_before_the_link_replaces_the_report() {
+    let s = Workspace::new();
+    let at = now();
+    s.ok("bus device --agent assistant --hosted linux");
+    let mut sample = json!({"version":1,"platform":"linux","observed_at":at - 5,"sample_ms":100,"cpu_threads":8,
+        "cpu_busy_bps":1,"ram_total_bytes":8192,"pressure":"normal","memory_pressure":"normal",
+        "disk_free_bytes":128,"disk_total_bytes":256});
+    let args = "bus device --agent assistant --measurement";
+    let measured = s.input(args, sample.clone(), true);
+    assert_eq!(measured["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(measured["devices"][0]["state"], "observed");
+    assert_eq!(measured["devices"][0]["observed_at"], at - 5);
+    // An older sample still cannot replace a newer one.
+    sample["observed_at"] = json!(at - 6);
+    s.input(args, sample, false);
+    assert_eq!(s.ok("bus status")["devices"][0]["observed_at"], at - 5);
+}
+
+#[test]
 fn reviewed_links_cannot_overwrite_new_device_or_team_activity() {
     let s = Workspace::new();
     let initial = s.ok("bus status");

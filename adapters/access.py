@@ -47,9 +47,10 @@ def executable(name):
     # No relative paths, command interpreters or Windows script shims.
     for parent in SEARCH:
         candidate = parent / (name + ".exe" if WINDOWS else name)
-        if candidate.is_file() and os.access(candidate, os.X_OK):
+        # Path.is_file can raise on an unreadable PATH entry and end the search.
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
-        if WINDOWS and any((parent / (name + suffix)).is_file() for suffix in (".cmd", ".bat")):
+        if WINDOWS and any(os.path.isfile(parent / (name + suffix)) for suffix in (".cmd", ".bat")):
             raise Unavailable()
     return None
 

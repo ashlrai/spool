@@ -184,6 +184,37 @@ fn only_the_reviewed_public_worker_is_sent_and_a_lost_receipt_cannot_repeat_a_wr
 
 #[cfg(unix)]
 #[test]
+fn a_check_with_an_install_review_is_refused_before_connecting() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    let check = peer(root, &["--check"]);
+    assert_eq!(check["status"], "missing");
+    let digest = check["review_sha256"].as_str().unwrap();
+    // Clap waives a missing --install here because it conflicts with --check.
+    invoke(
+        root,
+        &[
+            "--pool",
+            "kit/pool.json",
+            "peer",
+            "--host",
+            ALIAS,
+            "--check",
+            "--expect",
+            digest,
+        ],
+        false,
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("remote/events")).unwrap(),
+        "inspect\n"
+    );
+    assert_eq!(peer(root, &["--check"]), check);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_different_script_cannot_be_automatically_replaced() {
     let tmp = fixture();
     let root = tmp.path();

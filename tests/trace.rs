@@ -212,6 +212,27 @@ fn a_worker_that_tells_too_much_is_cut_off_and_still_answers() {
 }
 
 #[test]
+fn a_step_left_open_by_the_cut_does_not_last_until_the_call_ends() {
+    let f = Factory::new();
+    f.steps(&[
+        json!({"n":1,"kind":"command","at":0}),
+        step(2, "command", 10, 20, json!({})),
+        json!({"n":2001,"kind":"command","at":20}),
+        json!("sleep 0.5"),
+        step(1, "command", 0, 30, json!({})),
+    ]);
+    f.work("app", "cut");
+    let call = f.call("cut");
+    assert_eq!(call["truncated"], true);
+    let steps = call["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0]["end"], steps[1]["end"]);
+    let ann = &f.summary()["workers"]["ann"];
+    assert_eq!(ann["time"], json!({"command":20}));
+    assert!(ann["untold_ms"].as_u64().unwrap() >= 400);
+}
+
+#[test]
 fn the_end_of_a_line_that_is_too_long_is_not_a_step() {
     let f = Factory::new();
     let long = "x".repeat(1024) + &step(2, "command", 0, 1, json!({})).to_string();

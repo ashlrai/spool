@@ -89,7 +89,7 @@ fn candidates<'a>(
     }
     let task = Task::load(queue, peer.clone()).ok()?;
     let actions = task.candidates(pool, permissions).ok()?;
-    (!actions.is_empty() && actions.len() <= LOOKAHEAD).then_some(actions)
+    (!actions.is_empty()).then_some(actions)
 }
 
 fn head_options<'a>(
@@ -231,6 +231,10 @@ impl Lookahead<'_> {
             let mut options = Vec::new();
             let mut unknown = false;
             for action in actions {
+                // Bound the search without ignoring a peer with many routes.
+                if options.len() == LOOKAHEAD {
+                    break;
+                }
                 let costs = pace::costs(pool, ledger, at, action);
                 if costs.iter().any(|(_, left, cost)| left < cost) {
                     continue;
