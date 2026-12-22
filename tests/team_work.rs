@@ -870,3 +870,21 @@ fn a_declined_probe_is_retryable_and_an_older_hold_does_not_starve_other_request
     assert_eq!(pass["held"], 1);
     assert_eq!(f.events("calls"), ["a", "b"]);
 }
+
+#[test]
+fn project_import_skips_blank_chunks_between_sections() {
+    let f = Fixture::new();
+    f.init();
+    let docs = f.path("docs");
+    fs::create_dir(&docs).unwrap();
+    let body = format!("{}\n{}\nend\n", "a".repeat(3000), " ".repeat(4500));
+    fs::write(docs.join("AGENTS.md"), body).unwrap();
+    let preview = f.ok(&["project", "docs"]);
+    assert_eq!(preview["memories"].as_array().unwrap().len(), 2);
+    f.ok(&[
+        "project",
+        "docs",
+        "--expect",
+        preview["preview_sha256"].as_str().unwrap(),
+    ]);
+}
