@@ -99,6 +99,22 @@ fn a_tied_writer_keeps_a_constrained_sibling_runnable_without_reordering() {
 }
 
 #[test]
+fn a_peer_with_many_aliases_of_one_account_still_counts() {
+    let mut f = Fleet::new();
+    for i in 0..8 {
+        let alias = format!("z{i}");
+        f.pool["resources"][&alias] = f.pool["resources"]["a"].clone();
+        f.pool["actions"][&alias] = json!({"writer":alias});
+    }
+    f.add("flex", &[]);
+    f.submit("narrow", json!({"requires":["special"]}));
+    let report = f.drain();
+    assert_eq!(report["jobs"][0]["writer"], "b");
+    assert_eq!(report["counts"], json!({"verified":2}));
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1}));
+}
+
+#[test]
 fn a_peer_using_an_account_alias_has_precedence_over_later_demand() {
     let mut f = Fleet::new();
     f.pool["resources"]["alias"] = f.pool["resources"]["a"].clone();
