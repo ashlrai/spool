@@ -480,6 +480,29 @@ fn corrupt_recovery_history_cannot_authorize_an_accelerated_retry() {
 }
 
 #[test]
+fn a_linked_history_folder_is_neither_read_nor_written() {
+    let f = Fixture::new();
+    f.train();
+    let dir = f.root.path().join(".spool/recovery");
+    let elsewhere = f.root.path().join("elsewhere");
+    fs::rename(&dir, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+    let history = elsewhere.join("outcomes.json");
+    let before = fs::read_to_string(&history).unwrap();
+    f.job("later", "later", 2, LEARN, "aa");
+    assert!(f.first_check("later").get("retry").is_none());
+
+    f.prepare("linked", 3);
+    f.cli(&["queue", "add", "mission.json", "--id", "linked"], 0);
+    f.cli(&["queue", "work", "--all-in", "--learn", "--live"], 0);
+    let row = f.cli(&["queue", "status", "linked"], 0);
+    assert_eq!(f.calls(), "aab");
+    assert_eq!(row["status"], "verified");
+    assert_ne!(row["recovery_recorded"], true);
+    assert_eq!(fs::read_to_string(history).unwrap(), before);
+}
+
+#[test]
 fn a_rejected_recovery_window_is_named_on_the_command_line() {
     let mut f = Fixture::new();
     f.prepare("window", 1);
