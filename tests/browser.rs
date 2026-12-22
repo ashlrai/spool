@@ -735,6 +735,31 @@ fn grok_review_is_offline_and_pins_a_private_mapping_and_the_pool() {
 }
 
 #[test]
+fn grok_review_names_a_missing_profile() {
+    let r = Reader::new();
+    let spool = Path::new(env!("CARGO_BIN_EXE_spool"));
+    let error = |profile: &str| {
+        let out = r
+            .command(spool)
+            .args(["browser", "grok", "--profile", profile])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+        body["error"].as_str().unwrap().to_owned()
+    };
+    let path = r.root.join("profile.json");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(error("profile.json").contains("mode 600"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let missing = error("missing.json");
+    assert!(missing.contains("missing.json"), "{missing}");
+    assert!(!missing.contains("mode 600"));
+    assert!(!r.root.join(".spool").exists());
+}
+
+#[test]
 fn grant_review_never_opens_a_tab_and_separates_provider_consent() {
     let r = Reader::new();
     let path = r.root.join("profile.json");
