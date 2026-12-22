@@ -2050,6 +2050,33 @@ fn focus_skips_a_small_worker_without_loosening_limits_or_dropping_mail() {
 }
 
 #[test]
+fn focus_waits_for_another_process_to_finish_a_brief_team_edit() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("review", "operator", "leader", None, "Operator request");
+    let request = f.focus("review");
+    let path = format!(
+        ".spool/team/{}/team.lock",
+        request["focus"]["pool_sha256"].as_str().unwrap()
+    );
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(f.dir.path().join(path))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let out = std::thread::scope(|s| {
+        let turn = s.spawn(|| f.cli(LEAD, &request.to_string(), 0));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        drop(lock);
+        turn.join().unwrap()
+    });
+    assert_eq!(out["status"], "verified");
+    assert_eq!(out["focus"], json!({"id":"review","from":"operator"}));
+    assert_eq!(f.calls().lines().filter(|k| *k == "primary").count(), 1);
+}
+
+#[test]
 fn resume_reports_a_missing_leader_run_clearly() {
     let f = Fixture::new();
     let err = f.cli(RESUME, "", 2);
