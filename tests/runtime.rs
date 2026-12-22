@@ -549,6 +549,41 @@ fn changed_health_is_checked_after_baseline_and_preserved_on_resume() {
 }
 
 #[test]
+fn a_resume_without_capacity_starts_no_probe() {
+    let mut p = Project::new();
+    p.pool["resources"]["a"] = probe_worker(&p, "a", READY);
+    p.mission["verify"] = json!([
+        "sh",
+        "-c",
+        r#"printf '%s' "$2" > "$1"; grep -qx new code"#,
+        "check",
+        p.root().join("a.reply"),
+        OFF
+    ]);
+    // The worker goes away after the plan, so the run stops before its call.
+    p.out(&["run", "m.json", "--id", "full", "--live"], 2);
+    fs::write(p.root().join("a.reply"), READY).unwrap();
+    let events = || fs::read_to_string(p.root().join("a.events")).unwrap();
+    assert_eq!(events(), "probe\nprobe\n");
+    let resume = ["resume", "m.json", "--id", "full", "--live"];
+    let spent = |units: u64| {
+        p.write(
+            ".spool/capacity.json",
+            &json!({"spent":{"shared":units},"pending":{}}),
+        )
+    };
+    spent(20);
+    for _ in 0..2 {
+        let error = p.out(&resume, 2);
+        assert!(String::from_utf8_lossy(&error.stderr).contains("quota exhausted"));
+    }
+    assert_eq!(events(), "probe\nprobe\n");
+    spent(19);
+    assert_eq!(parse(&p.out(&resume, 0).stdout)["status"], "verified");
+    assert_eq!(events(), "probe\nprobe\nprobe\ndispatch\n");
+}
+
+#[test]
 fn writer_capacity_lost_during_probes_cannot_charge_readers() {
     let mut p = Project::new();
     p.mission["budget"] = json!(2);

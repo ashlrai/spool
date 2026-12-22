@@ -906,6 +906,12 @@ impl Engine<'_> {
         let required = || keys.iter().chain(projected_writer);
         if self.permissions.live {
             attempt.recheck()?;
+            // A probe starts a program, maybe on another computer. Do not ask
+            // a worker whose account cannot take the call anyway.
+            if !self.permissions.all_in {
+                let mut ledger = Ledger::load(self.state)?;
+                stage_dispatch(&mut ledger, self.pool, keys, projected_writer, now())?;
+            }
         }
         let observations = health::inspect(
             self.pool,
