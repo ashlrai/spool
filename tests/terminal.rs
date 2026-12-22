@@ -488,6 +488,31 @@ fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
 }
 
 #[test]
+fn removing_a_name_that_was_not_added_shows_which_can_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        run(dir.path(), false, &args)
+    };
+    let (code, shown) = words(&["remove", "Github"]);
+    assert_eq!(code, 2, "{shown}");
+    let none = "you have not added Github. Names you can remove: none.";
+    assert!(shown.contains(none), "{shown}");
+
+    let (code, shown) = words(&["add", "GitHub", "--heard", "git hub"]);
+    assert_eq!(code, 0, "{shown}");
+    let (code, shown) = words(&["remove", "Github"]);
+    assert_eq!(code, 2, "{shown}");
+    assert!(shown.contains("Names you can remove: GitHub."), "{shown}");
+    assert!(shown.contains("your Lexicon or this project"), "{shown}");
+    // The name as the message has it works.
+    let (code, shown) = words(&["remove", "GitHub"]);
+    assert_eq!(code, 0, "{shown}");
+}
+
+#[test]
 fn a_closed_error_stream_still_returns_the_error_code() {
     let dir = tempfile::tempdir().unwrap();
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
