@@ -792,13 +792,22 @@ fn app(cli: Cli) -> Result<Value> {
     }
 }
 
-/// What a person's own programs should create files with, unlike Spool.
 #[cfg(unix)]
 static UMASK: std::sync::OnceLock<libc::mode_t> = std::sync::OnceLock::new();
 
+/// A person's own program creates files as it would without Spool.
 #[cfg(unix)]
-fn umask() -> libc::mode_t {
-    UMASK.get().copied().unwrap_or(0o022)
+fn own_umask(mut command: std::process::Command) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let mask = UMASK.get().copied().unwrap_or(0o022);
+    // SAFETY: umask is async-signal-safe and touches only the new process.
+    unsafe {
+        command.pre_exec(move || {
+            libc::umask(mask);
+            Ok(())
+        });
+    }
+    command
 }
 
 fn main() -> std::process::ExitCode {

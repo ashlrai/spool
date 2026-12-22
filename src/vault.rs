@@ -474,15 +474,7 @@ impl Loan {
     pub(crate) fn run(mut self, mut command: Command) -> Result<Value> {
         command.envs(self.env.drain(..));
         #[cfg(unix)]
-        // SAFETY: umask is async-signal-safe and touches only the new process.
-        unsafe {
-            use std::os::unix::process::CommandExt;
-            let mask = crate::umask();
-            command.pre_exec(move || {
-                libc::umask(mask);
-                Ok(())
-            });
-        }
+        let mut command = crate::own_umask(command);
         // A person at a terminal sees what the program prints. An agent reads
         // a pipe, where a key handed over as it is must not come back.
         let out = !self.bare.is_empty() && !std::io::stdout().is_terminal();

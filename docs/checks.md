@@ -11,24 +11,41 @@ account, agent or network of its own.
 spool check --write
 ```
 
-It looks at what the project runs already: the workflows in `.github`, the
-`Makefile`, the scripts in `package.json`, a Cargo project, a Go module and the
-settings of pytest. Then it tries each check:
+It looks for what the project runs as a check already: in the workflows in
+`.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
+these runs the tests of a Cargo project, a Go module or pytest, it adds the usual
+command. Then it tries each one:
 
-1. It runs once with every file, in a folder of its own. The disk notes which
-   files it opens.
-2. It runs again with only those. If it fails, it gets what its message names, and
-   in the end every file.
-3. What passes goes into `checks.json`, and the result says what was left out and
-   why.
+1. It runs with every file, in a folder of its own. The disk notes which files it
+   reads and which folders it lists.
+2. It runs again without the folders it never looked into, and without pictures
+   and prose if it read none. If it fails now, it gets every file.
+3. What passes goes into `checks.json`. The result says what was left out and why.
 
-This takes about as long as two runs of all your checks, once. Packages are
-downloaded the way the project does it, with `npm ci` for one. Commands that
-Spool does not know as a check are listed and never run, and so is a script or a
-target whose name does not say that it only checks. A `checks.json` that is there
-stays as it is.
+This takes a while, once. Each check runs at least twice, the first time one after
+the other, and installs its own packages, with `npm ci` for one. A `checks.json`
+that is there stays as it is.
 
-Read the result before you commit it. Then:
+**What it runs.** It knows tools such as `cargo test` and `ruff check`. A script or a
+target counts by its name, such as `test`, `lint` or `format:check`. Before Spool
+starts one, it reads the scripts, targets and shell files that this one starts in
+turn, also before and after it. If a word there says that it does more, such as
+`publish`, `docker` or `--write`, it stays out. No other command of a workflow is
+run. But words are no proof. What does run has your rights, as when you start it
+yourself. So first read the scripts of a project that you do not know.
+
+Read the result before you commit it. What was left out may only need your help:
+
+| It says | What helps |
+| --- | --- |
+| It needs a shell or values of the workflow | Put the command into a script and run that |
+| It runs in a folder of its own | Name the folder, as in `npm --prefix web test` |
+| It asks for Git | Start with `git init`, as in `["sh", "-c", "git init -q && git add -A && npm test"]` |
+| It fails here, or `npm ci` does | The last lines tell why. It gets no file that Git ignores, and only the variables that `env` names |
+| It passes without opening any of the code here | It may do nothing yet, or use an installed copy |
+| Spool cannot tell that it only checks | If you can, add it yourself |
+
+Then:
 
 ```sh
 spool check          # what this change needs
@@ -38,16 +55,21 @@ spool check --fix    # repair what can be repaired, such as the format
 
 ## What the file says
 
+One check for each of four languages:
+
 ```json
 {
   "version": 1,
-  "tools": [["ruff", "--version"]],
+  "tools": [["rustc", "--version"], ["ruff", "--version"], ["go", "version"], ["node", "--version"]],
   "groups": [
-    { "id": "style", "run": ["ruff", "format", "--check"], "needs": ["**/*.py"],
-      "fix": ["ruff", "format"] },
-    { "id": "tests", "each": "tests/test_{name}.py",
-      "run": ["python3", "-m", "unittest", "tests/test_{name}.py"],
-      "needs": ["src/**", "tests/**"] }
+    { "id": "rust", "run": ["cargo", "test"], "keep": ["target"], "cores": 4,
+      "needs": ["**", "!docs/**", "!**/*.md", "!checks.json"] },
+    { "id": "python", "run": ["ruff", "format", "--check"], "fix": ["ruff", "format"],
+      "needs": ["**/*.py", "pyproject.toml"] },
+    { "id": "go", "run": ["go", "test", "./..."], "first": ["go", "mod", "download"],
+      "env": ["HOME"], "cores": 4, "needs": ["**", "!docs/**", "!checks.json"] },
+    { "id": "node", "run": ["npm", "run", "lint"], "first": ["npm", "ci"],
+      "keep": ["node_modules"], "needs": ["**", "!docs/**", "!checks.json"] }
   ]
 }
 ```
@@ -69,11 +91,15 @@ spool check --fix    # repair what can be repaired, such as the format
 names every program that is missing and, for common ones, how to install it.
 
 **`needs` decides what it is worth.** With too many files, everything runs every
-time. With too few, the check fails, because its folder holds nothing else. But a
-command that looks for its own files, like most test runners, does not miss what
-it cannot see. So name folders and endings and not single files, and look at
-`needs` when you add a folder or a settings file. A check that uses Git itself
-needs another way, because its folder is not a repository.
+time. With too few, it can be wrong: a command that looks for its own files, like
+most test runners, does not miss what it cannot see, and passes. So the first list
+starts from every file, `**`, and only takes away. What is new counts by itself.
+Take away more where you are sure.
+
+No disk notes that a check only asked whether a file is there. Most checks that do
+so fail without it, and then get every file. Look out for one that does not mind,
+such as a test that skips itself. Some disks note nothing at all, because they are
+told to with `noatime`. Then every check gets every file, and the result says so.
 
 ## How a pass is remembered
 
@@ -83,24 +109,43 @@ branch and worktree, and after you go back to an older version. It is kept for 3
 days. A failure is never remembered. A check that failed first and passed alone
 is reported as unsteady and has to pass again.
 
-With `each`, a check first gets only the files that its own file leads to: those
-it names or imports, and what they name in turn. If that is not enough, it gets
-all of `needs`. That is why a change to one module runs only the tests that use
-it.
-
 ## Split a slow check
 
-- **One file at a time.** Use `each`. For tests that need a build, name it in
-  `first` and the folder it fills in `keep`.
+The first list has one check for each command. Only you know what your tests look
+for by themselves, so splitting them is up to you.
+
+- **One file at a time.** With `each`, a check first gets only the files that its own
+  file leads to: those it names or imports, and what they name in turn. If it fails
+  with these, it gets all of `needs`. So a change to one module does not run every
+  test. It goes by the names of files, so all that are called `types.ts` count as
+  one. Keep tests that look for files by themselves, as with `glob("cases/*.json")`,
+  in a group without `each`. They would find none, and pass.
+
+  ```json
+  { "id": "tests", "each": "tests/test_{name}.py", "needs": ["**/*.py", "pyproject.toml"],
+    "run": ["python3", "-m", "pytest", "tests/test_{name}.py"] }
+  ```
+
+- **One build for all.** For tests that need a build, name it in `first` and the
+  folder it fills in `keep`. A change to one test then runs that one, and a change
+  to anything else in `needs` runs them all. Groups with the same `first`, `keep`
+  and `needs` share one build.
+
+  ```json
+  { "id": "tests", "each": "tests/{name}.rs", "needs": ["Cargo.*", "src/**", "tests/**"],
+    "first": ["cargo", "test", "--no-run"], "keep": ["target"],
+    "run": ["cargo", "test", "--test", "{name}"] }
+  ```
+
 - **By what it reads.** Two commands with their own `needs` are better than one
   that needs both.
-- **`cores`** keeps two heavy ones from running at the same time.
+- **`cores`** says how many of them a check keeps busy, so that heavy ones wait for
+  each other.
 
-Groups with the same `first`, `keep` and `needs` share one build. A build over
-3 GB that has grown to three times its first size starts again from nothing, and
-one that nobody used for two days is removed. A check that takes a minute more
-than ten times its usual time is stopped and counts as failed. So is any after
-five minutes, unless `seconds` allows more.
+A build over 3 GB that has grown to three times its first size starts again from
+nothing, and one that nobody used for two days is removed. A check that takes a
+minute more than ten times its usual time is stopped and counts as failed. So is
+any after five minutes, unless `seconds` allows more.
 
 ## In CI
 

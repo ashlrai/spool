@@ -515,6 +515,8 @@ impl Room<'_> {
         let (log, began) = (&self.log(id), Instant::now());
         let file = File::create(log)?;
         let command = transport::command(argv, dir, env)?;
+        #[cfg(unix)]
+        let command = crate::own_umask(command);
         // Too slow counts as a failure of the check, not of Spool.
         let out = transport::run_logged(command, limit * 1000, file);
         // For whoever watches. The report follows on stdout.
@@ -737,13 +739,11 @@ fn plan_checks<'a>(
             .filter(|(p, _)| varying(each, p).is_none())
             .map(|(p, id)| (p.clone(), id.clone()))
             .collect();
-        let text = if !group.built() {
-            let ids = shared.values().chain(names.iter().map(|(p, _)| &files[*p]));
-            room.source
-                .contents(ids.map(|id| id.0.as_str()).collect())?
-        } else {
-            BTreeMap::new()
-        };
+        // With a build, each of them gets all that is shared anyway.
+        let ids = shared.values().filter(|_| !group.built());
+        let ids = ids.chain(names.iter().map(|(p, _)| &files[*p]));
+        let ids = ids.map(|id| id.0.as_str()).collect();
+        let text = room.source.contents(ids)?;
         let mut every = shared.clone();
         every.extend(names.iter().map(|(p, _)| ((*p).clone(), files[*p].clone())));
         let links = links(&every, &text);
