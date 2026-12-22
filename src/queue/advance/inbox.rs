@@ -2,9 +2,10 @@
 //! authoritative after a crash between publication and a progress update.
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 enum State {
+    #[default]
     Queued,
     Waiting,
     Verified,
@@ -16,7 +17,7 @@ enum State {
     Invalid,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 struct Progress {
     status: State,
     passed: Option<usize>,
@@ -142,14 +143,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
         pool_sha256: p.suite.pool_sha256.clone(),
         budget: p.suite.plan.budget,
         checks: p.suite.missions.len(),
-        progress: Progress {
-            status: State::Queued,
-            passed: None,
-            promotions: vec![],
-            units: 0,
-            promoted_units: None,
-            job: None,
-        },
+        progress: Progress::default(),
     };
     p.unchanged()?;
     let _edit = q.edit()?;
