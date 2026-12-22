@@ -132,6 +132,10 @@ impl<'a> Report<'a> {
         fleet::allowed(pool, &opts.host)?;
         let pool_sha256 = hash(pool)?;
         ensure!(
+            opts.expect_pool.as_deref().is_none_or(valid),
+            "invalid pool digest"
+        );
+        ensure!(
             opts.expect_pool.as_ref().is_none_or(|v| *v == pool_sha256),
             "pool changed"
         );

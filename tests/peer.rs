@@ -327,3 +327,40 @@ fn a_refused_install_receipt_with_extra_digests_is_unconfirmed() {
     assert!(outcome["backup_sha256"].is_null());
     assert!(outcome["review_sha256"].is_null());
 }
+
+#[test]
+fn malformed_expect_pool_is_reported_as_invalid_digest() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let bad = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "--pool",
+            "kit/pool.json",
+            "peer",
+            "--host",
+            ALIAS,
+            "--expect-pool",
+            "bad",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid pool digest"));
+    let wrong = "a".repeat(64);
+    let changed = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "--pool",
+            "kit/pool.json",
+            "peer",
+            "--host",
+            ALIAS,
+            "--expect-pool",
+            &wrong,
+        ])
+        .output()
+        .unwrap();
+    assert!(!changed.status.success());
+    assert!(String::from_utf8_lossy(&changed.stderr).contains("pool changed"));
+}
