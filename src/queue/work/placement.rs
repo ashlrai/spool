@@ -103,7 +103,8 @@ fn head_options<'a>(
     let billing = |a: &Action| &pool.groups[&pool.resources[&a.writer].group].billing;
     let deadline = choice.pace.as_ref().and_then(|p| p.spend_by);
     let price = selected.units(pool);
-    let mut seen = BTreeSet::from([&selected.writer]);
+    // Aliases with equal costs are one choice and must not crowd out others.
+    let mut seen = BTreeSet::from([pace::costs(pool, ledger, at, selected)]);
     let default = pool
         .actions
         .get_key_value(&choice.action)
@@ -117,7 +118,7 @@ fn head_options<'a>(
             || billing(a) != billing(selected)
             || a.units(pool) > price
             || a.attempts(engine.mission) != selected.attempts(engine.mission)
-            || !seen.insert(&a.writer)
+            || !seen.insert(pace::costs(pool, ledger, at, a))
         {
             continue;
         }
