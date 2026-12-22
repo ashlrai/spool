@@ -265,9 +265,16 @@ impl Campaign {
             }
             templates.push(t);
         }
+        let least = templates
+            .iter()
+            .map(|t| t.mission.budget)
+            .min()
+            .context("missing discovery mission")?;
         ensure!(
-            templates.iter().any(|t| t.mission.budget <= profile.budget),
-            "discovery needs at least one mission budget"
+            least <= profile.budget,
+            "discovery profile {} has budget {} but its cheapest mission needs {least}; raise the profile budget to at least {least}",
+            path.display(),
+            profile.budget
         );
         let pool_sha256 = hash(pool)?;
         // Pin authority, not live source bytes. Keep the original v1 tuple

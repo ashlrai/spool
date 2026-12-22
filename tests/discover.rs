@@ -742,6 +742,24 @@ fn duplicate_and_unfixed_executable_refusals_name_the_mission() {
 }
 
 #[test]
+fn too_small_a_profile_budget_names_the_amount_that_works() {
+    let d = suite(&[(&["a"], 3), (&["b"], 2)], 1, 2);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.root())
+        .arg("queue")
+        .args(SUITE)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    for expected in ["suite.json", "has budget 1", "budget to at least 2"] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    d.edit("suite.json", |p| p["budget"] = json!(2));
+    assert_eq!(d.run(SUITE)["counts"], json!({"limit":1,"queued":1}));
+}
+
+#[test]
 fn discovery_refusals_name_the_mission_and_missing_requirement() {
     for (bad, expected, other) in [
         (
