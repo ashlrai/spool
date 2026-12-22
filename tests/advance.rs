@@ -315,6 +315,29 @@ fn an_infeasible_route_does_not_repeat_the_checks() {
 }
 
 #[test]
+fn a_patch_without_completed_changes_does_not_run_the_checks() {
+    let d = Example::new();
+    d.advance();
+    let path = ".spool/queue/plans/fix.json";
+    let mut history = d.get(path);
+    assert_eq!(history["baseline"], json!([2]));
+    history["pending"] = Value::Null;
+    // Checks 1 and 2 really fail, so any recheck contradicts these records.
+    for baseline in [json!([1, 2]), json!([0, 1, 2])] {
+        history["baseline"] = baseline;
+        d.set(path, history.clone());
+        let out = d
+            .cmd(&["advance", "plan.json", "--id", "fix", "--patch"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("no completed changes"), "{stderr}");
+    }
+}
+
+#[test]
 fn missing_mission_root_names_the_missing_path() {
     let d = Example::new();
     let mut mission = d.get("balance.json");
