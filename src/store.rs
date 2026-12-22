@@ -766,10 +766,18 @@ pub fn tree_hash(dir: &Path) -> Result<String> {
     hash(&files)
 }
 
+/// The record in the folder of a run. In a copied folder it names another run,
+/// whose reservation is not covered by the lock of this one.
+fn own_record(dir: &Path, id: &str) -> Result<Record> {
+    let rec: Record = read(&dir.join("record.json"))?;
+    ensure!(rec.id == id, "the record of {id} belongs to another run");
+    Ok(rec)
+}
+
 /// The record of a run to go on with, whose lock the caller holds. If nobody
 /// heard how its last call went, that has to be over first.
 pub(crate) fn reopen(state: &Path, dir: &Path, id: &str) -> Result<Record> {
-    let mut rec: Record = read(&dir.join("record.json"))?;
+    let mut rec = own_record(dir, id)?;
     let call = Ledger::load(state)?.pending.remove(id);
     if let Some(call) = &call {
         ensure!(call.over(&rec, dir), call.wait(&rec));
@@ -797,7 +805,7 @@ pub fn settle(state: &Path, id: &str) -> Result<()> {
         });
     }
     ensure!(guard.is_some(), "there is no run called {id}");
-    let mut record: Record = read(&dir.join("record.json"))?;
+    let mut record = own_record(&dir, id)?;
     ensure!(record.open(), "{id} is over");
     record.abandon(state, &dir)
 }
