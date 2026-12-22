@@ -1341,6 +1341,38 @@ fn revoking_sharing_withholds_a_paused_brief_until_authorized_again() {
 }
 
 #[test]
+fn revoking_sharing_during_a_call_withholds_notes_from_the_quota_handoff() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.cli(
+        &["team", "remember", "--id", "op", "--agent", "operator"],
+        r#"{"text":"PRIVATE_DECISION"}"#,
+        0,
+    );
+    let code = r#"if mode == 'stop':
+    path = next((root/'.spool'/'team').glob('*/state.json'))
+    team = json.loads(path.read_text())
+    team['share_all'] = False
+    team['revision'] += 1
+    path.write_text(json.dumps(team))
+if mode == 'stop':"#;
+    f.write(
+        "PRIVATE_COMMAND.py",
+        &WORKER.replace("if mode == 'stop':", code),
+    );
+    f.write("primary", "stop");
+    let err = f.cli(LEAD, TURN, 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("sharing disabled"), "{message}");
+    let input = f.read("primary.input").to_string();
+    assert!(input.contains("PRIVATE_DECISION"));
+    assert!(!f.dir.path().join("next.input").exists());
+    let ledger = f.read(".spool/capacity.json");
+    assert_eq!(ledger["spent"], json!({"paid":1}));
+    assert_eq!(ledger["pending"], json!({}));
+}
+
+#[test]
 fn context_ranking_respects_the_final_serialized_wire_size() {
     let f = Fixture::new();
     f.cli(&["team", "init", "--share-all"], "", 0);
