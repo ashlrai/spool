@@ -227,6 +227,37 @@ fn aliases_share_group_and_window_costs_without_charging_inherited_windows_twice
 }
 
 #[test]
+fn a_reading_after_the_reset_accepts_a_changed_observed_limit() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({"short":{"kind":"observed","limit":100,"max_age_seconds":300}});
+    f.pool["groups"]["a"]["windows"] = json!(["short"]);
+    f.pool["groups"]["b"]["windows"] = json!([]);
+    let observe = |f: &Fleet, observed_at: u64, reset_at: u64| {
+        let root = f.root.path();
+        let sample = json!({"version":1,"observed_at":observed_at,
+            "windows":{"short":{"remaining_bps":8000,"reset_at":reset_at}}});
+        fs::write(root.join("pool.json"), f.pool.to_string()).unwrap();
+        fs::write(root.join("sample.json"), sample.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .arg("observe")
+            .stdin(fs::File::open(root.join("sample.json")).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    observe(&f, f.at, f.at + 5);
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    f.pool["windows"]["short"]["limit"] = json!(200);
+    observe(&f, f.at + 5, f.at + 604800);
+    let usage = f.cli(&["usage"]);
+    let short = &usage["windows"]["short"];
+    assert_eq!(short["error"], Value::Null);
+    assert_eq!(short["remaining"], 160);
+    assert_eq!(short["reset_at"], f.at + 604800);
+}
+
+#[test]
 fn missing_observations_have_no_usable_deadline_even_with_a_hard_expiry() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
