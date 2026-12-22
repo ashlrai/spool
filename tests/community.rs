@@ -500,6 +500,16 @@ fn printable_prompts_contain_only_the_public_case_and_replay_without_a_pool() {
 }
 
 #[test]
+fn weekly_challenge_titles_count_calls_for_b() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let list = cli(root, &["community", "list"]);
+    let rows = list["challenges"].as_array().unwrap();
+    let row = rows.iter().find(|c| c["id"] == "weekly-1").unwrap();
+    assert_eq!(row["title"], "Weekly plan · B gets 1");
+}
+
+#[test]
 fn covered_challenges_allow_offline_practice_but_never_generate_a_duplicate_patch() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

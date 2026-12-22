@@ -198,7 +198,7 @@ impl Challenge {
             Pause => format!("Paused account · A waits {n} min longer"),
             Turn => format!("Slower worker · {n} min more a try"),
             Tie => format!("Deadline tie · B loses {n}"),
-            Weekly => format!("Weekly plan · B starts at {n}"),
+            Weekly => format!("Weekly plan · B gets {n}"),
         }
     }
 
