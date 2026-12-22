@@ -284,8 +284,11 @@ def start(source):
 
 
 def main(names):
-    if not names or len(set(names)) != len(names) or any(n not in SOURCES for n in names):
-        print("Choose from: " + ", ".join(SOURCES), file=sys.stderr)
+    unknown = [repr(n) for n in names if n not in SOURCES]
+    if not names or unknown or len(set(names)) != len(names):
+        problem = ("Unknown source: " + ", ".join(unknown) if unknown
+                   else "A source is named twice. Name each one once" if names else "No source is named")
+        print(problem + ". Choose from: " + ", ".join(SOURCES), file=sys.stderr)
         return 2
     jobs = {name: start(name) for name in names}
     done, _ = wait(jobs.values(), timeout=TIMEOUT)

@@ -177,6 +177,15 @@ class NewsTests(unittest.TestCase):
         self.assertIn("v1 & more", said)
         self.assertNotIn("private", said)
 
+    def test_a_refused_list_of_sources_says_what_is_wrong_with_it(self):
+        for names, problem in [(["codex", "codexx"], "Unknown source: 'codexx'."),
+                               (["codex", "codex"], "A source is named twice. Name each one once."),
+                               ([], "No source is named.")]:
+            with self.subTest(names), patch.object(news, "start") as started, patch("builtins.print") as shown:
+                self.assertEqual(news.main(names), 2)
+                started.assert_not_called()
+                self.assertEqual(shown.call_args[0][0], problem + " Choose from: " + ", ".join(news.SOURCES))
+
     def test_two_weeks_of_dated_notes_are_not_cut_at_eight(self):
         # Claude's release notes are one heading per day. December 9 is inside the
         # two-week window. An older one before it, as GitHub sometimes has, ends nothing.
