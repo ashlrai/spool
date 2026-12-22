@@ -359,6 +359,26 @@ fn an_edit_as_old_as_the_list_of_a_kept_folder_is_undone_too() {
 }
 
 #[test]
+fn an_edit_that_keeps_size_and_time_is_undone_in_a_kept_folder() {
+    for edit in [
+        "chmod +x a",
+        "touch -r a ../old && echo 2 > a && touch -r ../old a",
+    ] {
+        // Some systems note times only every few milliseconds.
+        let run = format!("grep -q 1 a && test ! -x a && sleep 0.1 && {edit}");
+        let repo = Repo::new(
+            json!([{"id":"b","run":["sh","-c",run],"needs":["a"],"keep":["out"]}]),
+            &[("a", "1\n")],
+        );
+        for _ in 0..2 {
+            let (ok, said) = repo.check(&["--all"]);
+            assert!(ok && said["ran"] == 1, "{edit}: {said}");
+            assert_eq!(said["unsteady"], json!([]));
+        }
+    }
+}
+
+#[test]
 fn groups_can_be_picked_and_kept_to_one_system() {
     let group = |id, on: &str| json!({"id":id,"run":["true"],"needs":["a"],"on":[on]});
     let here = std::env::consts::OS;

@@ -634,12 +634,22 @@ fn weight(dir: &Path) -> u64 {
         .sum()
 }
 
-/// When a file was last written, and its size. Nothing if it is not there.
+/// When a file last changed, and its size. Nothing if it is not there.
 type Stamp = Option<(SystemTime, u64)>;
 
 fn stamp(at: &Path) -> Stamp {
     let about = at.symlink_metadata().ok()?;
-    Some((about.modified().ok()?, about.len()))
+    // Unlike the time of the last write, nobody can set this one back. It also
+    // tells of a new mode.
+    #[cfg(unix)]
+    let time = {
+        use std::os::unix::fs::MetadataExt;
+        let seconds = about.ctime().try_into().ok()?;
+        SystemTime::UNIX_EPOCH + std::time::Duration::new(seconds, about.ctime_nsec() as u32)
+    };
+    #[cfg(not(unix))]
+    let time = about.modified().ok()?;
+    Some((time, about.len()))
 }
 
 /// A folder kept between runs, for a group that builds something first.
