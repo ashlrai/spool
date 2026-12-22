@@ -483,6 +483,33 @@ fn usage_table_names_a_failed_collector() {
 }
 
 #[test]
+fn usage_table_explains_several_failed_collectors_once() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["second"] = json!({
+        "command":["git","--version"],"windows":["other"]
+    });
+    f.usage(); // Writes pool.json.
+    f.mode("offline");
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--refresh", "--table"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stdout} {stderr}");
+    assert_eq!(
+        stdout.matches("No new readings from").count(),
+        1,
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Collectors provider, second failed."),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn usage_table_formats_older_reading_ages_in_minutes() {
     let f = Fixture::new();
     let mut sample = f.sample.clone();
