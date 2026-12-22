@@ -60,6 +60,10 @@ def releases():
     return api("/releases?per_page=100")
 
 
+def drafted(tag):
+    return next((r for r in releases() if r["tag_name"] == tag), None)
+
+
 def tagged(tag):
     """The commit a tag on GitHub names, or None."""
     rows = run("git", "ls-remote", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}").splitlines()
@@ -143,7 +147,9 @@ def publish(given, every=0):
             run("git", "tag", "-m", f"Spool {tag}", tag, head)
             run("git", "push", "--quiet", "origin", f"refs/tags/{tag}", timeout=300)
         begun = newest("release.yml", head, "workflow_dispatch")
-        if not begun or begun["conclusion"] not in (None, "success"):
+        ended = begun and begun["conclusion"]
+        # Also when it ended well, but somebody deleted the draft that it left.
+        if not begun or ended and (ended != "success" or not drafted(tag)):
             last = begun["id"] if begun else 0
             run("gh", "workflow", "run", "release.yml", "--repo", REPO, "--ref", "main", "-f", f"tag={tag}")
 
@@ -154,7 +160,7 @@ def publish(given, every=0):
             def look():
                 return newest("release.yml", head, "workflow_dispatch")
         wait("the packages", look, 90)
-        release = next((r for r in releases() if r["tag_name"] == tag), None)
+        release = drafted(tag)
     if release and not release["draft"]:
         return say(f"{tag} was published by another run.")
     require(release, f"Expected a draft of {tag}.")

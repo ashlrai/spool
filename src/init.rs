@@ -868,6 +868,11 @@ pub fn init(options: Options) -> Result<Value> {
         "timeout_ms": 1_200_000, "verify": [PYTHON, "-I", "-S", root.join("check.py")],
         "verify_files": [root.join("check.py")]
     }))?;
+    ensure!(
+        !dir.exists(),
+        "{} is already there. Delete it or name another folder.",
+        dir.display()
+    );
     create_private(&root).context("choose a new directory under an existing parent")?;
     fs::write(&script, WORKER)?;
     if follow_models {

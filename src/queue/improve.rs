@@ -910,7 +910,9 @@ impl Round<'_> {
                 (State::Writing, Some(entry)) => self.judge(index, &entry)?,
                 (State::Judging, Some(entry)) => self.hear(index, &entry)?,
                 // A review changes nothing, so it does no harm to ask once more.
-                (State::Judging, None) if !change.again && self.has(&change.by) => {
+                (State::Judging, None)
+                    if !change.again && self.affords(2) && self.has(&change.by) =>
+                {
                     self.progress.log[index].again = true;
                     let entry = self.q.get(&change.job)?;
                     self.judge(index, &entry)?;

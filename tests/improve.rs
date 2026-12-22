@@ -291,6 +291,12 @@ fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
     let done = f.pass();
     assert_eq!((&done["landed"], &done["refused"]), (&json!(0), &json!(1)));
     assert_eq!(done["recent"][0]["why"], "Its review was never finished.");
+
+    // Not when that would cost more than the program may spend.
+    let f = Factory::new();
+    f.program(json!({"budget":4}));
+    f.verdict("land", "Fine.");
+    assert_eq!(f.round()["refused"], 1);
 }
 
 #[test]

@@ -41,6 +41,9 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     assert!(story.contains("\n  One quick writer            fixed 1 of 3 for 3 units\n"));
     assert!(story.contains("The test passed:\n\n def solve(times):\n-    return min("));
 
+    let again = "spool: demo is already there. Delete it or name another folder.\n";
+    assert_eq!(run(true, &["up", "demo"]), (2, again.into()));
+
     let pool = demo.join("pool.json");
     let pool = ["--pool", pool.to_str().unwrap()];
     let with = |args: &[&'static str]| [&pool[..], args].concat();

@@ -61,9 +61,10 @@ class PublishTests(unittest.TestCase):
         def api(route):
             if route.startswith("/releases"):
                 return self.rows
+            begun = any("workflow run" in d for d in self.did)
             if self.building and OLD in route:
-                return dict(workflow_runs=[dict(id=1, html_url="u", **self.building)])
-            made = "ci.yml" in route or any("workflow run" in d for d in self.did)
+                return dict(workflow_runs=[dict(id=1 + begun, html_url="u", **self.building)])
+            made = "ci.yml" in route or begun
             return dict(workflow_runs=[dict(id=1 + made, status="completed", conclusion=checks, html_url="u")] if made else [])
 
         def edit(argv, **_):
@@ -130,6 +131,13 @@ class PublishTests(unittest.TestCase):
         self.building = dict(status="completed", conclusion="failure")
         self.run_all(every=24)
         self.assertEqual(self.out, [f"v{publish.successor(self.now)}"])
+
+    def test_a_draft_that_somebody_deleted_is_built_again(self):
+        self.head, self.tags = OLD, {f"v{self.now}": OLD}
+        self.building = dict(status="completed", conclusion="success")
+        self.run_all()
+        self.assertEqual(self.out, [f"v{self.now}"])
+        self.assertEqual(len([d for d in self.did if "gh workflow run" in d]), 1)
 
     def test_a_finished_draft_is_only_published(self):
         self.rows, self.tags = [self.draft(f"v{self.now}")], {f"v{self.now}": NEW}
