@@ -40,6 +40,7 @@
     "adapters/test_worker.py",
     "bench/check.py",
     "bench/exact.py",
+    "bench/history.py",
     "bench/tasks/context-tail.json",
     "bench/tasks/fair-limit.json",
     "bench/tasks/finish-time.json",
