@@ -272,8 +272,10 @@ impl Snapshot {
         {
             turn.fleet["whats_new"] = json!(news);
         }
+        // Name an oversized request here. Choosing a writer would only report
+        // that none is eligible.
+        turn.check_focus_size(pool)?;
         if let Some(context) = focused_context {
-            turn.check_focus_size(pool)?;
             turn.fit_context(pool, context)?;
         } else if let Some(context) = crate::team::for_leader(
             pool,
@@ -293,7 +295,7 @@ impl Snapshot {
             self.resources
                 .iter()
                 .any(|id| pool.resources[id].input_limit() >= size),
-            "the complete focused message and fleet exceed the selected writers' context"
+            "the complete message and fleet exceed the selected writers' context"
         );
         Ok(())
     }

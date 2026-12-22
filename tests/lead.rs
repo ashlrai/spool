@@ -2170,6 +2170,17 @@ fn an_unknown_leader_resource_is_named_before_any_call() {
 }
 
 #[test]
+fn a_message_too_long_for_every_writer_is_explained_before_any_call() {
+    let f = Fixture::new();
+    let request = json!({"version":1,"message":"a".repeat(8192)});
+    let err = f.cli(LEAD, &request.to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("writers' context"), "{message}");
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
+}
+
+#[test]
 fn resume_reports_a_missing_leader_run_clearly() {
     let f = Fixture::new();
     let err = f.cli(RESUME, "", 2);
