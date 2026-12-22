@@ -197,6 +197,40 @@ fn a_request_that_is_too_long_gets_one_answer() {
 }
 
 #[test]
+fn an_interrupted_write_hides_no_other_action() {
+    let project = Project::new();
+    project.run("maker");
+    let mut find = Command::new("find");
+    let found = find
+        .arg(project.path())
+        .args(["-name", "hands.jsonl"])
+        .output()
+        .unwrap();
+    let found = String::from_utf8(found.stdout).unwrap();
+    let mut record = fs::File::options().append(true).open(found.trim()).unwrap();
+    // It ends in the middle of a character.
+    record
+        .write_all(b"{\"at\":1,\"event\":\"hands\",\"detail\":{\"app\":\"Caf\xc3")
+        .unwrap();
+    drop(record);
+    let see = [
+        "hands", "--worker", "maker", "--run", "maker", "see", "Mail",
+    ];
+    let (_, _, why) = project.spool(&see);
+    assert!(why.contains("is not one of your apps"), "{why}");
+
+    let (_, trace, _) = project.spool(&["trace", "maker"]);
+    let events = trace
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let did: Vec<_> = events
+        .filter(|e| e["event"] == "hands")
+        .map(|e| e["detail"]["did"].clone())
+        .collect();
+    assert_eq!(did, ["open", "see"], "{trace}");
+}
+
+#[test]
 fn a_refusal_on_the_command_line_is_plain_text() {
     let project = Project::new();
     let see = |worker: &str| project.spool(&["hands", "--worker", worker, "see", "Mail"]);
