@@ -1,7 +1,11 @@
+import contextlib
 import datetime
+import io
+import json
 from pathlib import Path
 import runpy
 import unittest
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 D = runpy.run_path(str(Path(__file__).with_name("dashboard.py")))
@@ -68,6 +72,27 @@ class Dashboard(unittest.TestCase):
         for invalid in ("Jan 1, 2030 (UTC)", "Jan 9, 2030 (UTC)", "Jan 7, 2030 (EST)"):
             with self.assertRaises(ValueError):
                 read("1% used", "Resets " + invalid)
+
+    def test_slow_capture_never_moves_old_usage_past_a_reset(self):
+        clock = [NOW - 1]
+
+        def capture(browser, source, account):
+            clock[0] = NOW + 60
+            return [["This week", "100% used", "Resets Tuesday 12:00 PM"]]
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        output = io.StringIO()
+        with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                mock.patch.object(D["time"], "time", lambda: clock[0]), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["observed_at"], NOW - 1)
+        self.assertEqual(result["windows"]["main"], {"remaining_bps": 0, "reset_at": NOW})
 
     def test_claude_three_independent_meters(self):
         rows = [

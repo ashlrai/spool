@@ -235,10 +235,12 @@ def main():
     capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
         "capture_dashboard"
     ]
+    # A slow capture must not carry old usage past a reset into the next window.
+    now = int(time.time())
     rows = capture(args.browser, args.source, args.account)
     print(
         json.dumps(
-            normalize(args.source, rows, zone, int(time.time()), args.map, args.grant, args.account)
+            normalize(args.source, rows, zone, now, args.map, args.grant, args.account)
         )
     )
 
