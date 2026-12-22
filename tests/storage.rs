@@ -29,6 +29,8 @@ disk, now = json.loads(file.read_text()), int(time.time())
 free = disk.get("free", disk["left"])
 if "disk_available_bytes" in script:
     left = disk["left"]
+    with open(root / "reads", "a") as log:
+        print(host, file=log)
     pressure = "critical" if left < 5 << 30 else "elevated" if left < 20 << 30 else "normal"
     print(json.dumps(dict(
         version=1, platform="linux", observed_at=now, sample_ms=250, cpu_threads=8, cpu_busy_bps=1000, load_1m=1.0,
@@ -481,6 +483,35 @@ fn jobs_wait_while_room_is_made_and_start_when_it_is_there() {
     place.json("pool", &["queue", "stop"]);
     assert!(shift.wait().unwrap().success());
     assert_eq!(status()["storage"], Value::Null);
+}
+
+#[test]
+fn only_a_disk_that_was_short_of_room_is_read_again_after_a_sweep() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 1, 0);
+    place.disk("studio", 500, 0);
+    place.write("wait", "");
+    place.add("mine", "here");
+    let mut shift = place.work(&["--for-seconds", "60"]);
+    let reads = |host: &str| {
+        let text = fs::read_to_string(place.path("reads")).unwrap_or_default();
+        text.lines().filter(|line| *line == host).count()
+    };
+    for host in ["local ", "studio "] {
+        until("sweep", || {
+            place.sweeps().iter().any(|line| line.starts_with(host))
+        });
+    }
+    let (full, roomy) = (reads("local"), reads("studio"));
+    assert!(full > 0 && roomy > 0);
+    fs::remove_file(place.path("wait")).unwrap();
+    until("second reading", || reads("local") > full);
+    // Both sweeps ended together. Leave room for a reading that should not come.
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(reads("studio"), roomy);
+    place.json("pool", &["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
 }
 
 #[test]
