@@ -288,6 +288,27 @@ fn forecast_uses_only_comparable_checked_runs_and_is_read_only() {
 }
 
 #[test]
+fn forecast_reports_a_verified_record_with_contradictory_times() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    for job in ["one", "two", "three"] {
+        f.add(job, &["a"]);
+    }
+    assert_eq!(f.drain()["counts"], json!({"verified":3}));
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    assert_eq!(f.cli(&args)["forecast"]["unreadable"], 0);
+    // Other permissions make a run incomparable, not damaged.
+    assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
+    let record = f.dir.path().join(".spool/runs/q-two/record.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    data["events"][1]["at"] = json!(0);
+    fs::write(record, data.to_string()).unwrap();
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 2);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+}
+
+#[test]
 fn a_later_failure_does_not_hide_a_verified_duration() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(20);

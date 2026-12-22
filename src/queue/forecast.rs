@@ -44,6 +44,12 @@ struct Detail {
 }
 
 impl Timing {
+    fn comparable(&self, engine: &Engine<'_>) -> bool {
+        let first = self.events.first();
+        self.live == engine.permissions.live
+            && first.is_none_or(|e| e.detail.all_in.unwrap_or(false) == engine.permissions.all_in)
+    }
+
     fn duration(&self, entry: &Entry, engine: &Engine<'_>) -> Option<u64> {
         let first = self.events.first()?;
         let last = self.events.last()?;
@@ -54,10 +60,9 @@ impl Timing {
             || self.pool_sha256 != entry.identity.pool_sha256
             || &self.action != entry.action.as_ref()?
             || self.units != entry.units
-            || self.live != engine.permissions.live
+            || !self.comparable(engine)
             || self.status != if verified { "verified" } else { "failed" }
             || first.event != "plan"
-            || first.detail.all_in.unwrap_or(false) != engine.permissions.all_in
             || last.event != "check"
             || last.detail.passed != Some(verified)
             || last.at > entry.updated_at
@@ -133,9 +138,15 @@ pub(crate) fn forecast(
             skipped += 1;
             continue;
         };
-        if let Some(seconds) = record.duration(e, engine)
-            && let Some(group) = samples.get_mut(&record.action)
-        {
+        let Some(seconds) = record.duration(e, engine) else {
+            // A verified run under these permissions should have usable times.
+            // Report a contradictory record instead of hiding the lost sample.
+            if e.status == Status::Verified && record.comparable(engine) {
+                skipped += 1;
+            }
+            continue;
+        };
+        if let Some(group) = samples.get_mut(&record.action) {
             // Count failed inputs too, but never use their duration as
             // evidence of how quickly a repair can finish successfully.
             // A later failure must not hide an earlier verified duration.
