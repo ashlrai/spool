@@ -615,6 +615,19 @@ fn incompatible_status_modes_fail_before_any_collector_or_probe() {
 }
 
 #[test]
+fn a_run_receipt_never_swallows_a_return_confirmation() {
+    let f = Fleet::new();
+    f.add("watch", 1);
+    f.cli(&["queue", "work"]);
+    // The run exists, so only the extra option can make these fail.
+    assert_eq!(f.cli(&["status", "q-watch"])["status"], "verified");
+    for option in ["--recover-window", "--rolling-return"] {
+        let error = f.raw(&["status", "q-watch", option, "week"], 2);
+        assert!(error.contains(option), "{error}");
+    }
+}
+
+#[test]
 fn each_inherited_scope_is_listed_once_in_declaration_order() {
     let mut f = Fleet::new();
     f.pool["windows"]["short"] = json!({"kind":"rolling","limit":5,"seconds":300});

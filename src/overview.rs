@@ -13,7 +13,8 @@ use std::{fmt::Write, path::Path};
 #[derive(clap::Args)]
 pub struct Options {
     /// Return only this run's existing JSON receipt.
-    #[arg(conflicts_with_all = ["table", "refresh", "live", "all_in", "allow", "jobs"])]
+    #[arg(conflicts_with_all = ["table", "refresh", "live", "all_in", "allow", "jobs",
+        "recover_window", "rolling_return"])]
     pub id: Option<String>,
     /// Include the queue's job receipts in the same JSON snapshot.
     #[arg(long, conflicts_with = "table")]
