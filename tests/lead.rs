@@ -1192,9 +1192,25 @@ fn recovering_interrupted_mail_commit_does_not_replay_work_or_treat_changed_proo
 
 #[test]
 fn a_verified_reply_waits_for_another_process_to_release_the_mailbox() {
-    use std::{thread, time::Duration};
+    deliver_to_busy_mailbox(false);
+}
+
+#[test]
+fn a_damaged_mailbox_fails_delivery_at_once_and_recovers_without_a_new_call() {
+    deliver_to_busy_mailbox(true);
+}
+
+fn deliver_to_busy_mailbox(damaged: bool) {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
     let f = Fixture::new();
-    f.cli(&["team", "init", "--share-all"], "", 0);
+    let init = f.cli(&["team", "init", "--share-all"], "", 0);
+    let mailbox = format!(
+        ".spool/team/{}/state.json",
+        init["pool_sha256"].as_str().unwrap()
+    );
     f.send("busy", "operator", "primary", None, "A busy mailbox.");
     let code = r#"for _ in range(1000):
     if (root/'release').exists():
@@ -1218,7 +1234,7 @@ if mode == 'stop':"#;
     thread::scope(|s| {
         let args = ["team", "respond", "--id", "busy", "--live", "--all-in"];
         let f = &f;
-        let turn = s.spawn(move || f.cli(&args, "", 0));
+        let turn = s.spawn(move || f.cli(&args, "", if damaged { 2 } else { 0 }));
         wait(&|| root.join("primary.input").exists());
         // Hold every free lock beside the mailbox, as another process would.
         let mut held = Vec::new();
@@ -1249,8 +1265,20 @@ if mode == 'stop':"#;
                 .any(|run| run.path().join("lead-completion.json").exists())
         });
         thread::sleep(Duration::from_millis(500));
+        let saved = fs::read_to_string(root.join(&mailbox)).unwrap();
+        if damaged {
+            f.write(&mailbox, "{");
+        }
+        let start = Instant::now();
         drop(held);
-        assert_eq!(turn.join().unwrap()["status"], "verified");
+        let result = turn.join().unwrap();
+        if damaged {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            f.write(&mailbox, &saved);
+            assert_eq!(f.cli(&["team", "recover"], "", 0)["restored"], 1);
+        } else {
+            assert_eq!(result["status"], "verified");
+        }
     });
     let inbox = f.cli(&["team", "inbox", "--agent", "operator"], "", 0);
     assert_eq!(inbox["total"], 1);

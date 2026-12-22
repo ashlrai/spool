@@ -380,8 +380,9 @@ fn deliver(
             Ok(true)
         });
         // Another process may briefly hold the mailbox. Wait only while the
-        // edit has not begun, so a changed message still fails at once.
-        if saved.is_err() && checked.is_some() && waits < 100 {
+        // edit has not begun and the mailbox is readable, so a changed
+        // message or damaged state still fails at once.
+        if saved.is_err() && checked.is_some() && waits < 100 && get(pool, state).is_ok() {
             waits += 1;
             std::thread::sleep(std::time::Duration::from_millis(50));
             continue;
