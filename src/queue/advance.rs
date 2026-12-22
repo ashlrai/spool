@@ -65,7 +65,10 @@ impl Suite {
         let mut verifier = Map::new();
         let mut files = Map::new();
         for name in &plan.missions {
-            let path = base.join(name).canonicalize()?;
+            let path = base
+                .join(name)
+                .canonicalize()
+                .with_context(|| format!("missing mission file {}", name.display()))?;
             let parent = path.parent().context("missing mission directory")?;
             let mut m: Mission = read(&path)?;
             m.root = parent

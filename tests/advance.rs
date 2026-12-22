@@ -397,6 +397,24 @@ fn missing_mission_root_names_the_missing_path() {
 }
 
 #[test]
+fn missing_mission_file_names_the_missing_path() {
+    let d = Example::new();
+    let mut plan = d.get("plan.json");
+    plan["missions"][1] = json!("absent-mission.json");
+    d.set("plan.json", plan);
+    let out = d
+        .cmd(&["advance", "plan.json", "--id", "fix"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("missing mission file"), "{stderr}");
+    assert!(stderr.contains("absent-mission.json"), "{stderr}");
+    assert_eq!(d.run(&["status"])["jobs"], json!([]));
+}
+
+#[test]
 fn an_interrupted_checkpoint_names_the_torn_write() {
     let d = Example::new();
     let first = d.advance();
