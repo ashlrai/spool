@@ -237,19 +237,23 @@ impl Receipt {
                         let mut source = None;
                         if let Some(h) = handoff {
                             ensure!(is_writer && h.writer == route.worker && h.step == d.step);
-                            source = prior.take().filter(|r| r.worker != route.worker);
-                            if source.is_none()
-                                && let Some(original) = &h.original_writer
-                                && *original != route.worker
-                            {
+                            let last = prior.take();
+                            if let Some(original) = &h.original_writer {
                                 identifier(original)?;
-                                source = Some(Route {
-                                    worker: original.clone(),
-                                    group: pool
-                                        .and_then(|p| p.resources.get(original))
-                                        .map(|r| r.group.clone()),
-                                    model: None,
-                                });
+                                if *original != route.worker {
+                                    source = last.filter(|r| r.worker == *original);
+                                    if source.is_none() {
+                                        source = Some(Route {
+                                            worker: original.clone(),
+                                            group: pool
+                                                .and_then(|p| p.resources.get(original))
+                                                .map(|r| r.group.clone()),
+                                            model: None,
+                                        });
+                                    }
+                                }
+                            } else {
+                                source = last.filter(|r| r.worker != route.worker);
                             }
                         }
                         if is_writer {
