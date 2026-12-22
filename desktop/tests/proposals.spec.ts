@@ -25,7 +25,7 @@ function review(r:Row,diff:string):Review{
     input_sha256:sha('inputs'),definition_sha256:sha('definition'),request_sha256:requestSha256,
     review_sha256:sha('review-'+r.status),candidate_sha256:sha('candidate'),patch_sha256:sha(diff),patch:diff,
     verify:['python3','checks/verify.py','file name','--limit=2'],timeout_ms:25_000,
-    guards:[{verify:['python3','checks/lint.py','--strict'],timeout_ms:9000}],
+    guards:[{verify:['python3','checks/lint.py','--strict\u202e'],timeout_ms:9000}],
     verify_files:{'checks/verify.py':sha('verifier'),'checks/lint.py':sha('guard')},
     verify_failure_line:r.status==='failed'?'Assertion failed at line 17':null}
 }
@@ -202,6 +202,7 @@ for(const theme of ['light','dark'] as const){
     expect(await diff.locator('pre').textContent()).toBe(patch)
     await expect(diff.locator('[data-untrusted]')).toHaveCount(0)
     await expect(dialog).toContainText(JSON.stringify(review(row('submitted'),patch).verify))
+    await expect(dialog).toContainText('"--strict\ufffd"')
     await expect(dialog).toContainText('25,000 ms timeout')
     await expect(dialog).toContainText('9,000 ms timeout')
     await expect(dialog).toContainText(sha('guard'))
