@@ -81,6 +81,8 @@ impl Tree {
             fs::remove_file(&left).with_context(|| format!("cannot remove {}", left.display()))?;
         }
         tree.text(&["reset", "--hard", "HEAD"])?;
+        // A reset keeps new files that no commit has.
+        tree.text(&["clean", "-fdq"])?;
         Ok(tree)
     }
 

@@ -286,6 +286,21 @@ fn a_lock_that_an_interrupted_git_left_behind_does_not_stop_the_loop() {
 }
 
 #[test]
+fn new_files_that_an_interrupted_round_left_behind_are_removed() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let landed = f.git(&["rev-parse", "spool/improve"]);
+    let tree = f.root().join(".spool/improve/main/tree");
+    fs::write(tree.join("left.py"), "LEFT = 1\n").unwrap();
+    fs::create_dir(tree.join("more")).unwrap();
+    fs::write(tree.join("more/left.py"), "LEFT = 2\n").unwrap();
+    assert_eq!(f.pass()["landed"], 1);
+    assert!(!tree.join("left.py").exists() && !tree.join("more").exists());
+    assert_eq!(fs::read_to_string(tree.join("code_.py")).unwrap(), FIXED);
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), landed);
+}
+
+#[test]
 fn a_refused_change_is_never_committed_and_its_reason_is_remembered() {
     let f = Factory::new();
     let reason = "Callers rely on the error for an empty list, so returning zero would hide it.";
