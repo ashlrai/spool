@@ -88,10 +88,19 @@ function NowCards({app,data}:{app:App;data:Activity}){
   </article>)}</div>
 }
 
+/** The apps that agents use right now, and one button that ends it at once. */
+function Hands({app,data}:{app:App;data:Activity}){
+  const stopped=data.hands_stopped
+  const used=new Set(data.runs.filter(r=>r.calls.some(c=>c.outcome==='working'&&c.start<=(r.hands?.at??0))).map(r=>r.hands!.app))
+  if(!stopped&&!used.size)return null
+  return <p className="handsNow">{stopped?'Agents can’t use apps, because you stopped it.':'Working in the background with '+[...used].join(', ')+'.'}
+    <button className="btn" onClick={()=>void app.control(stopped?'handsResume':'handsStop')}>{stopped?'Allow apps again':'Stop using apps'}</button></p>
+}
+
 /** The Overview shows the same cards, but only while something is running. */
 export function WorkingNow({app}:{app:App}){
   const {data}=useActivity(app,15)
-  return data?<NowCards app={app} data={data}/>:null
+  return data?<><Hands app={app} data={data}/><NowCards app={app} data={data}/></>:null
 }
 
 function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
@@ -199,6 +208,7 @@ export function Live({app}:{app:App}){
       <AwakeChip awake={app.snapshot?.queue.awake}/></div>
     {failure&&<div className="errorBox">{failure}</div>}
     {!data?!failure&&<Spin text="Reading recent work…"/>:<>
+      <Hands app={app} data={data}/>
       <NowCards app={app} data={data}/>
       <section><div className="sectionHead"><h2>Agents</h2><span className="secondary">{calls===1?'1 call':calls+' calls'}</span><span className="push"/>
         <div className="segmented" aria-label="Time range">{spans.map(m=><button key={m} aria-pressed={minutes===m} onClick={()=>setMinutes(m)}>{spanName(m)}</button>)}</div></div>

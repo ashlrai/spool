@@ -83,6 +83,8 @@ pub enum Control {
     Drain,
     Cancel,
     Retry,
+    HandsStop,
+    HandsResume,
 }
 
 #[derive(Deserialize)]

@@ -239,6 +239,7 @@ fn starter_pool(
                 context_bytes: 32_768,
                 host: host.map(String::from),
                 capabilities: vec!["python".into()],
+                apps: vec![],
                 probe: true,
                 disabled: true,
             },

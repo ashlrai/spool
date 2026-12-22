@@ -267,6 +267,12 @@ pub fn print(state: &Path, id: &str) -> Result<()> {
     for (event, calls) in told {
         record.events[event]["calls"] = json!(calls);
     }
+    // What was done in apps stands between the events of its time.
+    let hands = crate::hands::record(&dir);
+    if !hands.is_empty() {
+        record.events.extend(hands);
+        record.events.sort_by_key(|e| e["at"].as_u64());
+    }
     for event in record.events {
         println!("{event}");
     }

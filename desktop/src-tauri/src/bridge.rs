@@ -1305,6 +1305,8 @@ impl Bridge {
                     Control::Drain => call(&["queue", "stop"]),
                     Control::Cancel => call(&["queue", "cancel", job()?]),
                     Control::Retry => call(&["queue", "retry", job()?]),
+                    Control::HandsStop => call(&["hands", "stop"]),
+                    Control::HandsResume => call(&["hands", "resume"]),
                 }
             }
             Request::Trace { run } => {

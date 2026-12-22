@@ -63,10 +63,12 @@ class HandsTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, text=True).stdout
 
-    def start(self, do, agent="grok", role="writer", options=(), stops=("--stop-events",), env={}, **more):
+    def start(self, do, agent="grok", role="writer", options=(), stops=("--stop-events",), env={}, apps=None, **more):
         request = dict(version=1, role=role, goal=f"Fix it. DO:{do}END", files={"sum.py": "a - b\n", "new.py": ""},
                        briefs=[], writable=["sum.py", "new.py"], feedback="", **more)
         env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g", **env)
+        if apps:
+            env["SPOOL_APPS"] = json.dumps(apps)
         seen = self.home / "seen.json"
         seen.unlink(missing_ok=True)
         done = subprocess.run(
@@ -77,7 +79,7 @@ class HandsTests(unittest.TestCase):
 
     def work(self, do, agent="grok", role="writer", **more):
         done = self.start(do, agent, role, **more)
-        return done.returncode, json.loads(done.stdout)
+        return done.returncode, json.loads(done.stdout or "null")
 
     def refused(self, reason, *options):
         """The agent never starts, and nobody takes that for a wrong answer."""
@@ -126,12 +128,36 @@ class HandsTests(unittest.TestCase):
         wanted = {
             "grok": ["--sandbox workspace", "--deny MCPTool(*)"],
             "claude": ['"enabled": true', '"allowUnsandboxedCommands": false', "--strict-mcp-config"],
-            "codex": ["--sandbox workspace-write", "mcp_servers={}", 'forced_login_method="chatgpt"'],
+            "codex": ["--sandbox workspace-write", "--ignore-user-config", "mcp_servers={}", 'forced_login_method="chatgpt"'],
         }
         for agent, parts in wanted.items():
             self.work("pathlib.Path('new.py').write_text('x')", agent)
             for part in parts:
                 self.assertIn(part, " ".join(self.seen["argv"]))
+            self.assertNotIn("apps", " ".join(self.seen["argv"]) + self.seen["said"])
+
+    def test_an_agent_with_apps_gets_that_one_server_and_no_other(self):
+        spool = ["/opt/my spool", "--pool", '/a "b"/pool.json', "hands", "--worker", "w"]
+        do = "pathlib.Path('new.py').write_text('x')"
+        self.assertEqual(self.work(do, "claude", apps=spool)[0], 0)
+        argv, room = self.seen["argv"], self.seen["cwd"]
+        server = {"command": spool[0], "args": [*spool[1:], "--in", room, "serve"], "alwaysLoad": True}
+        self.assertIn("--strict-mcp-config", argv)
+        self.assertEqual(json.loads(argv[argv.index("--mcp-config") + 1]), {"mcpServers": {"apps": server}})
+        self.assertEqual(argv[argv.index("--allowedTools") + 1], "mcp__apps")
+        self.assertIn('The "apps" tools', self.seen["said"])
+        self.assertNotIn("SPOOL_APPS", self.seen["env"])
+
+        self.assertEqual(self.work(do, "codex", apps=spool)[0], 0)
+        room = self.seen["cwd"]
+        given = next(a for a in self.seen["argv"] if a.startswith("mcp_servers="))
+        self.assertEqual(given, 'mcp_servers={apps={command="/opt/my spool",args=["--pool", "/a \\"b\\"/pool.json", '
+                         f'"hands", "--worker", "w", "--in", "{room}", "serve"],default_tools_approval_mode="approve"}}}}')
+        self.assertIn("--ignore-user-config", self.seen["argv"])
+
+    def test_an_agent_that_cannot_be_given_only_apps_is_refused(self):
+        self.assertEqual(self.work("pass", "grok", apps=["spool"]), (1, None))
+        self.assertIsNone(self.seen)
 
     def test_a_reader_reports_and_changes_nothing(self):
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
