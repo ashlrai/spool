@@ -189,9 +189,10 @@ impl Packet {
         })?;
         ensure!(meta.is_file(), "expected a regular case file");
         let mut input = Vec::new();
-        fs::File::open(file)?
-            .take(LIMIT + 1)
-            .read_to_end(&mut input)?;
+        fs::File::open(file)
+            .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut input))
+            .ok()
+            .context("could not read community case file")?;
         ensure!(input.len() as u64 <= LIMIT, "case exceeds 4096 bytes");
         let submitted: Self = object(&input).context("expected a community case object")?;
         ensure!(submitted.version == 1, "expected case version 1");
