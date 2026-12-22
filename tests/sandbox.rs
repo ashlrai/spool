@@ -12,7 +12,7 @@ root, folder, seconds, program = Path(sys.argv[1]), sys.argv[2][len("--dir="):],
 with (root / "calls").open("a") as log:
     print(json.dumps(dict(
         here=os.path.samefile(folder, "."), spaced=" " in folder, files=sorted(os.listdir(folder)),
-        seconds=seconds, name="probe" if "exit 7" in program else program[-1],
+        seconds=seconds, name="probe" if "exit 7" in program[-1] else program[-1],
     )), file=log)
 if (root / "broken").exists():
     sys.exit(int((root / "broken").read_text()))
@@ -196,11 +196,11 @@ fn runs_jobs_plans_and_proposals_check_everything_inside() {
             )
         })
         .collect();
-    let (none, code) = (json!([]), json!(["code"]));
+    let (probe, code) = (json!(["probe"]), json!(["code"]));
     assert_eq!(
         given,
         [
-            ("probe", &none, "30"),
+            ("probe", &probe, "30"),
             ("main", &code, "21"),
             ("main", &code, "21"),
             ("guard", &code, "20")
@@ -321,6 +321,17 @@ fn a_sandbox_that_does_not_start_uses_no_units() {
     lab.pool["check_inside"] = json!(["no-such-sandbox"]);
     lab.text(&["run", "m.json", "--id", "missing"], 2);
     assert_eq!(lab.asked(), 2);
+}
+
+#[test]
+fn a_sandbox_that_hides_the_folder_uses_no_units() {
+    let mut lab = Lab::new();
+    // It starts, but every check runs in another folder than its own.
+    let elsewhere = "import subprocess, sys; sys.exit(subprocess.run(sys.argv[2:], cwd=sys.argv[1]).returncode)";
+    lab.pool["check_inside"] = json!([PYTHON, "-c", elsewhere, lab.root()]);
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(err.contains("read a file in the check's folder"), "{err}");
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
 }
 
 #[test]
