@@ -5,6 +5,7 @@ mod bridge;
 mod dialog;
 mod engine;
 mod factory;
+mod menubar;
 mod requests;
 mod session;
 
@@ -12,7 +13,7 @@ use bridge::Bridge;
 use requests::Request;
 use serde_json::Value;
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Manager, RunEvent, WindowEvent};
 
 // Native supervision continues while the WebView is minimized. No
 // listener starts from a pool file alone. The selected, unchanged workspace
@@ -120,7 +121,11 @@ async fn dispatch(
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menubar::app_menu);
+    builder
+        .on_menu_event(|app, event| menubar::chosen(app, event.id().as_ref()))
         .setup(|app| {
             let paths = app.path();
             let data = paths.app_data_dir()?;
@@ -136,14 +141,21 @@ fn main() {
             #[cfg(target_os = "macos")]
             observe(&bridge, Monitor::BrowserUsage)?;
             app.manage(bridge);
+            menubar::start(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![dispatch])
         .build(tauri::generate_context!())
         .expect("could not start Spool")
-        .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                finish(&app.state::<Arc<Bridge>>());
-            }
+        .run(|app, event| match event {
+            RunEvent::WindowEvent {
+                event: WindowEvent::CloseRequested { api, .. },
+                ..
+            } => menubar::close(app, &api),
+            // Its icon in the Dock was chosen.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => menubar::open(app, ""),
+            RunEvent::Exit => finish(&app.state::<Arc<Bridge>>()),
+            _ => {}
         });
 }

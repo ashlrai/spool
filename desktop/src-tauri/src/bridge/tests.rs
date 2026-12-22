@@ -1192,3 +1192,41 @@ fn proposal_bridge_requires_native_files_and_an_exact_single_review() -> Result<
     assert_eq!(fs::read_to_string(item)?, "original\n");
     Ok(())
 }
+
+#[test]
+fn the_menu_bar_lives_on_what_the_window_reads_and_reads_only_without_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let line = |app: &Bridge| app.glance().unwrap().rows[0].text.clone();
+    let later = |app: &Bridge| {
+        app.look.lock().unwrap().asked = Instant::now().checked_sub(glance::EVERY).unwrap();
+    };
+    assert_eq!(line(&app), "No factory is open");
+    let ws = local_workspace(root.path(), &app)?;
+    app.item.set(thread::current()).unwrap();
+    later(&app);
+    app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    // The thread that draws need not wait for its next look.
+    let started = Instant::now();
+    thread::park_timeout(Duration::from_secs(60));
+    assert!(started.elapsed() < Duration::from_secs(30));
+    // No engine answers now, so this is what the window read.
+    let engine = std::mem::replace(&mut app.engine, Engine(root.path().join("gone")));
+    assert_eq!(line(&app), "Nothing is running");
+    later(&app);
+    assert_eq!(line(&app), glance::LOST);
+    app.engine = engine;
+    later(&app);
+    assert_eq!(line(&app), "Nothing is running");
+
+    // Turned off, it reads nothing.
+    app.handle("", Request::MenuBar { on: Some(false) })?;
+    later(&app);
+    assert_eq!(app.glance(), None);
+    assert!(app.look.lock().unwrap().asked.elapsed() >= glance::EVERY);
+    app.handle("", Request::MenuBar { on: Some(true) })?;
+    // Facts of a pool that changed since the person chose it are not shown.
+    fs::write(&ws.file, b"{}")?;
+    assert_eq!(line(&app), glance::LOST);
+    Ok(())
+}

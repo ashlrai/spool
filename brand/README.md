@@ -18,6 +18,7 @@ each result starts the next job. It never runs out and it never sits still.
 | `spool-wordmark.svg`, `spool-wordmark-dark.svg` | The name on light and dark |
 | `spool-lockup.svg`, `spool-lockup-dark.svg` | Mark and name together |
 | `spool-mark-mono.svg`, `spool-wordmark-mono.svg` | One-color print and engraving |
+| `menu-bar.png`, `menu-bar-waits.png` in `desktop/src-tauri/icons` | The mark in the menu bar, with a dot when something waits for a person |
 
 All of these come from `draw.py`. Change the drawing there and run it, never
 one file by hand. Leave clear space around the mark as wide as its thread.

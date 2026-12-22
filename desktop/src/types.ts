@@ -119,6 +119,7 @@ export type InboxThread = {root:string; agent:string; pool:string; session:strin
 export type Operation =
   | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'}
   | {op:'snapshot';refresh:boolean}
+  | {op:'menuBar';on?:boolean}
   | {op:'switch';worker:string;on:boolean}
   | {op:'analytics';days:number}
   | {op:'activity';minutes:number}

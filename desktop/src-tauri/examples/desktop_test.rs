@@ -46,9 +46,14 @@ fn main() -> Result<()> {
         let frame: Frame = serde_json::from_str(&input?).context("Bad test frame")?;
         let handle = app.clone();
         std::thread::spawn(move || {
-            let result = serde_json::from_value(frame.request)
-                .map_err(anyhow::Error::new)
-                .and_then(|operation| handle.handle(&frame.token, operation));
+            // The item in the menu bar asks the bridge without a request.
+            let result = if frame.request["op"] == "glance" {
+                Ok(json!(handle.glance()))
+            } else {
+                serde_json::from_value(frame.request)
+                    .map_err(anyhow::Error::new)
+                    .and_then(|operation| handle.handle(&frame.token, operation))
+            };
             let response = match result {
                 Ok(data) => json!({"seq":frame.seq,"data":data}),
                 Err(e) => json!({"seq":frame.seq,"error":e.to_string()}),

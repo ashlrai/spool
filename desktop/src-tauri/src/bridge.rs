@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, RwLock},
+    sync::{Mutex, MutexGuard, OnceLock, RwLock},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -22,6 +22,8 @@ mod client;
 mod contribution;
 #[path = "bridge/device.rs"]
 mod device;
+#[path = "bridge/glance.rs"]
+pub mod glance;
 #[path = "bridge/grok.rs"]
 mod grok;
 use grok::Meter;
@@ -53,7 +55,8 @@ pub struct Bridge {
     default_pool: PathBuf,
     session: RwLock<()>,
     current: Mutex<Current>,
-    worker: Mutex<()>,
+    /// Held while a shift of this app runs.
+    pub worker: Mutex<()>,
     leader: Mutex<()>,
     refresh: Mutex<()>,
     browser_reader: Mutex<()>,
@@ -64,6 +67,9 @@ pub struct Bridge {
     proposal: proposal::Gate,
     slack: slack::Gate,
     phone: phone::Gate,
+    look: Mutex<glance::Look>,
+    /// The thread that draws the item in the menu bar.
+    pub item: OnceLock<thread::Thread>,
     #[cfg(test)]
     case_save_dir: Option<PathBuf>,
 }
@@ -98,6 +104,8 @@ impl Bridge {
             proposal: proposal::Gate::default(),
             slack: Mutex::default(),
             phone: Mutex::default(),
+            look: Mutex::default(),
+            item: OnceLock::new(),
             #[cfg(test)]
             case_save_dir: None,
         }
@@ -148,6 +156,7 @@ impl Bridge {
         state.checked_case = None;
         state.pool = Some(ws.clone());
         drop(state);
+        self.look.lock().unwrap().checked = Value::Null;
         // Phone access follows the factory and access it was allowed for.
         self.phone_sync(&ws);
         Ok(json!(ws))
@@ -388,6 +397,7 @@ impl Bridge {
             | Request::Catalog {}
             | Request::Demo { .. }
             | Request::CheckCase {}
+            | Request::MenuBar { .. }
             | Request::SaveCheckedCase { .. } => self.dispatch(token, request),
             _ => {
                 let _active = self.session.try_read().map_err(|_| {
@@ -402,6 +412,7 @@ impl Bridge {
         // These operations are available before a workspace has been opened.
         let op = match request {
             Request::Bootstrap {} => return self.restore(),
+            Request::MenuBar { on } => return self.switch_menu_bar(on),
             Request::Catalog {} => return self.engine.json(None, &["community", "list"], None),
             Request::Demo { challenge } => {
                 return self.public_case(&["community", "demo", identifier(&challenge)?]);
@@ -1173,7 +1184,10 @@ impl Bridge {
                     args.extend(["--refresh", "--live"]);
                     ws.rolling(&mut args);
                 }
-                call(&args)
+                self.look.lock().unwrap().asked = Instant::now();
+                let report = call(&args);
+                self.tell(&report, refresh, ws.access.trusted);
+                report
             }
             Request::Switch { worker, on } => {
                 ws.trusted()?;

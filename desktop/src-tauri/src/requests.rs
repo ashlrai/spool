@@ -139,6 +139,10 @@ pub enum Request {
     Snapshot {
         refresh: bool,
     },
+    /// Whether Spool shows in the menu bar. Without `on` it only asks.
+    MenuBar {
+        on: Option<bool>,
+    },
     Switch {
         worker: String,
         on: bool,
