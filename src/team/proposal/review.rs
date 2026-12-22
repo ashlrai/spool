@@ -27,7 +27,7 @@ fn check_mission(path: &Path, offer: &Offer) -> Result<()> {
     Ok(())
 }
 
-fn capture(pool: &Pool, path: &Path, offer: &Offer) -> Result<Snapshot> {
+pub(super) fn capture(pool: &Pool, path: &Path, offer: &Offer) -> Result<Snapshot> {
     check_mission(path, offer)?;
     let snap = Snapshot::capture(path, pool)?;
     check_mission(path, offer)?;
