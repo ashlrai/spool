@@ -529,6 +529,33 @@ fn history_skips_unrelated_runs_and_omits_corrupt_leader_data() {
 }
 
 #[test]
+fn history_lists_a_finished_turn_whose_completion_proof_was_never_saved() {
+    let f = Fixture::new();
+    let result = f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    // Crash between the final engine record and its completion proof.
+    let proof = f.dir.path().join(".spool/runs/turn/lead-completion.json");
+    fs::remove_file(proof).unwrap();
+    let held = f.cli(TEXT, "", 0);
+    assert_eq!(held["unreadable"], 0);
+    let row = &held["turns"][0];
+    assert_eq!(row["id"], "turn");
+    assert_eq!(row["status"], "interrupted");
+    assert_eq!(row["resume"], json!({"allIn":true,"live":true}));
+    assert!(row["answer"].is_null() && row["action"].is_null());
+    let lock = f.lock_turn();
+    let active = f.cli(HISTORY, "", 0)["turns"][0].clone();
+    assert_eq!(active["status"], "running");
+    assert!(active["resume"].is_null());
+    drop(lock);
+    assert_eq!(f.cli(RESUME, "", 0), result);
+    let saved = f.cli(TEXT, "", 0);
+    assert_eq!(saved["turns"][0]["status"], "verified");
+    assert_eq!(saved["turns"][0]["answer"], result["answer"]);
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
 fn history_rejects_dispatch_flags_and_out_of_range_limits() {
     let f = Fixture::new();
     for flags in [
