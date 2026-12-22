@@ -333,6 +333,19 @@ print(commands[tuple(sys.argv[2:])])
                     self.assertEqual(path.stat().st_mode & 0o077, 0)
                 self.assertNotIn(PRIVATE.encode(), path.read_bytes())
 
+    def test_result_never_becomes_the_receipt_of_another_job(self):
+        _, launch, check = self.params()
+        other, launch_other, _ = self.params([*MISSION[:-1], "alias-4"])
+        with patch("grok.exchange", side_effect=self.provider):
+            self.invoke(launch)
+            before = len(self.calls)
+            for suffix in [".intent.json", ".run.json", ".INTENT.JSON"]:
+                path = self.state / (other + suffix)
+                self.assertEqual(self.invoke(check + ["--out", path], 1)["state"], "arguments")
+                self.assertFalse(path.exists())
+            self.assertEqual(len(self.calls), before)
+            self.assertEqual(self.invoke(launch_other)["state"], "submitted")
+
     def test_uncertain_submission_recovers_after_restart_without_another_post(self):
         self.lose = True
         _, launch, check = self.params()

@@ -320,6 +320,30 @@ fn a_full_pool_refuses_a_preview_that_could_never_be_shared() {
 }
 
 #[test]
+fn changed_inputs_refuse_the_request_and_a_first_answer() {
+    let t = Lab::new();
+    let body = t.candidate("CASE_CORRECT\n").to_string();
+    for (name, original) in [
+        ("slot.txt", "CASE_ORIGINAL\n"),
+        ("private-dependency", "PRIVATE_SUITE"),
+    ] {
+        t.write(name, "CASE_CHANGED\n");
+        t.proposal(READ, None, 2);
+        t.proposal(SUBMIT, Some(&body), 2);
+        assert_eq!(t.row()["status"], "offered");
+        t.write(name, original);
+        t.get(READ);
+    }
+    let receipt = t.proposal(SUBMIT, Some(&body), 0);
+    assert_eq!(receipt["status"], "submitted");
+    // Repeating a recorded answer stays safe after the patch is applied.
+    t.write("slot.txt", "CASE_CORRECT\n");
+    assert_eq!(receipt, t.proposal(SUBMIT, Some(&body), 0));
+    t.write("slot.txt", "CASE_ORIGINAL\n");
+    t.clean();
+}
+
+#[test]
 fn disabling_sharing_revokes_pending_packets_even_after_reenable() {
     let t = Lab::new();
     let review = t.stage("CASE_CORRECT\n");

@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import fence
 
@@ -76,6 +76,15 @@ class CommandTests(unittest.TestCase):
         os.close(ours)
         argv = execv.call_args[0][1]
         self.assertEqual([argv[at + 1] for at, word in enumerate(argv) if word == "--bind"], [outer, inner])
+
+    def test_what_is_left_ends_even_when_ps_fails_at_first(self):
+        listings = [BlockingIOError(), Mock(stdout=b""), Mock(stdout=b" 1\n 7\n"), Mock(stdout=b" 1\n")]
+        with patch("fence.select"), patch("ctypes.CDLL") as library, patch("time.sleep"), \
+                patch("subprocess.run", side_effect=listings), patch("os.kill") as kill:
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: pid == 7 and service.value == b"fence")
+            fence.end_the_rest("fence", 1)
+        kill.assert_called_once_with(7, signal.SIGKILL)
 
     def test_bubblewrap_opens_the_folders_last(self):
         with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \

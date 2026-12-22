@@ -412,10 +412,11 @@ time.sleep(10)
             self.check(data, *strict, short=8500)
             self.assertEqual(self.codex_inventory(data)["recommended_track"], "codex")
 
-        # Explicit legacy mappings still use a window omitted by the other view.
-        data = {"rateLimits": single, "rateLimitsByLimitId": {"codex": dual}}
-        self.check(data, *CODEX, "--limit-id", "codex", "--map", "secondary=week",
-                   short=8500, week=0)
+        # Explicit legacy mappings still use a window omitted or null in the other view.
+        for default in (single, empty):
+            data = {"rateLimits": default, "rateLimitsByLimitId": {"codex": dual}}
+            self.check(data, *CODEX, "--limit-id", "codex", "--map", "secondary=week",
+                       short=8500, week=0)
 
     def test_codex_block_overrides_positive_weekly_balance(self):
         primary = {"windowDurationMins": 10080, "usedPercent": 1, "resetsAt": RESET}

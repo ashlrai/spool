@@ -37,7 +37,7 @@ FIELDS = {
                   description="Whole replacement text for writable relative paths. Keep the full frame within 64 KiB."),
     "offset": dict(type="integer", minimum=0, maximum=512),
     "revision": dict(type="integer", minimum=1, maximum=2**63 - 1,
-                     description="Require the revision from the first inbox page."),
+                     description="Revision from the first inbox page. Required when offset is above 0."),
     "query": dict(type="string", maxLength=128, pattern=QUERY, description="Up to 12 public search terms."),
     "id": dict(type="string", pattern=KEY),
     "to": dict(type="string", pattern=KEY, description="Team ID of another member."),
@@ -163,6 +163,8 @@ def arguments(name, fields, actor, proposal=None):
             require(matches(value, FIELDS[key]["pattern"]))
             if key == "query":
                 require(len(value) <= 128)
+    # Without its revision, a later inbox page could silently skip a handoff.
+    require(op != "inbox" or not fields.get("offset") or "revision" in fields)
     argv = [op, "--from" if op == "send" else "--agent", actor]
     require(fields.get("to") != actor and ("reply_to" not in fields or fields["reply_to"] != fields["id"]))
     for key in ("id", "to", "reply_to", "expect", "offset", "query", "revision"):

@@ -1944,6 +1944,17 @@ print(json.dumps(dict(version=1,observed_at=now,windows=dict(
 }
 
 #[test]
+fn a_note_repeated_after_another_note_is_not_written_twice() {
+    let q = Queue::new();
+    q.add("memo", &["a"], 0);
+    q.note("memo", "PRIVATE_NOTE first", 0);
+    q.note("memo", "PRIVATE_NOTE second", 0);
+    let again = q.note("memo", "PRIVATE_NOTE first", 0);
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["notes"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn a_note_sent_during_a_call_reaches_the_next_agent_and_never_becomes_evidence() {
     // The same job without a note is the control: it does count as evidence.
     let plain = Queue::new();

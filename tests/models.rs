@@ -347,3 +347,24 @@ fn local_only_refresh_allows_selected_local_worker_with_remote_source() {
     assert_eq!(r["checks"]["worker"]["status"], "verified", "{r}");
     assert_eq!(f.events().matches("inventory").count(), 1);
 }
+
+#[test]
+fn refresh_recovers_from_a_future_cached_inventory_timestamp() {
+    let f = Setup::new();
+    let initial = f.run("models --refresh");
+    let key = initial["pool_sha256"].as_str().unwrap();
+    let cache_path = f.path().join(".spool").join(format!("models-{key}.json"));
+    let mut cache: Value = serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+    let observed = cache["sources"]["lab"]["last_good"]["observed_at"]
+        .as_u64()
+        .unwrap();
+    cache["sources"]["lab"]["last_good"]["observed_at"] = json!(observed + 3600);
+    fs::write(&cache_path, cache.to_string()).unwrap();
+    let stale = f.run("models");
+    assert_eq!(stale["sources"]["lab"]["fresh"], false);
+    assert!(stale["tracks"]["worker"]["candidate"].is_null());
+    let recovered = f.run("models --refresh");
+    assert_eq!(recovered["sources"]["lab"]["failed"], false, "{recovered}");
+    assert_eq!(recovered["sources"]["lab"]["fresh"], true, "{recovered}");
+    assert_eq!(recovered["tracks"]["worker"]["candidate"], "example-1");
+}

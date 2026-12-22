@@ -38,6 +38,7 @@ PLANS = {
 }
 # Bound each interval to its calendar period plus one hour for a clock change.
 MAX_PERIOD = {"daily": 25 * 3600, "weekly": 169 * 3600}
+UNITS = {"day": 86400, "hour": 3600, "minute": 60}
 MAX_BYTES = 4096
 
 
@@ -91,6 +92,7 @@ def report(rows, now, plan=None):
         require(used <= 100)
         timing = re.fullmatch(r"Resets in ([1-9][0-9]{0,2}) (day|hour|minute)(s?)", hint)
         require(timing and bool(timing[3]) == (timing[1] != "1"))
+        require(int(timing[1]) * UNITS[timing[2]] <= MAX_PERIOD[key])
         windows[key] = {"remaining_bps": int((100 - used) * 100), "reset_hint": hint}
     if plan is not None:
         require(windows.keys() == PLANS[plan].keys())

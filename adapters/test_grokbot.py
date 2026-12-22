@@ -139,6 +139,13 @@ class RosterTests(unittest.TestCase):
             self.assertEqual(launch.call_count, 1)
             self.assertEqual(launch.call_args.args[0], ["/usr/bin/xcode-select", "--print-path"])
 
+    def test_missing_helper_is_a_failure_not_an_unsupported_host(self):
+        missing = Path(grokbot.__file__).resolve().with_name("missing-grokbot.swift")
+        with patch.object(grokbot.sys, "platform", "darwin"), patch.object(grokbot, "SWIFT", missing), \
+                patch.object(grokbot.subprocess, "run") as launch:
+            self.assertEqual(grokbot.observe()["state"], "failed")
+            launch.assert_not_called()
+
     def test_process_errors_and_unexpected_fields_are_not_echoed(self):
         with patch.object(grokbot.sys, "platform", "darwin"), patch.object(grokbot.time, "time", return_value=NOW), \
                 patch.object(grokbot.subprocess, "run") as launch:

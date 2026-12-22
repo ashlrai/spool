@@ -467,6 +467,35 @@ fn corrupt_recovery_history_cannot_authorize_an_accelerated_retry() {
 }
 
 #[test]
+fn a_rejected_recovery_window_is_named_on_the_command_line() {
+    let f = Fixture::new();
+    f.prepare("window", 1);
+    let text = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root.path())
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    };
+    let help = text(&["queue", "work", "--help"]);
+    let named = help
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .filter(|word| word.starts_with("--"))
+        .filter(|flag| {
+            ["recover", "return", "rolling"]
+                .iter()
+                .any(|s| flag.contains(s))
+        })
+        .any(|flag| {
+            text(&["queue", "work", "--all-in", "--live", flag, "wek"])
+                .contains("not wek; this pool has none that can recover")
+        });
+    assert!(named, "{help}");
+    assert_eq!(f.calls(), "");
+}
+
+#[test]
 fn recovery_requires_opt_in_during_training_and_retry() {
     let f = Fixture::new();
     f.job("unlearned", "unlearned", 3, &["--all-in", "--live"], "aab");

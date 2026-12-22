@@ -216,9 +216,10 @@ pub(super) fn register(pool: &Pool, state: &Path, opts: Options) -> Result<Value
             let id = row.key();
             if let Some(old) = t.bus.devices.get(&id) {
                 row.shared_by.clone_from(&old.shared_by);
+                // A repeated operator report must not retire a hardware sample.
                 if old.host == row.host
                     && row.sample.is_none()
-                    && old.reported_os == row.reported_os
+                    && (old.sample.is_some() || old.reported_os == row.reported_os)
                 {
                     continue;
                 }

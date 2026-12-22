@@ -1411,6 +1411,30 @@ fn a_refused_issue_is_left_alone_until_its_text_changes() {
 
 #[cfg(unix)]
 #[test]
+fn an_issue_edited_while_its_change_is_out_is_not_closed_by_it() {
+    let mut asked = issue(12, "An empty list fails", &["mean"]);
+    let f = with_issues(&[asked.clone()]);
+    f.turns(1);
+    assert_eq!(f.asked_for("More about it."), 1);
+
+    // The change is written, but not judged yet.
+    asked["bodyText"] = json!("It should give one.");
+    asked["lastEditedAt"] = json!("2026-01-01T12:30:00Z");
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T13:00:00Z");
+    f.issues(&[asked]);
+    f.turns(1);
+    assert_eq!(f.pass()["landed"], 1);
+    assert!(!f.request()["body"].to_string().contains("Closes"));
+    f.pass();
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+    assert_eq!(f.still_open(), [12]);
+
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!(f.asked_for("It should give one."), 1);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_stays_open_when_its_change_is_left_out_and_goes_again() {
     let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
     f.ci("");

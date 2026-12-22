@@ -294,6 +294,11 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
         let issue = tracker.issues.entry(*number).or_default();
         let text = digest(found.text.as_bytes());
         if issue.text != text {
+            // A change for the old text must not close the issue with the new one.
+            let mut asked = log.iter_mut();
+            if let Some(old) = asked.find(|c| Some(&c.job) == issue.change.as_ref()) {
+                old.issue = None;
+            }
             *issue = Issue {
                 text,
                 ..Issue::default()

@@ -18,6 +18,7 @@ pub(super) struct Lookahead<'a> {
 #[derive(Default)]
 struct Columns(BTreeMap<Limit, usize>);
 
+#[derive(PartialEq)]
 struct Debit {
     index: usize,
     available: u64,
@@ -258,7 +259,11 @@ impl Lookahead<'_> {
                     break;
                 }
                 if health::require(&choice.observations, engine.permissions, keys()).is_ok() {
-                    options.push(columns.encode(costs));
+                    // Aliases with equal costs must not crowd out others.
+                    let option = columns.encode(costs);
+                    if !options.contains(&option) {
+                        options.push(option);
+                    }
                 }
             }
             if unknown || options.is_empty() {

@@ -56,6 +56,22 @@ class OfferReaderTests(unittest.TestCase):
         self.assertFalse(result["holiday_weekly"])
         self.assertEqual(result["duet"], {})
 
+    def test_blank_duet_label_does_not_hide_the_weekly_meter(self):
+        for row in (1, 2):
+            for cell in (1, 2):
+                with self.subTest(row=row, cell=cell):
+                    panel = labels()
+                    panel["rows"][row][cell] = ""
+                    result = D["parse"](panel, START)
+                    self.assertEqual(result["remaining_bps"], 3000)
+                    self.assertEqual(result["weekly_expires_at"], 1798185540)
+                    self.assertEqual(result["duet"], {})
+        for cell in (1, 2):
+            panel = labels()
+            panel["rows"][0][cell] = ""
+            with self.subTest(weekly=cell), self.assertRaises(ValueError):
+                D["parse"](panel, START)
+
     def test_changed_contested_or_expired_dates_fail_closed(self):
         for update in (
             {"claim_by": "Dec 24, 2:59 AM EST"},

@@ -220,6 +220,20 @@ class DesktopTests(unittest.TestCase):
         ):
             self.display([DAY, [WEEK[0], WEEK[1], hint]])
 
+    def test_displayed_reset_fits_its_quota_period(self):
+        for label, key, good, bad in (
+            ("Daily quota", "daily", ("1 day", "25 hours"), ("4 days", "26 hours")),
+            ("Weekly quota", "weekly", ("7 days", "169 hours"), ("8 days", "170 hours")),
+        ):
+            for length in good:
+                hint = "Resets in " + length
+                self.display(
+                    [[label, "37% used", hint]],
+                    {key: {"remaining_bps": 6300, "reset_hint": hint}},
+                )
+            for length in bad:
+                self.display([[label, "37% used", "Resets in " + length]])
+
     def test_missing_developer_tools_are_named(self):
         def failure():
             out, err = io.StringIO(), io.StringIO()

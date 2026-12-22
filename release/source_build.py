@@ -21,6 +21,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import zlib
 
 
 _BUILD_LEASE = ContextVar("spool_source_build_lease", default=None)
@@ -118,7 +119,7 @@ class SourceBuild:
                               and name not in files and (name == "SOURCE.json" or cls.allowed(name)))
                     files[name] = archive.extractfile(entry).read()
             cls.check(files.pop("SOURCE.json", None) and data == cls.tar(files, tag, sha))
-        except (tarfile.TarError, EOFError, OSError, ValueError) as error:
+        except (tarfile.TarError, zlib.error, EOFError, OSError, ValueError) as error:
             raise SourceError("invalid_source") from error
         if output is None:
             return files

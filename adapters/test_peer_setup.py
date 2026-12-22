@@ -259,6 +259,29 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_reused_backup_is_synced_before_replacing_worker(self):
+        self.prior()
+        self.backup.write_bytes(OLD)
+        self.backup.chmod(0o600)
+        original = os.fsync
+        folder = self.folder.stat()
+        synced = []
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), folder):
+                synced.append(self.worker.read_bytes())
+                if len(synced) == 1:
+                    raise OSError("private diagnostic")
+            original(fd)
+
+        with patch.object(os, "fsync", sync):
+            self.call("unsafe", BEFORE, PAYLOAD)
+            self.assertEqual(self.worker.read_bytes(), OLD)
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(synced, [OLD, OLD, NEW])
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
     def test_stage_write_failure_leaves_old_worker(self):
         self.prior()
         with patch.object(os, "fsync", side_effect=OSError("private diagnostic")):

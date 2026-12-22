@@ -248,6 +248,12 @@ impl Hub<'_> {
     }
 
     pub(super) fn submit(&self, target: &Assignment, sub: Submission, mcp: bool) -> Result<Value> {
+        let before = get(self.pool, self.state)?;
+        let offer = assigned(&before, &target.id, &target.agent)?;
+        // A recorded answer keeps its receipt, even after its patch is applied.
+        if before.proposals[&target.id].submission_sha256.is_none() {
+            offer.unchanged(self.pool)?;
+        }
         self.update(|team| {
             let Assignment { agent, id } = target;
             sub.check(assigned(team, id, agent)?)?;

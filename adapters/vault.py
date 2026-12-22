@@ -197,6 +197,8 @@ class Door(BaseHTTPRequestHandler):
         path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
         chunked = "chunked" in self.headers.get("Transfer-Encoding", "").lower()
         length = self.headers.get("Content-Length")
+        if length is not None and not re.fullmatch(r"[0-9]+", length):
+            raise Refused(400, "the Content-Length header is not valid")
         upstream = connect(host)
         try:
             upstream.putrequest(self.command, path, skip_host=True)

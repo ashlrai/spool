@@ -345,6 +345,9 @@ else:
                 {
                     "data": [
                         {"id": "demo-2", "owned_by": PRIVATE},
+                        {"id": "huge:120b-cloud"},
+                        {"id": "Huge-Cloud:Latest"},
+                        {"id": "remote:cloud"},
                         {"id": "/Users/" + PRIVATE},
                         {"id": "C:\\" + PRIVATE},
                     ]

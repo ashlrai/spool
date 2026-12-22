@@ -228,8 +228,17 @@ def written(route):
     return [json.loads(row) for row in rows.splitlines()]
 
 
+def received(folder):
+    """Each result that can be read. A system whose file was cut short counts as one without a result."""
+    for path in Path(folder).rglob("*.json"):
+        try:
+            yield json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as error:
+            print(f"Cannot read {path}: {error}")
+
+
 def report(folder):
-    failing = trouble(json.loads(path.read_text(encoding="utf-8")) for path in Path(folder).rglob("*.json"))
+    failing = trouble(received(folder))
     issues = [(row["number"], [row["body"], *(c["body"] for c in written(f"issues/{row['number']}/comments?"))])
               for row in written("issues?state=open&direction=asc&")]
     link = f"https://github.com/{REPO}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
