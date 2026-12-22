@@ -126,6 +126,34 @@ fn only_what_a_change_touches_runs_again() {
     assert_eq!((&there["ran"], &there["known"]), (&json!(0), &json!(2)));
 }
 
+#[test]
+fn files_that_groups_share_are_read_once() {
+    let mut groups = each();
+    let mut other = groups[0].clone();
+    other["id"] = json!("u");
+    groups.as_array_mut().unwrap().push(other);
+    let repo = Repo::new(groups, FILES);
+    let git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let git = String::from_utf8(git.stdout).unwrap();
+    let calls = repo.0.path().join("calls");
+    let text = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+        calls.display(),
+        git.trim()
+    );
+    repo.program("git", &text);
+    let (ok, list) = repo.check(&["--list"]);
+    assert!(ok, "{list}");
+    assert_eq!(list["run"].as_array().unwrap().len(), 4);
+    // The plan, and then the scripts of both groups.
+    let calls = fs::read_to_string(&calls).unwrap();
+    let reads = calls.lines().filter(|l| l.contains("cat-file")).count();
+    assert_eq!(reads, 2, "{calls}");
+}
+
 /// Such as the same tests in another browser.
 #[test]
 fn a_pass_with_one_command_counts_for_no_other() {

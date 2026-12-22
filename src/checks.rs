@@ -327,6 +327,9 @@ impl Source<'_> {
     }
 
     fn contents(&self, ids: BTreeSet<&str>) -> Result<BTreeMap<String, Vec<u8>>> {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
         let mut asked = String::new();
         for id in &ids {
             asked.push_str(id);
@@ -782,6 +785,8 @@ fn plan_checks<'a>(
     habits: &Map<Habit>,
 ) -> Result<Vec<Check<'a>>> {
     let mut checks = vec![];
+    // Groups often share files. Each is read once.
+    let mut seen: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for &group in chosen {
         let (build, from) = (plan.builder(group), plan.from(group));
         let base = from.map(|g| g.common(files));
@@ -819,8 +824,15 @@ fn plan_checks<'a>(
         // With a build, each of them gets all that is shared anyway.
         let ids = shared.values().filter(|_| !group.built());
         let ids = ids.chain(names.iter().map(|(p, _)| &files[*p]));
-        let ids = ids.map(|id| id.0.as_str()).collect();
-        let text = room.source.contents(ids)?;
+        let ids: BTreeSet<&str> = ids.map(|id| id.0.as_str()).collect();
+        let new = ids.iter().copied();
+        let new: BTreeSet<&str> = new.filter(|id| !seen.contains_key(*id)).collect();
+        seen.extend(room.source.contents(new)?);
+        // Only its own, so that no other group changes what leads where.
+        let text: BTreeMap<String, Vec<u8>> = ids
+            .iter()
+            .map(|id| ((*id).to_owned(), seen[*id].clone()))
+            .collect();
         let mut every = shared.clone();
         every.extend(names.iter().map(|(p, _)| ((*p).clone(), files[*p].clone())));
         let links = links(&every, &text);
