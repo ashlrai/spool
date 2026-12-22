@@ -740,6 +740,34 @@ fn a_fresh_measurement_taken_before_the_link_replaces_the_report() {
 }
 
 #[test]
+fn a_fresh_measurement_replaces_one_from_a_clock_that_ran_ahead() {
+    let s = Workspace::new();
+    let at = now();
+    let mut sample = json!({"version":1,"platform":"linux","observed_at":at - 5,"sample_ms":100,"cpu_threads":8,
+        "cpu_busy_bps":1,"ram_total_bytes":8192,"pressure":"normal","memory_pressure":"normal",
+        "disk_free_bytes":128,"disk_total_bytes":256});
+    let args = "bus device --agent assistant --measurement";
+    let status = s.input(args, sample.clone(), true);
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(status["pool_sha256"].as_str().unwrap())
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let device = &mut saved["bus"]["devices"]["assistant:hosted"];
+    device["observed_at"] = json!(at + 3600);
+    device["sample"]["observed_at"] = json!(at + 3600);
+    fs::write(&state, saved.to_string()).unwrap();
+    let measured = s.input(args, sample.clone(), true);
+    assert_eq!(measured["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(measured["devices"][0]["state"], "observed");
+    assert_eq!(measured["devices"][0]["observed_at"], at - 5);
+    // An older sample still cannot replace a fresh one.
+    sample["observed_at"] = json!(at - 6);
+    s.input(args, sample, false);
+}
+
+#[test]
 fn a_refused_measurement_says_how_to_get_a_usable_one() {
     let s = Workspace::new();
     let sample = json!({"version":1,"platform":"linux","observed_at":now(),"sample_ms":100,"cpu_threads":8,
