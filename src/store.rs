@@ -526,6 +526,14 @@ pub(crate) fn change_authorized(
     save(&state.join("capacity.json"), &ledger)
 }
 
+/// Remove a reservation without refunding what it cost.
+fn release(state: &Path, id: &str) -> Result<()> {
+    change(state, |ledger| {
+        ledger.pending.remove(id);
+        Ok(())
+    })
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -684,10 +692,7 @@ impl Record {
     pub(crate) fn abandon(&mut self, state: &Path, dir: &Path) -> Result<()> {
         self.status = "abandoned".into();
         self.event(dir, "abandoned", json!({"refunded":false}))?;
-        change(state, |ledger| {
-            ledger.pending.remove(&self.id);
-            Ok(())
-        })
+        release(state, &self.id)
     }
 
     pub(crate) fn check_candidate(&self, dir: &Path) -> Result<()> {
@@ -784,10 +789,7 @@ pub(crate) fn reopen(state: &Path, dir: &Path, id: &str) -> Result<Record> {
     }
     rec.give_up_call(dir)?;
     if call.is_some() {
-        change(state, |ledger| {
-            ledger.pending.remove(id);
-            Ok(())
-        })?;
+        release(state, id)?;
     }
     Ok(rec)
 }
@@ -799,10 +801,7 @@ pub fn settle(state: &Path, id: &str) -> Result<()> {
     // Lock first. A coordinator may save the record just before it lets go.
     let guard = dir.is_dir().then(|| lock(&dir.join("lock"))).transpose()?;
     if !dir.join("record.json").try_exists()? && Ledger::load(state)?.pending.contains_key(id) {
-        return change(state, |ledger| {
-            ledger.pending.remove(id);
-            Ok(())
-        });
+        return release(state, id);
     }
     ensure!(guard.is_some(), "there is no run called {id}");
     let mut record = own_record(&dir, id)?;
