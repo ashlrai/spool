@@ -273,6 +273,25 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), OLD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_interrupt_after_swap_restores_old_worker_and_can_retry(self):
+        self.prior()
+        original = peer.read
+
+        def interrupt(fd, name):
+            value = original(fd, name)
+            if name == "worker.py" and value[1] == NEW:
+                raise KeyboardInterrupt()
+            return value
+
+        with patch.object(peer, "read", interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_first_install_syncs_home_before_publishing_and_on_retry(self):
         original = os.fsync
         home = self.home.stat()
