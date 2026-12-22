@@ -353,16 +353,23 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     } else {
         None
     };
-    let mut cache = Catalog::load(state, &key)?;
+    // The cache records earlier attempts, so only the operator may discard it.
+    let mut cache = Catalog::load(state, &key).with_context(|| {
+        format!(
+            "Cannot read the model cache, move {} away and run spool models --refresh, then models need a new check",
+            state.join(format!("models-{key}.json")).display()
+        )
+    })?;
     if opts.refresh || opts.releases {
         let mut due = pool.clone();
-        if !opts.resource.is_empty() {
-            due.resources.retain(|id, _| opts.resource.contains(id));
-            due.model_sources.retain(|id, _| {
-                let mut workers = due.resources.values();
-                workers.any(|r| r.follow.as_ref().is_some_and(|t| t.source == *id))
-            });
-        }
+        // A disabled worker cannot use a model, so do not wait for its inventory.
+        due.resources.retain(|id, r| {
+            !r.disabled && (opts.resource.is_empty() || opts.resource.contains(id))
+        });
+        due.model_sources.retain(|id, _| {
+            let mut workers = due.resources.values();
+            workers.any(|r| r.follow.as_ref().is_some_and(|t| t.source == *id))
+        });
         ensure!(
             !opts.local_only || due.model_sources.values().all(|s| s.host.is_none()),
             "Remote catalogs require fleet access"

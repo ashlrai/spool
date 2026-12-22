@@ -345,6 +345,14 @@ class Windows:
                     swap_total_bytes=None, swap_used_bytes=None,
                     memory_pressure=memory_signal(fallback.physical, fallback.available))
 
+    def disk(self, path):
+        # shutil reports the free bytes of the whole volume. A quota can
+        # leave this user less, so ask for what the caller may write.
+        free = U64()
+        if not self.kernel.GetDiskFreeSpaceExW(str(path), c.byref(free), None, None):
+            raise OSError
+        return shutil.disk_usage(path)._replace(free=free.value)
+
 
 def sample(machine):
     before = machine.snapshot()
@@ -375,7 +383,8 @@ def sample(machine):
     # machine wakes this process late, so leave room to still report it.
     timely = 0.2 <= elapsed <= 2
     cpu = busy(before[0], after[0]) if timely else None
-    disk = optional(lambda: shutil.disk_usage(Path.home()))
+    usage = machine.disk if machine.platform == "windows" else shutil.disk_usage
+    disk = optional(lambda: usage(Path.home()))
     size, free = (disk.total, disk.free) if disk else (None, None)
     room = optional(mac_available, Path.home()) if disk and machine.platform == "macos" else None
     room = min(size, max(free, room or 0)) if disk else None

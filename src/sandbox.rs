@@ -24,20 +24,24 @@ static PROVED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
 /// Each ends with code 7, which no check may end with, if it can see the file
 /// that `prove` puts in its folder. Unix and nearly every
 /// container image have sh. Windows has cmd, but its container may run Linux.
-const HARMLESS: &[&[&str]] = if cfg!(windows) {
-    &[
-        &["cmd", "/d", "/c", "if exist probe exit 7"],
-        &["sh", "-c", "test -r probe && exit 7"],
-    ]
-} else {
-    &[&["sh", "-c", "test -r probe && exit 7"]]
-};
+const HARMLESS: &[&[&str]] = &[
+    #[cfg(windows)]
+    &["cmd", "/d", "/c", "if exist probe exit 7"],
+    &["sh", "-c", "test -r probe && exit 7"],
+];
 
 /// Run one check in its fresh folder, inside the sandbox if the pool names one.
 pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) -> Result<Output> {
     let Some(inside) = &pool.check_inside else {
         return invoke(check, dir, &[], timeout_ms, MAX, &[]);
     };
+    // The sandbox would take it for an option of its own, and could open up.
+    if check
+        .first()
+        .is_some_and(|program| program.starts_with('-'))
+    {
+        bail!("the program of a check in a sandbox cannot start with a dash");
+    }
     // The sandbox of macOS goes by real paths, and its temporary folder is behind
     // a link. On Windows a real path has a prefix that many programs refuse.
     let real = match cfg!(windows) {

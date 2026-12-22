@@ -1,4 +1,5 @@
 """Offline tests of the chat adapter against recorded service shapes."""
+import io
 import json
 import re
 import time
@@ -456,6 +457,35 @@ class ChatTests(unittest.TestCase):
         with patch.object(chat.smtplib, "SMTP", return_value=plain):
             self.trouble("offline", chat.Email(dict(EMAIL, person="me@icloud.com")).outgoing)
         self.assertEqual(plain.closed, 1)
+
+    def test_a_line_cut_short_by_the_engine_does_not_keep_the_adapter_alive(self):
+        class Fake:
+            pause, reads = 0.01, 0
+
+            def __init__(self):
+                self.sent = []
+
+            def open(self):
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                self.reads += 1
+                if self.reads > 200:
+                    raise AssertionError("still polling after the engine left")
+                return []
+
+            def send(self, _chat, text, _reply):
+                self.sent.append(text)
+
+        link, left = Fake(), chat.threading.Event()
+        lines = '{"chat": "1", "te\n{"chat": "1", "text": "hi"}\n{"chat": "1", "text": "by'
+        with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
+             patch.object(chat.sys, "stdin", io.StringIO(lines)), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say"):
+            chat.serve(dict(service="fake"))
+            self.assertTrue(left.wait(5))
+        self.assertEqual(link.sent, ["hi"])
 
     def test_a_rate_limited_reply_stops_retrying_on_shutdown(self):
         class Fake:

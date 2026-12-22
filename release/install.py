@@ -477,10 +477,13 @@ def inspect_package(path, target, expected):
             for entry in entries:
                 name = entry.filename
                 pieces = name.rstrip("/").split("/")
-                kind = stat.S_IFMT(entry.external_attr >> 16)
+                mode = entry.external_attr >> 16
+                kind = stat.S_IFMT(mode)
                 require(pieces[0] == "Spool.app" and "\\" not in name and ":" not in name
                         and not {"..", ".", ""}.intersection(pieces) and name.casefold() not in seen
-                        and kind in (0, stat.S_IFREG, stat.S_IFDIR), "invalid_app")
+                        and kind in (0, stat.S_IFREG, stat.S_IFDIR)
+                        # ditto restores these modes. No other user may change or borrow the app.
+                        and not mode & 0o6022, "invalid_app")
                 seen.add(name.casefold())
             required = ["Spool.app/Contents/Info.plist", "Spool.app/Contents/MacOS/spool",
                         "Spool.app/Contents/MacOS/spool-desktop"]
@@ -1077,6 +1080,12 @@ class Installer:
             if not self.state["pending"]:
                 shutil.rmtree(folder, ignore_errors=True)
 
+    def upgrades(self, tag):
+        # A newly upgraded sidecar may be finishing a staged CLI update
+        # after a crash. Compare each managed target to its own version.
+        proposed, active = tag_version(tag), self.state["installed"]
+        return proposed >= version(self.current) and (not active or proposed > tag_version(active["tag"]))
+
     def run(self, action, tag, *, source=False, running=None, checksum=None, desktop_checksum=None,
             expected_sha=None, expect_installed=None):
         version(self.current)
@@ -1123,17 +1132,12 @@ class Installer:
                 return self.result("no_release")
             require(tag is None or tag == self.newest["tag"], "tag_mismatch")
             require(not expected_sha or self.newest["sha"] == expected_sha, "revision_changed")
-            proposed = tag_version(self.newest["tag"])
-            active = self.state["installed"]
-            # A newly upgraded sidecar may be finishing a staged CLI update
-            # after a crash. Compare each managed target to its own version.
-            current = version(self.current)
-            newer = (proposed >= current and proposed > tag_version(active["tag"])
-                     if active else proposed > current)
+            newer = self.upgrades(self.newest["tag"])
             if action == "check":
+                # The running version may be staged as a first installation, but it is no update.
+                newer = newer and (self.state["installed"] or self.newest["tag"] != "v" + self.current)
                 return self.result("available" if newer else "current", self.newest)
-            require(proposed >= version(self.current) and (not active or proposed > tag_version(active["tag"])),
-                    "version_not_newer")
+            require(newer, "version_not_newer")
         if action == "replace-local":
             require(self.state["installed"] and self.state["installed"].get("adopted"), "not_adopted")
         elif action in ("stage", "build", "adopt"):
@@ -1161,11 +1165,7 @@ class Installer:
             if expected_sha:
                 require(row["sha"] == expected_sha, "revision_changed")
                 require(self.managed, "destination_changed")
-            current = version(self.current)
-            proposed = tag_version(row["tag"])
-            active = self.state["installed"]
-            require(proposed >= current and (not active or proposed > tag_version(active["tag"])),
-                    "version_not_newer")
+            require(self.upgrades(row["tag"]), "version_not_newer")
             if action in ("stage", "build"):
                 return self.stage(row)
             if action == "preflight":

@@ -29,7 +29,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from threading import Thread
+from threading import Lock, Thread
 import time
 
 PLATFORM = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
@@ -531,9 +531,28 @@ def process_images(cwd):
     return raw.decode("utf-8", "replace").splitlines()
 
 
-def ensure_stopped(install, cwd):
+def shared_scan():
+    # Tools checked together can share one process list. An update never uses
+    # it: apply takes a fresh list immediately before each change.
+    lock = Lock()
+    scans = []
+
+    def scan(cwd):
+        with lock:
+            if not scans:
+                scans.append(background(process_images, cwd))
+        return scans[0].result()
+
+    return scan
+
+
+def ensure_stopped(install, cwd, scan=None):
     paths = [install.path, install.path.resolve()]
     aliases = {install.path.name.removesuffix(".cmd")}
+    if install.tool == "cursor-cli":
+        # An update replaces both launchers, so a session under either name counts.
+        paths.append(install.path.with_name("agent"))
+        aliases.add("agent")
     roots = []
     if install.app:
         roots.append(install.path)
@@ -560,7 +579,7 @@ def ensure_stopped(install, cwd):
     elif install.manager.startswith("homebrew-"):
         kind = "Caskroom" if install.manager == "homebrew-cask" else "Cellar"
         roots.append(install.prefix / kind / install.package)
-    images = process_images(cwd)
+    images = (scan or process_images)(cwd)
     require(images, "process_state_unavailable")
     for image in images:
         path = Path(image.strip())
@@ -1264,7 +1283,7 @@ def report(state, detail, install=None, target=None):
     }
 
 
-def inspect(tool, args):
+def inspect(tool, args, scan):
     install = None
     target = None
     try:
@@ -1294,7 +1313,7 @@ def inspect(tool, args):
                 raise Refusal("plan_changed")
             if not supported(install):
                 return install, report("manual", "use_vendor_updater", install, target)
-            ensure_stopped(install, cwd)
+            ensure_stopped(install, cwd, scan)
             if native_package(install):
                 mac_policy(install, cwd)
                 if install.app:
@@ -1396,7 +1415,8 @@ def parse(argv):
 def main(argv=None):
     args = parse(argv)
     selected = tuple(dict.fromkeys(args.tool or NAMES))
-    tasks = {tool: background(inspect, tool, args) for tool in selected}
+    scan = shared_scan()
+    tasks = {tool: background(inspect, tool, args, scan) for tool in selected}
     done, _ = wait(tasks.values(), timeout=34)
     tools = {}
     for tool, task in tasks.items():

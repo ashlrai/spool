@@ -289,6 +289,17 @@ impl Hub<'_> {
         Ok(true)
     }
 
+    /// Take in the branch that changes are merged into.
+    fn fetch_target(&self) -> Result<()> {
+        ensure!(
+            self.fetch(&self.ship.into)?,
+            "{} has no branch {}. Set `into` in `ship` to the branch there that changes are merged into",
+            self.ship.remote,
+            self.ship.into
+        );
+        Ok(())
+    }
+
     /// Send the branch and open its pull request, or bring the open one up to date.
     fn send(&self, d: &mut Delivery) -> Result<()> {
         let branch = &self.tree.branch;
@@ -474,12 +485,7 @@ impl Hub<'_> {
         }
         if now["mergeable"] == "CONFLICTING" {
             // Someone else's merge came in between. Checks do not even start.
-            ensure!(
-                self.fetch(&self.ship.into)?,
-                "{} has no branch {}",
-                self.ship.remote,
-                self.ship.into
-            );
+            self.fetch_target()?;
             self.send(d)?;
             return Ok(None);
         }
@@ -638,12 +644,7 @@ pub fn step(
             if d.stage == Stage::Checking {
                 return hub.look(&mut d);
             }
-            ensure!(
-                hub.fetch(&ship.into)?,
-                "{} has no branch {}",
-                ship.remote,
-                ship.into
-            );
+            hub.fetch_target()?;
             let head = tree.head()?;
             let new = !hub.within(&head, &hub.there())? && head != d.commit;
             let behind = !hub.within(&hub.there(), &head)?;

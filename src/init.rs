@@ -126,13 +126,14 @@ fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
     );
     if let Some(port) = port {
         ensure!(port > 0, "model server port must be 1 through 65535");
-    } else {
-        let lower = name.to_ascii_lowercase();
-        ensure!(
-            !lower.ends_with("-cloud") && !lower.ends_with(":cloud"),
-            "choose a local Ollama model"
-        );
     }
+    // Ollama serves its cloud models on an OpenAI-compatible port too.
+    // An absolute path names a file, whatever its ending.
+    let lower = name.to_ascii_lowercase();
+    ensure!(
+        name.starts_with('/') || !(lower.ends_with("-cloud") || lower.ends_with(":cloud")),
+        "choose a local Ollama model"
+    );
     Ok(())
 }
 
@@ -721,6 +722,8 @@ pub fn init(options: Options) -> Result<Value> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let root = find(parent)?.join(dir.file_name().context("choose a new directory")?);
+    // A trailing slash or dot would make the symlink check follow the link.
+    let devin_workspace: Option<PathBuf> = devin_workspace.map(|path| path.components().collect());
     let devin_workspace = if let Some(path) = &devin_workspace {
         ensure!(
             path.is_absolute()
@@ -746,30 +749,21 @@ pub fn init(options: Options) -> Result<Value> {
     crate::meter::configure(&mut pool, &root.join("usage.py"), &track)?;
     let claude_cli = pool.collectors.contains_key("claude");
     let fable = pool.windows.contains_key("fable");
-    if claude_cli && connect.iter().any(|id| id == "opus") {
-        let mut worker = pool.resources["claude"].clone();
-        worker.command.extend(["--model".into(), "opus".into()]);
-        pool.resources.insert("opus".into(), worker);
-        pool.actions.insert(
-            "opus".into(),
-            Action {
-                writer: "opus".into(),
-                ..pool.actions["claude"].clone()
-            },
-        );
-    }
-    if claude_cli && fable {
-        let mut worker = pool.resources["claude"].clone();
-        worker.windows.push("fable".into());
-        worker.command.extend(["--model".into(), "fable".into()]);
-        pool.resources.insert("fable".into(), worker);
-        pool.actions.insert(
-            "fable".into(),
-            Action {
-                writer: "fable".into(),
-                ..pool.actions["claude"].clone()
-            },
-        );
+    for (id, wanted) in [
+        ("opus", connect.iter().any(|id| id == "opus")),
+        ("fable", fable),
+    ] {
+        if claude_cli && wanted {
+            let mut worker = pool.resources["claude"].clone();
+            if id == "fable" {
+                worker.windows.push(id.into());
+            }
+            worker.command.extend(["--model".into(), id.into()]);
+            pool.resources.insert(id.into(), worker);
+            let mut action = pool.actions["claude"].clone();
+            action.writer = id.into();
+            pool.actions.insert(id.into(), action);
+        }
     }
     if fable || !pool.groups["claude"].windows.is_empty() {
         // A general worker must not select Fable through the CLI default,

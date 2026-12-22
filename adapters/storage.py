@@ -337,7 +337,10 @@ class Storage:
                         continue
                 for item in items:
                     if item.name != ".git" and item.is_dir(follow_symlinks=False):
-                        info = os.lstat(item.path)
+                        try:
+                            info = os.lstat(item.path)
+                        except OSError:
+                            continue  # A build took it away since it was listed.
                         if ours(info) and info.st_dev == disk:
                             stack.append(item.path)
         for path, row in found.items():

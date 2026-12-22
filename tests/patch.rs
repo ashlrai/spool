@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::symlink,
+    os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     process::{Command, Output},
 };
@@ -173,6 +173,39 @@ fn rejects_changed_inputs_verifier_and_candidate_tree() {
 }
 
 #[test]
+fn git_sees_only_the_changed_files() {
+    let tmp = project();
+    let root = tmp.path();
+    let bin = tempfile::tempdir().unwrap();
+    let log = bin.path().join("log");
+    let fake = bin.path().join("git");
+    let path = std::env::var("PATH").unwrap();
+    // List the files that each Git call is given, then run the real Git.
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\nexport PATH\nfind . -type f >> '{}'\nexec git \"$@\"\n",
+        log.display()
+    );
+    fs::write(&fake, script).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .env("PATH", format!("{}:{path}", bin.path().display()))
+        .args(["patch", "mission.json", "--id", "repair"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, spool(root, "patch").stdout);
+    let seen = fs::read_to_string(log).unwrap();
+    let count = |name: &str| seen.lines().filter(|line| line.ends_with(name)).count();
+    assert_eq!(count(NAME), 3, "{seen}");
+    assert_eq!(count("pinned.txt"), 0, "{seen}");
+}
+
+#[test]
 fn changed_inputs_say_how_to_continue() {
     let tmp = project();
     let root = tmp.path();
@@ -188,6 +221,27 @@ fn changed_inputs_say_how_to_continue() {
     );
     fs::write(&path, original).unwrap();
     assert!(spool(root, "patch").status.success());
+}
+
+#[test]
+fn missing_inputs_say_how_to_continue() {
+    let tmp = project();
+    let root = tmp.path();
+    for file in ["expected", "pinned.txt"] {
+        let path = root.join(file);
+        let original = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        let out = spool(root, "patch");
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty(), "partial patch emitted");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("restore them or run again with a new --id"),
+            "{file}: {error}"
+        );
+        fs::write(&path, original).unwrap();
+        assert!(spool(root, "patch").status.success());
+    }
 }
 
 #[test]

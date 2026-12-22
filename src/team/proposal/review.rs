@@ -97,7 +97,6 @@ pub(super) fn inspect(
         ensure!(visible(old), "proposal requires plain text files");
         old.clone_from(body);
     }
-    ensure!(candidate != offer.files, "proposal contains no changes");
     ensure!(
         candidate.values().map(String::len).sum::<usize>() <= spec::MAX,
         "proposal exceeds the mission size limit"

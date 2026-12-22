@@ -184,7 +184,7 @@ fn deleted_job_inputs_are_not_credited_and_do_not_block_the_others() {
     let job = root.join(".spool/queue/jobs/good");
     let moved = job.join("moved");
     let full = cli(root, INSPECT, 0);
-    for name in ["source", "mission.json"] {
+    for name in ["source", "source/value", "mission.json"] {
         fs::rename(job.join(name), &moved).unwrap();
         let report = cli(root, INSPECT, 0);
         assert_eq!(report["accepted_jobs"], 1, "{name}");

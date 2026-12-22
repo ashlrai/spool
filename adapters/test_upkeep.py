@@ -294,6 +294,18 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual(row["available"], "2.1.354")
             apply.assert_not_called()
 
+    def test_either_cursor_launcher_blocks_an_update(self):
+        install = u.Install("cursor-cli", "2026.11.05-86047df", "native", self.bin / "cursor-agent")
+        for running in ("cursor-agent", "agent", self.bin / "cursor-agent", self.bin / "agent"):
+            with (
+                self.subTest(running=running),
+                patch.object(u, "process_images", return_value=[str(running)]),
+                self.assertRaisesRegex(u.Refusal, "process_running"),
+            ):
+                u.ensure_stopped(install, self.root)
+        with patch.object(u, "process_images", return_value=[str(self.root / "other/agent")]):
+            u.ensure_stopped(install, self.root)
+
     def test_desktop_helpers_do_not_block_independent_cli_updates(self):
         helpers = [
             str(u.MAC_APPS / "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
@@ -331,6 +343,26 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual((row["state"], row["detail"]), ("manual", "use_vendor_updater"))
             self.assertEqual(row["available"], "1.1.0")
         self.assertEqual(scan.call_count, 0)
+
+    def test_checking_several_outdated_tools_scans_processes_once(self):
+        def lookup(tool, _):
+            return u.Install(tool, "1.0.0", "homebrew-cask", self.brew / "bin" / tool, self.brew)
+
+        busy = [str(self.brew / "Caskroom/devin-cli/1.0.0/bin/devin")]
+        for outcome, states in (
+            ([busy] * 3, {"agy": "available", "devin": "running", "ollama": "available"}),
+            (u.Refusal("command_failed"), dict.fromkeys(("agy", "devin", "ollama"), "blocked")),
+        ):
+            with (
+                self.subTest(states=states),
+                patch.object(u, "APPS", {}),
+                patch.object(u, "discover", side_effect=lookup),
+                patch.object(u, "release", return_value="1.1.0"),
+                patch.object(u, "process_images", side_effect=outcome) as scan,
+            ):
+                rows = self.cli("--check", "--tool", "agy", "--tool", "devin", "--tool", "ollama")
+            self.assertEqual({tool: row["state"] for tool, row in rows.items()}, states)
+            self.assertEqual(scan.call_count, 1)
 
     def test_process_starting_during_preflight_blocks_the_update(self):
         with (

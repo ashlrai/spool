@@ -249,21 +249,17 @@ impl Catalog {
 
     pub fn refresh(&mut self, pool: &Pool, opts: &Options) -> Result<()> {
         let at = now();
-        let releases = opts.releases
-            && !(opts.if_due
-                && fresh(
-                    self.release_attempt,
-                    if self.release_failed { RETRY } else { INTERVAL },
-                ));
+        let due = |at, failed| !(opts.if_due && fresh(at, if failed { RETRY } else { INTERVAL }));
+        let releases = opts.releases && due(self.release_attempt, self.release_failed);
         let sources = pool
             .model_sources
             .iter()
             .filter(|(k, _)| {
                 opts.refresh
-                    && !(opts.if_due
-                        && self.sources.get(*k).is_some_and(|s| {
-                            fresh(s.attempted_at, if s.failed { RETRY } else { INTERVAL })
-                        }))
+                    && self
+                        .sources
+                        .get(*k)
+                        .is_none_or(|s| due(s.attempted_at, s.failed))
             })
             .collect::<Vec<_>>();
         // Parallel launches are bounded by the pool's inventory limit. Waiting
@@ -327,7 +323,8 @@ impl Catalog {
         let sample = self.sources.get(&t.source)?.usable()?;
         let candidate = self.candidate(t);
         // Prefer the recommended concrete version if we have already tested
-        // it. During rollout keep only a still-listed, checked predecessor.
+        // it. During rollout keep only a still-listed, checked predecessor
+        // that the inventory has not moved to a channel nobody approved here.
         let passed = || {
             self.attempts
                 .get(id)
@@ -337,7 +334,10 @@ impl Catalog {
                 .filter(|a| {
                     a.status == "verified"
                         && a.model.starts_with(&t.prefix)
-                        && sample.models.iter().any(|m| m.id == a.model)
+                        && sample.models.iter().any(|m| {
+                            m.id == a.model
+                                && (m.channels.is_empty() || m.channels.contains(&t.channel))
+                        })
                 })
         };
         // Lost evidence revokes only its own attempt, not a proven predecessor.

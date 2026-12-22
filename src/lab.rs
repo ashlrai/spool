@@ -415,7 +415,6 @@ fn trial(
     let mut candidate = base.clone();
     for (family, arms) in &scores {
         let mut best = base.routes.get(family).unwrap_or(&pool.default);
-        ensure!(arms.contains_key(best), "unknown incumbent action");
         for (arm, score) in arms {
             if score.better(&arms[best]) {
                 best = arm;

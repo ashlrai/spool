@@ -397,6 +397,28 @@ class Fixture(unittest.TestCase):
                 receipt.unlink()
             self.assertEqual(build.call_count, 1)
 
+    def test_unreviewed_plan_is_not_rebuilt_by_probes(self):
+        args = SimpleNamespace(**dict(vars(self.args), operation="worker", probe=True, live=True,
+                                      isolated_environment=True, spool=str(self.root / "spool"),
+                                      expires_at=int(hosted.time.time()) + 3600))
+        case = dict(id="alias-3", prompt="public")
+        with patch.object(hosted, "executable", return_value=self.pool), \
+                patch.object(hosted, "codex_binary", return_value=self.pool), \
+                patch.object(hosted, "describe", return_value=dict(supported=True)) as describe, \
+                patch.object(hosted, "public_case", return_value=case) as catalog, \
+                patch.object(hosted, "fingerprint", return_value=self.key) as fingerprint:
+            for _ in range(3):
+                with self.assertRaisesRegex(hosted.Stop, "review_required"):
+                    hosted.worker(args, self.root)
+            self.assertEqual([m.call_count for m in (describe, catalog, fingerprint)], [0, 0, 0])
+            root = hosted.location(args.pool)
+            root.mkdir(mode=0o700)
+            hosted.once(root / (self.key + ".review.json"), {})
+            # A receipt lets the plan be rebuilt. This one has another key.
+            with self.assertRaisesRegex(hosted.Stop, "review_required"):
+                hosted.worker(args, self.root)
+            self.assertEqual(describe.call_count, 1)
+
     def test_missing_git_is_found_before_the_plan_is_spent(self):
         _, _, meter_key = hosted.meter(self.args, self.config)
         preview = dict(meter_sha256=meter_key, prompt="public", codex_sha256=self.key, spool_sha256=self.key,
@@ -420,6 +442,30 @@ class Fixture(unittest.TestCase):
                 with self.assertRaisesRegex(hosted.Stop, "cli_unavailable"):
                     hosted.worker(args, cwd)
                 self.assertFalse((root / (self.key + ".intent.json")).exists())
+
+    def test_slow_preparation_does_not_spend_the_plan(self):
+        _, _, meter_key = hosted.meter(self.args, self.config)
+        preview = dict(meter_sha256=meter_key, prompt="public", codex_sha256=self.key, spool_sha256=self.key,
+                       expires_at=int(hosted.time.time()) + 3600)
+        planned = (preview, self.key, dict(id="alias-3"), None, None)
+        root = hosted.location(self.args.pool)
+        root.mkdir(mode=0o700)
+        usage = hosted.canonical(dict(pool_sha256=self.key))
+        args = SimpleNamespace(**dict(vars(self.args), live=True, isolated_environment=True))
+        # The worker starts at 0. Its turn would have to end by 125.
+        with patch.object(sys, "argv", self.cmd[3:]), \
+                patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"{}"))), \
+                patch.object(hosted, "plan", return_value=planned), patch.object(hosted, "authorize"), \
+                patch.object(hosted, "request", return_value="case-alias-3.json"), \
+                patch.object(hosted, "reservation"), patch.object(hosted, "command", return_value=usage), \
+                patch.object(hosted, "repository", return_value=self.root), \
+                patch.object(hosted, "fingerprint", return_value=self.key), \
+                patch.object(hosted, "answer", side_effect=hosted.Stop("answer_called")) as answer, \
+                patch.object(hosted.time, "monotonic", side_effect=[0, 126]):
+            with self.assertRaisesRegex(hosted.Stop, "deadline"):
+                hosted.worker(args, self.root)
+            answer.assert_not_called()
+        self.assertFalse((root / (self.key + ".intent.json")).exists())
 
     def test_dedicated_pool_copies_all_shared_windows_and_no_unrelated_routes(self):
         cfg = pool(["PRIVATE"])

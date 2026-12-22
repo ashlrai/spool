@@ -422,6 +422,24 @@ fn a_third_attempt_does_not_repeat_the_first_failed_edit() {
 }
 
 #[test]
+fn an_oversized_earlier_edit_does_not_hide_smaller_older_ones() {
+    let mut p = Project::new();
+    p.mission["attempts"] = json!(4);
+    p.mission["budget"] = json!(8);
+    p.pool["groups"]["machine"]["limit"] = json!(8);
+    let worker = WORKER.replace(
+        r#""intermediate""#,
+        r#""first" if feedback["stage"] == "baseline" else ("third" if "previous_edits_omitted" in feedback else ("x" * 5000 if "third" not in req["feedback"] else ("fixed" if "first" in req["feedback"] else "first")))"#,
+    );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    p.charges(8);
+    let fourth = parse(p.requests()[7]["feedback"].as_str().unwrap());
+    assert_eq!(fourth["previous_edits"], json!({"code":"third"}));
+    assert_eq!(fourth["earlier_edits"], json!([{"code":"first"}]));
+}
+
+#[test]
 fn infrastructure_failure_rechecks_only_the_saved_candidate() {
     let p = Project::new();
     p.write("fault", "");
@@ -435,6 +453,25 @@ fn infrastructure_failure_rechecks_only_the_saved_candidate() {
         "original\nintermediate\nintermediate\nfixed\n"
     );
     p.charges(4);
+}
+
+#[test]
+fn a_saved_edit_outside_the_writable_files_stops_the_resume() {
+    let p = Project::new();
+    p.write("fault", "");
+    p.output(RUN, 2);
+    p.charges(2);
+    fs::remove_file(p.dir.path().join("fault")).unwrap();
+    let path = ".spool/runs/repair/record.json";
+    let mut record = parse(&p.read(path));
+    let edits = &mut record["replies"]["1-writer-writer"]["edits"];
+    assert_eq!(*edits, json!({"code":"intermediate"}));
+    edits["unlisted"] = json!("text of another file");
+    p.write(path, &record.to_string());
+    p.output(RESUME, 2);
+    // No other worker was asked, so none saw the text.
+    p.charges(2);
+    assert!(!p.read("requests").contains("unlisted"));
 }
 
 #[test]

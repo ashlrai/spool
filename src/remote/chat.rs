@@ -68,6 +68,11 @@ impl Service {
     fn file(self, state: &Path, kind: &str) -> PathBuf {
         state.join("chat").join(format!("{}.{kind}", self.id()))
     }
+    /// Whether this device is a chat linked through this service.
+    fn owns(self, device: &Device) -> bool {
+        let login = device.login.as_deref().and_then(|l| l.split_once(':'));
+        login.is_some_and(|(service, _)| service == self.id())
+    }
 }
 
 #[derive(clap::Subcommand)]
@@ -320,11 +325,10 @@ fn list(state: &Path) -> Result<Value> {
         } else {
             "off"
         };
-        let mine = format!("{}:", service.id());
         let linked: Vec<_> = book
             .devices
             .iter()
-            .filter(|d| d.login.as_ref().is_some_and(|l| l.starts_with(&mine)))
+            .filter(|d| service.owns(d))
             .map(|d| json!({"id":d.id, "paired_at":d.paired_at, "seen_at":d.seen_at, "muted":d.muted}))
             .collect();
         rows.push(json!({"service":service, "name":settings.name, "link":settings.link,
@@ -347,10 +351,8 @@ pub(super) fn run(action: Action, state: &Path) -> Result<Value> {
                     _ => {}
                 }
             }
-            let mine = format!("{}:", service.id());
             edit(state, |book| {
-                book.devices
-                    .retain(|d| !d.login.as_ref().is_some_and(|l| l.starts_with(&mine)));
+                book.devices.retain(|d| !service.owns(d));
                 Ok(())
             })?;
             list(state)
@@ -602,11 +604,16 @@ fn order(text: &str) -> Order {
         ["stop"] => Order::Control("checkpoint"),
         ["cancel", _] => Order::Job("cancel", written[1].into()),
         ["retry", _] => Order::Job("retry", written[1].into()),
-        ["note", _, _, ..] => {
-            // The note keeps its own spacing and every later line.
+        ["note", _, ..] => {
+            // The note keeps its own spacing and every later line. It may
+            // start on one.
             let rest = text.trim().trim_start_matches('/').trim_start()[4..].trim_start();
             let (id, note) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            Order::Note(id.into(), note.trim().into())
+            if note.trim().is_empty() {
+                Order::Ask
+            } else {
+                Order::Note(id.into(), note.trim().into())
+            }
         }
         ["mute"] => Order::Mute(true),
         ["unmute"] => Order::Mute(false),
@@ -813,23 +820,20 @@ impl Server {
         }
     }
 
-    fn linked(&self, service: Service, sender: Option<&str>) -> Option<Device> {
-        let mine = format!("{}:{}", service.id(), sender.unwrap_or_default());
-        load(&self.state).ok()?.devices.into_iter().find(|d| {
-            d.login.as_ref().is_some_and(|l| match sender {
-                Some(_) => *l == mine,
-                None => l.starts_with(&mine),
-            })
-        })
+    fn linked(&self, service: Service, sender: &str) -> Option<Device> {
+        let mine = format!("{}:{sender}", service.id());
+        let devices = load(&self.state).ok()?.devices;
+        devices
+            .into_iter()
+            .find(|d| d.login.as_ref() == Some(&mine))
     }
 
     /// Discord and Slack open the chat themselves, so say what comes next.
     fn greet(&self, line: &Line, chat: &str) {
-        let waiting = load(&self.state)
-            .ok()
-            .and_then(|b| b.pairing)
-            .is_some_and(|p: Pairing| p.expires_at > now());
-        if waiting && self.linked(line.service, None).is_none() && line.service != Service::Email {
+        let Ok(book) = load(&self.state) else { return };
+        let waiting = book.pairing.is_some_and(|p| p.expires_at > now());
+        let linked = book.devices.iter().any(|d| line.service.owns(d));
+        if waiting && !linked && line.service != Service::Email {
             line.send(
                 chat,
                 "Reply with the code shown in Spool to link this chat.",
@@ -844,7 +848,7 @@ impl Server {
         if !service.file(&self.state, "json").exists() {
             return;
         }
-        let device = self.linked(service, Some(&message.sender));
+        let device = self.linked(service, &message.sender);
         // A stranger who had the hint hears no more, so there is nothing to record.
         let hinted = strangers.len() >= 32 || strangers.contains(&message.sender);
         if device.is_none() && hinted && offered(&message.text).is_none() {
@@ -897,7 +901,11 @@ impl Server {
                 .consult(message.text, &device)
                 .unwrap_or_else(|err| short(&err));
             done.store(true, Ordering::Release);
-            line.send(&message.chat, &text, &message.id);
+            // It may have been unlinked meanwhile. Then the answer is not for it.
+            let still = server.linked(line.service, &message.sender);
+            if still.is_some_and(|d| d.id == device.id) {
+                line.send(&message.chat, &text, &message.id);
+            }
         });
     }
 
@@ -1178,11 +1186,8 @@ impl Server {
         let Ok(book) = load(&self.state) else { return };
         let lines = lines.lock().expect("chat lines").clone();
         for device in book.devices.iter().filter(|d| !d.muted) {
-            let (Some(login), Some(chat)) = (&device.login, &device.chat) else {
-                continue;
-            };
-            let service = login.split_once(':').map(|(s, _)| s);
-            if let Some(line) = lines.values().find(|l| Some(l.service.id()) == service) {
+            let Some(chat) = &device.chat else { continue };
+            if let Some(line) = lines.values().find(|l| l.service.owns(device)) {
                 line.send(chat, text, "");
             }
         }
@@ -1221,6 +1226,11 @@ mod tests {
             ("should I cancel fix-auth?", Order::Ask),
             ("cancel", Order::Ask),
             ("note", Order::Ask),
+            ("note fix-auth", Order::Ask),
+            (
+                "note fix-auth\nkeep it",
+                Order::Note("fix-auth".into(), "keep it".into()),
+            ),
             ("what is the status of fix-auth", Order::Ask),
             ("", Order::Ask),
         ] {

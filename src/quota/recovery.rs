@@ -129,25 +129,30 @@ impl Policy {
         scopes
     }
 
-    fn subscriptions(pool: &Pool, accounts: &BTreeSet<&String>) -> Result<()> {
+    fn subscriptions(pool: &Pool, window: &str, accounts: &BTreeSet<&String>) -> Result<()> {
         ensure!(
             !accounts.is_empty(),
-            "recovery needs an attached subscription"
+            "recovery needs an attached subscription; window {window} has none"
         );
-        ensure!(
-            accounts.iter().all(|id| pool
-                .groups
-                .get(*id)
-                .is_some_and(|g| g.billing == "subscription")),
-            "only subscription windows can recover"
-        );
+        for id in accounts {
+            ensure!(
+                pool.groups
+                    .get(*id)
+                    .is_some_and(|g| g.billing == "subscription"),
+                "only subscription windows can recover; account {id} is not a subscription"
+            );
+        }
         Ok(())
     }
 
     pub(crate) fn supported_windows(pool: &Pool) -> Vec<&String> {
         Self::scopes(pool)
             .into_iter()
-            .filter_map(|(id, accounts)| Self::subscriptions(pool, &accounts).is_ok().then_some(id))
+            .filter_map(|(id, accounts)| {
+                Self::subscriptions(pool, id, &accounts)
+                    .is_ok()
+                    .then_some(id)
+            })
             .collect()
     }
 
@@ -158,7 +163,10 @@ impl Policy {
         let mut groups = Map::new();
         let mut scopes = Self::scopes(pool);
         for id in windows.iter().chain(rolling) {
-            ensure!(!groups.contains_key(id), "duplicate recovery window");
+            ensure!(
+                !groups.contains_key(id),
+                "duplicate recovery window {id}; list it once"
+            );
             let accounts = scopes.remove(id).with_context(|| {
                 let need = "recovery needs a collected window lasting more than 30 seconds";
                 let supported = Self::supported_windows(pool);
@@ -168,7 +176,7 @@ impl Policy {
                     format!("{need}, not {id}; available: {supported:?}")
                 }
             })?;
-            Self::subscriptions(pool, &accounts)?;
+            Self::subscriptions(pool, id, &accounts)?;
             groups.insert(id.clone(), accounts.into_iter().cloned().collect());
         }
         Ok(Self {

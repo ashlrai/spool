@@ -359,6 +359,11 @@ def deadline(*_):
     raise TimeoutError()
 
 
+def not_started():
+    sys.exit("No observation. The CLI could not be started. Check that it is installed "
+             "and on PATH.")
+
+
 def stop(child):
     # Let app-server shut down on EOF before escalating. A hung process
     # may have children holding a pipe, so signal the private process group.
@@ -389,7 +394,7 @@ def stop(child):
             pass
         if not group_exists():
             return
-        with suppress(ProcessLookupError):
+        with suppress(ProcessLookupError, PermissionError):
             os.killpg(child.pid, sig)
         until = time.monotonic() + 0.5
         while time.monotonic() < until:
@@ -405,6 +410,8 @@ def fetch(provider, timeout):
     if WINDOWS:
         # Keep shell launchers out of the trusted native command path.
         binary = shutil.which(command[0] + ".exe")
+        if binary is None:
+            not_started()
         # The lookup tries the current folder first, which may be untrusted.
         require(binary and os.path.isabs(binary) and binary.lower().endswith(".exe"))
         command[0] = binary
@@ -412,15 +419,18 @@ def fetch(provider, timeout):
         env.update(SYSTEMROOT=os.environ["SYSTEMROOT"], USERPROFILE=env["HOME"])
     require(all(env.values()))
     with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
-        child = subprocess.Popen(
-            command,
-            env=env,
-            cwd=cwd,
-            start_new_session=not WINDOWS,
-            stdin=subprocess.PIPE if provider == "codex" else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
+        try:
+            child = subprocess.Popen(
+                command,
+                env=env,
+                cwd=cwd,
+                start_new_session=not WINDOWS,
+                stdin=subprocess.PIPE if provider == "codex" else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            not_started()
         # One deadline for the entire exchange, including slow output.
         # Spool's Windows job also supervises the CLI's descendants.
         if WINDOWS:

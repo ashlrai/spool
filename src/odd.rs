@@ -11,6 +11,8 @@ use std::{
 pub(crate) const MANY: usize = 20_000;
 /// Far longer than the work takes. A busy computer is not a reader that hangs.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How many bytes of a text go to the log. The seed gives the rest again.
+const SHOWN: usize = 4096;
 
 /// Ends of lines and strings, broken and unusual characters, and names that
 /// mean something.
@@ -122,19 +124,18 @@ pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Sen
                 read(text)
             })
         };
-        for example in &valid {
-            assert!(
-                give(example.clone().into_bytes()),
-                "an example is no longer valid"
-            );
-        }
+        assert!(
+            valid.iter().all(|text| give(text.clone().into())),
+            "an example is no longer valid"
+        );
         let mut odd = Odd::new(5);
-        let took = (0..MANY).filter(|_| give(odd.text(&valid))).count();
-        done.send(took)
+        done.send((0..MANY).filter(|_| give(odd.text(&valid))).count())
     });
     let took = end.recv_timeout(PATIENCE).unwrap_or_else(|_| {
-        let given = given.lock().unwrap().escape_ascii().to_string();
-        panic!("no answer to {given}")
+        let given = given.lock().unwrap().clone();
+        let shown = given.len().min(SHOWN);
+        let start = given[..shown].escape_ascii();
+        panic!("no answer to {start} ({shown} of {} bytes)", given.len())
     });
     // What is always turned away at the door tests only the door.
     assert!(took > MANY / 100, "took only {took}");

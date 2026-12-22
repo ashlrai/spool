@@ -384,7 +384,12 @@ fn maintain(
         let found = fleet::parallel(&policy.hosts, |host| {
             let report = tools::check(state, pool, host, &policy.tools).ok()?;
             let newer = |(id, row): (String, tools::Tool)| {
-                (row.state == "available").then_some((id, row.current?, row.available?))
+                (row.state == "available").then_some((
+                    id,
+                    row.current.clone()?,
+                    row.available.clone()?,
+                    row,
+                ))
             };
             Some(
                 report
@@ -405,12 +410,13 @@ fn maintain(
                 return json!({"status":"unavailable"});
             };
             let mut actions = Vec::new();
-            for (id, from, to) in rows {
+            for (id, from, to, row) in rows {
                 let left = |status: &str| json!({"status":status,"tool":id,"host":host});
                 let result = if busy {
                     left("deferred")
                 } else {
-                    tools::apply(state, pool, host, id, from, to).unwrap_or_else(|_| left("held"))
+                    tools::apply(state, pool, host, id, from, to, Some(row))
+                        .unwrap_or_else(|_| left("held"))
                 };
                 let stop = matches!(
                     result["status"].as_str(),
@@ -591,6 +597,7 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
                 &tool,
                 &expect_current,
                 &expect_available,
+                None,
             )
         }
         Action::Configure(policy) => configure(pool, state, policy),

@@ -300,6 +300,89 @@ fn a_changed_schedule_reports_the_recorded_window_to_restore() {
 }
 
 #[test]
+fn restoring_a_changed_schedule_keeps_the_new_limit() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":604800,"limit":40}});
+    for id in ["a", "b"] {
+        f.pool["groups"][id]["windows"] = json!(["week"]);
+    }
+    f.cli(&["run", "job.json", "--id", "one", "--all-in"]);
+    assert_eq!(f.cli(&["usage"])["windows"]["week"]["remaining"], 39);
+
+    // The operator lowers the limit and also changes the duration.
+    f.pool["windows"]["week"] = json!({"kind":"rolling","seconds":3600,"limit":5});
+    let changed = f.cli(&["usage"]);
+    let error = changed["windows"]["week"]["error"].as_str().unwrap();
+    let (_, rest) = error.split_once("restore ").unwrap();
+    let (recorded, _) = rest.split_once(" in the pool").unwrap();
+    f.pool["windows"]["week"] = serde_json::from_str(recorded).unwrap();
+    let restored = f.cli(&["usage"]);
+    let week = &restored["windows"]["week"];
+    assert_eq!(week["error"], Value::Null);
+    assert_eq!(week["seconds"], 604800);
+    assert_eq!(week["limit"], 5);
+    assert_eq!(week["remaining"], 4);
+}
+
+#[test]
+fn a_changed_window_asks_for_a_reading_once_its_period_ended() {
+    let mut f = Fleet::new();
+    let root = f.root.path();
+    let sample = json!({"version":1,"observed_at":f.at,"windows":{
+        "short":{"remaining_bps":4000,"reset_at":f.at+5},
+        "week":{"remaining_bps":100,"reset_at":f.at+604800},
+        "hour":{"remaining_bps":8000,"reset_at":f.at+3500}
+    }});
+    fs::write(root.join("pool.json"), f.pool.to_string()).unwrap();
+    fs::write(root.join("sample.json"), sample.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .arg("observe")
+        .stdin(fs::File::open(root.join("sample.json")).unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    f.pool["windows"]["short"]["limit"] = json!(200);
+    let usage = f.cli(&["usage"]);
+    let short = &usage["windows"]["short"];
+    // Restoring the old limit would keep nothing. Only a reading helps.
+    let error = short["error"].as_str().unwrap();
+    assert!(error.contains("stale observation for short"), "{error}");
+    assert_eq!(short["remaining"], 0);
+    assert_eq!(short["expired"], true);
+}
+
+#[test]
+fn an_expired_account_says_how_to_restore_its_calls() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["b"]["windows"] = json!([]);
+    f.pool["groups"]["b"]["expires_at"] = json!(f.at);
+    let expired = f.cli(&["usage", "--pace"]);
+    let b = &expired["pace"]["workers"]["b"];
+    assert_eq!(b["funded"], 0);
+    let note = b["notes"][0].as_str().unwrap();
+    assert!(
+        note.contains(&format!("group b expired at {}", f.at)),
+        "{note}"
+    );
+    assert!(
+        note.contains("set a later expires_at in the pool"),
+        "{note}"
+    );
+    assert_eq!(&expired["pace"]["actions"]["b"], b);
+    assert!(expired["pace"]["workers"]["a"].get("notes").is_none());
+
+    // Following the note restores every call and removes it.
+    f.pool["groups"]["b"]["expires_at"] = json!(f.at + 1800);
+    let renewed = f.cli(&["usage", "--pace"]);
+    let b = &renewed["pace"]["workers"]["b"];
+    assert_eq!(b["funded"], 100);
+    assert!(b.get("notes").is_none());
+    assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
 fn missing_observations_have_no_usable_deadline_even_with_a_hard_expiry() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
@@ -580,6 +663,26 @@ fn mix_does_not_treat_a_reset_or_an_alias_grant_as_a_shared_expiry() {
         assert_eq!(pace["mix"]["calls"].get("b").is_none(), team_only);
         assert!(!f.root.path().join("calls").exists());
     }
+}
+
+#[test]
+fn an_observed_reset_cannot_shorten_an_equally_binding_grant() {
+    let mut f = Fleet::new();
+    // The short reading and the grant each leave 40 calls. The short
+    // reset renews only its own window, so the grant keeps its week.
+    f.pool["windows"]["week"]["limit"] = json!(10000);
+    f.pool["windows"]["grant"] = json!({"kind":"expires","limit":40,"expires_at":f.at+604800});
+    f.pool["resources"]["a"]["windows"] = json!(["grant"]);
+    f.cli(&["observe"]);
+    let report = f.cli(&["usage", "--pace"]);
+    let a = &report["pace"]["workers"]["a"];
+    assert_eq!(a["funded"], 40);
+    assert_eq!(a["limiting_windows"], json!(["grant", "short"]));
+    assert_eq!(a["spend_by"], f.at + 604800);
+    assert_eq!(a["next_hour"], 1);
+    let plan = f.cli(&["plan", "job.json", "--all-in"]);
+    assert_eq!(plan["action"], "b");
+    assert!(!f.root.path().join("calls").exists());
 }
 
 #[test]
