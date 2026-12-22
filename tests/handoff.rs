@@ -1296,24 +1296,28 @@ fn forecast_rechecks_reader_expiry_and_backup_meter_freshness_without_polling() 
     f.pool["groups"]["first"]["expires_at"] = json!(at + 1200);
     f.pool["windows"] = json!({"meter":{"kind":"observed","limit":10,"max_age_seconds":120}});
     f.pool["groups"]["second"]["windows"] = json!(["meter"]);
-    let sample = json!({"version":1,"observed_at":at,
-        "windows":{"meter":{"remaining_bps":10000,"reset_at":at+3600}}});
     let polls = f.dir.path().join("polls");
+    // Only a reading from after the start of its collector counts.
+    let poll = format!(
+        r#"echo poll >> "$0"; echo '{{"version":1,"observed_at":'$(date +%s)',"windows":{{"meter":{{"remaining_bps":10000,"reset_at":{}}}}}}}'"#,
+        at + 3600
+    );
     f.pool["collectors"] = json!({"sample":{"windows":["meter"],
-        "command":["sh","-c",r#"echo poll >> "$0"; echo "$1""#,polls,sample.to_string()]}});
-    f.cli(&["usage", "--refresh"], 0);
+        "command":["sh","-c",poll,polls]}});
+    let usage = f.cli(&["usage", "--refresh"], 0);
+    let read = usage["windows"]["meter"]["observed_at"].as_u64().unwrap();
     let path = f.dir.path().join(".spool/capacity.json");
     let ledger = fs::read(&path).unwrap();
     let preview = handoff_forecast(&f);
-    assert_eq!(preview["recheck_by"], at + 120);
-    assert_eq!(preview["alternatives"]["next"]["recheck_by"], at + 120);
+    assert_eq!(preview["recheck_by"], read + 120);
+    assert_eq!(preview["alternatives"]["next"]["recheck_by"], read + 120);
     // A backup that cannot be funded still reports its own horizon,
     // but the earliest applicable change is now the reader's expiry.
     f.mission["budget"] = json!(2);
     let limited = handoff_forecast(&f);
     assert_eq!(limited["eligible_groups"], json!([]));
     assert_eq!(limited["recheck_by"], at + 600);
-    assert_eq!(limited["alternatives"]["next"]["recheck_by"], at + 120);
+    assert_eq!(limited["alternatives"]["next"]["recheck_by"], read + 120);
     assert_eq!(fs::read(path).unwrap(), ledger);
     assert_eq!(fs::read_to_string(polls).unwrap(), "poll\n");
 }
