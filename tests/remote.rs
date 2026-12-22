@@ -1,0 +1,666 @@
+//! Phones reach a factory only through a pairing code, a known address and a
+//! fixed list of actions. Everything here stays on this computer.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpStream,
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const WORKER: &str = r#"
+import json, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+request = json.load(sys.stdin)
+with (root / "goals").open("a") as log:
+    print(json.dumps([request["goal"], request["files"]]), file=log)
+if "answer.json" in request["files"]:
+    edits = {"answer.json": json.dumps(dict(answer="Two jobs are ready.", action="queue"))}
+else:
+    (root / "started").touch()
+    deadline = time.monotonic() + 20
+    while (root / "hold").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    edits = {"code": "fixed\n"}
+print(json.dumps(dict(brief="done", edits=edits)))
+"#;
+
+struct Factory {
+    dir: tempfile::TempDir,
+    server: Option<Child>,
+    port: u16,
+}
+
+impl Drop for Factory {
+    fn drop(&mut self) {
+        if let Some(server) = &mut self.server {
+            let _ = server.kill();
+            let _ = server.wait();
+        }
+    }
+}
+
+impl Factory {
+    fn new(flags: &[&str]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("worker.py"), WORKER).unwrap();
+        fs::write(root.join("code"), "broken\n").unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let pool = json!({"version":1,"default":"solo",
+            "resources":{"solo":{"group":"here","units":1,"context_bytes":32768,"probe":true,
+                "command":[python,"-I","-S",root.join("worker.py"),root]}},
+            "groups":{"here":{"billing":"local","slots":1,"limit":30}},
+            "actions":{"solo":{"writer":"solo"}}});
+        fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+        let check = "import sys;sys.exit(open('code').read().replace('\\r','')!='fixed\\n')";
+        fs::write(
+            root.join("m.json"),
+            json!({"version":1,"family":"repair","goal":"Fix the code file.","root":".","files":["code"],
+                "writable":["code"],"verify":[python,"-c",check],"budget":2,"timeout_ms":30000})
+            .to_string(),
+        )
+        .unwrap();
+        let mut factory = Self {
+            dir,
+            server: None,
+            port: 0,
+        };
+        factory.serve(flags);
+        factory
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command
+            .current_dir(self.root())
+            .env("PATH", format!("{}:/usr/bin:/bin", self.root().display()))
+            .args(args);
+        if cfg!(windows) {
+            command.env("PATH", std::env::var_os("PATH").unwrap());
+        }
+        command
+    }
+
+    fn serve(&mut self, flags: &[&str]) {
+        let mut child = self
+            .command(&["remote", "serve", "--port", "0", "--attached"])
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .args(flags)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let hello: Value = serde_json::from_str(&line).unwrap();
+        let address = hello["address"].as_str().unwrap();
+        self.port = address.rsplit(':').next().unwrap().parse().unwrap();
+        self.server = Some(child);
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.command(args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {err}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn pair_code(&self) -> String {
+        let pair = self.json(&["remote", "pair", "--url", "https://phone.example.test"]);
+        pair["code"].as_str().unwrap().into()
+    }
+
+    /// Send exactly these bytes and return the status and body.
+    fn raw(&self, request: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        let status = reply[9..12].parse().unwrap();
+        (status, reply.split_once("\r\n\r\n").unwrap().1.into())
+    }
+
+    fn send(&self, path: &str, token: &str, body: Option<Value>, headers: &str) -> (u16, Value) {
+        let body = body.map(|b| b.to_string());
+        let host = format!("127.0.0.1:{}", self.port);
+        let mut head = format!(
+            "{} {path} HTTP/1.1\r\n",
+            if body.is_some() { "POST" } else { "GET" }
+        );
+        if !headers.to_ascii_lowercase().contains("host:") {
+            head += &format!("Host: {host}\r\nOrigin: http://{host}\r\n");
+        }
+        if !token.is_empty() {
+            head += &format!("Authorization: Bearer {token}\r\n");
+        }
+        if let Some(body) = &body {
+            head += &format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                body.len()
+            );
+        }
+        let (status, text) = self.raw(&format!("{head}{headers}\r\n{}", body.unwrap_or_default()));
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    fn get(&self, path: &str, token: &str) -> (u16, Value) {
+        self.send(path, token, None, "")
+    }
+    fn post(&self, path: &str, token: &str, body: Value) -> (u16, Value) {
+        self.send(path, token, Some(body), "")
+    }
+
+    fn join(&self) -> String {
+        let code = self.pair_code();
+        let (status, joined) = self.post("/api/pair", "", json!({"code":code,"name":"Test phone"}));
+        assert_eq!(status, 200, "{joined}");
+        joined["token"].as_str().unwrap().into()
+    }
+
+    fn until(&self, what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(20), "no {what}");
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
+}
+
+#[test]
+fn a_phone_pairs_once_watches_steers_and_can_be_removed() {
+    let factory = Factory::new(&[]);
+    assert_eq!(factory.get("/api/state", "").0, 401);
+    let token = factory.join();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+
+    let (status, state) = factory.get("/api/state", &token);
+    assert_eq!(status, 200);
+    assert_eq!(state["jobs"][0]["id"], "job");
+    assert_eq!(state["can"], json!({"start":null,"leader":false}));
+    // Local paths and commands never leave the computer.
+    let text = state.to_string();
+    assert!(!text.contains("worker.py") && !text.contains(factory.root().to_str().unwrap()));
+
+    let note = json!({"id":"job","text":"Keep the newline."});
+    assert_eq!(factory.post("/api/note", &token, note).0, 200);
+    let (_, job) = factory.get("/api/jobs/job", &token);
+    assert_eq!(job["goal"], "Fix the code file.");
+    assert_eq!(job["notes"]["notes"][0]["text"], "Keep the newline.");
+    let act = |action: &str, id: Option<&str>| {
+        factory.post("/api/queue", &token, json!({"action":action,"id":id}))
+    };
+    assert_eq!(act("pause", None).0, 200);
+    assert_eq!(factory.get("/api/state", &token).1["queue"]["paused"], true);
+    assert_eq!(act("resume", None).0, 200);
+    assert_eq!(act("cancel", Some("job")).0, 200);
+    assert_eq!(act("cancel", Some("../pool")).0, 409);
+    assert_eq!(act("work", None).0, 409);
+    // Without the operator's flags, a phone cannot start agents or talk to them.
+    assert_eq!(
+        factory.post("/api/start", &token, json!({"hours":0})).0,
+        409
+    );
+    let ask = json!({"message":"hi"});
+    assert_eq!(factory.post("/api/leader", &token, ask).0, 409);
+    assert!(!factory.root().join("goals").exists());
+
+    // The record keeps what was done, but no secrets and no words.
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    assert!(log.contains("\"action\":\"note\"") && !log.contains("newline"));
+    let book = fs::read_to_string(factory.root().join(".spool/remote.json")).unwrap();
+    assert!(!book.contains(&token));
+
+    let devices = factory.json(&["remote", "devices"]);
+    assert_eq!(devices["serving"], true);
+    assert_eq!(devices["devices"][0]["name"], "Test phone");
+    let id = devices["devices"][0]["id"].as_str().unwrap();
+    factory.json(&["remote", "revoke", id]);
+    assert_eq!(factory.get("/api/state", &token).0, 401);
+}
+
+#[test]
+fn a_code_works_once_and_dies_after_five_guesses() {
+    let factory = Factory::new(&[]);
+    let join = |code: &str| {
+        factory
+            .post("/api/pair", "", json!({"code":code,"name":"Phone"}))
+            .0
+    };
+    assert_eq!(join("ABCD-EFGH"), 403);
+    let code = factory.pair_code();
+    // Typed on a phone keyboard, it may arrive in any case or spacing.
+    assert_eq!(join(&code.to_lowercase().replace('-', " ")), 200);
+    assert_eq!(join(&code), 403);
+
+    let code = factory.pair_code();
+    for _ in 0..5 {
+        assert_eq!(join("2222-2222"), 403);
+    }
+    assert_eq!(join(&code), 403);
+
+    let code = factory.pair_code();
+    let path = factory.root().join(".spool/remote.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    book["pairing"]["expires_at"] = json!(1);
+    fs::write(&path, book.to_string()).unwrap();
+    assert_eq!(join(&code), 403);
+}
+
+#[test]
+fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let port = factory.port;
+    let state = |headers: &str| factory.send("/api/state", &token, None, headers).0;
+    assert_eq!(state(&format!("Host: localhost:{port}\r\n")), 200);
+    assert_eq!(state("Host: phone.example.test\r\n"), 200);
+    for refused in [
+        "Host: evil.example\r\n".to_owned(),
+        format!("Host: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\n"),
+        format!("Host: 127.0.0.1:{port}\r\nX-Forwarded-For: 203.0.113.9\r\n"),
+        "Host: phone.example.test\r\nOrigin: http://phone.example.test\r\n".into(),
+    ] {
+        assert_eq!(state(&refused), 403, "{refused}");
+    }
+    // A write must say which page it came from.
+    let bare = format!("Host: 127.0.0.1:{port}\r\n");
+    let pause = json!({"action":"pause","id":null});
+    assert_eq!(
+        factory.send("/api/queue", &token, Some(pause), &bare).0,
+        403
+    );
+
+    // A port changes nothing: with no name from Tailscale, it is the internet.
+    factory.json(&["remote", "pair", "--url", "https://mac.tail1.ts.net:8443"]);
+    let ported = "Host: mac.tail1.ts.net:8443\r\nOrigin: https://mac.tail1.ts.net:8443\r\n";
+    assert_eq!(state(ported), 403);
+    let by_name = format!("{ported}Tailscale-User-Login: me@example.com\r\n");
+    assert_eq!(state(&by_name), 401);
+
+    // Tailscale names people on the private network, and nobody through Funnel.
+    factory.json(&["remote", "pair", "--url", "https://mac.tail1.ts.net"]);
+    let host = "Host: mac.tail1.ts.net\r\nOrigin: https://mac.tail1.ts.net\r\n";
+    let named = |who: &str| format!("{host}Tailscale-User-Login: {who}\r\n");
+    assert_eq!(state(host), 403);
+    let code =
+        factory.json(&["remote", "pair", "--url", "https://mac.tail1.ts.net"])["code"].clone();
+    let body = Some(json!({"code":code,"name":"Phone"}));
+    let (status, joined) = factory.send("/api/pair", "", body, &named("me@example.com"));
+    assert_eq!(status, 200);
+    let mine = joined["token"].as_str().unwrap();
+    let read = |who: &str| factory.send("/api/state", mine, None, &named(who)).0;
+    assert_eq!(read("me@example.com"), 200);
+    // A copied token is no use to anyone else on the network.
+    assert_eq!(read("other@example.com"), 401);
+    assert_eq!(factory.get("/api/state", mine).0, 401);
+}
+
+#[test]
+fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
+    let factory = Factory::new(&[]);
+    let host = format!("Host: 127.0.0.1:{}\r\n", factory.port);
+    for path in [
+        "/",
+        "/app.js",
+        "/app.css",
+        "/app.webmanifest",
+        "/spool.svg",
+        "/brands/claude.svg",
+    ] {
+        let (status, body) = factory.raw(&format!("GET {path} HTTP/1.1\r\n{host}\r\n"));
+        assert_eq!(status, 200, "{path}");
+        assert!(!body.contains("https://") && !body.contains("innerHTML"));
+    }
+    for path in ["/brands/../../pool.json", "/pool.json", "/api"] {
+        let (status, _) = factory.raw(&format!("GET {path} HTTP/1.1\r\n{host}\r\n"));
+        assert!(matches!(status, 401 | 404), "{path}: {status}");
+    }
+    assert_eq!(factory.raw("nonsense\r\n\r\n").0, 400);
+    // A client that connects and says nothing must not hold anyone else up.
+    let _silent: Vec<_> = (0..8)
+        .map(|_| TcpStream::connect(("127.0.0.1", factory.port)).unwrap())
+        .collect();
+    assert_eq!(factory.get("/api/state", "").0, 401);
+}
+
+#[test]
+fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() {
+    let factory = Factory::new(&["--start", "--max-hours", "2", "--leader", "solo", "--live"]);
+    let token = factory.join();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    fs::write(factory.root().join("hold"), "").unwrap();
+    let start = |hours: u8| factory.post("/api/start", &token, json!({"hours":hours}));
+    assert_eq!(start(3).0, 409);
+    assert_eq!(start(0), (200, json!({"started":true})));
+    factory.until("call", || factory.root().join("started").exists());
+    let (_, state) = factory.get("/api/state", &token);
+    assert_eq!(state["queue"]["consumer_active"], true);
+    assert_eq!(state["runs"][0]["calls"][0]["outcome"], "working");
+    assert!(start(0).1["error"].as_str().unwrap().contains("already"));
+    fs::remove_file(factory.root().join("hold")).unwrap();
+    factory.until("verified job", || {
+        factory.get("/api/state", &token).1["jobs"][0]["status"] == "verified"
+    });
+
+    let ask = |text: &str| factory.post("/api/leader", &token, json!({"message":text}));
+    let (status, asked) = ask("What is next?");
+    assert_eq!(status, 200, "{asked}");
+    assert_eq!(ask("And after that?").0, 200);
+    let (_, leader) = factory.get("/api/leader", &token);
+    assert_eq!(leader["asking"], Value::Null);
+    assert_eq!(leader["turns"][0]["message"], "And after that?");
+    assert_eq!(leader["turns"][1]["id"], asked["id"]);
+    assert_eq!(leader["turns"][1]["answer"], "Two jobs are ready.");
+}
+
+#[test]
+fn the_server_ends_with_its_parent_and_there_is_only_one() {
+    let mut factory = Factory::new(&[]);
+    let second = factory
+        .command(&["remote", "serve", "--port", "0"])
+        .output()
+        .unwrap();
+    assert!(!second.status.success());
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    assert!(server.wait().unwrap().success());
+    assert_eq!(factory.json(&["remote", "devices"])["serving"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn connecting_uses_the_private_network_and_never_replaces_anything() {
+    use std::os::unix::fs::PermissionsExt;
+    let factory = Factory::new(&[]);
+    // Stands in for Tailscale, with its config in a file beside it.
+    let script = r#"#!/bin/sh
+cd "$(dirname "$0")"
+case "$*" in
+  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"Studio.tail1.ts.net."}}';;
+  "serve status --json") cat serve.json;;
+  *) echo "$*" >> asked
+     if [ -e unapproved ]; then
+       printf '\nServe is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=n1\n\n'
+       exec sleep 30
+     fi
+     case "$*" in *off) echo '{}';; *) cat next.json;; esac > serve.json;;
+esac
+"#;
+    let root = factory.root();
+    let tool = root.join("tailscale");
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let web = |proxy: &str, funnel: bool| {
+        json!({"Web":{"studio.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":proxy}}}},
+            "AllowFunnel":{"studio.tail1.ts.net:443":funnel}})
+        .to_string()
+    };
+    let ours = web("http://127.0.0.1:8470", false);
+    let set = |text: &str| fs::write(root.join("serve.json"), text).unwrap();
+    let asked = || fs::read_to_string(root.join("asked")).unwrap_or_default();
+    fs::write(root.join("next.json"), &ours).unwrap();
+    set("{}");
+
+    let pair = factory.json(&["remote", "pair"]);
+    assert_eq!(pair["address"], "https://studio.tail1.ts.net");
+    assert_eq!(pair["reachable"], false);
+    assert_eq!(pair["connect"], "spool remote connect");
+    assert_eq!(pair["serving"], true);
+    let rows = pair["qr"].as_array().unwrap();
+    assert!(rows.len() > 20 && rows.iter().all(|r| r.as_str().unwrap().len() == rows.len()));
+    // Pairing only looks. Changing the network takes its own command.
+    assert_eq!(asked(), "");
+
+    let refuse = |config: &str, why: &str| {
+        set(config);
+        let out = factory.command(&["remote", "connect"]).output().unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(why));
+        assert_eq!(asked(), "");
+    };
+    refuse(&web("http://127.0.0.1:3000", false), "something else");
+    refuse(&web("http://127.0.0.1:8470", true), "Funnel");
+    // Turning it off leaves someone else's page alone.
+    set(&web("http://127.0.0.1:3000", false));
+    let off = factory.json(&["remote", "connect", "--off"]);
+    assert_eq!((&off["connected"], asked().as_str()), (&json!(false), ""));
+
+    set("{}");
+    fs::write(root.join("unapproved"), "").unwrap();
+    let start = Instant::now();
+    let waiting = factory.json(&["remote", "connect"]);
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(waiting["connected"], false);
+    let visit = "https://login.tailscale.com/f/serve?node=n1";
+    assert_eq!(waiting["approve"], visit);
+    fs::remove_file(root.join("unapproved")).unwrap();
+    let on = factory.json(&["remote", "connect"]);
+    assert_eq!(
+        (&on["connected"], &on["approve"]),
+        (&json!(true), &Value::Null)
+    );
+    let pair = factory.json(&["remote", "pair"]);
+    assert_eq!(
+        (&pair["reachable"], &pair["connect"]),
+        (&json!(true), &Value::Null)
+    );
+    let off = factory.json(&["remote", "connect", "--off"]);
+    assert_eq!(off["connected"], false);
+    assert_eq!(
+        asked(),
+        "serve --bg 8470\nserve --bg 8470\nserve --https=443 --set-path=/ off\n"
+    );
+}
+
+/// A chat service in two files: messages go in one, replies come out of the
+/// other. It speaks exactly what the real adapter speaks.
+const CHAT: &str = r#"
+import json, sys, threading, time
+from pathlib import Path
+setup = json.loads(sys.stdin.readline())
+def say(**row): print(json.dumps(row), flush=True)
+root = Path(setup["secret"])
+with (root / "setups").open("a") as log: print(json.dumps(setup), file=log)
+if setup["service"] == "slack":
+    say(event="trouble", state="bad_secret"); sys.exit()
+say(event="ready", name="my_bot", link="https://t.me/my_bot", chat=None)
+if not setup["check"]:
+    def replies():
+        for line in sys.stdin:
+            if not json.loads(line).get("typing"):
+                with (root / "out").open("a") as log: log.write(line)
+        import os; os._exit(0)
+    threading.Thread(target=replies, daemon=True).start()
+    seen = int(setup["cursor"] or 0)
+    while True:
+        rows = (root / "in").read_text().splitlines() if (root / "in").exists() else []
+        for n, row in enumerate(rows[seen:], seen + 1):
+            say(event="message", cursor=str(n), **json.loads(row))
+        seen = max(seen, len(rows))
+        time.sleep(0.02)
+"#;
+
+struct Chat<'a>(&'a Factory);
+
+impl Chat<'_> {
+    fn add(&self, service: &str) -> std::process::Output {
+        let mut child = self
+            .0
+            .command(&[
+                "remote",
+                "chat",
+                "add",
+                service,
+                "--chat-adapter",
+                "chat.py",
+            ])
+            .args(["--person", "U00000001"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let secret = self.0.root().to_str().unwrap();
+        writeln!(child.stdin.take().unwrap(), "{secret}").unwrap();
+        child.wait_with_output().unwrap()
+    }
+    fn now() -> u64 {
+        std::time::UNIX_EPOCH.elapsed().unwrap().as_secs()
+    }
+    fn write(&self, sender: &str, at: u64, text: &str) {
+        let mut log = fs::File::options()
+            .create(true)
+            .append(true)
+            .open(self.0.root().join("in"))
+            .unwrap();
+        let row = json!({"id":"1","sender":sender,"chat":format!("c{sender}"),"at":at,"text":text});
+        writeln!(log, "{row}").unwrap();
+    }
+    fn replies(&self) -> Vec<(String, String)> {
+        fs::read_to_string(self.0.root().join("out"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                let row: Value = serde_json::from_str(line).unwrap();
+                let part = |k: &str| row[k].as_str().unwrap().to_owned();
+                (part("chat"), part("text"))
+            })
+            .collect()
+    }
+    /// Send as the owner and wait for the one reply it causes.
+    fn ask(&self, text: &str) -> String {
+        let before = self.replies().len();
+        self.write("7", Self::now(), text);
+        self.0.until(text, || self.replies().len() > before);
+        self.replies()[before].1.clone()
+    }
+}
+
+#[test]
+fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
+    let mut factory = Factory::new(&[]);
+    // Start again with the stand-in service and the operator's permissions.
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let chat = Chat(&factory);
+
+    // A refused token is never kept.
+    let refused = chat.add("slack");
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not accepted"));
+    assert!(!factory.root().join(".spool/chat/slack.json").exists());
+
+    let added = chat.add("telegram");
+    let error = String::from_utf8_lossy(&added.stderr).into_owned();
+    assert!(added.status.success(), "{error}");
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap().replace('-', "");
+    assert_eq!(added["link"], format!("https://t.me/my_bot?start={code}"));
+    let secret = factory.root().to_str().unwrap().to_owned();
+    assert!(!added.to_string().contains(&secret));
+    let file = factory.root().join(".spool/chat/telegram.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    let adapter = factory.root().join("chat.py");
+    let adapter = adapter.to_str().unwrap().to_owned();
+    let flags = ["--start", "--max-hours", "2", "--leader", "solo", "--live"];
+    factory.serve(&[&flags[..], &["--chat-adapter", &adapter]].concat());
+    let chat = Chat(&factory);
+
+    // A stranger gets one hint, whatever they send, and a code dies the same
+    // way it does for a phone.
+    for text in ["status", "run", "pause"] {
+        chat.write("666", Chat::now(), text);
+    }
+    factory.until("hint", || !chat.replies().is_empty());
+    let hello = chat.ask(&format!("/start {code}"));
+    assert!(
+        hello.contains("linked to") && hello.contains("run 4h"),
+        "{hello}"
+    );
+    let replies = chat.replies();
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert_eq!(replies[0].0, "c666");
+    assert!(replies[0].1.contains("private"));
+    chat.write("666", Chat::now(), &code);
+    factory.until("refusal", || chat.replies().len() == 3);
+    assert!(chat.replies()[2].1.contains("no longer valid"));
+
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    assert!(chat.ask("status").contains("1 waiting"));
+    assert!(chat.ask("note job Keep the newline").contains("Noted"));
+    assert!(chat.ask("pause").contains("Paused"));
+    assert!(chat.ask("status").contains("is paused"));
+    assert_eq!(chat.ask("resume"), "Resumed");
+    assert!(chat.ask("cancel ../pool").len() < 300);
+
+    // Written while this computer was off: it must not act now.
+    let before = chat.replies().len();
+    chat.write("7", Chat::now() - 3600, "run");
+    factory.until("late reply", || chat.replies().len() > before);
+    assert!(chat.replies()[before].1.contains("nothing was done"));
+    assert!(!factory.root().join("started").exists());
+
+    // Longer than the operator allows, and then a real shift with its news.
+    assert!(chat.ask("run 5h").contains("too long"));
+    fs::write(factory.root().join("hold"), "").unwrap();
+    assert!(chat.ask("run").contains("Working"));
+    factory.until("call", || factory.root().join("started").exists());
+    let working = chat.ask("status");
+    assert!(
+        working.contains("1 agent working") && working.contains("solo on job"),
+        "{working}"
+    );
+    let before = chat.replies().len();
+    fs::remove_file(factory.root().join("hold")).unwrap();
+    factory.until("news", || chat.replies().len() > before);
+    let news = &chat.replies()[before];
+    assert_eq!(news.0, "c7");
+    assert!(
+        news.1.contains("Work has stopped. 1 verified change"),
+        "{news:?}"
+    );
+
+    // Anything that is not exactly a command goes to the leader, whose
+    // suggestion still needs the person's own word.
+    let answer = chat.ask("Should we run the rest now?");
+    assert!(answer.starts_with("Two jobs are ready."), "{answer}");
+    assert!(answer.ends_with("Send “run” to do that."), "{answer}");
+
+    let listed = factory.json(&["remote", "chat", "list"]);
+    assert!(!listed.to_string().contains(&secret));
+    assert_eq!(listed["services"][0]["state"], "ready");
+    assert_eq!(listed["services"][0]["linked"].as_array().unwrap().len(), 1);
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    assert!(!log.contains("Should we") && !log.contains("newline"));
+
+    // Removing the service forgets the token and unlinks its chats at once.
+    let left = factory.json(&["remote", "chat", "remove", "telegram"]);
+    assert_eq!(left["services"], json!([]));
+    assert!(!file.exists());
+    assert_eq!(factory.json(&["remote", "devices"])["devices"], json!([]));
+    let before = chat.replies().len();
+    chat.write("7", Chat::now(), "status");
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(chat.replies().len(), before);
+}

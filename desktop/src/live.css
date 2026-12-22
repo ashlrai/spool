@@ -1,0 +1,64 @@
+.nowCards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.nowCards article{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:4px 12px;padding:14px 16px;border-radius:12px;background:var(--paper);border:1px solid var(--brand);box-shadow:0 0 0 3px var(--tint)}
+.nowCards article>div{min-width:0}
+.nowCards b{color:var(--ink);font-size:14px}
+.nowCards p{font-size:12.5px;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nowCards time{font-size:20px;font-weight:620;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--ink)}
+.nowCards .btn{grid-column:2/-1;justify-self:start;margin-top:6px}
+.lanePanel{border:1px solid var(--rule);border-radius:12px;background:var(--paper)}
+.lanes{display:grid;grid-template-columns:minmax(112px,190px) 1fr;padding-right:18px}
+.laneNames>div{display:flex;align-items:center;padding:0 14px;border-bottom:1px solid var(--rule);min-width:0;font-size:13px}
+.laneNames .inlineName{min-width:0}
+.laneNames .inlineName span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lanePlot{position:relative;border-left:1px solid var(--rule)}
+.lanePlot svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.lanePlot path{fill:none;stroke:var(--quiet);stroke-width:1.5px}
+.lanePlot .tick{position:absolute;top:0;bottom:0;width:1px;background:var(--rule)}
+.lanePlot .rule{position:absolute;left:0;right:-18px;height:1px;margin-top:-1px;background:var(--rule)}
+.call{border-radius:4px;background:var(--callfill);min-width:0}
+.lanePlot .call{position:absolute;height:20px;margin-top:2px;padding:0;display:flex;align-items:center;transition:left 1s linear}
+.lanePlot .call::before{content:'';position:absolute;inset:-3px min(-1px,calc((100% - 24px)/2))}
+.lanePlot .call:disabled{opacity:1;cursor:default}
+.lanePlot .call:hover,.lanePlot .call:focus-visible{filter:brightness(1.12);outline:2px solid var(--ink);outline-offset:1px;z-index:2}
+.lanePlot .call span{display:flex;padding-left:4px;color:#fff;overflow:hidden}
+.call.working{--callfill:var(--callwork)}
+.lanePlot .call.working{border-radius:4px 0 0 4px;background-image:linear-gradient(90deg,transparent,#ffffff59,transparent);background-size:220px 100%;background-repeat:no-repeat;animation:callSweep 1.9s linear infinite}
+@keyframes callSweep{from{background-position:-220px 0}to{background-position:calc(100% + 220px) 0}}
+.call.replied{--callfill:var(--callreply)}
+.call.passed{--callfill:var(--callpass)}
+.call.failed{--callfill:var(--callfail);background-image:repeating-linear-gradient(135deg,transparent 0 4px,#ffffff4d 4px 6px)}
+.call.stopped{--callfill:var(--edge)}
+.call.lost{--callfill:var(--bad)}
+/* Fixed, not the accent: a green accent would read as a passed check. */
+:root{--callwork:#3f4bd1;--callreply:#8d97e6;--callpass:#138a6d;--callfail:#c47a17}
+[data-theme=dark]{--callwork:#7f8df0;--callreply:#6470c4;--callpass:#3fa585;--callfail:#c98f3e}
+.callTip{position:absolute;z-index:5;transform:translate(-50%,calc(-100% - 9px));width:max-content;max-width:290px;padding:9px 12px;border-radius:9px;background:var(--float);border:1px solid var(--edge);box-shadow:0 8px 26px #0d1f4426;font-size:12px;color:var(--text);pointer-events:none}
+.callTip b{font-size:14px;color:var(--ink);margin-right:3px;font-variant-numeric:tabular-nums}
+.callTip span{display:block;color:var(--soft)}
+.laneTimes{grid-column:1/-1;display:grid;grid-template-columns:subgrid;height:28px;font-size:11px;color:var(--quiet);font-variant-numeric:tabular-nums}
+.laneTimes>div{position:relative}
+.laneTimes time{position:absolute;top:7px;transform:translateX(-50%);white-space:nowrap}
+.laneTimes .nowTime{right:0;transform:none;color:var(--ink);font-weight:560;background:var(--paper);padding-left:8px}
+.laneLegend{display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 16px;border-top:1px solid var(--rule);font-size:12px;color:var(--soft)}
+.laneLegend span{display:inline-flex;align-items:center;gap:6px}
+.laneLegend .call{width:14px;height:10px;border-radius:3px}
+.story{list-style:none;margin:0;padding:0;border:1px solid var(--rule);border-radius:12px;background:var(--paper);overflow:hidden}
+.story+.btn{margin-top:10px}
+.story li+li{border-top:1px solid var(--rule)}
+.story li>*{display:flex;align-items:center;gap:11px;width:100%;padding:9px 14px;text-align:left;font-size:13px;font-weight:440;color:var(--text);border-radius:0;white-space:normal}
+.story button:hover{background:var(--hover)}
+.story li>*>span{display:flex;flex-wrap:wrap;align-items:center;gap:3px 6px;min-width:0}
+.story b{font-weight:580;color:var(--ink);overflow-wrap:anywhere}
+.story em{font-style:normal;color:var(--brand)}
+.story time{margin-left:auto;flex-shrink:0;font-size:12px;color:var(--quiet);font-variant-numeric:tabular-nums}
+.storyIcon{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;flex-shrink:0;background:var(--hover);color:var(--soft)}
+.storyIcon.good{color:var(--good);background:var(--ok-bg)}.storyIcon.warn{color:var(--warn);background:var(--warn-bg)}
+.storyIcon.bad{color:var(--bad);background:var(--bad-bg)}.storyIcon.blue{color:var(--brand);background:var(--tint)}
+.awake{position:relative;font-size:12.5px;color:var(--soft)}
+.awake summary{display:flex;align-items:center;gap:7px;cursor:pointer;list-style:none;padding:6px 10px;border-radius:8px}
+.awake summary::-webkit-details-marker{display:none}
+.awake summary:hover{background:var(--hover)}
+.awake ul{position:absolute;right:0;z-index:6;min-width:250px;list-style:none;margin:4px 0 0;padding:6px 14px;border-radius:10px;background:var(--float);border:1px solid var(--edge);box-shadow:0 8px 26px #0d1f4426}
+.awake li{display:flex;justify-content:space-between;gap:18px;padding:6px 0}
+@media(max-width:680px){.lanes{grid-template-columns:52px 1fr}.laneNames>div{padding:0 0 0 14px}.laneNames .inlineName span{display:none}.nowCards{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){.lanePlot .call{transition:none}.lanePlot .call.working{animation:none;background-image:none}}

@@ -1,5 +1,5 @@
-import { lazy, Suspense, useState } from 'react'
-import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronRight, CircleCheck, ClipboardCheck, FileCode2, FileDiff, GitFork, ListTodo, Plus, RefreshCw, Search, Users, Workflow } from 'lucide-react'
+import { Fragment, lazy, Suspense, useState } from 'react'
+import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronRight, CircleCheck, ClipboardCheck, FileCode2, FileDiff, GitFork, ListTodo, MessageSquareText, Plus, RefreshCw, Search, Users, Workflow } from 'lucide-react'
 import { absolute, currentJobs, elapsed, formatNum, jobName, meterName, otherCapabilities, percent, pretty, readingNote, recent, sortedWindows, targetLabel, until, usedPercent, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
@@ -7,6 +7,9 @@ import { Empty, Host, MetricBar, State, Status, WorkerLabel, WorkerNames, Resour
 import { AgentTopology, Topology } from './Topology'
 import type { InboxThread, TopologyReport } from './types'
 import { useReport } from './useReport'
+import { SpoolRack } from './Spools'
+import { WorkingNow } from './Live'
+import type { Panel } from './layout'
 
 const Bus=lazy(()=>import('./Bus').then(m=>({default:m.Bus})))
 const Team=lazy(()=>import('./Team').then(m=>({default:m.Team})))
@@ -37,12 +40,19 @@ function Summary({app}:{app:App}){
   </div>
 }
 
-export function Overview({app}:{app:App}){
+export function Overview({app,panels,customize}:{app:App;panels:Panel[];customize:()=>void}){
   const s=app.snapshot!
   const people=Object.values(s.workers)
   const hosts=new Set(people.map(w=>w.peer||'')).size
   const jobs=recent(currentJobs(s))
   const issues=(s.queue.counts.held??0)+(s.queue.counts.uncertain??0)+(s.queue.counts.interrupted??0)+s.queue.unreadable+s.queue.other_pool_pending
+  const sections:Record<Panel,React.ReactNode>={
+    map:<Topology app={app}/>,
+    allowances:<section><div className="sectionHead"><h2>Resource pool</h2><More page="usage" app={app}/></div>
+      <SpoolRack s={s} now={app.now} fallback={<Meters app={app} compact/>}/></section>,
+    work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div>
+      <JobList app={app} jobs={jobs.slice(0,5)}/></section>,
+  }
   return <div className="view">
     <div className="intro">
       <div><h1>Fleet</h1><p>{rangeCount(people.length,'worker')} across {rangeCount(hosts,'launch host')}</p></div>
@@ -50,11 +60,9 @@ export function Overview({app}:{app:App}){
     </div>
     {!app.session?.access.trusted&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>Viewing cached receipts. Review this pool to run workers or check usage.<ArrowRight size={15}/></button>}
     {issues>0&&<button className="noticeRow warn" onClick={()=>app.navigate('queue')}>{issues} {issues===1?'job needs':'jobs need'} review before work can continue.<ArrowRight size={15}/></button>}
-    <Topology app={app}/>
-    <section><div className="sectionHead"><h2>Resource pool</h2><More page="usage" app={app}/></div>
-      <Meters app={app} compact/></section>
-    <section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div>
-      <JobList app={app} jobs={jobs.slice(0,5)}/></section>
+    {(s.queue.consumer_active||app.working)&&<WorkingNow app={app}/>}
+    {panels.map(id=><Fragment key={id}>{sections[id]}</Fragment>)}
+    {!panels.length&&<Empty title="Every Overview panel is hidden" body="Choose which panels to show and in what order."><button className="btn" onClick={customize}>Customize</button></Empty>}
   </div>
 }
 
@@ -66,9 +74,10 @@ function JobList({app,jobs,changes=false}:{app:App;jobs:Job[];changes?:boolean})
   return <div className="tableWrap"><table className="jobs">
     <thead><tr><th>Job</th><th>{changes?'Evidence':'Status'}</th><th>Writer</th><th>Units</th><th>Updated</th><th/></tr></thead>
     <tbody>{jobs.map(j=><tr key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id,diff:changes})}}>
-      <td><button className="rowButton" title={j.id}>{jobName(j.id)}</button></td>
+      <td><button className="rowButton" title={j.id}>{jobName(j.id)}</button>
+        {!!j.notes&&<span className="noteCount" title={j.notes+(j.notes===1?' note':' notes')+' to its agents'}><MessageSquareText size={12}/>{j.notes}</span>}</td>
       <td>{changes?<span className="inlineName good"><CircleCheck size={15}/>{j.evidence_recorded?'Recorded':'Verified'}</span>:<Status state={j.status}/>}</td>
-      <td><WorkerLabel id={j.writer}/></td><td className="number">{j.units}</td><td title={absolute(j.updated_at)}>{elapsed(j.updated_at,app.now)}</td>
+      <td>{j.calling?<WorkerNames ids={j.calling.workers}/>:<WorkerLabel id={j.writer}/>}</td><td className="number">{j.units}</td><td title={absolute(j.updated_at)}>{elapsed(j.updated_at,app.now)}</td>
       <td>{changes?<FileCode2 size={16}/>:<ChevronRight size={14}/>}</td>
     </tr>)}</tbody></table></div>
 }
@@ -104,10 +113,10 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const list=recent(previous?q.jobs:currentJobs(s)).filter(j=>!changes||j.status==='verified')
   const match=(j:Job,f:string)=>f==='all'||(f==='active'?['running','queued','paused','blocked'].includes(j.status):
     f==='review'?['failed','interrupted','held','uncertain','abandoned'].includes(j.status):j.status===f)
-  const filtered=list.filter(j=>match(j,filter)&&matches(app.query,j.id,jobName(j.id),j.writer,j.action,j.status,j.reason))
+  const filtered=list.filter(j=>match(j,filter)&&matches(app.query,j.id,jobName(j.id),j.writer,...j.calling?.workers??[],j.action,j.status,j.reason))
   return <div className="view">
     <div className="intro"><div><h1>{changes?'Changes':'Work queue'}</h1>
-      <p>{changes?'Inspect and save patches against their original inputs.':rangeCount(list.length,'job')+' · '+q.units+' units on this pool revision'}</p></div>
+      <p>{changes?'Inspect and save patches against their original inputs.':rangeCount(list.length,'job')+' · '+rangeCount(q.units,'unit')+' on this pool revision'}</p></div>
       {!changes&&<button className="btn" onClick={()=>app.control(q.paused?'resume':'pause')}>{q.paused?'Reopen admissions':'Pause admissions'}</button>}
     </div>
     {!changes&&<Timeline s={s} now={app.now}/>}
@@ -163,7 +172,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
     {children}
     {show&&<>
     <section><div className="sectionHead"><h2>Allowances</h2><button className="link" onClick={()=>app.open({type:'access'})}>Meter settings <ArrowRight size={14}/></button></div>
-      <Meters app={app}/><p className="caption">Provider percentages measure usage. Units are local spending limits, including reservations. A dash means there’s no current reading.</p></section>
+      <SpoolRack s={s} now={app.now}/><Meters app={app}/><p className="caption">Provider percentages measure usage. Units are local spending limits, including reservations. A dash means there’s no current reading.</p></section>
     <section><div className="sectionHead"><h2>Next hour</h2><span className="secondary">Shared limits counted once</span></div>
       {mix.length?<div className="mixList">{mix.map(([id,n])=><div key={id}>
         <WorkerLabel id={id}/><MetricBar value={n*100/Math.max(...mix.map(x=>x[1]))}/><b>{rangeCount(n,'call')}</b>

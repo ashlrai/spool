@@ -1,0 +1,213 @@
+//! `spool check` may skip a check only when that very check has passed on
+//! those very files. It never touches the repository it reads.
+#![cfg(unix)]
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+struct Repo(tempfile::TempDir);
+
+impl Repo {
+    fn new(groups: Value, files: &[(&str, &str)]) -> Self {
+        let repo = Self(tempfile::tempdir().unwrap());
+        repo.write(
+            "checks.json",
+            &json!({"version":1,"groups":groups}).to_string(),
+        );
+        for (name, text) in files {
+            repo.write(name, text);
+        }
+        repo.git(&["init", "-q", "-b", "main"]);
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-qm", "Start"]);
+        repo
+    }
+    fn root(&self) -> std::path::PathBuf {
+        self.0.path().join("app")
+    }
+    fn write(&self, name: &str, text: &str) {
+        let path = self.root().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(self.root())
+            .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+    fn check_in(&self, dir: &Path, args: &[&str]) -> (bool, Value) {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .arg("check")
+            .args(args)
+            .current_dir(dir)
+            .env("XDG_CACHE_HOME", self.0.path().join("cache"))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        let said = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{err}"));
+        (out.status.success(), said)
+    }
+    fn check(&self, args: &[&str]) -> (bool, Value) {
+        self.check_in(&self.root(), args)
+    }
+}
+
+fn each() -> Value {
+    json!([{"id":"t","each":"test_{name}.sh","run":["sh","test_{name}.sh"],"needs":["*.sh","data/**"]}])
+}
+const FILES: &[(&str, &str)] = &[
+    ("one.sh", "echo 1\n"),
+    ("two.sh", "echo 2\n"),
+    ("test_one.sh", "test \"$(sh one.sh)\" = 1\n"),
+    ("test_two.sh", "test \"$(sh two.sh)\" = 2\n"),
+];
+
+#[test]
+fn only_what_a_change_touches_runs_again() {
+    let repo = Repo::new(each(), FILES);
+    let (ok, first) = repo.check(&[]);
+    assert!(ok, "{first}");
+    assert_eq!((&first["ran"], &first["known"]), (&json!(2), &json!(0)));
+    let (_, again) = repo.check(&[]);
+    assert_eq!((&again["ran"], &again["known"]), (&json!(0), &json!(2)));
+
+    // Not committed, not even added. It counts all the same.
+    repo.write("one.sh", "echo 1 # quicker\n");
+    let (_, list) = repo.check(&["--list"]);
+    assert_eq!(list["run"], json!([{"id":"t/one","files":2}]));
+    let (ok, third) = repo.check(&[]);
+    assert!(ok);
+    assert_eq!((&third["ran"], &third["known"]), (&json!(1), &json!(1)));
+
+    // Going back to a version that passed needs no new run.
+    repo.write("one.sh", "echo 1\n");
+    assert_eq!(repo.check(&[]).1["ran"], 0);
+    assert_eq!(repo.check(&["--all"]).1["ran"], 2);
+
+    // Another worktree knows what this one learned.
+    let other = repo.0.path().join("other");
+    repo.git(&["worktree", "add", "-q", other.to_str().unwrap()]);
+    let (_, there) = repo.check_in(&other, &[]);
+    assert_eq!((&there["ran"], &there["known"]), (&json!(0), &json!(2)));
+}
+
+#[test]
+fn a_failure_is_shown_and_never_remembered_and_nothing_is_left_behind() {
+    let repo = Repo::new(each(), FILES);
+    repo.write("two.sh", "echo oops; echo why >&2\n");
+    repo.write("test_two.sh", "sh two.sh\ntest \"$(sh two.sh)\" = 2\n");
+    repo.write("notes.txt", "private\n");
+    let before = repo.git(&["status", "--porcelain"]);
+    let objects = |repo: &Repo| repo.git(&["count-objects"]);
+    let stored = objects(&repo);
+    for _ in 0..2 {
+        let (ok, said) = repo.check(&[]);
+        assert!(!ok);
+        assert_eq!(said["status"], "failed");
+        assert_eq!(said["failed"][0]["id"], "t/two");
+        let end = said["failed"][0]["end"].as_str().unwrap();
+        assert!(end.contains("oops") && end.contains("why"), "{end}");
+    }
+    assert_eq!(repo.git(&["status", "--porcelain"]), before);
+    assert_eq!(objects(&repo), stored);
+}
+
+#[test]
+fn a_check_cannot_pass_on_files_nobody_said_it_uses() {
+    let mut groups = each();
+    let repo = Repo::new(
+        groups.clone(),
+        &[
+            // Its name is put together at run time, so nothing leads there.
+            ("test_far.sh", "n=ber; test \"$(cat data/num$n)\" = 7\n"),
+            ("data/number", "7\n"),
+        ],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(ok, "{said}");
+    // It passed with everything it is allowed, and is known by all of that.
+    assert_eq!(repo.check(&[]).1["known"], 1);
+    repo.write("data/number", "8\n");
+    assert!(!repo.check(&[]).0);
+
+    repo.write("data/number", "7\n");
+    groups[0]["needs"] = json!(["*.sh"]);
+    repo.write(
+        "checks.json",
+        &json!({"version":1,"groups":groups}).to_string(),
+    );
+    assert!(!repo.check(&[]).0);
+}
+
+#[test]
+fn a_flaky_pass_is_reported_and_has_to_be_earned_again() {
+    let repo = Repo::new(
+        json!([{"id":"flaky","run":["sh","flaky.sh"],"needs":["*.sh"]}]),
+        &[],
+    );
+    let seen = repo.0.path().join("seen");
+    let text = format!(
+        "test -e {0} && exit 0\ntouch {0}\necho too soon\nexit 1\n",
+        seen.display()
+    );
+    repo.write("flaky.sh", &text);
+    let (ok, said) = repo.check(&[]);
+    assert!(ok);
+    assert_eq!(said["unsteady"], json!([{"id":"flaky","end":"too soon"}]));
+    let (_, again) = repo.check(&[]);
+    assert_eq!((&again["known"], &again["ran"]), (&json!(0), &json!(1)));
+}
+
+#[test]
+fn a_shared_build_runs_once_and_sees_only_real_changes() {
+    // Builds what is newer than its output, and notices what was left behind.
+    let build = "mkdir -p out; test -e litter && touch out/dirty; for f in *.in; do \
+        test -e out/$f && test -z \"$(find $f -newer out/$f)\" || { cp $f out/$f; echo $f >> out/built; }; done";
+    let repo = Repo::new(
+        json!([{"id":"b","each":"{name}.test","first":["sh","-c",build],"keep":["out"],
+            "run":["sh","{name}.test"],"needs":["*.in","*.test"]}]),
+        &[
+            ("a.in", "a\n"),
+            ("b.in", "b\n"),
+            ("x.test", "grep -q a out/a.in; touch litter\n"),
+            ("y.test", "test $(wc -l < out/built) -ge 2\n"),
+        ],
+    );
+    assert!(repo.check(&[]).0);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    repo.write("b.in", "changed\n");
+    // Both use the build, so both run again. Only one file was built again,
+    // and what a check dropped beside the output is gone.
+    repo.write(
+        "y.test",
+        "test $(wc -l < out/built) = 3 && test ! -e out/dirty\n",
+    );
+    let (ok, said) = repo.check(&["--jobs", "1"]);
+    assert!(ok, "{said}");
+    assert_eq!(said["ran"], 2);
+
+    // A build that no plan has used for a week makes room.
+    let memory = repo.0.path().join("cache/spool/checks");
+    let memory = fs::read_dir(memory)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let old = memory.join("built/retired");
+    fs::create_dir_all(old.join("0/out")).unwrap();
+    fs::write(old.join("0/out/big"), "").unwrap();
+    fs::write(old.join("0.lock"), "").unwrap();
+    let list = fs::File::create(old.join("0.json")).unwrap();
+    let week = std::time::Duration::from_secs(8 * 86400);
+    list.set_modified(std::time::SystemTime::now() - week)
+        .unwrap();
+    assert!(repo.check(&["--all"]).0);
+    assert_eq!(fs::read_dir(&old).unwrap().count(), 0);
+    assert!(memory.join("built/b/0/out/built").exists());
+}

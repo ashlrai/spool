@@ -230,7 +230,7 @@ function Compare({report,snapshot,onWorker}:Loaded){
         <tbody>{rows.slice(0,limit).map(([id,s],i)=>{
           const current=dim==='workers'&&Object.hasOwn(snapshot.workers,id)&&!Object.hasOwn(Object.prototype,id)
           const mark=dim==='workers'&&!Object.hasOwn(Object.prototype,id)?<WorkerLabel id={id}/>:
-            <span className="inlineName"><Brand id={id} size={15}/><span>{id}</span></span>
+            <span className="inlineName"><Brand id={id} size={19}/><span>{id}</span></span>
           const expanded=open===id
           const detailId=base+'-'+i
           return <Fragment key={id}>

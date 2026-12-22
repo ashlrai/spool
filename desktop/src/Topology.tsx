@@ -1,5 +1,5 @@
 import { Brand,brandKey,identityMark } from './brands'
-import { useId, useMemo, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft, ArrowRight, Bot, Boxes, ChevronLeft, ChevronRight, CircleGauge, Cloud, Cpu,
   GitBranch, Laptop, Maximize2, MessageSquare, Minus, MousePointer2, Network, Plug,
@@ -31,8 +31,13 @@ function groups(workers:Record<string,Worker>,mode:Route){
   return {rows,height:Math.max(187,offset+29)}
 }
 
-// All positions share this coordinate system. The webview scales horizontal
-// spacing only so type, buttons and hit targets keep their native sizes.
+// Links meet the ports on each card. These limits match the card widths in
+// fleet.css, so the drawing never has to wait for a measurement of every node.
+const clamp=(low:number,value:number,high:number)=>Math.min(high,Math.max(low,value))
+function ports(width:number){
+  const host=clamp(143,width*.22,194)/2,worker=clamp(208,width*.38,320)/2
+  return {origin:width*.134+41,hostIn:width*.42-host,hostOut:width*.42+host,worker:width*.785-worker}
+}
 function bend(x:number,y:number,x2:number,y2:number){
   const k=(x+x2)/2
   return 'M'+x+' '+y+' C'+k+' '+y+' '+k+' '+y2+' '+x2+' '+y2
@@ -42,8 +47,19 @@ export function Topology({app}:{app:App}){
   const [mode,setMode]=useState<Route>('host')
   const [expanded,setExpanded]=useState(false)
   const gradient=useId().replace(/[^a-z\d]/gi,'')
+  const chart=useRef<HTMLDivElement>(null)
+  const [width,setWidth]=useState(1000)
+  const x=ports(width)
   const {rows,height}=groups(s.workers,mode)
   const total=Object.keys(s.workers).length
+  useLayoutEffect(()=>{
+    const el=chart.current
+    if(!el)return
+    const measure=()=>setWidth(el.clientWidth||1000)
+    measure()
+    const watch=new ResizeObserver(measure)
+    watch.observe(el);return()=>watch.disconnect()
+  },[total===0])
   const y0=height/2
   const firstY=y0-Math.max(0,(total-1)*45+(rows.length-1)*15)/2
   const pos=(g:Group,index:number)=>g.offset+firstY+index*45
@@ -66,15 +82,16 @@ export function Topology({app}:{app:App}){
     {total===0?<Empty icon={Workflow} title="No workers enabled" body="Connect an installed local model or a subscription to start routing jobs.">
       <button className="btn" onClick={()=>app.open({type:'factory'})}>Create a connected factory</button></Empty>:
     <div className="chartScroll" style={{maxHeight:max}}>
-      <div className="chart" style={{height}}>
-        <svg className="wires" width="100%" height={height} viewBox={'0 0 1000 '+height} preserveAspectRatio="none" aria-hidden>
-          <defs><linearGradient id={gradient} x1="0" x2="1"><stop offset="0%" stopColor="var(--link-strong)"/><stop offset="100%" stopColor="var(--link)"/></linearGradient></defs>
+      <div className="chart" ref={chart} style={{height}}>
+        <svg className="wires" width="100%" height={height} viewBox={'0 0 '+width+' '+height} preserveAspectRatio="none" aria-hidden>
+          {/* A straight link has no height, so a box-relative gradient would not paint. */}
+          <defs><linearGradient id={gradient} gradientUnits="userSpaceOnUse" x1={x.origin} x2={x.hostIn}><stop offset="0%" stopColor="var(--link-strong)"/><stop offset="100%" stopColor="var(--link)"/></linearGradient></defs>
           {rows.map(g=>{
             const m=middle(g), groupActive=g.workers.some(([id])=>busy(id))
             return <g key={g.id}>
-              <path d={bend(134,y0,388,m)} stroke={groupActive?'var(--brand)':'url(#'+gradient+')'} vectorEffect="non-scaling-stroke"/>
-              {g.workers.map(([id],i)=><path key={id} d={bend(449,m,749,pos(g,i))}
-                className={busy(id)?'flow':''} stroke={busy(id)?'var(--brand)':'var(--link)'} vectorEffect="non-scaling-stroke"/>)}
+              <path d={bend(x.origin,y0,x.hostIn,m)} stroke={groupActive?'var(--brand)':'url(#'+gradient+')'} vectorEffect="non-scaling-stroke"/>
+              {g.workers.map(([id,w],i)=><path key={id} d={bend(x.hostOut,m,x.worker,pos(g,i))}
+                className={busy(id)?'flow':w.blocked?'closed':''} stroke={busy(id)?'var(--brand)':'var(--link)'} vectorEffect="non-scaling-stroke"/>)}
             </g>
           })}
         </svg>
@@ -96,7 +113,7 @@ export function Topology({app}:{app:App}){
               const target=w.target&&targetLabel(w.target)
               return <button key={id} style={{top:pos(g,i)}} className={'node workerNode '+(busy(id)?'liveNode':'')}
                 onClick={()=>show(id)} title={[workerName(id),target,w.blocked].filter(Boolean).join(' · ')}>
-                <WorkerMark id={id} size={17}/>
+                <WorkerMark id={id} size={21}/>
                 <span className="workerName"><b>{workerName(id)}</b>{target&&<small>{target}</small>}</span>
                 <span className={'microState '+agentColor(state)}><Dot tone={agentColor(state)}/>{state}</span><ChevronRight size={13}/>
               </button>
@@ -247,7 +264,7 @@ function NodeGraph({focus,edges,now,visit}:{focus:TopologyNode; edges:Link[]; no
         style={{top:y}} title={title} aria-label={'Focus '+node.label+' · '+title}
         onPointerEnter={()=>setHover(i)} onPointerLeave={()=>setHover(null)}
         onFocus={()=>setKey(i)} onBlur={()=>setKey(null)} onClick={()=>visit(node.id)}>
-        <span className="tpName"><TopologyMark node={node} size={16}/><b>{node.label}</b>
+        <span className="tpName"><TopologyMark node={node} size={20}/><b>{node.label}</b>
           <Dot tone={tint(node.state)}/></span>
         <small>{kindTitle(node.kind)} · {leftOver?leftOver+' left':pretty(node.state)}</small>
         <span className="tpRelation"><Arrow size={13}/><span><i>{incoming?'Incoming':'Outgoing'} · </i>{relation}</span></span>
@@ -261,7 +278,7 @@ function NodeEvidence({node,now}:{node:TopologyNode; now:number}){
   const remaining=balance(node,now)
   return <section className="tpEvidence" aria-label="Node evidence">
     <div>
-      <div className="tpName"><TopologyMark node={node} size={19}/><h3>{node.label}</h3></div>
+      <div className="tpName"><TopologyMark node={node} size={23}/><h3>{node.label}</h3></div>
       <div className="tpFacts">
         <span>{kindTitle(node.kind)}</span>
         <span className={'status '+tint(node.state)}><Dot tone={tint(node.state)}/>{pretty(node.state)}</span>

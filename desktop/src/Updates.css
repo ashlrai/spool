@@ -115,3 +115,35 @@
   .upFilters .segmented{display:grid;grid-template-columns:1fr 1fr}
   .upFilters .segmented button span{display:inline}
 }
+.news{display:grid;gap:13px}
+.news .sectionHead{margin:0}
+.news h2 svg{color:var(--brand)}
+.newsUnread{display:flex;align-items:center;gap:13px;padding:13px 15px;border-radius:11px;background:var(--haze);flex-wrap:wrap}
+.newsUnread>div{flex:1 1 240px;min-width:0}
+.newsUnread b,.newsUnread small{display:block}
+.newsUnread small{color:var(--soft);margin-top:2px}
+.newsList{list-style:none;margin:0;padding:0;border:1px solid var(--rule);border-radius:12px;overflow:hidden}
+.newsItem{display:flex;gap:13px;padding:15px 16px;align-items:flex-start}
+.newsItem+.newsItem{border-top:1px solid var(--rule)}
+.newsItem>div:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}
+.newsItem h3{font-size:14px;line-height:1.45;margin:5px 0 3px}
+.newsItem p{font-size:12.5px;color:var(--quiet);line-height:1.5;max-width:74ch}
+.newsItem .newsMeta{display:flex;flex-wrap:wrap;gap:3px 11px;align-items:center;font-size:12px;color:var(--soft)}
+.newsMeta b{font-weight:550}
+.newsKind{display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:var(--haze);color:var(--brand);flex-shrink:0}
+.newsKind.warn{background:var(--warn-bg);color:var(--warn)}
+.newsKind.good{color:var(--good)}
+.newsItem .newsNote{color:var(--brand);margin-top:5px}
+.newsActions{display:flex;gap:2px;opacity:.65}
+.newsItem:hover .newsActions,.newsActions:focus-within{opacity:1}
+.newsSources summary{display:flex;align-items:center;gap:7px;width:fit-content;cursor:pointer;list-style:none;color:var(--soft);font-size:12px}
+.newsSources summary::-webkit-details-marker{display:none}
+.newsSources summary:hover{color:var(--ink)}
+.newsSources[open] summary svg:first-child{transform:rotate(180deg)}
+.newsSources ul{list-style:none;margin:9px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:1px 22px}
+.newsSources li{display:flex;align-items:center;gap:10px;font-size:12px;min-height:34px;border-bottom:1px solid var(--rule)}
+.newsSources li>span:nth-child(2){flex:1;min-width:0;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+.newsSources small{color:var(--soft);white-space:nowrap}
+.newsReader{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:5px 10px;margin:-5px 0 0 25px;font-size:12px;color:var(--soft)}
+.newsReader select{padding:5px 8px;max-width:100%}
+.newsReader small{grid-column:1/-1}

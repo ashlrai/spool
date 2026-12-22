@@ -350,12 +350,25 @@ def candidates(source, text):
     return [row["id"] for row in inventory([(name, []) for name in ids])]
 
 
+def trust():
+    """Verify every certificate, without SSLKEYLOGFILE."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    # Python from python.org comes to a Mac with no root certificates. Use the
+    # set that macOS itself maintains, so a fresh computer can connect.
+    if (
+        sys.platform == "darwin"
+        and not context.cert_store_stats()["x509_ca"]
+        and not ssl.get_default_verify_paths().capath
+    ):
+        context.load_verify_locations("/etc/ssl/cert.pem")
+    return context
+
+
 def catalog(source):
     url = urlsplit(SOURCES[source])
     # Fixed origins, no redirects, cookies, proxy settings or SSL key logging.
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
-    connection = http.client.HTTPSConnection(url.hostname, timeout=6, context=context)
+    connection = http.client.HTTPSConnection(url.hostname, timeout=6, context=trust())
     return candidates(source, get(connection, url.path).decode("utf-8"))
 
 

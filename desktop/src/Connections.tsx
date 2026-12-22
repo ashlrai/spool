@@ -335,7 +335,7 @@ function Listings({data,snapshot,onWorker,onSettings,onUpdates}:Props & {data:Co
             {row.note&&<small title={row.note}>{row.note}</small>}
           </span></span>
           <span className="cnOrigin">
-            {row.item&&row.provider&&<Brand id={row.provider} size={15}/>}
+            {row.item&&row.provider&&<Brand id={row.provider} size={19}/>}
             <span>{row.origin}</span>
           </span>
           <span className="cnLocation" title={hostName(row.host)}>{hostName(row.host)}</span>

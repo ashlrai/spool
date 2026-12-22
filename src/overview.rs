@@ -124,6 +124,21 @@ pub fn cached(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
     )
 }
 
+impl Options {
+    /// Saved readings and the job list. Contacts nothing.
+    pub(crate) fn offline() -> Self {
+        Self {
+            id: None,
+            jobs: true,
+            table: false,
+            refresh: false,
+            recover_window: vec![],
+            rolling_return: vec![],
+            permissions: Permissions::default(),
+        }
+    }
+}
+
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let collectors = meter::collect_usage(
         pool,

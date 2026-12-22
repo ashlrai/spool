@@ -1,0 +1,38 @@
+/* Each provider keeps one thread color. Near-black brands follow the ink. */
+.shelf,.unreadNote {--thread:var(--brand)}
+.shelf[data-thread=claude],.shelf[data-thread=claude-code] {--thread:#d97757}
+.shelf[data-thread=anthropic] {--thread:#b9836b}
+.shelf[data-thread=gemini],.shelf[data-thread=antigravity] {--thread:#3d86f5}
+.shelf[data-thread=codex] {--thread:#7469f2}
+.shelf[data-thread=openai] {--thread:#12a37f}
+.shelf[data-thread=devin] {--thread:#20b195}
+.shelf:is([data-thread=grok],[data-thread=xai],[data-thread=zai],[data-thread=ollama]) {--thread:var(--soft)}
+
+.rack {margin:4px 0 26px}
+.rack ul {list-style:none;margin:0;padding:0}
+.shelves {display:flex;flex-wrap:wrap;gap:30px 34px}
+.shelf>ul {display:flex;gap:24px;padding:0 10px;border-bottom:3px solid var(--edge);border-radius:0 0 2px 2px}
+.shelf>ul>li {display:grid;grid-template-columns:auto auto;align-items:end;column-gap:14px;padding-bottom:0}
+.shelf .spoolGauge {grid-row:1 / span 3;width:76px;margin-bottom:-1px}
+.shelf strong {font-size:21px;letter-spacing:-.6px;font-weight:650;line-height:1.15;color:var(--ink);font-variant-numeric:tabular-nums}
+.shelf strong span {font-size:13px;letter-spacing:0;font-weight:500;color:var(--soft)}
+.shelf strong.warn {color:var(--warn)}
+.shelf li b {font-size:13px;font-weight:600;color:var(--text)}
+.shelf li small {font-size:12px;color:var(--soft);padding-bottom:9px;white-space:nowrap}
+.shelf h3 {margin:9px 10px 0;font-size:13px;font-weight:600;color:var(--text)}
+
+.spoolGauge {display:block;flex:none;overflow:visible}
+.spoolCore {fill:var(--rule)}
+.spoolFlange {fill:var(--faint)}
+.spoolThread rect {fill:var(--thread);transition:x .45s cubic-bezier(.2,.7,.2,1),width .45s cubic-bezier(.2,.7,.2,1)}
+.spoolThread rect:nth-child(even) {opacity:.8}
+.spoolGauge.unread .spoolCore {fill:none;stroke:var(--faint);stroke-dasharray:3 3}
+.unreadNote {display:flex;align-items:center;gap:11px;margin:20px 0 0;font-size:12.5px;line-height:1.5;color:var(--soft)}
+.unreadNote .spoolGauge {width:21px}
+.unreadNote b {font-weight:600;color:var(--text)}
+
+.wordmark {display:block;width:auto;fill:none;stroke:var(--ink);stroke-width:18;stroke-linecap:round;stroke-linejoin:round}
+.wordmark .reel {stroke:var(--brand)}
+.wordmark .reelFull {stroke:var(--brand);stroke-width:39}
+@media(max-width:680px){.shelves{gap:24px}.shelf>ul{flex-wrap:wrap}}
+@media(prefers-reduced-motion:reduce){.spoolThread rect{transition:none}}

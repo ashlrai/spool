@@ -32,12 +32,22 @@ elif "--probe" in sys.argv:
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
 else:
     request = json.load(sys.stdin)
+    with (root / "goals").open("a", encoding="utf-8") as log:
+        print(json.dumps([mode, request["role"], request["goal"]]), file=log)
+    if (root / "hold").exists():
+        # Keep one call open while a test acts on the running job.
+        (root / "holding").touch()
+        deadline = time.monotonic() + 10
+        while (root / "hold").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
     if "answer.json" in request["files"]:
         reply = {
             "answer": "The local worker can take the next job. Review its patch after both checks pass.",
             "action": "queue",
         }
         changes = {"answer.json": json.dumps(reply)}
+    elif (root / "wrong-first").exists() and not request["feedback"]:
+        changes = {"value.txt": "wrong\n"}
     else:
         changes = {"value.txt": "after\n"}
     print(json.dumps({"brief": "Prepared a test change.", "edits": changes}))

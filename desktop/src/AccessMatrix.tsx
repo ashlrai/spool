@@ -180,7 +180,7 @@ function SignIns({app}:{app:App}){
               })}
             </tr></thead>
             <tbody>{services.map(s=><tr key={s.id}>
-              <th scope="row"><div className="amName"><Brand id={s.mark} size={18}/><b>{s.label}</b></div></th>
+              <th scope="row"><div className="amName"><Brand id={s.mark} size={22}/><b>{s.label}</b></div></th>
               {visible.map(([id,m])=>{
                 const value=result(m,s,app.now)
                 return <td key={id}>
@@ -198,7 +198,7 @@ function SignIns({app}:{app:App}){
           machines={machines} disabled={busy} stale={!!error||!!app.readError}/>}
         <div className="amDetails" role="region" aria-label="Sign-in details">
           <div>
-            <div className="amName"><Brand id={service.mark} size={19}/>
+            <div className="amName"><Brand id={service.mark} size={23}/>
               <h3>{service.label} on {current[0]==='local'?'this computer':current[0]}</h3>
             </div>
             <p>{outcome.detail}</p>
@@ -211,7 +211,7 @@ function SignIns({app}:{app:App}){
           <div>
             <h3>Workers on signed-in machines</h3>
             {other&&outcome!==status.yes&&<p className="amAlternative">
-              <Brand id={service.mark} size={15}/>
+              <Brand id={service.mark} size={19}/>
               <span>Already signed in on <b>{other.host==='local'?'this computer':other.host}</b>. Inspect its worker before starting another sign-in.</span>
             </p>}
             {routes.length?routes.map(route=>
@@ -223,7 +223,7 @@ function SignIns({app}:{app:App}){
                 <p>No worker in this pool uses this sign-in. Start with usage tracking in a new folder.</p>
                 <button className="btn" disabled={app.pendingOp||app.working} title={app.working?'Finish the active queue before switching factories.':undefined}
                   onClick={()=>app.open({type:'factory',starter})}>
-                  <Brand id={service.mark} size={15}/>Create factory with {service.label}<ArrowUpRight size={14}/>
+                  <Brand id={service.mark} size={19}/>Create factory with {service.label}<ArrowUpRight size={14}/>
                 </button>
               </div>:<p>No matching worker with a current sign-in.</p>}
           </div>

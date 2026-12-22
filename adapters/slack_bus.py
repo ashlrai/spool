@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
 import sys
 import time
@@ -62,12 +63,27 @@ def service_time(header):
     return None
 
 
+def trust():
+    """Verify every certificate, without SSLKEYLOGFILE."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    # Python from python.org comes to a Mac with no root certificates. Use the
+    # set that macOS itself maintains, so a fresh computer can connect.
+    if (
+        sys.platform == "darwin"
+        and not context.cert_store_stats()["x509_ca"]
+        and not ssl.get_default_verify_paths().capath
+    ):
+        context.load_verify_locations("/etc/ssl/cert.pem")
+    return context
+
+
 def api(token, method, params):
     """The origin and method set are fixed. Redirects and retries are disabled."""
     check(method in ("auth.test", "conversations.info", "chat.postMessage",
                      "conversations.history", "conversations.replies"))
     check(token and token.isascii() and token.isprintable() and len(token) < 2048, "missing_oauth")
-    conn = http.client.HTTPSConnection(ORIGIN, 443, timeout=15)
+    conn = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=trust())
     try:
         headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
         path = "/api/" + method

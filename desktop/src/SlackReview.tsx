@@ -87,7 +87,7 @@ export function SlackReview({app,initial,stale,close,refresh}:Props){
   return <dialog ref={dialog} className="bsReview" aria-label={title} onKeyDown={e=>e.stopPropagation()}
     onCancel={e=>{e.preventDefault();dismiss()}}>
     <div className="modalContent">
-      <div className="modalTitle"><h2><Brand id="slack" size={20}/>{title}</h2>
+      <div className="modalTitle"><h2><Brand id="slack" size={24}/>{title}</h2>
         <IconButton icon={X} text="Close Slack review" disabled={busy} run={dismiss}/></div>
       <div className="body">
         {outcome==='delivered'?<p role="status" className="good"><CheckCheck size={16}/> Slack delivery verified. The local receipt is saved.</p>:

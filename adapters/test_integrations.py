@@ -344,6 +344,7 @@ class Integrations(unittest.TestCase):
         with patch("integrations.LIMIT", 8), self.assertRaises(ValueError):
             scan.claude_plugins(b'[{"id":"github"}]')
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     def test_unknown_cli_and_failures_do_not_echo_errors_or_arguments(self):
         with patch("integrations.run_cli", return_value=b"not a supported command") as cli:
             result = scan.scan("codex", "/binary", ["codex_plugins"], 1)

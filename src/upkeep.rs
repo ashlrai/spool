@@ -7,9 +7,9 @@ pub(crate) mod tools;
 use crate::{
     Permissions,
     fleet::{self, LOCAL, Scope},
-    integrations, models,
+    integrations, models, news,
     queue::Queue,
-    spec::{Pool, hash, read},
+    spec::{Pool, digest, hash, read},
     store::{Ledger, lock, now, save},
 };
 use anyhow::{Context, Result, ensure};
@@ -92,6 +92,21 @@ pub struct Configure {
     /// Reclaim expired, rebuildable Spool caches after an idle preview.
     #[arg(long)]
     cleanup: bool,
+    /// Follow the official changelogs of the tools your workers use.
+    #[arg(long)]
+    news: bool,
+    /// Let these workers read what is new, preferred first. One call a pass.
+    #[arg(long, value_delimiter = ',', requires = "news")]
+    news_reader: Vec<String>,
+    /// Queue changes that Spool should adopt, one at a time, using this mission.
+    #[arg(long, requires_all = ["news_reader", "improve_test"])]
+    improve: Option<PathBuf>,
+    /// A test file each such change must extend. Repeat for each one.
+    #[arg(long, requires = "improve")]
+    improve_test: Vec<String>,
+    /// Keep the improvement mission from the saved policy.
+    #[arg(long, requires = "news_reader", conflicts_with = "improve")]
+    keep_improve: bool,
     /// Allow new stable releases for a managed Spool CLI.
     #[arg(long)]
     spool_cli: bool,
@@ -118,11 +133,38 @@ struct Policy {
     integrations: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     cleanup: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    news: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    news_readers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    improve: Option<Improve>,
     spool_cli: bool,
     spool_desktop: bool,
     source: bool,
     interval_hours: u16,
 }
+
+/// The approved mission is pinned. Editing it needs a new approval.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Improve {
+    sha256: String,
+    with: news::Template,
+}
+impl Improve {
+    fn approve(mission: &Path, test_file: Vec<String>) -> Result<Self> {
+        let mission = mission.canonicalize().context("mission not found")?;
+        Ok(Self {
+            sha256: digest(&fs::read(&mission)?),
+            with: news::Template { mission, test_file },
+        })
+    }
+    fn unchanged(&self) -> bool {
+        fs::read(&self.with.mission).is_ok_and(|raw| digest(&raw) == self.sha256)
+    }
+}
+
 impl Policy {
     fn path(state: &Path, pool: &Pool) -> Result<PathBuf> {
         Ok(state.join(format!("upkeep-policy-{}.json", hash(pool)?)))
@@ -148,9 +190,19 @@ impl Policy {
                 && (self.models
                     || self.integrations
                     || self.cleanup
+                    || self.news
                     || self.spool_cli
                     || !self.tools.is_empty()),
             "invalid or empty maintenance scope"
+        );
+        ensure!(
+            (self.news || self.news_readers.is_empty())
+                && (self.improve.is_none() || !self.news_readers.is_empty())
+                && self
+                    .news_readers
+                    .iter()
+                    .all(|id| pool.resources.get(id).is_some_and(|r| !r.disabled)),
+            "choose enabled workers to read changelogs"
         );
         let mut seen = std::collections::BTreeSet::new();
         for h in &self.hosts {
@@ -201,6 +253,12 @@ struct Last {
 }
 
 fn configure(pool: &Pool, state: &Path, c: Configure) -> Result<Value> {
+    let keep = c
+        .keep_improve
+        .then(|| Policy::load(state, pool))
+        .transpose()?
+        .flatten()
+        .and_then(|p| p.improve);
     let policy = Policy {
         version: 1,
         pool_sha256: hash(pool)?,
@@ -214,6 +272,13 @@ fn configure(pool: &Pool, state: &Path, c: Configure) -> Result<Value> {
         qualify: c.qualify,
         integrations: c.integrations,
         cleanup: c.cleanup,
+        news: c.news,
+        news_readers: c.news_reader,
+        improve: c
+            .improve
+            .map(|mission| Improve::approve(&mission, c.improve_test))
+            .transpose()?
+            .or(keep),
         spool_cli: c.spool_cli,
         spool_desktop: c.spool_desktop,
         source: c.source,
@@ -295,6 +360,7 @@ fn maintain(
     };
     let mut updates = json!({});
     let mut retry = false;
+    let reading = permissions.clone();
     let storage = if policy.cleanup {
         crate::storage::maintain(pool, state, &policy.hosts)
             .unwrap_or_else(|_| json!({"status":"busy"}))
@@ -334,6 +400,24 @@ fn maintain(
             .unwrap_or_else(|_| json!({"status":"unavailable"}));
         retry |= models["status"] == "unavailable";
     }
+    let mut changelogs = Value::Null;
+    if policy.news {
+        // An edited mission is not the one that was approved. Keep reading, and
+        // queue nothing until the operator looks again.
+        let approved = policy.improve.as_ref().filter(|i| i.unchanged());
+        changelogs = news::maintain(
+            pool,
+            state,
+            &policy.news_readers,
+            approved.map(|i| &i.with),
+            &reading,
+        )
+        .unwrap_or_else(|_| json!({"status":"unavailable"}));
+        if policy.improve.is_some() && approved.is_none() {
+            changelogs["improve"] = json!("mission_changed");
+        }
+        retry |= changelogs["status"] == "unavailable";
+    }
     let mut integrations = Value::Null;
     if policy.integrations {
         let v = integrations::observe(pool, state, &policy.hosts, true)?;
@@ -370,7 +454,7 @@ fn maintain(
     };
     save(&policy.receipt(state)?, &last)?;
     Ok(
-        json!({"version":1,"status":"complete","last":last,"integrations":integrations,"models":models,"next_at":policy.next(state)?}),
+        json!({"version":1,"status":"complete","last":last,"integrations":integrations,"models":models,"news":changelogs,"next_at":policy.next(state)?}),
     )
 }
 

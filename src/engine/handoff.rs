@@ -8,7 +8,7 @@ pub(super) fn writer_rejected(rec: &Record, key: &str, step: u8) -> bool {
     rec.events.iter().any(|e| {
         matches!(
             e["event"].as_str(),
-            Some("edit_rejected" | "proposal_rejected" | "dispatch_declined")
+            Some("edit_rejected" | "proposal_rejected" | "worker_stopped" | "dispatch_declined")
         ) && e["detail"]["step"] == step
             && e["detail"]["worker"] == key
     })
@@ -78,12 +78,13 @@ impl Engine<'_> {
         key: &str,
         briefs: &[String],
         feedback: &feedback::Feedback,
+        notes: &[Note],
     ) -> Result<(Vec<u8>, usize)> {
-        let full = self.writer_request(key, briefs, feedback);
+        let full = self.writer_request(key, briefs, feedback, notes);
         if full.is_ok() || briefs.is_empty() {
             return Ok((full?, briefs.len()));
         }
-        let base = self.writer_request(key, &[], feedback)?;
+        let base = self.writer_request(key, &[], feedback, notes)?;
         let mut spare = self.pool.resources[key].input_limit() - base.len();
         let mut kept = Vec::new();
         for brief in briefs {
@@ -96,7 +97,10 @@ impl Engine<'_> {
         if kept.is_empty() {
             return Ok((base, 0));
         }
-        Ok((self.writer_request(key, &kept, feedback)?, kept.len()))
+        Ok((
+            self.writer_request(key, &kept, feedback, notes)?,
+            kept.len(),
+        ))
     }
 
     pub(super) fn attempt(&self, attempt: Attempt, rec: &mut Record) -> Result<Option<Reply>> {
@@ -140,7 +144,9 @@ impl Engine<'_> {
                         .map_or_else(|| "?".into(), |r| r.brief.clone())
                 })
                 .collect();
-            self.writer_request(writer, &minimum, &feedback).is_ok()
+            // Notes are optional, so they never decide whether a team fits.
+            self.writer_request(writer, &minimum, &feedback, &[])
+                .is_ok()
         };
         // A rejection belongs to a writer for this attempt, across all its
         // actions. Check before paying for reviews on behalf of that writer.
@@ -152,7 +158,19 @@ impl Engine<'_> {
         // exact team. A solo successor cannot justify a reader charge.
         let mut teams = Vec::new();
         if !missing.is_empty() {
-            let input = self.request("reader", &[], &feedback.reader)?;
+            let limit = missing
+                .iter()
+                .map(|id| pool.resources[id].input_limit())
+                .min()
+                .unwrap_or(0);
+            let (input, delivery) = with_notes(&attempt.notes(rec)?, |notes| {
+                let request = self.request("reader", &[], &feedback.reader, notes)?;
+                ensure!(
+                    notes.is_empty() || request.len() <= limit,
+                    "notes exceed reader context"
+                );
+                Ok(request)
+            })?;
             if !flexible
                 || missing
                     .iter()
@@ -187,7 +205,7 @@ impl Engine<'_> {
                             continue;
                         }
                     } else {
-                        self.writer_request(writer, &[], &feedback)?;
+                        self.writer_request(writer, &[], &feedback, &[])?;
                     }
                     teams.push(writer);
                 }
@@ -219,7 +237,7 @@ impl Engine<'_> {
                                 checked: &mut checked,
                             },
                             &missing,
-                            &input,
+                            (&input, &delivery),
                         )?
                         .is_none()
                     {
@@ -354,13 +372,15 @@ impl Engine<'_> {
                 continue;
             }
             // Only a standalone successor may trim optional briefs.
-            let request = if name == &rec.action || !action.readers.is_empty() {
-                self.writer_request(key, &briefs, &feedback)
-                    .map(|r| (r, briefs.len()))
-            } else {
-                self.successor_request(key, &briefs, &feedback)
-            };
-            let (request, forwarded) = match request {
+            let request = with_notes(&attempt.notes(rec)?, |notes| {
+                if name == &rec.action || !action.readers.is_empty() {
+                    self.writer_request(key, &briefs, &feedback, notes)
+                        .map(|r| (r, briefs.len()))
+                } else {
+                    self.successor_request(key, &briefs, &feedback, notes)
+                }
+            });
+            let ((request, forwarded), delivery) = match request {
                 Ok(request) => request,
                 Err(_) if flexible => continue,
                 Err(error) => return Err(error),
@@ -385,8 +405,13 @@ impl Engine<'_> {
                     "input_sha256":rec.input_sha256,
                 })
             });
-            let Some(mut replies) =
-                self.dispatch(attempt, rec, Dispatch::Writer { handoff }, keys, &request)?
+            let Some(mut replies) = self.dispatch(
+                attempt,
+                rec,
+                Dispatch::Writer { handoff },
+                keys,
+                (&request, &delivery),
+            )?
             else {
                 return Ok(None);
             };

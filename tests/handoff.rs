@@ -99,6 +99,7 @@ print(json.dumps(dict(brief="proposal", edits=dict(code=content))))
 "#;
 
 const REJECT: &str = r#"receipt:66:{"version":1,"status":"proposal_rejected"}"#;
+const STOPPED: &str = r#"receipt:68:{"version":1,"status":"worker_stopped"}"#;
 const UNKNOWN: &str = r#"receipt:70:{"version":1,"status":"uncertain","stage":"proposal_json"}"#;
 
 struct Fixture {
@@ -388,7 +389,7 @@ fn distinct_failed_edits_or_a_required_team_keep_the_original_route() {
 
 #[test]
 fn rejected_solo_writer_cannot_keep_its_incomplete_team_paused() {
-    for mode in ["edit", REJECT] {
+    for mode in ["edit", REJECT, STOPPED] {
         let mut f = Fixture::interrupted_team(mode);
         f.mission["allow_resources"] = json!(["review", "primary"]);
         let out = f.run(1);
@@ -419,7 +420,7 @@ fn a_different_writer_rejecting_in_the_same_group_preserves_the_team() {
 
 #[test]
 fn resuming_after_a_solo_rejection_leaves_the_budget_for_a_viable_backup() {
-    for mode in ["edit", REJECT] {
+    for mode in ["edit", REJECT, STOPPED] {
         let f = Fixture::interrupted_team(mode);
         let offline = f.dir.path().join("backup.offline");
         fs::write(&offline, "").unwrap();
@@ -635,6 +636,8 @@ fn model_text_and_unstructured_exit_are_never_receipts() {
         "unconfirmed",
         r#"receipt:0:{"version":1,"status":"proposal_rejected"}"#,
         r#"receipt:65:{"version":1,"status":"proposal_rejected"}"#,
+        r#"receipt:68:{"version":1,"status":"proposal_rejected"}"#,
+        r#"receipt:1:{"version":1,"status":"worker_stopped"}"#,
         r#"receipt:66:{"version":1,"status":"edit_rejected"}"#,
         r#"receipt:66:{"version":1,"status":"proposal_rejected","extra":"PRIVATE_ERROR"}"#,
         r#"receipt:66:{"version":1,"status":"proposal_rejected","status":"proposal_rejected"}"#,
@@ -668,7 +671,7 @@ fn unknown(f: &Fixture, id: &str) -> Value {
 
 #[test]
 fn a_reader_cannot_reject_an_edit_or_proposal() {
-    for mode in ["edit", REJECT] {
+    for mode in ["edit", REJECT, STOPPED] {
         let mut f = Fixture::new();
         f.pool["resources"]["review"]["command"][4] = json!("untrusted");
         fs::write(f.dir.path().join("untrusted"), mode).unwrap();
@@ -854,7 +857,11 @@ fn all_in_starter_can_allocate_the_last_basis_point_without_enabling_other_accou
 
 #[test]
 fn terminal_rejections_use_a_different_writer_without_pausing_the_account() {
-    for (mode, kind) in [("edit", "edit_rejected"), (REJECT, "proposal_rejected")] {
+    for (mode, kind) in [
+        ("edit", "edit_rejected"),
+        (REJECT, "proposal_rejected"),
+        (STOPPED, "worker_stopped"),
+    ] {
         let mut f = Fixture::new();
         f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
         fs::write(f.dir.path().join("primary"), mode).unwrap();
@@ -874,7 +881,7 @@ fn terminal_rejections_use_a_different_writer_without_pausing_the_account() {
 
 #[test]
 fn rejected_writers_are_not_replayed_on_a_later_resume() {
-    for mode in ["edit", REJECT] {
+    for mode in ["edit", REJECT, STOPPED] {
         let mut f = Fixture::new();
         f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
         fs::write(f.dir.path().join("primary"), mode).unwrap();

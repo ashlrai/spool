@@ -11,16 +11,16 @@ const metadata = JSON.parse(execFileSync('cargo',['metadata','--format-version',
 const ext = process.platform==='win32'?'.exe':''
 const host = /^host: (\S+)/m.exec(execFileSync('rustc',['-vV'],{encoding:'utf8'}))![1]
 const bridge = join(metadata.target_directory,'debug','examples','desktop_test'+ext)
-const engine = resolve('src-tauri','binaries','spool-'+host+ext)
+export const engine = resolve('src-tauri','binaries','spool-'+host+ext)
 
 type Frame = {token:string;request:Operation}
 type Ticket = {resolve:(data:unknown)=>void; reject:(error:Error)=>void}
 
-export function nativeBridge(root:string) {
+export function nativeBridge(root:string,extra:Record<string,string>={}) {
   // Even if Spool is connected on the developer's machine, synthetic Slack
   // threads must never reach a workspace. Windows env names ignore case.
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toUpperCase()!=='SPOOL_SLACK_TOKEN'))
-  const child=spawn(bridge,[],{cwd:root,env:{...env,SPOOL_TEST_ENGINE:engine},stdio:['pipe','pipe','inherit']})
+  const child=spawn(bridge,[],{cwd:root,env:{...env,...extra,SPOOL_TEST_ENGINE:engine},stdio:['pipe','pipe','inherit']})
   const pending=new Map<number,Ticket>()
   let seq=0
   function rejectAll(err:Error){

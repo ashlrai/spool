@@ -143,9 +143,24 @@ def background(fn, *args):
     return future
 
 
+def trust():
+    """Verify every certificate, without SSLKEYLOGFILE."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    # Python from python.org comes to a Mac with no root certificates. Use the
+    # set that macOS itself maintains, so a fresh computer can connect.
+    if (
+        sys.platform == "darwin"
+        and not context.cert_store_stats()["x509_ca"]
+        and not ssl.get_default_verify_paths().capath
+    ):
+        context.load_verify_locations("/etc/ssl/cert.pem")
+    return context
+
+
 def public(host, path):
     # No ambient proxy, cookies, bearer token, user-supplied URL or redirects.
-    conn = http.client.HTTPSConnection(host, timeout=8, context=ssl.create_default_context())
+    conn = http.client.HTTPSConnection(host, timeout=8, context=trust())
     try:
         conn.request("GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
         response = conn.getresponse()
@@ -814,7 +829,7 @@ def fetch_package(source, output, deadline):
     if path.endswith(".tar.gz"):
         publisher = public(host, path + ".sha256").decode("ascii").strip()
         require(publisher == f"{expected}  agent-cli-package.tar.gz", "checksum_mismatch")
-    conn = http.client.HTTPSConnection(host, timeout=15, context=ssl.create_default_context())
+    conn = http.client.HTTPSConnection(host, timeout=15, context=trust())
     try:
         conn.request("GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
         response = conn.getresponse()

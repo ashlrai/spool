@@ -7,7 +7,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import slack_bus as bus
 
@@ -68,7 +68,8 @@ class SlackTests(unittest.TestCase):
                 req.getresponse.return_value.status = code
                 with self.assertRaises(bus.Hold):
                     bus.api(TOKEN, "auth.test", {})
-                http.assert_called_once_with("slack.com", 443, timeout=15)
+                http.assert_called_once_with("slack.com", 443, timeout=15, context=ANY)
+                self.assertTrue(http.call_args.kwargs["context"].check_hostname)
                 self.assertEqual(req.request.call_count, 1)
                 req.close.assert_called_once()
         with self.assertRaises(bus.Hold):

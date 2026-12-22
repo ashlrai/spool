@@ -18,18 +18,59 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+/// This person's own Spool folder, shared by every project. Private, like all
+/// that Spool writes.
+pub(crate) fn home() -> Result<PathBuf> {
+    use std::env::var_os;
+    let base = if let Some(dir) = var_os("XDG_CONFIG_HOME") {
+        PathBuf::from(dir)
+    } else if cfg!(windows) {
+        PathBuf::from(var_os("APPDATA").context("APPDATA is not set")?)
+    } else {
+        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(".config")
+    };
+    Ok(base.join("spool"))
+}
+
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let dir = path.parent().unwrap();
+    // One write. Straight to the file would be a system call per JSON token,
+    // which was once nine tenths of the time a run took.
+    let raw = serde_json::to_vec_pretty(value)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(&mut temp, value)?;
-    temp.as_file().sync_all()?;
+    std::io::Write::write_all(&mut temp, &raw)?;
+    sync_file(temp.as_file())?;
     let persisted = temp.persist(path)?;
     // Windows FlushFileBuffers requires a writable file handle. Flush again
     // after the temporary attribute has been removed and the file renamed.
     #[cfg(windows)]
-    persisted.sync_all()?;
+    sync_file(&persisted)?;
     drop(persisted);
     sync_directory(dir)
+}
+
+/// Only a power failure can lose what is not flushed yet. A development build
+/// does without, because its tests write thousands of records and cut no power.
+const DURABLE: bool = !cfg!(debug_assertions);
+
+/// Put a file on the drive ahead of whatever is written next. On macOS this
+/// does not wait for the drive to empty its own cache, which is slow. The
+/// `sync_directory` that must follow does that once, for everything before it.
+pub(crate) fn sync_file(file: &File) -> Result<()> {
+    if !DURABLE {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor stays open for the call, which has no pointer.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == 0 {
+            return Ok(());
+        }
+        // Not every file system has it.
+    }
+    file.sync_all()?;
+    Ok(())
 }
 
 /// Unix can fsync the containing directory after a rename or deletion.
@@ -37,7 +78,9 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 /// themselves and rely on the filesystem for directory metadata durability.
 pub(crate) fn sync_directory(_dir: &Path) -> Result<()> {
     #[cfg(unix)]
-    File::open(_dir)?.sync_all()?;
+    if DURABLE {
+        File::open(_dir)?.sync_all()?;
+    }
     Ok(())
 }
 
@@ -48,6 +91,14 @@ pub fn lock(path: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(path)?;
+    // A program being started holds a copy of every descriptor until it runs,
+    // so a lock another thread just released can look taken for a moment.
+    for _ in 0..40 {
+        if f.try_lock().is_ok() {
+            return Ok(f);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     f.try_lock()
         .context("busy, another coordinator holds the lock")?;
     Ok(f)
@@ -404,6 +455,18 @@ pub fn valid_stage(stage: &str) -> bool {
 }
 
 impl Record {
+    /// The agents on a call right now, for a job whose consumer is alive.
+    /// Nothing is recorded between a dispatch and its results, including those
+    /// of parallel reviewers, so an open call is always the last event.
+    pub(crate) fn open_call(&self) -> Option<Value> {
+        let call = self.events.last().filter(|e| e["event"] == "dispatch")?;
+        let detail = &call["detail"];
+        Some(json!({
+            "workers":detail["workers"], "role":detail["role"],
+            "step":detail["step"], "at":call["at"]
+        }))
+    }
+
     pub fn uncertain_stage(&self) -> Option<&str> {
         if !matches!(self.status.as_str(), "running" | "uncertain") {
             return None;

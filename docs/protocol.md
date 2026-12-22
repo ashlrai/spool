@@ -358,7 +358,7 @@ Exit zero and print one JSON object of at most 4,096 bytes on stdout.
 | `state` | Accepted `evidence` |
 | --- | --- |
 | `available` | `model_listed`, `worker_ready`, `cli_present`, `settings_present` |
-| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `settings_missing`, `workspace_invalid`, `placeholder` |
+| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `signed_out`, `settings_missing`, `workspace_invalid`, `placeholder` |
 | `unknown` | `inventory_unknown` |
 
 Optional `billing_class` must match the resource group's billing class.

@@ -10,18 +10,18 @@ export function IconButton({text,icon:Icon,run,active=false,busy=false,disabled=
     {busy?<LoaderCircle className="spin" size={17}/>:<Icon size={17}/>}
   </button>
 }
-export function WorkerMark({id,size=18}:{id:string;size?:number}){
+export function WorkerMark({id,size=22}:{id:string;size?:number}){
   return <Brand id={id} size={size}/>
 }
 export function ResourceName({id,children}:{id:string;children?:ReactNode}){
   const key=id==='google'?'gemini':id
-  return <span className="inlineName">{brandKey(key)&&<Brand id={key} size={16}/>}{children??id}</span>
+  return <span className="inlineName">{brandKey(key)&&<Brand id={key} size={20}/>}{children??id}</span>
 }
 export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
-  return id?<span className="inlineName"><WorkerMark id={id} size={15}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  return id?<span className="inlineName"><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
 }
 export function Dot({tone}:{tone:string}){return <i className={'dot '+tone} aria-hidden/>}
 export function Status({state}:{state:string}){

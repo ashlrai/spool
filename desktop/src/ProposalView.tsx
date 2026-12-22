@@ -205,7 +205,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
           return <div className="proposalRow" key={row.id}>
             <div className="tmTitle">
               <b title={row.id}>{row.id}</b>
-              <span className="tmIdentity">{mark?<Brand id={mark} size={14}/>:<Bot size={14}/>}<span>{row.agent}</span></span>
+              <span className="tmIdentity">{mark?<Brand id={mark} size={18}/>:<Bot size={14}/>}<span>{row.agent}</span></span>
             </div>
             <div className="tmTitle">
               <span className={'status '+(row.status==='verified'?'good':row.status==='failed'?'bad':row.status==='submitted'?'blue':'')}>

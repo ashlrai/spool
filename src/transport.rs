@@ -68,23 +68,34 @@ pub struct Output {
     pub stdout: Vec<u8>,
 }
 
+pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
+
+pub(crate) fn ssh(alias: &str) -> Vec<String> {
+    vec![
+        "ssh".into(),
+        "-T".into(),
+        "-oBatchMode=yes".into(),
+        "-oStrictHostKeyChecking=yes".into(),
+        "-oConnectTimeout=10".into(),
+        "-oForwardAgent=no".into(),
+        "--".into(),
+        alias.into(),
+    ]
+}
+
+/// A process that lives until Spool closes its input. The caller supervises it.
+pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
+    command(argv, &std::env::temp_dir(), pass_env)
+}
+
 /// A probe shares the exact route with dispatch. No mission bytes are
 /// accessible through this variant and its output limit is independent.
 pub fn worker(r: &crate::spec::Resource, request: Option<(&[u8], u64)>) -> Result<Output> {
     let mut argv = vec![];
     let mut env = r.env.clone();
     if let Some(alias) = &r.host {
-        argv = vec![
-            "ssh".into(),
-            "-T".into(),
-            "-oBatchMode=yes".into(),
-            "-oStrictHostKeyChecking=yes".into(),
-            "-oConnectTimeout=10".into(),
-            "-oForwardAgent=no".into(),
-            "--".into(),
-            alias.clone(),
-        ];
-        env = vec!["HOME".into(), "SSH_AUTH_SOCK".into()];
+        argv = ssh(alias);
+        env = SSH_ENV.map(String::from).to_vec();
     }
     argv.extend(crate::models::command(r)?);
     let (input, timeout_ms, limit) = match request {
@@ -129,7 +140,45 @@ pub fn invoke_git(
     run(cmd, input, timeout_ms, limit)
 }
 
-fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Result<Command> {
+/// Work in a real repository of the operator's, as Spool. Personal and system
+/// settings, hooks, signing and prompts stay out of it.
+pub(crate) fn project_command(repo: &Path, args: &[&str]) -> Result<Command> {
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut argv: Vec<String> = vec!["git".into()];
+    for setting in [
+        &format!("core.hooksPath={null}"),
+        "core.fsmonitor=false",
+        "commit.gpgsign=false",
+        "gc.auto=0",
+    ] {
+        argv.extend(["-c".into(), setting.into()]);
+    }
+    argv.extend(args.iter().map(|a| (*a).to_owned()));
+    let mut cmd = command(&argv, repo, &[])?;
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for who in ["AUTHOR", "COMMITTER"] {
+        cmd.env(format!("GIT_{who}_NAME"), "Spool")
+            .env(format!("GIT_{who}_EMAIL"), "spool@localhost");
+    }
+    Ok(cmd)
+}
+
+pub(crate) fn project_git(
+    repo: &Path,
+    args: &[&str],
+    input: &[u8],
+    index: Option<&Path>,
+) -> Result<Output> {
+    let mut cmd = project_command(repo, args)?;
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index);
+    }
+    run(cmd, input, 120_000, crate::spec::MAX)
+}
+
+pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Result<Command> {
     let program = argv
         .first()
         .filter(|s| !s.is_empty())
@@ -170,6 +219,8 @@ fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Result<Command> 
         } else {
             value
         };
+        // The operator's pool named it, so a key kept in the vault will do.
+        let value = value.or_else(|| crate::vault::variable(key).map(Into::into));
         if let Some(value) = value {
             command.env(key, value);
         }
@@ -177,8 +228,38 @@ fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Result<Command> 
     Ok(command)
 }
 
-pub(crate) fn run(command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
+pub(crate) fn run(
+    mut command: Command,
+    input: &[u8],
+    timeout_ms: u64,
+    limit: usize,
+) -> Result<Output> {
     ensure!(timeout_ms > 0, "command timeout must be positive");
+    // Set here, so no caller can forget a pipe or let a program's own errors,
+    // which may quote private input, reach a log.
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    supervise(command, input, timeout_ms, limit)
+}
+
+/// For the operator's own checks, whose output is theirs to read.
+pub(crate) fn run_logged(
+    mut command: Command,
+    timeout_ms: u64,
+    mut log: std::fs::File,
+) -> Result<bool> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(log.try_clone()?);
+    let out = supervise(command, &[], timeout_ms, 256 << 20)?;
+    std::io::Write::write_all(&mut log, &out.stdout)?;
+    Ok(out.success)
+}
+
+fn supervise(command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
     #[cfg(unix)]
     {
         unix::run(command, input, timeout_ms, limit)

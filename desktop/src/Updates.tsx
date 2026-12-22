@@ -4,6 +4,7 @@ import { absolute, elapsed, pretty, until } from './model'
 import { bytes, type StorageObservation } from './Storage'
 import type { Maintenance } from './types'
 import { CheckRow, Dot, Empty, Host, Mark, ResourceName, Spin } from './ui'
+import { Reader, WhatsNew } from './WhatsNew'
 import type { App } from './useSpool'
 import './Updates.css'
 
@@ -14,6 +15,7 @@ type Machine = {observed_at:number; platform:string; tools:Record<string,Tool>; 
 type Inventory = Machine|{scan_failed:true; previous?:Machine|null}|null
 type Policy = {
   hosts:string[]; tools:string[]; models:boolean; qualify:boolean; integrations:boolean; cleanup?:boolean
+  news?:boolean; news_readers?:string[]; improve?:{with:{mission:string}}
   spool_cli:boolean; spool_desktop:boolean; source:boolean; interval_hours:number
 }
 type Release = {
@@ -68,7 +70,7 @@ function prior(item:Inventory){return item?.scan_failed?item.previous:item}
 function hostName(host:string){return host==='local'?'This computer':host}
 function scopeSummary(p:Policy){
   return [p.tools.length?count(p.tools.length,'tool'):'',p.models?p.qualify?'Model checks':'Model catalog':'',
-    p.integrations?'Integrations':'',p.cleanup?'Cleanup':'',p.spool_desktop?'Spool CLI + Desktop':p.spool_cli?'Spool CLI':''].filter(Boolean).join(' · ')
+    p.news?p.improve?'Changelogs and improvements':p.news_readers?.length?'Changelog reading':'Changelogs':'',p.integrations?'Integrations':'',p.cleanup?'Cleanup':'',p.spool_desktop?'Spool CLI + Desktop':p.spool_cli?'Spool CLI':''].filter(Boolean).join(' · ')
 }
 function interval(hours:number){return hours===1?'Every hour':'Every '+hours+' hours'}
 
@@ -79,16 +81,16 @@ function draftFor(report:Report,allIn:boolean):Maintenance{
   const fleet=allIn&&hosts.length>1&&hosts.length===p?.hosts.length&&hosts.every(h=>p.hosts.includes(h))
   const spoolDesktop=report.source_supported&&!!p?.spool_desktop
   return {fleet,tools:p?.tools??[],intervalHours:p?.interval_hours??6,models:!!p?.models,qualify:allIn&&!!p?.qualify,
-    integrations:!!p?.integrations,cleanup:!!p?.cleanup,spoolCli:!!p?.spool_cli,spoolDesktop,source:spoolDesktop&&!!p?.source}
+    integrations:!!p?.integrations,cleanup:!!p?.cleanup,news:!!p?.news,newsReaders:p?.news_readers??[],keepImprove:!!p?.improve,spoolCli:!!p?.spool_cli,spoolDesktop,source:spoolDesktop&&!!p?.source}
 }
 
-function Editor({report,allIn,busy,cancel,save}:{report:Report;allIn:boolean;busy:boolean;cancel:()=>void;save:(p:Maintenance)=>void}){
+function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn:boolean;busy:boolean;cancel:()=>void;save:(p:Maintenance)=>void}){
   const [draft,set]=useState(()=>draftFor(report,allIn))
   const patch=(v:Partial<Maintenance>)=>set(prev=>({...prev,...v}))
   const hosts=hostsOf(report)
   const targets=draft.fleet?hosts:['local']
   const detected=report.tools.filter(id=>targets.some(h=>prior(report.machines[h])?.tools[id]?.current))
-  const enabled=draft.tools.length>0||draft.models||draft.integrations||draft.spoolCli||draft.cleanup
+  const enabled=draft.tools.length>0||draft.models||draft.integrations||draft.spoolCli||draft.cleanup||draft.news
   const differentHosts=report.policy&&(targets.length!==report.policy.hosts.length||targets.some(h=>!report.policy!.hosts.includes(h)))
   return <div className="upEditor">
     <div className="upSchedule">
@@ -105,6 +107,11 @@ function Editor({report,allIn,busy,cancel,save}:{report:Report;allIn:boolean;bus
           onChange={models=>patch({models,qualify:models&&draft.qualify})}/>
         <CheckRow title="Qualify new models" detail={allIn?'Run verified repairs using live provider capacity.':'Requires all-in access and the model catalog.'}
           disabled={!allIn||!draft.models} checked={draft.qualify} onChange={qualify=>patch({qualify})}/>
+        <CheckRow title="Changelogs" detail="Follow the official changelogs of the tools your workers use." checked={!!draft.news}
+          onChange={news=>patch({news,newsReaders:news?draft.newsReaders:[]})}/>
+        {draft.news&&<Reader app={app} value={draft.newsReaders??[]} set={newsReaders=>patch({newsReaders})}/>}
+        {!!draft.newsReaders?.length&&report.policy?.improve&&<CheckRow title="Queue improvements" detail={'Turn what Spool should adopt into tested jobs, one at a time, using '+report.policy.improve.with.mission.split(/[\\/]/).pop()+'.'}
+          checked={!!draft.keepImprove} onChange={keepImprove=>patch({keepImprove})}/>}
         <CheckRow title="Integrations" detail="Refresh connectors, plugins, MCP servers and SDKs."
           checked={draft.integrations} onChange={integrations=>patch({integrations})}/>
         <CheckRow title="Storage cleanup" detail="Remove expired Spool inventory caches and scratch files. Keep workspaces, models, logs and recovery data."
@@ -177,9 +184,10 @@ function Receipt({last}:{last:Last}){
 }
 
 type Administration=Data&{
+  app:App;
   allIn:boolean; busy:boolean; running:boolean; onSave:(p:Maintenance|null)=>void; onRun:()=>void
 }
-function Schedule({report,now,allIn,busy,running,onSave,onRun}:Administration){
+function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administration){
   const [view,set]=useState<'edit'|'revoke'|null>(null)
   const {policy:p,authorized,last,next_at:next}=report
   const active=authorized&&p
@@ -202,7 +210,7 @@ function Schedule({report,now,allIn,busy,running,onSave,onRun}:Administration){
     {active&&<p className="caption">Runs while Spool is open and the factory is idle.{p.qualify?' Model qualification uses live provider capacity.':''}{p.source?' Desktop builds use attested source.':''}</p>}
     {last?.retry&&<p className="upAttention">Part of the last run was unavailable. Spool schedules another attempt after 15 minutes.</p>}
     {last&&<Receipt last={last}/>}
-    {view==='edit'?<Editor report={report} allIn={allIn} busy={busy} cancel={close} save={onSave}/>:
+    {view==='edit'?<Editor app={app} report={report} allIn={allIn} busy={busy} cancel={close} save={onSave}/>:
      view==='revoke'?<div className="upFooter">
        <p>Remove this factory’s saved policy and stop future automatic maintenance?</p>
        <div className="upActions"><button className="btn" disabled={busy} onClick={close}>Cancel</button>
@@ -422,7 +430,7 @@ function Board({app}:Props){
   const locked=!!busy||running||app.pendingOp
   return <div className="view updatesView">
     <div className="intro">
-      <div><h1>Updates</h1><p>Manage software and maintenance for this factory.</p></div>
+      <div><h1>Updates</h1><p>What changed upstream, and what Spool keeps current for you.</p></div>
       <button className="btn" disabled={locked||mismatch} onClick={()=>void load('check')}>
         <RefreshCw className={busy==='check'?'spin':''} size={15}/>{busy==='check'?'Checking…':'Check for updates'}
       </button>
@@ -432,7 +440,8 @@ function Board({app}:Props){
      message&&<div className="upMessage" role="status">{message}</div>}
     {!report?!error&&<Spin text="Reading maintenance settings…"/>:
       <>
-        <Schedule key={report.policy_sha256??'none'} report={report} now={app.now} allIn={!!session?.access.allIn} busy={locked||mismatch||!!error}
+        <WhatsNew app={app} locked={locked||mismatch}/>
+        <Schedule app={app} key={report.policy_sha256??'none'} report={report} now={app.now} allIn={!!session?.access.allIn} busy={locked||mismatch||!!error}
           running={running} onSave={p=>void app.configureMaintenance(p)} onRun={()=>void load('run')}/>
         <SpoolReleases report={report} now={app.now}/>
         <ToolInventory report={report} now={app.now}/>

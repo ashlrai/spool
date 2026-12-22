@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, ListTodo, Play, Search, Settings2 } from 'lucide-react'
-import { absolute, currentJobs, elapsed, formatNum, jobName, meterName, otherCapabilities, pretty, recent, shortId, targetLabel, targetReady, time, views, workerName } from './model'
+import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, otherCapabilities, pretty, recent, shortId, targetLabel, targetReady, time, views, workerName } from './model'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { CheckRow, Detail, Empty, Host, Kbd, Modal, Spin, State, Status, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
+import { PhoneAccess } from './Phone'
+import { NoteBar, NoteList, takesNotes, useNotes } from './Notes'
 import type { App } from './useSpool'
 import type { Case, Challenge, Details, Job, Page, Sheet, Trace } from './types'
 
@@ -53,6 +55,7 @@ function TraceRows({events}:{events:Trace[]}){
   return <div className="events">{[...events].reverse().map(e=><details key={e.seq}>
     <summary><ChevronRight size={13}/><time title={absolute(e.at)}>{time(e.at)}</time><b>{pretty(e.event)}</b>
       {Array.isArray(e.detail.workers)&&<WorkerNames ids={e.detail.workers}/>}
+      {Array.isArray(e.detail.notes)&&<span className="brandText">With {e.detail.notes.length===1?'your note':e.detail.notes.length+' notes'}</span>}
       {typeof e.detail.passed==='boolean'&&<span className={e.detail.passed?'good':'bad'}>{e.detail.passed?'Passed':'Failed'}</span>}
       {typeof e.detail.elapsed_ms==='number'&&<span>{(e.detail.elapsed_ms/1000).toFixed(1)}s</span>}
     </summary>
@@ -66,13 +69,15 @@ function JobSheet({app,job:j,diff}:{app:App;job:Job;diff:boolean}){
   const [trace,setTrace]=useState<Trace[]>()
   const [patch,setPatch]=useState<string>()
   const [failure,setFailure]=useState('')
-  const loaded=tab==='details'?!!details:tab==='trace'?!!trace:!!patch
+  const {notes,failure:noteFailure,setNotes}=useNotes(app,j)
+  const loaded=tab==='notes'||(tab==='details'?!!details:tab==='trace'?!!trace:!!patch)
   const call=app.call
   useEffect(()=>{
     let alive=true
     let timer: ReturnType<typeof setTimeout>
     async function get(){
       setFailure('')
+      if(tab==='notes')return
       try{
         if(tab==='details'){
           const d=await call<Details>({op:'describe',id:j.id});if(alive)setDetails(d)
@@ -94,16 +99,20 @@ function JobSheet({app,job:j,diff}:{app:App;job:Job;diff:boolean}){
   const community=details?.family==='community-pace'||j.id.startsWith('community-')
   return <Modal app={app} title={jobName(j.id)} wide>
     <div className="body">
-      <div className="jobMeta"><Status state={j.status}/><WorkerLabel id={j.writer}/><span>{j.units} units</span><span>{j.handoffs} handoffs</span></div>
+      <div className="jobMeta"><Status state={j.status}/>
+        {j.calling?<><WorkerNames ids={j.calling.workers}/><span>{j.calling.role==='reader'?'reviewing':'writing'}, attempt {j.calling.step}, {duration(app.now-j.calling.at)}</span></>:
+          <WorkerLabel id={j.writer}/>}
+        <span>{j.units} {j.units===1?'unit':'units'}</span>{j.handoffs>0&&<span>{j.handoffs} {j.handoffs===1?'handoff':'handoffs'}</span>}</div>
       <div className="segmented">
         <button aria-pressed={tab==='details'} onClick={()=>setTab('details')}>Mission</button>
+        {(takesNotes(j)||!!j.notes)&&<button aria-pressed={tab==='notes'} onClick={()=>setTab('notes')}>Notes{!!j.notes&&<span>{j.notes}</span>}</button>}
         <button disabled={!j.binding} aria-pressed={tab==='trace'} onClick={()=>setTab('trace')}>Trace</button>
         {j.status==='verified'&&<button aria-pressed={tab==='diff'} onClick={()=>setTab('diff')}><FileDiff size={14}/>Patch</button>}
       </div>
-      {j.pending&&<div className="hint">This job has an outstanding reservation. Confirm that the worker stopped before manual settlement.</div>}
+      {j.pending&&j.status!=='running'&&<div className="hint">This job has an outstanding reservation. Confirm that the worker stopped before manual settlement.</div>}
       {j.reason&&<p className="hint">{pretty(j.reason)}</p>}
       {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading receipt…"/>:
-      tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceRows events={trace!}/>:details&&<>
+      tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceRows events={trace!}/>:details&&<>
         <p className="statement">{details.goal}</p>
         <Detail label="Job ID"><code>{j.id}</code></Detail>
         <Detail label="Family">{details.family}</Detail>
@@ -116,6 +125,7 @@ function JobSheet({app,job:j,diff}:{app:App;job:Job;diff:boolean}){
         <Detail label="Pool revision"><code>{j.pool_sha256}</code></Detail>
       </>}
     </div>
+    {takesNotes(j)&&!community&&<NoteBar app={app} job={j} notes={notes} sent={n=>{setNotes(n);setTab('notes')}}/>}
     <div className="modalActions">
       {j.status==='verified'&&community&&<button className="btn" onClick={()=>app.perform(async()=>{
         const item=await call<Case>({op:'export',id:j.id});app.open({type:'case',item,job:j.id})
@@ -197,6 +207,7 @@ function CommandMenu({app}:{app:App}){
   const actions=Object.entries(views).map(([page,name],i)=>({name,key:i<10?String((i+1)%10):'',run:()=>app.navigate(page as Page)}))
   const list=[...actions,{name:'New job',key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
     {name:'Settings',key:',',run:()=>app.open({type:'access'})},
+    {name:'Phone access',key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
     {name:'Refresh usage and probes',key:'R',run:()=>{app.close();void app.pull(true)}},
     {name:'Message the leader',key:'L',run:()=>{app.close();app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}},
     ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id)+' · '+id,key:'',run:()=>app.open({type:'agent',id})})),
@@ -213,7 +224,7 @@ function CommandMenu({app}:{app:App}){
           }
         }}/></label>
       <div className="commands">{list.map((item,i)=><button type="button" key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
-        {'worker' in item?<WorkerMark id={String(item.worker)} size={16}/>:item.name==='Settings'?<Settings2 size={15}/>:item.key?<ArrowRight size={15}/>:<ListTodo size={15}/>}<span>{item.name}</span>
+        {'worker' in item?<WorkerMark id={String(item.worker)} size={20}/>:item.name==='Settings'?<Settings2 size={15}/>:item.key?<ArrowRight size={15}/>:<ListTodo size={15}/>}<span>{item.name}</span>
         {item.key&&<Kbd command>{item.key}</Kbd>}</button>)}</div>
       {!list.length&&<Empty title="No matches" body="Try a worker name or job ID."/>}
     </div>
@@ -225,6 +236,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'factory':return <NewFactory app={app} starter={sheet.starter}/>
     case 'access':return <Settings app={app}/>
     case 'route':return <LeaderOrder app={app}/>
+    case 'phone':return <PhoneAccess app={app}/>
     case 'add':return <AddJob app={app}/>
     case 'setup':return <SetupGuide app={app} setup={sheet.setup}/>
     case 'work':return <WorkControls app={app}/>

@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -202,6 +203,21 @@ def inventory(usage):
     return info
 
 
+def trust():
+    """Verify every certificate, without SSLKEYLOGFILE."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    # Python from python.org comes to a Mac with no root certificates. Use the
+    # set that macOS itself maintains, so a fresh computer can connect.
+    if (
+        sys.platform == "darwin"
+        and not context.cert_store_stats()["x509_ca"]
+        and not ssl.get_default_verify_paths().capath
+    ):
+        context.load_verify_locations("/etc/ssl/cert.pem")
+    return context
+
+
 def exchange(host, path, body=None):
     require(host in (BUILD, GITHUB) and path.startswith("/") and not path.startswith("//"))
     headers = {"Accept": "application/json", "User-Agent": "Spool-Grok/1"}
@@ -217,7 +233,7 @@ def exchange(host, path, body=None):
         headers["Content-Type"] = "application/json"
 
     def send():
-        conn = http.client.HTTPSConnection(host, timeout=12)
+        conn = http.client.HTTPSConnection(host, timeout=12, context=trust())
         try:
             conn.request(
                 "GET" if body is None else "POST",

@@ -89,7 +89,10 @@ export function targetReady(s:Snapshot,w:Worker){
     o.checked_at<=s.as_of&&s.as_of<=now&&now-o.checked_at<30
 }
 export function workerState(s:Snapshot,id:string,w:Worker){
-  const active=currentJobs(s).find(j=>j.status==='running'&&(j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id)))
+  // An open call names its agents. Between calls, while checks run, the job
+  // still belongs to its last writer, or to the one its route starts with.
+  const active=currentJobs(s).find(j=>j.status==='running'&&(j.calling?j.calling.workers.includes(id):
+    j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id)))
   if(active)return 'Working'
   if(w.blocked?.includes('no free slots'))return 'Busy'
   if(w.blocked?.includes('requires --allow'))return 'Restricted'
@@ -116,4 +119,4 @@ export function nextStatus(s:Snapshot){
   const q=s.queue
   return q.stopping?'Draining':q.paused?'Paused':q.consumer_active?(q.counts.running?'Working':'Listening'):'Idle'
 }
-export const views = { overview:'Overview', queue:'Work queue', agents:'Agents', usage:'Usage', changes:'Changes', analytics:'Analytics', compute:'Compute', models:'Models', integrations:'Connections', updates:'Updates', community:'Contribute' } as const
+export const views = { overview:'Overview', live:'Live', queue:'Work queue', agents:'Agents', usage:'Usage', changes:'Changes', analytics:'Analytics', compute:'Compute', models:'Models', integrations:'Connections', updates:'Updates', community:'Contribute' } as const

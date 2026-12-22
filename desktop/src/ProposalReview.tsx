@@ -82,7 +82,7 @@ export function Transfer({packet:p}:{packet:Packet}){
     <p>Save the packet as a new JSON file or copy it to a trusted agent. It includes file contents.
       Ask for one JSON response with full replacement text for changed writable paths.</p>
     <details><summary>Response format</summary><pre>{JSON.stringify(response,null,2)}</pre></details>
-    <h3><Brand id="mcp" size={16}/>Proposal-only MCP client</h3>
+    <h3><Brand id="mcp" size={20}/>Proposal-only MCP client</h3>
     <p>This configuration limits the client to this request and its response. The team inbox stays separate.
       Run under the same OS user, replacing POOL_PATH with this pool’s path. Add the configuration to a trusted client. Refresh proposals after submission.</p>
     <pre>spool --pool "POOL_PATH" mcp --config --agent {p.agent} --proposal {p.id} --contribute</pre>

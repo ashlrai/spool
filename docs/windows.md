@@ -1,8 +1,10 @@
 # Spool on Windows
 
-For Windows x64, [verify the standalone CLI or desktop installer](releases.md#choose-a-download).
-Try the verified CLI from its download directory with
-`& .\spool-v0.1.4-x86_64-pc-windows-msvc.exe community demo`.
+For Windows x64 or Arm64, [verify the standalone CLI or desktop installer](releases.md#choose-a-download).
+Match **Settings → System → About → System type** to the release asset.
+Try the verified CLI from its download directory. For example, with v0.1.5
+on x64 run `& .\spool-v0.1.5-x86_64-pc-windows-msvc.exe community demo`.
+On Arm64 replace `x86_64` with `aarch64`.
 If Windows blocks an unsigned package, keep protections enabled and
 build locally from a reviewed checkout.
 
@@ -68,12 +70,11 @@ Use `--out PATH` to choose another fresh directory.
 
 The [verification workflow](../.github/workflows/ci.yml) runs Windows process
 supervision, file handling, PowerShell and adapter tests. The desktop jobs
-build a Windows NSIS installer, a macOS application archive and a Linux
-Debian package. Each job extracts its own package and exercises the bundled
-CLI. Linux also runs the desktop interface tests in Chromium.
+build native packages for x64 and Arm64 across Windows, macOS and Linux.
+Each job extracts its own package, checks both executables, exercises the
+bundled and standalone CLIs and looks for a visible app window. The x64
+Ubuntu job also runs the desktop interface tests in Chromium.
 
-The downloadable files are short-lived CI builds. Compare the SHA-256 of the
-inner package with its adjacent checksum to detect accidental corruption.
-These checks establish package contents and CLI behavior. Code signing,
-installation on a user's machine and access to live accounts need separate
-verification.
+Workflow artifacts expire. Use [verified releases](releases.md) for
+distribution. A passing startup check leaves installation on a user's
+machine, publisher approval and access to live accounts untested.

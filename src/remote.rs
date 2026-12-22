@@ -1,0 +1,1188 @@
+//! Watch and steer a factory from a phone.
+//!
+//! The server listens on this computer only. A private network that the
+//! operator already trusts, such as Tailscale, carries it to the phone. Each
+//! phone pairs once with a short-lived code and can be revoked at any time.
+//! What a phone may do is a fixed list. It never sets permissions, spending or
+//! commands: a shift it starts uses the flags given to `spool remote serve`.
+mod chat;
+mod http;
+
+use crate::{
+    Permissions, activity, overview, queue,
+    spec::{self, Pool, identifier},
+    store::{lock, now, save},
+    transport,
+};
+use anyhow::{Context, Result, bail, ensure};
+use http::{Reply, Request};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{BufRead, BufReader, IsTerminal, Read, Write},
+    net::{Ipv4Addr, TcpListener},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const PORT: u16 = 8470;
+const MAX_DEVICES: usize = 16;
+const MAX_CONNECTIONS: usize = 32;
+const PAIR_SECONDS: u64 = 600;
+const PAIR_ATTEMPTS: u8 = 5;
+// No 0, 1, I, L, O or U. A code may be typed from a screen.
+const ALPHABET: &[u8; 30] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
+const FRESH: Duration = Duration::from_millis(900);
+
+#[derive(clap::Subcommand)]
+pub enum Action {
+    /// Serve the phone page on this computer until stopped.
+    Serve(Serve),
+    /// Create a one-time code and link for one phone.
+    Pair {
+        /// The private https address your phone uses. Tailscale's is found for you.
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long, default_value_t = PORT)]
+        port: u16,
+    },
+    /// Let your own Tailscale devices reach the phone page. Nothing is public.
+    Connect {
+        /// Take the page off the private network again.
+        #[arg(long)]
+        off: bool,
+        #[arg(long, default_value_t = PORT)]
+        port: u16,
+    },
+    /// Reach the leader from Telegram, Discord, Slack or email.
+    Chat {
+        #[command(subcommand)]
+        command: chat::Action,
+    },
+    /// List paired phones and linked chats.
+    Devices,
+    /// Remove a phone. It loses access at once.
+    Revoke {
+        #[arg(required_unless_present = "all")]
+        id: Option<String>,
+        #[arg(long, conflicts_with = "id")]
+        all: bool,
+    },
+}
+
+#[derive(clap::Args)]
+pub struct Serve {
+    #[arg(long, default_value_t = PORT)]
+    port: u16,
+    /// Let a paired phone start a shift with the permissions given here.
+    #[arg(long)]
+    start: bool,
+    /// Concurrent jobs in a shift started from a phone.
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=16))]
+    jobs: u8,
+    /// Longest shift a phone may start.
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u8).range(1..=24))]
+    max_hours: u8,
+    /// Let a paired phone message the leader. Workers in order of preference.
+    #[arg(long, value_delimiter = ',', value_name = "WORKERS")]
+    leader: Vec<String>,
+    /// Confirm each return after exhaustion in the same subscription period.
+    #[arg(long, requires = "all_in", value_name = "ID")]
+    rolling_return: Vec<String>,
+    /// Stop when stdin closes, for a parent that starts this server.
+    #[arg(long, hide = true)]
+    attached: bool,
+    /// Stand-in for the chat adapter, for tests.
+    #[arg(long, hide = true)]
+    chat_adapter: Option<PathBuf>,
+    #[command(flatten)]
+    permissions: Permissions,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Device {
+    id: String,
+    name: String,
+    /// Who paired this: the private network's name for them, or a chat
+    /// service and the ID it verified.
+    login: Option<String>,
+    /// Where a linked chat gets its replies. A phone has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat: Option<String>,
+    /// A linked chat that asked for answers only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    muted: bool,
+    token_sha256: String,
+    paired_at: u64,
+    seen_at: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pairing {
+    code_sha256: String,
+    expires_at: u64,
+    attempts: u8,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Book {
+    version: u8,
+    /// The only outside name the server answers to.
+    host: Option<String>,
+    pairing: Option<Pairing>,
+    devices: Vec<Device>,
+}
+
+fn load(state: &Path) -> Result<Book> {
+    let path = state.join("remote.json");
+    if !path.try_exists()? {
+        return Ok(Book {
+            version: 1,
+            ..Default::default()
+        });
+    }
+    let book: Book = spec::read(&path)?;
+    ensure!(book.version == 1, "unsupported remote record");
+    Ok(book)
+}
+
+fn edit<T>(state: &Path, f: impl FnOnce(&mut Book) -> Result<T>) -> Result<T> {
+    fs::create_dir_all(state)?;
+    // A phone and a terminal can edit at once. Each holds this for a moment.
+    let end = Instant::now() + Duration::from_secs(2);
+    let _lock = loop {
+        match lock(&state.join("remote.lock")) {
+            Ok(held) => break held,
+            Err(err) if Instant::now() >= end => return Err(err),
+            Err(_) => thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    let mut book = load(state)?;
+    let result = f(&mut book)?;
+    save(&state.join("remote.json"), &book)?;
+    Ok(result)
+}
+
+fn digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn secret() -> Result<String> {
+    let mut raw = [0u8; 32];
+    getrandom::fill(&mut raw).map_err(|_| anyhow::anyhow!("no secure random source"))?;
+    Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn code() -> Result<String> {
+    let mut code = String::new();
+    while code.len() < 8 {
+        let mut raw = [0u8; 16];
+        getrandom::fill(&mut raw).map_err(|_| anyhow::anyhow!("no secure random source"))?;
+        // 240 is a multiple of 30, so every letter stays equally likely.
+        for b in raw.into_iter().filter(|b| *b < 240) {
+            if code.len() < 8 {
+                code.push(ALPHABET[usize::from(b) % ALPHABET.len()].into());
+            }
+        }
+    }
+    Ok(code)
+}
+
+/// Accept the code however it was typed.
+fn tidy(code: &str) -> String {
+    code.chars()
+        .filter(|c| !matches!(c, ' ' | '-'))
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// `https://name[:port]` as the Host header would carry it.
+fn outside(url: &str) -> Result<String> {
+    let host = url
+        .strip_prefix("https://")
+        .context("the phone address must start with https://")?
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    ensure!(
+        !host.is_empty()
+            && host.len() <= 253
+            && host.contains('.')
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':')),
+        "use only the address, such as https://mac.example.ts.net"
+    );
+    Ok(host)
+}
+
+/// A name on somebody's private Tailscale network, on any port.
+fn on_tailnet(host: &str) -> bool {
+    let name = host.split_once(':').map_or(host, |(name, _)| name);
+    name.trim_end_matches('.').ends_with(".ts.net")
+}
+
+const TAILSCALE: [&str; 2] = [
+    "tailscale",
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+];
+
+/// The first installed program that answers, with its answer.
+fn tailscale(args: &[&str]) -> Option<(&'static str, Value)> {
+    TAILSCALE.into_iter().find_map(|program| {
+        let mut command = Command::new(program);
+        command.args(args);
+        let out = transport::run(command, b"", 5_000, 4 << 20).ok()?;
+        Some((program, transport::object(&out.stdout)?))
+    })
+}
+
+fn private_name() -> Option<String> {
+    let (_, found) = tailscale(&["status", "--json"])?;
+    let name = found["Self"]["DNSName"].as_str()?;
+    outside(&format!("https://{}", name.trim_end_matches('.'))).ok()
+}
+
+/// What Tailscale does with the bare private address, if anything.
+struct Front {
+    program: &'static str,
+    proxy: Option<String>,
+    public: bool,
+}
+
+impl Front {
+    fn leads_to(&self, port: u16) -> bool {
+        self.proxy.as_ref().is_some_and(|proxy| {
+            let proxy = proxy.trim_end_matches('/');
+            proxy == format!("http://127.0.0.1:{port}")
+                || proxy == format!("http://localhost:{port}")
+        })
+    }
+}
+
+fn front(host: &str) -> Option<Front> {
+    let (program, config) = tailscale(&["serve", "status", "--json"])?;
+    let key = format!("{host}:443");
+    let named = |map: &Value| {
+        let map = map.as_object()?;
+        map.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+            .map(|(_, v)| v.clone())
+    };
+    let root = named(&config["Web"]).map(|web| web["Handlers"]["/"].clone());
+    Some(Front {
+        program,
+        proxy: root
+            .filter(|root| !root.is_null())
+            .map(|root| root["Proxy"].as_str().unwrap_or("other").to_owned()),
+        public: named(&config["AllowFunnel"]) == Some(json!(true)),
+    })
+}
+
+/// Run a serve change, but stop at once if Tailscale asks for its one-time
+/// approval, which only the network's owner can give on Tailscale's own page.
+fn change(program: &str, args: &[&str]) -> Result<Option<String>> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("could not run Tailscale")?;
+    let stdout = child.stdout.take().context("missing Tailscale output")?;
+    let (send, lines) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout.take(64 * 1024))
+            .lines()
+            .map_while(Result::ok)
+        {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let end = Instant::now() + Duration::from_secs(20);
+    let approve = loop {
+        match lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                let line = line.trim();
+                if line.starts_with("https://login.tailscale.com/")
+                    && line.len() <= 512
+                    && line.bytes().all(|b| b.is_ascii_graphic())
+                {
+                    break Some(line.to_owned());
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("Tailscale did not answer. Open it and try again");
+            }
+        }
+    };
+    if approve.is_some() {
+        // It may be waiting for the approval. Asking again later is free.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(approve);
+    }
+    ensure!(
+        child.wait()?.success(),
+        "Tailscale refused the change. Open it and check that you are signed in"
+    );
+    Ok(None)
+}
+
+fn connect(off: bool, port: u16) -> Result<Value> {
+    let host = private_name().context("Start Tailscale and sign in first")?;
+    let before = front(&host).context("Start Tailscale and sign in first")?;
+    let mine = before.leads_to(port);
+    let mut approve = None;
+    if off {
+        if mine {
+            // Only this one address. Anything else served here is not ours.
+            change(
+                before.program,
+                &["serve", "--https=443", "--set-path=/", "off"],
+            )?;
+        }
+    } else {
+        ensure!(
+            !before.public,
+            "Tailscale Funnel makes https://{host} public. Turn Funnel off for it first"
+        );
+        // Serving over it would silently replace whatever the operator put there.
+        ensure!(
+            mine || before.proxy.is_none(),
+            "Tailscale already serves something else at https://{host}"
+        );
+        if !mine {
+            let port = port.to_string();
+            approve = change(before.program, &["serve", "--bg", &port])?;
+        }
+    }
+    let connected = front(&host).is_some_and(|f| f.leads_to(port));
+    ensure!(
+        connected != off || approve.is_some(),
+        "Tailscale did not keep the change"
+    );
+    Ok(json!({"version":1, "address":format!("https://{host}"),
+        "connected":connected, "approve":approve}))
+}
+
+/// Open one short-lived code. A new code replaces the last one, so only one
+/// can ever be open.
+fn invite(state: &Path, host: Option<&String>) -> Result<(String, u64)> {
+    let code = code()?;
+    let expires_at = now() + PAIR_SECONDS;
+    edit(state, |book| {
+        ensure!(
+            book.devices.len() < MAX_DEVICES,
+            "remove a phone or chat before adding another"
+        );
+        if let Some(host) = host {
+            book.host = Some(host.clone());
+        }
+        book.pairing = Some(Pairing {
+            code_sha256: digest(&code),
+            expires_at,
+            attempts: PAIR_ATTEMPTS,
+        });
+        Ok(())
+    })?;
+    Ok((code, expires_at))
+}
+
+fn spaced(code: &str) -> String {
+    format!("{}-{}", &code[..4], &code[4..])
+}
+
+fn picture(link: &str) -> Result<Vec<String>> {
+    let qr = qrcodegen::QrCode::encode_text(link, qrcodegen::QrCodeEcc::Medium)
+        .map_err(|_| anyhow::anyhow!("address too long for a QR code"))?;
+    Ok((0..qr.size())
+        .map(|y| {
+            (0..qr.size())
+                .map(|x| if qr.get_module(x, y) { '1' } else { '0' })
+                .collect()
+        })
+        .collect())
+}
+
+fn pair(state: &Path, url: Option<&str>, port: u16) -> Result<Value> {
+    let saved = load(state)?.host;
+    let host = match url {
+        Some(url) => outside(url)?,
+        None => private_name()
+            .or(saved)
+            .context("No private address found. Start Tailscale, or pass your own with --url")?,
+    };
+    let (code, expires_at) = invite(state, Some(&host))?;
+    // The code follows '#', which browsers never send to a server or a proxy.
+    let link = format!("https://{host}/#pair={code}");
+    let rows = picture(&link)?;
+    let private = on_tailnet(&host);
+    let reachable = private.then(|| front(&host).is_some_and(|f| f.leads_to(port)));
+    if std::io::stderr().is_terminal() {
+        eprintln!("{}\n{link}", blocks(&rows));
+    }
+    Ok(json!({
+        "version":1, "link":link, "address":format!("https://{host}"),
+        "code":spaced(&code), "expires_at":expires_at, "qr":rows,
+        "serving":serving(state), "reachable":reachable,
+        // Changing the operator's network is theirs to do, once.
+        "connect":(reachable == Some(false)).then(|| if port == PORT {
+            "spool remote connect".to_owned()
+        } else {
+            format!("spool remote connect --port {port}")
+        }),
+    }))
+}
+
+/// Two QR rows per line of text, dark on light whatever the terminal's theme.
+fn blocks(rows: &[String]) -> String {
+    let width = rows.len() + 4;
+    let dark = |x: usize, y: usize| {
+        x >= 2
+            && y >= 2
+            && rows
+                .get(y - 2)
+                .and_then(|row| row.as_bytes().get(x - 2))
+                .is_some_and(|b| *b == b'1')
+    };
+    (0..width)
+        .step_by(2)
+        .map(|y| {
+            let line: String = (0..width)
+                .map(|x| match (dark(x, y), dark(x, y + 1)) {
+                    (true, true) => '█',
+                    (true, false) => '▀',
+                    (false, true) => '▄',
+                    _ => ' ',
+                })
+                .collect();
+            format!("\x1b[30;107m{line}\x1b[0m\n")
+        })
+        .collect()
+}
+
+fn serving(state: &Path) -> bool {
+    fs::File::open(state.join("remote-serve.lock"))
+        .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+
+fn devices(state: &Path) -> Result<Value> {
+    let book = load(state)?;
+    let rows: Vec<_> = book
+        .devices
+        .iter()
+        .map(|d| {
+            json!({"id":d.id, "name":d.name, "login":d.login, "chat":d.chat.is_some(),
+                "paired_at":d.paired_at, "seen_at":d.seen_at})
+        })
+        .collect();
+    let pairing = book.pairing.filter(|p| p.expires_at > now());
+    Ok(json!({
+        "version":1, "serving":serving(state), "devices":rows,
+        "address":book.host.map(|h| format!("https://{h}")),
+        "pairing_expires_at":pairing.map(|p| p.expires_at),
+    }))
+}
+
+pub fn run(action: Action, state: &Path, pool: &Path) -> Result<Value> {
+    match action {
+        Action::Serve(options) => serve(options, state, pool),
+        Action::Pair { url, port } => pair(state, url.as_deref(), port),
+        Action::Connect { off, port } => connect(off, port),
+        Action::Chat { command } => chat::run(command, state),
+        Action::Devices => devices(state),
+        Action::Revoke { id, all } => {
+            edit(state, |book| {
+                let before = book.devices.len();
+                book.devices.retain(|d| !all && id.as_ref() != Some(&d.id));
+                ensure!(all || book.devices.len() < before, "no phone has that ID");
+                if all {
+                    // An unused code would let the next phone in.
+                    book.pairing = None;
+                }
+                Ok(())
+            })?;
+            devices(state)
+        }
+    }
+}
+
+struct Question {
+    id: String,
+    message: String,
+    at: u64,
+}
+
+struct Server {
+    options: Serve,
+    state: PathBuf,
+    pool: PathBuf,
+    cache: Mutex<Option<(Instant, Vec<u8>)>>,
+    shift: Mutex<Option<Child>>,
+    asking: Mutex<Option<Question>>,
+    open: AtomicUsize,
+}
+
+struct Slot(Arc<Server>);
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
+    let config: Pool = spec::read(pool)?;
+    config.validate()?;
+    for id in &options.leader {
+        ensure!(config.resources.contains_key(id), "unknown worker {id}");
+    }
+    fs::create_dir_all(state)?;
+    let _one = lock(&state.join("remote-serve.lock")).context("already serving this factory")?;
+    // Loopback only. Reaching it from anywhere else takes a private network
+    // that the operator set up themself.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port))
+        .with_context(|| format!("port {} is in use", options.port))?;
+    let port = listener.local_addr()?.port();
+    let attached = options.attached;
+    let server = Arc::new(Server {
+        options: Serve { port, ..options },
+        state: state.to_owned(),
+        pool: pool.canonicalize()?,
+        cache: Mutex::new(None),
+        shift: Mutex::new(None),
+        asking: Mutex::new(None),
+        open: AtomicUsize::new(0),
+    });
+    println!(
+        "{}",
+        json!({"version":1, "event":"listening", "address":format!("http://127.0.0.1:{port}")})
+    );
+    std::io::stdout().flush()?;
+    chat::watch(&server);
+    if attached {
+        thread::spawn(|| {
+            let mut rest = Vec::new();
+            let _ = std::io::stdin().read_to_end(&mut rest);
+            // Every write is atomic, so there is nothing to finish. A shift
+            // started here is its own process and ends on its own schedule.
+            std::process::exit(0);
+        });
+    }
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let slot = Slot(server.clone());
+        if server.open.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
+            // This is the thread that accepts everyone, so it never waits for
+            // one slow reader. A reply this short fits an empty buffer.
+            let _ = stream.set_nonblocking(true);
+            http::write(&mut stream, &fail(503, "Too many connections"));
+            continue;
+        }
+        thread::spawn(move || {
+            let reply = match http::read(&mut stream) {
+                Ok(request) => slot.0.handle(&request),
+                Err(Some(status)) => fail(status, "Request refused"),
+                Err(None) => return,
+            };
+            http::write(&mut stream, &reply);
+        });
+    }
+    Ok(Value::Null)
+}
+
+fn fail(status: u16, message: &str) -> Reply {
+    Reply {
+        status,
+        kind: "application/json",
+        body: json!({"error":message}).to_string().into_bytes(),
+    }
+}
+fn good(value: &Value) -> Reply {
+    Reply {
+        status: 200,
+        kind: "application/json",
+        body: value.to_string().into_bytes(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairBody {
+    code: String,
+    name: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteBody {
+    id: String,
+    text: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueBody {
+    action: String,
+    id: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartBody {
+    hours: u8,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LeaderBody {
+    message: String,
+}
+
+fn body<T: serde::de::DeserializeOwned>(request: &Request) -> Result<T> {
+    transport::object(&request.body).context("Invalid request")
+}
+
+impl Server {
+    fn handle(&self, request: &Request) -> Reply {
+        let book = match load(&self.state) {
+            Ok(book) => book,
+            Err(_) => return fail(503, "Spool’s phone record is unreadable"),
+        };
+        if let Err(reply) = self.admit(request, &book) {
+            return reply;
+        }
+        if !request.post
+            && let Some(reply) = asset(&request.path)
+        {
+            return reply;
+        }
+        if request.post && request.path == "/api/pair" {
+            return match self.join(request) {
+                Ok(value) => good(&value),
+                Err(err) => fail(403, &err.to_string()),
+            };
+        }
+        let Some(device) = known(request, &book) else {
+            return fail(401, "Pair this phone again");
+        };
+        let _ = self.seen(&device);
+        let result = match (request.post, request.path.as_str()) {
+            (false, "/api/state") => {
+                return self.snapshot().map_or_else(
+                    |err| fail(503, &short(&err)),
+                    |body| Reply {
+                        status: 200,
+                        kind: "application/json",
+                        body,
+                    },
+                );
+            }
+            (false, "/api/leader") => self.leader(),
+            (false, path) => match path.strip_prefix("/api/jobs/") {
+                Some(id) => self.job(id),
+                None => return fail(404, "Not found"),
+            },
+            (true, "/api/note") => {
+                body(request).and_then(|NoteBody { id, text }| self.note(id, text, &device))
+            }
+            (true, "/api/queue") => body(request)
+                .and_then(|QueueBody { action, id }| self.control(&action, id, &device)),
+            (true, "/api/start") => {
+                body(request).and_then(|StartBody { hours }| self.start(hours, &device))
+            }
+            (true, "/api/leader") => body(request)
+                .and_then(|LeaderBody { message }| Ok(json!({"id":self.ask(message, &device)?}))),
+            (true, "/api/leave") => edit(&self.state, |book| {
+                book.devices.retain(|d| d.id != device.id);
+                Ok(json!({"left":true}))
+            }),
+            _ => return fail(404, "Not found"),
+        };
+        if request.post {
+            // The next read should show what this one changed.
+            *self.cache.lock().expect("remote cache") = None;
+        }
+        result.map_or_else(|err| fail(409, &short(&err)), |value| good(&value))
+    }
+
+    /// Refuse other websites, renamed hosts and public tunnels before reading
+    /// anything else.
+    fn admit(&self, request: &Request, book: &Book) -> std::result::Result<(), Reply> {
+        let port = self.options.port;
+        let local = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+        let scheme = if local.contains(&request.host) {
+            if request.forwarded || request.login.is_some() {
+                return Err(fail(403, "Unexpected proxy"));
+            }
+            "http"
+        } else if book.host.as_ref() == Some(&request.host) {
+            // Tailscale names the caller inside the network, and never does
+            // for its public Funnel. No name means the internet.
+            if on_tailnet(&request.host) && request.login.is_none() {
+                return Err(fail(403, "Open Spool from your private network"));
+            }
+            "https"
+        } else {
+            return Err(fail(403, "Unknown address"));
+        };
+        match &request.origin {
+            Some(origin) if *origin != format!("{scheme}://{}", request.host) => {
+                Err(fail(403, "Another website cannot use Spool"))
+            }
+            None if request.post => Err(fail(403, "Missing origin")),
+            _ => Ok(()),
+        }
+    }
+
+    fn join(&self, request: &Request) -> Result<Value> {
+        let PairBody { code, name } = body(request)?;
+        let name = name.trim();
+        ensure!(
+            !name.is_empty() && name.len() <= 60 && !name.chars().any(char::is_control),
+            "Give this phone a short name"
+        );
+        let (token, device) = self.accept(&code, name, request.login.clone(), None)?;
+        Ok(json!({"token":token, "id":device.id}))
+    }
+
+    /// Trade a code for lasting access. The only way in, for phones and chats.
+    fn accept(
+        &self,
+        code: &str,
+        name: &str,
+        login: Option<String>,
+        chat: Option<String>,
+    ) -> Result<(String, Device)> {
+        let token = secret()?;
+        let device = Device {
+            id: secret()?[..12].to_owned(),
+            name: name.into(),
+            login,
+            chat,
+            muted: false,
+            token_sha256: digest(&token),
+            paired_at: now(),
+            seen_at: now(),
+        };
+        let joined = edit(&self.state, |book| {
+            let Some(open) = &mut book.pairing else {
+                return Ok(false);
+            };
+            if open.expires_at <= now() || open.attempts == 0 {
+                book.pairing = None;
+                return Ok(false);
+            }
+            if digest(&tidy(code)) != open.code_sha256 {
+                // Saved before the reply, so guesses cannot be raced.
+                open.attempts -= 1;
+                return Ok(false);
+            }
+            ensure!(
+                book.devices.len() < MAX_DEVICES,
+                "Too many phones and chats"
+            );
+            book.pairing = None;
+            book.devices.push(device.clone());
+            Ok(true)
+        })?;
+        ensure!(joined, "That code is wrong or no longer valid");
+        self.log(&device.id, "paired", None);
+        Ok((token, device))
+    }
+
+    fn seen(&self, device: &Device) -> Result<()> {
+        let at = now();
+        if at < device.seen_at + 60 {
+            return Ok(());
+        }
+        edit(&self.state, |book| {
+            if let Some(d) = book.devices.iter_mut().find(|d| d.id == device.id) {
+                d.seen_at = at;
+            }
+            Ok(())
+        })
+    }
+
+    /// What was done and by which phone. Never what was written.
+    fn log(&self, device: &str, action: &str, job: Option<&str>) {
+        let row = json!({"at":now(), "device":device, "action":action, "job":job});
+        if let Ok(mut file) = fs::File::options()
+            .create(true)
+            .append(true)
+            .open(self.state.join("remote.log"))
+        {
+            let _ = writeln!(file, "{row}");
+        }
+    }
+
+    fn queue(&self, command: queue::Command) -> Result<Value> {
+        queue::run(command, &self.state, &self.pool)
+    }
+
+    fn snapshot(&self) -> Result<Vec<u8>> {
+        // Several phones, or one that polls quickly, share a reading.
+        let mut cache = self.cache.lock().expect("remote cache");
+        if let Some((at, body)) = &*cache
+            && at.elapsed() < FRESH
+        {
+            return Ok(body.clone());
+        }
+        let body = self.collect()?.to_string().into_bytes();
+        *cache = Some((Instant::now(), body.clone()));
+        Ok(body)
+    }
+
+    /// Chosen field by field, so a new private field cannot reach the phone
+    /// just because the engine started reporting it.
+    fn collect(&self) -> Result<Value> {
+        let pool: Pool = spec::read(&self.pool)?;
+        pool.validate()?;
+        let report = overview::run(&pool, &self.state, overview::Options::offline())?;
+        let live = activity::run(&self.state, &activity::Options { minutes: 60 })?;
+        let queue = &report["queue"];
+        let pick = |row: &Value, keys: &[&str]| -> Value {
+            keys.iter()
+                .filter(|k| !row[**k].is_null())
+                .map(|k| ((*k).to_owned(), row[*k].clone()))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        };
+        let mut jobs: Vec<_> = queue["jobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|j| j["pool_sha256"] == report["pool_sha256"])
+            .map(|j| {
+                pick(
+                    j,
+                    &[
+                        "id",
+                        "status",
+                        "reason",
+                        "writer",
+                        "calling",
+                        "notes",
+                        "units",
+                        "handoffs",
+                        "updated_at",
+                    ],
+                )
+            })
+            .collect();
+        jobs.sort_by_key(|j| {
+            (
+                j["status"] != "running",
+                std::cmp::Reverse(j["updated_at"].as_u64()),
+            )
+        });
+        jobs.truncate(60);
+        let allowances: serde_json::Map<_, _> = report["windows"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(id, w)| {
+                let keys = [
+                    "kind",
+                    "limit",
+                    "used",
+                    "remaining",
+                    "observed_at",
+                    "observed_remaining_bps",
+                    "reset_at",
+                    "expires_at",
+                    "expired",
+                    "valid_until",
+                ];
+                let mut row = pick(w, &keys);
+                row["failed"] = json!(!w["error"].is_null());
+                (id.clone(), row)
+            })
+            .collect();
+        let name = self
+            .pool
+            .parent()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy());
+        Ok(json!({
+            "version":1, "as_of":report["as_of"], "name":name,
+            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake"]),
+            "jobs":jobs, "allowances":allowances, "runs":live["runs"],
+            "workers":report["workers"].as_object().map_or(0, serde_json::Map::len),
+            "can":{
+                "start":self.options.start.then(|| json!({"max_hours":self.options.max_hours})),
+                "leader":!self.options.leader.is_empty()
+            }
+        }))
+    }
+
+    fn job(&self, id: &str) -> Result<Value> {
+        identifier(id)?;
+        let about = self.queue(queue::Command::Describe { id: id.into() })?;
+        let notes = self.queue(queue::Command::Notes { id: id.into() })?;
+        Ok(json!({"id":id, "goal":about["goal"], "files":about["files"], "notes":notes}))
+    }
+
+    fn note(&self, id: String, text: String, device: &Device) -> Result<Value> {
+        identifier(&id)?;
+        self.log(&device.id, "note", Some(&id));
+        self.queue(queue::Command::Note {
+            id,
+            text: Some(text),
+        })
+    }
+
+    fn control(&self, action: &str, id: Option<String>, device: &Device) -> Result<Value> {
+        let job = || -> Result<String> {
+            let id = id.clone().context("Choose a job")?;
+            identifier(&id)?;
+            Ok(id)
+        };
+        let command = match action {
+            "pause" => queue::Command::Pause,
+            "resume" => queue::Command::Resume,
+            "checkpoint" => queue::Command::Stop { checkpoint: true },
+            "cancel" => queue::Command::Cancel { id: job()? },
+            "retry" => queue::Command::Retry { id: job()? },
+            _ => bail!("Unknown action"),
+        };
+        self.log(&device.id, action, id.as_deref());
+        self.queue(command)?;
+        Ok(json!({"done":action}))
+    }
+
+    /// This program again, for work that outlives a request.
+    fn spool(&self, args: &[&str]) -> Result<Command> {
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .current_dir(self.pool.parent().context("pool folder")?)
+            .arg("--pool")
+            .arg(&self.pool)
+            .args(args);
+        Ok(command)
+    }
+
+    /// Exactly the permissions the operator gave this server.
+    fn permit(&self, command: &mut Command) {
+        let p = &self.options.permissions;
+        if p.live {
+            command.arg("--live");
+        }
+        if p.all_in {
+            command.arg("--all-in");
+        }
+        if !p.allow.is_empty() {
+            command.args(["--allow", &p.allow.join(",")]);
+        }
+        for id in &self.options.rolling_return {
+            command.args(["--rolling-return", id]);
+        }
+    }
+
+    fn start(&self, hours: u8, device: &Device) -> Result<Value> {
+        ensure!(
+            self.options.start,
+            "Starting work from away is turned off on your computer"
+        );
+        ensure!(hours <= self.options.max_hours, "That shift is too long");
+        let mut shift = self.shift.lock().expect("remote shift");
+        let busy = || -> Result<bool> {
+            let status = self.queue(queue::Command::Status { id: None })?;
+            Ok(status["consumer_active"] == true)
+        };
+        ensure!(!busy()?, "The queue is already running");
+        let (jobs, seconds) = (
+            self.options.jobs.to_string(),
+            (u32::from(hours) * 3600).to_string(),
+        );
+        let mut command = self.spool(&[
+            "queue",
+            "work",
+            "--jobs",
+            &jobs,
+            "--for-seconds",
+            &seconds,
+            "--learn",
+        ])?;
+        self.permit(&mut command);
+        let log = self.state.join("remote-shift.log");
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&log)?)
+            .spawn()?;
+        self.log(&device.id, "start", None);
+        // Say so now if it cannot run. A short queue may already be finished.
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end && !busy()? {
+            if let Some(status) = child.try_wait()? {
+                if status.success() {
+                    break;
+                }
+                let said = fs::read_to_string(&log).unwrap_or_default();
+                let line = said.lines().find(|l| !l.trim().is_empty());
+                bail!("{}", line.unwrap_or("The shift could not start"));
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        // Collect an earlier shift, and keep this one so it can be collected.
+        if let Some(mut old) = shift.replace(child) {
+            let _ = old.try_wait();
+        }
+        Ok(json!({"started":true}))
+    }
+
+    fn turns(&self) -> Result<Value> {
+        let command = self.spool(&["lead", "--history", "--include-text", "--limit", "20"])?;
+        let out = transport::run(command, b"", 10_000, 4 << 20)?;
+        let report: Value = transport::object(&out.stdout).context("Leader history unavailable")?;
+        Ok(report["turns"].clone())
+    }
+
+    fn leader(&self) -> Result<Value> {
+        ensure!(
+            !self.options.leader.is_empty(),
+            "Messaging the leader from away is turned off on your computer"
+        );
+        let asking = self
+            .asking
+            .lock()
+            .expect("remote leader")
+            .as_ref()
+            .map(|q| json!({"id":q.id, "message":q.message, "at":q.at}));
+        Ok(json!({"turns":self.turns()?, "asking":asking}))
+    }
+
+    fn ask(&self, message: String, device: &Device) -> Result<String> {
+        ensure!(
+            !self.options.leader.is_empty(),
+            "Messaging the leader from away is turned off on your computer"
+        );
+        ensure!(
+            !message.trim().is_empty() && message.len() <= 8192,
+            "Write a message of up to 8,192 bytes"
+        );
+        let earlier = self.turns()?;
+        let id = format!("lead-{}", &secret()?[..24]);
+        {
+            let mut asking = self.asking.lock().expect("remote leader");
+            ensure!(asking.is_none(), "The leader is still answering");
+            *asking = Some(Question {
+                id: id.clone(),
+                message: message.clone(),
+                at: now(),
+            });
+        }
+        self.log(&device.id, "leader", None);
+        let result = self.answer(&id, &message, &earlier);
+        *self.asking.lock().expect("remote leader") = None;
+        result?;
+        Ok(id)
+    }
+
+    fn answer(&self, id: &str, message: &str, earlier: &Value) -> Result<()> {
+        // The last few checked answers give a follow-up its meaning.
+        let mut history = Vec::new();
+        let mut size = 0;
+        for turn in earlier.as_array().into_iter().flatten() {
+            let (Some(asked), Some(answer)) = (turn["message"].as_str(), turn["answer"].as_str())
+            else {
+                continue;
+            };
+            // A focused answer may quote a message meant only for that turn.
+            if turn["status"] != "verified" || !turn["focus"].is_null() {
+                continue;
+            }
+            size += asked.len() + answer.len();
+            if history.len() == 8 || size > 40_000 {
+                break;
+            }
+            history.push(json!({"role":"assistant", "text":answer}));
+            history.push(json!({"role":"user", "text":asked}));
+        }
+        history.reverse();
+        let input = json!({"version":1, "message":message, "history":history}).to_string();
+        let workers = self.options.leader.join(",");
+        let mut command = self.spool(&["lead", "--id", id, "--resource", &workers])?;
+        self.permit(&mut command);
+        let out = transport::run(command, input.as_bytes(), 30 * 60_000, 4 << 20)?;
+        // Details stay in the private receipt on the computer.
+        ensure!(out.success, "The leader could not answer");
+        Ok(())
+    }
+}
+
+fn known(request: &Request, book: &Book) -> Option<Device> {
+    let token = digest(request.bearer.as_ref()?);
+    book.devices
+        .iter()
+        // A token copied to someone else's phone fails on the second check.
+        .find(|d| d.token_sha256 == token && d.login == request.login)
+        .cloned()
+}
+
+/// The top of an error, without the chain that can name private paths.
+fn short(err: &anyhow::Error) -> String {
+    err.to_string().chars().take(300).collect()
+}
+
+const SVG: &str = "image/svg+xml";
+
+/// The desktop app's marks. Their sources and terms are in NOTICE.txt there.
+fn brand(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "anthropic.svg" => include_bytes!("../desktop/public/brands/anthropic.svg"),
+        "antigravity.svg" => include_bytes!("../desktop/public/brands/antigravity.svg"),
+        "claude.svg" => include_bytes!("../desktop/public/brands/claude.svg"),
+        "codex.svg" => include_bytes!("../desktop/public/brands/codex.svg"),
+        "devin.svg" => include_bytes!("../desktop/public/brands/devin.svg"),
+        "gemini.svg" => include_bytes!("../desktop/public/brands/gemini.svg"),
+        "grok.svg" => include_bytes!("../desktop/public/brands/grok.svg"),
+        "ollama.svg" => include_bytes!("../desktop/public/brands/ollama.svg"),
+        "openai.svg" => include_bytes!("../desktop/public/brands/openai.svg"),
+        "qwen.svg" => include_bytes!("../desktop/public/brands/qwen.svg"),
+        "zai.svg" => include_bytes!("../desktop/public/brands/zai.svg"),
+        _ => return None,
+    })
+}
+
+fn asset(path: &str) -> Option<Reply> {
+    let (kind, body): (_, &[u8]) = match path {
+        "/" => (
+            "text/html; charset=utf-8",
+            include_bytes!("remote/page/index.html"),
+        ),
+        "/app.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("remote/page/app.js"),
+        ),
+        "/app.css" => (
+            "text/css; charset=utf-8",
+            include_bytes!("remote/page/app.css"),
+        ),
+        "/spool.svg" => (SVG, include_bytes!("../brand/spool-mark.svg")),
+        "/icon.png" => ("image/png", include_bytes!("../brand/spool-app-icon.png")),
+        "/app.webmanifest" => (
+            "application/manifest+json",
+            include_bytes!("remote/page/app.webmanifest"),
+        ),
+        _ => (SVG, brand(path.strip_prefix("/brands/")?)?),
+    };
+    Some(Reply {
+        status: 200,
+        kind,
+        body: body.into(),
+    })
+}

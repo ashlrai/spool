@@ -1,0 +1,1089 @@
+//! Reach a factory from a private chat. A linked chat is a paired device like
+//! any phone: the same one-time code, the same fixed permissions, the same
+//! way to remove it. The adapter only moves text. Everything a message can do
+//! is decided here.
+use super::{
+    Device, Pairing, Server, digest, edit, invite, load, now, picture, secret, short, spaced, tidy,
+};
+use crate::{spec, store::save, transport::PYTHON};
+use anyhow::{Context, Result, bail, ensure};
+use clap::ValueEnum;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::{BufRead, BufReader, IsTerminal, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const ADAPTER: &str = include_str!("../../adapters/chat.py");
+/// Acting late can be worse than not acting. "Run 8h" sent last night to a
+/// computer that was off must not start anything this morning.
+const FRESH: u64 = 600;
+const LOOK: Duration = Duration::from_secs(2);
+const RETRY: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Service {
+    Telegram,
+    Discord,
+    Slack,
+    Email,
+}
+
+impl Service {
+    const ALL: [Self; 4] = [Self::Telegram, Self::Discord, Self::Slack, Self::Email];
+    fn id(self) -> &'static str {
+        match self {
+            Self::Telegram => "telegram",
+            Self::Discord => "discord",
+            Self::Slack => "slack",
+            Self::Email => "email",
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            Self::Telegram => "Telegram",
+            Self::Discord => "Discord",
+            Self::Slack => "Slack",
+            Self::Email => "Email",
+        }
+    }
+    fn file(self, state: &Path, kind: &str) -> PathBuf {
+        state.join("chat").join(format!("{}.{kind}", self.id()))
+    }
+}
+
+#[derive(clap::Subcommand)]
+pub enum Action {
+    /// Connect a bot or mailbox that you own. Reads its token from stdin.
+    Add(Add),
+    /// Make a one-time code that links your own chat.
+    Link { service: Service },
+    /// Show connected services and linked chats. Never prints a token.
+    List,
+    /// Disconnect a service, forget its token and unlink its chats.
+    Remove { service: Service },
+}
+
+#[derive(clap::Args)]
+pub struct Add {
+    service: Service,
+    /// Your user ID in Discord or Slack, or your own email address.
+    #[arg(long, required_if_eq_any([("service", "discord"), ("service", "slack"), ("service", "email")]))]
+    person: Option<String>,
+    /// Incoming mail server, if Spool does not know your provider.
+    #[arg(long, requires = "smtp")]
+    imap: Option<String>,
+    #[arg(long, requires = "imap")]
+    smtp: Option<String>,
+    #[arg(long, hide = true)]
+    chat_adapter: Option<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    version: u8,
+    service: Service,
+    secret: String,
+    person: Option<String>,
+    /// Makes a mailbox's address for Spool impossible to guess.
+    tag: String,
+    imap: Option<String>,
+    smtp: Option<String>,
+    name: String,
+    link: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
+enum Event {
+    Ready {
+        name: String,
+        link: String,
+        chat: Option<String>,
+    },
+    Invite {
+        link: String,
+    },
+    Trouble {
+        state: String,
+    },
+    Message(Message),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    id: String,
+    sender: String,
+    chat: String,
+    at: u64,
+    text: String,
+    cursor: String,
+}
+
+/// The adapter's own words are a closed list. Nothing a service says gets here.
+fn explain(state: &str) -> &'static str {
+    match state {
+        "bad_secret" => "The token or password was not accepted",
+        "bad_person" => "That user ID or address is not right",
+        "missing_scope" => "The app is missing a permission. Install it again from Spool’s link",
+        "cannot_reach_you" => "The bot cannot message you yet. Add it to a server you are in",
+        "used_elsewhere" => "Another program is using this bot",
+        "blocked" => "You blocked this bot",
+        "unknown_mail_server" => "Add your provider’s mail servers with --imap and --smtp",
+        "slow_down" => "The service asked Spool to slow down",
+        "offline" => "The service cannot be reached",
+        "refused" | "unexpected_reply" => "The service refused the request",
+        _ => "The adapter stopped",
+    }
+}
+
+/// Start the adapter. Its code and its secrets both travel over stdin, so
+/// neither appears in a process list or an environment.
+fn launch(adapter: Option<&Path>, setup: &Value) -> Result<Child> {
+    let code = match adapter {
+        Some(path) => fs::read_to_string(path)?,
+        None => ADAPTER.to_owned(),
+    };
+    let boot =
+        "import sys; exec(compile(sys.stdin.read(int(sys.stdin.readline())), 'chat', 'exec'))";
+    let mut command = Command::new(PYTHON);
+    command
+        .args(["-I", "-S", "-B", "-X", "utf8", "-c", boot])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // Python's own search path and nothing else, not even a token meant for
+    // another part of Spool.
+    for key in ["PATH", "SystemRoot", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let mut child = command
+        .spawn()
+        .context("Python 3 is needed for chat apps")?;
+    let mut input = child.stdin.take().context("missing adapter input")?;
+    input.write_all(format!("{}\n{code}{setup}\n", code.chars().count()).as_bytes())?;
+    input.flush()?;
+    child.stdin = Some(input);
+    Ok(child)
+}
+
+fn setup(settings: &Settings, cursor: Option<String>, check: bool) -> Value {
+    json!({"service":settings.service, "secret":settings.secret, "person":settings.person,
+        "tag":settings.tag, "imap":settings.imap, "smtp":settings.smtp,
+        "cursor":cursor, "check":check})
+}
+
+fn hidden(service: Service) -> Result<String> {
+    let secret = crate::vault::hidden(if service == Service::Email {
+        "app password"
+    } else {
+        "bot token"
+    })?;
+    ensure!(
+        (8..=2048).contains(&secret.len()) && !secret.chars().any(char::is_control),
+        "expected one token on stdin"
+    );
+    Ok(secret)
+}
+
+fn add(add: Add, state: &Path) -> Result<Value> {
+    let service = add.service;
+    let mut settings = Settings {
+        version: 1,
+        service,
+        secret: hidden(service)?,
+        person: add.person,
+        tag: secret()?[..12].to_owned(),
+        imap: add.imap,
+        smtp: add.smtp,
+        name: String::new(),
+        link: String::new(),
+    };
+    // Try it before keeping it, so a typing error shows up now.
+    let mut child = launch(add.chat_adapter.as_deref(), &setup(&settings, None, true))?;
+    let output = child.stdout.take().context("missing adapter output")?;
+    let (send, lines) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(output.take(64 * 1024))
+            .lines()
+            .map_while(Result::ok)
+        {
+            let _ = send.send(line);
+        }
+    });
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut open = None;
+    let result = loop {
+        let Ok(line) = lines.recv_timeout(end.saturating_duration_since(Instant::now())) else {
+            break Err("offline".to_owned());
+        };
+        match serde_json::from_str(&line) {
+            Ok(Event::Ready { name, link, .. }) => break Ok((name, link)),
+            Ok(Event::Invite { link }) => open = Some(link),
+            Ok(Event::Trouble { state }) => break Err(state),
+            _ => break Err("unexpected_reply".to_owned()),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    match result {
+        Ok((name, link)) => (settings.name, settings.link) = (name, link),
+        // The token works, but the bot shares no server with its owner yet.
+        // Keep it, so that only the invitation is left to do.
+        Err(state) if state == "cannot_reach_you" && open.is_some() => {
+            settings.link = open.clone().unwrap_or_default();
+        }
+        Err(state) => bail!("{}", explain(&state)),
+    }
+    fs::create_dir_all(state.join("chat"))?;
+    let _ = fs::remove_file(service.file(state, "cursor"));
+    let _ = fs::remove_file(service.file(state, "state"));
+    // The same private file mode as every other record here.
+    save(&service.file(state, "json"), &settings)?;
+    let mut report = link(service, state)?;
+    report["invite"] = json!(open);
+    Ok(report)
+}
+
+fn settings(service: Service, state: &Path) -> Result<Option<Settings>> {
+    let path = service.file(state, "json");
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    Ok(Some(spec::read(&path)?))
+}
+
+fn link(service: Service, state: &Path) -> Result<Value> {
+    let settings = settings(service, state)?.context("connect this service first")?;
+    let (code, expires_at) = invite(state, None)?;
+    // Telegram and mail can carry the code themselves, so it is one tap.
+    let link = match service {
+        Service::Telegram => format!("{}?start={code}", settings.link),
+        Service::Email => format!("{}&body={code}", settings.link),
+        _ => settings.link,
+    };
+    let rows = picture(&link)?;
+    if std::io::stderr().is_terminal() {
+        eprintln!("{}\n{link}\nCode: {}", super::blocks(&rows), spaced(&code));
+    }
+    Ok(
+        json!({"version":1, "service":service, "name":settings.name, "link":link,
+        "code":spaced(&code), "expires_at":expires_at, "qr":rows, "serving":super::serving(state)}),
+    )
+}
+
+fn list(state: &Path) -> Result<Value> {
+    let book = load(state)?;
+    let serving = super::serving(state);
+    let mut rows = Vec::new();
+    for service in Service::ALL {
+        let Some(settings) = settings(service, state)? else {
+            continue;
+        };
+        let live: Value = fs::read(service.file(state, "state"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or(Value::Null);
+        let status = if serving {
+            live["state"].as_str().unwrap_or("starting")
+        } else {
+            "off"
+        };
+        let mine = format!("{}:", service.id());
+        let linked: Vec<_> = book
+            .devices
+            .iter()
+            .filter(|d| d.login.as_ref().is_some_and(|l| l.starts_with(&mine)))
+            .map(|d| json!({"id":d.id, "paired_at":d.paired_at, "seen_at":d.seen_at, "muted":d.muted}))
+            .collect();
+        rows.push(json!({"service":service, "name":settings.name, "link":settings.link,
+            "state":status, "problem":live["problem"].as_str().filter(|_| serving), "linked":linked}));
+    }
+    Ok(json!({"version":1, "serving":serving, "services":rows}))
+}
+
+pub(super) fn run(action: Action, state: &Path) -> Result<Value> {
+    match action {
+        Action::Add(options) => add(options, state),
+        Action::Link { service } => link(service, state),
+        Action::List => list(state),
+        Action::Remove { service } => {
+            for kind in ["json", "cursor", "state"] {
+                match fs::remove_file(service.file(state, kind)) {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(err.into());
+                    }
+                    _ => {}
+                }
+            }
+            let mine = format!("{}:", service.id());
+            edit(state, |book| {
+                book.devices
+                    .retain(|d| !d.login.as_ref().is_some_and(|l| l.starts_with(&mine)));
+                Ok(())
+            })?;
+            list(state)
+        }
+    }
+}
+
+/// One running adapter.
+struct Line {
+    service: Service,
+    input: Mutex<Option<ChildStdin>>,
+    ended: AtomicBool,
+}
+
+impl Line {
+    fn write(&self, row: &Value) {
+        if let Some(input) = &mut *self.input.lock().expect("chat line") {
+            let _ = writeln!(input, "{row}").and_then(|()| input.flush());
+        }
+    }
+    fn send(&self, chat: &str, text: &str, reply: &str) {
+        self.write(&json!({"chat":chat, "text":text, "reply":reply}));
+    }
+    /// The adapter finishes what it was given, then leaves.
+    fn hang_up(&self) {
+        self.input.lock().expect("chat line").take();
+    }
+}
+
+type Lines = Arc<Mutex<BTreeMap<Service, Arc<Line>>>>;
+
+/// Follow the connected services for as long as the server runs, so one can
+/// be added or removed without starting over.
+pub(super) fn watch(server: &Arc<Server>) {
+    let lines = Lines::default();
+    let (weak, shared) = (Arc::downgrade(server), lines.clone());
+    thread::spawn(move || supervise(&weak, &shared));
+    let weak = Arc::downgrade(server);
+    thread::spawn(move || herald(&weak, &lines));
+}
+
+fn supervise(server: &Weak<Server>, lines: &Lines) {
+    let mut known: BTreeMap<Service, (String, Instant)> = BTreeMap::new();
+    while let Some(server) = server.upgrade() {
+        for service in Service::ALL {
+            let raw = fs::read_to_string(service.file(&server.state, "json")).ok();
+            let print = raw.as_deref().map(digest);
+            let mut open = lines.lock().expect("chat lines");
+            let old = known.get(&service);
+            let same = old.map(|(p, _)| p) == print.as_ref();
+            let live = open
+                .get(&service)
+                .is_some_and(|l| !l.ended.load(Ordering::Acquire));
+            if same && (print.is_none() || live) {
+                continue;
+            }
+            // A line that failed waits its turn. New settings start at once.
+            if same && old.is_some_and(|(_, at)| at.elapsed() < RETRY) {
+                continue;
+            }
+            if let Some(line) = open.remove(&service) {
+                line.hang_up();
+            }
+            known.remove(&service);
+            let (Some(raw), Some(print)) = (raw, print) else {
+                continue;
+            };
+            known.insert(service, (print, Instant::now()));
+            let started = serde_json::from_str::<Settings>(&raw)
+                .map_err(anyhow::Error::from)
+                .and_then(|settings| connect(&server, &settings));
+            match started {
+                Ok(line) => {
+                    open.insert(service, line);
+                }
+                Err(_) => server.chat_state(service, "stopped"),
+            }
+        }
+        drop(server);
+        thread::sleep(LOOK);
+    }
+}
+
+fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
+    let service = settings.service;
+    let cursor = fs::read_to_string(service.file(&server.state, "cursor")).ok();
+    let mut child = launch(
+        server.options.chat_adapter.as_deref(),
+        &setup(settings, cursor, false),
+    )?;
+    let output = child.stdout.take().context("missing adapter output")?;
+    let line = Arc::new(Line {
+        service,
+        input: Mutex::new(child.stdin.take()),
+        ended: AtomicBool::new(false),
+    });
+    server.chat_state(service, "starting");
+    let (server, mine) = (Arc::downgrade(server), line.clone());
+    thread::spawn(move || {
+        let mut strangers = HashSet::new();
+        for row in BufReader::new(output).lines().map_while(Result::ok) {
+            let (Some(server), Ok(event)) = (server.upgrade(), serde_json::from_str(&row)) else {
+                continue;
+            };
+            match event {
+                Event::Ready { name, link, chat } => {
+                    server.chat_state(service, "ready");
+                    server.chat_named(service, name, link);
+                    if let Some(chat) = chat {
+                        server.greet(&mine, &chat);
+                    }
+                }
+                Event::Trouble { state } => server.chat_state(service, &state),
+                Event::Invite { .. } => {}
+                Event::Message(message) => server.hear(&mine, message, &mut strangers),
+            }
+        }
+        mine.ended.store(true, Ordering::Release);
+        let _ = child.kill();
+        let _ = child.wait();
+    });
+    Ok(line)
+}
+
+#[derive(Debug, PartialEq)]
+enum Order {
+    Help,
+    Status,
+    Usage,
+    News,
+    Jobs,
+    Run(u8),
+    Control(&'static str),
+    Job(&'static str, String),
+    Note(String, String),
+    Mute(bool),
+    Unlink,
+    Ask,
+}
+
+/// Only a message that is exactly a command acts as one. Anything longer or
+/// looser is a question for the leader, who can suggest but never act.
+fn order(text: &str) -> Order {
+    let first = text.trim().lines().next().unwrap_or_default().trim();
+    let bare = first
+        .strip_prefix('/')
+        .unwrap_or(first)
+        .trim_end_matches(['.', '!', '?']);
+    let lower = bare.to_ascii_lowercase();
+    let words: Vec<_> = lower.split_whitespace().collect();
+    // IDs keep the case they were written in.
+    let written: Vec<_> = bare.split_whitespace().collect();
+    match words[..] {
+        ["help" | "commands"] => Order::Help,
+        // Telegram sends this by itself when a chat opens.
+        ["start"] if first.starts_with('/') => Order::Help,
+        ["status"] => Order::Status,
+        ["usage" | "limits"] => Order::Usage,
+        ["news"] => Order::News,
+        ["jobs" | "queue"] => Order::Jobs,
+        ["run" | "start"] => Order::Run(0),
+        ["run" | "start", hours] | ["run" | "start", hours, "h" | "hour" | "hours"] => {
+            let digits = hours.strip_suffix('h').unwrap_or(hours);
+            digits
+                .parse()
+                .ok()
+                .filter(|h| *h > 0)
+                .map_or(Order::Ask, Order::Run)
+        }
+        ["pause"] => Order::Control("pause"),
+        ["resume"] => Order::Control("resume"),
+        ["stop"] => Order::Control("checkpoint"),
+        ["cancel", _] => Order::Job("cancel", written[1].into()),
+        ["retry", _] => Order::Job("retry", written[1].into()),
+        ["note", _, _, ..] => {
+            // The note keeps its own spacing and every later line.
+            let rest = text.trim().trim_start_matches('/')[4..].trim_start();
+            let (id, note) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            Order::Note(id.into(), note.trim().into())
+        }
+        ["mute"] => Order::Mute(true),
+        ["unmute"] => Order::Mute(false),
+        ["unlink"] => Order::Unlink,
+        _ => Order::Ask,
+    }
+}
+
+/// A pairing code, however a person or a link wrote it.
+fn offered(text: &str) -> Option<String> {
+    let first = text.trim().lines().next()?.trim();
+    let first = first.strip_prefix("/start").unwrap_or(first);
+    let code = tidy(first);
+    (code.len() == 8 && code.bytes().all(|b| super::ALPHABET.contains(&b))).then_some(code)
+}
+
+fn plural(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+fn span(seconds: u64) -> String {
+    match seconds {
+        86_400.. => format!("{}d {}h", seconds / 86_400, seconds % 86_400 / 3600),
+        3600.. => format!("{}h {}m", seconds / 3600, seconds % 3600 / 60),
+        _ => format!("{}m", seconds.div_ceil(60).max(1)),
+    }
+}
+
+fn count(state: &Value, name: &str) -> usize {
+    state["queue"]["counts"][name].as_u64().unwrap_or(0) as usize
+}
+
+/// Results in the order a person wants them.
+fn totals(verified: usize, trouble: usize, waiting: usize) -> String {
+    let mut parts = vec![plural(verified, "verified change")];
+    if trouble > 0 {
+        parts.push(format!("{trouble} need a look"));
+    }
+    if waiting > 0 {
+        parts.push(format!("{waiting} waiting"));
+    }
+    parts.join(", ")
+}
+
+fn status_text(state: &Value) -> String {
+    let open: Vec<_> = state["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|run| {
+            run["calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| c["outcome"] == "working")
+                .map(|c| {
+                    format!(
+                        "{} on {}, {}",
+                        c["worker"].as_str().unwrap_or("An agent"),
+                        run["job"].as_str().unwrap_or("a job"),
+                        span(now().saturating_sub(c["start"].as_u64().unwrap_or_else(now)))
+                    )
+                })
+        })
+        .collect();
+    let queue = &state["queue"];
+    let mut text = if !open.is_empty() {
+        format!(
+            "{} working\n{}",
+            plural(open.len(), "agent"),
+            open.join("\n")
+        )
+    } else if queue["consumer_active"] == true {
+        "Between jobs".to_owned()
+    } else {
+        "Nothing is running".to_owned()
+    };
+    if queue["paused"] == true {
+        text += "\nThe queue is paused. Send “resume” to continue";
+    } else if queue["stopping"] == true {
+        text += "\nStopping after the current step";
+    }
+    let trouble = ["held", "failed", "uncertain"]
+        .iter()
+        .map(|s| count(state, s))
+        .sum();
+    format!(
+        "{text}\n\n{}",
+        totals(count(state, "verified"), trouble, count(state, "queued"))
+    )
+}
+
+fn news_text(rows: &[Value]) -> String {
+    if rows.is_empty() {
+        return "Nothing upstream needs you.".into();
+    }
+    rows.iter()
+        .take(5)
+        .map(|f| {
+            let part = |k: &str| f[k].as_str().unwrap_or_default();
+            format!("{}: {}\n{}", part("tool"), part("summary"), part("advice"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn usage_text(state: &Value) -> String {
+    let at = now();
+    let mut rows: Vec<_> = state["allowances"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, w)| {
+            let time = |key: &str| w[key].as_u64();
+            let stale = w["failed"] == true
+                || w["expired"] == true
+                || ["valid_until", "reset_at", "expires_at"]
+                    .iter()
+                    .any(|k| time(k).is_some_and(|t| t <= at));
+            let left = w["observed_remaining_bps"]
+                .as_f64()
+                .map(|bps| bps / 100.0)
+                .or_else(|| {
+                    let (used, limit) = (w["used"].as_f64()?, w["limit"].as_f64()?);
+                    (w["kind"] != "observed" && limit > 0.0)
+                        .then(|| (100.0 - used * 100.0 / limit).max(0.0))
+                })
+                .filter(|_| !stale);
+            let end = time("reset_at").or(time("expires_at"));
+            let when = end.filter(|_| !stale).map_or(String::new(), |t| {
+                format!(", resets in {}", span(t.saturating_sub(at)))
+            });
+            let text = match left {
+                Some(left) => format!("{id}: {left:.0}% left{when}"),
+                None => format!("{id}: no current reading"),
+            };
+            (left.is_none(), end.unwrap_or(u64::MAX), text)
+        })
+        .collect();
+    rows.sort();
+    if rows.is_empty() {
+        return "No allowances are tracked in this factory".into();
+    }
+    rows.into_iter().map(|r| r.2).collect::<Vec<_>>().join("\n")
+}
+
+fn jobs_text(state: &Value) -> String {
+    let rows: Vec<_> = state["jobs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(12)
+        .map(|j| {
+            format!(
+                "{}: {}",
+                j["id"].as_str().unwrap_or("?"),
+                j["status"].as_str().unwrap_or("?").replace('_', " ")
+            )
+        })
+        .collect();
+    if rows.is_empty() {
+        "No jobs yet. Add one from your computer".into()
+    } else {
+        rows.join("\n")
+    }
+}
+
+impl Server {
+    fn chat_state(&self, service: Service, state: &str) {
+        let problem = (!matches!(state, "ready" | "starting")).then(|| explain(state));
+        let _ = save(
+            &service.file(&self.state, "state"),
+            &json!({"state":state, "problem":problem, "at":now()}),
+        );
+    }
+
+    /// A Discord bot learns its owner's chat only once they share a server.
+    fn chat_named(&self, service: Service, name: String, link: String) {
+        if let Ok(Some(mut found)) = settings(service, &self.state)
+            && (&found.name, &found.link) != (&name, &link)
+        {
+            (found.name, found.link) = (name, link);
+            let _ = save(&service.file(&self.state, "json"), &found);
+        }
+    }
+
+    fn linked(&self, service: Service, sender: Option<&str>) -> Option<Device> {
+        let mine = format!("{}:{}", service.id(), sender.unwrap_or_default());
+        load(&self.state).ok()?.devices.into_iter().find(|d| {
+            d.login.as_ref().is_some_and(|l| match sender {
+                Some(_) => *l == mine,
+                None => l.starts_with(&mine),
+            })
+        })
+    }
+
+    /// Discord and Slack open the chat themselves, so say what comes next.
+    fn greet(&self, line: &Line, chat: &str) {
+        let waiting = load(&self.state)
+            .ok()
+            .and_then(|b| b.pairing)
+            .is_some_and(|p: Pairing| p.expires_at > now());
+        if waiting && self.linked(line.service, None).is_none() && line.service != Service::Email {
+            line.send(
+                chat,
+                "Reply with the code shown in Spool to link this chat.",
+                "",
+            );
+        }
+    }
+
+    fn hear(self: &Arc<Self>, line: &Arc<Line>, message: Message, strangers: &mut HashSet<String>) {
+        let service = line.service;
+        // Disconnected a moment ago. The line closes on the next look.
+        if !service.file(&self.state, "json").exists() {
+            return;
+        }
+        // Saved first. A crash can lose a message, but never repeat one.
+        let saved = fs::write(service.file(&self.state, "cursor"), &message.cursor);
+        if saved.is_err() {
+            return;
+        }
+        let Some(device) = self.linked(service, Some(&message.sender)) else {
+            if let Some(text) = self.introduce(service, &message, strangers) {
+                line.send(&message.chat, &text, &message.id);
+            }
+            return;
+        };
+        let _ = self.seen(&device);
+        if message.at + FRESH < now() {
+            line.send(
+                &message.chat,
+                "Spool was not running when you sent this, so nothing was done. Send it again if you still want it.",
+                &message.id,
+            );
+            return;
+        }
+        let what = order(&message.text);
+        if what != Order::Ask {
+            // A person asking "status" means now, not up to a second ago.
+            *self.cache.lock().expect("remote cache") = None;
+            let text = self.obey(what, &device).unwrap_or_else(|err| short(&err));
+            *self.cache.lock().expect("remote cache") = None;
+            line.send(&message.chat, &text, &message.id);
+            return;
+        }
+        // An answer can take minutes. "Stop" must still work meanwhile.
+        let (server, line) = (self.clone(), line.clone());
+        thread::spawn(move || {
+            let done = Arc::new(AtomicBool::new(false));
+            let (busy, wire, chat) = (done.clone(), line.clone(), message.chat.clone());
+            thread::spawn(move || {
+                while !busy.load(Ordering::Acquire) {
+                    wire.write(&json!({"chat":chat, "typing":true}));
+                    thread::sleep(Duration::from_secs(5));
+                }
+            });
+            let text = server
+                .consult(message.text, &device)
+                .unwrap_or_else(|err| short(&err));
+            done.store(true, Ordering::Release);
+            line.send(&message.chat, &text, &message.id);
+        });
+    }
+
+    fn introduce(
+        &self,
+        service: Service,
+        message: &Message,
+        strangers: &mut HashSet<String>,
+    ) -> Option<String> {
+        if message.at + FRESH < now() {
+            return None;
+        }
+        if let Some(code) = offered(&message.text) {
+            let login = format!("{}:{}", service.id(), message.sender);
+            let chat = Some(message.chat.clone());
+            return Some(
+                match self.accept(&code, service.title(), Some(login), chat) {
+                    Ok(_) => format!("This chat is linked to {}.\n\n{}", self.name(), self.help()),
+                    Err(err) => short(&err),
+                },
+            );
+        }
+        // One hint each, and only to so many, so nobody can use the bot to
+        // send themselves or others a stream of messages.
+        (strangers.len() < 32 && strangers.insert(message.sender.clone())).then(|| {
+            "This bot is private. To link this chat, send the code shown in Spool on your computer."
+                .into()
+        })
+    }
+
+    fn name(&self) -> String {
+        self.pool
+            .parent()
+            .and_then(Path::file_name)
+            .map_or("Spool".into(), |n| n.to_string_lossy().into_owned())
+    }
+
+    fn help(&self) -> String {
+        let mut text = String::new();
+        if !self.options.leader.is_empty() {
+            text += "Ask the leader anything in your own words, or send one of these:\n\n";
+        }
+        text += "status: who is working on what\njobs: recent jobs\nusage: what is left and when it resets\nnews: what changed in the tools you use\n";
+        if self.options.start {
+            text += "run: work until the queue is empty\nrun 4h: work for four hours\n";
+        }
+        text + "pause, resume, stop\nnote JOB your message: steer a job\nretry JOB, cancel JOB\nmute, unmute: updates about finished work\nunlink: disconnect this chat"
+    }
+
+    fn state_now(&self) -> Result<Value> {
+        Ok(serde_json::from_slice(&self.snapshot()?)?)
+    }
+
+    fn obey(&self, order: Order, device: &Device) -> Result<String> {
+        Ok(match order {
+            Order::Help | Order::Ask => self.help(),
+            Order::Status => status_text(&self.state_now()?),
+            Order::Usage => usage_text(&self.state_now()?),
+            Order::News => news_text(&crate::news::brief(&self.state)?),
+            Order::Jobs => jobs_text(&self.state_now()?),
+            Order::Run(hours) => {
+                self.start(hours, device)?;
+                if hours == 0 {
+                    "Working until the queue is empty".into()
+                } else {
+                    format!("Working for {}", plural(hours.into(), "hour"))
+                }
+            }
+            Order::Control(action) => {
+                self.control(action, None, device)?;
+                match action {
+                    "pause" => "Paused. Agents finish what they are doing, and nothing new starts",
+                    "resume" => "Resumed",
+                    _ => "Stopping after the current step",
+                }
+                .into()
+            }
+            Order::Job(action, id) => {
+                self.control(action, Some(id.clone()), device)?;
+                format!(
+                    "{} {id}",
+                    if action == "retry" {
+                        "Queued"
+                    } else {
+                        "Cancelled"
+                    }
+                )
+            }
+            Order::Note(id, text) => {
+                self.note(id.clone(), text, device)?;
+                format!("Noted. The next agent call on {id} will see it")
+            }
+            Order::Mute(muted) => {
+                edit(&self.state, |book| {
+                    if let Some(d) = book.devices.iter_mut().find(|d| d.id == device.id) {
+                        d.muted = muted;
+                    }
+                    Ok(())
+                })?;
+                if muted {
+                    "Muted. You will only get answers"
+                } else {
+                    "You will hear when work finishes or needs you"
+                }
+                .into()
+            }
+            Order::Unlink => {
+                edit(&self.state, |book| {
+                    book.devices.retain(|d| d.id != device.id);
+                    Ok(())
+                })?;
+                self.log(&device.id, "unlinked", None);
+                "This chat is no longer linked".into()
+            }
+        })
+    }
+
+    fn consult(&self, text: String, device: &Device) -> Result<String> {
+        if self.options.leader.is_empty() {
+            return Ok(format!(
+                "Messaging the leader is turned off on your computer.\n\n{}",
+                self.help()
+            ));
+        }
+        let id = self.ask(text, device)?;
+        let turns = self.turns()?;
+        let turn = turns
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|t| t["id"] == id.as_str())
+            .context("The leader’s answer is on your computer")?;
+        let answer = turn["answer"]
+            .as_str()
+            .context("The leader could not answer")?;
+        // The leader only suggests. The person's own word starts anything.
+        let next = match turn["action"].as_str() {
+            Some("queue") if self.options.start => "run",
+            Some("pause") => "pause",
+            Some("resume") => "resume",
+            Some("checkpoint" | "drain") => "stop",
+            _ => return Ok(answer.to_owned()),
+        };
+        Ok(format!("{answer}\n\nSend “{next}” to do that."))
+    }
+}
+
+/// Tell linked chats when a shift ends or a job needs a person. Nothing is
+/// sent about work that was already over when the server started.
+fn herald(server: &Weak<Server>, lines: &Lines) {
+    let mut last: Option<(bool, BTreeMap<String, String>)> = None;
+    // Totals when nothing was last running, so a shift too short to be seen
+    // working is still reported.
+    let mut idle = (0, 0);
+    let mut told = Instant::now().checked_sub(RETRY);
+    let mut trouble: Vec<(String, String)> = Vec::new();
+    while let Some(server) = server.upgrade() {
+        let state = if lines.lock().expect("chat lines").is_empty() {
+            last = None;
+            None
+        } else {
+            server.state_now().ok()
+        };
+        if let Some(state) = state {
+            let working = state["queue"]["consumer_active"] == true;
+            let jobs: BTreeMap<String, String> = state["jobs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|j| Some((j["id"].as_str()?.into(), j["status"].as_str()?.into())))
+                .collect();
+            let bad = |s: &str| matches!(s, "held" | "failed" | "uncertain");
+            let failed = ["held", "failed", "uncertain"]
+                .iter()
+                .map(|s| count(&state, s))
+                .sum::<usize>();
+            let (verified, waiting) = (count(&state, "verified"), count(&state, "queued"));
+            if let Some((worked, old)) = &last {
+                for (id, status) in &jobs {
+                    if bad(status) && old.get(id).is_some_and(|s| !bad(s)) {
+                        trouble.push((id.clone(), status.clone()));
+                    }
+                }
+                let mut news = Vec::new();
+                if !trouble.is_empty() && (!working || told.is_none_or(|t| t.elapsed() >= RETRY)) {
+                    let named: Vec<_> = trouble
+                        .iter()
+                        .take(6)
+                        .map(|(id, status)| format!("{id} ({status})"))
+                        .collect();
+                    let more = trouble.len().saturating_sub(named.len());
+                    let more = if more > 0 {
+                        format!(" and {more} more")
+                    } else {
+                        String::new()
+                    };
+                    let first = &trouble[0].0;
+                    news.push(format!(
+                        "Needs a look: {}{more}\nSend “note {first} …” to steer it, or “retry {first}”.",
+                        named.join(", ")
+                    ));
+                    trouble.clear();
+                }
+                if !working && (*worked || verified > idle.0 || failed > idle.1) {
+                    news.push(format!(
+                        "Work has stopped. {}",
+                        totals(
+                            verified.saturating_sub(idle.0),
+                            failed.saturating_sub(idle.1),
+                            waiting,
+                        )
+                    ));
+                }
+                if !news.is_empty() {
+                    told = Some(Instant::now());
+                    server.tell(lines, &news.join("\n\n"));
+                }
+            }
+            if last.is_none() || !working {
+                idle = (verified, failed);
+            }
+            last = Some((working, jobs));
+        }
+        drop(server);
+        // Look again soon until there is a first reading to compare with.
+        thread::sleep(if last.is_some() { LOOK } else { LOOK / 8 });
+    }
+}
+
+impl Server {
+    fn tell(&self, lines: &Lines, text: &str) {
+        let Ok(book) = load(&self.state) else { return };
+        let lines = lines.lock().expect("chat lines").clone();
+        for device in book.devices.iter().filter(|d| !d.muted) {
+            let (Some(login), Some(chat)) = (&device.login, &device.chat) else {
+                continue;
+            };
+            let service = login.split_once(':').map(|(s, _)| s);
+            if let Some(line) = lines.values().find(|l| Some(l.service.id()) == service) {
+                line.send(chat, text, "");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_exact_commands_act_and_everything_else_is_a_question() {
+        for (text, want) in [
+            ("Status", Order::Status),
+            ("/status", Order::Status),
+            ("run", Order::Run(0)),
+            ("Run 4h", Order::Run(4)),
+            ("start 2 hours", Order::Run(2)),
+            ("/start", Order::Help),
+            ("stop.", Order::Control("checkpoint")),
+            ("retry Fix-Auth", Order::Job("retry", "Fix-Auth".into())),
+            (
+                "note fix-auth keep the\nold  API",
+                Order::Note("fix-auth".into(), "keep the\nold  API".into()),
+            ),
+            ("unlink", Order::Unlink),
+            // Near misses must never start, stop or cancel anything.
+            ("run 999h", Order::Ask),
+            ("run 0", Order::Ask),
+            ("run the tests on main", Order::Ask),
+            ("stop the auth job", Order::Ask),
+            ("should I cancel fix-auth?", Order::Ask),
+            ("cancel", Order::Ask),
+            ("note", Order::Ask),
+            ("what is the status of fix-auth", Order::Ask),
+            ("", Order::Ask),
+        ] {
+            assert_eq!(order(text), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_code_is_found_however_it_was_sent() {
+        for text in [
+            "ABCD-EFGH",
+            "abcd efgh",
+            "/start ABCDEFGH",
+            " abcd-efgh \n\nSent from my phone",
+        ] {
+            assert_eq!(offered(text).as_deref(), Some("ABCDEFGH"), "{text:?}");
+        }
+        for text in ["", "/start", "hello", "ABCD-EFG0", "ABCD-EFGHJ", "is it on"] {
+            assert_eq!(offered(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn usage_names_what_is_left_and_never_shows_a_stale_reading() {
+        let soon = now() + 7200;
+        let state = json!({"allowances":{
+            "claude":{"kind":"observed", "observed_remaining_bps":2800, "reset_at":soon + 30},
+            "local":{"kind":"units", "used":25, "limit":100},
+            "old":{"kind":"observed", "observed_remaining_bps":9000, "reset_at":1},
+        }});
+        assert_eq!(
+            usage_text(&state),
+            "claude: 28% left, resets in 2h 0m\nlocal: 75% left\nold: no current reading"
+        );
+    }
+}

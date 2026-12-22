@@ -99,6 +99,7 @@ pub(super) fn run(
     let mut output = Vec::new();
     let mut buffer = [0; 16384];
     let mut eof = false;
+    let mut idle = 1;
     loop {
         ensure!(start.elapsed() < timeout, "command timed out");
         let exited = match group.exited() {
@@ -129,10 +130,12 @@ pub(super) fn run(
         }
         if !eof {
             match stdout.read(&mut buffer) {
-                Ok(0) => eof = true,
+                // It closes this as it leaves, so look again right away.
+                Ok(0) => (eof, idle) = (true, 1),
                 Ok(n) => {
                     ensure!(n <= limit - output.len(), "command output exceeds limit");
                     output.extend_from_slice(&buffer[..n]);
+                    idle = 1;
                     continue;
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -143,9 +146,13 @@ pub(super) fn run(
         if exited {
             break;
         }
-        if !progress {
+        if progress {
+            idle = 1;
+        } else {
             // Poll in short intervals to observe leader exit even if a
-            // descendant inherits a pipe and keeps it open indefinitely.
+            // descendant inherits a pipe and keeps it open indefinitely. A
+            // quick command is noticed at once. An agent that thinks for an
+            // hour costs almost nothing.
             let mut fds = [
                 libc::pollfd {
                     fd: stdin.as_ref().map_or(-1, AsRawFd::as_raw_fd),
@@ -158,7 +165,11 @@ pub(super) fn run(
                     revents: 0,
                 },
             ];
-            let ms = timeout.saturating_sub(start.elapsed()).as_millis().min(10) as i32;
+            let ms = timeout
+                .saturating_sub(start.elapsed())
+                .as_millis()
+                .min(idle) as i32;
+            idle = (idle * 2).min(100);
             // SAFETY: both entries in fds remain live throughout poll.
             if unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) } < 0 {
                 let e = io::Error::last_os_error();

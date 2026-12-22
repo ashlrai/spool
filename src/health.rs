@@ -99,6 +99,7 @@ impl Observation {
                     | "model_missing"
                     | "server_unreachable"
                     | "cli_missing"
+                    | "signed_out"
                     | "settings_missing"
                     | "workspace_invalid"
                     | "placeholder"

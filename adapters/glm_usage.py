@@ -4,6 +4,7 @@
 Read the original quota response from stdin, or explicitly pass --fetch
 to make a single GET using ZAI_CODING_PLAN_KEY. No model call is made.
 By default show reported windows with null for unverified reset times.
+Use --summary to diagnose both periods without creating an observation.
 Use --map 5h=glm-short --map weekly=glm-week for spool observe. Each
 selected window must have a future reset. Never replay saved responses.
 
@@ -13,6 +14,7 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 """
 
 import argparse
+from concurrent.futures import TimeoutError as FutureTimeout
 from decimal import Decimal
 from fractions import Fraction
 import http.client
@@ -27,6 +29,10 @@ import time
 MAX_BYTES = 256 * 1024
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
+
+
+class QuotaError(ValueError):
+    """Fixed operator guidance only. Never interpolate provider data or arguments."""
 
 
 def require(ok):
@@ -56,19 +62,40 @@ def windows_fetch(timeout):
     return result.result(timeout=timeout)
 
 
-def fetch():
-    key = os.environ["ZAI_CODING_PLAN_KEY"]
-    require(0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key)
-    # A dedicated TLS context verifies the hostname and certificate without
-    # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
+def trust():
+    """Verify every certificate, without SSLKEYLOGFILE."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_default_certs()
-    connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=context)
+    # Python from python.org comes to a Mac with no root certificates. Use the
+    # set that macOS itself maintains, so a fresh computer can connect.
+    if (
+        sys.platform == "darwin"
+        and not context.cert_store_stats()["x509_ca"]
+        and not ssl.get_default_verify_paths().capath
+    ):
+        context.load_verify_locations("/etc/ssl/cert.pem")
+    return context
+
+
+def fetch():
+    key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
+    if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
+        raise QuotaError(
+            "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
+        )
+    # A dedicated TLS context verifies the hostname and certificate without
+    # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
+    connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
     try:
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
         response = connection.getresponse()
-        require(response.status == 200)
+        if response.status in (401, 403):
+            raise QuotaError("Check that the personal Coding Plan key is active and authorized.")
+        if response.status == 429:
+            raise QuotaError("Quota checks are rate limited. Wait before checking again.")
+        if response.status != 200:
+            raise QuotaError("The quota service did not return a reading. Try again later.")
         size = response.length
         require(size is None or 0 < size <= MAX_BYTES)
         raw = response.read(MAX_BYTES + 1)
@@ -122,7 +149,18 @@ def reset_time(milliseconds, now, period):
     return None
 
 
-def readings(rows, now):
+def summary_state(row, reset, now, period):
+    if reset is not None:
+        return "exhausted" if row["percentage"] == 100 else "reported"
+    milliseconds = row.get("nextResetTime")
+    if milliseconds is None:
+        return "reset_missing"
+    if type(milliseconds) is int and now - DURATIONS[period] <= milliseconds // 1000 <= now:
+        return "reset_elapsed"
+    return "reset_invalid"
+
+
+def readings(rows, now, *, summary=False):
     windows = {}
     for row in rows:
         require(isinstance(row, dict) and isinstance(row["type"], str))
@@ -138,21 +176,31 @@ def readings(rows, now):
             period = "weekly"
         else:
             continue
-        require(period not in windows and row.get("disabled", False) is False)
+        if period in windows:
+            raise QuotaError("Duplicate quota periods. Check the plan in Z.ai before retrying.")
+        if row.get("disabled") is True:
+            if not summary:
+                raise QuotaError("A quota period is disabled. Inspect with --summary.")
+            windows[period] = {"state": "disabled"}
+            continue
+        require(row.get("disabled", False) is False)
         used = row["percentage"]
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
         remaining = int((100 - Fraction(used)) * 100)
-        windows[period] = {
-            "remaining_bps": remaining,
-            "reset_at": reset_time(row.get("nextResetTime"), now, period),
-        }
-    require(windows)
+        reset = reset_time(row.get("nextResetTime"), now, period)
+        windows[period] = {"remaining_bps": remaining, "reset_at": reset}
+        if summary:
+            windows[period]["state"] = summary_state(row, reset, now, period)
+    if not windows:
+        raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
+    if summary:
+        return {period: windows.get(period, {"state": "missing"}) for period in DURATIONS}
     return windows
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise ValueError()
+        raise QuotaError("Use --summary for display or --map PERIOD=WINDOW for collection.")
 
 
 def observe(argv):
@@ -162,7 +210,9 @@ def observe(argv):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--fetch", action="store_true", help="read the Z.ai quota endpoint")
-    parser.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
+    mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
     args = parser.parse_args(argv)
     mappings = {}
     for mapping in args.map:
@@ -185,11 +235,17 @@ def observe(argv):
     else:
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
     now = int(time.time())
-    windows = readings(limits(raw), now)
+    windows = readings(limits(raw), now, summary=args.summary)
     sample = {"version": 1, "observed_at": now}
+    if args.summary:
+        # Never use the ledger's windows field, even when both periods look complete.
+        return dict(sample, source="glm-coding-plan", periods=windows)
     if mappings:
+        if any(windows.get(period, {}).get("reset_at") is None for period in mappings):
+            raise QuotaError(
+                "A selected period or future reset is missing. Inspect with --summary."
+            )
         selected = {target: windows[period] for period, target in mappings.items()}
-        require(all(row["reset_at"] is not None for row in selected.values()))
         return dict(sample, windows=selected)
     return dict(sample, source="glm-coding-plan", windows=windows)
 
@@ -198,12 +254,16 @@ def main(argv):
     try:
         print(json.dumps(observe(argv), separators=(",", ":")))
         return 0
+    except QuotaError as error:
+        reason = str(error)
+    except (TimeoutError, FutureTimeout):
+        reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
+    except (OSError, http.client.HTTPException):
+        reason = "Could not read the quota response. Check your connection and TLS settings."
     except Exception:
-        # Headers, provider messages, bodies and arguments are private.
-        print(
-            "No GLM quota reading. Check the plan, response and selected windows.", file=sys.stderr
-        )
-        return 1
+        reason = "Check the fresh quota response and selected windows."
+    print("No GLM quota reading.", reason, file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

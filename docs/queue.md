@@ -32,6 +32,29 @@ see a duplicate receipt and zero new completions. The patch compares the
 accepted candidate with the submitted snapshot. Review it against your
 current checkout before applying it.
 
+## Keep computers awake
+
+Spool keeps a computer awake while agents work on it, and lets it sleep again
+as soon as they stop. A shift does this for the coordinator and for every SSH
+peer that its permissions allow it to use. Nothing is installed and no power
+setting changes. If Spool crashes, or the connection to a peer drops, that
+computer returns to its usual schedule by itself.
+
+`spool queue status` lists each computer under `awake` while a shift runs.
+
+| State | Meaning |
+| --- | --- |
+| `held` | This computer stays awake until the shift ends |
+| `starting` | Spool is asking it now |
+| `refused` | The computer turned the request down. The shift continues |
+| `unreachable` | The SSH connection failed. Spool tries again every 30 seconds |
+| `unsupported` | It has no supported way to stay awake |
+
+macOS uses `caffeinate`, Linux uses `systemd-inhibit` and Windows uses its
+own execution state. The screen may still turn off. A closed laptop lid, an
+empty battery or a company power policy can still put a computer to sleep.
+Add `--allow-sleep` to any command to leave sleep alone.
+
 ## Run an overnight shift
 
 Prepare a [trusted pool](all-in.md) first. In the directory containing its
@@ -208,9 +231,35 @@ the time needed to recover from a stop.
 | `spool queue stop --checkpoint` | Stop discovery and new claims. Finish reserved calls and pause before the next reservation. |
 | `spool queue cancel decoder-42` | Cancel an unclaimed queued or blocked job. The ID stays taken. |
 | `spool queue retry decoder-42` | Return a held job to the queue after fixing its infrastructure. Pending dispatches prevent retry. |
+| `spool queue note decoder-42 "Keep the public API"` | Send a note to an unfinished job. Its next agent call and every later one receive it. |
+| `spool queue notes decoder-42` | Read a job's private notes and which agents received them. |
 | `spool trace q-decoder-42` | Read dispatch, quota, handoff and verification events. |
 | `spool queue patch decoder-42` | Emit a verified Git diff. This output can contain private source. |
 | `spool queue patch decoder-42 --json` | Export the verified replacement text for changed files. Keep this output private too. |
+
+### Steer a job with a note
+
+A note reaches a job that is queued, running, paused or held. It cannot
+interrupt the call in progress. If that call passes the checks, the job
+ends and the note is reported as `unread`.
+
+Every call starts without memory of the last one, so each later call
+carries all of the job's notes, including after a handoff or a resume. A
+note extends the goal. It cannot change the mission's files, writable
+paths, checks, budget or allowed workers. A job holds up to 8 notes of
+2,000 bytes. If an agent's context cannot fit them all, the newest notes go
+first and the rest are reported as `too_large`.
+
+To keep the text out of the process list, omit it and write
+`{"text":"…"}` to standard input. Notes stay in the job's private queue
+folder. Status shows only their count, and the trace shows only their
+numbers. The text is sent to whichever provider makes the next call.
+
+A run that used a note never becomes routing evidence, because its result no
+longer describes the frozen mission alone. Community cases refuse notes. The
+hosted runner accepts only their exact public request.
+
+### Change shifts
 
 Use `stop --checkpoint` when changing shifts mid-repair. Run it in another
 terminal with the same pool. Check `stop_requested` and `checkpoint` in

@@ -5,6 +5,7 @@ mod placement;
 use super::*;
 use crate::{
     Permissions,
+    awake::Awake,
     engine::{Choice, Engine},
     health, meter, outcomes,
 };
@@ -672,6 +673,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         guard
     };
+    let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     let signals = Signals::default();
     let feeds = discover::prepare(queue, pool, pool_path, profiles, &signals.cancelled, end)?;
@@ -704,6 +706,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         Ok((report?, scanned))
     })?;
+    drop(awake);
     drop(consumer);
     let mut summary = queue.summary()?;
     summary["skipped"] = json!(report.skipped);

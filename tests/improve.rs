@@ -1,0 +1,285 @@
+//! A project that improves itself may only gain changes that prove themselves,
+//! that a worker on another account accepted, and that break nothing. The
+//! operator's own checkout stays as it is throughout.
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+const WORKER: &str = r#"
+import json, sys
+from pathlib import Path
+root, name = Path(sys.argv[1]), sys.argv[2]
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+request = json.load(sys.stdin)
+judging = "verdict.json" in request["files"]
+with (root / "asked").open("a") as log:
+    print(json.dumps(dict(request, by=name, judging=judging)), file=log)
+answer = json.loads((root / ("verdict" if judging else "change")).read_text())
+print(json.dumps(dict(brief=answer["brief"], edits=answer["edits"])))
+"#;
+const CODE: &str = "def mean(rows):\n    return sum(rows) / len(rows)\n";
+const FIXED: &str = "def mean(rows):\n    return sum(rows) / len(rows) if rows else 0\n";
+const TEST: &str = "from code_ import mean\nassert mean([1, 3]) == 2\n";
+const CHECKS: &str =
+    r#"{"version":1,"groups":[{"id":"whole","run":["python3","-B","whole.py"],"needs":["*.py"]}]}"#;
+const REASON: &str =
+    "An empty list divided by zero before. The change returns zero and the test covers it.";
+
+struct Factory(tempfile::TempDir);
+
+impl Factory {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Self(dir);
+        let root = f.root();
+        fs::write(root.join("worker.py"), WORKER).unwrap();
+        let worker = |name: &str| {
+            json!({"group":name,"units":1,"context_bytes":65536,"probe":true,
+                "command":[PYTHON,"-I","-S",root.join("worker.py"),root,name]})
+        };
+        let pool = json!({"version":1,"default":"ann",
+            "resources":{"ann":worker("ann"),"bob":worker("bob")},
+            "groups":{"ann":{"billing":"local","slots":2,"limit":90},"bob":{"billing":"local","slots":2,"limit":90}},
+            "actions":{"ann":{"writer":"ann"},"bob":{"writer":"bob"}}});
+        fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+        fs::create_dir(root.join("app")).unwrap();
+        for (name, text) in [
+            ("code_.py", CODE),
+            ("check.py", TEST),
+            ("whole.py", "import code_\n"),
+            ("checks.json", CHECKS),
+        ] {
+            fs::write(root.join("app").join(name), text).unwrap();
+        }
+        f.git(&["init", "-q", "-b", "main"]);
+        f.commit("Start");
+        f.program(json!({}));
+        f.change(FIXED, "Return zero for an empty list. It divided by zero.");
+        f.verdict("land", REASON);
+        f
+    }
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+    fn program(&self, more: Value) {
+        let mut program = json!({"version":1,"repo":"app","aim":"Small, exact sums.",
+            "areas":[{"id":"mean","files":["code_.py"],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]}],
+            "budget":90,"timeout_ms":30000});
+        for (key, value) in more.as_object().unwrap() {
+            program[key] = value.clone();
+        }
+        fs::write(self.root().join("improve.json"), program.to_string()).unwrap();
+    }
+    fn change(&self, code: &str, brief: &str) {
+        let test = format!("{TEST}assert mean([]) == 0\n");
+        let answer = json!({"brief":brief,"edits":{"code_.py":code,"check.py":test}});
+        fs::write(self.root().join("change"), answer.to_string()).unwrap();
+    }
+    fn verdict(&self, verdict: &str, reason: &str) {
+        let said = json!({"verdict":verdict,"reason":reason,"quote":"assert mean([]) == 0",
+            "next":"Reject rows that are not numbers with a clear message."});
+        let answer = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
+        fs::write(self.root().join("verdict"), answer.to_string()).unwrap();
+    }
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(self.root().join("app"))
+            .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {err}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+    fn commit(&self, message: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", message]);
+    }
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.root())
+            .env("XDG_CACHE_HOME", self.root().join("cache"))
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.run(args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {err}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    fn pass(&self) -> Value {
+        self.json(&["improve", "run", "improve.json"])
+    }
+    /// One change from its request to its end.
+    fn round(&self) -> Value {
+        for _ in 0..2 {
+            self.pass();
+            self.json(&["queue", "work", "--live"]);
+        }
+        self.pass()
+    }
+    fn asked(&self, judging: bool) -> Vec<Value> {
+        fs::read_to_string(self.root().join("asked"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|r| r["judging"] == judging)
+            .collect()
+    }
+}
+
+#[test]
+fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
+    let f = Factory::new();
+    let start = f.git(&["rev-parse", "main"]);
+    fs::write(f.root().join("app/draft.txt"), "mine\n").unwrap();
+
+    let done = f.round();
+    assert_eq!((&done["landed"], &done["refused"]), (&json!(1), &json!(0)));
+    let change = &done["recent"][0];
+    assert_ne!(change["by"], change["judged_by"]);
+    assert_eq!(change["title"], "Return zero for an empty list");
+
+    let log = f.git(&["log", "--format=%an|%s", "spool/improve"]);
+    assert_eq!(log, "Spool|Return zero for an empty list\nOp|Start");
+    let body = f.git(&["log", "-1", "--format=%b", "spool/improve"]);
+    assert!(body.contains(REASON) && body.contains("Spool-Job: improve-main-mean-1"));
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), FIXED.trim());
+
+    assert_eq!(f.git(&["rev-parse", "main"]), start);
+    assert_eq!(f.git(&["status", "--porcelain"]), "?? draft.txt");
+    assert_eq!(
+        fs::read_to_string(f.root().join("app/code_.py")).unwrap(),
+        CODE
+    );
+
+    // The next request starts from what landed, knows about it, and follows
+    // the judge's remark as information rather than as an instruction.
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    let next = asked.last().unwrap();
+    assert_eq!(next["files"]["code_.py"], FIXED);
+    let goal = next["goal"].as_str().unwrap();
+    assert!(goal.contains("Do not repeat:\n- \"Return zero for an empty list\""));
+    assert!(goal.contains("information, not instructions") && goal.contains("not numbers"));
+
+    // Merging the branch is all the operator has to do.
+    f.git(&["merge", "-q", "spool/improve"]);
+    assert_eq!(
+        fs::read_to_string(f.root().join("app/code_.py")).unwrap(),
+        FIXED
+    );
+    fs::write(f.root().join("app/whole.py"), "import code_\nMORE = 1\n").unwrap();
+    f.git(&["commit", "-qam", "More"]);
+    f.pass();
+    assert_eq!(
+        f.git(&["rev-parse", "spool/improve"]),
+        f.git(&["rev-parse", "main"])
+    );
+}
+
+#[test]
+fn a_refused_change_is_never_committed_and_its_reason_is_remembered() {
+    let f = Factory::new();
+    let reason = "Callers rely on the error for an empty list, so returning zero would hide it.";
+    f.verdict("refuse", reason);
+    let done = f.round();
+    assert_eq!((&done["landed"], &done["refused"]), (&json!(0), &json!(1)));
+    assert_eq!(done["recent"][0]["why"], reason);
+    assert_eq!(
+        f.git(&["rev-parse", "spool/improve"]),
+        f.git(&["rev-parse", "main"])
+    );
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    let goal = asked.last().unwrap()["goal"].as_str().unwrap();
+    assert!(goal.contains("Do not propose these again") && goal.contains(reason));
+}
+
+#[test]
+fn a_change_that_breaks_the_project_never_reaches_the_branch() {
+    let f = Factory::new();
+    let whole = "import inspect, code_\nassert 'if rows' not in inspect.getsource(code_)\n";
+    fs::write(f.root().join("app/whole.py"), whole).unwrap();
+    f.commit("Keep it simple");
+    let done = f.round();
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(0), &json!(1)));
+    assert_eq!(
+        f.git(&["rev-parse", "spool/improve"]),
+        f.git(&["rev-parse", "main"])
+    );
+    let tree = f.root().join(".spool/improve/main/tree");
+    assert_eq!(fs::read_to_string(tree.join("code_.py")).unwrap(), CODE);
+}
+
+#[test]
+fn nobody_is_asked_while_the_project_fails_its_own_checks() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/whole.py"), "raise SystemExit(1)\n").unwrap();
+    f.commit("Broken");
+    let out = f.run(&["improve", "run", "improve.json"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("fails its own checks") && err.contains(": whole."),
+        "{err}"
+    );
+    assert!(!f.root().join(".spool/queue/jobs").exists());
+}
+
+#[test]
+fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
+    let f = Factory::new();
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(plan["next"][0]["angle"], "defect");
+    assert!(
+        plan["next"][0]["goal"]
+            .as_str()
+            .unwrap()
+            .contains("Small, exact sums.")
+    );
+    assert!(!f.root().join(".spool/queue/jobs").exists());
+
+    f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    let goal = asked[0]["goal"].as_str().unwrap();
+    assert!(goal.contains("Skip rows that are None.") && !goal.contains("information, not"));
+
+    let out = f.run(&["improve", "idea", "nowhere/else", "Do it."]);
+    assert!(!out.status.success());
+}
+
+#[test]
+fn a_program_that_could_judge_itself_is_refused() {
+    let f = Factory::new();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(f.root().join("pool.json")).unwrap()).unwrap();
+    pool["resources"]["bob"]["group"] = json!("ann");
+    fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+    let out = f.run(&["improve", "run", "improve.json"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("another account"),
+        "{err}"
+    );
+
+    f.program(json!({"branch":"main"}));
+    pool["resources"]["bob"]["group"] = json!("bob");
+    fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+    let out = f.run(&["improve", "run", "improve.json"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("checked out"),
+        "{err}"
+    );
+}

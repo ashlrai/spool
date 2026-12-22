@@ -96,11 +96,27 @@ units and reports any account pause. A dash means no usable reading.
 | [Antigravity status line](https://antigravity.google/docs/cli/statusline/) | `usage.py antigravity` | Maps a named quota bucket with a remaining fraction and absolute reset. Counts without a denominator are refused. |
 | [Claude limits](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) | `--track claude-web,duet,fable` | Dashboard windows for the general week, both Duet allowances and a separate Fable meter. Select the subset you can measure. Choose one general Claude profile. Attach product-specific limits only to the applicable workers. |
 | [Grok included usage](https://docs.grok.com/build/agents-window/help/models-and-usage/usage-limits) | `--track grok` | The [background reader](browser.md) tracks the weekly included plan. The interactive [Grok Build /usage command](https://docs.grok.com/build/modes-and-commands) is another way to inspect the account. Spool never submits a slash command as a model prompt. |
-| [Z.ai Coding Plan and Lite](https://docs.z.ai/devpack/overview) | `--track glm` | The [quota collector](https://github.com/zai-org/ZCode/blob/main/docs/bigmodel-coding-plan-usage-quota.md) reads personal five-hour and weekly limits using `ZAI_CODING_PLAN_KEY`. Both need a future reset. Use `python3 -I glm_usage.py --fetch` to inspect partial reports. |
+| [Z.ai Coding Plan and Lite](https://docs.z.ai/devpack/overview) | `--track glm` | The [quota collector](https://github.com/zai-org/ZCode/blob/main/docs/bigmodel-coding-plan-usage-quota.md) reads personal five-hour and weekly limits using `ZAI_CODING_PLAN_KEY`. Both need a future reset. [Inspect partial readings](#inspect-glm-quotas). |
 | [Devin Pro or Max](#track-devin-included-usage) | `--track devin-pro` or `--track devin-max` | Import exact included limits on any platform. The macOS Desktop reader shows rounded resets for inspection only. |
 | OpenAI and Anthropic API grants | `--track openai,anthropic` | Configure the [background reader](browser.md) with exact organization and grant labels. No grant is assumed to renew monthly. |
 | Supported visible dashboards | `dashboard.py` | Reads a focused macOS usage page with the browser's permission. See below. |
 | Other plans and credits | Custom collector or configured window | Keep an account disabled until its source and overage rules are understood. A CLI on PATH establishes no balance. |
+
+## Inspect GLM quotas
+
+From the starter directory, run `python3 -I glm_usage.py --fetch --summary`
+(`python` on Windows). This checks the personal Coding Plan once without
+making a model call or writing to the ledger. `--summary` needs a starter
+created by v0.1.5 or later. In an older starter, replace `glm_usage.py`
+with the [current copy](../adapters/glm_usage.py) first. Check the
+[key type](https://docs.z.ai/devpack/notice/api-key-management) if access fails.
+
+The `periods` report shows `5h` and `weekly` separately. A remaining value of
+`8765` basis points means 87.65%. A `missing` or `disabled` period has no
+usable value. For `reset_missing`, `reset_elapsed` or `reset_invalid`, any
+percentage is informational. Check [Usage Statistics](https://z.ai/manage-apikey/subscription)
+and refresh later. Never infer a reset. The summary cannot be combined
+with `--map` or submitted to `spool observe`.
 
 ## Track Devin included usage
 

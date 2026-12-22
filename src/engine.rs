@@ -3,14 +3,14 @@ mod refresh;
 
 use crate::{
     feedback, health, pace,
-    queue::Queue,
+    queue::{Queue, notes::Note},
     spec::*,
     store::*,
     transport::{invoke, worker},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
-use std::{fs, path::Path, thread, time::Instant};
+use std::{borrow::Cow, fs, path::Path, thread, time::Instant};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +56,15 @@ impl Attempt<'_> {
         Ok(())
     }
 
+    /// Read these right before building a request, so a note written during
+    /// one call reaches the next. Only queue jobs can receive them.
+    fn notes(&self, rec: &Record) -> Result<Vec<Note>> {
+        match (self.queue, rec.id.strip_prefix("q-")) {
+            (Some(queue), Some(job)) => queue.notes(job),
+            _ => Ok(vec![]),
+        }
+    }
+
     fn checkpoint_requested(&self) -> Result<bool> {
         self.queue.map_or(Ok(false), Queue::checkpoint_requested)
     }
@@ -72,6 +81,58 @@ impl Attempt<'_> {
         )?;
         Ok(true)
     }
+}
+
+/// Which notes one request carries. Kept with the dispatch it describes.
+#[derive(Default)]
+struct Delivery {
+    sent: Vec<u8>,
+    omitted: Vec<u8>,
+}
+
+/// A note must never cost a job its only usable agent. Send every note that
+/// fits, dropping the oldest first, and record the ones left out.
+fn with_notes<T>(notes: &[Note], build: impl Fn(&[Note]) -> Result<T>) -> Result<(T, Delivery)> {
+    let ids = |notes: &[Note]| notes.iter().map(|note| note.id).collect();
+    for start in 0..notes.len() {
+        if let Ok(request) = build(&notes[start..]) {
+            let (omitted, sent) = notes.split_at(start);
+            return Ok((
+                request,
+                Delivery {
+                    sent: ids(sent),
+                    omitted: ids(omitted),
+                },
+            ));
+        }
+    }
+    let omitted = ids(notes);
+    Ok((
+        build(&[])?,
+        Delivery {
+            sent: vec![],
+            omitted,
+        },
+    ))
+}
+
+/// Notes extend the goal because both are the operator's own words. Adapters
+/// show models the goal as the task but label feedback and briefs as data, and
+/// a starter kit's older adapter would drop a field it does not know.
+fn goal<'a>(mission: &'a Mission, notes: &[Note]) -> Cow<'a, str> {
+    if notes.is_empty() {
+        return Cow::Borrowed(&mission.goal);
+    }
+    let mut goal = format!(
+        "{}\n\nNotes the operator added after this job was queued, oldest first. \
+         Follow them within the goal, writable files and reply format:",
+        mission.goal
+    );
+    for note in notes {
+        goal.push_str("\n- ");
+        goal.push_str(&note.text.replace('\n', "\n  "));
+    }
+    Cow::Owned(goal)
 }
 
 enum Outcome {
@@ -174,14 +235,17 @@ impl Engine<'_> {
         Ok(())
     }
 
-    fn request(&self, role: &str, briefs: &[String], feedback: &str) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec(&Request::new(
-            self.mission,
-            &self.files,
-            role,
-            briefs,
-            feedback,
-        ))?)
+    fn request(
+        &self,
+        role: &str,
+        briefs: &[String],
+        feedback: &str,
+        notes: &[Note],
+    ) -> Result<Vec<u8>> {
+        let goal = goal(self.mission, notes);
+        let mut request = Request::new(self.mission, &self.files, role, briefs, feedback);
+        request.goal = &goal;
+        Ok(serde_json::to_vec(&request)?)
     }
 
     fn writer_request(
@@ -189,16 +253,17 @@ impl Engine<'_> {
         writer: &str,
         briefs: &[String],
         feedback: &feedback::Feedback,
+        notes: &[Note],
     ) -> Result<Vec<u8>> {
         let limit = self.pool.resources[writer].input_limit();
-        let mut request = self.request("writer", briefs, &feedback.writer)?;
+        let mut request = self.request("writer", briefs, &feedback.writer, notes)?;
         // A structured retry can drop previous edits while retaining every
         // approved hint. Never cut a JSON string to meet a byte ceiling.
         if request.len() > limit
             && !self.mission.verify_hints.is_empty()
             && feedback.writer != feedback.reader
         {
-            request = self.request("writer", briefs, &feedback.reader)?;
+            request = self.request("writer", briefs, &feedback.reader, notes)?;
         }
         ensure!(request.len() <= limit, "handoff exceeds {writer} context");
         Ok(request)
@@ -556,6 +621,7 @@ impl Engine<'_> {
             let rejection = match out.code {
                 Some(65) => Some("edit_rejected"),
                 Some(66) => Some("proposal_rejected"),
+                Some(68) => Some("worker_stopped"),
                 Some(67) if accepts_decline(r, &self.pool.groups[&r.group]) => {
                     Some("dispatch_declined")
                 }
@@ -600,7 +666,7 @@ impl Engine<'_> {
         rec: &mut Record,
         dispatch: Dispatch<'_>,
         keys: &[String],
-        input: &[u8],
+        (input, delivery): (&[u8], &Delivery),
     ) -> Result<Option<Vec<Reply>>> {
         let Attempt {
             dir, step, queue, ..
@@ -725,6 +791,15 @@ impl Engine<'_> {
                 .map(|key| (key.clone(), self.pool.resources[key].units))
                 .collect::<Map<_>>()
         );
+        // IDs only. The text stays in the job's private notes file.
+        for (key, ids) in [
+            ("notes", &delivery.sent),
+            ("notes_omitted", &delivery.omitted),
+        ] {
+            if !ids.is_empty() {
+                detail[key] = json!(ids);
+            }
+        }
         crate::models::annotate(self.pool, keys.iter(), &mut detail);
         rec.event(dir, "dispatch", detail)?;
         let start = Instant::now();

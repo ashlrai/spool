@@ -12,7 +12,7 @@ import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import worker
 
@@ -250,7 +250,7 @@ class AdapterTests(unittest.TestCase):
             ),
             ("claude", ["--tools", "", "--restricted", "--strict-mcp-config"]),
             ("glm", ["--tools", "", "--restricted", "--strict-mcp-config"]),
-            ("grok", ["--tools=", "--deny", "MCPTool", "--no-memory", "--no-subagents"]),
+            ("grok", ["--tools=", "--deny", "MCPTool", "--no-memory", "--no-subagents", "--verbatim"]),
             ("devin", ["--print", "--config"]),
         ]:
             with self.subTest(provider=name):
@@ -1077,7 +1077,7 @@ assert os.environ["PATH"].split(":") == [
         self.observe("subscription", "unavailable", "cli_missing", "codex", "--allow-remote")
         for name in ("codex", "claude", "grok", "devin"):
             self.fake_cli(name, 'from pathlib import Path;(Path.home() / "called").touch()')
-        for name in ("codex", "claude", "grok"):
+        for name in ("codex", "claude"):
             self.observe("subscription", "available", "cli_present", name, "--allow-remote")
         self.observe("subscription", "unavailable", "settings_missing", "glm", "--allow-remote")
         self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
@@ -1094,6 +1094,53 @@ assert os.environ["PATH"].split(":") == [
         self.observe("subscription", "unavailable", "settings_missing", "codex", "--allow-remote")
         self.expect_failure(self.invoke("codex", "--probe"))
         self.assertFalse((self.home / "called").exists())
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_a_call_that_ended_says_so_and_leaves_nothing_running(self):
+        stopped = b'{"version":1,"status":"worker_stopped"}'
+        rejected = b'{"version":1,"status":"proposal_rejected"}'
+        cases = (
+            ('raise SystemExit("PRIVATE_STDERR")', 68, stopped),
+            ('print("PRIVATE prose, not a proposal")', 66, rejected),
+            ('print("{}")', 66, rejected),
+            ('print(\'{"brief":"a","brief":"b","edits":{}}\')', 66, rejected),
+        )
+        for script, code, receipt in cases:
+            with self.subTest(script=script):
+                self.fake_cli("codex", script)
+                result = self.invoke("codex", "--allow-remote", "--stop-events")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (code, receipt, b""))
+                # Without the operator's opt-in the outcome stays unknown.
+                self.expect_failure(self.invoke("codex", "--allow-remote"))
+        # A CLI closed at its deadline can leave a helper of its own behind.
+        self.fake_cli("codex", """
+import os, pathlib, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+pathlib.Path(os.environ["HOME"], "helper").write_text(str(child.pid))
+time.sleep(30)
+""")
+        result = subprocess.run(
+            [sys.executable, worker.__file__, "codex", "--allow-remote", "--stop-events", "--timeout", "1"],
+            env=self.env, input=json.dumps(REQUEST).encode(), capture_output=True, timeout=10,
+            start_new_session=True,
+        )
+        self.assertEqual((result.returncode, result.stdout), (68, stopped))
+        helper = int((self.home / "helper").read_text())
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(helper)], capture_output=True, text=True)
+        self.assertIn(state.stdout.strip()[:1], ("", "Z"))
+        for provider in ("claude", "openai"):
+            self.expect_failure(self.invoke(provider, "--allow-remote", "--stop-events", "--model", "m"))
+
+    def test_a_signed_out_grok_is_skipped_and_an_api_key_never_signs_it_in(self):
+        self.env["XAI_API_KEY"] = "KEY_STUB"
+        self.fake_cli("grok", """import os, sys
+assert sys.argv[1:] == ["models"]
+assert "XAI_API_KEY" not in os.environ
+print("You are not authenticated.")
+""")
+        self.observe("subscription", "unavailable", "signed_out", "grok", "--allow-remote")
+        self.fake_cli("grok", 'print("You are logged in.")')
+        self.observe("subscription", "available", "cli_present", "grok", "--allow-remote")
 
     @patch.dict(os.environ, {}, clear=True)
     def test_api_probe_reports_presence_only(self):
@@ -1520,7 +1567,8 @@ assert os.environ["PATH"].split(":") == [
                 content, usage = worker.api_request(args, "data", "writer")
                 self.assertEqual(json.loads(content), ANSWER)
                 self.assertEqual(usage, 11)
-                factory.assert_called_once_with(host, timeout=3)
+                factory.assert_called_once_with(host, timeout=3, context=ANY)
+                self.assertTrue(factory.call_args.kwargs["context"].check_hostname)
                 method, url, raw, headers = http.request.call_args.args
                 self.assertEqual((method, url), ("POST", path))
                 self.assertEqual(headers, {"Content-Type": "application/json", **auth_headers})

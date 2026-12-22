@@ -5,7 +5,12 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Nothing runs twice on the same files. `spool check` remembers each check on
+# its own, and the jobs below remember themselves by everything they read.
 jobs:
   check:
     runs-on: ${{ matrix.os }}
@@ -14,6 +19,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,40 +28,40 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.22.3'
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - run: rustup default stable
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
+      # Compiled dependencies, new only when the lock file is.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+            ${{ runner.temp }}/checks/built
+          key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+      # What has passed so far, a few kilobytes, new with every commit.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}-
+            passed-${{ runner.os }}-${{ runner.arch }}-
       - run: cargo build --locked
-      - run: cargo test --locked
-      - run: python3 -I -S -O tests/platform_smoke.py target/debug/spool
-      - run: python3 -I -S -O -m unittest discover -s release -v
-      - run: python3 -m unittest discover -s bench -v
-      - run: python3 -m unittest discover -s examples/discover -v
-      - run: python3 examples/recovery.py target/debug/spool
-      - run: SPOOL_BIN=target/debug/spool python3 -I -S -O examples/proposals.py
-      - run: SPOOL_BIN=target/debug/spool python3 -m unittest discover -s adapters -v
-      - run: node --test adapters/browser/*.test.js adapters/claude-usage/read.test.mjs
-      - run: python3 -m unittest discover -s training -v
-      - run: python3 -m unittest discover -s examples/cycle-repair -v
-      - run: python3 examples/cycle-repair/prepare.py target/repair
-      - run: target/debug/spool run target/repair/mission.json --id repair --live --pool target/repair/pool.json
-      - run: cmp target/repair/.spool/runs/repair/candidate/src/lab.rs target/repair/fixed.txt
-      - run: target/debug/spool up target/demo --live
-      - run: target/debug/spool trace next --pool target/demo/pool.json
-      - run: target/debug/spool patch target/demo/next/mission.json --id next --pool target/demo/pool.json
-      - name: Submit a repair, learn from both attempts and export its patch
-        run: |
-          example=target/queue
-          SPOOL_BIN=target/debug/spool
-          set -eu
-          python3 examples/cycle-repair/prepare.py "$example"
-          python3 -I adapters/watch.py --once --interval 0.05 --spool "$SPOOL_BIN" --pool "$example/pool.json" --mission "$example/mission.json" >"$example/submitted.json"
-          id=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])' <"$example/submitted.json")
-          "$SPOOL_BIN" queue work --pool "$example/pool.json" --live --learn >"$example/report.json"
-          "$SPOOL_BIN" queue patch "$id" --pool "$example/pool.json" >"$example/repair.patch"
-          cmp "$example/.spool/runs/q-$id/candidate/src/lab.rs" "$example/fixed.txt"
-          python3 -c 'import json, sys; q=json.load(sys.stdin); sys.exit(not (q["counts"]=={"verified":1} and q["jobs"][0]["evidence_recorded"] and q["units"]==2))' <"$example/report.json"
+      - run: target/debug/spool check --memory "$RUNNER_TEMP/checks"
+      # After a failure too, so the next try runs only what failed.
+      - if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
+          key: passed-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}-${{ github.run_attempt }}
 
   windows:
     name: Windows CLI
@@ -75,29 +82,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Have these exact files passed here before?
+        id: seen
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          python-version: '3.13'
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: rustup default stable
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked ${{ env.WINDOWS_TARGETS }} -- -D warnings
-      - id: windows_cli
-        run: cargo build --locked --bin spool
-      - run: cargo test --locked --no-fail-fast ${{ env.WINDOWS_TARGETS }}
-      - name: Check Windows adapters and offline team bridges against the native CLI
-        if: ${{ !cancelled() && steps.windows_cli.outcome == 'success' }}
-        working-directory: adapters
-        env:
-          SPOOL_BIN: ${{ github.workspace }}/target/debug/spool.exe
-        run: >-
-          python -m unittest -v test_windows test_access test_cloud_inventory
-          test_storage test_context_import test_team_mcp test_slack_bus test_grokbot
-      - run: python -I -S -O -m unittest discover -s release -v
-      - run: python -I -S -O tests/platform_smoke.py target/debug/spool.exe
-      - run: python -I -S -O examples/proposals.py
-        env:
-          SPOOL_BIN: ${{ github.workspace }}/target/debug/spool.exe
+          path: .passed
+          key: windows-cli-${{ hashFiles('.github/**', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'examples/**', 'release/**', 'skills/**', 'src/**', 'tests/**') }}
+          lookup-only: true
+      - if: steps.seen.outputs.cache-hit != 'true'
+        uses: ./.github/actions/windows
+      - if: steps.seen.outputs.cache-hit != 'true'
+        run: echo yes > .passed
+      - if: steps.seen.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .passed
+          key: ${{ steps.seen.outputs.cache-primary-key }}
 
   desktop:
     name: Desktop / ${{ matrix.os }}
@@ -108,59 +108,61 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: x64
             bundle: deb
+            standalone: ../target/desktop-engine/release/spool
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: arm64
+            bundle: deb
+            standalone: ../target/desktop-engine/release/spool
           - os: macos-latest
+            target: aarch64-apple-darwin
+            arch: arm64
             bundle: app
+            standalone: ../target/desktop-engine/release/spool
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+            arch: x64
+            bundle: app
+            standalone: ../target/desktop-engine/release/spool
           - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch: x64
             bundle: nsis
+            standalone: ../target/desktop-engine/release/spool.exe
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: arm64
+            bundle: nsis
+            standalone: ../target/desktop-engine/release/spool.exe
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
-    defaults:
-      run:
-        working-directory: desktop
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Have these exact files passed here before?
+        id: seen
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          python-version: '3.13'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+          path: .passed
+          key: desktop-${{ matrix.target }}-${{ hashFiles('.github/**', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'examples/**', 'release/**', 'skills/**', 'src/**', 'tests/**', 'desktop/**') }}
+          lookup-only: true
+      - if: steps.seen.outputs.cache-hit != 'true'
+        uses: ./.github/actions/desktop
         with:
-          node-version: '22.22.3'
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-      - run: node --experimental-strip-types --test src/brands/catalog.test.mjs
-      - name: Install GTK and WebKit build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential file libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev \
-            libssl-dev libayatana-appindicator3-dev librsvg2-dev
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: rustup default stable
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm run prepare:engine -- --debug
-      - run: npm run build
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --all-targets
-      - name: Exercise the UI and native bridge in Chromium
-        if: runner.os == 'Linux'
-        run: |
-          npx playwright install --with-deps chromium
-          npm test
-      - name: Package the desktop and release engine
-        run: npm run package -- --ci --bundles ${{ matrix.bundle }} -- --locked
-      - name: Inspect the package and exercise its bundled CLI
-        run: python -I -S -O ../tests/desktop_bundle.py ${{ matrix.bundle }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          bundle: ${{ matrix.bundle }}
+          standalone: ${{ matrix.standalone }}
+      - if: steps.seen.outputs.cache-hit != 'true'
+        run: echo yes > .passed
+      - if: steps.seen.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: Spool-${{ runner.os }}-${{ runner.arch }}
-          path: target/ci-artifacts/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+          path: .passed
+          key: ${{ steps.seen.outputs.cache-primary-key }}

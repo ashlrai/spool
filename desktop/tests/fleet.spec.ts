@@ -56,7 +56,7 @@ test('trust, two checks, queue and verified leader suggestion through the produc
   await button(page,'Save access').click()
   await expect(page.getByRole('heading',{name:'Fleet'})).toBeVisible()
   await button(page,'Refresh usage and probes').click()
-  await expect(page.getByText('92.5%',{exact:true}).first()).toBeVisible()
+  await expect(page.getByRole('list',{name:'Allowance left by provider'})).toContainText('7.5% left')
   await page.getByRole('banner').getByRole('button',{name:'New job'}).click()
   await dialog.getByText('Preview starter job').click()
   await expect(dialog.getByText('Guard 1')).toBeVisible()

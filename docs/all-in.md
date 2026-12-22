@@ -241,6 +241,17 @@ and skips the writer for that attempt, like exit 65. The bundled
 an explicit opt-in and a validated stream. A worker that cannot establish
 completion must leave the call uncertain.
 
+A trusted writer that has ended its own process, and any helpers it
+started, may report **68** with `{"version":1,"status":"worker_stopped"}`
+when the call left no usable answer: the command failed, or ran past its
+deadline and was closed. The charge stays, and another writer takes over.
+The bundled adapter does this for Codex, Grok, Devin and Antigravity with
+`--stop-events`, and reports 66 when one of them finishes with an answer
+that isn't a proposal. Use it for workers that have no tools, where
+asking someone else can't repeat a side effect. If a remote computer
+drops off the network, nobody can make that report, so the call stays
+uncertain.
+
 Both the terminal code and the exact object fields are required. A model
 reply containing this text cannot trigger a handoff by itself. Report a
 quota pause only from a definitive provider signal. Do not turn free-form

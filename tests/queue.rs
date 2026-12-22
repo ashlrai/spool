@@ -2,6 +2,7 @@
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Write,
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -37,7 +38,9 @@ if "--probe" in sys.argv:
     print(json.dumps(dict(version=1,state="available",evidence="worker_ready")))
     sys.exit(0)
 req = json.load(sys.stdin)
-job = req["goal"].split(":")[1]
+job = req["goal"].splitlines()[0].split(":")[1]
+with (root / "goals").open("a") as log:
+    print(json.dumps([name, req["role"], req["goal"]]), file=log)
 with (root / "calls").open("a") as log:
     print(job, name, file=log)
 assert req["files"]["code"] == "PRIVATE_SOURCE_" + job + "\n"
@@ -158,6 +161,69 @@ impl Queue {
         assert_eq!(item["run"], format!("q-{id}"));
         assert_eq!(item["status"], status, "{item}");
         assert_eq!(item["units"], units, "{item}");
+    }
+
+    /// Send the text on stdin, as the desktop app does.
+    fn note(&self, id: &str, text: &str, code: i32) -> Value {
+        let mut child = self
+            .command(&["note", id])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = json!({"text":text}).to_string();
+        // A refused note can close stdin early.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{err}");
+        assert!(!err.contains("PRIVATE_"), "{err}");
+        serde_json::from_slice(if code == 0 {
+            &out.stdout
+        } else {
+            err.as_bytes()
+        })
+        .unwrap()
+    }
+
+    fn notes(&self, id: &str) -> Value {
+        let out = self.command(&["notes", id]).output().unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn goals(&self) -> Vec<(String, String, String)> {
+        fs::read_to_string(self.root().join("goals"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn events(&self, id: &str) -> Vec<Value> {
+        let path = self.root().join(format!(".spool/runs/q-{id}/record.json"));
+        let record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        record["events"].as_array().unwrap().clone()
+    }
+
+    /// A first proposal that fails its check, so the job makes a second call.
+    fn add_retry(&self) {
+        self.define("checkpoint-retry", &["a"]);
+        let path = self.root().join("checkpoint-retry/m.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        m["attempts"] = json!(2);
+        m["verify_hints"] = json!({"wrong":"PRIVATE_HINT"});
+        m["verify"] = json!([
+            "sh",
+            "-c",
+            r#"grep -qx fixed code && exit 0
+               grep -qx wrong code && echo '{"version":1,"failed":["wrong"]}'
+               exit 1"#
+        ]);
+        fs::write(path, m.to_string()).unwrap();
+        let args = ["add", "checkpoint-retry/m.json", "--id", "checkpoint-retry"];
+        self.invoke(&args, 0);
     }
 
     fn calls(&self) -> String {
@@ -1085,23 +1151,7 @@ fn checkpoint_stop_defers_a_quota_handoff_until_the_same_mode_resumes() {
 fn checkpoint_stop_persists_verifier_feedback_while_plain_stop_finishes_the_retry() {
     for checkpoint in [true, false] {
         let q = Queue::new();
-        q.define("checkpoint-retry", &["a"]);
-        let path = q.root().join("checkpoint-retry/m.json");
-        let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        m["attempts"] = json!(2);
-        m["verify_hints"] = json!({"wrong":"PRIVATE_HINT"});
-        m["verify"] = json!([
-            "sh",
-            "-c",
-            r#"grep -qx fixed code && exit 0
-               grep -qx wrong code && echo '{"version":1,"failed":["wrong"]}'
-               exit 1"#
-        ]);
-        fs::write(path, m.to_string()).unwrap();
-        q.invoke(
-            &["add", "checkpoint-retry/m.json", "--id", "checkpoint-retry"],
-            0,
-        );
+        q.add_retry();
         let work = ["work", "--all-in", "--live", "--learn"];
         let job = q.stop_at(&work, "checkpoint-retry.started", checkpoint);
         if checkpoint {
@@ -1282,4 +1332,202 @@ print(json.dumps(dict(version=1,observed_at=now,windows=dict(
         "poll\n"
     );
     assert_eq!(q.calls(), "first t\n");
+}
+
+#[test]
+fn a_note_sent_during_a_call_reaches_the_next_agent_and_never_becomes_evidence() {
+    // The same job without a note is the control: it does count as evidence.
+    let plain = Queue::new();
+    plain.add_retry();
+    plain.json(&["work", "--learn"]);
+    let row = plain.json(&["status", "checkpoint-retry"]);
+    assert_eq!(row["evidence_recorded"], true);
+    assert_eq!(row["notes"], Value::Null);
+
+    let q = Queue::new();
+    q.add_retry();
+    fs::write(q.root().join("gate-worker"), "").unwrap();
+    thread::scope(|scope| {
+        let work = scope.spawn(|| q.json(&["work", "--learn"]));
+        q.wait("checkpoint-retry.started");
+        // The queue names the agent on the open call, not just the last writer.
+        let row = q.json(&["status", "checkpoint-retry"]);
+        assert_eq!(row["writer"], Value::Null);
+        assert_eq!(row["calling"]["workers"], json!(["a"]));
+        assert_eq!(row["calling"]["role"], "writer");
+        assert_eq!(row["calling"]["step"], 1);
+        let sent = q.note("checkpoint-retry", "PRIVATE_NOTE keep\nthe cache", 0);
+        assert_eq!(sent["duplicate"], false);
+        assert_eq!(sent["notes"][0]["state"], "waiting");
+        // A double click must not send the same text twice.
+        let again = q.note("checkpoint-retry", " PRIVATE_NOTE keep\nthe cache\n", 0);
+        assert_eq!(again["duplicate"], true);
+        assert_eq!(again["notes"].as_array().unwrap().len(), 1);
+        fs::write(q.root().join("release"), "").unwrap();
+        work.join().unwrap();
+    });
+    q.status("checkpoint-retry", "verified", 2);
+    let row = q.json(&["status", "checkpoint-retry"]);
+    assert_eq!(row["evidence_recorded"], false);
+    assert_eq!(row["notes"], 1);
+    assert_eq!(row["calling"], Value::Null);
+
+    let goals = q.goals();
+    assert_eq!(goals.len(), 2);
+    assert_eq!(goals[0].2, "PRIVATE_GOAL:checkpoint-retry");
+    assert!(goals[1].2.starts_with("PRIVATE_GOAL:checkpoint-retry\n\n"));
+    assert!(goals[1].2.ends_with("\n- PRIVATE_NOTE keep\n  the cache"));
+
+    let events = q.events("checkpoint-retry");
+    assert!(!json!(events).to_string().contains("PRIVATE_"));
+    let sent: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "dispatch")
+        .map(|e| e["detail"]["notes"].clone())
+        .collect();
+    assert_eq!(sent, [Value::Null, json!([1])]);
+    let report = q.notes("checkpoint-retry");
+    assert_eq!(report["open"], false);
+    assert_eq!(report["notes"][0]["state"], "sent");
+    let to = &report["notes"][0]["recipients"];
+    assert_eq!(to.as_array().unwrap().len(), 1);
+    assert_eq!(to[0]["worker"], "a");
+    assert_eq!(to[0]["step"], 2);
+    assert_eq!(to[0]["replied"], true);
+    let refused = q.note("checkpoint-retry", "PRIVATE_NOTE late", 2);
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("no agent would read")
+    );
+}
+
+#[test]
+fn a_note_that_misses_the_last_call_is_reported_unread() {
+    let q = Queue::new();
+    q.add("solo", &["a"], 0);
+    fs::write(q.root().join("gate-worker"), "").unwrap();
+    thread::scope(|scope| {
+        let work = scope.spawn(|| q.json(&["work", "--learn"]));
+        q.wait("solo.started");
+        q.note("solo", "PRIVATE_NOTE", 0);
+        fs::write(q.root().join("release"), "").unwrap();
+        work.join().unwrap();
+    });
+    q.status("solo", "verified", 1);
+    assert_eq!(q.notes("solo")["notes"][0]["state"], "unread");
+    // No agent saw it, so the result still describes the route alone.
+    assert_eq!(q.json(&["status", "solo"])["evidence_recorded"], true);
+    q.invoke(&["patch", "solo"], 0);
+}
+
+#[test]
+fn a_waiting_job_carries_its_notes_to_every_agent_across_a_pause() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["actions"] = json!({"team":{"readers":["a"],"writer":"b"}});
+    pool["default"] = json!("team");
+    fs::write(path, pool.to_string()).unwrap();
+    q.add("checkpoint-team", &["a", "b"], 0);
+    q.note("checkpoint-team", "PRIVATE_NOTE first", 0);
+    let paused = q.stop_at(&["work"], "checkpoint-team.started", true);
+    assert_eq!(paused["reason"], "checkpoint_requested");
+    q.note("checkpoint-team", "PRIVATE_NOTE second", 0);
+    q.json(&["work"]);
+    q.status("checkpoint-team", "verified", 2);
+    let goals = q.goals();
+    assert_eq!((goals[0].0.as_str(), goals[0].1.as_str()), ("a", "reader"));
+    assert!(goals[0].2.ends_with("\n- PRIVATE_NOTE first"));
+    assert_eq!((goals[1].0.as_str(), goals[1].1.as_str()), ("b", "writer"));
+    assert!(
+        goals[1]
+            .2
+            .ends_with("\n- PRIVATE_NOTE first\n- PRIVATE_NOTE second")
+    );
+    let notes = q.notes("checkpoint-team");
+    let names = |n: usize| -> Vec<_> {
+        let to = notes["notes"][n]["recipients"].as_array().unwrap();
+        to.iter().map(|r| r["worker"].clone()).collect()
+    };
+    assert_eq!(names(0), ["a", "b"]);
+    assert_eq!(names(1), ["b"]);
+}
+
+#[test]
+fn an_agent_that_stopped_for_quota_is_not_listed_as_a_recipient() {
+    let q = Queue::new();
+    q.add("quota-switch", &["s", "b"], 0);
+    q.note("quota-switch", "PRIVATE_NOTE", 0);
+    q.json(&["work", "--all-in", "--live"]);
+    q.status("quota-switch", "verified", 2);
+    assert_eq!(q.calls(), "quota-switch s\nquota-switch b\n");
+    assert!(q.goals().iter().all(|g| g.2.contains("PRIVATE_NOTE")));
+    let to = q.notes("quota-switch")["notes"][0]["recipients"].clone();
+    assert_eq!(to.as_array().unwrap().len(), 1);
+    assert_eq!(to[0]["worker"], "b");
+}
+
+#[test]
+fn notes_that_do_not_fit_are_left_out_without_costing_the_job_its_agent() {
+    let q = Queue::new();
+    q.add("full", &["a"], 0);
+    for n in 1..=8 {
+        q.note("full", &format!("PRIVATE_NOTE {n} {}", "x".repeat(1900)), 0);
+    }
+    let refused = q.note("full", "PRIVATE_NOTE nine", 2);
+    assert!(refused["error"].as_str().unwrap().contains("already has 8"));
+    q.json(&["work"]);
+    q.status("full", "verified", 1);
+    let report = q.notes("full");
+    let states: Vec<_> = report["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["state"].as_str().unwrap())
+        .collect();
+    // The newest notes win when the agent's context cannot hold them all.
+    assert_eq!(states[..4], ["too_large"; 4]);
+    assert_eq!(states[4..], ["sent"; 4]);
+    let goal = &q.goals()[0].2;
+    assert!(!goal.contains("PRIVATE_NOTE 4") && goal.contains("PRIVATE_NOTE 5"));
+}
+
+#[test]
+fn notes_are_refused_when_no_agent_could_use_them() {
+    let q = Queue::new();
+    q.add("lost", &["a"], 0);
+    for (text, reason) in [
+        ("  \n", "needs some text"),
+        ("PRIVATE_\u{1b}[2J", "control characters"),
+    ] {
+        let refused = q.note("lost", text, 2);
+        assert!(refused["error"].as_str().unwrap().contains(reason));
+    }
+    q.note("lost", &format!("PRIVATE_{}", "x".repeat(2000)), 2);
+    q.note("missing", "PRIVATE_NOTE", 2);
+    q.json(&["work"]);
+    q.status("lost", "uncertain", 1);
+    q.note("lost", "PRIVATE_NOTE", 2);
+    assert_eq!(q.notes("lost")["notes"], json!([]));
+
+    q.add("cancelled", &["a"], 0);
+    q.json(&["cancel", "cancelled"]);
+    q.note("cancelled", "PRIVATE_NOTE", 2);
+
+    // The hosted runner accepts one exact request and stops on any other.
+    q.define("community", &["a"]);
+    let path = q.root().join("community/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["family"] = json!("community-pace");
+    fs::write(path, m.to_string()).unwrap();
+    q.invoke(&["add", "community/m.json", "--id", "community"], 0);
+    let refused = q.note("community", "PRIVATE_NOTE", 2);
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("fixed public request")
+    );
 }
