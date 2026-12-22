@@ -18,7 +18,7 @@
     {
       "id": "unit",
       "run": ["python3", "-B", "tests/rust.py", "run", "spool"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/sandbox.md"],
       "first": ["python3", "-B", "tests/rust.py", "build"],
       "keep": ["target"],
       "cores": 3
@@ -49,21 +49,21 @@
     {
       "id": "smoke",
       "run": ["python3", "-I", "-S", "-O", "tests/platform_smoke.py", "target/debug/spool"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/sandbox.md"],
       "first": ["python3", "-B", "tests/rust.py", "build"],
       "keep": ["target"]
     },
     {
       "id": "recovery",
       "run": ["python3", "-B", "examples/recovery.py", "target/debug/spool"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/sandbox.md"],
       "first": ["python3", "-B", "tests/rust.py", "build"],
       "keep": ["target"]
     },
     {
       "id": "proposals",
       "run": ["sh", "-c", "SPOOL_BIN=target/debug/spool python3 -I -S -O examples/proposals.py"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/sandbox.md"],
       "first": ["python3", "-B", "tests/rust.py", "build"],
       "keep": ["target"]
     },

@@ -4,6 +4,7 @@
 use super::*;
 use crate::{checks, transport};
 
+#[derive(Clone)]
 pub(super) struct Tree {
     pub(super) dir: PathBuf,
     pub(super) branch: String,
@@ -133,45 +134,27 @@ impl Tree {
         let mut own = own
             .map(|c| Ok((patch(c)?.stdout, c.to_owned())))
             .collect::<Result<Vec<_>>>()?;
-        let (mut last, mut lost, mut suspects) = (base.to_owned(), vec![], 0);
+        let (mut last, mut lost) = (base.to_owned(), vec![]);
         // Where a check failed before, one change can repair it and the next
         // one break it again. Together that would not show.
-        let alone = !self.strict && !self.failing(base)?.is_empty();
-        // All at once. After a failure half of them, until one is left to blame.
+        let alone = !self.strict && !self.failing(base, &[])?.is_empty();
         while !own.is_empty() {
-            let most = match suspects {
-                _ if alone => 1,
-                0 => own.len(),
-                some => usize::div_ceil(some, 2),
-            };
+            let most = if alone { 1 } else { own.len() };
             let made = self.stack(&last, &own[..most])?;
-            let next = made.iter().flatten().last();
-            let failing = next.map_or(Ok(vec![]), |next| self.broken(next, &last))?;
-            let fine = failing.is_empty();
-            if !fine && self.strict && last == base {
-                let failing = self.failing(base)?;
-                ensure!(
-                    failing.is_empty(),
+            match self.trial(&last, &made)? {
+                Trial::Passed => {
+                    for ((_, change), made) in own.drain(..most).zip(made) {
+                        match made {
+                            Some(commit) => last = commit,
+                            None => lost.push(change),
+                        }
+                    }
+                }
+                Trial::Broke(index, _) => lost.push(own.remove(index).1),
+                Trial::Unsound(failing) => bail!(
                     "the project's latest commits fail its own checks: {}",
                     failing.join(", ")
-                );
-            }
-            if !fine && most > 1 {
-                suspects = most;
-                continue;
-            }
-            suspects = if fine {
-                suspects.saturating_sub(most)
-            } else {
-                0
-            };
-            for ((_, change), made) in own.drain(..most).zip(&made) {
-                if !fine || made.is_none() {
-                    lost.push(change);
-                }
-            }
-            if let (true, Some(next)) = (fine, next) {
-                last.clone_from(next);
+                ),
             }
         }
         let note: String = lost.iter().map(|c| format!("Left-out: {c}\n")).collect();
@@ -239,21 +222,22 @@ impl Tree {
         Ok(self.git(&["cat-file", "-e", &plan], &[])?.success)
     }
 
-    /// Every check of the project on one exact commit. Returns those that fail.
-    pub(super) fn failing(&self, commit: &str) -> Result<Vec<String>> {
+    /// Every check of the project on one exact commit, or some of them, and
+    /// those whatever is remembered: they failed, and this computer can be the
+    /// cause. Returns those that fail. Where all must pass, one is enough.
+    pub(super) fn failing(&self, commit: &str, only: &[String]) -> Result<Vec<String>> {
         if !self.strict && !self.planned(commit)? {
             return Ok(vec![]);
         }
         let memory = checks::home(&self.dir)?;
+        let choice = checks::Choice {
+            only,
+            again: !only.is_empty(),
+            quick: self.strict || !only.is_empty(),
+            ..Default::default()
+        };
         let jobs = checks::jobs();
-        let out = checks::run_all(
-            &self.dir,
-            Some(commit),
-            None,
-            &memory,
-            jobs,
-            Default::default(),
-        )?;
+        let out = checks::run_all(&self.dir, Some(commit), None, &memory, jobs, choice)?;
         let rows = out["failed"].as_array().context("missing result")?;
         Ok(rows
             .iter()
@@ -264,12 +248,44 @@ impl Tree {
     /// The checks that fail on one commit and, unless all have to pass, did not
     /// on the one it builds on.
     pub(super) fn broken(&self, commit: &str, before: &str) -> Result<Vec<String>> {
-        let mut failing = self.failing(commit)?;
+        let mut failing = self.failing(commit, &[])?;
         if !self.strict && !failing.is_empty() {
-            let known = self.failing(before)?;
+            let known = self.failing(before, &[])?;
             failing.retain(|id| !known.contains(id));
         }
         Ok(failing)
+    }
+
+    /// One run of the checks for commits on top of each other. After a failure,
+    /// only what failed is run again on some of them, until it is clear which
+    /// is the first to fail. So that costs little, also among many.
+    pub(super) fn trial(&self, base: &str, made: &[Option<String>]) -> Result<Trial> {
+        let commits = made.iter().enumerate();
+        let commits = commits.filter_map(|(n, commit)| Some((n, commit.as_deref()?)));
+        let commits: Vec<_> = commits.collect();
+        let Some((_, last)) = commits.last() else {
+            return Ok(Trial::Passed);
+        };
+        let mut failing = self.broken(last, base)?;
+        if failing.is_empty() {
+            return Ok(Trial::Passed);
+        }
+        let (mut low, mut high) = (0, commits.len());
+        while low < high {
+            let at = (low + high) / 2;
+            let commit = if at == 0 { base } else { commits[at - 1].1 };
+            let now = self.failing(commit, &failing)?;
+            if now.is_empty() {
+                low = at + 1;
+            } else {
+                (high, failing) = (at, now);
+            }
+        }
+        Ok(match high.checked_sub(1) {
+            Some(first) => Trial::Broke(commits[first].0, failing),
+            None if self.strict => Trial::Unsound(failing),
+            None => Trial::Passed,
+        })
     }
 
     /// A commit for each change, one on top of the other, in the project's own
@@ -298,35 +314,60 @@ impl Tree {
         Ok(made)
     }
 
-    /// Commit aside, check the exact commit, and only then move the branch. A
-    /// change that fails is never on it, not even for a moment. Several are
-    /// checked once, all together.
+    /// Commit changes aside. The branch and its files stay as they are, so
+    /// other work goes on there while these commits are checked.
+    pub(super) fn aside(&self, changes: &[(Vec<u8>, String)]) -> Result<Vec<Option<String>>> {
+        let made = self.stack(&self.head()?, changes);
+        self.text(&["reset", "--hard", "HEAD"])?;
+        made
+    }
+
+    /// Move the branch to a commit that passed, from where it was then.
+    pub(super) fn advance(&self, from: &str, to: &str) -> Result<()> {
+        let name = format!("refs/heads/{}", self.branch);
+        self.text(&["update-ref", &name, to, from])?;
+        self.text(&["reset", "--hard", "HEAD"])?;
+        Ok(())
+    }
+
+    /// Commit one change aside, check the exact commit, and only then move the
+    /// branch. A change that fails is never on it, not even for a moment.
     pub(super) fn land(
         &self,
-        changes: &[(Vec<u8>, String)],
+        change: (Vec<u8>, String),
         check: impl FnOnce(&str) -> Result<Vec<String>>,
     ) -> Result<Landing> {
         let head = self.head()?;
-        let outcome = (|| {
-            let made = self.stack(&head, changes)?;
-            if let Some(last) = made.iter().flatten().last() {
-                let failing = check(last)?;
-                if !failing.is_empty() {
-                    return Ok(Landing::Broke(failing));
-                }
-                let name = format!("refs/heads/{}", self.branch);
-                self.text(&["update-ref", &name, last, &head])?;
-            }
-            Ok(Landing::Landed(made))
+        let landing = (|| {
+            let Some(commit) = self.stack(&head, &[change])?.remove(0) else {
+                return Ok(Landing::Overtaken);
+            };
+            let failing = check(&commit)?;
+            Ok(if failing.is_empty() {
+                self.advance(&head, &commit)?;
+                Landing::Landed(commit)
+            } else {
+                Landing::Broke(failing)
+            })
         })();
         self.text(&["reset", "--hard", "HEAD"])?;
-        outcome
+        landing
     }
 }
 
+/// What the checks say about commits that wait beside the branch.
+pub(super) enum Trial {
+    Passed,
+    /// The first change that fails, and what fails with it.
+    Broke(usize, Vec<String>),
+    /// These fail without any of the changes, so none of them is to blame.
+    Unsound(Vec<String>),
+}
+
 pub(super) enum Landing {
-    /// The commit of each. One without it no longer fits on what landed before.
-    Landed(Vec<Option<String>>),
-    /// None did. What spoke against them, such as the checks that failed.
+    Landed(String),
+    /// It no longer fits on what landed before.
+    Overtaken,
+    /// What spoke against it, such as the checks that failed.
     Broke(Vec<String>),
 }
