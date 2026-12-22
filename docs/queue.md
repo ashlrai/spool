@@ -251,6 +251,7 @@ the time needed to recover from a stop.
 | `spool trace q-decoder-42` | Read dispatch, quota, handoff and verification events. |
 | `spool queue patch decoder-42` | Emit a verified Git diff. This output can contain private source. |
 | `spool queue patch decoder-42 --json` | Export the verified replacement text for changed files. Keep this output private too. |
+| `spool queue revise decoder-42 --id decoder-42b "Keep the old name"` | Send a verified change back. A new job makes it again as you ask. |
 
 ### Steer a job with a note
 
@@ -273,6 +274,34 @@ numbers. The text is sent to whichever provider makes the next call.
 A run that used a note never becomes routing evidence, because its result no
 longer describes the frozen mission alone. Community cases refuse notes. The
 hosted runner accepts only their exact public request.
+
+### Send a patch back
+
+When a verified change is almost right, say what to do differently.
+
+```sh
+spool queue revise decoder-42 --id decoder-42b "Keep the old name as an alias."
+```
+
+In the app, open the job, choose **Patch** and write in the box below it.
+
+A new job runs the same frozen mission: the same goal, files, checks, budget
+and allowed workers. Its agents also get the earlier change and your comment.
+The new patch starts from the original files, so it replaces the earlier one.
+The first job and its patch stay as they are, and `revises` in the status of
+the new job names it.
+
+The comment is private, like a note. It holds up to 2,000 bytes. To keep it
+out of the process list, omit it and write `{"text":"…"}` to standard input.
+Status and trace never show it. A job made this way never becomes routing
+evidence, and community cases cannot be sent back.
+
+Once the job has ended, its status can give one of these reasons.
+
+| `reason` | Meaning |
+| --- | --- |
+| `earlier_patch_did_not_fit` | The last writer had no room for the earlier change. It got your comment without it. |
+| `no_new_change` | The job failed. Its last answer was the earlier change again or no change at all. |
 
 ### Change shifts
 

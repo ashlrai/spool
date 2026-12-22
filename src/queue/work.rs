@@ -128,7 +128,7 @@ struct Task {
 impl Task {
     fn load(queue: &Queue, entry: Entry) -> Result<Self> {
         let root = queue.path(&entry.id);
-        let mission: Mission = read(&root.join("mission.json"))?;
+        let mut mission: Mission = read(&root.join("mission.json"))?;
         ensure!(mission.root == Path::new("source"), "changed frozen root");
         let files = mission.snapshot(&root)?;
         let verifier = mission.verifier(&root)?;
@@ -137,6 +137,11 @@ impl Task {
             "changed frozen input"
         );
         discover::Grant::bound(queue, &entry, mission.budget)?;
+        if let Some(expected) = &entry.identity.revision_sha256 {
+            let revision = read(&root.join("revision.json"))?;
+            ensure!(hash(&revision)? == *expected, "changed revision");
+            mission.revision = Some(revision);
+        }
         Ok(Self {
             mission,
             files,
@@ -301,6 +306,7 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         }
         Status::Paused => Some("waiting_for_capacity"),
         Status::Uncertain => Some("unconfirmed_dispatch"),
+        Status::Verified | Status::Failed => revise::reason(rec),
         _ => None,
     };
     e.set(status, reason);

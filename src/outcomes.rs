@@ -204,9 +204,9 @@ fn trace_proof<'a>(
                 continue;
             }
             let dispatch = take(&mut events, "dispatch")?;
-            // An operator's note helped this agent. Its result says nothing
-            // about how the route does with the frozen mission alone.
-            if !dispatch["notes"].is_null() {
+            // An operator's note or comment helped this agent. Its result says
+            // nothing about how the route does with the frozen mission alone.
+            if !dispatch["notes"].is_null() || !dispatch["earlier_patch"].is_null() {
                 return None;
             }
             let cost: u64 = workers

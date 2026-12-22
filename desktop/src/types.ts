@@ -33,7 +33,7 @@ export type Worker = WorkerInfo & {
 }
 export type Job = {
   id:string; run:string; priority:number; status:string; action:string|null; writer:string|null; handoffs:number; units:number; submitted_ns:number; updated_at:number; pending:boolean;
-  binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; recovery_recorded?:boolean; reason:string|null; why?:string|null; pool_sha256:string; notes?:number
+  binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; recovery_recorded?:boolean; reason:string|null; why?:string|null; pool_sha256:string; notes?:number; revises?:string
   // Agents on a call this moment. Only a live consumer reports it.
   calling?:{workers:string[];role:string;step:number;at:number}
 }
@@ -178,6 +178,7 @@ export type Operation =
   | {op:'improveHold';paused:boolean}
   | {op:'work';jobs:number;seconds:number}
   | {op:'note';id:string;text:string}
+  | {op:'revise';id:string;newId:string;text:string}
   | {op:'trace';run:string}
   | {op:'describe'|'notes'|'export'|'patch'|'resumeLead';id:string}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}

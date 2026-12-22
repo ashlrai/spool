@@ -7,6 +7,7 @@ mod forecast;
 pub(crate) mod improve;
 pub(crate) use forecast::forecast;
 pub(crate) mod notes;
+pub(crate) mod revise;
 mod work;
 pub use advance::Plan;
 pub(crate) use attribution::open_receipt;
@@ -72,6 +73,16 @@ pub enum Command {
     Note { id: String, text: Option<String> },
     /// Show the notes of a job and which agents received them.
     Notes { id: String },
+    /// Send a verified change back. A new job makes it again as you ask.
+    ///
+    /// Without TEXT, read {"text":"…"} from stdin to keep it out of the process list.
+    Revise {
+        job: String,
+        /// ID of the new job.
+        #[arg(long)]
+        id: String,
+        text: Option<String>,
+    },
     /// Print the verified change of a job as a Git diff.
     Patch {
         id: String,
@@ -130,6 +141,11 @@ pub(crate) struct Identity {
     team_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     team_revision: Option<u64>,
+    // The job whose change was sent back, and what the new one starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revises: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision_sha256: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -269,6 +285,8 @@ impl Snapshot {
             pool_sha256: hash(pool)?,
             team_sha256: None,
             team_revision: None,
+            revises: None,
+            revision_sha256: None,
         };
         Ok(Self {
             mission,
@@ -836,6 +854,9 @@ impl Queue<'_> {
         }
         sync_directory(&root)?;
         save(&stage.path().join("mission.json"), &snapshot.mission)?;
+        if let Some(revision) = &snapshot.mission.revision {
+            save(&stage.path().join("revision.json"), revision)?;
+        }
         // A concurrent producer can win publication while we stage.
         let _lock = self.edit()?;
         if self.path(&id).try_exists()? {
@@ -1072,6 +1093,9 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
                 Command::Add(s) => queue.add(s, &pool),
+                Command::Revise { job, id, text } => {
+                    queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
+                }
                 Command::Reconcile {
                     window,
                     apply_shared_history,

@@ -78,13 +78,13 @@ impl Engine<'_> {
         key: &str,
         briefs: &[String],
         feedback: &feedback::Feedback,
-        notes: &[Note],
+        extra: Extra,
     ) -> Result<(Vec<u8>, usize)> {
-        let full = self.writer_request(key, briefs, feedback, notes);
+        let full = self.writer_request(key, briefs, feedback, extra);
         if full.is_ok() || briefs.is_empty() {
             return Ok((full?, briefs.len()));
         }
-        let base = self.writer_request(key, &[], feedback, notes)?;
+        let base = self.writer_request(key, &[], feedback, extra)?;
         let mut spare = self.pool.resources[key].input_limit() - base.len();
         let mut kept = Vec::new();
         for brief in briefs {
@@ -98,7 +98,7 @@ impl Engine<'_> {
             return Ok((base, 0));
         }
         Ok((
-            self.writer_request(key, &kept, feedback, notes)?,
+            self.writer_request(key, &kept, feedback, extra)?,
             kept.len(),
         ))
     }
@@ -144,8 +144,8 @@ impl Engine<'_> {
                         .map_or_else(|| "?".into(), |r| r.brief.clone())
                 })
                 .collect();
-            // Notes are optional, so they never decide whether a team fits.
-            self.writer_request(writer, &minimum, &feedback, &[])
+            // Extras are optional, so they never decide whether a team fits.
+            self.writer_request(writer, &minimum, &feedback, Extra::default())
                 .is_ok()
         };
         // A rejection belongs to a writer for this attempt, across all its
@@ -163,11 +163,11 @@ impl Engine<'_> {
                 .map(|id| pool.resources[id].input_limit())
                 .min()
                 .unwrap_or(0);
-            let (input, delivery) = with_notes(&attempt.notes(rec)?, |notes| {
-                let request = self.request("reader", &[], &feedback.reader, notes)?;
+            let (input, delivery) = with_extra(self.mission, &attempt.notes(rec)?, |extra| {
+                let request = self.request("reader", &[], &feedback.reader, extra)?;
                 ensure!(
-                    notes.is_empty() || request.len() <= limit,
-                    "notes exceed reader context"
+                    extra.notes.is_empty() && !extra.patch || request.len() <= limit,
+                    "extras exceed reader context"
                 );
                 Ok(request)
             })?;
@@ -205,7 +205,7 @@ impl Engine<'_> {
                             continue;
                         }
                     } else {
-                        self.writer_request(writer, &[], &feedback, &[])?;
+                        self.writer_request(writer, &[], &feedback, Extra::default())?;
                     }
                     teams.push(writer);
                 }
@@ -374,12 +374,12 @@ impl Engine<'_> {
                 continue;
             }
             // Only a standalone successor may trim optional briefs.
-            let request = with_notes(&attempt.notes(rec)?, |notes| {
+            let request = with_extra(self.mission, &attempt.notes(rec)?, |extra| {
                 if name == &rec.action || !action.readers.is_empty() {
-                    self.writer_request(key, &briefs, &feedback, notes)
+                    self.writer_request(key, &briefs, &feedback, extra)
                         .map(|r| (r, briefs.len()))
                 } else {
-                    self.successor_request(key, &briefs, &feedback, notes)
+                    self.successor_request(key, &briefs, &feedback, extra)
                 }
             });
             let ((request, forwarded), delivery) = match request {

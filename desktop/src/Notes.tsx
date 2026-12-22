@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Check, Clock3, MessageSquareText } from 'lucide-react'
-import { absolute, elapsed, formatNum } from './model'
+import { absolute, elapsed, formatNum, jobName, revisionId } from './model'
 import { Empty, Spin, WorkerLabel } from './ui'
 import './notes.css'
 import type { App } from './useSpool'
@@ -56,31 +56,53 @@ export function NoteList({app,job:j,notes,failure}:{app:App;job:Job;notes?:Notes
   </li>)}</ol>
 }
 
-/** Stays below every tab, so you can write while you watch the trace. */
-export function NoteBar({app,job:j,notes,sent}:{app:App;job:Job;notes?:Notes;sent:(n:Notes)=>void}){
+/** `send` says what to tell once the engine took the text. */
+function Composer({app,label,placeholder,action,caption,full=false,send}:{app:App;label:string;placeholder:string;action:string;caption:string;full?:boolean;send:(text:string)=>Promise<string>}){
   const [text,setText]=useState('')
   const box=useRef<HTMLTextAreaElement>(null)
   const bytes=new TextEncoder().encode(text.trim()).length
-  const full=notes?.remaining===0
   const ready=!!text.trim()&&bytes<=MAX&&!full&&!app.pendingOp
-  const send=()=>{if(ready)void app.perform(async()=>{
-    const next=await app.call<Notes>({op:'note',id:j.id,text})
+  const submit=()=>{if(ready)void app.perform(async()=>{
+    const told=await send(text)
     // Keep the draft when the engine refuses it.
-    setText('');sent(next)
-    app.tell(next.duplicate?'That note was already sent':'Note saved for the next agent call')
+    setText('');app.tell(told)
     await app.pull();box.current?.focus()
   })}
   return <div className="noteBar">
     <div className="composer">
       {/* Older system web views lack field-sizing, so rows follow typed lines there. */}
-      <textarea ref={box} rows={Math.min(6,text.split('\n').length)} aria-label="Note to this job’s agents" placeholder={full?'This job has all the notes it can hold':'Tell this job’s agents something…'} value={text}
+      <textarea ref={box} rows={Math.min(6,text.split('\n').length)} aria-label={label} placeholder={placeholder} value={text}
         disabled={full} onChange={e=>setText(e.target.value)} onKeyDown={e=>{
-          if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send()}
+          if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();submit()}
         }}/>
-      <button className="send" aria-label="Send note" onClick={send} disabled={!ready}><ArrowUp size={17}/></button>
+      <button className="send" aria-label={action} onClick={submit} disabled={!ready}><ArrowUp size={17}/></button>
     </div>
-    <p className={'caption'+(bytes>MAX?' bad':'')}>{bytes>MAX?formatNum(bytes)+' of '+formatNum(MAX)+' bytes. Shorten the note.':
-      j.status==='running'?'The agent working now won’t see it. Every later call will, unless this one passes the checks and ends the job.':
-      'Every agent call from here on gets this note. The goal, files and checks stay the same.'}</p>
+    <p className={'caption'+(bytes>MAX?' bad':'')}>{bytes>MAX?formatNum(bytes)+' of '+formatNum(MAX)+' bytes. Shorten it.':caption}</p>
   </div>
+}
+
+/** Stays below every tab, so you can write while you watch the trace. */
+export function NoteBar({app,job:j,notes,sent}:{app:App;job:Job;notes?:Notes;sent:(n:Notes)=>void}){
+  const full=notes?.remaining===0
+  return <Composer app={app} label="Note to this job’s agents" action="Send note" full={full}
+    placeholder={full?'This job has all the notes it can hold':'Tell this job’s agents something…'}
+    caption={j.status==='running'?'The agent working now won’t see it. Every later call will, unless this one passes the checks and ends the job.':
+      'Every agent call from here on gets this note. The goal, files and checks stay the same.'}
+    send={async text=>{
+      const next=await app.call<Notes>({op:'note',id:j.id,text})
+      sent(next)
+      return next.duplicate?'That note was already sent':'Note saved for the next agent call'
+    }}/>
+}
+
+/** Below a verified patch. */
+export function ReviseBar({app,job:j}:{app:App;job:Job}){
+  return <Composer app={app} label="Comment on this patch" action="Send back" placeholder="What should change in this patch?"
+    caption="A new job makes the whole change again with your comment. This job and its patch stay as they are."
+    send={async text=>{
+      const newId=revisionId(j.id,app.snapshot!.queue.jobs)
+      await app.call({op:'revise',id:j.id,newId,text})
+      app.close()
+      return 'Sent back as '+jobName(newId)+'. It waits in the queue.'
+    }}/>
 }

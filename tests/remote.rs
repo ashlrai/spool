@@ -182,6 +182,25 @@ impl Factory {
 }
 
 #[test]
+fn a_comment_on_a_change_never_reaches_a_phone() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    factory.json(&["queue", "work"]);
+    let comment = "Keep the newline.";
+    factory.json(&["queue", "revise", "job", "--id", "job-2", comment]);
+    for path in ["/api/state", "/api/jobs/job-2"] {
+        let (status, shown) = factory.get(path, &token);
+        assert_eq!(status, 200);
+        let shown = shown.to_string();
+        assert!(
+            shown.contains("job-2") && !shown.contains("newline"),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
 fn a_phone_pairs_once_watches_steers_and_can_be_removed() {
     let factory = Factory::new(&[]);
     assert_eq!(factory.get("/api/state", "").0, 401);

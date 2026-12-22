@@ -307,7 +307,22 @@ pub struct Mission {
     /// part of the mission, its hash or its evidence.
     #[serde(skip)]
     pub last_time: String,
+    /// What the operator sent an earlier change back with. Kept out for the same
+    /// reason, and because it is private.
+    #[serde(skip)]
+    pub(crate) revision: Option<crate::queue::revise::Revision>,
 }
+
+impl Mission {
+    /// The goal, and what the operator says of an earlier change to it.
+    pub(crate) fn asked(&self, patch: bool) -> std::borrow::Cow<'_, str> {
+        match &self.revision {
+            Some(revision) => (self.goal.clone() + &revision.told(patch)).into(),
+            None => (&self.goal).into(),
+        }
+    }
+}
+
 fn once() -> u8 {
     1
 }
@@ -565,6 +580,7 @@ pub struct Request<'a> {
 impl<'a> Request<'a> {
     pub fn new(
         m: &'a Mission,
+        goal: &'a str,
         files: &'a Map<String>,
         role: &'a str,
         briefs: &'a [String],
@@ -573,7 +589,7 @@ impl<'a> Request<'a> {
         Self {
             version: 1,
             role,
-            goal: &m.goal,
+            goal,
             files,
             writable: if role == "writer" { &m.writable } else { &[] },
             briefs,
@@ -592,8 +608,10 @@ pub(crate) struct InputSizes {
 
 impl InputSizes {
     pub fn minimum(m: &Mission, files: &Map<String>) -> Result<Self> {
+        let goal = m.asked(false);
         let size = |role| {
-            serde_json::to_vec(&Request::new(m, files, role, &[], "")).map(|encoded| encoded.len())
+            serde_json::to_vec(&Request::new(m, &goal, files, role, &[], ""))
+                .map(|encoded| encoded.len())
         };
         Ok(Self {
             reader: size("reader")?,

@@ -313,6 +313,11 @@ pub enum Request {
     Notes {
         id: String,
     },
+    Revise {
+        id: String,
+        new_id: String,
+        text: String,
+    },
     TeamSend {
         id: String,
         to: String,

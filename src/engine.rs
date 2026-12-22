@@ -87,54 +87,71 @@ impl Attempt<'_> {
     }
 }
 
-/// Which notes one request carries. Kept with the dispatch it describes.
+/// What one request carries when it fits.
+#[derive(Clone, Copy, Default)]
+struct Extra<'a> {
+    notes: &'a [Note],
+    /// The change that was sent back.
+    patch: bool,
+}
+
+/// Which of these one request carries. Kept with the dispatch it describes.
 #[derive(Default)]
 struct Delivery {
     sent: Vec<u8>,
     omitted: Vec<u8>,
+    // None when no change was sent back.
+    patch: Option<bool>,
 }
 
-/// A note must never cost a job its only usable agent. Send every note that
-/// fits, dropping the oldest first, and record the ones left out.
-fn with_notes<T>(notes: &[Note], build: impl Fn(&[Note]) -> Result<T>) -> Result<(T, Delivery)> {
+/// None of it may cost a job its only usable agent. Send all that fits and
+/// record the rest. The oldest notes go first, then the earlier change.
+fn with_extra<T>(
+    mission: &Mission,
+    notes: &[Note],
+    build: impl Fn(Extra) -> Result<T>,
+) -> Result<(T, Delivery)> {
     let ids = |notes: &[Note]| notes.iter().map(|note| note.id).collect();
-    for start in 0..notes.len() {
-        if let Ok(request) = build(&notes[start..]) {
-            let (omitted, sent) = notes.split_at(start);
-            return Ok((
-                request,
-                Delivery {
-                    sent: ids(sent),
-                    omitted: ids(omitted),
-                },
-            ));
+    let patch = mission.revision.is_some();
+    let mut extra = Extra { notes, patch };
+    loop {
+        match build(extra) {
+            Ok(request) => {
+                let delivery = Delivery {
+                    sent: ids(extra.notes),
+                    omitted: ids(&notes[..notes.len() - extra.notes.len()]),
+                    patch: patch.then_some(extra.patch),
+                };
+                return Ok((request, delivery));
+            }
+            Err(_) if !extra.notes.is_empty() => extra.notes = &extra.notes[1..],
+            Err(_) if extra.patch => {
+                extra = Extra {
+                    notes,
+                    patch: false,
+                }
+            }
+            Err(error) => return Err(error),
         }
     }
-    let omitted = ids(notes);
-    Ok((
-        build(&[])?,
-        Delivery {
-            sent: vec![],
-            omitted,
-        },
-    ))
 }
 
 /// Notes extend the goal because both are the operator's own words. Adapters
 /// show models the goal as the task but label feedback and briefs as data, and
 /// a starter kit's older adapter would drop a field it does not know.
-fn goal<'a>(mission: &'a Mission, last_time: &str, notes: &[Note]) -> Cow<'a, str> {
-    if notes.is_empty() && last_time.is_empty() {
-        return Cow::Borrowed(&mission.goal);
+fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str> {
+    let asked = mission.asked(extra.patch);
+    if extra.notes.is_empty() && last_time.is_empty() {
+        return asked;
     }
-    let mut goal = format!("{}{last_time}", mission.goal);
-    if !notes.is_empty() {
+    let mut goal = format!("{asked}{last_time}");
+    if !extra.notes.is_empty() {
         goal.push_str(
             "\n\nNotes the operator added after this job was queued, oldest first. \
              Follow them within the goal, writable files and reply format:",
         );
     }
-    for note in notes {
+    for note in extra.notes {
         goal.push_str("\n- ");
         goal.push_str(&note.text.replace('\n', "\n  "));
     }
@@ -289,13 +306,12 @@ impl Engine<'_> {
         role: &str,
         briefs: &[String],
         feedback: &str,
-        notes: &[Note],
+        extra: Extra,
     ) -> Result<Vec<u8>> {
         let request = |last_time: &str| {
-            let goal = goal(self.mission, last_time, notes);
-            let mut request = Request::new(self.mission, &self.files, role, briefs, feedback);
-            request.goal = &goal;
-            serde_json::to_vec(&request)
+            let goal = goal(self.mission, last_time, extra);
+            let (mission, files) = (self.mission, &self.files);
+            serde_json::to_vec(&Request::new(mission, &goal, files, role, briefs, feedback))
         };
         let plain = request("")?;
         if self.mission.last_time.is_empty() {
@@ -316,17 +332,17 @@ impl Engine<'_> {
         writer: &str,
         briefs: &[String],
         feedback: &feedback::Feedback,
-        notes: &[Note],
+        extra: Extra,
     ) -> Result<Vec<u8>> {
         let limit = self.pool.resources[writer].input_limit();
-        let mut request = self.request("writer", briefs, &feedback.writer, notes)?;
+        let mut request = self.request("writer", briefs, &feedback.writer, extra)?;
         // A structured retry can drop previous edits while retaining every
         // approved hint. Never cut a JSON string to meet a byte ceiling.
         if request.len() > limit
             && !self.mission.verify_hints.is_empty()
             && feedback.writer != feedback.reader
         {
-            request = self.request("writer", briefs, &feedback.reader, notes)?;
+            request = self.request("writer", briefs, &feedback.reader, extra)?;
         }
         ensure!(request.len() <= limit, "handoff exceeds {writer} context");
         Ok(request)
@@ -981,6 +997,9 @@ impl Engine<'_> {
                 detail[key] = json!(ids);
             }
         }
+        if let Some(sent) = delivery.patch {
+            detail["earlier_patch"] = json!(sent);
+        }
         crate::models::annotate(self.pool, keys.iter(), &mut detail);
         rec.event(dir, "dispatch", detail)?;
         let event = rec.events.len() - 1;
@@ -1376,12 +1395,17 @@ impl Engine<'_> {
             let mut files = self.files.clone();
             files.extend(reply.edits);
             let sha = hash(&files)?;
-            let changed = files != self.files;
+            // The change that was sent back passes the checks. It is still not
+            // what the operator asked for, whichever agent makes it again.
+            let revision = self.mission.revision.as_ref();
+            let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
+            let changed = files != self.files && !same;
             let (passed, ids) = if changed {
                 self.assess(&files)?
             } else {
                 // Exact original bytes already failed the frozen baseline.
-                (false, rec.hint_ids.get(&0).cloned().unwrap_or_default())
+                let known = rec.hint_ids.get(&0).filter(|_| !same);
+                (false, known.cloned().unwrap_or_default())
             };
             let hint_count = ids.len();
             if hint_count > 0 {

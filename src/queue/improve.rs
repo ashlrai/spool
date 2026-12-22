@@ -831,6 +831,7 @@ impl Round<'_> {
             requires: vec![],
             allow_resources: vec![],
             last_time: String::new(),
+            revision: None,
         };
         (mission, tests)
     }
@@ -995,6 +996,7 @@ impl Round<'_> {
             requires: vec![],
             allow_resources: judges,
             last_time: String::new(),
+            revision: None,
         };
         self.progress.granted += 2;
         self.progress.log[index].judge = Some(job.clone());

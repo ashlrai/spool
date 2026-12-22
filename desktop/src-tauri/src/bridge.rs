@@ -651,6 +651,15 @@ impl Bridge {
                 ws.trusted()?;
                 call(&["queue", "notes", identifier(&id)?])
             }
+            Request::Revise { id, new_id, text } => {
+                ws.trusted()?;
+                let (id, new_id) = (identifier(&id)?, identifier(&new_id)?);
+                self.engine.json(
+                    pool,
+                    &["queue", "revise", id, "--id", new_id],
+                    Some(json!({"text":text})),
+                )
+            }
             Request::TeamSend {
                 id,
                 to,

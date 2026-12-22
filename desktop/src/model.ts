@@ -28,6 +28,13 @@ export function meterName(id:string){return Object.hasOwn(labels,id)?labels[id]:
 export function displayName(ws:Workspace){return ws.name==='pool'?'My factory': /-\d{16,}$/.test(ws.name)?'Practice factory':ws.name}
 export function shortId(id:string){return id.replace(/([a-f0-9]{8})[a-f0-9]{25,}/g,'$1…')}
 export function jobName(id:string){return id.startsWith('find-')?'Repair '+id.slice(5,13):id.startsWith('community-')?'Community · '+id.slice(10):shortId(id)}
+/** A free name for the job that makes this change again, such as parser-42-r2. */
+export function revisionId(id:string,jobs:Job[]){
+  const name=jobName(id).toLowerCase().replace(/[^a-z0-9_]+/g,'-').replace(/(-r\d+|-)$/,'').slice(0,88)
+  let n=2
+  while(jobs.some(j=>j.id===name+'-r'+n))n++
+  return name+'-r'+n
+}
 export function runName(run:string){return run.startsWith('q-')?jobName(run.slice(2)):run.startsWith('lead')?'Leader chat':run}
 export function formatNum(n:number){return n.toLocaleString('en-US')}
 export function duration(seconds:number):string{
