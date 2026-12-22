@@ -450,9 +450,19 @@ def intent(root, key):
     # Retain the original approved wording across template revisions. Rebuild
     # its identity only for GET reconciliation, never for a fresh dispatch.
     require(digest(approved) == key, "invalid_receipt")
-    expected = plan(approved["mission"])
-    expected["request"] = packet(
-        approved["mission"]["model"], approved["request"]["prompt"]["text"]
+    mission = approved["mission"]
+    require(
+        isinstance(mission, dict)
+        and set(mission) == {"repo", "commit", "challenge", "model"}
+        and isinstance(mission["model"], str),
+        "invalid_receipt",
+    )
+    expected = dict(
+        version=1,
+        endpoint="https://" + BUILD + "/v1/agents",
+        request=packet(mission["model"], approved["request"]["prompt"]["text"]),
+        billing="unknown",
+        mission=mission,
     )
     require(approved == expected, "invalid_receipt")
     return approved
