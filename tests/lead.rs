@@ -2104,6 +2104,16 @@ fn focus_waits_for_another_process_to_finish_a_brief_team_edit() {
 }
 
 #[test]
+fn an_unknown_leader_resource_is_named_before_any_call() {
+    let f = Fixture::new();
+    let args = ["lead", "--id", "turn", "--resource", "absent"];
+    let err = f.cli(&args, TURN, 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("unknown leader resource absent"));
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn resume_reports_a_missing_leader_run_clearly() {
     let f = Fixture::new();
     let err = f.cli(RESUME, "", 2);

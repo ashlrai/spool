@@ -216,6 +216,10 @@ impl Snapshot {
         for id in ids {
             identifier(id)?;
             ensure!(
+                pool.resources.contains_key(id),
+                "unknown leader resource {id}"
+            );
+            ensure!(
                 pool.actions
                     .values()
                     .any(|a| a.writer == *id && a.readers.is_empty()),
