@@ -249,21 +249,17 @@ impl Catalog {
 
     pub fn refresh(&mut self, pool: &Pool, opts: &Options) -> Result<()> {
         let at = now();
-        let releases = opts.releases
-            && !(opts.if_due
-                && fresh(
-                    self.release_attempt,
-                    if self.release_failed { RETRY } else { INTERVAL },
-                ));
+        let due = |at, failed| !(opts.if_due && fresh(at, if failed { RETRY } else { INTERVAL }));
+        let releases = opts.releases && due(self.release_attempt, self.release_failed);
         let sources = pool
             .model_sources
             .iter()
             .filter(|(k, _)| {
                 opts.refresh
-                    && !(opts.if_due
-                        && self.sources.get(*k).is_some_and(|s| {
-                            fresh(s.attempted_at, if s.failed { RETRY } else { INTERVAL })
-                        }))
+                    && self
+                        .sources
+                        .get(*k)
+                        .is_none_or(|s| due(s.attempted_at, s.failed))
             })
             .collect::<Vec<_>>();
         // Parallel launches are bounded by the pool's inventory limit. Waiting
