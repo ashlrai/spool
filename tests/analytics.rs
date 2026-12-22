@@ -5,7 +5,7 @@ use std::{
     fs,
     path::PathBuf,
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const DAY: u64 = 86_400;
@@ -296,6 +296,28 @@ fn historical_revisions_keep_original_attribution_and_window_boundaries() {
     );
     for bad in ["0", "366", "-1"] {
         assert_eq!(p.cli(&["analytics", "--days", bad]).status.code(), Some(2));
+    }
+}
+
+#[test]
+fn a_record_last_saved_before_the_window_is_not_read() {
+    let p = Fleet::new();
+    let midnight = p.now / DAY * DAY;
+    let save = |id, record: &Value, at| {
+        let path = p.save(id, record).join("record.json");
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    };
+    // The clock went back half a day after this call.
+    let call = one("set_back", &p.current, p.now);
+    save("set_back", &call, midnight - DAY / 2);
+    save("damaged", &json!("PRIVATE"), midnight - 2 * DAY);
+    for (days, unreadable) in [("1", 0), ("2", 1)] {
+        let r = p.analytics(&["--days", days]);
+        assert_eq!(r["workload"]["calls"], 1);
+        assert_eq!(r["coverage"]["records"], 1);
+        assert_eq!(r["coverage"]["unreadable"], unreadable, "{days}");
     }
 }
 

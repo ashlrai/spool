@@ -158,6 +158,7 @@
     "tests/fleet_loopback.py",
     "tests/grants.rs",
     "tests/handoff.rs",
+    "tests/history.rs",
     "tests/init_devin.rs",
     "tests/inventory.rs",
     "tests/lab.rs",
