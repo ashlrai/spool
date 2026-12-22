@@ -1,5 +1,6 @@
 """Synthetic pickers and simulated official documentation. No account access."""
 
+from concurrent.futures import TimeoutError as Stalled
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -320,6 +321,23 @@ else:
             ):
                 self.invoke("agy", valid=False)
             self.assertLess(time.monotonic() - start, 3)
+
+    @unittest.skipIf(os.name == "nt", "POSIX process groups")
+    def test_helper_left_by_an_exited_cli_is_stopped(self):
+        jobs = []
+        start = models.task
+
+        def track(fn):
+            jobs.append(start(fn))
+            return jobs[-1]
+
+        code = "import os, time\nif os.fork() == 0:\n    time.sleep(10)\n"
+        command = [sys.executable, "-I", "-S", "-c", code]
+        with patch("models.task", side_effect=track):
+            with self.assertRaises(Stalled):
+                models.run_cli(command, None, dict(os.environ), time.monotonic() + 2)
+        # The reader sees the end of the pipe only when the helper is gone.
+        self.assertEqual(jobs[0].result(timeout=2), b"")
 
     def test_local_loopback_only_and_hidden_paths(self):
         for args, port, path, body, model in [
