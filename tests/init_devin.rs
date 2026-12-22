@@ -173,13 +173,11 @@ fn invalid_flags_and_unusable_workspaces_leave_no_kit() {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&empty, root.join("link")).unwrap();
-        reject(
-            &[
-                &flags[..],
-                &["--devin-workspace", root.join("link").to_str().unwrap()],
-            ]
-            .concat(),
-        );
+        for name in ["link", "link/", "link/."] {
+            let path = root.join(name);
+            let path = path.to_str().unwrap();
+            reject(&[&flags[..], &["--devin-workspace", path]].concat());
+        }
     }
     let setup = [&flags[..], &["--devin-workspace", valid]].concat();
     for (i, bad) in [

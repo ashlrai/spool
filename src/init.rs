@@ -728,6 +728,8 @@ pub fn init(options: Options) -> Result<Value> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let root = find(parent)?.join(dir.file_name().context("choose a new directory")?);
+    // A trailing slash or dot would make the symlink check follow the link.
+    let devin_workspace: Option<PathBuf> = devin_workspace.map(|path| path.components().collect());
     let devin_workspace = if let Some(path) = &devin_workspace {
         ensure!(
             path.is_absolute()
