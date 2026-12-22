@@ -2,6 +2,7 @@
 """Submit stable snapshots of explicitly selected missions to the local Spool queue."""
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -159,8 +160,11 @@ class Mission:
                 )
             except subprocess.TimeoutExpired:
                 return None, 124
-            except BlockingIOError:
-                # The process limit is transient. No child started, so the next tick can retry.
+            except OSError as error:
+                # Process, memory and descriptor limits are transient. The next tick can retry.
+                limits = (errno.ENOMEM, errno.EMFILE, errno.ENFILE)
+                if not isinstance(error, BlockingIOError) and error.errno not in limits:
+                    raise
                 return None, os.EX_TEMPFAIL
             finally:
                 pins.check()
