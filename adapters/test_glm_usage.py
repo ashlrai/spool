@@ -365,6 +365,11 @@ class GlmTests(unittest.TestCase):
             reason="unrecognized",
         )
 
+    def test_unrecognized_model_period_count_reports_unrecognized_quota(self):
+        for row in (dict(SHORT, number=1), dict(WEEK, number=2)):
+            self.invoke(envelope(row), reason="unrecognized")
+            self.invoke(envelope(row), "--summary", reason="unrecognized")
+
 
 if __name__ == "__main__":
     unittest.main()
