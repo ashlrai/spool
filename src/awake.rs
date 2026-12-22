@@ -76,8 +76,8 @@ type Slot = Arc<Mutex<Option<Child>>>;
 
 struct Keeper {
     slot: Slot,
-    wake: Option<Sender<()>>,
-    thread: Option<JoinHandle<()>>,
+    wake: Sender<()>,
+    thread: JoinHandle<()>,
 }
 
 /// Holds every lock until dropped.
@@ -122,30 +122,24 @@ impl Awake {
         let (wake, asleep) = mpsc::channel();
         let (stop, report, held) = (self.stop.clone(), report.clone(), slot.clone());
         let thread = thread::spawn(move || watch(host.as_deref(), &stop, &held, &report, &asleep));
-        self.keepers.push(Keeper {
-            slot,
-            wake: Some(wake),
-            thread: Some(thread),
-        });
+        self.keepers.push(Keeper { slot, wake, thread });
     }
 }
 
 impl Drop for Awake {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        for keeper in &mut self.keepers {
-            // Dropping the sender ends a retry wait at once.
-            keeper.wake.take();
+        for keeper in &self.keepers {
             if let Some(child) = keeper.slot.lock().expect("awake slot").as_mut() {
                 release(child);
             }
         }
         let deadline = Instant::now() + GRACE;
-        for keeper in &mut self.keepers {
+        for keeper in self.keepers.drain(..) {
+            // Dropping the sender ends a retry wait at once.
+            drop(keeper.wake);
             end(&keeper.slot, deadline);
-            if let Some(thread) = keeper.thread.take() {
-                let _ = thread.join();
-            }
+            let _ = keeper.thread.join();
         }
     }
 }
