@@ -276,6 +276,7 @@ impl News {
             }
             feed.url = page.url;
             feed.read_at = at;
+            let standing: BTreeSet<_> = page.entries.iter().map(|row| row.id.clone()).collect();
             // Without dates, only what stands above a known entry is new. When none
             // is known, the page is new or was rewritten, and the newest two will do.
             let fresh = page
@@ -305,21 +306,20 @@ impl News {
                     },
                 );
             }
-        }
-        self.checked_at = fetched.observed_at.min(at);
-        // Remember enough that nothing returns as new, without growing forever.
-        for s in SOURCES {
+            // Remember all that still stands on the page, so nothing returns as
+            // new, and some of what has left it, without growing forever.
             let mut old: Vec<_> = self
                 .entries
                 .iter()
-                .filter(|(_, e)| e.source == s.id)
-                .map(|(id, e)| (std::cmp::Reverse((e.found_at, e.age())), id.clone()))
+                .filter(|(key, e)| e.source == id && !standing.contains(*key))
+                .map(|(key, e)| (std::cmp::Reverse((e.found_at, e.age())), key.clone()))
                 .collect();
             old.sort();
-            for (_, id) in old.into_iter().skip(64) {
-                self.entries.remove(&id);
+            for (_, key) in old.into_iter().skip(64) {
+                self.entries.remove(&key);
             }
         }
+        self.checked_at = fetched.observed_at.min(at);
     }
 
     /// Newest first, taking turns so one busy project can't crowd out the rest.

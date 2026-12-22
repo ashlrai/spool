@@ -20,6 +20,43 @@ PRIVATE = "PRIVATE_BROWSER_DATA"
 
 @unittest.skipUnless(shutil.which("node"), "Node runs the isolated DOM fixture")
 class FocusedTables(unittest.TestCase):
+    def test_shared_ancestors_are_styled_once(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let styles = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const element = (parentElement, opacity) => ({parentElement, opacity, closest:()=>null});
+    let root = element(null, "1");
+    for (let i = 0; i < 20; i++) root = element(root, "1");
+    const faded = element(root, "0"), nodes = [];
+    for (let i = 0; i < 30; i++) {
+        const data = "Grant " + i + ": $" + i;
+        nodes.push({data, length:data.length,
+            parentElement:element(i === 1 || i === 2 ? faded : root, "1")});
+    }
+    const rect = {left:0, top:0, right:10, bottom:10, width:10, height:10};
+    const getComputedStyle = el => {
+        styles++;
+        return {visibility:"visible", opacity:el.opacity, color:"black"};
+    };
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return {styles, names:JSON.parse(result).map(row => row[0])};
+}
+const {styles, names} = capture();
+if (names.length !== 28 || names.includes("Grant 1") || names.includes("Grant 2")) process.exit(1);
+// 21 shared ancestors, 28 visible parents, and two checks per faded text.
+if (styles !== 53) process.exit(2);
+"""
+        run = subprocess.run([shutil.which("node"), "-"], input=harness.replace("BODY", body).encode(),
+                             capture_output=True, timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_incomplete_or_paginated_focused_grant_tables_are_not_evidence(self):
         # Run just the fixed local table projection against synthetic rows.
         # No AppleScript, browser, extension, live page or network access.

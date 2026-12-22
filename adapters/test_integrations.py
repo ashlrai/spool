@@ -153,6 +153,21 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(["codex", "claude-agent", "mcp"]))
 
+    def test_python_sdks_scan_each_location_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "anthropic-0.8.dist-info").mkdir()
+            (root / "mcp-1.0.dist-info").mkdir()
+            (root / "openai-custom-1.dist-info").mkdir()
+            (root / "ollama-1.dist-info").write_text(PRIVATE)
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch.object(Path, "glob", autospec=True, side_effect=Path.glob) as glob,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic", "mcp"]))
+            self.assertEqual(glob.call_count, 1)
+
     def test_codex_refresh_uses_only_installed_and_status_methods(self):
         child = wire(
             response(2, apps=[APP, dict(APP, runtimeName=PRIVATE)]),

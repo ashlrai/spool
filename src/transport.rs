@@ -88,7 +88,7 @@ pub(crate) fn ssh(alias: &str) -> Vec<String> {
 /// started in between inherits them, and whoever reads the other end then waits
 /// for that program too, or forever. Only creating pipes and starting programs
 /// takes turns. All I/O and child work stay parallel.
-fn turn() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn turn() -> std::sync::MutexGuard<'static, ()> {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     TURN.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

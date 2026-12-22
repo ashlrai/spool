@@ -377,6 +377,28 @@ impl Costs {
 }
 
 impl History {
+    /// As if each action had passed so many tries that took this long.
+    pub(crate) fn passed<'a>(
+        family: &str,
+        at: u64,
+        actions: impl IntoIterator<Item = (&'a str, u64, u8)>,
+    ) -> Self {
+        let runs = actions.into_iter().map(|(action, ms, count)| {
+            let one = |_| Try {
+                family: family.into(),
+                action: action.into(),
+                at,
+                ms,
+                passed: true,
+            };
+            (action.to_owned(), (0..count).map(one).collect())
+        });
+        Self {
+            runs: runs.collect(),
+            seen: at,
+        }
+    }
+
     pub(crate) fn refresh(&mut self, state: &Path, pool: &str, live: bool, at: u64) -> Result<()> {
         // A run can change again within the second it was read in.
         let since = self.seen.saturating_sub(1).max(at.saturating_sub(DAY));

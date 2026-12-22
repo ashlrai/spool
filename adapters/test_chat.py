@@ -372,6 +372,24 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(about["chat"], "me@gmail.com")
         self.assertTrue(smtp.closed)
 
+    def test_a_rate_limited_reply_resumes_at_the_refused_part(self):
+        class Never:
+            def wait(self, _):
+                pass
+
+        text = "\n".join(letter * 3000 for letter in "abc")
+        for kind, setup, size, key in [(chat.Telegram, TELEGRAM, 4000, "text"),
+                                       (chat.Discord, DISCORD, 1900, "content"),
+                                       (chat.Slack, SLACK, 3500, "text")]:
+            parts = list(chat.pieces(text, size))
+            self.assertGreater(len(parts), 2)
+            fine = (200, dict(ok=True, result={}))
+            wire, on = through(fine, (429, {}, {"Retry-After": "1"}), *[fine] * (len(parts) * 2))
+            with on:
+                chat.deliver(kind(setup), dict(chat="70", text=text), Never())
+            # Only the refused part is asked for twice.
+            self.assertEqual([row[3][key] for row in wire.sent], parts[:2] + parts[1:])
+
     def test_a_rate_limited_reply_stops_retrying_on_shutdown(self):
         class Fake:
             tries = 0

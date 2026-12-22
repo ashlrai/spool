@@ -268,6 +268,24 @@ fn live_probe_costs_are_visible_to_the_same_capacity_snapshot() {
 }
 
 #[test]
+fn live_status_never_probes_a_worker_that_is_turned_off() {
+    let f = Fleet::new();
+    let live = ["status", "--live", "--refresh", "--all-in"];
+    let probes = || {
+        ["alias", "api", "cpu", "main"]
+            .iter()
+            .filter(|id| f.root().join(format!("{id}.probe")).exists())
+            .count()
+    };
+    f.cli(&["pool", "--off", "cpu"]);
+    assert_eq!(f.cli(&live)["workers"]["cpu"]["state"], "blocked");
+    assert_eq!(probes(), 2);
+    f.cli(&["pool", "--on", "cpu"]);
+    assert_eq!(f.cli(&live)["workers"]["cpu"]["state"], "ready");
+    assert_eq!(probes(), 3);
+}
+
+#[test]
 fn stale_or_withdrawn_usage_never_displays_a_percentage_or_funds_aliases() {
     let f = Fleet::new();
     f.cli(&["status", "--refresh", "--all-in"]);

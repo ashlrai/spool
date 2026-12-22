@@ -358,7 +358,15 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     };
     let mut cache = Catalog::load(state, &key)?;
     if opts.refresh || opts.releases {
-        cache.refresh(pool, &opts)?;
+        let mut due = pool.clone();
+        if !opts.resource.is_empty() {
+            due.resources.retain(|id, _| opts.resource.contains(id));
+            due.model_sources.retain(|id, _| {
+                let mut workers = due.resources.values();
+                workers.any(|r| r.follow.as_ref().is_some_and(|t| t.source == *id))
+            });
+        }
+        cache.refresh(&due, &opts)?;
         cache.save(state)?;
     }
     let mut checks = Map::new();

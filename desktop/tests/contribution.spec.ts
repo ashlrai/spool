@@ -40,8 +40,6 @@ test('a public demo can export without a workspace and keep JSON available after
   await page.setViewportSize({width:730,height:600})
   const {button,dialog,calls,picker,saves}=await contribution(page,native)
   await page.getByRole('button',{name:/Join the project/}).click()
-  const open=native.cli('community','list').open>0
-  if(!open)await page.getByRole('button',{name:/^All /}).click()
   await page.locator('.challengeList button').first().click()
   await button('Run local example').click()
   await expect(dialog).toBeVisible()
@@ -52,20 +50,18 @@ test('a public demo can export without a workspace and keep JSON available after
   await save.click()
   await expect(save).toBeDisabled()
   await expect.poll(()=>saves()).toEqual([request('json')])
-  if(open)await expect(patch).toBeDisabled()
+  await expect(patch).toBeDisabled()
   picker.cancel()
   await expect(save).toBeEnabled()
   await expect(dialog).not.toContainText('Saved verified JSON')
-  if(open){
-    picker.save='noGit'
-    await patch.click()
-    await expect(dialog.getByRole('alert')).toContainText('Git is installed')
-    await expect(save).toBeEnabled()
-    picker.save='ok'
-    await patch.click()
-    await expect(dialog).toContainText('Saved contribution patch.')
-    expect(saves().slice(1)).toEqual([request('patch'),request('patch')])
-  }
+  picker.save='noGit'
+  await patch.click()
+  await expect(dialog.getByRole('alert')).toContainText('Git is installed')
+  await expect(save).toBeEnabled()
+  picker.save='ok'
+  await patch.click()
+  await expect(dialog).toContainText('Saved contribution patch.')
+  expect(saves().slice(1)).toEqual([request('patch'),request('patch')])
   picker.save='ok'
   await save.click()
   await expect(dialog).toContainText('Saved verified JSON.')
@@ -93,6 +89,21 @@ test('an imported covered case can be saved as JSON without disclosing its path 
   expect(saves()).toEqual([{token:'',request:{op:'saveCheckedCase',caseSha256:verified.case_sha256,format:'json'}}])
 })
 
+for(const [challenge,values,head] of [
+  ['alias-2',[2,3,4,9],['Call allocation','Worker A','Worker B','Shared units']],
+  ['checks-3',[9,3,7,8],['Result','Checks that run','Checks that do not']],
+] as const)test(`the evidence of ${challenge} names what it counts`,async({native,page})=>{
+  const {button,dialog,picker}=await contribution(page,native)
+  picker.input=join(native.root,'case.json')
+  writeFileSync(picker.input,JSON.stringify({version:1,challenge,values}))
+  const {before,after,shared_units:shared}=native.cli('community','check',picker.input).evidence
+  await page.getByRole('button',{name:/Join the project/}).click()
+  await button('Check a case').click()
+  await expect(dialog.locator('th')).toHaveText([...head])
+  const row=(side:string,counts:number[],i:number)=>[side,...counts,...shared?[shared[i]]:[]].map(String)
+  await expect(dialog.locator('td')).toHaveText([...row('Before',before,0),...row('After',after,1)])
+})
+
 test('a queued contribution continues to use the workspace and job receipt',async({native,page})=>{
   const {button,dialog,calls,saves}=await contribution(page,native)
   await button('Try offline').click()
@@ -107,9 +118,7 @@ test('a queued contribution continues to use the workspace and job receipt',asyn
   await button('Save JSON').click()
   await expect(dialog).toContainText('Saved verified JSON.')
   expect(saves()).toEqual([{token:exported.token,request:{op:'save',kind:'contribution',id}}])
-  if(native.cli('community','list').open){
-    await button('Save contribution patch').click()
-    await expect(dialog).toContainText('Saved contribution patch.')
-    expect(saves()[1]).toEqual({token:exported.token,request:{op:'save',kind:'contributionPatch',id}})
-  }
+  await button('Save contribution patch').click()
+  await expect(dialog).toContainText('Saved contribution patch.')
+  expect(saves()[1]).toEqual({token:exported.token,request:{op:'save',kind:'contributionPatch',id}})
 })
