@@ -180,6 +180,15 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(partial["swap_used_bytes"])
         self.assertEqual(partial["memory_pressure"], "unknown")
 
+    def test_mac_critical_kernel_pressure_outranks_a_healthy_free_count(self):
+        vm = m.MachVM(free=2_000_000, inactive=500_000)
+        result = m.mac_memory(32 * m.GIB, vm, 4096, None, 8)
+        self.assertEqual(result["ram_available_bytes"], 2_500_000 * 4096)
+        self.assertEqual(result["memory_pressure"], "critical")
+        bare = m.mac_memory(32 * m.GIB, None, 4096, None, 8)
+        self.assertIsNone(bare["ram_available_bytes"])
+        self.assertEqual(bare["memory_pressure"], "critical")
+
     def test_mac_short_vm_record_cannot_create_a_false_zero_trend(self):
         host = m.Mac.__new__(m.Mac)
         host.host = 1

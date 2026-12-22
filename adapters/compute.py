@@ -184,7 +184,7 @@ def mac_memory(total, vm, page_size, swap, level):
     # The Mach free count already includes speculative pages. Inactive is
     # an estimate of reclaimable pages. Native pressure takes precedence.
     available = pages(vm.free + vm.inactive, page_size) if vm else None
-    signal = {1: "normal", 2: "elevated", 4: "critical"}.get(level)
+    signal = {1: "normal", 2: "elevated", 4: "critical", 8: "critical"}.get(level)
     return dict(ram_total_bytes=total, ram_available_bytes=available,
                 swap_total_bytes=swap.total if swap else None, swap_used_bytes=swap.used if swap else None,
                 compressed_bytes=pages(vm.compressor, page_size) if vm else None,
