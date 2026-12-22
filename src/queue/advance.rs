@@ -442,7 +442,14 @@ impl Producer<'_> {
             let limit = u64::from(suite.missions[t].budget).min(budget - spent);
             spent == budget || minimum.is_none_or(|units| units > limit)
         });
-        if !checked && history.pending.is_none() && !blocked {
+        // A paused or stopping queue cannot accept a repair, so defer its checks.
+        let held = !checked
+            && !opts.enqueue
+            && history.pending.is_none()
+            && target.is_some()
+            && !blocked
+            && !self.admission(deadline)?;
+        if !checked && history.pending.is_none() && !blocked && !held {
             let Some(passing) = classify(&files)? else {
                 return Ok(deferred());
             };
@@ -472,6 +479,10 @@ impl Producer<'_> {
         result["target"] = json!(target + 1);
         if spent == budget {
             result["status"] = json!("budget_exhausted");
+            return Ok(result);
+        }
+        if held {
+            result["status"] = json!("ready");
             return Ok(result);
         }
         let id = key(&opts.id, history.promotions.len());
