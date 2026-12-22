@@ -1096,7 +1096,10 @@ impl Engine<'_> {
         for (path, expected) in &self.verifier {
             let bytes =
                 fs::read(path).with_context(|| format!("cannot read verifier input {path}"))?;
-            ensure!(digest(&bytes) == *expected, "verifier input changed");
+            ensure!(
+                digest(&bytes) == *expected,
+                "verifier input changed: {path}"
+            );
         }
         Ok(())
     }
@@ -1173,7 +1176,10 @@ impl Engine<'_> {
         for (name, body) in files {
             let after = fs::read(dir.path().join(name))
                 .with_context(|| format!("cannot read {name} after the check"))?;
-            ensure!(after == body.as_bytes(), "verifier modified its inputs");
+            ensure!(
+                after == body.as_bytes(),
+                "verifier modified its inputs: {name}"
+            );
         }
         Ok(out)
     }

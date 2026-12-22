@@ -260,6 +260,28 @@ fn a_check_that_deletes_a_file_is_told_which_one() {
 }
 
 #[test]
+fn a_check_that_changes_a_file_is_told_which_one() {
+    for (own, expected) in [
+        (false, "verifier modified its inputs: code"),
+        (true, "verifier input changed: "),
+    ] {
+        let mut p = Project::new();
+        let check = p.root().join("check");
+        let target = if own {
+            check.as_path()
+        } else {
+            Path::new("code")
+        };
+        let script = r#"rm -f "$1"; echo other > "$1"; exit 1"#;
+        p.mission["verify"] = json!(["sh", "-c", script, "check", target]);
+        let failed = p.run(2);
+        let error = failed["error"].as_str().unwrap();
+        assert!(error.contains(expected), "{error}");
+        assert!(!p.root().join(".spool/capacity.json").exists());
+    }
+}
+
+#[test]
 fn resume_says_which_input_changed_and_what_to_do() {
     let mut p = Project::new();
     p.run(0);
