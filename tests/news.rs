@@ -427,6 +427,20 @@ fn an_unknown_reader_is_answered_with_the_workers_that_can_read() {
 }
 
 #[test]
+fn an_unknown_reader_is_offered_no_choice_when_no_worker_can_read() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    let off = pool.replace("\"probe\"", "\"disabled\":true,\"probe\"");
+    fs::write(path, off).unwrap();
+    let out = f.run(&["news", "read", "--resource", "claude", "--live"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("no solo action for claude"), "{err}");
+    assert!(!err.contains("choose from"), "{err}");
+}
+
+#[test]
 fn maintenance_pins_the_approved_mission_and_readers() {
     let f = Factory::new();
     let base = ["upkeep", "configure", "--news", "--news-reader"];

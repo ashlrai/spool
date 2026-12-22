@@ -511,13 +511,17 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         .filter(|id| !pool.resources[**id].disabled)
         .copied()
         .collect();
+    let choices = if ready.is_empty() {
+        String::new()
+    } else {
+        format!(", choose from {}", ready.join(", "))
+    };
     let mut units = 0u32;
     let mut largest = 0;
     for id in by {
         ensure!(
             solo.contains(id.as_str()),
-            "no solo action for {id}, choose from {}",
-            ready.join(", ")
+            "no solo action for {id}{choices}"
         );
         units = units.saturating_add(pool.resources[id].units);
         largest = largest.max(pool.resources[id].units);
