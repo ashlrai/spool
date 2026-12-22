@@ -61,12 +61,20 @@ impl Feedback {
             // Keep v1 writer feedback and old input digests compatible.
             // A reader has no need for another worker's full proposed files.
             return Ok(if let Some(edits) = previous {
+                let mut writer = format!(
+                    "Previous proposal failed. Try a different edit. Previous edits: {}",
+                    serde_json::to_string(edits)?
+                );
+                // A cut object would look like the whole previous edit.
+                if writer.len() > LIMIT {
+                    writer = format!(
+                        "Previous proposal failed. Try a different edit. Previous edits were too long to include. Files edited: {}",
+                        serde_json::to_string(&edits.keys().collect::<Vec<_>>())?
+                    );
+                }
                 Self {
                     reader: "Previous proposal failed. Try a different approach.".into(),
-                    writer: compact(format!(
-                        "Previous proposal failed. Try a different edit. Previous edits: {}",
-                        serde_json::to_string(edits)?
-                    )),
+                    writer: compact(writer),
                 }
             } else {
                 Self::default()
