@@ -422,9 +422,12 @@ class Email:
         except imaplib.IMAP4.error as e:
             if box:
                 self.leave(box)
-            # A dropped connection says nothing about the password.
-            if isinstance(e, imaplib.IMAP4.abort):
+            # A dropped or refused connection says nothing about the password.
+            if not box or isinstance(e, imaplib.IMAP4.abort):
                 raise Trouble("offline") from None
+            # These codes mean later. The password may be fine.
+            if re.search(r"\[(UNAVAILABLE|INUSE|LIMIT)\]", str(e).upper()):
+                raise Trouble("slow_down", 30) from None
             raise Trouble("bad_secret", 300) from None
         except OSError:
             raise Trouble("offline") from None

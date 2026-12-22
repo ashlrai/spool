@@ -418,6 +418,20 @@ class ChatTests(unittest.TestCase):
                 self.trouble(state, box.inbox)
             self.assertEqual(mail.left, 1)
 
+    def test_a_busy_mail_server_is_not_a_bad_password(self):
+        box, error = chat.Email(EMAIL), chat.imaplib.IMAP4.error
+        for answer, state in [(b"[UNAVAILABLE] try later", "slow_down"),
+                              (b"[INUSE] mailbox busy", "slow_down"),
+                              (b"[limit] too many connections", "slow_down"),
+                              (b"[AUTHENTICATIONFAILED] no", "bad_secret")]:
+            with patch.object(chat.imaplib, "IMAP4_SSL") as make:
+                make.return_value.login.side_effect = error(answer)
+                self.trouble(state, box.inbox)
+            self.assertEqual(make.return_value.logout.call_count, 1)
+        # Refused in the greeting, before any password was sent.
+        with patch.object(chat.imaplib, "IMAP4_SSL", side_effect=error("* BYE busy")):
+            self.trouble("offline", box.inbox)
+
     def test_a_temporary_smtp_sign_in_refusal_is_retried(self):
         class Never:
             def wait(self, _):
