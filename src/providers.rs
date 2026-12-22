@@ -221,7 +221,9 @@ fn inspect(state: &Path, pool: &Pool, host: &str, with_cloud: bool) -> Result<Ca
             .filter(|d| d.valid() && now().abs_diff(d.observed_at) <= 120)
         });
         let cloud = if host == LOCAL && with_cloud {
-            cloud().ok()
+            cloud()
+                .ok()
+                .filter(|d| d.valid() && now().abs_diff(d.observed_at) <= 120)
         } else {
             None
         };
