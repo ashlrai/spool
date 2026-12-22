@@ -32,6 +32,15 @@ pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>>
         before.keys().eq(after.keys()) && before.keys().all(|name| source_path(name)),
         "expected a single set of relative source paths"
     );
+    // Leave out unchanged files, so their number adds no work for Git.
+    let changed = |files: &Map<String>| -> Map<String> {
+        files
+            .iter()
+            .filter(|(name, _)| before[*name] != after[*name])
+            .map(|(name, text)| (name.clone(), text.clone()))
+            .collect()
+    };
+    let (before, after) = (&changed(before), &changed(after));
     let expected = hash(after)?;
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;

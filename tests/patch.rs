@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::symlink,
+    os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     process::{Command, Output},
 };
@@ -170,6 +170,39 @@ fn rejects_changed_inputs_verifier_and_candidate_tree() {
     fs::remove_file(candidate.join(NAME)).unwrap();
     symlink(root.join("expected"), candidate.join(NAME)).unwrap();
     refused(root);
+}
+
+#[test]
+fn git_sees_only_the_changed_files() {
+    let tmp = project();
+    let root = tmp.path();
+    let bin = tempfile::tempdir().unwrap();
+    let log = bin.path().join("log");
+    let fake = bin.path().join("git");
+    let path = std::env::var("PATH").unwrap();
+    // List the files that each Git call is given, then run the real Git.
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\nexport PATH\nfind . -type f >> '{}'\nexec git \"$@\"\n",
+        log.display()
+    );
+    fs::write(&fake, script).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .env("PATH", format!("{}:{path}", bin.path().display()))
+        .args(["patch", "mission.json", "--id", "repair"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, spool(root, "patch").stdout);
+    let seen = fs::read_to_string(log).unwrap();
+    let count = |name: &str| seen.lines().filter(|line| line.ends_with(name)).count();
+    assert_eq!(count(NAME), 3, "{seen}");
+    assert_eq!(count("pinned.txt"), 0, "{seen}");
 }
 
 #[test]
