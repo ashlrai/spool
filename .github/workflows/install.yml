@@ -10,9 +10,6 @@ on:
   schedule:
     - cron: '17 9 * * *'
   workflow_dispatch:
-  # ONLY TO TRY THIS BRANCH. Goes before the merge.
-  push:
-    branches: [try-what-people-install]
 
 permissions: {}
 # One after the other, so an older run never reports after a newer one. A release
