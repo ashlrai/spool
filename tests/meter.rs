@@ -701,3 +701,14 @@ fn disabled_collector_window_supersedes_an_older_passive_failure() {
     assert_eq!(refreshed["windows"]["account"]["remaining"], 0);
     assert_eq!(refreshed["windows"]["day"]["remaining"], 0);
 }
+
+#[test]
+fn invalid_observe_windows_fail_before_creating_state() {
+    let f = Fixture::new();
+    for bad_id in ["unknown", "month"] {
+        let mut invalid = f.sample.clone();
+        invalid["windows"][bad_id] = f.sample["windows"]["day"].clone();
+        f.cli(&["observe"], &invalid.to_string(), 2);
+    }
+    assert!(!f.dir.path().join(".spool").exists());
+}

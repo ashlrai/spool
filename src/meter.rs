@@ -178,6 +178,13 @@ fn input() -> Result<Vec<u8>> {
 
 pub fn observe(pool: &Pool, state: &Path, withdraw_on_conflict: bool) -> Result<Value> {
     let sample = Sample::parse(&input()?)?;
+    ensure!(
+        sample
+            .windows
+            .keys()
+            .all(|id| matches!(pool.windows.get(id), Some(Window::Observed { .. }))),
+        "expected observed windows"
+    );
     fs::create_dir_all(state)?;
     // Dashboard reports can be structurally valid yet disagree about the
     // active period. Withdraw the complete source in the same transaction,
