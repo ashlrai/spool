@@ -31,7 +31,7 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 | Anthropic credits | `anthropic` | `anthropic` | `--anthropic-model`, a key, [a reader](browser.md) |
 | Ollama on this computer | | | `--model NAME` |
 | Another local server, such as LM Studio | | | `--model NAME --port 8000` |
-| More computers | | | `--peer`, see [several computers](three-macs.md) |
+| More computers | | | `--model NAME --peer ALIAS=MODEL`, see [several computers](three-macs.md) |
 
 A worker whose limits cannot be read gets no work. If a row stays `unavailable`
 in `spool usage --refresh`, the tool is missing or signed out, or your plan has other
@@ -51,7 +51,8 @@ spool access --refresh
 ```
 
 Run it in the folder with your `pool.json`. Spool asks each tool's own status
-command and never starts a sign-in. Add `--fleet` for your other computers.
+command and never starts a sign-in. Antigravity's asks Google. Add `--fleet`
+for your other computers.
 
 | Tool | Sign in with | Spool can see |
 | --- | --- | --- |
@@ -142,7 +143,8 @@ Keys come from the environment or [the vault](vault.md), and on
 [another computer](three-macs.md#use-a-coding-agent-there) from its own environment.
 OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
 `OPENAI_PROJECT_ID`. Anthropic needs `ANTHROPIC_API_KEY` and `ANTHROPIC_WORKSPACE_ID`.
-A key for xAI works with the worker `xai`, which you add [by hand](protocol.md#the-pool).
+A key for xAI, `XAI_API_KEY`, works with the worker `xai`, which you add
+[by hand](protocol.md#the-pool).
 
 A provider may go on charging after credits run out. Set a hard limit there.
 
@@ -161,7 +163,8 @@ fix what breaks and try again. `--project` lets them:
 
 ```json
 "command": ["python3", "-I", "/absolute/path/to/worker.py", "claude", "--allow-remote",
-            "--stop-events", "--project", "/absolute/path/to/repository", "--at", "main"]
+            "--model", "sonnet", "--stop-events",
+            "--project", "/absolute/path/to/repository", "--at", "main"]
 ```
 
 It works with `claude`, `codex`, `grok` and [any other agent](#use-any-other-agent) on
@@ -175,7 +178,8 @@ agent changed other files too, its summary names them.
 - The agent's own sandbox keeps its writes inside the copy and `/tmp`. It can still
   **read** what your account can read, and its provider sees what it reads. Use an
   account or a computer that holds only what it may see.
-- MCP servers stay off, because they act on the world outside.
+- MCP servers of Claude Code, Codex and Grok stay off, because they act outside
+  the copy.
 - Variables that end in `KEY`, `TOKEN`, `SECRET` or `PASSWORD` are not passed on,
   so an agent on a plan stays on the plan.
 - Give its jobs at least ten minutes in [`timeout_ms`](protocol.md#the-mission).
@@ -210,7 +214,8 @@ one with real keys.
   scripts of packages. With `--ignore-scripts`, npm leaves those out. It gets the agent's
   variables, and in `SPOOL_PROJECT` the path of your project.
 - If one of the two fails, takes too long or changes a file of the job, the agent does not
-  start. With `--stop-events` [another writer takes over](all-in.md#what-a-handoff-preserves).
+  start. With `--stop-events` and `--all-in`
+  [another writer takes over](all-in.md#what-a-handoff-preserves).
   The [trace](live.md#follow-a-call-step-by-step) then has a failed step `setup`, without
   its output, which can hold keys. To see that, run the command in a fresh clone.
 - Nothing that the two add becomes part of the answer.
@@ -267,7 +272,7 @@ Spool puts [a fence](../adapters/fence.py) of its own around them:
 - A key in the agent's own settings is still spent. Let the `billing` of its group say who
   pays.
 - On [another computer](three-macs.md#use-a-coding-agent-there), put `fence.py` beside
-  `worker.py`, write `--keep .cursor` without the `~/`, and leave out `{prompt}`.
+  `worker.py`, write `--keep .cursor` without the `~/`, and leave out `env` and `{prompt}`.
 
 `spool init` writes both files. If your pool is from an older version, make a new one in
 another folder and copy `worker.py` and `fence.py` from there.
@@ -286,7 +291,8 @@ was signed in to. These should work and are untested:
 
 A new worker takes 32 KB of input. For larger files, raise its `context_bytes` in
 `pool.json`. How long an answer may take is up to the job, in its
-[`timeout_ms`](protocol.md#the-mission). These go into the worker's `command`:
+[`timeout_ms`](protocol.md#the-mission). These go into the worker's `command`.
+Only with `--all-in` is a job passed on to another worker:
 
 | Option | For | What it does |
 | --- | --- | --- |
@@ -304,7 +310,7 @@ the edit, so [add those again](queue.md#when-a-job-does-not-get-done).
 ## Follow new models
 
 The pool names no version for Claude, Codex and Grok, so the installed tool decides.
-With `spool init --follow-models`, Spool picks it for Claude, Codex, Antigravity and
+With `--follow-models` beside `--connect`, Spool picks it for Claude, Codex, Antigravity and
 the included Devin model, and moves to a newer one of the same kind once that has
 proved itself:
 
@@ -318,8 +324,8 @@ new one a tiny repair, which costs one call. A worker that follows gets no work
 until its first model has passed, and none when the last good list is older than a
 day. Add `--retry-failed --resource ID` to the second command to try one again.
 
-`spool models --releases` reads the public model pages of five vendors. That is
-news only and changes no worker.
+`spool models --releases` reads the public model pages of five vendors and
+changes no worker.
 
 ## Check one worker
 
@@ -334,9 +340,9 @@ python3 -I worker.py codex --allow-remote --probe
 ```
 
 `available` means that a local server lists the model, that a CLI is installed, or
-that a key is set. For Grok it also means signed in. It does not prove that a plan
-covers the model or that an answer will be good. Commands with `--live` ask this
-of a worker before they give it a job.
+that a key is set. For Grok it also means that the CLI does not say you are signed
+out. It does not prove that a plan covers the model or that an answer will be good.
+Commands with `--live` ask this of a worker before they give it a job.
 
 Over SSH, a worker on macOS or Linux also looks for its tool in `~/.local/bin`,
 `/opt/homebrew/bin`, `/usr/local/bin` and `~/.lmstudio/bin`.
@@ -351,9 +357,9 @@ skips `.cmd` and `.bat` launchers. Write paths in `pool.json` with forward slash
 
 - The goal, the files a job names, earlier findings and the failed check. Choose
   files that provider may see. Providers may keep prompts.
-- Claude Code, Codex, Grok and Devin are asked for text only, with their tools and
-  MCP servers off. Their own settings and hooks, or a rule of your organization,
-  can change that. A temporary folder is no sandbox.
+- Without `--project`, Claude Code, Codex, Grok and Devin are asked for text only, with
+  their tools and MCP servers off. Their own settings and hooks, or a rule of your
+  organization, can change that. A temporary folder is no sandbox.
 - Spool counts calls and reads limits. It cannot see a bill or stop a charge.
-- When a call ends without a clear answer, Spool keeps it reserved instead of
-  trying again, so nothing is paid twice.
+- When Spool cannot tell whether a call is over, it keeps it reserved instead of
+  trying again. A job that is passed on can cost two calls.

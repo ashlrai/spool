@@ -73,13 +73,13 @@ its answer cannot be used, or that it was stopped. The call that ended stays pai
   than it needs, or it ends when the first one stops.
 - An account whose plan is used up rests until its limit starts over. If nobody
   knows when that is, Spool asks again after five minutes.
-- After two failures with the same result, a fresh writer goes first, if one is as
-  cheap.
+- In a job without readers, once an agent has failed twice with the same result, a fresh
+  writer goes first, if one is as cheap.
 
 Nothing is handed over while a call may still be running. It stays `uncertain`
-until [you settle it](protocol.md#settle-an-uncertain-call). How much time an agent
-has, and whether it reports that it stopped, is set
-[in the pool](providers.md#give-a-worker-more-room).
+until [you settle it](protocol.md#settle-an-uncertain-call). The job says how much time
+an agent has, and the pool whether [it reports that it
+stopped](providers.md#give-a-worker-more-room).
 
 To see beforehand who could take over, and what it would cost:
 
@@ -92,6 +92,5 @@ can still share one limit, so never add them up.
 
 ## When a plan refills early
 
-Some plans give capacity back before the week is over. Spool does not believe the
-first sign of it. [Tell it which limits do that](usage.md#when-a-limit-comes-back-early)
-and it takes two readings before it goes on.
+Some plans give capacity back before the week is over. Tell Spool [which limits do
+that](usage.md#when-a-limit-comes-back-early) and it takes two readings before it goes on.

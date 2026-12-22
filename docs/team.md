@@ -78,10 +78,11 @@ before you import it. `--help` lists the sources.
 
 **Bots in the Grok Bot app** on a Mac: `spool team sync --grok-bot` adds a member for
 each bot that its open sidebar shows. It reads no messages and lets no bot do anything.
+macOS has to allow your terminal **Accessibility**.
 
-A note has up to 4 KB. `--expires-at` ends it at a time. To change or
-[forget](#limits) one, name the **Sha256** it has now. `spool team read --kind memory --id
-ID` shows it with the text.
+A note has up to 4 KB. `--expires-at` ends it at a time in Unix seconds. To change or
+[forget](#limits) one, add `--expect` with the **Sha256** it has now. `spool team read
+--kind memory --id ID` shows it with the text.
 
 ## Connect an agent
 
@@ -140,9 +141,10 @@ answer or a message from outside.
 
 ## Turn a request into a change
 
-An answer is text. For a change, give the request a
-[mission](protocol.md#the-mission) that you wrote. It needs `allow_resources` with
-every worker that may see the files, among them the one you asked:
+An answer is text. For a change, send a worker a request, here `fix-1`. Before it is
+answered, give it a [mission](protocol.md#the-mission) that you wrote. It needs
+`allow_resources` with every worker that may see the files, among them the one you
+asked:
 
 ```sh
 spool team --expect-pool POOL_SHA256 promote --id fix-1 --revision REVISION \

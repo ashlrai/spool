@@ -22,14 +22,15 @@ spool up spool-demo
 ```
 
 The first line puts [one program](site/install.sh) on your computer, and updates
-it when you run it again. On Windows, use
-`irm https://spool.ashlr.ai/install.ps1 | iex`. Spool also needs Git and
-Python 3.9. There is an [app for every system](https://github.com/ashlrai/spool/releases/latest),
-too. To build it yourself with Rust 1.89:
+it when you run it again. It says what to do if your shell does not find `spool`.
+On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`. Spool also needs
+Git and Python 3.9 or newer. There is an
+[app for every system](https://github.com/ashlrai/spool/releases/latest), too. To build it
+yourself with Rust 1.89:
 `cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool`
 
 The second line takes a few seconds, needs no account and stays on your
-computer. This is what it prints:
+computer. It prints this, and what to do next:
 
 ```diff
 Spool tried two ways to fix three small bugs.
@@ -44,7 +45,7 @@ It kept the second way and used it on a new bug. The test passed:
 +    return max((t for t in times if t >= 0), default=0)
 ```
 
-In a terminal, every command prints text for you. In a pipe it prints JSON for
+In a terminal, every command prints text for you. In a pipe, most print JSON for
 your agents.
 
 ## Connect what you have
@@ -73,27 +74,28 @@ change.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/live-dark.webp">
-  <img src="docs/images/live.webp" alt="The Live page of the app. Three agents are working. A chart shows the last hour of every agent, with one job handed from Devin to Grok and on to Antigravity.">
+  <img src="docs/images/live.webp" alt="The Live page of the app. Three agents are working. A chart shows the last hour of every agent, with jobs handed from one Devin to another and from Grok to Antigravity.">
 </picture>
 
 **It knows what you have.** Every agent, account, model and computer is on one
 map, with what it can do, what it costs and [what is left of it](docs/usage.md).
 
 **It hands out the work.** A job goes to whoever suits it and is free. When a
-plan runs dry or a computer freezes, [the next one takes over](docs/queue.md)
-with everything found so far.
+plan runs dry or an agent gives up, [the next one takes
+over](docs/all-in.md#what-a-handoff-preserves) with what was found so far.
 
-**It checks before it keeps.** Agents work on copies. A change needs a test that
-fails without it. An agent on another account judges it, and your own checks
-have the last word.
+**It checks before it keeps.** Agents work on copies, and your own checks have the
+last word. When Spool improves a project by itself, a fix also needs a test that
+fails without it, and an agent on another account judges every change.
 
-**It gets better.** Every job leaves a trace. Spool learns from it who is good at
-what. With two accounts, or one and a local model, it also [looks for the next
-improvement](docs/improve.md) by itself.
+**It gets better.** Every job leaves a trace. With
+[`--learn`](docs/queue.md#learn-from-results), whoever delivers sooner goes first.
+With two accounts, or one and a local model, Spool also
+[looks for the next improvement](docs/improve.md) by itself.
 
 **You can watch, or not.** Follow every call as it happens and
-[leave a note](docs/queue.md#steer-a-job-with-a-note) for an agent at work. Do it
-in the app, [on your phone](docs/phone.md), or in
+[leave a note](docs/queue.md#steer-a-job-with-a-note) for the next agent on a job.
+Do it in the app, [on your phone](docs/phone.md), or in
 [Telegram, Slack, Discord or email](docs/chat.md).
 
 ## A good night's work
@@ -111,7 +113,7 @@ times there was nothing worth changing. They are in this repository, by the auth
 | Agents | Claude Code, Codex, Grok Build, Devin, Antigravity, and [any agent that speaks the Agent Client Protocol](docs/providers.md#use-any-other-agent), such as Cursor |
 | Models by key | OpenAI, Anthropic, xAI and Z.ai's coding plan |
 | Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |
-| Computers | macOS, Linux and Windows, and every other one you reach [over SSH](docs/three-macs.md) |
+| Computers | macOS, Linux and Windows, and every other Mac or Linux computer you reach [over SSH](docs/three-macs.md) |
 | Anything else | A program that [reads a job and answers](docs/protocol.md) in JSON |
 
 ## What you stay in charge of
@@ -123,8 +125,8 @@ times there was nothing worth changing. They are in this repository, by the auth
   It cannot see a provider's bill, so set hard limits there too.
 - **Your files.** An agent gets the files picked for its job. With
   [its own tools](docs/providers.md#let-an-agent-use-its-own-tools) it can read
-  what your account can. A temporary folder is no sandbox. Run only checks and
-  agents you trust, or put the checks [inside a sandbox](docs/sandbox.md).
+  what your account can. Run only checks and agents you trust. A
+  [sandbox](docs/sandbox.md) can hold the checks of a job.
 
 ## Build it with us
 

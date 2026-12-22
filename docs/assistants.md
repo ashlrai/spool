@@ -13,7 +13,8 @@ To set up Spool for a project, give it this:
 
 ## Let it find the skill by itself
 
-Copy the folder `skills/spool` to where your assistant looks for skills:
+Copy the folder `skills/spool` of this repository to where your assistant looks
+for skills:
 
 | Assistant | Folder in your project |
 | --- | --- |
@@ -31,6 +32,6 @@ Say which files, which workers and how much:
 An assistant with your rights can do what you can do with Spool. To let one only
 read and write notes of a team, connect it [over MCP](team.md#connect-an-agent).
 
-Spool answers it in JSON, and an error says what to type instead. If your assistant
-works in a real terminal and gets text, it can add `--json`. [How commands
-answer](protocol.md#how-commands-answer) has the exit codes.
+Spool answers it in JSON. After a wrong command or option, it says what to type
+instead. If your assistant works in a real terminal and gets text, it can add
+`--json`. [How commands answer](protocol.md#how-commands-answer) has the exit codes.

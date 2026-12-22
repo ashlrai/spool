@@ -53,9 +53,9 @@ asks for each program, so the app and your terminal need it separately. To have 
 you, add `--request automation` or `--request accessibility`, with `--expect-pool` and the
 **Pool sha256** that `spool pool` prints. Swift has to be installed.
 
-`--refresh` reloads the page where it is and reads it twice. `--open-usage` may also open
-it or bring it forward. Without either, the command only shows what it would read, and
-its **Binding sha256**. A timer adds `--refresh --if-due --expect BINDING_SHA256`, which
+`--refresh` reloads the page where it is and reads it twice. With it, `--open-usage` may
+open the page or bring it forward. Without `--refresh`, the command only shows what it
+would read, and its **Binding sha256**. A timer adds `--refresh --if-due --expect BINDING_SHA256`, which
 does nothing if the last reading is younger than `interval`. The app can read again by
 itself while it is open, once you allow it in **Resources → Usage**, under **Grok** and
 **Grants**.
@@ -86,7 +86,7 @@ It opens the pages in background tabs, so you will find them in the history.
 2. Open `chrome://extensions`, switch on developer mode, choose **Load unpacked** and
    select `reader/extension`. Copy the ID of **Spool Usage**.
 3. Run `spool browser register reader --extension-id ID`. For Chromium, add
-   `--browser chromium`.
+   `--browser chromium` here and to `status` and `unregister`.
 4. Click the extension once. A second click stops it.
 5. Compare `spool usage` with the pages.
 

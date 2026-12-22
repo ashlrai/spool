@@ -11,10 +11,9 @@ spool storage --free
 
 The first command removes nothing. It tells how much room there is, how fast the
 disk fills, what takes the space and what grew since an earlier look. It reads
-every folder it counts, so it can take minutes. `--free` removes at once what the
-first one says can go. Add `--host NAME` for one of your computers or `--fleet`
-for all of them. In the app, open **Resources → Compute** and choose **Measure
-storage**.
+every folder it counts, so it can take minutes. `--free` removes at once what may
+go. Add `--host NAME` for one of your computers or `--fleet` for all. In the app,
+open **Resources → Compute** and choose **Measure storage**.
 
 ## What goes, and when
 
@@ -76,12 +75,13 @@ A Mac keeps deleted files in its snapshots until it needs the room. Spool counts
 that room as available. It takes a moment to come back, so Spool also waits when
 less than 2 GiB is free right now.
 
-An idle factory cleans too after `spool upkeep configure --cleanup`. A factory
-inside the temp folder is a trial and never cleans by itself.
+An idle factory cleans too after `spool upkeep configure --cleanup`, every six hours
+while the app is open. A factory inside the temp folder is a trial, and its shifts
+never clean.
 
 ## What no longer piles up
 
 Every worker, check and verifier that Spool starts gets a temp folder of its own,
 which goes when it ends. On a Mac, `mktemp` ignores `TMPDIR`. So Spool puts one
-first in `PATH` that does not. It does that only on the computer that runs the
-shift. What an agent makes with `mktemp` on another Mac stays there as a leftover.
+first in `PATH` that does not. On another Mac, what an agent makes with `mktemp`
+stays as a leftover.

@@ -3,9 +3,9 @@
 **Live** in the [app](../desktop/README.md) shows who is working now and on what, what
 each agent did in the last hour, and how it ended.
 
-- **Working now** has a card with a timer for each open call. **Steer** opens the job,
-  where you can send it a [note](queue.md#steer-a-job-with-a-note). Home shows the same
-  cards while agents work.
+- At the top, each open call has a card with a timer. **Steer** opens the job, where you
+  can send it a [note](queue.md#steer-a-job-with-a-note). Home shows the same cards for
+  calls that began in the last 15 minutes.
 - **The timeline** has a row for each agent and reaches back up to a day. A solid bar
   passed its check, a hatched one failed it, a pale one ended without a change. A line
   between two bars means that another agent took over.
@@ -28,8 +28,9 @@ Devin, model servers and programs that print only text say nothing until they an
 you see one step, waiting. A worker of your own can [tell its steps
 too](protocol.md#tell-what-a-call-is-doing).
 
-Spool keeps the kind of a step, its times and the name of a file or program. It never
-keeps what was said, the arguments of a command or what is in a file.
+Spool keeps the kind of a step, its times and the name of a file or program. After some
+programs, such as `git` and `cargo`, it also keeps up to two plain words, as in `cargo
+test`. It never keeps other arguments, what was said or what is in a file.
 
 What it adds up to is under [Where the time goes](analytics.md#see-where-the-time-goes).
 
@@ -39,7 +40,8 @@ What it adds up to is under [Where the time goes](analytics.md#see-where-the-tim
 spool activity --minutes 60
 ```
 
-This lists who is working and what ended lately. `--minutes 10080` reaches back a week.
+This lists the calls that began in that time and are still open, and the last 20 that
+ended. `--minutes 10080` reaches back a week.
 
 | Outcome | What happened |
 | --- | --- |

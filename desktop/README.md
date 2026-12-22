@@ -87,17 +87,17 @@ a key and never its value.
 
 On the map, a thread runs from Spool to a computer, the tool on it and the
 model the tool calls. It moves only during a call. Select a card to see its
-accounts. Drag a provider by its heading to move it, or hide it.
+accounts. In the list, drag a provider by its heading to move it, or hide it.
 
 ## Follow organization credits
 
-On a trusted Mac, open **Resources → Usage → Grants**. Inspect each provider’s
-[private mapping](../docs/browser.md#refresh-organization-grants-on-macos)
-and check its dedicated Chrome window. You can enable monitoring for
-OpenAI or Anthropic independently. An inactive grant, an expired reading
-and an unreadable table need different responses. Each card shows when
-Spool can verify a balance and expiry. The [extension](../docs/browser.md)
-also supports Chrome on Linux.
+On a Mac, with a pool you trust, open **Resources → Usage → Grants**. Inspect
+each provider’s
+[private mapping](../docs/browser.md#refresh-organization-grants-on-macos) and check its
+dedicated Chrome window. You can enable monitoring for OpenAI or Anthropic
+independently. An inactive grant, an expired reading and an unreadable table
+need different responses. Each card shows when Spool can verify a balance and
+expiry. The [extension](../docs/browser.md) also supports Chrome on Linux.
 
 ## Follow a handoff
 
@@ -159,15 +159,15 @@ Open **Customize** at the foot of the sidebar. Pick Light, Dim or Dark, an
 accent color and roomy or compact spacing. Drag places, tabs, providers and
 Home panels into order, or use the arrow buttons. What you hide stays
 reachable from Search. You can also write up to six quick prompts for the
-leader. An arrangement from an older version is carried over.
+leader.
 
 Collapse the sidebar with `Cmd+B`, or `Ctrl+B` on Windows and Linux. Drag
 the leader's edge to resize it and double-click to reset. These choices are
 saved on this computer. They never change a pool, its access or a job.
 
 The control at the foot of the sidebar shows whether the factory is
-**Local only** or **All-in**. Switching saves the same access setting as
-Factory access. Going back to Local only also clears early and free resets.
+**Local only** or **All-in**. Switching saves the same setting as **All-in mode** in
+Settings. Going back to Local only also clears early and free resets.
 
 ## Test and package
 

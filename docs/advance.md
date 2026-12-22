@@ -18,8 +18,8 @@ spool queue status
 spool queue advance plan.json --id bounds --patch > bounds.patch
 ```
 
-**Plans** shows `bounds` as `verified`, with three passed checks for two units. One
-change made an exact fit pass, the other one a subtraction right.
+**Plans** shows `bounds` as `verified`, with three passed checks for two units, one
+for each call. One change made an exact fit pass, the other one a subtraction right.
 
 ## Write a plan
 

@@ -33,8 +33,9 @@ the newest version from the
 
 **About This Mac** names the chip. On Windows, look under **Settings → System → About**, on
 Linux run `uname -m`. The app has the command line inside. On a Mac it needs macOS 12.3. On
-Linux it is built on Ubuntu 24.04 and needs WebKitGTK 4.1 and GTK 3. The command line needs
-glibc 2.34, which came with Ubuntu 22.04, Debian 12 and Fedora 35.
+Linux it is a package for Debian and Ubuntu, built on Ubuntu 24.04, and needs WebKitGTK 4.1
+and GTK 3. The command line needs glibc 2.34, which came with Ubuntu 22.04, Debian 12 and
+Fedora 35.
 
 The release page says whether Apple has notarized the Mac app. If not, macOS may refuse to
 open it. The Windows packages have no signature, so Windows may warn or refuse. Leave that
@@ -43,7 +44,7 @@ protection on and build Spool yourself then.
 ## Check a download before you run it
 
 GitHub notes for each file which workflow built it from which commit. With
-[GitHub's command line](https://cli.github.com) 2.88.1 or newer:
+[GitHub's command line](https://cli.github.com) 2.88.1 or newer, signed in:
 
 ```sh
 tag=v0.1.8
@@ -61,7 +62,8 @@ chmod +x "$file"
 COMMIT is the full commit of the tag. Take it from a clone of Spool with
 `git rev-parse "$tag^{commit}"`, not from the page you are checking. Stop if the check
 fails or a file is missing. The last command needs no account and stays on your computer.
-In PowerShell, write `$tag = 'v0.1.8'`, put each command on one line and leave out `chmod`.
+In PowerShell, write `$tag = 'v0.1.8'` and `$file = "..."`, put each command on one line,
+leave out `chmod` and start the last one with `&`.
 
 Then rename the file to `spool`, or `spool.exe` on Windows, and move it to a folder on your
 path. [Start](start.md#2-see-it-work) goes on from there.
@@ -82,18 +84,19 @@ spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
 ```
 
-`check` names the newest version. `stage` downloads it and checks where it comes from, as
-above. `install` checks it again and puts it at `~/.local/share/spool/bin/spool`, or
-`%USERPROFILE%\.local\share\spool\bin\spool.exe`. A `spool` that you installed in another
-way stays as it is, so put this folder before it on your path. On Windows, run these
-commands with that other copy, because a running program cannot be replaced.
+`check` names the newest version, the only one `stage` takes. `stage` downloads it and
+checks where it comes from, as above. `install` checks it again and puts it at
+`~/.local/share/spool/bin/spool`, or `%USERPROFILE%\.local\share\spool\bin\spool.exe`. A
+`spool` that you installed in another way stays as it is, so put this folder before it on
+your path. On Windows, run these commands with that other copy, because a running program
+cannot be replaced.
 
 With `--kind desktop` they are about the app. On Windows and Linux you get the path of the
 checked package and open it yourself. On a Mac, quit Spool, and it replaces
 `~/Applications/Spool.app`. An app that you put there yourself has to be
-[registered](#use-a-build-of-your-own) first. A release that Apple has not
-[notarized](signing.md) only replaces an app that macOS did not approve either. It never
-replaces an approved one and is never the first one.
+[registered](#use-a-build-of-your-own) first. One in `/Applications` is left alone. A
+release that Apple has not [notarized](signing.md) only replaces an app that macOS did not
+approve either. It never replaces an approved one and is never the first one.
 
 After `install`, **Signature** says `developer_id` for an app that its maker signed and
 `local` for any other. You can also build the app from its source:
@@ -108,9 +111,10 @@ in their usual places. It builds without a network, so build the app from a
 [checkout](../desktop/README.md#run-from-source) once before, which fills the caches. On an
 Intel Mac, build from a checkout and register that.
 
-With `--spool-cli` among [what a pass may do](integrations.md#let-it-happen-by-itself), Spool
-updates itself. With `--spool-desktop` too, it brings the Mac app and the command line to the
-same version, once you quit the app. `--source` builds that app instead of downloading it.
+With `--spool-cli` among [what a pass may do](integrations.md#let-it-happen-by-itself),
+Spool updates a command line that you installed or registered as described here. With
+`--spool-desktop` too, it brings such a Mac app to the same version, once you quit the app.
+`--source` builds that app instead of downloading it.
 
 ### Go back
 
@@ -120,7 +124,7 @@ spool upkeep self recover
 ```
 
 `rollback` brings back what was installed before. `recover` settles an install that was cut
-off, and until then nothing else works. Pools, limits and waiting jobs stay as they are.
+off, and until then only `status` works. Pools, limits and waiting jobs stay as they are.
 Both take `--kind desktop`.
 
 ### Use a build of your own
@@ -128,10 +132,10 @@ Both take `--kind desktop`.
 `spool upkeep self adopt` puts the very program you run at the managed place, if that is
 empty. For an app in `~/Applications`, run the one inside it, which registers the app:
 `~/Applications/Spool.app/Contents/MacOS/spool --pool POOL upkeep self adopt --kind desktop`.
-To replace such a build with a newer one of your own, run the new program with
-`upkeep self replace-local --kind cli --expect-installed HASH`. HASH is the **Installed
-sha256** that `upkeep self status` prints. Spool cannot check where these builds come from.
-That is up to you.
+To replace such a build with one of your own that has a higher version, run the new program
+with `upkeep self replace-local --kind cli --expect-installed HASH`. HASH is the
+**Installed sha256** that `upkeep self status` prints. Spool cannot check where these builds
+come from. That is up to you.
 
 ### Remove it
 
@@ -147,13 +151,13 @@ For maintainers, in a checkout of `main` without changes of its own:
 python3 -B release/publish.py
 ```
 
-It fetches the newest `main` and takes the version in the files, or the next one if that is
-taken. It waits for the checks of that commit, tags it, starts the
-[release workflow](../.github/workflows/release.yml), waits for the packages and makes
-the release public. Nobody confirms a step. If it stops, run it again. It finishes the
-release it had begun, unless its build failed, and then takes up what came since. An
-[improvement loop](improve.md) can run it after each merge. It needs Python 3.11 and a `gh`
-sign-in that may push, start workflows and publish.
+It fetches the newest `main` and takes the version in the files, or, if that is taken,
+commits the next one to `main`. It waits for the checks of that commit, tags it, starts the
+[release workflow](../.github/workflows/release.yml), waits for the packages and makes the
+release public. Nobody confirms a step. If it stops, run it again. It finishes the release
+it had begun, unless its build failed, and then takes up what came since. An
+[improvement loop](improve.md) can run it after each merge. It needs Python 3.11,
+a Git sign-in that may push and a `gh` sign-in that may start workflows and publish.
 
 - `--every 24` does nothing if the last release is younger than 24 hours. What came since
   waits for the next one.
@@ -172,7 +176,7 @@ Apple needs.
 
 ### Try a change of the build
 
-This builds and opens every package of your branch. It signs and releases nothing:
+This builds and opens every package of a branch you pushed. It signs and releases nothing:
 
 ```sh
 gh workflow run release.yml --ref YOUR_BRANCH
@@ -185,6 +189,7 @@ To see a release before it is public, take these steps of the script yourself:
 1. Raise the version in the files of `VERSIONED`, push that to `main` and wait for its
    checks.
 2. Tag the commit `vX.Y.Z` and push the tag.
-3. Under **Actions → Draft release** choose **Run workflow**, then `main` and the tag. If a
-   draft for that tag exists, delete it first, or the run fails at its very end.
+3. Under **Actions → Draft release** choose **Run workflow**, then `main` and the tag. The
+   tag has to be on the newest commit of `main`. If a draft for that tag exists, delete it
+   first, or the run fails at its very end.
 4. Look at the files of the draft. Then publish it on its page, or let the script do that.

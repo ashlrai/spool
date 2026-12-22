@@ -24,12 +24,14 @@ A receipt says that the service took the message, not that somebody read it.
 
 You need a team that shares notes, a member for the channel such as `room` in the
 [example](team.md#bring-in-what-you-know), and a Slack app of your own whose token is in
-`SPOOL_SLACK_TOKEN`. Add the app to the channel, which has to belong to your workspace
-alone. In the commands below, POOL_SHA256 is what `spool pool` prints as **Pool sha256**.
-Take every other value in capitals from the answer before. DIGEST is the **Expect** of the
-preview.
+`SPOOL_SLACK_TOKEN`. The app needs `chat:write` plus `channels:read` and `channels:history`,
+or `groups:read` and `groups:history` for a private channel. Add the app to the channel,
+which has to belong to your workspace alone. In the commands below, POOL_SHA256 is what
+`spool pool` prints as **Pool sha256**. Take every other value in capitals from the
+answer before. DIGEST is the **Expect** of the preview.
 
-Say once where `room` is, then write a message and look at it:
+Say once where `room` is, with the two IDs from the channel's address in a browser, then
+write a message and look at it:
 
 ```sh
 printf '%s\n' '{"transport": "slack", "workspace": "T0000000000", "target": "C0000000000"}' |
@@ -52,13 +54,14 @@ saw:
 spool bus --expect-pool POOL_SHA256 slack --id qa-1 post --sender SENDER --expect DIGEST
 ```
 
-Everyone in the channel can read it. A post has at most 4,000 characters, and the
-clock of this computer must be right to within five seconds.
+A post has at most 4,000 characters, and the clock of this computer must be right to
+within five seconds.
 
 ### If it stays submitted
 
 Spool does not know then whether Slack took it. **Do not send it again.** Look in the
-channel. If the message is there, give Spool its timestamp:
+channel. If the message is there, give Spool its timestamp. That is the number at the
+end of the message's link, with a dot before the last six digits:
 
 ```sh
 spool bus --expect-pool POOL_SHA256 slack --id qa-1 check --pending
@@ -113,7 +116,8 @@ python3 -I -S adapters/messages_bus.py --spool /absolute/spool --pool /absolute/
   --expect-pool POOL_SHA256 --id issue --target instinct preview
 ```
 
-The preview prints the text and an `expect`, which is EXPECT here. **This sends it:**
+Both paths must be real files, not links. The preview prints the text and an `expect`,
+which is EXPECT here. **This sends it:**
 
 ```sh
 python3 -I -S adapters/messages_bus.py --spool /absolute/spool --pool /absolute/pool.json \

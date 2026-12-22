@@ -60,7 +60,7 @@ spool upkeep apply --tool codex --expect-current 0.172.0 --expect-available 0.17
 Spool only updates a program that was installed in a way it knows: with npm, with Homebrew,
 with the maker's own updater, or, on a Mac, as an app whose signature it can check. It
 never installs a new program, asks for an administrator or closes an app. With
-`DISABLE_UPDATES=1` in its environment it updates nothing.
+`DISABLE_UPDATES=1` in its environment it updates none of them.
 
 | State | What to do |
 | --- | --- |
@@ -69,7 +69,7 @@ never installs a new program, asks for an administrator or closes an app. With
 | `running` | Finish what you do in that program, then try again. |
 | `manual` | Update it the way you installed it. |
 | `blocked`, `unknown` | **Detail** says what stopped the check. |
-| `failed` | Start the program once and look at its version. Spool holds back further updates of it until the version it tried is there. |
+| `failed` | Start the program once and look at its version. Spool holds back further updates of it until the version it tried is there and the newest. |
 
 If **Detail** is `recovery_required`, an update on a Mac was cut off. The other version is in
 a folder `.spool-recovery-NAME` next to the program. Delete it once the program works again.
@@ -82,17 +82,17 @@ spool upkeep configure --all-tools --integrations
 spool upkeep maintain --if-due --all-in --live
 ```
 
-The first command saves what you allow, for these computers and every six hours
-(`--interval-hours`), or sooner after a pass that failed in part. The second does one pass
-if it is time and no agent works, so put it in a timer. The app does the same while it is
-open, once you allow it there. A change of `pool.json` ends the permission, and so does
-`spool upkeep disable`.
+The first command saves what you allow every six hours (`--interval-hours`), or sooner
+after a pass that failed in part. It covers this computer unless you add `--host` or
+`--fleet`. The second does one pass if it is time and no agent works, so put it in a timer.
+The app does the same while it is open, once you allow it there. A change of `pool.json`
+ends the permission, and so does `spool upkeep disable`.
 
 A pass can do more. Each `configure` replaces the one before, so name everything you want
 in one command:
 
-- `--models` reads which models your accounts offer. `--qualify` also gives each new one a
-  small job with a known answer, which [uses your plan](providers.md#follow-new-models).
+- `--models` reads which models your accounts offer. With it, `--qualify` gives each new
+  one a small job with a known answer, which [uses your plan](providers.md#follow-new-models).
 - `--news` follows the [change logs](news.md).
 - `--cleanup` [frees disk space](storage.md), as a shift does.
-- `--spool-cli` and `--spool-desktop` [update Spool](releases.md).
+- `--spool-cli` [updates Spool](releases.md), and `--spool-desktop` with it the app.

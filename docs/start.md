@@ -42,26 +42,28 @@ command prints that fix:
 +    return max((t for t in times if t >= 0), default=0)
 ```
 
-The workers here are small Python scripts. They show how Spool works and nothing
-about how good a model is.
+The workers here are small Python scripts, so this says nothing about how good a
+model is.
 
 ## 3. Connect your agents
 
 See who is signed in. `signed_out` means: sign in with that tool's own command.
+`unknown`: Spool cannot tell.
 
 ```sh
 spool access --refresh --pool spool-demo/pool.json
 ```
 
 Name the ones Spool may use. This makes a folder with your **pool**, the list of
-accounts, models and computers that work together. It contacts nobody.
+accounts, models and computers that work together. It contacts nobody. With
+only one account, add a model from Ollama with `--model NAME`.
 
 ```sh
 spool init spool-home --all-in --track claude-cli,codex --connect claude,codex
 ```
 
-The answer lists the steps that are left. One installs the reader for Claude's
-usage, and one shows what is left of each plan:
+The answer lists the steps that are left. These install the reader for
+Claude's usage and show what is left of each plan:
 
 ```sh
 cd spool-home
@@ -77,9 +79,10 @@ Percentages come from providers. Units include local reservations.
 ```
 
 Does a row say `unavailable`? Then that reading failed. Check that you are signed
-in and that paid extra usage is off. If they are, your plan may have other limits
-than you named. Start over with `claude-cli-dual` or `codex-dual` if it also has a
-limit for a few hours. [Accounts and models](providers.md) has every other choice.
+in and that paid extra usage is off. If so, your plan may have other limits than
+you named. If it also has one for a few hours, delete `spool-home` and make it again
+with `claude-cli-dual` or `codex-dual`. [Accounts and models](providers.md) has every
+other choice.
 
 ## 4. Take a project
 
@@ -145,7 +148,9 @@ spool improve run improve.json --plan
 The plan shows the first request and starts nothing. A request may hold 32 KB. For
 larger files, raise `context_bytes` of each worker in `pool.json` before you go on.
 
-Start the workers in the background, and the loop that gives them work:
+Start the workers in the background, and the loop that gives them work. This uses
+your plans. The tests that agents write run with your rights.
+[A sandbox](sandbox.md) covers those of each job, but not `spool check`.
 
 ```sh
 spool queue work --all-in --live --for-seconds 3600 > work.log &
@@ -178,12 +183,9 @@ git -C ../my-project log -p main..spool/improve
      return sum(rows) / len(rows)
 ```
 
-The agents in this example were stand-ins with fixed answers. Yours will find and
-word something else, or refuse a change that is not good enough.
-`spool improve status` says what landed, what was refused and why.
-
-On a fast Mac, all commands after the first took 35 seconds. Downloads and the
-work of real agents come on top.
+The agents here were stand-ins with fixed answers. Yours will find something else,
+or refuse a change. `spool improve status` says what landed, what was refused and
+why. If nothing moves, see [when a job does not get done](queue.md#when-a-job-does-not-get-done).
 
 ## 6. Keep going
 
@@ -191,8 +193,9 @@ work of real agents come on top.
   also [merge and release by itself](improve.md#give-it-full-authority).
 - **Let it run for a night.** Add areas to `improve.json`, raise `budget` and start
   the same two commands with `--for-seconds 28800`.
-- **Ask for something of your own.** `spool improve idea mean "Skip empty rows."`
-  goes first. For one job with its own check, use the [queue](queue.md).
+- **Ask for something of your own.** In `spool-home`,
+  `spool improve idea mean "Skip empty rows."` goes first. For one job with its own
+  check, use the [queue](queue.md).
 - **Watch.** Open the [app](../desktop/README.md), [Live](live.md) or your
   [phone](phone.md).
 - **Know the limits.** Read [what all-in may spend](all-in.md) before you connect

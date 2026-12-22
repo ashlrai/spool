@@ -80,6 +80,6 @@ and `spool team read --kind message --id review-7`:
 ```
 
 The leader gets this one message, marked as untrusted, and nothing else from the
-mailbox. It has to be a message to the leader, or an answer to you. If the team
-changed since you read it, look again. Asking answers nobody and marks nothing as
-done.
+mailbox. It has to be a message to the leader, or an answer to you, but not one from
+Slack. If the team changed since you read it, look again. Asking answers nobody and
+marks nothing as done.

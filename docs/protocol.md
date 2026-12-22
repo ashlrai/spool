@@ -13,7 +13,8 @@ spool patch next/mission.json --id another
 ```
 
 The plan starts nothing. The run works on copies, so your files stay as they are.
-The patch is an ordinary Git diff. All of this needs no account.
+The patch is an ordinary Git diff. Spool refuses it once those
+files change. All of this needs no account.
 
 `spool schema KIND` prints the exact form of a `pool`, `mission`, `batch`, `plan`,
 `discovery`, `improvement`, `checks`, `experiment`, `cycle`, `policy`,
@@ -65,7 +66,7 @@ One job, with everything needed to do it and to judge it:
 | `writable` | Which of them it may change |
 | `verify` | The command that decides. It runs in a fresh copy of the files. 0 is a pass, 1 a wrong answer, anything else an error that stops the job |
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
-| `timeout_ms` | The most one agent call or one check may take, up to an hour. A bundled worker stops its agent a little earlier, so that it can still say how it went |
+| `timeout_ms` | The most one agent call or one check may take, up to an hour. A bundled worker stops its agent a little earlier, to say how it went |
 | `budget` | Units this job may spend in all. A call costs one unless the pool says more |
 | `attempts` | How often to try, 1 to 8. One without it |
 | `allow_resources` | Only these workers may do it |
@@ -75,13 +76,14 @@ One job, with everything needed to do it and to judge it:
 The check has to fail before anyone starts. If it already passes, the job ends as
 `already_passing` and costs nothing.
 
-A check is a program with your rights. Spool gives it fresh files, but no sandbox unless
+A check is a program with your rights. It gets `PATH`, a temp folder and fresh files
+it must not change, no other variables, and no sandbox unless
 [your pool names one](sandbox.md).
 
 ## The pool
 
 Who can do the work, and whose account pays. `spool init`
-[writes one](providers.md). The smallest one looks like this:
+[writes one](providers.md). The smallest:
 
 ```json
 {
@@ -115,9 +117,10 @@ Everything but `local` needs your permission on each command: `--allow
 subscription`, `credit`, `api` or `ssh`. [`--all-in`](all-in.md) stands for all of
 these except `api`.
 
-Who gets a job? `--action ID` names it. `--policy FILE` picks by family.
-`--planner` asks a program of yours, which reads `family` and `goal` and answers
-`{"action": "ID"}`. Otherwise Spool takes the plan whose limit starts over first,
+Who gets a job? `--action ID` names it. `--policy FILE` picks by family,
+until `pool.json` changes. `--planner` asks the program under `planner` in the pool,
+which reads `family` and `goal` and answers `{"action": "ID"}`. None of these goes
+with `--all-in`. Otherwise Spool takes the plan whose limit starts over first,
 then the default, then the cheapest. A choice you made is never replaced.
 
 ## Settle an uncertain call
@@ -136,7 +139,7 @@ spool settle RUN --workers-stopped
 For a job in the queue, `RUN` is `q-` and its ID. The run is given up, its units
 stay spent and the account is free again. Never delete `.spool` to get there.
 
-A run that stopped for another reason goes on with `spool resume MISSION --id RUN`
+A run that is paused or was cut off goes on with `spool resume MISSION --id RUN`
 and the same permissions, a job in the queue with the next `spool queue work`. Both
 use the answers they already have.
 
@@ -181,8 +184,9 @@ with nothing else in it:
 | 67 | `{"version":1,"status":"dispatch_declined"}` | Only for the bundled Devin worker: it stopped before it asked |
 | 70 | `{"version":1,"status":"uncertain","stage":"deadline"}` | Something may still run. The call stays reserved, with this note |
 
-The units of the call stay spent. Any other end is treated as uncertain. An error
-text of a model is no proof, so never turn one into 75.
+Without `--all-in`, 75 pauses the job and 65, 66 and 68 fail it. The units of the call
+stay spent. Any other end is uncertain, even a writer's reply with no edits or edits
+outside `writable`. An error text of a model is no proof, so never turn one into 75.
 
 ### Tell what a call is doing
 
@@ -247,13 +251,13 @@ On exit 1 the check prints which of them apply, up to four:
 
 The next attempt gets that text, and its own last edits if they fit. For a check
 you cannot change, `verify_failure_line` names one exact line of its standard
-output that stands for a single hint. Python's `unittest` writes to standard error.
+output that stands for a single hint. Exit 1 without that line is an error. Python's
+`unittest` writes to standard error.
 
 ## Give work from a program
 
 `spool queue add` takes jobs while others run. [The queue](queue.md) explains the
-rest. A program that must not submit anything but what it looked at can check first
-and pass on what it saw:
+rest. To submit only what you looked at, check first and pass on what you saw:
 
 ```sh
 spool queue inspect mission.json
@@ -268,18 +272,18 @@ diff. Treat it as untrusted input.
 
 ## Compare ways of working
 
-Is a team worth its price? An experiment gives the same jobs to every action,
-picks the best one per family and then compares it with the old choice on jobs it
-has not seen:
+Is a team worth its price? An experiment gives the jobs under `train` to every
+action, picks the best one per family and then compares it with the old choice on the
+jobs under `test`:
 
 ```sh
 spool experiment experiment.json --out trial-2 --incumbent trial/active.json
 ```
 
 The new choice wins only if it solves more, or as much for fewer units, and loses
-nothing that was solved before. The result is a policy file for `--policy`.
-`spool cycle` runs several such rounds and then uses the winner on real work. Both
-spend units on every action, and neither takes `--all-in`. Use jobs that nobody has
-seen, and keep variants of one job on the same side.
+nothing that was solved before. The result for `--policy` is `active.json` in
+the new folder. `spool cycle` runs several such rounds and then uses the winner on real
+work. Both spend units on every action, and neither takes `--all-in`. Use jobs that
+nobody has seen, and keep variants of one job on the same side.
 
 [How Spool is judged](design.md) tells what such results prove.

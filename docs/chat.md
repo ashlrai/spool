@@ -15,20 +15,21 @@ one as for a [phone](phone.md), with the same permissions:
 spool remote serve --start --leader codex,claude --live --all-in
 ```
 
-Then add a service:
+After `--leader`, name workers of your pool. Then, in a second terminal in the same
+folder, add a service:
 
 ```sh
 spool remote chat add telegram
 ```
 
 It asks for the token without showing it, checks it and prints a link and a code that
-works once. Open the link and send the code. In Telegram and email it is already
-filled in.
+works once, for ten minutes. Open the link and send the code. In Telegram and email it
+is already filled in. `spool remote chat link telegram` makes a new code.
 
 | Service | What you need |
 | --- | --- |
 | Telegram | A bot token from [@BotFather](https://t.me/BotFather). Send it `/newbot` |
-| Slack | Your own app with `chat:write`, `im:history` and `im:write`, its bot token, and your member ID as `--person`. The app has a link that makes it |
+| Slack | Your own app with `chat:write`, `im:history` and `im:write`, its bot token, and your member ID as `--person`. Spool's app has a link that makes it |
 | Discord | A bot token of your own application, a server that you share with the bot, and your user ID as `--person` |
 | Email | An app password, and your address as `--person`. The mailbox has to accept `name+anything@`. Gmail, iCloud and Fastmail are known, others need `--imap` and `--smtp` |
 
@@ -44,7 +45,7 @@ that you have read](bus.md#send-through-imessage).
 | `pause`, `resume`, `stop` | Start nothing new, go on, or stop after the current step |
 | `note JOB your text` | The next agent on that job reads it |
 | `retry JOB`, `cancel JOB` | Queue a held job again, or drop one that has not begun |
-| `mute`, `unmute` | Only answers to what you write, also when a job needs you, or news again |
+| `mute`, `unmute` | Get answers only, and no word when a job needs you, or get all news again |
 | `unlink`, `help` | Leave this chat, or list the commands |
 | Anything else | A question to the leader. Needs `--leader` |
 
@@ -74,8 +75,7 @@ or something you said is heard for one. Code, paths and links stay as they are.
   Spool also makes a secret address, because a sender is easy to fake.
 - What a chat may do is fixed when the server starts. It never sees code, patches or
   paths.
-- A message older than ten minutes does nothing. "run 8h" from last night does not
-  surprise you in the morning.
+- A message older than ten minutes does nothing.
 - A message is marked as read before Spool acts on it. A crash can lose one, but
   never does it twice.
 - The token lies in a private file under `.spool/chat` and is never shown.

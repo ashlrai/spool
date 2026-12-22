@@ -29,10 +29,11 @@ answers in JSON. If you get text, your shell is a terminal: add --json.
    spool init spool-home --all-in --track claude-cli,codex --connect claude,codex
 
    Run the commands under "steps", in that order. The last table shows what is left
-   of each plan. "unavailable" means signed out, or a plan with a limit for a few
-   hours too: start over in a new folder with claude-cli-dual or codex-dual. Step 6
-   needs two accounts, or one and a model in Ollama: add --model NAME. A request
-   holds up to 32 KB. For larger files, raise each `context_bytes` in pool.json.
+   of each plan. "unavailable" means signed out, paid extra usage switched on, or a
+   plan with a limit for a few hours too: then start over in a new folder with
+   claude-cli-dual or codex-dual. Step 6 needs two accounts, or one and a model in
+   Ollama: add --model NAME. A request holds up to 32 KB. For larger files, raise
+   each `context_bytes` in pool.json.
 
 4. Write `checks.json` at the top of the project, with the test command it has.
 

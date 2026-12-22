@@ -48,15 +48,16 @@ cargo build --locked
 ```
 
 This runs every check in [`checks.json`](checks.json) that your change can
-affect, several at once, and remembers what passed. `--list` shows what would
-run and `--only ID` runs one. A pull request runs the same checks on Linux, except
-`app`, which needs a Mac, some of them on macOS, and
-[`tests/windows.py`](tests/windows.py) on Windows.
+affect, several at once, and remembers what passed. The first run takes all of
+them. `--list` shows what would run and `--only ID` runs one. A pull request
+runs the same checks on Linux, except `app`, which needs a Mac, some of them on
+macOS, and [`tests/windows.py`](tests/windows.py) on Windows.
 
 Some tests are left out, because they need a download: training with the
-[weights](training/README.md), SSH between real servers with
+[weights](training/README.md), SSH to test servers on your own computer with
 `uv run --script tests/ssh_loopback.py` and `tests/fleet_loopback.py`, and the
-browser extension in Chrome for Testing with `tests/chromium_bridge.py`.
+browser extension with `tests/chromium_bridge.py`, where `CHROME_FOR_TESTING`
+holds the path of that browser.
 
 A new behavior needs a test that fails without it. Tests use no network, no real
 account and nothing outside a temporary folder. If a new check is not covered by
@@ -88,7 +89,8 @@ the files that decide whether a change is right.
 | New provider | `adapters/worker.py`, `adapters/test_worker.py` |
 
 `python3 bench/history.py target/release/spool FOLDER` fills a new factory with
-10,000 finished jobs and times the commands that report on them.
+10,000 finished jobs and times the commands that report on them. Run
+`cargo build --release --locked` before it.
 `python3 bench/replay.py FACTORY old/spool target/debug/spool --speed 20` gives the
 jobs of a factory to two versions of Spool and says how soon each had checked
 results. Stand-ins take as long and end as the agents did, so nobody is asked, and

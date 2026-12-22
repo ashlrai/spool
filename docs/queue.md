@@ -6,8 +6,9 @@ your files stay as they are until you take a patch.
 
 ## Your first job
 
-This uses `my-project` and `spool-home` from [Start](start.md). A job is a
-[mission](protocol.md#the-mission), a file next to the code:
+This uses `my-project` and `spool-home` from [Start](start.md). If you merged the
+change made there, the job has nothing to do. A job is a
+[mission](protocol.md#the-mission), a file next to the code. In `spool-home`, run:
 
 ```sh
 cat > ../my-project/mission.json <<'JSON'
@@ -31,11 +32,11 @@ spool queue patch empty-mean > empty-mean.patch
 ```
 
 `verify` has the last word. It has to fail before anyone starts and pass at the
-end. A `status` of `verified` means exactly that. Read the patch before you apply
-it with `git apply`.
+end. A `status` of `verified` means exactly that. Read the patch, then apply it with
+`git -C ../my-project apply ../spool-home/empty-mean.patch`.
 
 The queue keeps a copy of the files as they were when you added the job. Adding
-the same job again changes nothing.
+the same job again changes nothing. A changed job needs a new ID.
 
 ## Keep going for hours
 
@@ -44,9 +45,9 @@ spool queue work --all-in --live --learn --jobs 3 --for-seconds 28800
 ```
 
 This takes new jobs for eight hours and up to three at a time. When all plans are
-used up, it waits for the next one to start over. It asks for usage only while
-there is work. Meanwhile it [keeps computers awake](#keep-computers-awake) and
-[frees disk space](storage.md). After the time is up, it finishes what it began.
+used up, it waits for the next one to start over. Meanwhile it [keeps computers
+awake](#keep-computers-awake) and [frees disk space](storage.md). After the time is
+up, it finishes what it began.
 
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
@@ -57,7 +58,7 @@ spend](all-in.md) first.
 | See everything | `spool queue status` |
 | Read what a job is | `spool queue describe ID` |
 | See who got a job and why, or what it waits for | `spool queue status ID` |
-| Follow a job | `spool trace q-ID` |
+| See what happened in a job so far | `spool trace q-ID` |
 | Put one first | `--priority 10` with `spool queue add`, up to 255 |
 | Take no new jobs for now | `spool queue pause`, then `spool queue resume` |
 | Finish what runs, then end | `spool queue stop` |
@@ -82,7 +83,7 @@ is reported as `unread`.
 
 A note adds to the goal. It cannot change the files, the check, the budget or who
 may work on it. A job takes 8 notes of 2,000 bytes. If they do not all fit, the
-newest go first. `spool queue notes ID` shows who has read them.
+oldest are left out. `spool queue notes ID` shows who has read them.
 
 To keep a note out of the list of running programs, leave out the text and give
 `{"text": "..."}` on standard input.
@@ -112,7 +113,7 @@ note. When the new job has ended, it can have one of these reasons:
 ## Land finished changes together
 
 Each finished change passed its check alone. This finds out which of them also work
-together, and puts those on one branch:
+together, here with the IDs of three jobs, and puts those on one branch:
 
 ```sh
 spool queue land empty-mean none-mean empty-total --plan
@@ -139,10 +140,10 @@ pass there.
 | **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
 | **Failing** | These checks failed before and still do | Land a job that repairs them |
 
-When more jobs are done, run it again. It takes in your newest commits first and skips what
-is there, which it knows by the line `Spool-Job:` of a commit. `--onto` names another branch
-or commit to start from. A job that an older Spool added does not know its folder, so run
-the command there and name the pool with `--pool`.
+When more jobs are done, run it again. It takes in your newest commits first and
+skips what is there. `--onto` names another branch or commit to start from. A job
+that an older Spool added does not know its folder, so run the command there and
+name the pool with `--pool`.
 
 ## When a job does not get done
 
@@ -156,15 +157,15 @@ the command there and name the pool with `--pool`.
 | `held` | The check itself broke, or a file changed | Repair that, then `spool queue retry ID` |
 | `uncertain` | An agent may still be running | Look, then [settle it](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
-| `skipped` with `pool_changed` | You edited the pool after adding the job | Add it again with a new ID. `spool queue cancel ID` drops the old one |
+| `queued`, but `queue work` answers `pool_changed` under **Skipped** | You edited the pool after adding the job | Restart a running `queue work` and add the job with a new ID. `spool queue cancel ID` drops the old one |
 
 ## Keep computers awake
 
-While agents work, Spool keeps this computer awake, and with `queue work --live`
-every other one it may use. They may sleep again when it ends, even after a crash.
-One that loses the connection waits ten minutes first, so a short gap does not put it
-to sleep in the middle of a job. The screen can still go dark. **Awake** in `spool
-queue status` says how it went.
+While `queue work` runs, even if it only waits, Spool keeps this computer awake, and
+with `--live` every other one it may use. They may sleep again when it ends, even
+after a crash. One that loses the connection waits ten minutes first, so a short gap
+does not put it to sleep. The screen can still go dark. **Awake** in `spool queue
+status` says how it went.
 
 | State | What it means |
 | --- | --- |
@@ -186,26 +187,26 @@ With `--learn`, Spool looks at what happened before:
   calls within a day on this `family` and divides it by the results that passed. A failed
   call costs extra, because somebody has to do the job again. Whoever needs more than
   twice as long as the best goes after the others. An agent without such a call counts
-  like the best, so that it gets a chance.
+  like the best, to get a chance.
 - **A job can wait for a busy agent** that should still deliver before the free one. If
   that agent takes much longer than usual, the free one gets the job after all.
-- **Who fixed such a failure before comes next.** If A failed twice in the same way and B
-  then fixed it, on two different jobs, B gets the next such job right after A's first
-  failure. To see that failures are the same, Spool needs
-  [hints](protocol.md#tell-the-next-attempt-what-failed) in the missions.
+- **Who fixed such a failure before comes next.** If A made the same wrong change twice
+  and B then got it right, on two different jobs, B gets the next such job right after A's
+  first failure. For this, the missions need three `attempts` and
+  [hints](protocol.md#tell-the-next-attempt-what-failed).
 
-None of this moves a job to a paid API or past a limit. For the first two, Spool leaves out
-what says nothing about an agent: a used-up plan, a refusal, an unknown end, a job with a
-note or one you sent back, and all that follows a job's first check. They begin anew when
-you change the pool, and work without `--live` counts apart. An agent that got the longer
-jobs of a `family` still looks slower than it is.
+None of this moves a job past a limit or to a paid API you did not allow. For the first
+two, Spool leaves out what says nothing about an agent: a used-up plan, a refusal, an
+unknown end, a job with a note or one you sent back, and all that follows a job's first
+check. They begin anew when you change the pool, and work without `--live` counts apart.
+An agent that got the longer jobs of a `family` still looks slower than it is.
 
 **Why** on a job says in one sentence what decided. **Learned** means that somebody went
 after the others for being slow. The history stays on this computer.
 
 With or without `--learn`, an agent is told about the last job on the same files, if
 that was within a month: how it ended, what took long and what was done again or for
-nothing. This is marked as data, not as an instruction.
+nothing.
 
 ## See what would happen first
 
@@ -213,14 +214,15 @@ nothing. This is marked as data, not as an instruction.
 spool plan ../my-project/mission.json --all-in --live --forecast
 ```
 
-**Actions** under **Forecast** has the time that nine of ten earlier jobs of this kind
-took, and whether that fits before the limit starts over. Both are missing until
-`queue work --learn` had three successes. It counts the jobs with **Evidence recorded**.
-The time a job waits in the queue is not in it.
+**Actions** under **Forecast** has the time that nine of ten earlier jobs of this
+kind took, and whether that fits before the limit starts over. Both are missing
+until the same worker had three successes with `queue work --learn`. Waiting in the
+queue is not counted.
 
 ## A fixed list of jobs
 
-For jobs you know beforehand, a batch shows its plan first:
+For jobs you know beforehand, a batch shows its plan first, here with the example
+`mission.json` in `spool-home`:
 
 ```sh
 cat > jobs.json <<'JSON'

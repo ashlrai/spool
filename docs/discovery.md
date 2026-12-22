@@ -6,7 +6,8 @@ judge. It can do that once, or look again all night and keep the
 
 ## One failing check
 
-This check knows one mistake and names it in one line:
+In `spool-home` from [Start](start.md), write a check that knows one mistake and names it
+in one line:
 
 ```sh
 cat > ../my-project/check_mean.py <<'PY'
@@ -32,7 +33,7 @@ repair
 
 This is a preview. It runs the check twice in a copy of the files and calls nobody.
 The state `finding` means that the failure is real, and `clean` that there is nothing
-to do. **Job** names exactly this work. Hand it in with that name:
+to do. **Job** names exactly this work. Hand it in with that name, in the same terminal:
 
 ```sh
 job=$(repair | python3 -c 'import json, sys; print(json.load(sys.stdin)["job"])')
@@ -44,12 +45,13 @@ spool queue patch "$job"
 - `--write` names files the agent may change, `--context` files it may only read,
   and `--pin` the check and its data, which no agent gets.
 - `--resource` names who may do it and see those files. `--budget` is for all tries.
+- An agent has two minutes for a call. `--timeout-ms 600000` gives it ten.
 - If the files, the check or the pool change in between, look at a new preview.
 
 ## Many checks, again and again
 
-A profile lists missions with [`verify_hints`](#what-a-check-has-to-do) and how much
-they may cost together:
+A profile, here `profile.json`, lists missions of yours and how much they may cost
+together. One without [`verify_hints`](#what-a-check-has-to-do) is refused:
 
 ```json
 {"version": 1, "missions": ["mission.json", "../docs/mission.json"], "max_jobs": 12, "budget": 24, "backlog": 3}
@@ -61,9 +63,9 @@ spool queue work --discover ../my-project/profile.json --campaign night \
   --all-in --live --learn --for-seconds 28800
 ```
 
-The first command checks everything and hands in nothing. The second one checks
-every 30 seconds while agents work, and hands in what fails. It serves the whole
-queue, not only these jobs.
+The first command checks everything and hands in nothing. While agents work, the
+second one checks every 30 seconds what has changed, and hands in what fails. It
+serves the whole queue, not only these jobs.
 
 | Field | What it says |
 | --- | --- |
@@ -74,17 +76,17 @@ queue, not only these jobs.
 | `priority` | As in the queue |
 
 Use the same `--id` or `--campaign` name after a restart, and a new one when you
-change the profile, a mission, a check or the pool. The same failure is never handed in
-twice. `--feed NAME=PROFILE` adds another profile with a budget of its own. One shift
-takes up to eight.
+change the profile, a mission, a check or the pool. While all of these and the files stay
+the same, a failure is handed in once. `--feed NAME=PROFILE` adds another profile with a
+budget of its own. One shift takes up to eight.
 
 ## What a check has to do
 
 Exit with 0 when all is well. For a mistake it knows, exit with 1 and say which
 one, in a way the mission has approved:
 
-- One exact line, which `verify_failure_line` names, and one entry in
-  `verify_hints`. Other output may vary.
+- One exact line on standard output, which `verify_failure_line` names, and one entry
+  in `verify_hints`. Other output may vary.
 - Or nothing but `{"version": 1, "failed": ["empty"]}`, with up to four names from
   `verify_hints`.
 
@@ -97,8 +99,8 @@ wrote, give it [a sandbox](sandbox.md).
 
 ## Whenever a file changes
 
-`watch.py` lies in your pool's folder. It adds a mission each time its files are
-saved and quiet again:
+`watch.py` lies in your pool's folder. It adds a mission at once, and each time its
+files are saved and quiet again:
 
 ```sh
 python3 -I watch.py --once --spool "$(command -v spool)" --pool pool.json \
@@ -111,10 +113,10 @@ you change a mission or its check, look at it and start `watch.py` again.
 
 ## Grow a set of examples
 
-Agents are good at finding a missing test case, and a program can tell whether it
-is one. In the [source](https://github.com/ashlrai/spool), `examples/discover` holds
-trusted checks for number cases. An agent answers with a short list of numbers and
-never supplies code. Each answer is checked again before it joins the set:
+An agent can propose missing test cases. In the
+[source](https://github.com/ashlrai/spool), `examples/discover` holds trusted checks
+for number cases. An agent answers with a short list of numbers and never supplies
+code. Each answer is checked again before it joins the set:
 
 ```sh
 d=examples/discover
@@ -123,6 +125,7 @@ python3 -I -S $d/corpus.py prepare $d/edges.py target/edges --seed $d/edges.json
 ```
 
 `audit` tells which cases the set covers. `prepare` writes a profile to be used as
-above, with a mission for each case and a budget for the missing ones. `collect`
-gathers what passed, and `recover` prepares a second profile for what failed. `drive`
-does all of this within one budget. `python3 $d/corpus.py drive --help` has its options.
+above, with a mission for each case and a budget for the missing ones. This set has
+them all. Without `--seed`, `prepare` starts with none. `collect` gathers what
+passed, and `recover` prepares a second profile for what failed. `drive` does all of
+this within one budget. `python3 $d/corpus.py drive --help` has its options.

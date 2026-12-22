@@ -23,13 +23,11 @@ it knows:
 | What Spool itself is built on | Agent Client Protocol, MCP, Tailscale, Slack, Discord, Tauri |
 
 `spool news status` lists their IDs and, after a check, links to each page and its newest
-entry. `--source lm-studio,codex` follows exactly those. Name the program behind a
-`local` worker that way, because the pool does not say which one it is.
+entry. `check --source lm-studio,codex` reads exactly those, this once. Name the program
+behind a `local` worker that way, because the pool does not say which one it is.
 
-The first check goes back two weeks. Later ones show only what is new. Betas, nightly
-builds and release candidates are left out, and so is llama.cpp, which has no changelog,
-only more than ten builds a day. An entry that names only a month counts as the end of it,
-or as today while it lasts.
+The first check goes back two weeks, or two entries where a page has no dates. Later ones
+show only what is new. Betas, nightly builds and release candidates are left out.
 
 ## Have it read for you
 
@@ -38,8 +36,8 @@ spool news read --resource claude,codex --live --all-in
 ```
 
 One worker reads the new entries in one call and returns up to twelve findings:
-what changed, and what to do about it. If it is out of usage, the next one does it.
-With nothing new there is no call. The app shows the findings at the top of
+what changed, and what to do about it. What does not fit waits for the next call. If the
+worker is out of usage, the next one does it. With nothing new there is no call. The app shows the findings at the top of
 **Updates**, which opens from Settings or Search. The [leader](lead.md) knows them too,
 and in a [chat](chat.md) you send `news`.
 
@@ -49,8 +47,8 @@ A finding is how an agent read a page. Follow the link before you act on it.
 ## Turn one into a change
 
 If a finding calls for a change in your code, write a
-[mission](protocol.md#the-mission) that says which files may change and which tests
-run:
+[mission](protocol.md#the-mission) that says which files may change, the test file
+among them, and which tests run:
 
 ```sh
 spool news improve FINDING --mission mission.json --test-file tests/test_client.py
@@ -62,8 +60,8 @@ There is no failing check yet, so the change has to bring one. It counts only if
 2. your tests pass with it, and
 3. the same tests fail when everything else is put back as it was.
 
-The agent hears which of the three is missing and may try again. The result is a
-patch in the [queue](queue.md).
+The agent hears which of the three is missing and may try again if the mission has
+`attempts` left. The result is a patch in the [queue](queue.md).
 
 `spool prove` asks these three questions about any change. Start it in the changed
 folder:
@@ -82,9 +80,9 @@ tests build.
 spool upkeep configure --all-tools --news --news-reader claude,codex
 ```
 
-This saves what you allow. It [happens](integrations.md#let-it-happen-by-itself) when
-nothing else runs, together with the updates of your tools. Leave out
-`--news-reader` to only collect.
+This only saves what you allow. The open app or
+[a timer of yours](integrations.md#let-it-happen-by-itself) then does it when no agent
+works, and installs updates of your tools too. Leave out `--news-reader` to only collect.
 
 Do you work on Spool itself? With `--improve mission.json --improve-test
 adapters/test_worker.py`, a finding that calls for a change in Spool's own code becomes

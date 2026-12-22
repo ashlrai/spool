@@ -71,7 +71,7 @@ systems do not let an ordinary account start it.
   hides the sockets in `/run` and `/tmp`, and with them any checker or program that is
   there. Docker Desktop has one in your home folder.
 - [`spool improve`](improve.md) tests each change in a copy of the whole project under
-  `~/.cache/spool`. Add `"--bind"` with the full path of that folder, twice, before
+  `~/.cache/spool`. Create that folder, and add `"--bind"` with its full path, twice, before
   `"--chdir"`.
 - `--die-with-parent` ends everything inside when Spool stops `bwrap`.
 - Keep `env`. If the program of a check is missing, `bwrap` itself ends with code 1, which
@@ -112,7 +112,7 @@ own numbers from `id -u` and `id -g` in place of `1000:1000`.
 `check_inside` is one command with its arguments. Spool adds the check's own command at the
 end and starts it in the fresh folder of that check.
 
-- `{dir}` in any argument stands for that folder. Its name is new each time.
+- `{dir}` in any argument stands for that folder.
 - `{seconds}` stands for the time limit of the check, rounded up.
 - The command gets `PATH` and a temp folder and no other variable, like the checks
   themselves. The temp folder is in `TMPDIR`, on Windows in `TEMP` and `TMP`. If your
@@ -125,11 +125,11 @@ end and starts it in the fresh folder of that check.
 
 Before the first check, Spool starts the sandbox once with a program that only ends with
 code 7: `sh -c 'exit 7'`, and on Windows also `cmd /d /c "exit 7"`. Any other end stops the
-run before an agent is called, so it uses no units. Without this, a sandbox that cannot
-start could look like a wrong answer, because `bwrap` and `docker` can end with code 1 then.
+run before an agent is called, so it uses no units.
 
 After you have repaired it, go on with `spool resume` for a run and `spool queue retry` for
-a held job. A team proposal stays as it was and can be verified again.
+a held job. A team proposal stays as it was and can be verified again. If you had to change
+`pool.json`, start again with a new ID.
 
 This shows only that the sandbox starts, not that it holds anything back. One that stops
 working later in the same run can still look like a wrong answer. `spool trace` has
@@ -141,9 +141,10 @@ working later in the same run can still look like a wrong answer. `spool trace` 
   [its own tools](providers.md#let-an-agent-use-its-own-tools) has the sandbox of its own
   program. Around [any other agent](providers.md#use-any-other-agent) Spool puts a fence of
   its own, which limits where it writes and not what it reads.
-- The checks of `spool check`, also when [`spool improve`](improve.md#checks) or
+- The checks of `spool check` and their `fix`, also when [`spool improve`](improve.md#checks) or
   [`spool queue land`](queue.md#land-finished-changes-together) runs them before a change
   lands.
-- What you do with a result. A patch that passed is still code from an agent.
+- The command that [`then`](improve.md#give-it-full-authority) names, and what you do with a
+  result. A patch that passed is still code from an agent.
 
 No sandbox makes a check honest. Code under test that ends the check with code 0 passes.

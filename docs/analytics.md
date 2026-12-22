@@ -32,7 +32,8 @@ In a row:
 - **Tokens** is the sum of what workers reported. **Token samples** says how many did.
 - **P50** is the usual time of an answered call, and **P95** that of a slow one.
 
-A program gets the same as JSON, with names such as `handoffs_out` and `p50_ms`.
+A narrow terminal leaves out columns. `--json` has them all, with names such as
+`handoffs_out` and `p50_ms`.
 
 Agents get different tasks, so a high share may only mean easy ones. To compare
 two ways of working on the same tasks, run an
@@ -42,7 +43,6 @@ It covers up to 365 days, starts with the newest runs and stops after 10,000 of 
 or 128 MiB. **Truncated** says when that happened. A run is saved after each of its
 calls, so a run last saved more than a day before the first day is not even read.
 **Records** counts those that were, also when no call of theirs falls into these days.
-Fewer days take less time.
 
 The names of your workers, accounts and models are in the report. Goals, code and
 replies are not.
@@ -62,6 +62,8 @@ step](live.md#follow-a-call-step-by-step). In the app it is part of **Analytics*
   ran side by side count once.
 - **Waste** lists what took time and led to nothing, the longest first, with up to 20
   runs to look at.
+
+It reads the newest 500 runs or 64 MiB. **Truncated** says when there were more.
 
 | Kind | What was for nothing |
 | --- | --- |

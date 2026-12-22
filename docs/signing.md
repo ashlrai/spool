@@ -78,7 +78,8 @@ and the provenance cover these final files.
 
 If only some of the five secrets are there, if Apple refuses the app or if this
 takes more than half an hour, the build stops and nothing is published. The log
-says why. Start the release again after fixing it.
+says why, but not that the time ran out. Start the release again after fixing
+it.
 
 Apple notarizes only apps that use its
 [hardened runtime](https://developer.apple.com/documentation/security/hardened-runtime).

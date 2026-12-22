@@ -49,13 +49,13 @@ known](all-in.md#what-a-handoff-preserves).
 
 The measure is work that passed its check for the same units. Not nicer text, and not
 a check that passes on unchanged files. [`spool
-experiment`](protocol.md#compare-ways-of-working) compares two ways of working like
+experiment`](protocol.md#compare-ways-of-working) compares ways of working like
 this:
 
-- Both get the same jobs, files, budget and check. Every call counts, also the failed
+- All get the same jobs, files, budget and check. Every call counts, also the failed
   ones.
-- Some jobs are there to choose with. The comparison runs on others, which nobody has
-  seen. Variants of one job belong in the same part.
+- Some jobs are there to choose with. The comparison runs on others, which nobody should
+  have seen. Variants of one job belong in the same part.
 - The new way has to solve more, or as much for fewer units, and lose nothing that was
   solved before. A tie changes nothing.
 

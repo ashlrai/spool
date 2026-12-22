@@ -33,9 +33,9 @@ spool peer --host spool-mini --install --expect REVIEW_SHA256
 
 This writes `~/spool-home/worker.py`, and keeps the old one beside it. A file that
 Spool did not publish is `unmanaged` and stays as it is. No pool, key or sign-in
-is sent. Check again until the status is `current`. After `changed` or
-`unconfirmed`, always check before you install once more. A newer Spool can bring a
-newer worker, so check again after an update.
+is sent. Installing is refused while a job runs or is `uncertain`. Check again until the
+status is `current`. After `changed` or `unconfirmed`, always check before you install
+once more. A newer Spool can bring a newer worker, so check again after an update.
 
 ## Let them work together
 
@@ -54,11 +54,12 @@ computers. `--all-in` includes it, but then Spool chooses and `--action` is refu
 
 ## Use a coding agent there
 
-Sign in to the agent on that computer. `spool access --fleet --refresh` shows
-what each one has. Every new pool holds switched-off examples, such as
-`mini-codex` and `studio-claude`. In `pool.json`, set `host` to your name for the
-computer and `disabled` to `false`, and check the worker file as above. Then it gets
-jobs with `--all-in`, or with `--allow subscription,ssh`.
+Sign in to the agent on that computer. Every pool from `spool init` holds
+switched-off examples, such as `mini-codex` and `studio-claude`. In `pool.json`, set
+`host` to your name for the computer and `disabled` to `false`, and check the worker
+file as above. `spool access --fleet --refresh` shows who is signed in. The worker
+gets jobs with `--all-in`, or with `--allow subscription,ssh`. If Spool does not read
+the limits of its account, it stops after five calls.
 
 Workers that use the same account belong in the same `group`, wherever they run.
 Its limits then count once. Give a different account a group of its own.
@@ -82,7 +83,7 @@ Each sample has the use of processors, memory, swap and disk. **Memory pressure*
 | `critical` memory | The system says so. Outside macOS also with less than 5 percent and less than 2 GiB free |
 | `elevated` disk | Less than 10 percent and less than 20 GiB is available |
 | `critical` disk | Less than 5 percent and less than 5 GiB is available, or less than 1 percent and less than 2 GiB is free |
-| `elevated` overall | One of these, processors 95 percent busy, or 90 percent with more waiting |
+| overall | The worse of the two. Also `elevated` with processors 95 percent busy, or 90 percent with more waiting |
 
 On a Mac, **Disk available** can be much more than **Disk free**, because of its
 [snapshots](storage.md#when-a-disk-stays-full). Once two samples are at least four minutes

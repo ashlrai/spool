@@ -49,9 +49,9 @@ spool usage --refresh --pace
 ```
 
 This shows for each worker how many calls it can still make, by when it should use them
-and how many of them in the next hour. An example of what it takes into account: A has
-40 calls left before its five hours are over, but only one for the week. B has 80 that
-end in an hour. B goes first, because A can lose no more than one.
+and how many of them in the next hour. For example, A has 40 calls left before its five
+hours are over, but only one for the week. B has 80 that end in an hour. B goes first,
+because A's one call stays good until the week is over.
 
 Never add the rows. Two workers can live from the same plan. The mix below them counts
 each limit once.
@@ -77,8 +77,8 @@ Set a limit where the provider has none, or a lower one than it has. In `pool.js
   UTC. `expires` ends once. `observed` needs readings.
 - Name them in `windows` of a group, or of one worker if they hold for that model only.
   A call needs room in all of them. One name in two groups is one shared limit.
-- Limits and times of an `observed` window stay fixed for its name. To change them, use a
-  new name.
+- The times of a window stay fixed for its name, and so does the limit of an `observed`
+  one. To change them, use a new name.
 
 ## When a limit comes back early
 
@@ -96,9 +96,9 @@ command that reads the same source without the option starts the wait over, so u
 everywhere, also with `spool usage --refresh`. Do this only for plans that stop by
 themselves.
 
-If the table shows a reserve from an older version of Spool, `spool queue reconcile
-WINDOW` works out how much of it is not needed. It changes nothing until you add
-`--apply-shared-history` with the **Preview sha256** it printed.
+If the table shows a `legacy reserve`, from an older version of Spool, `spool queue
+reconcile WINDOW` works out how much of it is not needed. It changes nothing until you
+add `--apply-shared-history` with the **Preview sha256** it printed.
 
 ## Use a free Claude reset
 
@@ -117,18 +117,20 @@ this at least 30 seconds and at most 15 minutes later:
 spool offers --refresh --open-usage --all-in --redeem-free
 ```
 
-It presses the button only if it says that it is free, if the week is used up (or begun,
-with the offer ending within 30 minutes), if nothing is running on Claude, and if both
-readings agree with Claude Code's own report. If the week starts over by itself within
-five minutes, it waits. It tries once. `.spool/offers` remembers that, so never delete
-the file to try again.
+It presses the button only if it says that it is free and if three things held at both
+readings: the week was used up (or begun, with the offer ending within 30 minutes), Spool
+had nothing running on Claude, and the page agreed with Claude Code's own report. If the
+week starts over by itself within five minutes, it waits. It tries once.
+`.spool/offers` remembers that, so never delete files there to try again.
+
+Then run `spool usage --refresh --rolling-return claude-week` twice, 30 seconds apart and
+within the hour. Until then Spool takes the week for used up.
 
 ## Credits that expire
 
 OpenAI and Anthropic give credits with an end date. Spool reads the grant that ends
-first and counts what is left of that one. It does not add grants up and expects none
-that is not there yet. When one is used up, the next one takes over only if a fresh
-reading shows the old one at zero.
+first and counts what is left of that one. It does not add grants up. When one is used
+up, the next one takes over only if a fresh reading shows the old one at zero.
 
 Check that your key belongs to the organization on the page, because Spool cannot see
 that. When the credits are gone, the provider may charge your card. Set a hard limit
@@ -137,8 +139,9 @@ there.
 ## Devin
 
 Models that are free on your plan need no reading. For the others, Devin has no exact
-source that Spool could ask. If you have one, pass it on. This shows the form, with an
-old example that gives no capacity:
+source that Spool could ask. If you have one, pass it on, in the folder of a pool made
+with `--track devin-pro` or `devin-max`. This shows the form, with an old example that
+gives no capacity:
 
 ```sh
 python3 -I desktop.py devin --plan pro --demo
@@ -157,8 +160,8 @@ Never work the numbers out from a countdown. To take a reading back, write
 
 ## Your own source
 
-A program under `collectors` in `pool.json` can read any other account. It gets `PATH`,
-the variables in `env` and nothing else, has 20 seconds and prints one object:
+A program under `collectors` in `pool.json` can read any other account. It gets `PATH`, a
+temp folder and the variables in `env`, has 20 seconds and prints one object:
 
 ```json
 {"version": 1, "observed_at": 1893456000, "windows": {"plan": {"remaining_bps": 6250, "reset_at": 1893474000}}}
@@ -172,6 +175,7 @@ the variables in `env` and nothing else, has 20 seconds and prints one object:
 }
 ```
 
-6250 is 62.5 percent. The time is that of the reading, and all windows of a source come
-from the same one. If it fails, its windows give no work until the next good reading.
-Numbers from elsewhere go in the same form to `spool observe`.
+6250 is 62.5 percent. The time is that of the reading, not before the program started,
+and all windows of a source come from the same one. If it fails, its windows give no work
+until the next good reading. Numbers from elsewhere go in the same form to `spool
+observe`.

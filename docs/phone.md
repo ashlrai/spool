@@ -22,7 +22,8 @@ folder and leave it running:
 spool remote serve --start --leader codex,claude --live --all-in
 ```
 
-Then, in a second terminal in the same folder:
+After `--leader`, name workers of your pool. Then, in a second terminal in the same
+folder:
 
 ```sh
 spool remote connect
