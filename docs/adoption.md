@@ -2,7 +2,7 @@
 
 Copy a [verified Spool CLI](releases.md#choose-a-download) into a folder on
 your path and rename it to `spool` (`spool.exe` on Windows), or
-[build from source](../README.md#try-it-offline). Building may download
+[build from source](../README.md#install). Building may download
 dependencies. The exercises run offline without a provider account or model.
 
 ## Individuals

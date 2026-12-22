@@ -23,6 +23,16 @@ Every file comes from `draw.py`. Change the drawing there and run it, never
 one file by hand. Leave clear space around the mark as wide as its thread.
 Avoid outlines, shadows, gradients and tilting it.
 
+| Script | What it makes |
+| --- | --- |
+| `draw.py` | The mark and the name |
+| `type.py` | Spool's letters, for headings. Two o's in a row become the thread |
+| `logos.py` | The marks of other tools on the website, in one file |
+| `film.mjs` | The film at the top of the README, its still, and the picture for shared links |
+
+`test_site.py` checks that the website and the film show what is in this
+repository and load nothing from anywhere else.
+
 The thread may move, and only along itself, when agents are really working.
 It stands still when nothing runs.
 

@@ -7,6 +7,7 @@ import unittest
 from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
+from xml.etree import ElementTree
 
 import logos
 
@@ -103,6 +104,18 @@ class Site(unittest.TestCase):
         first = ["index.html", "site.css", "site.js", "logos.svg", "spool.woff2", "mark.svg"]
         size = sum(len(gzip.compress((SITE / name).read_bytes())) for name in first)
         self.assertLess(size, 64_000)
+
+
+    def test_the_film_has_every_tool_and_needs_nothing_else(self):
+        tools = set(re.findall(r'<view id="([^"]+)"', (SITE / "logos.svg").read_text()))
+        for name in ("story", "story-dark", "story-still", "story-still-dark"):
+            text = (ROOT / f"docs/images/{name}.svg").read_text()
+            ids = {part.get("id") for part in ElementTree.fromstring(text).iter()}
+            self.assertLessEqual(tools, ids)
+            self.assertLessEqual(set(re.findall(r'(?:href="|url\()#([^")]+)', text)), ids)
+            self.assertNotIn("http", text.replace("http://www.w3.org/", ""))
+            self.assertEqual("still" in name, "<animate" not in text)
+            self.assertIn(f"docs/images/{name}.svg", (ROOT / "README.md").read_text())
 
 
 if __name__ == "__main__":

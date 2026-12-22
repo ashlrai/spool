@@ -26,7 +26,7 @@ long and what failed. Both are marked as recorded data and never as instructions
 
 ## Start
 
-Your project needs [checks](#checks) and a [pool](../README.md#connect-your-own-compute)
+Your project needs [checks](#checks) and a [pool](../README.md#connect-what-you-have)
 with workers on at least two accounts. Describe what to improve in `improve.json`:
 
 ```json
