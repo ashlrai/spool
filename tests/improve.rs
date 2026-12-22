@@ -697,6 +697,18 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     assert_eq!((calls("\"merge\""), calls("\"create\"")), (1, 1));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_service_that_only_comments_holds_nothing_up() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0,"ignore":["A reviewer"]}}));
+    let ci = json!([{"name":"Linux","conclusion":"SUCCESS"},{"name":"A reviewer","conclusion":""}]);
+    fs::write(f.root().join("ci"), ci.to_string()).unwrap();
+    f.round();
+    f.pass();
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+}
+
 #[test]
 fn prove_stops_a_test_run_and_its_processes_at_the_limit() {
     let dir = tempfile::tempdir().unwrap();
