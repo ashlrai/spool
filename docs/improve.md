@@ -66,7 +66,8 @@ nothing new until you raise it.
 `--plan` shows the first requests and starts no agent. Changes land on the branch
 `spool/improve`. Your own checkout is never touched. Read them in the project
 with `git log main..spool/improve`, or see what was refused and why with
-`spool improve status`.
+`spool improve status`. It shows what is open and the last 20 changes that ended.
+`--all` shows every one, and how far each area is.
 
 Some parts need a worker that can try things out, such as a page in an app. Give
 the workers that [use their own tools](providers.md#let-an-agent-use-its-own-tools)
@@ -116,8 +117,9 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
 Nobody is asked for approval. What stays is proof: the change's own test, a
 second opinion and the project's checks. To step in, push to the branch of the pull
 request or run `spool queue stop`. If you close the pull request, the next accepted
-change opens a new one with all of them. A [paired phone](phone.md) shows what was
-released last and what waits, and can pause the loop.
+change opens a new one with all of them. `spool improve status --all` and a [paired
+phone](phone.md) name what was released last and what waits. The phone can also pause
+the loop.
 
 It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 [account](vault.md#the-right-account-for-each-organization) you added for that

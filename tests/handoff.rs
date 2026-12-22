@@ -435,7 +435,8 @@ fn resuming_after_a_solo_rejection_leaves_the_budget_for_a_viable_backup() {
         fs::write(&offline, "").unwrap();
         f.cli(&["queue", "add", "mission.json", "--id", "repair"], 0);
         let shift = ["queue", "work", "--live", "--all-in"];
-        let paused = &f.cli(&shift, 0)["jobs"][0];
+        f.cli(&shift, 0);
+        let paused = f.cli(&["queue", "status", "repair"], 0);
         assert_eq!(paused["status"], "paused");
         assert_eq!(paused["units"], 2);
         // A declined health probe is not a transfer.
@@ -447,7 +448,8 @@ fn resuming_after_a_solo_rejection_leaves_the_budget_for_a_viable_backup() {
         fs::remove_file(offline).unwrap();
         fs::remove_file(f.dir.path().join("review")).unwrap();
         next_second();
-        let done = &f.cli(&shift, 0)["jobs"][0];
+        f.cli(&shift, 0);
+        let done = f.cli(&["queue", "status", "repair"], 0);
         assert_eq!(done["status"], "verified");
         assert_eq!(done["writer"], "backup");
         assert_eq!(done["units"], 4);
@@ -859,11 +861,11 @@ fn diagnostic_after_a_rejected_proposal_holds_the_second_dispatch_without_replay
     fs::write(f.dir.path().join("backup"), UNKNOWN).unwrap();
     f.cli(&["queue", "add", "mission.json", "--id", "test"], 0);
     let shift = ["queue", "work", "--all-in"];
-    let report = f.cli(&shift, 0);
+    f.cli(&shift, 0);
     let entry = f.cli(&["queue", "status", "test"], 0);
     let run = f.cli(&["status", "q-test"], 1);
     assert_eq!(entry["reason"], "unconfirmed_dispatch");
-    for item in [&entry, &run, &report["jobs"][0]] {
+    for item in [&entry, &run] {
         assert_eq!(item["status"], "uncertain");
         assert_eq!(item["stage"], "proposal_json");
         assert_eq!(item["handoffs"], 1);
@@ -1131,7 +1133,7 @@ fn queue_hands_off_only_the_writer_with_the_same_required_review() {
     let work = ["queue", "work", "--all-in", "--live"];
     let report = f.cli(&work, 0);
     assert_eq!(report["counts"], json!({"verified":1}));
-    let job = &report["jobs"][0];
+    let job = f.cli(&["queue", "status", "team"], 0);
     assert_eq!(job["action"], "team");
     assert_eq!(job["writer"], "backup");
     assert_eq!(job["units"], 3);
@@ -1511,7 +1513,8 @@ fn queue_allows_a_fresh_review_for_the_backup_after_primary_exhaustion() {
         }
         f.cli(&["queue", "add", "mission.json", "--id", "retry"], 0);
         let work = ["queue", "work", "--all-in", "--live"];
-        let job = &f.cli(&work, 0)["jobs"][0];
+        f.cli(&work, 0);
+        let job = f.cli(&["queue", "status", "retry"], 0);
         assert_eq!(job["status"], "verified", "{job}");
         assert_eq!(job["action"], "team");
         assert_eq!(job["writer"], "backup");

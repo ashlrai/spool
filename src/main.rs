@@ -873,9 +873,9 @@ fn serve() -> std::process::ExitCode {
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
         Some(Command::Community {
-            command: community::Command::List { table },
+            command: community::Command::List { table, all },
         }) => {
-            *table |= person;
+            *table |= person && !*all;
             None
         }
         _ => None,

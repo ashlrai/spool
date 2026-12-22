@@ -1,12 +1,47 @@
-//! What a person sees in a terminal. A pipe gets the same result as JSON.
+//! What a person sees in a terminal. A pipe gets the same result as JSON, and
+//! what a short report leaves out is left out of both.
 use crate::{report::countdown, store::now};
 use serde_json::{Map, Value};
-use std::fmt::Write;
+use std::{collections::BTreeSet, fmt::Write};
 
 /// Rows of a table before the rest is only counted, and letters of a cell. A
 /// longer text goes below its row.
 const ROWS: usize = 40;
-const CELL: usize = 48;
+pub const CELL: usize = 48;
+
+/// How much of what ended a report has when nobody asks for all of it.
+const LATEST: usize = 20;
+
+/// Keeps what goes on and the latest of what ended, in the order they have.
+/// Returns how many older ones that leaves out.
+pub fn latest<T>(rows: &mut Vec<T>, ended: impl Fn(&T) -> Option<u64>) -> usize {
+    let ends = rows.iter().map(ended).zip(0..);
+    let mut older: Vec<(_, usize)> = ends.filter(|(end, _)| end.is_some()).collect();
+    older.sort_unstable();
+    older.truncate(older.len().saturating_sub(LATEST));
+    let older: BTreeSet<_> = older.into_iter().map(|(_, row)| row).collect();
+    let mut row = 0..;
+    rows.retain(|_| row.next().is_some_and(|row| !older.contains(&row)));
+    older.len()
+}
+
+/// These fields of a row, as far as they have a value.
+pub fn pick(row: &Value, keys: &[&str]) -> Value {
+    let there = keys.iter().filter(|key| !row[**key].is_null());
+    there.map(|key| (*key, row[*key].clone())).collect()
+}
+
+/// Drops the fields without a value, however deep they are.
+pub fn trim(value: &mut Value) {
+    match value {
+        Value::Array(list) => list.iter_mut().for_each(trim),
+        Value::Object(map) => {
+            map.retain(|_, value| !value.is_null());
+            map.values_mut().for_each(trim);
+        }
+        _ => {}
+    }
+}
 
 /// The width of the terminal that standard output goes to.
 fn width() -> usize {
@@ -99,8 +134,19 @@ fn page(result: &Value, width: usize) -> String {
     if out.is_empty() {
         out = "Nothing yet.".into();
     }
+    let mut ends = vec![];
     if page.left_out > 0 {
-        write!(out, "\n\n{} more with --json", page.left_out).unwrap();
+        ends.push(format!("{} more with --json", page.left_out));
+    }
+    // A person sees the end of a long report first.
+    if let Some(more) = result["more"].as_str() {
+        ends.push(match result["older"].as_u64() {
+            Some(older @ 1..) => format!("{older} older with {more}"),
+            _ => format!("More: {more}"),
+        });
+    }
+    if !ends.is_empty() {
+        write!(out, "\n\n{}", ends.join("\n")).unwrap();
     }
     out
 }
@@ -187,8 +233,8 @@ fn label(key: &str) -> (String, Option<Unit>) {
 fn hidden(map: &Map<String, Value>, key: &str) -> bool {
     match key {
         "version" | "binding" | "funding" | "ledger" => true,
-        // What a computer was doing before the last look.
-        "trend" => map.contains_key("sample"),
+        // The last line says it.
+        "older" | "more" => map.get("more").is_some_and(Value::is_string),
         // The next command asks for these, so a person has to see them.
         "binding_sha256" | "close_sha256" | "installed_sha256" | "offer_sha256" | "plan_sha256"
         | "preview_sha256" | "review_sha256" => false,
@@ -453,6 +499,14 @@ Jobs
         assert!(narrow.ends_with("1 more with --json"), "{narrow}");
         let many = json!({"jobs": vec![json!({"id": "a"}); ROWS + 2]});
         assert!(page(&many, 80).ends_with("  a\n  and 2 more"));
+    }
+
+    #[test]
+    fn a_short_report_ends_with_how_to_get_the_rest() {
+        let more = |older| page(&json!({"older": older, "more": "spool all"}), 80);
+        assert_eq!(more(7), "Nothing yet.\n\n7 older with spool all");
+        assert_eq!(more(0), "Nothing yet.\n\nMore: spool all");
+        assert_eq!(page(&json!({"more": true}), 80), "More  yes");
     }
 
     #[test]

@@ -77,7 +77,7 @@ print(json.dumps(dict(brief='PRIVATE',edits=dict(value=answer))))
     assert_eq!(result["counts"], json!({"verified":1,"failed":1}));
     assert_eq!(result["units"], 8);
     assert!(
-        result["jobs"]
+        cli(root, &["queue", "status", "--all"], 0)["jobs"]
             .as_array()
             .unwrap()
             .iter()

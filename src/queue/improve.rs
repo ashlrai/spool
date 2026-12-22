@@ -71,6 +71,9 @@ pub enum Action {
     Status {
         #[arg(long, default_value = "main")]
         id: String,
+        /// Show every change and area in full, not only what is open and the last 20 that ended.
+        #[arg(long)]
+        all: bool,
     },
     /// Put your own idea first in line for one area.
     Idea {
@@ -1099,6 +1102,7 @@ impl Round<'_> {
             &self.dir,
             self.pool,
             false,
+            false,
         )
     }
 }
@@ -1113,12 +1117,15 @@ fn running(dir: &Path) -> bool {
     })
 }
 
-fn waiting(dir: &Path) -> Result<usize> {
+/// The operator's own ideas, not those a reviewer had.
+fn waiting(dir: &Path, progress: &Progress) -> Result<usize> {
+    let taken = progress.areas.values().flat_map(|t| &t.ideas);
+    let taken = taken.filter(|i| !i.judge).count();
     let inbox = dir.join("ideas");
     if !inbox.try_exists()? {
-        return Ok(0);
+        return Ok(taken);
     }
-    Ok(fs::read_dir(inbox)?.filter(|e| e.is_ok()).count())
+    Ok(taken + fs::read_dir(inbox)?.filter(|e| e.is_ok()).count())
 }
 
 fn view(
@@ -1127,22 +1134,33 @@ fn view(
     dir: &Path,
     pool: &Pool,
     live: bool,
+    all: bool,
 ) -> Result<Value> {
-    let count = |s: State| progress.log.iter().filter(|c| c.state == s).count();
-    let recent = progress
-        .log
-        .iter()
-        .rev()
-        .filter(|c| !c.state.open())
-        .take(20);
+    let log = &progress.log;
+    let count = |s: State| log.iter().filter(|c| c.state == s).count();
+    let mut recent: Vec<_> = log.iter().filter(|c| !c.state.open()).collect();
+    let older = show::latest(&mut recent, |c| Some(c.at));
+    recent.reverse();
+    let row = |change: &Change| {
+        let full = json!(change);
+        if all {
+            return full;
+        }
+        let mut row = show::pick(&full, &["job", "state", "title", "issue"]);
+        // What was accepted needs no reason.
+        if !matches!(change.state, State::Landing | State::Landed)
+            && let Some(why) = &change.why
+        {
+            row["why"] = json!(line(why, 200));
+        }
+        row
+    };
     // Only its history is read, whatever its branch is called.
     let tree = Tree {
         dir: dir.join("tree"),
         branch: String::new(),
         strict: true,
     };
-    // The operator's own, not those a reviewer had.
-    let taken = progress.areas.values().flat_map(|t| &t.ideas);
     let mut workers: Map<(usize, usize)> = Map::new();
     for change in &progress.log {
         if change.state.open() {
@@ -1157,29 +1175,44 @@ fn view(
             row.0 += 1;
         }
     }
-    Ok(json!({
+    let mut report = json!({
         "version":1, "as_of":now(), "pool_sha256":hash(pool)?,
         "paused":dir.join("paused").try_exists()?, "running":live,
-        "waiting":waiting(dir)? + taken.filter(|i| !i.judge).count(),
+        "waiting":waiting(dir, progress)?,
         "landed":count(State::Landed), "refused":count(State::Refused),
         "nothing":count(State::Nothing), "broke":count(State::Broke),
         "overtaken":count(State::Overtaken), "granted_units":progress.granted,
-        "lines":progress.log.iter().filter_map(|c| c.lines).sum::<i64>(),
-        "open":progress.log.iter().filter(|c| c.state.open()).collect::<Vec<_>>(),
-        "recent":recent.collect::<Vec<_>>(),
-        "landings":progress.log.iter().filter(|c| c.state == State::Landed).collect::<Vec<_>>(),
-        "refusals":progress.log.iter().filter(|c| c.state == State::Refused).collect::<Vec<_>>(),
+        "lines":log.iter().filter_map(|c| c.lines).sum::<i64>(),
+        "open":log.iter().filter(|c| c.state.open()).map(row).collect::<Vec<_>>(),
+        "recent":recent.into_iter().map(row).collect::<Vec<_>>(),
         "workers":workers.iter().map(|(id, (landed, closed))| json!({"id":id, "landed":landed, "closed":closed})).collect::<Vec<_>>(),
-        "areas":progress.areas.iter().map(|(id, t)| json!({
-            "id":id, "angles_tried":t.tried, "angles":ANGLES.len(), "ideas":t.ideas.len(),
-            "landed":progress.log.iter().filter(|c| c.area == *id && c.state == State::Landed).count(),
-            "closed":progress.log.iter().filter(|c| c.area == *id && !c.state.open()).count(),
-            "missing":t.missing,
-            "resting":t.missing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len(),
-        })).collect::<Vec<_>>(),
-        "branch":program.map(|p| &p.branch), "delivery":progress.delivery.view(&tree),
+        "branch":program.map(|p| &p.branch), "delivery":progress.delivery.view(&tree, all),
         "issues":progress.tracker.view(), "trouble":progress.trouble,
-    }))
+    });
+    let resting = |t: &Track| t.missing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len();
+    if all {
+        for (key, state) in [("landings", State::Landed), ("refusals", State::Refused)] {
+            let changes = log.iter().filter(|c| c.state == state);
+            report[key] = changes.map(row).collect();
+        }
+        report["areas"] = progress.areas.iter().map(|(id, t)| json!({
+            "id":id, "angles_tried":t.tried, "angles":ANGLES.len(), "ideas":t.ideas.len(),
+            "landed":log.iter().filter(|c| c.area == *id && c.state == State::Landed).count(),
+            "closed":log.iter().filter(|c| c.area == *id && !c.state.open()).count(),
+            "missing":t.missing, "resting":resting(t),
+        })).collect();
+    } else {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        let missing = progress.areas.iter().filter(|(_, t)| t.missing.is_some());
+        report["areas"] = missing
+            .map(|(id, t)| json!({"id":id, "missing":t.missing}))
+            .collect();
+        report["resting"] = json!(progress.areas.values().filter(|t| resting(t)).count());
+        report["older"] = json!(older);
+        report["more"] = json!(format!("spool improve status --id {name} --all"));
+        show::trim(&mut report);
+    }
+    Ok(report)
 }
 
 fn load(dir: &Path) -> Result<Progress> {
@@ -1194,7 +1227,7 @@ fn load(dir: &Path) -> Result<Progress> {
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let id = match &action {
         Action::Run(Run { id, .. })
-        | Action::Status { id }
+        | Action::Status { id, .. }
         | Action::Idea { id, .. }
         | Action::Pause { id }
         | Action::Continue { id } => id,
@@ -1202,13 +1235,14 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     validate_id(id)?;
     ensure!(id.len() <= 24, "choose a shorter ID");
     let dir = state.join("improve").join(id);
-    let report = |dir: &Path| view(&load(dir)?, None, dir, pool, running(dir));
     let opts = match action {
-        Action::Status { .. } => return report(&dir),
+        Action::Status { all, .. } => {
+            return view(&load(&dir)?, None, &dir, pool, running(&dir), all);
+        }
         Action::Pause { .. } => {
             fs::create_dir_all(&dir)?;
             save(&dir.join("paused"), &true)?;
-            return report(&dir);
+            return Ok(json!({"version":1, "paused":true}));
         }
         Action::Continue { .. } => {
             let flag = dir.join("paused");
@@ -1216,7 +1250,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                 fs::remove_file(&flag)?;
                 crate::store::sync_directory(&dir)?;
             }
-            return report(&dir);
+            return Ok(json!({"version":1, "paused":false}));
         }
         Action::Idea { area, text, .. } => {
             fs::create_dir_all(&dir)?;
@@ -1224,7 +1258,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let text = line(&text, 2000);
             ensure!(text.len() > 3, "describe the idea");
             identifier(&area)?;
-            let known = load(&dir)?.areas;
+            let progress = load(&dir)?;
+            let known = &progress.areas;
             ensure!(
                 known.is_empty() || known.contains_key(&area),
                 "unknown area. Choose one of: {}",
@@ -1234,9 +1269,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             fs::create_dir_all(&inbox)?;
             let stamp = std::time::UNIX_EPOCH.elapsed()?.as_nanos();
             save(&inbox.join(format!("{stamp}.json")), &(&area, &text))?;
-            let mut out = report(&dir)?;
-            out["noted"] = json!(area);
-            return Ok(out);
+            let waiting = waiting(&dir, &progress)?;
+            return Ok(json!({"version":1, "noted":area, "waiting":waiting}));
         }
         Action::Run(opts) => opts,
     };

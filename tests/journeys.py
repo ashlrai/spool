@@ -50,7 +50,8 @@ def main(room):
         "--spool", SPOOL, *pool, "--mission", mission))
     report = json.loads(run(SPOOL, "queue", "work", "--live", "--learn", *pool))
     expect(report["counts"] == {"verified": 1} and report["units"] == 2, "one verified job of two calls")
-    expect(report["jobs"][0]["evidence_recorded"], "recorded evidence")
+    row = json.loads(run(SPOOL, "queue", "status", sent["id"], *pool))
+    expect(row["evidence_recorded"], "recorded evidence")
     expect(run(SPOOL, "queue", "patch", sent["id"], *pool), "a patch from the queue")
     found = room / f"queue/.spool/runs/q-{sent['id']}/candidate/src/lab.rs"
     expect(found.read_bytes() == fixed, "the queue's repaired file")

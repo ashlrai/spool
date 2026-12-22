@@ -18,9 +18,9 @@ and the spend ledger.
 ## Choose the scope
 
 * For a public challenge or offline demo, skip pool setup. See below.
-* For existing work, read `spool --pool POOL status --jobs` first. This
-  returns cached data. An unknown reading gives no spending authority.
-  Count a shared allowance once. Keep unknown and exhausted states distinct.
+* For existing work, read `spool --pool POOL status` first. This returns
+  cached data. An unknown reading gives no spending authority. Count a
+  shared allowance once. Keep unknown and exhausted states distinct.
 * Use only approved files, workers and billing modes. `--live` runs configured
   readiness probes. `--refresh` contacts configured usage collectors.
   Successful probes alone cannot establish funding or sign-in.
@@ -29,6 +29,31 @@ and the spend ledger.
   during work and automatic handoffs. Metered API access requires
   `--allow api`. Budget covers readers, retries and handoffs in dispatch units.
   Verify the intended funding source before using paid resources.
+
+## Ask the short question
+
+Each of these reads what Spool has stored and starts nothing. Prefix each
+with `spool --pool POOL`.
+
+| To learn | Use |
+| --- | --- |
+| Whether work can go on, and what is left of each plan | `status` |
+| Which jobs are open, what they wait for and what ended last | `queue status` |
+| Everything about one job | `queue status JOB` |
+| Who works now and how the last calls ended | `activity` |
+| What the loop landed or refused, and any trouble | `improve status` |
+| What happened in one run | `trace RUN` |
+| How busy the computers are | `compute` |
+| Which workers do well | `analytics` |
+
+Where work adds up, they show what is open and the last 20 that ended.
+`older` counts the rest and `more` says how to get it. With `--all`, and with
+`status --jobs`, you get everything, which can be hundreds of kilobytes.
+Leave that to programs, or filter it:
+
+```sh
+spool --pool POOL queue status --all | jq '.jobs[] | select(.status == "failed").id'
+```
 
 ## Work with a team
 

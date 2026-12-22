@@ -404,12 +404,14 @@ fn compute_rejects_impossible_uncapped_and_unfresh_machine_samples() {
     assert_eq!(machines[PEER]["fresh"], true);
     history["machines"][PEER]["scan_failed"] = json!(true);
     write(&path, history.to_string());
-    let remote = &p.ok(&["compute", "--host", PEER])["machines"][PEER];
+    let report = p.ok(&["compute", "--host", PEER]);
+    let remote = &report["machines"][PEER];
+    assert!(remote.get("trend").is_none() && report["more"] == "trend with --all");
     assert_eq!(remote["fresh"], false);
     assert_eq!(remote["sample"]["cpu_busy_bps"], 10000);
     history["machines"]["local"]["trend"] = json!(vec![sample(p.now + 3600); 30]);
     write(&path, history.to_string());
-    let local = &p.ok(&["compute"])["machines"]["local"];
+    let local = &p.ok(&["compute", "--all"])["machines"]["local"];
     assert_eq!(local["trend"].as_array().unwrap().len(), 30);
     assert_eq!(local["fresh"], false);
     history["machines"]["local"]["trend"] = json!(vec![sample(p.now); 31]);

@@ -1,7 +1,7 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, access, health, integrations, meter, pace, queue, report,
+    Permissions, access, health, integrations, meter, pace, queue, report, show,
     spec::{Map, Pool},
     store::{Ledger, now},
     upkeep,
@@ -256,6 +256,9 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "updates":upkeep::tools::waiting(state, pool),
     });
     snapshot["queue"] = queue;
+    if !opts.jobs {
+        show::trim(&mut snapshot);
+    }
     Ok(snapshot)
 }
 

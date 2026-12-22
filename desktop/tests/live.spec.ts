@@ -26,6 +26,9 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   const card=page.getByLabel('Working now').locator('article')
   await soon(page,expect=>expect(card).toContainText('held-job'))
   await expect(page.getByRole('status').first()).toContainText('1 agent is working now')
+  // The window gets every field of every call, not the short report for agents.
+  const feed=()=>native.invoke<Activity>({token,request:{op:'activity',minutes:60}})
+  expect((await feed()).runs[0].calls[0]).toMatchObject({end:null,elapsed_ms:null})
   const bar=page.locator('.lanePlot .call.working')
   await expect(bar).toHaveCount(1)
   // The bar for a call in progress must reach the line that marks now.
@@ -60,9 +63,9 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   await expect(story).toContainText('held-job failed its checks on attempt 1')
   await shot(page,'live-done')
   // The feed carries what happened, never what was said.
-  const feed=await native.invoke<Activity>({token,request:{op:'activity',minutes:60}})
-  expect(feed.runs[0]).toMatchObject({job:'held-job',status:'verified'})
-  expect(Object.keys(feed.runs[0].calls[0]).sort()).toEqual(['elapsed_ms','end','notes','outcome','role','start','step','worker'])
+  const [run]=(await feed()).runs
+  expect(run).toMatchObject({job:'held-job',status:'verified'})
+  expect(Object.keys(run.calls[0]).sort()).toEqual(['elapsed_ms','end','notes','outcome','role','start','step','worker'])
   await expect(native.invoke({token,request:{op:'activity',minutes:0}})).rejects.toThrow()
 })
 

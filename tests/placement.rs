@@ -72,10 +72,15 @@ impl Fleet {
         self.cli(&["queue", "add", "m.json", "--id", id]);
     }
 
+    /// What a shift did, and all jobs in the order they came.
+    fn work(&self, args: &[&str]) -> Value {
+        let mut report = self.cli(&[&["queue", "work"], args].concat());
+        report["jobs"] = self.cli(&["queue", "status", "--all"])["jobs"].take();
+        report
+    }
+
     fn drain(&self) -> Value {
-        self.cli(&[
-            "queue", "work", "--jobs", "2", "--all-in", "--live", "--learn",
-        ])
+        self.work(&["--jobs", "2", "--all-in", "--live", "--learn"])
     }
 }
 
@@ -204,9 +209,9 @@ fn a_sibling_cannot_override_a_deadline_billing_class_or_admission_check() {
         }
         f.add("only", &["a"]);
         let report = if case == "single" {
-            f.cli(&["queue", "work", "--all-in", "--jobs", "1"])
+            f.work(&["--all-in", "--jobs", "1"])
         } else if case == "ordinary" {
-            f.cli(&["queue", "work", "--jobs", "2", "--allow", "subscription"])
+            f.work(&["--jobs", "2", "--allow", "subscription"])
         } else {
             f.drain()
         };
@@ -480,7 +485,7 @@ fn earlier_peers_take_precedence_when_the_whole_wave_cannot_fit() {
     f.add("narrow", &["a"]);
     f.add("next", &["b"]);
     f.add("last", &["c"]);
-    let report = f.cli(&["queue", "work", "--jobs", "4", "--live", "--all-in"]);
+    let report = f.work(&["--jobs", "4", "--live", "--all-in"]);
     assert_eq!(report["jobs"][0]["writer"], "c");
     assert_eq!(report["jobs"][1]["writer"], "a");
     assert_eq!(report["jobs"][2]["writer"], "b");

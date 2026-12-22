@@ -43,7 +43,7 @@ Where the two numbers are not calls of A and B, the evidence says under
 
 ## Pick a way to contribute
 
-Use `spool community list` to find an open ID. With `--json` it has the
+Use `spool community list` to find an open ID. With `--all` it has the
 full worker goal and a standalone prompt for each entry.
 The list reflects the cases compiled into your copy.
 Check the current [case file](cases.json) and

@@ -28,6 +28,9 @@ pub struct Options {
     /// Number of UTC calendar days to include, counting today.
     #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u16).range(1..=365))]
     days: u16,
+    /// Include a row for each day.
+    #[arg(long)]
+    all: bool,
 }
 
 // Projection of record.json. Unknown fields, including replies, are skipped by
@@ -657,5 +660,10 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = Report::new(pool, opts.days)?;
     scan(&mut report, pool, state)?;
-    report.finalize()
+    let mut report = report.finalize()?;
+    if !opts.all {
+        report.as_object_mut().map(|row| row.remove("trend"));
+        report["more"] = "trend with --all".into();
+    }
+    Ok(report)
 }

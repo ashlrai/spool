@@ -130,8 +130,16 @@ impl Factory {
         );
         serde_json::from_slice(&out.stdout).unwrap()
     }
+    /// One pass. Its report is short, so what it leaves out comes from `--all`.
     fn pass(&self) -> Value {
-        self.json(&["improve", "run", "improve.json"])
+        let mut done = self.json(&["improve", "run", "improve.json"]);
+        let mut all = self.json(&["improve", "status", "--all"]);
+        for key in [
+            "open", "recent", "landings", "refusals", "areas", "delivery",
+        ] {
+            done[key] = all[key].take();
+        }
+        done
     }
     fn spawn(&self, args: &[&str]) -> std::process::Child {
         self.spool(args)
@@ -633,8 +641,7 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
     assert!(!f.root().join(".spool/queue/jobs").exists());
 
     let noted = f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
-    assert_eq!(noted["noted"], "mean");
-    assert_eq!(noted["waiting"], 1);
+    assert_eq!(noted, json!({"version":1,"noted":"mean","waiting":1}));
     f.pass();
     f.json(&["queue", "work", "--live"]);
     let asked = f.asked(false);
@@ -643,6 +650,60 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 
     let out = f.run(&["improve", "idea", "nowhere/else", "Do it."]);
     assert!(!out.status.success());
+}
+
+#[test]
+fn a_report_has_what_is_open_and_the_latest_that_closed() {
+    let f = Factory::new();
+    let long = "It looks right. ".repeat(20);
+    let change = |n: u64, state: &str| {
+        json!({"job":format!("job-{n}"),"area":"mean","angle":"defect","at":n,"state":state,
+            "title":format!("Change {n}"),"why":long,"by":"ann"})
+    };
+    let ended = (1..=25).map(|n| change(n, if n % 2 == 0 { "refused" } else { "landed" }));
+    let log: Vec<_> = ended.chain([change(26, "landing")]).collect();
+    let area = |tried: u64, missing| json!({"source":"","next":0,"tried":tried,"asked_at":0,"missing":missing});
+    let progress = json!({"serial":26,"granted":26,"log":log,"areas":{
+        "mean":area(0, Value::Null),"later":area(0, json!("later.py")),"done":area(99, Value::Null)}});
+    let dir = f.root().join(".spool/improve/main");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("progress.json"), progress.to_string()).unwrap();
+
+    let short = f.json(&["improve", "status"]);
+    assert!(!short.to_string().contains("null"), "{short}");
+    assert_eq!(
+        short["open"],
+        json!([{"job":"job-26","state":"landing","title":"Change 26"}])
+    );
+    let recent = short["recent"].as_array().unwrap();
+    assert_eq!((recent.len(), &short["older"]), (20, &json!(5)));
+    assert_eq!(
+        recent[0],
+        json!({"job":"job-25","state":"landed","title":"Change 25"})
+    );
+    assert_eq!(recent[19]["job"], "job-6");
+    let why = recent[19]["why"].as_str().unwrap();
+    assert!(long.starts_with(why.strip_suffix('…').unwrap()) && why.len() > 100);
+    assert_eq!(
+        (&short["landed"], &short["refused"]),
+        (&json!(13), &json!(12))
+    );
+    assert_eq!(short["areas"], json!([{"id":"later","missing":"later.py"}]));
+    assert_eq!(short["resting"], 2);
+    assert_eq!(short["more"], "spool improve status --id main --all");
+
+    let all = f.json(&["improve", "status", "--all"]);
+    let count = |key: &str| all[key].as_array().map(Vec::len);
+    assert_eq!(count("landings"), Some(13));
+    assert_eq!(count("refusals"), Some(12));
+    assert_eq!(count("areas"), Some(3));
+    assert_eq!(all["recent"][19], change(6, "refused"));
+    for key in ["landings", "refusals"] {
+        assert!(short.get(key).is_none(), "{key}");
+    }
+    for key in ["older", "resting", "more"] {
+        assert!(all.get(key).is_none(), "{key}");
+    }
 }
 
 #[test]
@@ -655,7 +716,7 @@ fn an_area_waits_for_a_missing_file_while_the_others_go_on() {
     ]}));
     let run = || f.run(&["improve", "run", "improve.json"]);
     let row = |id: &str| {
-        let status = f.json(&["improve", "status"]);
+        let status = f.json(&["improve", "status", "--all"]);
         let rows = status["areas"].as_array().unwrap().clone();
         rows.into_iter().find(|r| r["id"] == id).unwrap()
     };
@@ -681,14 +742,16 @@ fn an_area_waits_for_a_missing_file_while_the_others_go_on() {
 fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
     let f = Factory::new();
     let paused = f.json(&["improve", "pause"]);
-    assert_eq!(paused["paused"], true);
-    assert_eq!(paused["running"], false);
-    assert_eq!(paused["waiting"], 0);
+    assert_eq!(paused, json!({"version":1,"paused":true}));
+    let status = f.json(&["improve", "status"]);
+    assert_eq!(status["paused"], true);
+    assert_eq!(status["running"], false);
+    assert_eq!(status["waiting"], 0);
     let held = f.pass();
     assert_eq!(held["status"], "paused");
     assert!(!f.root().join(".spool/queue/jobs").exists());
     let continued = f.json(&["improve", "continue"]);
-    assert_eq!(continued["paused"], false);
+    assert_eq!(continued, json!({"version":1,"paused":false}));
     f.pass();
     assert!(f.root().join(".spool/queue/jobs").exists());
 }
@@ -1167,13 +1230,15 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     let merged = merged.split_whitespace().next().unwrap().to_owned();
     assert_eq!(done["delivery"]["released"], json!(merged), "{done}");
     assert_eq!(done["delivery"]["merged"], 1);
-    let last = &f.json(&["improve", "status"])["delivery"];
     let fix = "Work on every system. One of them failed";
     let titles = json!(["Return zero for an empty list", fix]);
-    assert_eq!(
-        (&last["last"]["titles"], &last["waits"]),
-        (&titles, &json!([]))
-    );
+    for (args, last, waits) in [
+        (&["improve", "status", "--all"][..], titles, json!([])),
+        (&["improve", "status"], json!(2), json!(0)),
+    ] {
+        let row = &f.json(args)["delivery"];
+        assert_eq!((&row["last"]["titles"], &row["waits"]), (&last, &waits));
+    }
     let released = fs::read_to_string(root.join("released")).unwrap();
     assert!(
         released.lines().all(|l| l == format!("{merged} {merged}")),
@@ -1315,7 +1380,7 @@ fn an_approved_issue_goes_first_and_its_merged_change_closes_it() {
     let row = json!({"id":13,"status":"In line for mean.","title":"Round the sums"});
     assert_eq!(
         done["issues"],
-        json!({"why":null,"open":[
+        json!({"open":[
         {"id":12,"status":"Landed on the branch.","title":"An empty list fails"}, row]})
     );
     let goal = f.asked(false)[0]["goal"].as_str().unwrap().to_owned();
@@ -1751,7 +1816,7 @@ fn the_loop_goes_on_without_gh_and_says_once_what_is_missing() {
     };
     assert!(said().contains("https://cli.github.com"));
     assert_eq!(said(), "");
-    let status = f.json(&["improve", "status"]);
+    let status = f.json(&["improve", "status", "--all"]);
     assert!(status["issues"]["why"].to_string().contains("missing"));
     assert_eq!(status["open"][0]["angle"], "defect");
 }

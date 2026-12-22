@@ -58,6 +58,8 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     assert!(shown.starts_with("Spool"), "{shown}");
     let (_, shown) = run(true, &with(&["activity"]));
     assert!(shown.starts_with("Done lately\n  Agent"), "{shown}");
+    let more = " older with spool activity --minutes 60 --all\n";
+    assert!(shown.ends_with(more), "{shown}");
     assert!(!shown.contains("Older runs"), "{shown}");
     let (code, shown) = run(true, &with(&["status", "nope"]));
     assert_eq!(
@@ -374,7 +376,7 @@ fn activity_says_when_a_run_cannot_be_read_or_is_left_out() {
     assert_eq!(code, 0, "{shown}");
     assert!(shown.contains("Unreadable runs"), "{shown}");
     assert!(shown.contains("Older runs"), "{shown}");
-    let (code, piped) = run(dir.path(), false, &with(&["activity"]));
+    let (code, piped) = run(dir.path(), false, &with(&["activity", "--all"]));
     assert_eq!(code, 0, "{piped}");
     let report: Value = serde_json::from_str(&piped).unwrap();
     let old = report["runs"]

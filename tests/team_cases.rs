@@ -93,7 +93,7 @@ fn replay(case: Case, first: &str, team_fits: bool) {
     }
     let work = ["queue", "work", "--all-in", "--jobs", "2"];
     let report = cli(root, &work);
-    let jobs = &report["jobs"];
+    let jobs = &cli(root, &["queue", "status", "--all"])["jobs"];
     assert_eq!(jobs[0]["writer"], first, "{case:?} {report}");
     assert_eq!(jobs[0]["status"], "verified", "{case:?} {report}");
     let charged = if team_fits { total } else { 0 };

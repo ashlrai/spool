@@ -171,6 +171,7 @@ fn cached_status_is_a_non_dispatching_snapshot_without_creating_state() {
     f.pool["resources"]["peer"] = json!({"group":"desktop","command":["worker"],
         "host":"mac-mini","units":1,"context_bytes":4096});
     let view = f.cli(&["status"]);
+    assert!(!view.to_string().contains("null"), "{view}");
     assert_eq!(view["version"], 1);
     assert_eq!(view["status"], "ok");
     assert_eq!(view["next"], "idle");
@@ -197,6 +198,7 @@ fn cached_status_is_a_non_dispatching_snapshot_without_creating_state() {
     assert_eq!(view["pending_reservations"], 0);
     let granted = f.cli(&["status", "--jobs", "--all-in"]);
     assert_eq!(granted["queue"]["jobs"], json!([]));
+    assert_eq!(granted["workers"]["cpu"].get("peer"), Some(&Value::Null));
     assert_eq!(
         granted["workers"]["main"]["blocked"],
         "missing observation for week"
@@ -346,7 +348,8 @@ fn private_description_checks_frozen_inputs_and_excludes_commands_and_source() {
     f.write("PRIVATE_FILE", "new source");
     let view = f.cli(&["status", "--jobs"]);
     assert_eq!(view["next"], "start_consumer");
-    assert_eq!(view["queue"]["jobs"], f.cli(&["queue", "status"])["jobs"]);
+    let all = f.cli(&["queue", "status", "--all"]);
+    assert_eq!(view["queue"]["jobs"], all["jobs"]);
     let detail = f.cli(&["queue", "describe", "sample"]);
     assert_eq!(
         detail,
@@ -442,7 +445,7 @@ fn older_receipts_are_visible_without_inflating_the_current_backlog() {
     assert_eq!(q["jobs"][0]["id"], "new");
     assert_eq!(q["jobs"][0]["pool_sha256"], current["pool_sha256"]);
     assert_eq!(q["jobs"][1]["pool_sha256"], old["pool_sha256"]);
-    assert_eq!(q["jobs"], f.cli(&["queue", "status"])["jobs"]);
+    assert_eq!(q["jobs"], f.cli(&["queue", "status", "--all"])["jobs"]);
     let table = f.raw(&["status", "--table"], 0);
     assert!(table.contains("All revisions") && table.contains("1 verified"));
     f.cli(&["queue", "pause"]);
@@ -569,7 +572,7 @@ fn large_snapshots_preserve_order_and_distinguish_settled_from_pending_claims() 
     );
     let view = f.cli(&["status", "--jobs"]);
     let q = &view["queue"];
-    let details = f.cli(&["queue", "status"]);
+    let details = f.cli(&["queue", "status", "--all"]);
     assert_eq!(
         q["counts"],
         json!({"abandoned":1,"uncertain":1,"queued":256})

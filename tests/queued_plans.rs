@@ -146,7 +146,7 @@ if '--probe' not in sys.argv:
             assert_eq!(report["counts"], json!({"cancelled":1}));
             assert_eq!(report["plans"]["fix"]["status"], plan_status);
             assert_eq!(report["units"], 0);
-            assert_eq!(report["jobs"][0]["pending"], false);
+            assert_eq!(self.run(&["status", "seq-fix-1"])["pending"], false);
             assert_eq!(self.calls(), 0);
         }
     }
@@ -455,7 +455,7 @@ fn a_plan_waits_for_an_uncertain_child_and_then_goes_on() {
         assert_eq!(plan["job_status"], "uncertain");
         assert_eq!(plan["units"], 1);
         assert_eq!(report["counts"], json!({"uncertain":1}));
-        assert_eq!(report["jobs"][0]["pending"], true);
+        assert_eq!(d.run(&["status", "seq-fix-1"])["pending"], true);
         assert_eq!(d.calls(), 1);
     }
     // The agent must have ended by now, so the plan goes on by itself.

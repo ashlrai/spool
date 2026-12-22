@@ -309,7 +309,7 @@ def wording(row):
 
 
 def public_case(spool, challenge, cwd, deadline):
-    raw = command([spool, "community", "list"], cwd, environment(cwd), deadline)
+    raw = command([spool, "community", "list", "--all"], cwd, environment(cwd), deadline)
     catalog = decode(raw)
     rows = catalog["challenges"]
     kinds = sorted({tuple(wording(row)) for row in rows})

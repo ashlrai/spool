@@ -784,7 +784,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     })?;
     drop(awake);
     drop(consumer);
-    let mut summary = queue.summary()?;
+    let mut summary = queue.summary(false)?;
     summary["skipped"] = json!(report.skipped);
     summary["status"] = json!(if report.stopping { "stopped" } else { "idle" });
     summary["finished"] = json!(report.finished);

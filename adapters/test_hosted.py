@@ -147,7 +147,7 @@ class Fixture(unittest.TestCase):
 
     @unittest.skipUnless(ENGINE, "set SPOOL_BIN to a built Spool CLI to read its public list")
     def test_public_list_may_grow_but_never_change_its_wording(self):
-        raw = subprocess.run([ENGINE, "community", "list"], check=True, stdout=subprocess.PIPE).stdout
+        raw = subprocess.run([ENGINE, "community", "list", "--all"], check=True, stdout=subprocess.PIPE).stdout
 
         def select(challenge, change=lambda rows: None):
             catalog = json.loads(raw)

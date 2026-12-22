@@ -29,6 +29,9 @@ files change. All of this needs no account.
   `--json` prints the JSON there too. Pass it if you are an agent whose shell is a
   terminal. `spool trace RUN` and `usage --watch` print one object per line. Where a
   command has `--table`, it prints the text in a pipe.
+- A report that grows with the work is short. It has what is open and the last 20 that
+  ended, without fields that have no value. `older` counts the rest and `more` says how
+  to get it. A program that needs everything passes `--all`.
 - An error in a pipe is one JSON object on standard error. After a wrong command or
   option, `closest`, `example` and `help` say what to type instead. Help is always
   text.

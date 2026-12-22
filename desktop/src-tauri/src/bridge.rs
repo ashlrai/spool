@@ -413,7 +413,11 @@ impl Bridge {
         let op = match request {
             Request::Bootstrap {} => return self.restore(),
             Request::MenuBar { on } => return self.switch_menu_bar(on),
-            Request::Catalog {} => return self.engine.json(None, &["community", "list"], None),
+            Request::Catalog {} => {
+                return self
+                    .engine
+                    .json(None, &["community", "list", "--all"], None);
+            }
             Request::Demo { challenge } => {
                 return self.public_case(&["community", "demo", identifier(&challenge)?]);
             }
@@ -764,7 +768,7 @@ impl Bridge {
             }
             Request::Analytics { days } => {
                 ensure!((1..=365).contains(&days), "Choose 1–365 days");
-                call(&["analytics", "--days", &days.to_string()])
+                call(&["analytics", "--all", "--days", &days.to_string()])
             }
             Request::TraceSummary { days } => {
                 ensure!((1..=365).contains(&days), "Choose 1–365 days");
@@ -775,7 +779,7 @@ impl Bridge {
                     (1..=10_080).contains(&minutes),
                     "Choose a range of up to 7 days"
                 );
-                call(&["activity", "--minutes", &minutes.to_string()])
+                call(&["activity", "--all", "--minutes", &minutes.to_string()])
             }
             Request::Phone {} => {
                 ws.trusted()?;
@@ -846,7 +850,7 @@ impl Bridge {
             }
             Request::Compute { refresh } => {
                 ws.trusted()?;
-                let mut args = vec!["compute"];
+                let mut args = vec!["compute", "--all"];
                 if ws.access.all_in {
                     args.push("--fleet")
                 }
@@ -1397,7 +1401,7 @@ impl Bridge {
                 id,
                 priority,
             } => self.submit(&ws, &draft, &id, priority),
-            Request::Improve {} => call(&["improve", "status"]),
+            Request::Improve {} => call(&["improve", "status", "--all"]),
             Request::ImproveIdea { area, text } => {
                 ws.trusted()?;
                 let area = identifier(&area)?;
@@ -1407,11 +1411,15 @@ impl Bridge {
                 );
                 // The text is one argument. "--" keeps a leading dash from
                 // looking like a flag.
-                call(&["improve", "idea", "--", area, text.trim()])
+                let said = call(&["improve", "idea", "--", area, text.trim()])?;
+                let mut report = call(&["improve", "status", "--all"])?;
+                report["noted"] = said["noted"].clone();
+                Ok(report)
             }
             Request::ImproveHold { paused } => {
                 ws.trusted()?;
-                call(&["improve", if paused { "pause" } else { "continue" }])
+                call(&["improve", if paused { "pause" } else { "continue" }])?;
+                call(&["improve", "status", "--all"])
             }
             _ => bail!("Unknown operation"),
         }
