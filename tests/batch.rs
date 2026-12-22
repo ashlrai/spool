@@ -570,6 +570,27 @@ fn resume_recovers_a_batch_interrupted_before_its_first_manifest() {
 }
 
 #[test]
+#[cfg(unix)]
+fn failure_before_the_first_checkpoint_names_the_run_and_cause() {
+    let batch = Batch::new(&[("one", "a")]);
+    // Planning writes the job file but no state.
+    batch.run(&["--plan"], 0);
+    // A dangling link looks absent, yet no run directory can be created.
+    let state = batch.root().join(".spool");
+    fs::create_dir(&state).unwrap();
+    std::os::unix::fs::symlink(batch.root().join("gone"), state.join("runs")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("run tasks-one failed: "), "{stderr}");
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
 fn unresolved_worker_remains_charged_and_is_never_replayed() {
     let batch = Batch::new(&[("uncertain", "a")]);
     for result in [batch.run(&[], 1), batch.run(&["--resume"], 1)] {

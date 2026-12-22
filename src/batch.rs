@@ -147,7 +147,13 @@ impl Task<'_> {
             .execute_bound(&self.run, choice, Some(&manifest.binding));
         // A lost reply is a charged, unresolved dispatch. Only the ledger
         // and the durable checkpoint may classify it, never the exit code.
-        let mut receipt = self.receipt(manifest)?;
+        // Without a receipt, the engine's own error is the only explanation.
+        let mut receipt = match (self.receipt(manifest), &result) {
+            (Err(lost), Err(err)) => {
+                anyhow::bail!("run {} failed: {err:#}. Receipt: {lost:#}", self.run)
+            }
+            (receipt, _) => receipt?,
+        };
         if receipt["status"] == "running" {
             receipt["status"] = json!("blocked");
             if let Err(err) = result {
