@@ -257,16 +257,16 @@ def project(result, op, actor, scope, offset):
         rows = [message(m, actor) for m in rows]
         nxt = result.get("next_offset")
     else:
-        require(isinstance(result["agents"], list) and 1 <= len(result["agents"]) <= 512)
-        members = [profile(a) for a in result["agents"]]
+        members = result["agents"]
+        require(isinstance(members, list) and 1 <= len(members) <= 512)
+        if not offset:
+            # Later pages continue this one. Do not repeat the whole roster.
+            page["agents"] = members = [profile(a) for a in members]
         ids = {a["id"] for a in members}
         require(len(ids) == len(members) and actor in ids)
         rows = [note(m, revision) for m in rows]
         require(all(m["author"] in ids for m in rows))
         nxt = result["next_offset"]
-        if not offset:
-            # Later pages continue this one. Do not repeat the whole roster.
-            page["agents"] = members
     require(len({m["id"] for m in rows}) == len(rows))
     end = offset + len(rows)
     require((nxt is None and end >= total)

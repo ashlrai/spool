@@ -462,6 +462,23 @@ print(json.dumps(packet))
         with self.assertRaises(ValueError):
             m.project(row, "brief", "alice", SCOPE, 0)
 
+    def test_later_brief_pages_do_not_profile_the_roster_again(self):
+        agents = [dict(id=name, role="agent", channel="local", provider="custom") for name in ("alice", "bob")]
+        text = "shared note"
+        notes = [dict(id=f"n{i}", author="bob", source="agent", revision=1, updated_at=1, text=text,
+                      sha256=hashlib.sha256(text.encode()).hexdigest()) for i in range(13)]
+        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=13, agents=agents)
+        with patch.object(m, "profile", wraps=m.profile) as check:
+            first = m.project(dict(row, memories=notes[:12], next_offset=12), "brief", "alice", SCOPE, 0)
+            later = m.project(dict(row, memories=notes[12:], next_offset=None), "brief", "alice", SCOPE, 12)
+        self.assertEqual(check.call_count, len(agents))
+        self.assertEqual(first["agents"], agents)
+        self.assertNotIn("agents", later)
+        self.assertEqual(later["memories"], notes[12:])
+        with self.assertRaises(ValueError):
+            m.project(dict(row, memories=[dict(notes[12], author="eve")], next_offset=None),
+                      "brief", "alice", SCOPE, 12)
+
     def test_relay_keeps_local_provenance_and_requires_the_untrusted_label(self):
         relay = dict(transport="slack", source="inbound-" + "a" * 48, root="question", untrusted=True)
         row = {"id": "relay-" + "f" * 48, "from": "operator", "to": "alice", "at": 4, "text": "Reported."}
