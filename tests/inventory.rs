@@ -1204,6 +1204,21 @@ fn a_windows_program_suffix_does_not_hide_the_provider() {
 }
 
 #[test]
+fn a_launcher_separator_does_not_hide_the_provider() {
+    let mut p = Pool::new();
+    for program in [&["goose"][..], &["goose", "--", "other"]] {
+        let launcher = ["uv", "run", "--", "python3"];
+        let adapter = ["PRIVATE_path/worker.py", "acp", "--"];
+        p.config["resources"]["local"]["command"] =
+            json!([&launcher[..], &adapter, program].concat());
+        p.save();
+        let route = &p.ok(&["integrations"])["routes"]["local"];
+        assert_eq!(route["kind"], "cli", "{program:?}");
+        assert_eq!(route["provider"], "goose", "{program:?}");
+    }
+}
+
+#[test]
 fn topology_says_when_machine_history_cannot_be_read() {
     let p = Pool::new();
     let unreadable = || {
