@@ -16,6 +16,7 @@ mod health;
 mod help;
 mod init;
 mod integrations;
+mod kit;
 mod lab;
 mod lead;
 mod mcp;
@@ -520,6 +521,7 @@ fn app(cli: Cli) -> Result<Value> {
     // Previews and rejected admissions must leave a fresh checkout untouched.
     // Execution also takes a lease at the dispatch boundary on a new pool.
     let _lease = if uses_tools {
+        kit::renew(path.parent().unwrap(), state);
         upkeep::existing_lease(state)?
     } else {
         None

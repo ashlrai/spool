@@ -18,12 +18,19 @@ const PATH: &str = "spool-home/worker.py";
 // Add the previous public file's digest when changing adapters/worker.py.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "3f211dca7201e8fe42bebc7152f72fa3d0873895d30f790c8ae6088af5538b57", // d5d97a9
+    "7c62b899ad6ebd5528fd77713410e6a8241234bb06d0eda7d96b843cb894d0ba", // 32baf95
     "82466b9262d96fae16d695bb69bbf1574ce62548f72b008c7d6ec649bc3eceb3", // f3098ea
     "ea2e1986bb1d5d8e6aee934a0789c58907e450d60cda76ddb451683f838ac62a", // 72d9d46
     "02ccf7d074d30d507ed1c791ec3f3a33ea6960aa7d6abe56e396ab2f081b8fa2", // e4736d2
     "bddf559cf7d61f18a6773686cb12fa23e0e1f9485a3df00467152c61eb10b683", // 424e99f
+    "65bc548663686636c35edfd7df6a59be2b8013b53a1f2287a1a5a048105d17f0", // 348d64c
     "02e439492c027dff176875d91c2c256331448040e16b9b442186dd1527a6afb9", // ea766dd
     "d49a07a2544070e43a288344e5ce80e7d72990cb1e215507eb06c46169438848", // 9a9cd9a
+    "2bb504f9be96164ae418bff998256d2e7b4f2d4011d351ce08f242e51c621c04", // 295c417
+    "aca10d155708ec21b9ced6dcb9424bf8bd64e14c07006c41b4246cff456fd6f0", // a469b2c
+    "acdb7b91ddf5d4f64417f2d62aaf7c98fc39d04deabe6a03a397073bd83ab992", // fb14e2d
+    "830339fae63572a73078d71f07eb3350b2bacbb6001abd742a89676c1fa1898e", // b0649ee
     "b8e11caedd611f131003d2da7e70dc707d0a04bcb23020d8d175a303968aa6fd", // 3da5769
     "173413dc62fe29b30be9d417d3e0b3b647d0864c358997bfb81696fd646cbf3f", // f8257d3
     "34b9f03f7a0ef70d2219ba367e5678a42f8fc2627a4a17289edf3ec635862d08", // 2650730
@@ -85,6 +92,11 @@ struct Report<'a> {
     installed_sha256: Option<String>,
     review_sha256: Option<String>,
     backup_sha256: Option<String>,
+}
+
+/// Whether this repository once had a worker with this digest.
+pub(crate) fn published(digest: &str) -> bool {
+    PREVIOUS.contains(&digest)
 }
 
 fn valid(value: &str) -> bool {

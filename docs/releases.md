@@ -17,6 +17,15 @@ If there is no file for your computer, or it does not open, build Spool yourself
 [command line](start.md#1-install-it) takes one command, the
 [app](../desktop/README.md#run-from-source) three.
 
+## What an update brings to your pool
+
+`spool init` puts scripts beside your `pool.json` that talk to agents and accounts. The
+first command after an update that needs them replaces them with those of the new version,
+as soon as nothing uses them. A script that you changed stays as it is, and in a terminal
+Spool names it once. Delete it, and the new one takes its place. `pool.json`, limits and
+jobs stay as they are. On [other computers](three-macs.md#put-the-worker-on-each) you renew
+the worker yourself.
+
 ## Choose a download
 
 To get the app, or to [check who built a file](#check-a-download-before-you-run-it), take
