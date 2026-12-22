@@ -174,6 +174,11 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(
             reply.headers["Link"], f'<{here}/x?page=2>; rel="next", <{here}/x?page=9>; rel="last", <//cdn.dev/a>')
 
+    def test_a_query_may_follow_the_host_without_a_slash(self):
+        reply = self.ask(f"/{self.host}?page=2", Authorization=TICKET)
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(json.loads(reply.read())["path"], "/?page=2")
+
     def test_an_answer_that_was_cut_short_does_not_look_whole(self):
         reply = self.ask(f"/{self.host}/short", Authorization=TICKET)
         with self.assertRaises(http.client.IncompleteRead):
