@@ -418,6 +418,19 @@ fn a_checked_loss_by_the_successor_prevents_a_preference() {
 }
 
 #[test]
+fn a_failed_backup_counts_even_when_the_first_writer_failed_differently() {
+    let mut f = Fixture::new();
+    f.mission["verify_hints"]["third"] = json!("PRIVATE_third");
+    let case = f.root.path().join("case");
+    fs::write(&case, "repair,other/repair,third").unwrap();
+    f.job("counter", "counter", 3, LEARN, "aab");
+    fs::write(case, "repair,other").unwrap();
+    f.train();
+    f.job("contested", "contested", 2, LEARN, "aa");
+    assert!(f.first_check("contested").get("retry").is_none());
+}
+
+#[test]
 fn losing_an_accelerated_retry_withdraws_the_preference() {
     let f = Fixture::new();
     f.train();

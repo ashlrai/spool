@@ -98,20 +98,22 @@ pub(crate) fn record(engine: &Engine<'_>, rec: &Record) -> Result<bool> {
     let (target, recovered) = match actions.as_slice() {
         [a, b, ..] if a != b && second["passed"] == false => (*b, false),
         [a, b] if a == b && second["passed"] == true => (*a, false),
-        [a, b, c, ..]
-            if a == b
-                && b != c
-                && first["snapshot_sha256"] == second["snapshot_sha256"]
+        [a, b, c, ..] if a == b && b != c => {
+            let repeated = first["snapshot_sha256"] == second["snapshot_sha256"]
                 && rec.hint_ids.get(&2).is_some_and(|ids| {
                     ids.len() == rec.hint_ids[&1].len()
                         && hint_set(ids) == hint_set(&rec.hint_ids[&1])
                 })
-                && first["hint_count"] == second["hint_count"] =>
-        {
+                && first["hint_count"] == second["hint_count"];
             let Some(third) = checks.next().filter(|e| e["changed"] == true) else {
                 return Ok(false);
             };
-            (*c, third["passed"] == true)
+            let recovered = third["passed"] == true;
+            // Only a win needs the repeated failure. A loss always counts.
+            if recovered && !repeated {
+                return Ok(false);
+            }
+            (*c, recovered)
         }
         _ => return Ok(false),
     };

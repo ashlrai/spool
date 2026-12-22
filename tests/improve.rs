@@ -851,7 +851,8 @@ if argv[0] == "api":
     for page in pages if "--paginate" in argv else pages[:1]:
         print(json.dumps(dict(data=dict(repository=dict(issues=dict(nodes=page))))))
 elif argv[0] == "run":
-    print("test\tRun\tKeyError: 'windows'")
+    said = root / "said"
+    print("test\tRun\t" + (said.read_text() if said.exists() else "KeyError: 'windows'"))
 elif verb == "list":
     print(json.dumps([now] if now and now["state"] == "OPEN" else []))
 elif verb == "create":
@@ -1604,6 +1605,51 @@ fn a_check_that_fails_on_github_is_fixed_before_the_next_issue() {
     let goal = |n: usize| asked[n]["goal"].as_str().unwrap();
     assert!(goal(1).contains("fails on GitHub"), "{}", goal(1));
     assert!(goal(2).contains("Round the sums"), "{}", goal(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_check_that_fails_on_github_goes_to_the_area_its_log_names() {
+    let f = on_github();
+    let root = f.root().to_owned();
+    fs::write(root.join("app/far.py"), "FAR = 1\n").unwrap();
+    fs::write(root.join("app/far_check.py"), "import far\n").unwrap();
+    f.commit("More");
+    f.git(&["push", "-q", "origin", "main"]);
+    let ship = json!({"every_minutes":0});
+    f.program(json!({"ship":ship}));
+    f.ci("");
+    assert_eq!(f.round()["landed"], 1);
+
+    // Only `mean` ever landed. `far` comes first in the program.
+    f.json(&["improve", "pause"]);
+    let area = |id: &str, code: &str, test: &str| json!({"id":id,"files":[code],"tests":[test],"test":[PYTHON,"-B",test]});
+    let far = area("far", "far.py", "far_check.py");
+    f.program(json!({"ship":ship,"areas":[far, area("mean", "code_.py", "check.py")]}));
+    let check = json!([{"name":"Lint","conclusion":"FAILURE",
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]);
+    fs::write(root.join("ci"), check.to_string()).unwrap();
+    let file = root.join(".spool/improve/main/progress.json");
+    let progress = || -> Value { serde_json::from_slice(&fs::read(&file).unwrap()).unwrap() };
+    for (said, asked) in [
+        ("error --> far_check.py:3:1", "far"),
+        ("There is an error in ./far.py.", "far"),
+        ("far.py:1 does not fit code_.py:2", "mean"),
+        ("old/far.py:3 and far.py.old:3", "mean"),
+        ("KeyError", "mean"),
+    ] {
+        fs::write(root.join("said"), said).unwrap();
+        let mut old = progress();
+        old["areas"] = json!({});
+        old["delivery"]["asked"] = json!(0);
+        fs::write(&file, old.to_string()).unwrap();
+        assert_eq!(f.pass()["delivery"]["stage"], "failing");
+        let now = progress();
+        for id in ["far", "mean"] {
+            let urgent = now["areas"][id]["ideas"][0]["urgent"] == true;
+            assert_eq!(urgent, id == asked, "{said}: {id}");
+        }
+    }
 }
 
 #[cfg(unix)]

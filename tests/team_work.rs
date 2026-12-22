@@ -990,6 +990,20 @@ fn project_import_skips_blank_chunks_between_sections() {
 }
 
 #[test]
+fn project_import_ignores_a_byte_order_mark() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("docs")).unwrap();
+    f.write("docs/AGENTS.md", "Run the tests.\n");
+    let plain = f.ok(&["project", "docs"]);
+    f.write("docs/AGENTS.md", "\u{feff}Run the tests.\n");
+    let marked = f.ok(&["project", "docs"]);
+    assert_eq!(marked["preview_sha256"], plain["preview_sha256"]);
+    f.write("docs/AGENTS.md", "\u{feff}\n");
+    f.error(&["project", "docs"]);
+}
+
+#[test]
 fn project_import_names_the_file_it_cannot_read() {
     let f = Fixture::new();
     f.init();

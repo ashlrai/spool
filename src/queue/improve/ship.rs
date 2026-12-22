@@ -173,6 +173,17 @@ fn named(check: &Value) -> &str {
     name.unwrap_or("a check")
 }
 
+/// Whether a text names this file, and not one whose path only contains it.
+fn mentions(text: &str, file: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || "/\\._-".contains(c);
+    text.match_indices(file).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + file.len()..]);
+        let before = before.strip_suffix("./").unwrap_or(before);
+        // A dot can end a sentence, or go on as in `lead.rs.old`.
+        !before.ends_with(part) && !after.trim_start_matches('.').starts_with(part)
+    })
+}
+
 pub struct Hub<'a> {
     ship: &'a Ship,
     tree: &'a Tree,
@@ -649,16 +660,27 @@ pub fn step(
             Ok(Some(_)) if store::now() < d.asked + ASK_AGAIN => {}
             Ok(Some(bad)) => {
                 d.asked = store::now();
+                let log = hub.said(&bad);
                 let said = format!(
-                    "The check {:?} passes here and fails on GitHub. Its log ends with: {}",
-                    named(&bad),
-                    hub.said(&bad)
+                    "The check {:?} passes here and fails on GitHub. Its log ends with: {log}",
+                    named(&bad)
                 );
-                // Whoever changed the project last is asked to make it right.
+                // Whoever has a file that the log names is asked to make it right,
+                // and without a name whoever changed the project last.
+                let told = program.areas.iter().filter(|a| {
+                    let mut files = a.files.iter().chain(&a.tests);
+                    files.any(|f| mentions(&log, f))
+                });
+                let landed = |a: &&super::Area| {
+                    let mine = |c: &Change| c.state == State::Landed && c.area == a.id;
+                    progress.log.iter().rposition(mine)
+                };
+                let told = told.max_by_key(landed).map(|a| a.id.clone());
                 let last = progress.log.iter().rev().find(|c| c.state == State::Landed);
                 let area = last
                     .map(|c| c.area.clone())
                     .filter(|a| program.area(a).is_some());
+                let area = told.or(area);
                 let area = area.unwrap_or_else(|| program.areas[0].id.clone());
                 let idea = Idea {
                     text: line(&said, 1800),
