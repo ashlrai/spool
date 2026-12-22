@@ -27,6 +27,12 @@ function remainingBps(percent) {
 }
 
 function reading(row, now) {
+  // A limit that nobody has used yet starts with the next message and has no
+  // reset until then. Count this reading for its five minutes, or Spool could
+  // never send that message.
+  if (row.percent === 0 && row.resets_at === null) {
+    return { remaining_bps: 10000, reset_at: now + 300 };
+  }
   // Date.parse accepts 24:00 as tomorrow. Require an actual clock time.
   check(
     typeof row.resets_at === "string" &&

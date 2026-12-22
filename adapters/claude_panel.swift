@@ -121,19 +121,22 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement) throws -> [String]? {
     let keys = ["This week","Claude Duet credit","24-hour limit","Fable","Claude Fable"]
     guard let label = keys.first(where:{named(bar,$0)}) else {return nil}
     let value = text(bar,"AXValueDescription")
-    try check(!value.isEmpty && value.count <= 80 && value.range(of:#"^([0-9.]+%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#, options:.regularExpression) != nil)
-    var p = bar
-    for _ in 0..<6 {
+    let readable = value.count <= 80 && value.range(of:#"^([0-9.]+%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#, options:.regularExpression) != nil
+    var reset = "", p = bar
+    for _ in 0..<6 where reset.isEmpty {
         p = try parent(p)
-        try check(!CFEqual(p,panel))
+        if CFEqual(p,panel) {break}
         let nodes=try descendants(p)
-        try check(nodes.filter{role($0)=="AXLevelIndicator"}.count == 1)
+        // Past its own card, a reset can belong to another meter.
+        if nodes.filter({role($0)=="AXLevelIndicator"}).count != 1 {break}
         let resets=nodes.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}.filter{
             $0.range(of:#"^Resets (?:at|[A-Za-z]{3,9}) [0-9]{1,2}:[0-9]{2} [AP]M$"#, options:.regularExpression) != nil
         }
-        if !resets.isEmpty {return [label,value,try only(resets)]}
+        if !resets.isEmpty {reset=try only(resets)}
     }
-    throw PanelError.unavailable
+    // offers.py accepts a blank only for Duet, which is separate from the week.
+    try check(readable && !reset.isEmpty || ["Claude Duet credit","24-hour limit"].contains(label))
+    return [label,readable ? value : "",reset]
 }
 struct View {
     let area: AXUIElement
@@ -147,6 +150,8 @@ struct View {
         let (area,panel,nodes) = try usage(at:url)
         self.area=area
         self.panel=panel
+        // A page that says it is loading can show 0% before the real number.
+        try check(!([panel]+nodes).contains{attr($0,kAXElementBusyAttribute) as? Bool==true})
         let bars=nodes.filter{role($0)=="AXLevelIndicator" && text($0,"AXSubrole")=="AXMeter"}
         try check(bars.count <= 32)
         var rows=[[String]]()
@@ -161,7 +166,7 @@ struct View {
             let items=try descendants(try only(groups))
             let labels=items.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
             let expires=labels.filter{
-                $0.range(of:#"^Expires [A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}$"#, options:.regularExpression) != nil
+                $0.range(of:#"^Expires [A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$"#, options:.regularExpression) != nil
             }
             if expires.count==1 {
                 controls=items.filter{role($0)=="AXButton" && named($0,"Reset for free Weekly reset") && attr($0,"AXEnabled") as? Bool==true}
@@ -176,7 +181,7 @@ struct View {
         var bonus="", claimBy=""
         if promo.count==1 {
             let texts=try descendants(promo[0]).filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
-            let re = try NSRegularExpression(pattern:#"^As a holiday gift, you get up to 2x usage until ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}(?::[0-9]{2})? [AP]M PT), plus a limit reset to use by ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6})\."#)
+            let re = try NSRegularExpression(pattern:#"^As a holiday gift, you get up to 2x usage until ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}(?::[0-9]{2})? [AP]M PT), plus a limit reset to use by ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\."#)
             for t in texts {
                 if let m=re.firstMatch(in:t,range:NSRange(t.startIndex...,in:t)), let a=Range(m.range(at:1),in:t),let b=Range(m.range(at:2),in:t) {
                     try check(bonus.isEmpty)
@@ -274,6 +279,7 @@ func grokRows<Element>(
             guard ["AXGroup","AXScrollArea","AXList","AXSplitGroup"].contains(role)
                 || ["AXLandmarkMain","AXLandmarkBanner"].contains(kind) else { continue }
         }
+        try check(field(node,kAXElementBusyAttribute) == nil)
         let items = try descend(node)
         try check(items.count <= 512 && items.count + pending.count <= budget)
         pending.append(contentsOf:items.map { ($0,next) })
@@ -283,7 +289,7 @@ func grokRows<Element>(
     // Chrome reports a zero numeric range on a text-valued meter. Require
     // both strings to match. Never derive capacity from min/max alone.
     guard field(bar,"AXRole") == "AXLevelIndicator", field(bar,"AXSubrole") == "AXMeter",
-          hasName(bar,label), let used = field(bar,"AXValue"),
+          field(bar,kAXElementBusyAttribute) == nil, hasName(bar,label), let used = field(bar,"AXValue"),
           used == field(bar,"AXValueDescription"),
           used.range(of:#"\A(?:0|[1-9][0-9]?|100)% used\z"#,options:.regularExpression) != nil,
           reset.range(of:#"\AResets (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4} \(UTC\)\z"#,options:.regularExpression) != nil
@@ -304,7 +310,7 @@ func grantRows<Element: Equatable>(
                           : ["Name","Remaining balance","Applies to","Expires on","Date granted"]
     var budget = 2400
     func items(_ node: Element, _ key: String = "AXChildren") throws -> [Element] {
-        try check(field(node,"AXBusy") == nil)
+        try check(field(node,kAXElementBusyAttribute) == nil)
         let all = try list(node,key).unwrap()
         budget -= all.count
         try check(budget >= 0 && all.count <= 512)
@@ -360,7 +366,7 @@ func grantRows<Element: Equatable>(
     try check(accounts == 1)
 
     func value(_ node: Element) throws -> String {
-        try check(field(node,"AXRole") == "AXStaticText" && field(node,"AXBusy") == nil)
+        try check(field(node,"AXRole") == "AXStaticText" && field(node,kAXElementBusyAttribute) == nil)
         let raw = try field(node,"AXValue").unwrap()
         try check(raw.utf8.count <= 1024 && !matches(raw,#"\p{C}"#))
         return raw.split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ")
@@ -391,7 +397,7 @@ func grantRows<Element: Equatable>(
     if let visible = try list(table,"AXVisibleRows") { try check(visible == rows) }
     for attr in ["AXRowCount","AXARIARowCount"] { try count(table,attr,rows.count) }
     for attr in ["AXColumnCount","AXARIAColumnCount"] { try count(table,attr,headings.count) }
-    let date = #"\A(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4}(?:, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6})?\z"#
+    let date = #"\A(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4}(?:, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?\z"#
     func cents(_ amount: String) throws -> Int64 {
         try check(matches(amount,#"\A\$(?:0|[1-9][0-9]{0,9}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.[0-9]{2})?\z"#))
         let digits = try Int64(amount.filter { $0.isNumber }).unwrap()
@@ -625,77 +631,69 @@ struct ChromeUsage {
     }
 }
 
-func opened<Reading>(
-    target: UsageTab, lookup: () throws -> UsageTab?,
-    read: (String) -> Reading?, pause: () -> Void
-) throws -> Reading {
-    for _ in 0..<40 {
-        pause()
-        guard let current = try lookup() else { continue }
-        try check(current.window == target.window && current.tab == target.tab && current.site == target.site)
-        if !current.loading, let result = read(current.url) {
-            try check(try lookup() == current)
-            return result
-        }
-    }
-    throw PanelError.unavailable
-}
-
 // Old controls can remain readable for a short time after reload. Reopening
 // a dialog in the old document is insufficient evidence of a page refresh.
 struct RenderedUsage<Element: Equatable>: Equatable {
     let area: Element
     let panel: Element
+    var data = Data()
 
     func replaces(_ previous: Self) -> Bool {
         area != previous.area && panel != previous.panel
     }
 }
 
-func refreshed<Element: Equatable, Reading>(
+// A fresh document can still be hydrating. Both loops wait for the same complete
+// reading twice in a row, from one document, panel, account and browser tab.
+func opened<Element: Equatable>(
+    target: UsageTab, lookup: () throws -> UsageTab?,
+    read: (String) -> RenderedUsage<Element>?, pause: () -> Void
+) throws -> Data {
+    var last: RenderedUsage<Element>?
+    for _ in 0..<40 {
+        pause()
+        guard let current = try lookup() else { continue }
+        try check(current.window == target.window && current.tab == target.tab && current.site == target.site)
+        let next = current.loading ? nil : read(current.url)
+        if let usage = next {
+            try check(try lookup() == current)
+            if usage == last { return usage.data }
+        }
+        last = next
+    }
+    throw PanelError.unavailable
+}
+
+func refreshed<Element: Equatable>(
     selected: () throws -> UsageTab,
     prior: (String) throws -> RenderedUsage<Element>,
     reload: (UsageTab) throws -> Bool,
-    read: (String) -> (RenderedUsage<Element>, Reading)?,
+    read: (String) -> RenderedUsage<Element>?,
     pause: () -> Bool
-) throws -> Reading {
+) throws -> Data {
     let tab = try selected()
     try check(!tab.loading)
     let previous = try prior(tab.url)
     try check(try selected() == tab)
     try check(try reload(tab))
+    var last: RenderedUsage<Element>?
     for _ in 0..<64 {
         let current = try selected()
         try check(tab.matches(current))
-        if !current.loading, let (panel, result) = read(tab.url), panel.replaces(previous) {
+        let next = current.loading ? nil : read(tab.url)
+        if let usage = next, usage.replaces(previous) {
             try check(try selected() == tab)
-            return result
+            if usage == last { return usage.data }
         }
+        last = next
         if !pause() { break }
     }
     throw PanelError.unavailable
 }
 
-// A fresh document can still be hydrating. Require two complete matching
-// readings from the same document, region or table, account and browser tab.
-func confirmedPanel<Element: Equatable>(
-    tab: UsageTab, first: (RenderedUsage<Element>, Data),
-    selected: () throws -> UsageTab, read: () throws -> (RenderedUsage<Element>, Data),
-    pause: () -> Void
-) throws -> Data {
-    try check(tab.site != .claude && !tab.loading)
-    try check(try selected() == tab)
-    pause()
-    try check(try selected() == tab)
-    let second = try read()
-    try check(try selected() == tab)
-    try check(first.0 == second.0 && first.1 == second.1)
-    return first.1
-}
-
 typealias Render = RenderedUsage<AXUIElement>
-func panelData(_ rows: [[String]]) throws -> Data {
-    let data = try JSONSerialization.data(withJSONObject:rows,options:.withoutEscapingSlashes)
+func panelData(_ value: Any) throws -> Data {
+    let data = try JSONSerialization.data(withJSONObject:value,options:[.sortedKeys,.withoutEscapingSlashes])
     try check(data.count <= 8192)
     return data
 }
@@ -705,7 +703,7 @@ func panelData(_ rows: [[String]]) throws -> Data {
 func grantField(_ raw: CFTypeRef?, _ key: String) -> String? {
     guard let raw else { return nil }
     switch key {
-    case "AXBusy": return (raw as? Bool) == false ? nil : "busy"
+    case kAXElementBusyAttribute: return (raw as? Bool) == false ? nil : "busy"
     case "AXRowIndexRange","AXColumnIndexRange":
         var range = CFRange()
         guard CFGetTypeID(raw) == AXValueGetTypeID(),
@@ -717,28 +715,23 @@ func grantField(_ raw: CFTypeRef?, _ key: String) -> String? {
     }
 }
 
-private func accountReading(_ site: UsageSite, _ account: String) throws -> (Render, Data) {
+private func accountReading(_ site: UsageSite, _ account: String) throws -> Render {
     let area = try only(areas(site))
     try check(permitted(area,site:site))
+    func field(_ node: AXUIElement, _ key: String) -> String? { grantField(attr(node,key),key) }
     let view: (panel:AXUIElement,rows:[[String]])
     if site.grants {
-        view = try grantRows(area,site:site,account:account,field:{ node, key in
-            grantField(attr(node,key),key)
-        }, list:{ node, key in
+        view = try grantRows(area,site:site,account:account,field:field,list:{ node, key in
             guard let raw = attr(node,key) else { return nil }
             return try (raw as? [AXUIElement]).unwrap()
         })
     } else {
         try check(site == .grok)
-        view = try grokRows(area, account:account,
-            field:{ attr($0,$1) as? String }, descend:{ node in
-                try check(attr(node,"AXBusy") as? Bool != true)
-                return try children(node)
-            })
+        view = try grokRows(area,account:account,field:field,descend:children)
     }
     try check(permitted(area,site:site))
     try check(try only(areas(site)) == area)
-    return (Render(area:area,panel:view.panel),try panelData(view.rows))
+    return Render(area:area,panel:view.panel,data:try panelData(view.rows))
 }
 
 func reloadUsage(focusIfNeeded: Bool = false, site: UsageSite = .claude, account: String? = nil) throws -> Data {
@@ -760,74 +753,46 @@ func reloadUsage(focusIfNeeded: Bool = false, site: UsageSite = .claude, account
         let prior = try NSWorkspace.shared.frontmostApplication.unwrap()
         if prior.processIdentifier != chrome.app.processIdentifier { restore = prior }
     }
-    func capture(_ url: String) throws -> (Render,Data) {
+    func capture(_ url: String) throws -> Render {
         try check(site.urls.contains(url))
         if let account { return try accountReading(site,account) }
         let view = try View(at:url)
-        return (Render(area:view.area,panel:view.panel),try JSONSerialization.data(withJSONObject:view.payload()))
+        return Render(area:view.area,panel:view.panel,data:try panelData(view.payload()))
     }
-    let target: UsageTab
-    let first: (Render,Data)
-    if let found = try chrome.lookup() {
-        target = found
-        try check(!target.loading)
-        if focusIfNeeded, try !areas(site).contains(where: {
-            (attr($0,"AXURL") as? URL)?.absoluteString == target.url
-        }) {
-            try rememberApp()
-            try chrome.bringForward(target)
-        }
-        let end = ProcessInfo.processInfo.systemUptime + 16
-        first = try refreshed(selected:{
-            let selected = try chrome.selected()
-            try check(target.matches(selected))
-            return selected
-        }, prior:{ url in
-            if let account { return try accountReading(site,account).0 }
-            let old = try usage(at:url)
-            return Render(area:old.area,panel:old.panel)
-        }, reload:{ tab in
-            try chrome.execute(tab.reloadScript(dedicated:chrome.dedicated)).booleanValue
-        }, read:{ url in
-            guard let sample = try? capture(url) else { return nil }
-            return (sample.0,sample)
-        }, pause:{
-            guard ProcessInfo.processInfo.systemUptime < end else { return false }
-            Thread.sleep(forTimeInterval:0.25)
-            return true
-        })
-    } else {
+    guard let target = try chrome.lookup() else {
         try check(focusIfNeeded)
         try rememberApp()
-        target = try chrome.openMissing()
         // The new tab navigated from a blank document. Claude may normalize
         // its URL. Both tab and window IDs must survive the first navigation.
-        first = try opened(target:target,lookup:chrome.lookup,read:{ try? capture($0) },pause:{
+        return try opened(target:try chrome.openMissing(),lookup:chrome.lookup,read:{ try? capture($0) },pause:{
             RunLoop.current.run(until:Date(timeIntervalSinceNow:0.3))
         })
     }
-    if site != .claude {
-        let tab = try chrome.selected()
-        try check(target.matches(tab))
-        return try confirmedPanel(tab:tab,first:first,selected:chrome.selected,
-            read:{ try capture(tab.url) }, pause:{ Thread.sleep(forTimeInterval:0.35) })
+    try check(!target.loading)
+    if focusIfNeeded, try !areas(site).contains(where: {
+        (attr($0,"AXURL") as? URL)?.absoluteString == target.url
+    }) {
+        try rememberApp()
+        try chrome.bringForward(target)
     }
-    return first.1
+    let end = ProcessInfo.processInfo.systemUptime + 16
+    return try refreshed(selected:{
+        let selected = try chrome.selected()
+        try check(target.matches(selected))
+        return selected
+    }, prior:{ url in
+        if let account { return try accountReading(site,account) }
+        let old = try usage(at:url)
+        return Render(area:old.area,panel:old.panel)
+    }, reload:{ tab in
+        try chrome.execute(tab.reloadScript(dedicated:chrome.dedicated)).booleanValue
+    }, read:{ try? capture($0) }, pause:{
+        guard ProcessInfo.processInfo.systemUptime < end else { return false }
+        Thread.sleep(forTimeInterval:0.25)
+        return true
+    })
 }
 
-func openUsage() throws {
-    try check(AXIsProcessTrusted())
-    let url=URL(string:"https://claude.ai/settings/usage")!
-    let browser=try NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.google.Chrome").unwrap()
-    let config=NSWorkspace.OpenConfiguration()
-    config.activates=false
-    NSWorkspace.shared.open([url],withApplicationAt:browser,configuration:config)
-    for _ in 0..<30 {
-        RunLoop.current.run(until:Date(timeIntervalSinceNow:0.4))
-        if (try? View()) != nil {return}
-    }
-    throw PanelError.unavailable
-}
 extension Optional {
     func unwrap() throws -> Wrapped {
         guard let value=self else {throw PanelError.unavailable}
@@ -839,6 +804,16 @@ func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     try check(AXUIElementPerformAction(b,kAXPressAction as CFString) == .success)
 }
 
+// Chrome and macOS name a zone alike, but only newer ones write GMT as GMT+0.
+func shows(_ label: String, _ deadline: Int, in zone: TimeZone = .current) -> Bool {
+    let formatter=DateFormatter()
+    formatter.locale=Locale(identifier:"en_US_POSIX")
+    formatter.timeZone=zone
+    formatter.dateFormat="MMM d, h:mm a z"
+    let expected=formatter.string(from:Date(timeIntervalSince1970:TimeInterval(deadline))).split(whereSeparator:{$0.isWhitespace}).joined(separator:" ")
+    return label.replacingOccurrences(of:"GMT+0",with:"GMT")==expected.replacingOccurrences(of:"GMT+0",with:"GMT")
+}
+
 // The banner, generic button, and all credit controls are ineligible. The
 // only first action is the exact weekly item inside the Limit resets group.
 // If confirmation changes, leave the reserved intent for human inspection.
@@ -846,12 +821,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
     let epoch=Int(Date().timeIntervalSince1970)
     try check(deadline>epoch+10 && deadline-epoch<=100*86400 && (0..<10000).contains(remaining))
     try check(remaining==0 || deadline-epoch<=1800)
-    let formatter=DateFormatter()
-    formatter.locale=Locale(identifier:"en_US_POSIX")
-    formatter.timeZone=TimeZone.current
-    formatter.dateFormat="MMM d, h:mm a z"
-    let expected=formatter.string(from:Date(timeIntervalSince1970:TimeInterval(deadline))).split(whereSeparator:{$0.isWhitespace}).joined(separator:" ")
-    try check(view.expiration==expected && (view.deadline.isEmpty || view.deadline==expected))
+    try check(shows(view.expiration,deadline) && (view.deadline.isEmpty || view.deadline==view.expiration))
     let weekly=try only(view.rows.filter{$0[0]=="This week"})
     try check(weekly[1].hasSuffix("% used"))
     guard let percent=Double(weekly[1].dropLast(6)) else {throw PanelError.unavailable}
@@ -892,13 +862,11 @@ func parentArea(_ n: AXUIElement) throws -> AXUIElement {
 }
 
 enum PanelAction: Equatable {
-    case read, open, reload, focusAndReload, grok(open: Bool), grant(UsageSite, open: Bool)
+    case reload, focusAndReload, grok(open: Bool), grant(UsageSite, open: Bool)
     case redeemFree(deadline: Int, remaining: Int)
 
     init(_ arguments: [String]) throws {
-        if arguments.isEmpty { self = .read }
-        else if arguments == ["--open"] { self = .open }
-        else if arguments == ["--reload"] { self = .reload }
+        if arguments == ["--reload"] { self = .reload }
         else if arguments == ["--open","--reload"] { self = .focusAndReload }
         else if arguments == ["--grok","--reload"] { self = .grok(open:false) }
         else if arguments == ["--grok","--open","--reload"] { self = .grok(open:true) }
@@ -920,10 +888,6 @@ do {
     case let .redeemFree(deadline,remaining):
         try redeem(View(),deadline:deadline,remaining:remaining)
         print("submitted")
-    case .read, .open:
-        if action == .open, (try? usage()) == nil { try openUsage() }
-        let view = try View()
-        FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:view.payload()))
     case .reload, .focusAndReload:
         FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:action == .focusAndReload))
     case let .grok(open):

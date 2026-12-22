@@ -229,24 +229,18 @@ fn capture(mapping: &Mapping, open: bool) -> Result<Reading> {
     // Use a private fixed script file. The only JSON on stdin is the
     // expected label, never the profile, grant labels or pool.
     fs::write(dir.path().join("usage.swift"), PANEL)?;
-    let mut args = vec!["/usr/bin/swift".to_string(), "usage.swift".into()];
+    let mut args = vec!["usage.swift"];
     if mapping.site == "grok" {
-        args.push("--grok".into());
+        args.push("--grok");
     } else {
-        args.extend(["--grant".into(), mapping.site.into()]);
+        args.extend(["--grant", mapping.site]);
     }
     if open {
-        args.push("--open".into());
+        args.push("--open");
     }
-    args.push("--reload".into());
-    let result = transport::invoke(
-        &args,
-        dir.path(),
-        &serde_json::to_vec(&json!({"account":mapping.account}))?,
-        35_000,
-        8192,
-        &["HOME".into(), "TMPDIR".into(), "DEVELOPER_DIR".into()],
-    )?;
+    args.push("--reload");
+    let account = serde_json::to_vec(&json!({"account":mapping.account}))?;
+    let result = transport::swift(&args, dir.path(), &account, 35_000, 8192)?;
     ensure!(result.success, "No fresh dashboard reading");
     normalize(dir.path(), mapping, &result.stdout)
 }

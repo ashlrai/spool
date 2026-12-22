@@ -41,17 +41,14 @@ fn digest(text: &str) -> Result<String> {
 
 fn probe(request: Option<&str>) -> Result<Permissions> {
     let dir = tempfile::tempdir()?;
-    let mut argv = vec!["/usr/bin/swift".into(), "-".into()];
-    if let Some(name) = request {
-        argv.push(name.to_owned());
-    }
-    let result = transport::invoke(
-        &argv,
+    let mut args = vec!["-"];
+    args.extend(request);
+    let result = transport::swift(
+        &args,
         dir.path(),
         include_bytes!("../../adapters/usage_access.swift"),
         if request.is_some() { 120_000 } else { 35_000 },
         1024,
-        &["HOME".into(), "TMPDIR".into(), "DEVELOPER_DIR".into()],
     )?;
     ensure!(
         result.success,

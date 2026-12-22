@@ -98,22 +98,12 @@ pub(super) fn observe() -> Result<Roster> {
         "the sidebar reader requires macOS"
     );
     let dir = tempfile::tempdir()?;
-    let check = transport::invoke(
-        &["/usr/bin/xcode-select".into(), "--print-path".into()],
-        dir.path(),
-        &[],
-        2_000,
-        4096,
-        &[],
-    )?;
-    ensure!(check.success, "Swift unavailable");
-    let out = transport::invoke(
-        &["/usr/bin/swift".into(), "-".into()],
+    let out = transport::swift(
+        &["-"],
         dir.path(),
         include_bytes!("../../adapters/grokbot.swift"),
         35_000,
         65536,
-        &["HOME".into(), "TMPDIR".into()],
     )?;
     ensure!(out.success, "Grok Bot inventory unavailable");
     transport::object(&out.stdout).context("invalid Grok Bot roster")

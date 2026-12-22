@@ -173,6 +173,40 @@ pub fn invoke(
     run(command(argv, cwd, pass_env)?, input, timeout_ms, limit)
 }
 
+/// Run a Swift program for a reader on a Mac. Without Apple's developer tools its
+/// launcher opens a window that offers to install them, and some readers run on
+/// a timer. So look for the tools first.
+pub(crate) fn swift(
+    args: &[&str],
+    cwd: &Path,
+    input: &[u8],
+    timeout_ms: u64,
+    limit: usize,
+) -> Result<Output> {
+    let run = |argv: &[&str], input, timeout_ms, limit| {
+        let argv: Vec<_> = argv.iter().map(|s| (*s).to_owned()).collect();
+        let env = ["HOME".into(), "DEVELOPER_DIR".into()];
+        invoke(&argv, cwd, input, timeout_ms, limit, &env)
+    };
+    ensure!(
+        run(&[TOOLS, "--print-path"], &[], 2_000, 4096)?.success,
+        "Apple's developer tools are missing. Run xcode-select --install"
+    );
+    run(
+        &[&["/usr/bin/swift"], args].concat(),
+        input,
+        timeout_ms,
+        limit,
+    )
+}
+
+// Unit tests are a Mac without the tools.
+const TOOLS: &str = if cfg!(test) {
+    "/usr/bin/false"
+} else {
+    "/usr/bin/xcode-select"
+};
+
 /// Suppress repository discovery and machine-specific configuration in the
 /// disposable trees used to generate and round-trip a verified patch.
 pub fn invoke_git(
@@ -415,6 +449,24 @@ mod tests {
                     .split(|&b| b == b'\n')
                     .any(|v| v.starts_with(b"HOME="))
             );
+        }
+    }
+
+    #[test]
+    fn no_reader_starts_swift_without_its_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let program =
+            b"import Foundation\nFileManager.default.createFile(atPath: \"ran\", contents: nil)";
+        let error = swift(&["-"], dir.path(), program, 30_000, 0).err().unwrap();
+        assert!(error.to_string().contains("xcode-select --install"));
+        assert!(!dir.path().join("ran").exists());
+        for reader in [
+            include_str!("offers.rs"),
+            include_str!("browser/access.rs"),
+            include_str!("browser/native.rs"),
+            include_str!("team/roster.rs"),
+        ] {
+            assert!(reader.contains("transport::swift(") && !reader.contains("/usr/bin/swift"));
         }
     }
 

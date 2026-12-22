@@ -23,6 +23,11 @@ EXPIRED_RESET = ("The reset time has passed. Set --reset-at to a future Unix "
 
 @unittest.skipUnless(shutil.which("node"), "Node runs the isolated DOM fixture")
 class FocusedTables(unittest.TestCase):
+    def node(self, harness, body):
+        run = subprocess.run([shutil.which("node"), "-"], input=harness.replace("BODY", body).encode(),
+                             capture_output=True, timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_shared_ancestors_are_styled_once(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
@@ -56,11 +61,9 @@ if (names.length !== 28 || names.includes("Grant 1") || names.includes("Grant 2"
 // 21 shared ancestors, 28 visible parents, and two checks per faded text.
 if (styles !== 53) process.exit(2);
 """
-        run = subprocess.run([shutil.which("node"), "-"], input=harness.replace("BODY", body).encode(),
-                             capture_output=True, timeout=5)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        self.node(harness, body)
 
-    def test_wrapped_label_does_not_give_its_amount_to_an_earlier_label(self):
+    def test_unreadable_label_does_not_give_its_amount_to_an_earlier_label(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
 function capture(middle) {
@@ -70,23 +73,24 @@ function capture(middle) {
     const root = {parentElement:null, closest:()=>null};
     const line = top => ({left:0, top, right:90, bottom:top + 16, width:90, height:16});
     const nodes = [["Promotional credits", [line(0)]], middle, ["$5", [line(48)]]].map(
-        ([data, rects]) => ({data, rects, length:data.length,
-            parentElement:{parentElement:root, closest:()=>null}}));
-    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+        ([data, rects, opacity = "1", covered]) => ({data, rects, covered, length:data.length,
+            parentElement:{parentElement:root, opacity, closest:()=>null}}));
+    const getComputedStyle = el => ({visibility:"visible", opacity:el.opacity, color:"black"});
     const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
         createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
         createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
-        elementFromPoint:()=>current.parentElement};
+        elementFromPoint:()=>current.covered ? root : current.parentElement};
     const result = BODY;
     return result;
 }
 const line = top => ({left:0, top, right:90, bottom:top + 16, width:90, height:16});
-if (capture([" ", []]) !== '[["Promotional credits","$5"]]') process.exit(1);
+const read = '[["Promotional credits","$5"]]';
+if (capture([" ", []]) !== read || capture(["Not displayed", []]) !== read) process.exit(1);
 if (capture(["Expired credits from last year", [line(16), line(32)]]) !== "[]") process.exit(2);
+if (capture(["Expired credits", [line(16)], "0"]) !== "[]") process.exit(3);
+if (capture(["Expired credits", [line(16)], "1", true]) !== "[]") process.exit(4);
 """
-        run = subprocess.run([shutil.which("node"), "-"], input=harness.replace("BODY", body).encode(),
-                             capture_output=True, timeout=5)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        self.node(harness, body)
 
     def test_incomplete_or_paginated_focused_grant_tables_are_not_evidence(self):
         # Run just the fixed local table projection against synthetic rows.
@@ -119,9 +123,73 @@ for (const bad of [
   t=>t.closest=()=>true, t=>t.querySelector=()=>true, (_,r,c)=>c.value="Next page",
 ]) if (project(bad)!=="") process.exit(2);
 """
-        run = subprocess.run([shutil.which("node"), "-"], input=harness.replace("BODY", body).encode(),
-                             capture_output=True, timeout=5)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        self.node(harness, body)
+
+    def test_meter_without_a_reset_does_not_hide_the_only_known_one(self):
+        harness = r"""
+const all = e => [e, ...e.kids.flatMap(all)];
+const node = (text, ...kids) => {
+    const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
+        closest(s) {
+            if (!s.includes("busy")) return panel;
+            for (let e = self; e; e = e.parentElement) if (e.busy) return e;
+            return null;
+        },
+        querySelector:s => s.includes("busy") && all(self).find(e => e.busy) || null,
+        get innerText() { return all(self).map(e => e.text).filter(Boolean).join("\n"); }};
+    for (const kid of kids) kid.parentElement = self;
+    return self;
+};
+const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+const card = (name, reset) => node("", node(name), meter(), node(reset));
+let panel, loading = false;
+function project(...cards) {
+    const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
+    panel = node("", node("", ...cards));
+    node("", panel).busy = loading;
+    const meters = panel.querySelectorAll;
+    panel.querySelectorAll = s => s.startsWith("h1") ? [node("Usage")] : meters();
+    const document = {querySelectorAll:() => [panel]};
+    BODY
+    return JSON.stringify(rows);
+}
+const week = () => card("This week", "Resets Monday 3:30 PM");
+const read = '[["This week","38% used","Resets Monday 3:30 PM"]]';
+if (project(week(), card("Extra usage", "")) !== read) process.exit(1);
+if (project(card("Extra usage", ""), week()) !== read) process.exit(2);
+// A reset beside another meter says nothing about a card that is still loading.
+if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM")) !== "[]") process.exit(3);
+// A page that says it is loading can show 0% before the real number.
+if (project(week(), Object.assign(card("Extra usage", ""), {busy:true})) !== "") process.exit(4);
+loading = true;
+if (project(week()) !== "") process.exit(5);
+"""
+        self.node(harness, visible._METERS)
+
+    def test_claude_usage_is_read_at_each_of_its_addresses(self):
+        harness = r"""
+const ObjC = {import() {}, unwrap:x => x};
+const $ = {NSWorkspace:{sharedWorkspace:{frontmostApplication:{bundleIdentifier:"com.apple.Safari"}}}};
+let address, moved;
+const tab = {url:() => address, index:() => 1};
+const Application = () => ({running:() => true, windows:[{currentTab:tab, id:() => 7}],
+    doJavaScript(script) {
+        if (!script.includes("location.href === " + JSON.stringify(address))) process.exit(1);
+        address = moved || address;
+        return '{"rows":[["This week"]],"accounts":[]}';
+    }});
+BODY
+function read(url, then) {
+    address = url;
+    moved = then;
+    try { return run(["safari", URLS]); } catch { return ""; }
+}
+const chat = "https://claude.ai/new", usage = chat + "#settings/usage";
+for (const url of [chat, usage, "https://claude.ai/settings/usage"]) if (read(url) !== '[["This week"]]') process.exit(2);
+for (const url of [chat + "#settings", "https://claude.ai/chat/1"]) if (read(url)) process.exit(3);
+if (read(chat, usage)) process.exit(4);
+""".replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
+        self.node(harness, visible._PROGRAMS["claude", False])
 
 
 class VisibleTests(unittest.TestCase):

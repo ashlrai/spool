@@ -16,21 +16,39 @@ function event() {
   return { addListener(fn) { this.fire = fn; } };
 }
 
+function area(data) {
+  return {
+    get: async key => ({ [key]: data[key] }),
+    set: async values => Object.assign(data, structuredClone(values)),
+    remove: async keys => { for (const key of [keys].flat()) delete data[key]; },
+  };
+}
+
 // Execute an isolated service worker with simulated Chrome events and a virtual
 // clock. No wall-clock sleeps, browser, native messaging or real account data.
 function worker(opts = {}) {
-  const local = opts.local || {};
+  const { local = {}, session = {} } = opts;
   const tabs = new Map();
-  const log = { opened: [], closed: [], reads: [], sent: [], badges: [], titles: [], local };
+  const log = { opened: [], closed: [], reads: [], sent: [], badges: [], titles: [], local, session };
   let alarm;
   let now = 2_000_000_000_000;
+  const timers = new Map();
+  const later = (cb, delay) => {
+    const id = Symbol();
+    timers.set(id, { cb, at: now + delay });
+    setImmediate(() => {
+      const [next] = [...timers].sort(([, a], [, b]) => a.at - b.at);
+      if (!next) return;
+      timers.delete(next[0]);
+      now = Math.max(now, next[1].at);
+      next[1].cb();
+    });
+    return id;
+  };
+  const wait = ms => new Promise(done => later(done, ms));
   const chrome = {
     permissions: { contains: async ({ origins }) => !opts.denied?.includes(origins[0]) },
-    storage: { local: {
-      get: async key => ({ [key]: local[key] }),
-      set: async data => Object.assign(local, structuredClone(data)),
-      remove: async keys => { for (const key of [keys].flat()) delete local[key]; },
-    } },
+    storage: { local: area(local), session: area(session) },
     action: {
       onClicked: event(),
       setTitle: async ({ title }) => log.titles.push(title),
@@ -76,7 +94,7 @@ function worker(opts = {}) {
         log.reads.push(structuredClone({ target, args, fn: func.name }));
         const tab = tabs.get(target.tabId);
         const result = { frameId: 0, documentId: "doc-" + tab.id, result: rows };
-        if (opts.read) await opts.read({ tab, result, chrome, args, n: log.reads.length });
+        if (opts.read) await opts.read({ tab, result, chrome, args, wait, n: log.reads.length });
         return [result];
       },
     },
@@ -84,8 +102,8 @@ function worker(opts = {}) {
   const context = vm.createContext({
     chrome, URL, TextEncoder,
     Date: { now: () => now },
-    setTimeout: (cb, delay) => setImmediate(() => { now += delay; cb(); }),
-    clearTimeout: clearImmediate,
+    setTimeout: later,
+    clearTimeout: id => timers.delete(id),
     importScripts(...files) {
       for (const file of files) {
         const config = { interval: 2, profiles: opts.profiles || [profile] };
@@ -176,6 +194,18 @@ test("waits for complete and requires consecutive matching readings across dynam
   assert.deepEqual(w.closed, [1]);
 });
 
+test("a busy computer may take seconds to look at the page", async () => {
+  const w = worker({ read: ({ wait }) => wait(4000) });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  // From before the last look, so that usage never moves past a reset.
+  assert.equal(w.sent[0].payload.observed_at, 2_000_000_004);
+  const late = worker({ read: ({ wait }) => wait(16_000) });
+  await late.click();
+  assert.equal(late.sent[0].payload.rows, null);
+  assert.deepEqual(late.closed, [1]);
+});
+
 test("accepts Claude's usage settings fragment and refuses unrelated redirects", async () => {
   for (const path of ["#settings/usage", "#settings/profile", "#settings/usage?other", "#settings/usage/"]) {
     const w = worker({open: tab => { tab.url = redirect + path; }});
@@ -210,9 +240,10 @@ test("alarm wakes a fresh worker, respects persistent pauses and continues other
   await first.click();
   assert.equal(first.sent.find(msg => msg.payload.source === "claude").payload.rows, null);
   assert.deepEqual(first.closed, [2]);
-  assert.deepEqual(first.local, { enabled: true, "paused.claude": true });
+  assert.deepEqual(first.local, { enabled: true });
+  assert.deepEqual(first.session, { "paused.claude": true });
   const alarm = first.timer();
-  const wake = worker({ profiles, local: first.local });
+  const wake = worker({ profiles, local: first.local, session: first.session });
   await wake.chrome.alarms.onAlarm.fire(alarm);
   assert.deepEqual(wake.opened, [{ url: "https://grok.com/dashboard/usage", active: false }]);
   assert.equal(wake.sent.length, 1);
@@ -220,12 +251,52 @@ test("alarm wakes a fresh worker, respects persistent pauses and continues other
   assert.match(wake.titles.at(-1), /claude: paused/);
   assert.equal(wake.badges.at(-1), "!");
   await wake.click();
-  const disabled = worker({ profiles, local: wake.local });
+  const disabled = worker({ profiles, local: wake.local, session: wake.session });
   await disabled.chrome.alarms.onAlarm.fire(alarm);
   assert.deepEqual(disabled.opened, []);
   await disabled.click();
   assert.equal(disabled.opened.length, 2);
   assert.deepEqual(disabled.local, { enabled: true });
+  assert.deepEqual(disabled.session, {});
+});
+
+test("a start or update of Chrome during a read neither stops nor pauses it", async () => {
+  for (const event of ["onStartup", "onInstalled"]) {
+    let started, finish;
+    const busy = new Promise(resolve => { started = resolve; });
+    const w = worker({ local: { enabled: true }, read: ({ n }) => n > 1 ? null :
+      new Promise(resolve => { finish = resolve; started(); }) });
+    const work = w.chrome.alarms.onAlarm.fire({ name: "spool-usage" });
+    await busy;
+    const start = w.chrome.runtime[event].fire();
+    finish();
+    await Promise.all([work, start]);
+    assert.deepEqual(w.sent.map(s => s.payload.rows), [rows]);
+    assert.match(w.titles.at(-1), /claude: accepted/);
+    await w.tick();
+    assert.deepEqual(w.closed, [1, 2]);
+    assert.deepEqual(w.session, {});
+  }
+});
+
+test("quitting Chrome or closing the window during a read does not pause the source", async () => {
+  let started;
+  const busy = new Promise(resolve => { started = resolve; });
+  const quit = worker({ local: { enabled: true }, read: () => new Promise(() => started()) });
+  quit.chrome.alarms.onAlarm.fire({ name: "spool-usage" });
+  await busy;
+  const next = worker({ local: quit.local });
+  await next.restart();
+  assert.match(next.titles.at(-1), /claude: accepted/);
+
+  const w = worker({ local: { enabled: true }, read: async ({ chrome, tab, n }) => {
+    if (n === 1) await chrome.tabs.remove(tab.id);
+  } });
+  await w.restart();
+  assert.equal(w.sent[0].payload.rows, null);
+  assert.match(w.titles.at(-1), /claude: dashboard unavailable/);
+  await w.tick();
+  assert.deepEqual(w.sent[1].payload.rows, rows);
 });
 
 test("user intervention, unrelated navigation or mismatched documents relinquish the tab", async () => {
@@ -279,16 +350,12 @@ test("activation during the last ownership check invalidates even two matching r
   assert.equal(w.reads.length, 2);
   assert.deepEqual(w.closed, []);
   assert.equal(w.sent[0].payload.rows, null);
-  assert.equal(w.local["paused.claude"], true);
+  assert.equal(w.session["paused.claude"], true);
 });
 
 test("no tab opens if storage cannot record a poll in progress", async () => {
   const w = worker();
-  const persist = w.chrome.storage.local.set;
-  w.chrome.storage.local.set = async data => {
-    if (data["paused.claude"]) throw Error("private");
-    return persist(data);
-  };
+  w.chrome.storage.session.set = async () => { throw Error("private"); };
   await w.click();
   assert.deepEqual(w.opened, []);
   assert.deepEqual(w.sent, []);

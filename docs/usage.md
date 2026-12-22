@@ -182,3 +182,6 @@ and all windows of a source come from the same one. If it fails, its windows giv
 until the next good reading. If it only takes too long or ends with exit code 75, the
 last reading counts until it is `max_age_seconds` old. Numbers from elsewhere go in the
 same form to `spool observe`.
+
+Some plans start a limit with its first use and name no reset before that. Then give a
+time five minutes ahead.
