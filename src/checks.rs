@@ -38,10 +38,10 @@ pub struct Options {
     /// Run everything again, whatever is remembered.
     #[arg(long)]
     all: bool,
-    /// Only these groups.
+    /// Only these groups, or checks such as `engine/vault`.
     #[arg(long, value_name = "GROUP", conflicts_with = "except")]
     only: Vec<String>,
-    /// Every group but these.
+    /// Everything but these.
     #[arg(long, value_name = "GROUP")]
     except: Vec<String>,
     /// One share of the checks, such as `2/3`, for computers that split them.
@@ -740,12 +740,13 @@ pub(crate) fn run_all(
         }
     })?;
     let Choice { only, except, .. } = choice;
+    let of = |id: &String, g: &Group| id.split('/').next() == Some(g.id.as_str());
     for id in only.iter().chain(except) {
-        ensure!(plan.groups.iter().any(|g| g.id == *id), "no group {id}");
+        ensure!(plan.groups.iter().any(|g| of(id, g)), "no group {id}");
     }
     plan.groups.retain(|g| {
         (g.on.is_empty() || g.on.iter().any(|os| os == std::env::consts::OS))
-            && (only.is_empty() || only.contains(&g.id))
+            && (only.is_empty() || only.iter().any(|id| of(id, g)))
             && !except.contains(&g.id)
     });
     let mut tools = vec![];
@@ -766,10 +767,18 @@ pub(crate) fn run_all(
         Map::new()
     };
     let mut checks = plan_checks(&room, &plan, &files, &habits)?;
-    // The same everywhere, whatever each computer remembers.
+    for id in only.iter().chain(except).filter(|id| id.contains('/')) {
+        ensure!(checks.iter().any(|c| c.id == *id), "no check {id}");
+    }
+    let named = |ids: &[String], c: &Check| ids.contains(&c.id) || ids.contains(&c.group.id);
+    checks.retain(|c| (only.is_empty() || named(only, c)) && !named(except, c));
+    // By name, so that a new check moves no other away from the computer that
+    // remembers it.
     if let Some((k, n)) = choice.part {
-        let mut at = 0..;
-        checks.retain(|_| at.next().is_some_and(|i: usize| i % n == k - 1));
+        checks.retain(|c| {
+            let name = hash(&c.id).expect("a name is text");
+            name.bytes().map(usize::from).sum::<usize>() % n == k - 1
+        });
     }
     if choice.again {
         checks.iter_mut().for_each(|c| c.known = false);

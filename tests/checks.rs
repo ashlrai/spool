@@ -252,9 +252,21 @@ fn groups_can_be_picked_and_kept_to_one_system() {
     assert_eq!(ran(&[]), ["one", "two"]);
     assert_eq!(ran(&["--only", "two"]), ["two"]);
     assert_eq!(ran(&["--except", "two"]), ["one"]);
-    // Shares cover everything once.
-    assert_eq!(ran(&["--part", "1/2"]), ["one"]);
-    assert_eq!(ran(&["--part", "2/2"]), ["two"]);
+    let (ok, one) = Repo::new(each(), FILES).check(&["--only", "t/one"]);
+    assert!(ok && one["told"].as_str().unwrap().contains("t/one"));
+    assert_eq!(one["ran"], 1);
+    // Shares cover everything once, and a new group moves no other.
+    let shares = || ["1/2", "2/2"].map(|part| ran(&["--part", part]));
+    let before = shares();
+    assert_eq!(before.concat().len(), 2);
+    let plan =
+        json!({"version":1,"groups":[group("new", here), group("one", here), group("two", here)]});
+    repo.write("checks.json", &plan.to_string());
+    let after = shares();
+    assert_eq!(after.concat().len(), 3);
+    for (before, after) in before.iter().zip(after) {
+        assert!(before.iter().all(|id| after.contains(id)));
+    }
 }
 
 #[test]

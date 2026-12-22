@@ -16,18 +16,25 @@ env:
 # split the list. Packages are built once, when there is something to release.
 jobs:
   check:
-    name: ${{ matrix.where }} ${{ matrix.part }}
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        where: [Linux, macOS, Interface]
-        part: [1, 2, 3]
+        # `build` is what a runner compiles. Those with the same share a cache.
         include:
-          - {where: Linux, os: ubuntu-latest, build: unit, groups: --except ui --except types --except bridge}
-          - {where: macOS, os: macos-latest, build: unit, groups: --except ui --except types --except bridge}
-          - {where: Interface, os: ubuntu-latest, build: ui, groups: --only ui --only types --only bridge}
+          - {name: Linux 1, os: ubuntu-latest, build: lint, part: 1/1, groups: --only style --only lint}
+          - {name: Linux 2, os: ubuntu-latest, build: unit, part: 1/3, groups: &engine --except style --except lint --except app --except ui --except types --except bridge}
+          - {name: Linux 3, os: ubuntu-latest, build: unit, part: 2/3, groups: *engine}
+          - {name: Linux 4, os: ubuntu-latest, build: unit, part: 3/3, groups: *engine}
+          # Everything else runs on the Mac a change is made on, before it lands.
+          - {name: macOS, os: macos-latest, build: unit, part: 1/1, groups: --only unit --only smoke --only installer --only engine/awake --only engine/browser --only engine/vault --only adapters/access --only adapters/vault}
+          - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/5, groups: &interface --only ui --only types --only bridge}
+          - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/5, groups: *interface}
+          - {name: Interface 3, os: ubuntu-latest, build: ui, part: 3/5, groups: *interface}
+          - {name: Interface 4, os: ubuntu-latest, build: ui, part: 4/5, groups: *interface}
+          - {name: Interface 5, os: ubuntu-latest, build: ui, part: 5/5, groups: *interface}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,17 +54,17 @@ jobs:
             ~/.cargo/registry/index
             ~/.npm
             ${{ runner.temp }}/checks/built
-          key: built-${{ matrix.where }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}
+          key: built-${{ runner.os }}-${{ matrix.build }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}
       # What has passed so far, a few kilobytes, new with every commit.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/checks/passed
             ${{ runner.temp }}/checks/habits.json
-          key: passed-${{ matrix.where }}-${{ matrix.part }}-${{ github.sha }}-${{ github.run_attempt }}
+          key: passed-${{ matrix.name }}-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: |
-            passed-${{ matrix.where }}-${{ matrix.part }}-${{ github.sha }}-
-            passed-${{ matrix.where }}-${{ matrix.part }}-
+            passed-${{ matrix.name }}-${{ github.sha }}-
+            passed-${{ matrix.name }}-
       # Spool checks Spool. Its own build is kept until the checker changes.
       - id: checker
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -70,7 +77,7 @@ jobs:
           cargo build --locked --target-dir "$built"
           mkdir -p target/debug
           cp "$built/debug/spool" target/debug/spool
-      - run: target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part ${{ matrix.part }}/3 ${{ matrix.groups }}
+      - run: target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part ${{ matrix.part }} ${{ matrix.groups }}
         env:
           SPOOL_TEST_CHROME: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '' }}
       # After a failure too, so the next try runs only what failed.
@@ -80,7 +87,7 @@ jobs:
           path: |
             ${{ runner.temp }}/checks/passed
             ${{ runner.temp }}/checks/habits.json
-          key: passed-${{ matrix.where }}-${{ matrix.part }}-${{ github.sha }}-${{ github.run_attempt }}
+          key: passed-${{ matrix.name }}-${{ github.sha }}-${{ github.run_attempt }}
 
   windows:
     name: Windows ${{ matrix.part }}
@@ -89,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,7 +122,7 @@ jobs:
             target
           key: built-Windows-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
       - if: steps.seen.outputs.cache-hit != 'true'
-        run: python -B tests/windows.py ${{ matrix.part }}/2
+        run: python -B tests/windows.py ${{ matrix.part }}/3
         # The disk with the checkout is the faster one.
         env:
           TEMP: ${{ runner.temp }}
