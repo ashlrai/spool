@@ -51,16 +51,20 @@ Spool uses the tools you are already signed in to. Name yours:
 ```sh
 spool init factory --all-in --track claude-cli,codex,agy --connect claude,codex,agy
 cd factory
+npm ci --prefix ./claude-usage --omit=optional --ignore-scripts --no-audit --no-fund
 spool access --refresh
 spool usage --refresh
 ```
 
-The first command contacts nobody and lists the steps that are left. The last
-two show who is signed in, how much each plan has left and when it comes back.
-No agent has started yet. Read [what all-in may spend](docs/all-in.md) before
-you give it work.
+The first command contacts nobody. `npm`, from Node.js 22, installs what reads
+Claude's usage. The last two show who is signed in, how much each plan has left
+and when it comes back. If a plan also has a limit for a few hours, name it
+`claude-cli-dual` or `codex-dual`. To begin with a model on your own computer,
+use `spool init factory --model NAME`.
 
-To begin with a model on your own computer, use `spool init factory --model NAME`.
+No agent has started yet. Read [what all-in may spend](docs/all-in.md) before
+you give it work. [Start](docs/start.md) shows the whole way to a first proven
+change.
 
 ## Then let it work
 
@@ -81,7 +85,8 @@ fails without it. An agent on another account judges it, and your own checks
 have the last word.
 
 **It gets better.** Every job leaves a trace. Spool learns from it who is good at
-what, and [looks for its own next improvement](docs/improve.md).
+what. With two accounts, or one and a local model, it also [looks for the next
+improvement](docs/improve.md) by itself.
 
 **You can watch, or not.** Follow every call as it happens and
 [leave a note](docs/queue.md#steer-a-job-with-a-note) for an agent at work. Do it

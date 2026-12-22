@@ -1,9 +1,8 @@
-# What's new upstream
+# What is new in your tools
 
-The tools Spool runs change every week. Flags retire, limits move and better
-models arrive. Spool can follow their official changelogs, have a worker pick
-out what matters to your factory, and turn what Spool itself should adopt into
-a tested job.
+The tools Spool runs change every week. Spool reads their official change logs,
+lets a worker pick out what matters to you, and can turn a useful change into a
+tested job.
 
 ## Look
 
@@ -12,91 +11,79 @@ spool news check
 spool news status
 ```
 
-A check reads public pages over HTTPS and nothing else. It uses no account and
-no worker, and sends no information about your computer. By default it follows
-the tools your enabled workers use. Add `--all` to include what Spool itself is
-built on, or name some with `--source`.
+This reads public pages and nothing else: no account, no agent, nothing about your
+computer. It follows the tools of the workers in your pool. `--all` follows every
+page below, and `--source` picks single ones. The first check goes back two weeks.
+Later ones show only what is new.
 
-| Followed | Page |
-| --- | --- |
-| Claude Code, Claude API | [Changelog](https://code.claude.com/docs/en/changelog), [release notes](https://platform.claude.com/docs/en/release-notes/overview) |
-| Codex, OpenAI API | [Changelog](https://learn.chatgpt.com/docs/changelog), [API changelog](https://developers.openai.com/api/docs/changelog) |
-| Gemini CLI, Gemini API | [Releases](https://github.com/google-gemini/gemini-cli/releases), [changelog](https://aistudio.google.com/docs/changelog) |
-| Grok Build, Grok API | [What's new](https://docs.grok.com/build/whats-new), [release notes](https://docs.grok.com/developers/release-notes) |
-| Devin CLI, Cursor, GLM, Ollama | [Devin](https://docs.devin.ai/cli/changelog/stable), [Cursor](https://cursor.com/changelog), [Z.AI](https://docs.z.ai/release-notes/new-released), [Ollama](https://github.com/ollama/ollama/releases) |
-| MCP, Tailscale, Slack, Discord, Tauri | [MCP](https://github.com/modelcontextprotocol/modelcontextprotocol/releases), [Tailscale](https://tailscale.com/changelog), [Slack](https://docs.slack.dev/changelog), [Discord](https://docs.discord.com/developers/change-log), [Tauri](https://github.com/tauri-apps/tauri/releases) |
+It knows the pages of Claude Code, Codex, Gemini CLI, Grok Build, Devin, Cursor,
+Ollama, the APIs of Anthropic, OpenAI, Google, xAI and Z.ai, and of MCP, Tailscale,
+Slack, Discord and Tauri. `spool news status` has the link of each page and of its
+newest entry.
 
-The first check starts with the last two weeks. After that you see only what is
-new. Alpha, beta and nightly releases on GitHub are left out.
-
-## Have a worker read it
+## Have it read for you
 
 ```sh
 spool news read --resource claude,codex --live --all-in
 ```
 
-One worker reads the new entries in one call and returns up to twelve short
-findings: what changed, and what to do about it. If the first worker is out of
-usage, the next one takes over. When nothing is new, no call is made.
+One worker reads the new entries in one call and returns up to twelve findings:
+what changed, and what to do about it. If it is out of usage, the next one does it.
+With nothing new there is no call. The app shows the findings at the top of
+**Updates**, which opens from Settings or Search. The [leader](lead.md) knows them too,
+and in a [chat](chat.md) you send `news`.
 
-The desktop shows the findings at the top of **Updates**, which opens from
-Settings or Search. The leader sees them
-too, so you can ask "what should we change this week?" In a linked
-[chat](chat.md), send `news`.
+A finding is how an agent read a page. Follow the link before you act on it.
+`spool news dismiss ID` puts one away.
 
-A finding is a worker's reading, not a fact. Follow its link before you act.
+## Turn one into a change
 
-## Adopt a change
-
-Some findings are about Spool's own code. Queue one with a mission you wrote:
+If a finding calls for a change in your code, write a
+[mission](protocol.md#the-mission) that says which files may change and which tests
+run:
 
 ```sh
-spool news improve FINDING --mission improve.json --test-file adapters/test_worker.py
+spool news improve FINDING --mission mission.json --test-file tests/test_client.py
 ```
 
-Your mission decides which files may change, which test command runs, and the
-budget. Spool adds the finding to its goal as quoted text. Open-ended work has
-no failing check to start from, so the change must bring one. The job is
-verified only if:
+There is no failing check yet, so the change has to bring one. It counts only if:
 
-1. a test file you named gained something,
-2. the test command passes with the change, and
+1. it changes a test file that you named,
+2. your tests pass with it, and
 3. the same tests fail when everything else is put back as it was.
 
-The worker hears which of the three it missed and can try again. A verified job
-is a patch to review, like any other. Your checkout doesn't change.
+The agent hears which of the three is missing and may try again. The result is a
+patch in the [queue](queue.md).
 
-`spool prove` runs the same check on any change:
+`spool prove` asks these three questions about any change. Start it in the changed
+folder:
 
 ```sh
 spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 ```
 
-A worker only needs the files it may change. Add `--project` with a clean copy of
-the whole project, such as a Git worktree, and the tests run with those few files
-placed inside it.
+If the folder holds only a few files of a larger project, `--project` names the Git
+repository to put them in, `--at` the commit and `--memory` a folder for what the
+tests build.
 
-## Run it by itself
-
-Add changelogs to [automatic maintenance](provider-updates.md). A pass runs when
-the factory is idle:
+## Let it run by itself
 
 ```sh
-spool upkeep configure --news --news-reader claude,codex \
-  --improve improve.json --improve-test adapters/test_worker.py
+spool upkeep configure --all-tools --news --news-reader claude,codex
 ```
 
-Leave out `--news-reader` to only collect, or `--improve` to only read. Spool
-queues one improvement at a time. The mission is pinned: if you edit it, nothing
-more is queued until you approve it again.
+This saves what you allow. It [happens](integrations.md#let-it-happen-by-itself) when
+nothing else runs, together with the updates of your tools. Leave out
+`--news-reader` to only collect.
 
-## Why outside text is safe here
+Do you work on Spool itself? With `--improve mission.json --improve-test
+adapters/test_worker.py`, a finding that calls for a change in Spool's own code becomes
+a job, one at a time. If you edit the mission, you have to approve it again.
 
-A changelog is written by somebody else, and a page can be tampered with.
+## Why this is safe
 
-* Addresses are fixed in Spool. Redirects aren't followed, and a link is kept
-  only if it stays on the publisher's own site.
-* Markup, comments and invisible characters are removed first.
-* The reader can only fill in a small form. It has no tools, and a reading that
-  contains a link is refused as a whole.
-* A finding never supplies a command, a file name, a permission or a budget.
+Somebody else writes a change log, and a page can be tampered with. Addresses are
+fixed in Spool, and links stay only if they lead to the maker's own site. Markup and
+invisible characters are removed. The reader fills in a small form, and an answer
+with a link in it is refused. No finding can name a command, a file, a permission or
+a budget. Those come from you.

@@ -1,70 +1,67 @@
-# How should a fleet spend its next unit of compute?
+# How Spool works, and why
 
-A developer has a half-finished change, two laptops, a coding subscription
-and a model server. An agent should be able to ask for help with one failing
-test, get a checked patch back, and use the outcome to make its next
-decision better. It should work with just the laptop, too.
+Agents are quick and often wrong, and they run out of allowance at bad moments. Spool
+takes small jobs, gives each to whoever has capacity, and believes a check, never an
+agent.
 
-## The unit of work
+## What happens to a job
 
-A mission identifies a source snapshot, a goal, the files workers may see,
-which of those files may change, a resource budget and an acceptance check.
-A pool belongs to the operator. It describes what workers can do and how
-to reach them. Keeping the two inputs separate lets a contributor share a
-reproduction without sharing their machines or account configuration.
+1. **Look.** Spool copies the files and runs the check on them. If it passes
+   already, there is nothing to pay for. If the check itself breaks, the job stops.
+2. **Choose.** Who may not do the job is out: wrong files, wrong account, no capacity,
+   too little room. Only then does it compare the rest, so a good offer never
+   overrules a rule.
+3. **Reserve.** The units are written down before anything is sent. Two jobs cannot
+   take the same last call.
+4. **Work.** The agent gets the files the job names and returns new text for them.
+   Several may read at once. One writes.
+5. **Check.** Spool puts the text into a fresh copy and runs the check there. What the
+   agent says about its work does not count.
+6. **Hand over.** You get a patch. Your own files were never touched.
 
-A policy can recommend a single worker, parallel investigation followed by
-one writer, or a handoff to a different model after failure. A recommendation
-carries no execution authority. The runtime checks scope, capacity, context
-and cost again at dispatch. A cheaper or more capable machine outside the
-allowed set is irrelevant.
+If an agent stops on the way, the next one goes on [with what is
+known](all-in.md#what-a-handoff-preserves).
 
-## Five operations
+## Rules it does not bend
 
-| Operation | Contract | What to test |
-| --- | --- | --- |
-| Pool | Describe the eligible resources and exclusions for this mission. | A busy shared account cannot be counted twice. |
-| Spawn | Reserve before sending a scoped request. Bind it to a run and attempt. | Two concurrent requests cannot both take the last slot. |
-| Compact | Pass a bounded brief plus the relevant source to the next worker. | Preserve the task and file boundaries, even for long Unicode input. |
-| Checkpoint | Persist completed outputs and outstanding attempts locally. | After interruption, reuse finished work and stop on uncertain effects. |
-| Trace | Record topology edges, resource choices, usage and verification. | A reader can reconstruct the decision without the source or transcript. |
+- **An unknown end stays reserved.** When a connection breaks, the agent may still
+  work and the account may still pay. Doing it again could cost twice.
+- **An account counts once**, however many workers or computers use it.
+- **A missing reading is no capacity.** Spool does not guess what is left.
+- **Text from outside is data.** An answer, a web page or a message cannot name a
+  command, add a file or raise a budget.
+- **Only `ship` merges by itself**, and only what you
+  [set up](improve.md#give-it-full-authority).
 
-## From a change to a better decision
+## What it cannot do for you
 
-1. **Reproduce.** Run a frozen check against the starting files. Record a
-   baseline failure separately from a verifier that cannot run.
-2. **Route.** Filter before ranking. Include a cheap single-worker baseline.
-   Multiple independent reads can overlap. Only one writer proposes a change
-   to a given snapshot at a time.
-3. **Verify.** Reconstruct the proposed files outside the worker process.
-   Run the same check against that exact result. A model's explanation is
-   never an acceptance signal. Keep the candidate separate from the checkout.
-4. **Learn.** Retain failed attempts and their costs. Fit a small, inspectable
-   policy on completed training tasks. Evaluate it against the incumbent on
-   the same unseen problems. Reject missing evidence and regressions.
-5. **Close the loop.** Pin the winning policy for the next mission. Preserve
-   its predecessor and the trial report so operators can reproduce or undo
-   the decision. A change to the evaluator starts a new experiment.
+- A temporary folder is **no sandbox**. Checks and agents run with your rights. For
+  code you do not trust, use a sandbox or another computer.
+- It counts calls. It cannot see your bill or stop a provider from charging.
+- A check proves what it checks, and nothing else.
+- Whoever may add jobs can run programs on this computer and send files to your
+  providers. People who may not see the same things need separate user accounts and
+  separate pools.
+- `.spool` holds source code, questions and answers. Keep it private and out of
+  version control.
 
-## Decisions inherited from the Ashlr projects
+## Is it getting better?
 
-| Project | What carries over |
-| --- | --- |
-| [Phantom](https://github.com/AshlrAI/phantom) | Capability filtering before ranking, shared capacity, durable claims, independent receipts and held-out comparisons. |
-| [Ashlr AO](https://github.com/AshlrAI/ashlr-ao) | Multiple coding tools can participate in the same workflow. An agent can drive the workflow without opening a dashboard. |
-| [Locus](https://github.com/AshlrAI/locus) | The operator pins identity and scope outside worker-controlled content. |
-| [Stack](https://github.com/AshlrAI/ashlr-stack) | Keep provider-specific setup behind small, independently testable adapters. |
+The measure is work that passed its check for the same units. Not nicer text, and not
+a check that passes on unchanged files. [`spool
+experiment`](protocol.md#compare-ways-of-working) compares two ways of working like
+this:
 
-These are design influences. Each project can ship independently. A fresh
-checkout should demonstrate the complete feedback loop without another
-Ashlr installation or a paid account.
+- Both get the same jobs, files, budget and check. Every call counts, also the failed
+  ones.
+- Some jobs are there to choose with. The comparison runs on others, which nobody has
+  seen. Variants of one job belong in the same part.
+- The new way has to solve more, or as much for fewer units, and lose nothing that was
+  solved before. A tie changes nothing.
 
-## What would falsify the design?
+A win on examples that everyone can read shows that the machinery works. It says
+nothing about new problems. For a claim about a model, say beforehand how many jobs
+you will run and which difference would matter, mix the order and repeat it.
 
-If the single-worker control solves just as many unseen tasks at lower cost,
-keep it. If a larger context only moves time into summarization, drop the
-extra step. If a policy needs raw customer traces to improve on a public
-benchmark, the public experiment has failed. If an interrupted run can
-silently bill twice, stop scaling until recovery is reliable.
-
-See [the experiment protocol](evaluation.md) for what counts as evidence.
+A small model can [learn to choose](../training/README.md) from such results. It can
+only name an action you allowed, and the rules above still hold.

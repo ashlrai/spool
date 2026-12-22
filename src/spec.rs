@@ -525,6 +525,10 @@ pub struct Request<'a> {
     pub writable: &'a [String],
     pub briefs: &'a [String],
     pub feedback: &'a str,
+    /// Spool ends the call then. A worker that stops earlier can still say how
+    /// it went.
+    #[schemars(range(min = 1, max = 3600000))]
+    pub timeout_ms: u64,
 }
 
 impl<'a> Request<'a> {
@@ -543,6 +547,7 @@ impl<'a> Request<'a> {
             writable: if role == "writer" { &m.writable } else { &[] },
             briefs,
             feedback,
+            timeout_ms: m.timeout_ms,
         }
     }
 }

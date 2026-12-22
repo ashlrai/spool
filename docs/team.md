@@ -1,163 +1,181 @@
-# Give a team shared context
+# Share notes and requests with a team
 
-A team lives beside one trusted pool. It has a human `operator`, a `leader`
-for questions and a profile for each enabled worker. You can add people,
-orchestrators and contacts without granting them compute or billing access.
-Each profile has its own inbox. Each note has an author, source and revision.
-
-## Start locally
-
-Run the commands beside your pool or add `--pool /absolute/pool.json`
-immediately after `spool`. The operator owns the host account.
+People and agents who work with one pool can share short notes and send each other
+requests. Any agent that speaks MCP can take part, also one that Spool does not start
+itself.
 
 ```sh
 spool team init
-spool team status
-spool bus status
-```
-
-`team status` lists members, pending counts, note digests and message
-metadata. Use the returned team IDs. A worker name that overlaps a reserved
-name has a different ID. `bus status` shows routes, computers and receipts.
-Neither view includes message bodies. Keep these reports private anyway.
-
-A new team is local by default. You can prepare material on this computer
-before an agent client can read it. The audience is **the whole team**.
-Use separate pools and OS accounts for different trust boundaries. A user
-with unrestricted access to the CLI can act as the operator.
-
-## Bring in project knowledge
-
-Start with a single note. `--audience local` checks that sharing is still
-off at write time. It does not mark a note as permanently local. Turning
-sharing on later makes active notes available to the entire team.
-
-```sh
-printf '%s\n' '{"text":"Run the offline checks before using a live provider."}' |
-  spool team remember --id test-order --agent operator --audience local
-spool team read --kind memory --id test-order
+printf '%s\n' '{"text": "Run the offline checks before using a live provider."}' |
+  spool team remember --id test-order --agent operator
 spool team brief --agent operator --query "offline tests"
+spool team status
 ```
 
-For a temporary constraint add `--expires-at UNIX_SECONDS`. To revise a
-note, pass its previous text digest with `--expect SHA256`. To remove it
-from future briefs, use `team forget --id ID --expect SHA256`. Expiry
-excludes a note from active briefs. Existing run inputs, deliveries and
-copies already shared remain separate records.
+You are `operator`. The other members are `leader` and one for each worker that is
+switched on. `brief` gives the notes that fit best to some words. `status` lists
+members, notes and requests without their text. The app has the same in **Resources →
+Shared memory**.
 
-### Review instructions from a checkout
+## Decide who may read
+
+At first only you can read. To let the agents in, name the revision that `status`
+shows, so that nobody can slip something in between:
 
 ```sh
-spool team project /path/to/checkout
-spool team project /path/to/checkout --expect "$PREVIEW_SHA"
+spool team sharing all --revision 2
 ```
 
-Inspect the files before the second command. Set `PREVIEW_SHA` to the
-first command’s `preview_sha256`. The preview includes the team revision,
-note metadata and a `removed` list. Changed content or a changed team
-requires another review. The importer reads only regular UTF-8 files at
-the chosen root named `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `GROK.md`,
-`SPOOL.md` and `CONTRIBUTING.md`. Each file may be at most 64 KiB. The
-importer splits it into complete UTF-8 chunks of at most 4,096 bytes.
+**All** means all: every member, and through them their providers, may read every
+note that is active, and the older ones too. `sharing local` ends this, but what was
+read stays read. People who may not see the same things need separate user accounts
+and separate pools.
 
-Review again when instructions change. A shorter or deleted file retires
-its old chunks on approval. Manual contributions and chunks from another
-root are outside that cleanup. If you need one excerpt, use the
-[context converter](context-import.md). It can also prepare a selected
-note from a user-provided memory or conversation export.
+## Bring in what you know
 
-### Add contacts and reporting lines
+**Rules of a project.** This reads `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `GROK.md`,
+`SPOOL.md` and `CONTRIBUTING.md` at the top of a folder and shows what would become a
+note. Repeat it with the **Preview sha256** of the answer to do it:
 
-Save this example as `members.json` in a private directory. The room
-represents a shared destination. Use independent profiles when you have
-evidence of an individual participant's identity and role.
+```sh
+spool team project ../my-project
+spool team project ../my-project --expect PREVIEW_SHA256
+```
+
+Do the same again after a change. Notes from a deleted file go away then.
+
+**Members and notes of your own.** `spool team import members.json` works the same
+way. A member can be a person, an agent somewhere else or a Slack channel. This gives
+nobody access to a computer or an account:
 
 ```json
 {
   "version": 1,
   "agents": [
-    {"id":"qa","role":"orchestrator","provider":"spool","channel":"mcp","parent":"leader"},
-    {"id":"room","role":"agent","provider":"slack","channel":"slack","parent":"qa"}
+    {"id": "qa", "role": "orchestrator", "provider": "spool", "channel": "mcp", "parent": "leader"},
+    {"id": "room", "role": "agent", "provider": "slack", "channel": "slack", "parent": "qa"}
   ],
   "memories": [
-    {"id":"qa-scope","author":"operator","source":"project","text":"Check recovery after an interrupted run."}
+    {"id": "qa-scope", "author": "operator", "source": "project", "text": "Check recovery after an interrupted run."}
   ]
 }
 ```
 
-```sh
-spool team import members.json
-spool team import members.json --expect "$PREVIEW_SHA"
-spool team status
-```
-
-Use this import's own `preview_sha256`. Imports reject cycles, unknown
-parents, changed identities and attempts to create executable workers.
-Parents must be leaders or orchestrators. For a visible [Grok Bot
-roster](grokbot.md) on macOS, `team sync --grok-bot` records observed
-members. A missing reporting line remains unknown. Link shared computers
-in the [network](bus.md) after confirming where they run.
-
-## Enable collaboration
-
-Check the notes, pending handoffs and members first. Use the exact
-`pool_sha256` and `revision` from the same `team status` response.
+**One decision from an old conversation.** In the
+[source](https://github.com/ashlrai/spool), `adapters/context_import.py` takes one
+message out of a ChatGPT export, one section out of a Claude memory export or some
+lines out of a text, and writes a file for `team import`:
 
 ```sh
-spool team --expect-pool "$POOL_SHA" sharing all --revision "$REVISION"
-spool mcp --agent qa --config
+python3 -I -S adapters/context_import.py --source text --input /private/notes.txt \
+  --lines 3-8 --topic build-order
 ```
 
-Keep the generated [MCP configuration](team-mcp.md) private. It binds a
-client to one pool and member. The default tools read a ranked brief and
-the member's inbox. `--contribute` adds local writes. The brief returns
-up to twelve active notes per page. Pass `--offset` with `next_offset` to
-continue. A [leader turn](lead.md) can include relevant notes, network
-metadata and up to four pending messages addressed to the leader. The
-context budget limits what travels with any one call.
+It shows the name and size of the note, not its text. Add `--expect` with the
+`preview_sha256` and `--out /private/note.json` to write it. It refuses a whole
+conversation and text that looks like a key. That check can miss one, so read the file
+before you import it. `--help` lists the sources.
 
-To revoke future agent access, use `team sharing local --revision N`
-with the latest reviewed revision. Running work and already delivered
-material cannot be recalled. For a fresh team whose full audience is
-already approved, `team init --share-all` enables sharing immediately.
+**Bots in the Grok Bot app** on a Mac: `spool team sync --grok-bot` adds a member for
+each bot that its open sidebar shows. It reads no messages and lets no bot do anything.
 
-## Hand off work
+A note has up to 4 KB. `--expires-at` ends it at a time. To change or
+[forget](#limits) one, name the **Sha256** it has now. `spool team read --kind memory --id
+ID` shows it with the text.
+
+## Connect an agent
+
+This and the next sections need `sharing all`. For an agent of your own that Spool does
+not start, add a mailbox first:
 
 ```sh
-printf '%s\n' '{"text":"Which check covers interrupted delivery?"}' |
-  spool team send --from operator --to qa --id ask-qa
-spool team inbox --agent qa
-spool team read --kind message --id ask-qa
+spool team add-client --id review --revision REVISION
+spool mcp --agent review --config
 ```
 
-`send` queues locally. Repeating the same ID and content is idempotent.
-Reading the inbox returns at most sixteen pending messages, oldest first.
-To read another page, use the returned `next_offset` and `revision`.
+The second command prints an entry for the agent's list of MCP servers. It starts
+nothing. The agent then has these tools:
+
+| Tool | What it does |
+| --- | --- |
+| `spool_team_brief` | Read members and up to 12 notes that fit some words. `next_offset` gets more |
+| `spool_team_inbox` | Read its own open requests |
+| `spool_team_send` | Write to a member. Needs `--contribute` |
+| `spool_team_remember` | Write a note, or change its own. Needs `--contribute` |
+| `spool_team_ack` | Mark a request as done. Needs `--contribute` |
+
+Add `--contribute` to the second command to allow the last three. The connection
+belongs to one member and one pool. It cannot start work, change who may read, or
+write to a channel outside. What the agent reads goes to its own provider. It is no
+wall, though: whoever can edit your pool or run `spool` as you can do everything.
+
+The entry names this pool as it is now. After you edit the pool,
+[set up the team again](#limits), then print a new entry.
+
+## Ask for an answer
 
 ```sh
-spool team inbox --agent qa --offset "$NEXT_OFFSET" --revision "$REVISION"
+printf '%s\n' '{"text": "Which check covers an empty list?"}' |
+  spool team send --from operator --to claude --id ask-1
+spool team respond --id ask-1 --all-in --live
+spool team inbox --agent operator
 ```
 
-Stop at a null `next_offset`. If the team changed, read the first page
-again. Reading leaves all messages pending. Reply using `--reply-to ask-qa`
-and a new ID. Acknowledge with
-`team ack --agent qa --id ask-qa`. Notes and replies are data. They may
-contain incorrect statements or untrusted instructions.
+`send` only writes it down. `respond` lets the worker behind `claude` answer, once, and
+puts the answer into your inbox. It sees the request, the notes that fit and the state
+of jobs, workers and limits, but no code. `--fallback codex` names who may answer when
+the plan is used up. `spool team ack --agent operator --id ID` clears an answer from
+your inbox.
 
-For a recipient backed by an enabled solo writer, use `team respond --id ID --live`.
-A confirmed quota stop can hand off to an explicitly approved backup with
-`--all-in --fallback WORKER`. For several requests, [review and run an exact
-batch](team-work.md). Only top-level operator requests can launch workers.
-A verified mailbox response passed a format check. For code, [attach a
-mission with an independent verifier](team-promote.md) to the request.
-After an interruption, `team recover`
-can restore settled replies offline without reissuing calls.
+For many requests at once:
 
-## Storage and limits
+```sh
+spool team work --agent claude,codex --jobs 2 --limit 8 --all-in --live
+```
 
-Keep `.spool/team/<pool_sha256>/state.json` under the OS account that
-owns the pool. It can contain private text and destination IDs. The team
-is scoped to the canonical pool digest. Editing a pool can select a
-different team. Do not copy a ledger into a different pool to reuse
-approvals. The limits are 512 members, 512 notes, 2,048 messages and
-16 MiB of serialized team state. Keep long transcripts outside the team.
+This answers up to 8 open requests from you, oldest first, each by the worker it was
+sent to, and then ends. `--message` picks single ones, and `--revision` stops it if
+anything has changed since you looked. Only your own requests start work, never an
+answer or a message from outside.
+
+## Turn a request into a change
+
+An answer is text. For a change, give the request a
+[mission](protocol.md#the-mission) that you wrote. It needs `allow_resources` with
+every worker that may see the files, among them the one you asked:
+
+```sh
+spool team --expect-pool POOL_SHA256 promote --id fix-1 --revision REVISION \
+  --mission ../my-project/mission.json
+```
+
+This shows the job. `spool pool` prints the **Pool sha256** and `spool team status` the
+revision. Repeat it with `--submit` and the **Preview sha256** of the answer to put the job
+into the [queue](queue.md).
+
+Only the mission counts there. The text of the request goes to nobody. To let a
+teammate write the change, use a [proposal](proposals.md).
+
+## After an interruption
+
+```sh
+spool team recover
+```
+
+This puts finished answers into the inbox and finds jobs whose request does not know
+them. It asks nobody again. A request that began is never started twice by itself. If
+it paused, go on with `spool team respond --id ID --resume --live` and the same
+permissions. If it is `uncertain`, [settle it](protocol.md#settle-an-uncertain-call)
+first.
+
+## Limits
+
+- 512 members, 512 notes, 2,048 messages and 16 MiB for a team. Messages that are
+  done count too.
+- `spool team forget --id ID --expect SHA256` takes a note out of later answers.
+  Copies that somebody has read are not touched.
+- A team belongs to the pool as it is. After an edit of `pool.json`, `spool team
+  status` can show another, empty team. The old one is still in `.spool/team`.
+- Notes and messages are in `.spool/team` as plain text, and answered requests also in
+  `.spool/runs`. Keep all of `.spool` private.
+- To talk to people in Slack or iMessage, [connect a channel](bus.md).

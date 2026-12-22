@@ -45,7 +45,10 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     let pool = ["--pool", pool.to_str().unwrap()];
     let with = |args: &[&'static str]| [&pool[..], args].concat();
     let (_, shown) = run(true, &with(&["pool"]));
-    assert!(shown.starts_with("Default  solo\n\nActions\n"), "{shown}");
+    assert!(
+        shown.starts_with("Default      solo\nPool sha256  "),
+        "{shown}"
+    );
     let (_, shown) = run(true, &with(&["status"]));
     assert!(shown.starts_with("Spool"), "{shown}");
     let (_, shown) = run(true, &with(&["activity"]));
@@ -58,7 +61,16 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     let (_, shown) = run(true, &with(&["patch", "gone.json", "--id", "next"]));
     assert!(shown.starts_with("spool: cannot find gone.json"), "{shown}");
 
+    let (_, shown) = run(true, &["community", "list"]);
+    assert!(shown.contains("\nalias-1 "), "{shown}");
+
     let json = |shown: &str| serde_json::from_str::<Value>(shown).unwrap();
+    // These two go into a file as they are.
+    let (_, shown) = run(true, &["schema", "pool"]);
+    assert_eq!(json(&shown)["title"], "Pool");
+    run(false, &with(&["team", "init", "--share-all"]));
+    let (_, shown) = run(true, &with(&["mcp", "--agent", "quick", "--config"]));
+    assert!(json(&shown)["mcpServers"].is_object(), "{shown}");
     let (_, piped) = run(false, &with(&["pool"]));
     let (_, forced) = run(true, &with(&["pool", "--json"]));
     assert_eq!(json(&piped)["default"], "solo");

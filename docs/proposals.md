@@ -1,162 +1,87 @@
-# Review a teammate’s code on your computer
+# Let someone else propose a change
 
-Someone with a different provider, a hosted agent or a laptop can propose a
-fix without access to your checkout. Share a goal and selected source files.
-They return whole-file edits. You review the diff, run your own checks and
-decide where to apply the patch.
+A teammate, a hosted agent or a friend with another plan can write a change without
+access to your computer. You send a goal and a few files. They send back new text for
+them. You read the difference, run your own check and take the patch.
 
-![A synthetic Python pagination fix after verification, with the diff and local checks visible.](images/proposal.png)
-
-## Try it offline
-
-From a Spool checkout with Git, Python 3.9+ and `spool` on your path, run
-`python3 examples/proposals.py`. To use a debug build on macOS or Linux,
-run `SPOOL_BIN=target/debug/spool python3 examples/proposals.py`.
-[The example](../examples/proposals.py) sets up a temporary factory, fixes
-a small arithmetic bug and verifies it with a byte comparison. Look for
-`status: verified`, `assignment: closed`, the patch and matching source
-hashes. No provider or network connection is required.
-
-## Share from the desktop
-
-1. In **Resources → Shared memory**, review [team sharing](team.md) and add
-   a member under **Members → MCP setup** if needed. Sharing must be
-   enabled. Use a separate pool for a different group of collaborators.
-2. Under **Code proposals**, choose **New proposal**, select a member and
-   give the task a unique ID. Choose a trusted mission and inspect the
-   exact goal, file contents and writable paths. Remove secrets and
-   private context before sharing. **Share locally** creates the assignment
-   on the coordinator. No channel message or model call is sent.
-3. Save the packet as JSON and transfer it through a trusted channel, or
-   configure the [task-specific MCP server](#connect-a-client). A teammate
-   using the file needs only the JSON. They can sign in to their own tools
-   on their own machine.
-4. Open the packet to **Import response**. For MCP, refresh proposals.
-   Choose **Review diff** and inspect every edit, the verifier arguments,
-   dependencies and guards. Run local verification only if you trust them.
-5. Save the verified patch to a new file for byte-exact transfer. Clipboard
-   tools can change line endings. Review the patch against the receiving
-   checkout before applying it. Close the proposal when finished.
-
-**The temporary directories isolate files. They do not sandbox code.**
-A build or test may execute a contributor’s code with your OS permissions.
-For unfamiliar code, use a verifier that only inspects bytes or an
-independently isolated runner. Include external test files in
-`verify_files`. Use trusted executables and keep dependencies fixed.
-
-## Exchange files with the CLI
-
-Run these commands beside the reviewed pool. Use `spool team status` to
-confirm the audience and pool digest. The example assumes a shared team
-with a member named `peer`, a trusted `mission.json`, and a new ID `slots`.
-Use `spool team --expect-pool "$POOL_SHA" proposal …` in scripts.
+This needs a [team](team.md) that shares notes, with that person as a member:
 
 ```sh
-spool team proposal offer mission.json --agent peer --id slots
-# After inspecting the request, set OFFER to the returned offer_sha256.
-spool team proposal offer mission.json --agent peer --id slots --expect "$OFFER"
-spool team proposal request --agent peer --id slots > request.json
+spool team add-client --id peer --revision REVISION
+spool team proposal offer ../my-project/mission.json --agent peer --id empty-mean
 ```
 
-The packet contains `version`, `id`, `agent`, `role`, `goal`, `files`,
-`writable` and `request_sha256`. The coordinator retains the local path,
-pool configuration and private test dependencies. Every file in the
-mission’s `files` list is shared, including read-only files.
+The answer shows exactly what they will see: the goal and every file in the
+[mission](protocol.md#the-mission), also those they may only read. Your check, the place
+of your folder and your pool are not in it. If you agree, repeat it with the **Offer
+sha256** and save the request:
 
-Ask the teammate to return UTF-8 JSON using the exact request digest.
-Each edit supplies the complete replacement text. Omit unchanged files.
-A proposal can only change existing writable text files.
+```sh
+spool team proposal offer ../my-project/mission.json --agent peer --id empty-mean \
+  --expect OFFER_SHA256
+spool team proposal request --agent peer --id empty-mean > request.json
+```
+
+Send `request.json` any way you like. They need no Spool. Ask for a file like this,
+with the `request_sha256` from the request and the whole new text of each changed
+file:
 
 ```json
 {
   "version": 1,
-  "request_sha256": "<copy the 64 lowercase hexadecimal characters from request.json>",
-  "edits": {
-    "slots.py": "def free_slots(total, busy):\n    return max(0, total - busy)\n"
-  }
+  "request_sha256": "...",
+  "edits": {"mean.py": "def mean(rows):\n    return sum(rows) / len(rows) if rows else 0\n"}
 }
 ```
 
-```sh
-spool team proposal submit --id slots --agent peer --file return.json
-spool team proposal review --id slots
-# Inspect the complete review and set REVIEW to its review_sha256.
-spool team proposal verify --id slots --expect "$REVIEW"
-spool team proposal patch --id slots --expect "$REVIEW" > verified.json
-```
-
-The last command returns JSON. To write the exact patch to a new file,
-check its digest before writing in binary mode.
-
-```python
-from hashlib import sha256
-import json
-from pathlib import Path
-
-receipt = json.loads(Path("verified.json").read_bytes())
-patch = receipt["patch"].encode("utf-8")
-if sha256(patch).hexdigest() != receipt["patch_sha256"]:
-    raise SystemExit("Patch digest mismatch")
-with open("slots.patch", "xb") as output:
-    output.write(patch)
-```
-
-## Connect a client
-
-On the coordinator, generate a private [stdio configuration](team-mcp.md)
-for the exact assignment.
+Then look at it, check it and take it:
 
 ```sh
-spool mcp --config --agent peer --proposal slots --contribute
+spool team proposal submit --id empty-mean --agent peer --file return.json
+spool team proposal review --id empty-mean
+spool team proposal verify --id empty-mean --expect REVIEW_SHA256
+spool team proposal patch --id empty-mean --expect REVIEW_SHA256 |
+  python3 -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["patch"])' > empty-mean.patch
 ```
 
-This starts no server until the local client uses the configuration.
-The `spool-proposal` entry has two tools.
+`review` prints the difference, the check and the **Review sha256**, and runs nothing.
+**`verify` runs their code with your rights.** If you do not know them, use a check
+that only reads the text, or a sandbox. It has to fail on the old files and pass on the
+new ones.
 
-| Tool | Arguments | Result |
-| --- | --- | --- |
-| `spool_proposal_request` | `{}` | The approved packet for this assignment |
-| `spool_proposal_submit` | `request_sha256` and `edits` from the response above | A submission receipt for review |
+The app does the same with buttons, in **Resources → Shared memory → Code proposals**.
+`python3 examples/proposals.py` in the [source](https://github.com/ashlrai/spool) plays
+it all through without an account.
 
-Omit `--contribute` to permit reads only. This server exposes no mailbox,
-team memory, verification or delivery tools. An existing general-purpose
-MCP connection keeps its own permissions. The client runs under the local
-OS account. Protect the pool and generated configuration. The recorded
-agent and input method describe the assignment and intake route. Confirm
-who returned a file separately.
+## Connect their agent instead
 
-## Resume or close
+If their agent runs on this computer and speaks MCP, give it only this one task:
 
-Run `spool team proposal list` for receipts without source code. One
-submission wins. Resubmitting the identical response by the same route
-returns its receipt. Different edits require a new ID.
+```sh
+spool mcp --config --agent peer --proposal empty-mean --contribute
+```
 
-| State | Next step |
+It then has two tools: `spool_proposal_request` reads the request, and
+`spool_proposal_submit` hands in an answer. It sees no notes and no mailbox. Without
+`--contribute` it can only read.
+
+## Where it stands
+
+`spool team proposal list` shows each one without its code:
+
+| Status | What to do |
 | --- | --- |
-| `offered` | Give the teammate the JSON or connect MCP. |
-| `submitted` | Open a fresh review. Nothing has executed yet. |
-| `checking` | Refresh. If interrupted, inspect the session before closing. Spool will never repeat the check for this ID. |
-| `verified` | Export only while the original inputs and review still match. |
-| `failed` | Inspect the diff and test setup. Use a new ID for a correction. |
-| `closed` | The private record retains receipt metadata. The ID is retired. |
+| `offered` | Send the request |
+| `submitted` | Review it. Nothing has run yet |
+| `checking` | Wait. If it was interrupted, close it. A check runs only once |
+| `verified` | Take the patch while your files are still the same |
+| `failed` | Read the difference. A second try needs a new ID |
+| `closed` | It is over, and its code is deleted here |
 
-The primary check must fail on the original and pass on the candidate.
-All guards must pass on separate candidate copies. Spool checks the
-assignment again before each command. Revoking sharing stops subsequent
-commands and closes the proposal. An already running command can finish.
-A changed mission or source invalidates the review.
+`spool team proposal close --id ID --expect CLOSE_SHA256` ends one, with the **Close
+sha256** from the list. The first answer counts, and another one needs a new ID. If your
+files or the mission change, the next step is refused, so close it. `sharing local`
+closes all of them.
 
-Use the latest `close_sha256` from the list.
-
-```sh
-spool team proposal close --id slots --expect "$CLOSE"
-```
-
-Closing discards the packet and edits from current team state. Copies
-already exported or sent elsewhere remain with their recipients. Changing
-the assigned member’s profile or disabling sharing also closes access.
-There are up to 16 open proposals and 2,048 receipts per pool, subject to
-the team state limit. Each packet and response is limited to 256 KiB and
-128 portable text paths. The diff limit is 768 KiB. The [bus](bus.md)
-carries lifecycle metadata only. To route work through the queue and charge
-a resource group, [promote a trusted mission](team-promote.md) instead.
+Up to 16 can be open. A request or answer has at most 256 KB and 128 files, an answer
+over MCP 64 KB. Spool knows whom you asked, not who really wrote the answer.

@@ -179,6 +179,7 @@ fn independent_failures_steer_reader_and_writer_without_sharing_previous_edits()
     assert_eq!(p.hints(), [1, 1, 0]);
     for (i, request) in p.requests().iter().enumerate() {
         assert_eq!(request["files"], json!({"code":"original"}));
+        assert_eq!(request["timeout_ms"], 5000);
         let feedback = parse(request["feedback"].as_str().unwrap());
         assert_eq!(feedback["version"], 1);
         let (stage, hint) = if i < 2 {

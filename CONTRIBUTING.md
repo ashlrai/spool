@@ -7,7 +7,7 @@ installed, these commands run one local worker and reproduce its result.
 No account, Python installation, Git checkout or network access is needed.
 
 ```sh
-spool community list --table
+spool community list
 spool community demo --out case.json
 spool community check case.json
 ```
@@ -18,14 +18,15 @@ workers A and B. Look for the condition that changed the allocation.
 or use a local model or subscription, then submit a one-line change to
 [`cases.json`](examples/community/cases.json). Only four integers go into
 the repository. The export omits your pool, machine names and conversations.
+If the list shows none open, [take an issue](AGENTS.md#take-a-job) instead.
 
 For your own project, [start a factory](examples/community/README.md#start-your-own-factory)
 with an approved pool, a failing check and a budget. You can use Spool
 without contributing to this repository.
 
-For a larger contribution, [connect your coding assistant](docs/agents.md),
-[set up the desktop app](desktop/README.md) or [add a worker](docs/protocol.md).
-The [team guide](docs/team.md) covers local handoffs with no external calls.
+For a larger contribution, [connect your coding assistant](docs/assistants.md),
+[set up the desktop app](desktop/README.md) or
+[add a worker](docs/protocol.md#write-a-worker).
 
 ## Propose a new task
 
@@ -36,43 +37,31 @@ credentials, transcripts and generated checkpoints.
 
 ## Verify a change
 
-Use Rust 1.89+ for the CLI or 1.92+ for desktop. Install rustfmt and
-Clippy, Python 3.11+ for release checks,
-Node.js 22.13+ and Git. The provider adapters support Python 3.9+. See the
-[Windows notes](docs/windows.md) for the native PowerShell test selection. Run the [CI checks](.github/workflows/ci.yml) from
-the repository root. Build the CLI before running the adapter tests so
-they can exercise the controller. If you fetched the optional [training
-weights](training/README.md), activate their environment first with
-`source training/.venv/bin/activate`. Without the weights the model fitting
-test skips automatically.
+You need Git, Python 3.11, Node.js 22.13 and Rust 1.92 with rustfmt and Clippy,
+or newer. For the tests of the app, run `npm ci` and
+`npx playwright install chromium` once in `desktop/`.
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --all-targets --locked -- -D warnings
 cargo build --locked
-cargo test --locked
-python3 -I -S -O tests/platform_smoke.py target/debug/spool
-python3 -I -S -O -m unittest discover -s release -v
-python3 -m unittest discover -s bench -v
-SPOOL_BIN=target/debug/spool python3 -m unittest discover -s adapters -v
-node --test adapters/browser/*.test.js adapters/claude-usage/read.test.mjs
-node --experimental-strip-types --test desktop/src/brands/catalog.test.mjs
-python3 -m unittest discover -s training -v
-python3 -m unittest discover -s examples/cycle-repair -v
-python3 -m unittest discover -s examples/discover -v
-target/debug/spool up target/first-run --live
+./target/debug/spool check
 ```
 
-The last command probes the bundled offline workers and needs a fresh
-directory on every run. CI also exercises the [retry](examples/cycle-repair/README.md)
-and [queue](docs/queue.md) examples.
-For an optional OpenSSH integration test, run `uv run --script tests/ssh_loopback.py`.
-It uses ephemeral local hosts, generated test identities and the bundled demo readers.
+This runs every check in [`checks.json`](checks.json) that your change can
+affect, several at once, and remembers what passed. `--list` shows what would
+run and `--only ID` runs one. A pull request runs the same checks on Linux, except
+`app`, which needs a Mac, some of them on macOS, and
+[`tests/windows.py`](tests/windows.py) on Windows.
 
-When adding a test, fixture or checker, list it in `authorityFiles` in
-[`ashlr.verify.json`](ashlr.verify.json). Keep the manifest's test commands
-and the CI suites in sync. For schema changes, compare the published bounds
-with runtime validation and run `cargo test --locked --test schema`.
+Some tests are left out, because they need a download: training with the
+[weights](training/README.md), SSH between real servers with
+`uv run --script tests/ssh_loopback.py` and `tests/fleet_loopback.py`, and the
+browser extension in Chrome for Testing with `tests/chromium_bridge.py`.
+
+A new behavior needs a test that fails without it. Tests use no network, no real
+account and nothing outside a temporary folder. If a new check is not covered by
+a group in `checks.json`, add one. List new tests and fixtures in
+`authorityFiles` in [`ashlr.verify.json`](ashlr.verify.json) as well. These are
+the files that decide whether a change is right.
 
 ## Where to change things
 

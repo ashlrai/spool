@@ -1540,7 +1540,7 @@ def options():
         help="let Claude Code, Codex or Grok use its own tools in a private, sandboxed copy of this Git repository",
     )
     parser.add_argument("--at", default="HEAD", metavar="COMMIT", help="with --project, the commit or branch to copy")
-    parser.add_argument("--timeout", type=int, default=90, help="seconds, 1 to 3600")
+    parser.add_argument("--timeout", type=int, default=3600, help="seconds, 1 to 3600, never longer than the job allows")
     parser.add_argument("--max-tokens", type=int, help="HTTP output token cap, default 4096")
     args = parser.parse_args()
     if args.devin_home_workspace:
@@ -1781,6 +1781,9 @@ def dispatch(args, terminal):
     require(len(raw) <= LIMIT, "request too large")
     request = decode(raw.decode())
     task = task_text(request)
+    # Stop before the job's own limit, or Spool has to and nobody knows how the call went.
+    args.timeout = min(args.timeout, max(1, request.get("timeout_ms", 4_000_000) * 9 // 10_000))
+    alarm(args.timeout)
     if WINDOWS:
         args.timeout -= time.monotonic() - started
         if args.timeout <= 0:

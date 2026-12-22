@@ -478,7 +478,7 @@ fn only_an_explicit_solo_action_can_drop_the_last_review() {
         f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
         f.pool["actions"]["next"]["writer"] = json!(successor);
         // The approved hint fits, but another complete review does not.
-        f.pool["resources"][successor]["context_bytes"] = json!(200);
+        f.pool["resources"][successor]["context_bytes"] = json!(218);
         fs::write(f.dir.path().join(successor), "solo").unwrap();
         let out = f.run(0);
         assert_eq!(out["status"], "verified");
@@ -518,7 +518,7 @@ fn oversized_feedback_skips_unusable_team_before_spending_or_waiting() {
     for (narrow, backup) in [("review", true), ("primary", true), ("primary", false)] {
         let mut f = Fixture::new();
         // Initial empty-feedback planning fits. The approved hint does not.
-        f.pool["resources"][narrow]["context_bytes"] = json!(140);
+        f.pool["resources"][narrow]["context_bytes"] = json!(158);
         f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
         if backup {
             fs::write(f.dir.path().join("backup"), "solo").unwrap();
@@ -527,7 +527,7 @@ fn oversized_feedback_skips_unusable_team_before_spending_or_waiting() {
             assert_eq!(out["status"], "verified");
             assert_eq!(f.calls(), "backup\n");
         } else {
-            f.pool["resources"]["backup"]["context_bytes"] = json!(140);
+            f.pool["resources"]["backup"]["context_bytes"] = json!(158);
             let out = f.run(1);
             assert_eq!(out["status"], "failed");
             assert_eq!(out["units"], 0);

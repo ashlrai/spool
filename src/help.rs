@@ -351,7 +351,7 @@ spool team import members.json
 spool team sharing local --revision 1
 spool team add-client --id desk --revision 1
 spool team sync --grok-bot
-spool team promote --id ask --mission mission.json --revision 1
+spool team --expect-pool=DIGEST promote --id ask --mission mission.json --revision 1
 spool team proposal offer mission.json --agent desk --id slots
 spool team proposal list
 spool team proposal review --id slots
@@ -448,13 +448,13 @@ spool bus --expect-pool=DIGEST preview --id ask
 echo '{"transport":"slack","workspace":"T000","target":"C000"}' | spool bus bind --agent room
 spool bus device --agent room --hosted linux
 spool bus share --owner room --agent codex
-spool bus relay --source MESSAGE --agent desk
+spool bus --expect-pool=DIGEST relay --source MESSAGE --agent desk
 spool bus claim --id ask --expect DIGEST
 spool bus pending --id ask
 spool bus deliver --id ask --expect DIGEST < receipt.json
 spool bus thread --id ask
 spool bus receive --id ask --expect DIGEST < reply.json
-spool bus receive-page --id ask --expect DIGEST < page.json
+spool bus --expect-pool=DIGEST receive-page --id ask --expect DIGEST < page.json
 spool bus --expect-pool=DIGEST slack --id=ask check
 spool bus --expect-pool=DIGEST slack --id=ask replies
 spool bus --expect-pool=DIGEST slack --id=ask post --sender SENDER --expect DIGEST

@@ -835,6 +835,14 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        // These go into a file as they are.
+        Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
+        Some(Command::Community {
+            command: community::Command::List { table },
+        }) => {
+            *table |= person;
+            None
+        }
         _ => None,
     };
     let text = text.or(person.then_some(show::text));
