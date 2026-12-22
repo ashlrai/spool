@@ -1191,6 +1191,74 @@ fn recovering_interrupted_mail_commit_does_not_replay_work_or_treat_changed_proo
 }
 
 #[test]
+fn a_verified_reply_waits_for_another_process_to_release_the_mailbox() {
+    use std::{thread, time::Duration};
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("busy", "operator", "primary", None, "A busy mailbox.");
+    let code = r#"for _ in range(1000):
+    if (root/'release').exists():
+        break
+    time.sleep(0.01)
+if mode == 'stop':"#;
+    f.write(
+        "PRIVATE_COMMAND.py",
+        &WORKER.replace("if mode == 'stop':", code),
+    );
+    let wait = |ready: &dyn Fn() -> bool| {
+        for _ in 0..1000 {
+            if ready() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("worker made no progress");
+    };
+    let root = f.dir.path();
+    thread::scope(|s| {
+        let args = ["team", "respond", "--id", "busy", "--live", "--all-in"];
+        let f = &f;
+        let turn = s.spawn(move || f.cli(&args, "", 0));
+        wait(&|| root.join("primary.input").exists());
+        // Hold every free lock beside the mailbox, as another process would.
+        let mut held = Vec::new();
+        let mut dirs = vec![root.join(".spool/team")];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_none_or(|e| e != "json") {
+                    let file = fs::File::options()
+                        .read(true)
+                        .write(true)
+                        .open(path)
+                        .unwrap();
+                    if file.try_lock().is_ok() {
+                        held.push(file);
+                    }
+                }
+            }
+        }
+        assert!(!held.is_empty());
+        f.write("release", "");
+        wait(&|| {
+            fs::read_dir(root.join(".spool/runs"))
+                .unwrap()
+                .flatten()
+                .any(|run| run.path().join("lead-completion.json").exists())
+        });
+        thread::sleep(Duration::from_millis(500));
+        drop(held);
+        assert_eq!(turn.join().unwrap()["status"], "verified");
+    });
+    let inbox = f.cli(&["team", "inbox", "--agent", "operator"], "", 0);
+    assert_eq!(inbox["total"], 1);
+    assert_eq!(inbox["messages"][0]["reply_to"], "busy");
+    assert_eq!(f.calls().lines().filter(|k| *k == "primary").count(), 1);
+}
+
+#[test]
 fn revoking_sharing_withholds_a_paused_brief_until_authorized_again() {
     let f = Fixture::new();
     f.cli(&["team", "init", "--share-all"], "", 0);
