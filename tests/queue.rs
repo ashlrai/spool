@@ -2446,6 +2446,30 @@ fn a_note_sent_during_a_call_reaches_the_next_agent_and_never_becomes_evidence()
 }
 
 #[test]
+fn a_note_is_refused_when_the_run_ended_before_its_receipt() {
+    let q = Queue::new();
+    q.add("done", &["a"], 0);
+    q.json(&["work"]);
+    q.status("done", "verified", 1);
+    let path = q.root().join(".spool/queue/jobs/done/receipt.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    receipt["status"] = json!("running");
+    receipt["units"] = json!(0);
+    receipt["candidate_sha256"] = Value::Null;
+    fs::write(&path, receipt.to_string()).unwrap();
+    let refused = q.note("done", "PRIVATE_NOTE", 2);
+    let said = refused["error"].as_str().unwrap();
+    assert!(said.contains("no agent would read"), "{said}");
+    let report = q.notes("done");
+    assert_eq!(report["open"], false);
+    assert_eq!(report["notes"], json!([]));
+    // The next shift records the result without another call.
+    q.json(&["work"]);
+    q.status("done", "verified", 1);
+    assert_eq!(q.calls(), "done a\n");
+}
+
+#[test]
 fn a_note_that_misses_the_last_call_is_reported_unread() {
     let q = Queue::new();
     q.add("solo", &["a"], 0);
