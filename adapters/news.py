@@ -49,7 +49,10 @@ SOURCES = {
 ALSO = {"codex": "developers.openai.com"}
 MONTHS = "January February March April May June July August September October November December".split()
 DATE = re.compile(r"\b(" + "|".join(m[:3] for m in MONTHS) + r")[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?,? (20\d\d)\b")
-EARLY = re.compile(r"(?i)(?:^|[^a-z])(?:alpha|beta|nightly|preview|canary|rc)(?:[^a-z]|$)")
+# A pre-release marker counts only inside a version, such as v1.2.0-rc.1.
+EARLY = re.compile(
+    r"(?i)(?:^|[^a-z0-9])v?\d+(?:\.\d+){1,3}[-.](?:alpha|beta|nightly|preview|canary|rc)(?:[^a-z0-9]|$)"
+)
 
 
 def trust():
@@ -84,10 +87,13 @@ def fetch(url):
 
 def plain(text, limit):
     """Visible text only. Instructions can hide in markup or odd characters."""
-    text = re.sub(r"(?is)<!--.*?-->|<(script|style|svg)\b.*?</\1\s*>", " ", text)
-    text = re.sub(r"(?i)<li\b[^>]*>", "\n* ", text)
-    text = re.sub(r"(?i)</?(?:p|div|br|h[1-6]|ul|ol|pre|tr|table)\b[^>]*>", "\n", text)
-    text = html.unescape(re.sub(r"<[^<>]{0,2000}>", "", text))
+    # Decode before stripping, twice, so an encoded tag cannot come back.
+    for _ in range(2):
+        text = html.unescape(text)
+        text = re.sub(r"(?is)<!--.*?-->|<(script|style|svg)\b.*?</\1\s*>", " ", text)
+        text = re.sub(r"(?i)<li\b[^>]*>", "\n* ", text)
+        text = re.sub(r"(?i)</?(?:p|div|br|h[1-6]|ul|ol|pre|tr|table)\b[^>]*>", "\n", text)
+        text = re.sub(r"<[^<>]{0,2000}>", "", text)
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
     text = re.sub(r"\[([^\[\]]{1,300})\]\([^()\s]*(?:\s+\"[^\"]*\")?\)", r"\1", text)
     text = "".join(c for c in text if c == "\n" or unicodedata.category(c)[0] != "C")
@@ -112,13 +118,30 @@ def when(text):
         return None
 
 
+def on_site(source, home, link):
+    """Keep an https link with no login that stays on this publisher's page."""
+    parts = urlsplit(link)
+    base = urlsplit(home)
+    root = base.path.rstrip("/")
+    path = parts.path.rstrip("/")
+    # A prefix is not enough: releases/../evil leaves the publisher's page.
+    under = ".." not in path.split("/") and (path == root or path.startswith(root + "/"))
+    same = parts.hostname == base.hostname and under
+    extra = parts.hostname is not None and parts.hostname == ALSO.get(source)
+    return bool(
+        parts.scheme == "https"
+        and not parts.username
+        and not parts.password
+        and (same or extra)
+        and re.fullmatch(r"[!-~]{1,400}", link)
+    )
+
+
 def entry(source, url, title, at, body, link=None):
     page = SOURCES[source][0]
     # A page may link anywhere. Only its own site is worth offering to a reader.
     link = urljoin(page, link) if link else url
-    parts = urlsplit(link)
-    if (parts.scheme != "https" or parts.hostname not in (urlsplit(page).hostname, ALSO.get(source))
-            or not re.fullmatch(r"[!-~]{1,400}", link)):
+    if not on_site(source, url, link):
         link = url
     title = re.sub(r"\s*\{#[^}]*\}\s*$", "", plain(title, TITLE).replace("\n", " "))
     body = plain(body, TEXT)
@@ -141,7 +164,10 @@ def feed(source, text):
                 return quoted[1] if quoted else html.unescape(value)
         return ""
 
-    for row in re.findall(r"(?is)<(?:entry|item)\b[^>]*>.*?</(?:entry|item)\s*>", text):
+    # Stop at the next entry when a close tag is missing, so one gap cannot swallow it.
+    for row in re.findall(
+        r"(?is)<(?:entry|item)\b[^>]*>.*?(?=</(?:entry|item)\s*>|<(?:entry|item)\b)", text
+    ):
         title = tag(row, "title")
         if "/releases.atom" in SOURCES[source][0] and EARLY.search(title + " " + tag(row, "id")):
             continue
@@ -173,9 +199,11 @@ def sections(kind, text):
                 month = year[0]
                 continue
             title = f"{title}, {month}"
-        start = next((line for line in body.splitlines() if line.strip()), "")
+        start = next((line for line in body.splitlines() if line.strip()), "").strip()
         # Some pages date a group once, others date each entry just below it.
-        dated = when(title) or (when(start) if len(start) < 60 else None)
+        # The line is a date only when it contains nothing else.
+        only = DATE.fullmatch(start) or re.fullmatch(r"20\d\d-\d\d-\d\d(?:[T ].*)?", start)
+        dated = when(title) or (when(start) if only else None)
         date = dated or (date if kind == "heading" else None)
         if kind == "bold" and when(title) and start and len(start) < 80:
             title = start
@@ -193,11 +221,14 @@ def read(source):
     rows, seen, found = [], set(), kind == "feed" and re.search(r"(?i)<(?:entry|item)\b", text)
     for title, at, body, link in (feed(source, text) if kind == "feed" else sections(kind, text)):
         row = entry(source, page, title, at, body, link)
+        # Eight is enough once a dated note is older than two weeks. Never keep more than 64.
+        if len(rows) >= 64 or (
+            len(rows) >= ENTRIES and at is not None and time.time() - at > 14 * 86400
+        ):
+            break
         if row and row["id"] not in seen:
             seen.add(row["id"])
             rows.append(row)
-        if len(rows) == ENTRIES:
-            break
     # A feed can hold only early versions. A page with no entries has moved.
     if not rows and not found:
         raise ValueError()

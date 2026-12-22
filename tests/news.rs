@@ -298,3 +298,94 @@ fn maintenance_pins_the_approved_mission_and_readers() {
     let plain = f.json(&["upkeep", "configure", "--models"])["policy"].clone();
     assert!(plain.get("news").is_none() && plain.get("improve").is_none());
 }
+
+/// The fetch is a shell stand-in, so these checks never open a network connection.
+#[cfg(unix)]
+fn serve_changelog(root: &Path, page: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let shim = root.join("python3");
+    fs::write(&shim, format!("#!/bin/sh\necho '{page}'\n")).unwrap();
+    fs::set_permissions(shim, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+fn check_news(f: &Factory) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["news", "check"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[cfg(unix)]
+fn saved_news(f: &Factory) -> Value {
+    serde_json::from_slice(&fs::read(f.root().join(".spool/news.json")).unwrap()).unwrap()
+}
+
+#[cfg(unix)]
+fn changelog(rows: &[(&str, &str)]) -> String {
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let entries: Vec<_> = rows
+        .iter()
+        .map(|(id, title)| {
+            json!({"id":id,"title":title,"at":now,"url":"https://github.com/ollama/ollama/releases",
+                "text":format!("text of {title}")})
+        })
+        .collect();
+    json!({"version":1,"observed_at":now,"sources":{"ollama":{"ok":true,
+        "url":"https://github.com/ollama/ollama/releases","entries":entries}}})
+    .to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn two_entries_on_the_same_day_both_stay_readable() {
+    let f = Factory::new();
+    serve_changelog(
+        f.root(),
+        &changelog(&[("webhook", "Dec 15, 2026"), ("shutdown", "Dec 15, 2026")]),
+    );
+    let view = check_news(&f);
+    assert_eq!(view["unread"], 2);
+    let news = saved_news(&f);
+    assert!(
+        news["entries"]["webhook"]["text"].is_string(),
+        "kept {:?}",
+        news["entries"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn reverting_an_edit_does_not_make_a_read_entry_unread() {
+    let f = Factory::new();
+    let path = f.root().join(".spool/news.json");
+    let read = |id: &str| {
+        let mut news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        news["entries"][id].as_object_mut().unwrap().remove("text");
+        fs::write(&path, news.to_string()).unwrap();
+    };
+    serve_changelog(f.root(), &changelog(&[("a", "v1")]));
+    check_news(&f);
+    read("a");
+    serve_changelog(f.root(), &changelog(&[("b", "v1")]));
+    check_news(&f);
+    read("b");
+    serve_changelog(f.root(), &changelog(&[("a", "v1")]));
+    check_news(&f);
+    let news = saved_news(&f);
+    assert!(
+        news["entries"]
+            .get("a")
+            .is_some_and(|e| e.get("text").is_none()),
+        "a is readable again: {:?}",
+        news["entries"]
+    );
+}

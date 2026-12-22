@@ -270,8 +270,7 @@ impl News {
                 // of history. Later, an old entry only means a page was edited.
                 let recent = row.at.map(|t| at.saturating_sub(t) <= 14 * DAY);
                 let wanted = recent.unwrap_or(if first { n < 2 } else { true });
-                self.entries
-                    .retain(|_, e| e.source != id || e.title != row.title);
+                // The content id is the identity. The same title can be two notes.
                 self.entries.insert(
                     row.id,
                     Entry {
@@ -778,6 +777,8 @@ mod tests {
         // A page reformatted overnight must not bring back its whole history.
         news.merge(page(&[("c", "v3", Some(at)), ("d", "v1", Some(old))]));
         assert_eq!(unread(&news), ["v3", "v2"]);
+        // A new id is a different note. An old date is stored and not shown.
+        assert_eq!(news.entries.len(), 4);
         // No dates at all: the page's own order, and only its newest two.
         let mut plain = News::default();
         plain.merge(page(&[
@@ -786,7 +787,6 @@ mod tests {
             ("m", "2.1", None),
         ]));
         assert_eq!(unread(&plain), ["2.3", "2.2"]);
-        assert_eq!(news.entries.len(), 3);
         let failed = Fetched {
             sources: BTreeMap::from([(
                 "ollama".into(),
@@ -800,6 +800,47 @@ mod tests {
         };
         news.merge(failed);
         assert!(news.sources["ollama"].failing && news.sources["ollama"].read_at > 0);
+    }
+
+    #[test]
+    fn two_entries_on_the_same_day_both_stay_readable() {
+        // OpenAI's changelog has several different notes under one day heading.
+        let at = now();
+        let mut news = News::default();
+        news.merge(page(&[
+            ("webhook", "Dec 15, 2026", Some(at - 7 * DAY)),
+            ("shutdown", "Dec 15, 2026", Some(at - 7 * DAY)),
+        ]));
+        let webhook = news.entries.get("webhook");
+        assert!(
+            webhook.is_some_and(|e| e.text.is_some()),
+            "kept {:?}",
+            news.entries
+                .iter()
+                .map(|(id, e)| (id, e.title.as_str(), e.text.is_some()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn reverting_an_edit_does_not_make_a_read_entry_unread() {
+        let at = now();
+        let mut news = News::default();
+        news.merge(page(&[("a", "v1", Some(at))]));
+        news.entries.get_mut("a").unwrap().text = None;
+        news.merge(page(&[("b", "v1", Some(at))]));
+        if let Some(edited) = news.entries.get_mut("b") {
+            edited.text = None;
+        }
+        news.merge(page(&[("a", "v1", Some(at))]));
+        assert!(
+            news.entries.get("a").is_some_and(|e| e.text.is_none()),
+            "a is readable again: {:?}",
+            news.entries
+                .iter()
+                .map(|(id, e)| (id, e.text.is_some()))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
