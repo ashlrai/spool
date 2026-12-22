@@ -383,9 +383,28 @@ impl Producer<'_> {
             }
         }
         let target = suite.next(history.passing());
-        // A spent budget cannot admit or export a repair, whatever the checks say.
-        let exhausted = target.is_some() && spent == budget;
-        if !checked && history.pending.is_none() && !exhausted {
+        let minimum = target.and_then(|t| {
+            let m = &suite.missions[t];
+            self.pool
+                .actions
+                .values()
+                .filter(|a| {
+                    a.readers.iter().chain([&a.writer]).all(|k| {
+                        let r = &self.pool.resources[k];
+                        !r.disabled
+                            && (m.allow_resources.is_empty() || m.allow_resources.contains(k))
+                            && m.requires.iter().all(|need| r.capabilities.contains(need))
+                    })
+                })
+                .map(|a| a.units(self.pool))
+                .min()
+        });
+        // Without an affordable action no repair can start, whatever the checks say.
+        let blocked = target.is_some_and(|t| {
+            let limit = u64::from(suite.missions[t].budget).min(budget - spent);
+            spent == budget || minimum.is_none_or(|units| units > limit)
+        });
+        if !checked && history.pending.is_none() && !blocked {
             let Some(passing) = suite.classify(queue, self.pool, &files, proceed)? else {
                 return Ok(deferred());
             };
@@ -425,26 +444,11 @@ impl Producer<'_> {
         if history.pending.is_none() {
             let job = suite.job(target, history.passing(), budget - spent, &files)?;
             // A timer can free a slot but cannot increase a frozen job's budget.
-            let m = &job.mission;
-            let minimum = self
-                .pool
-                .actions
-                .values()
-                .filter(|a| {
-                    a.readers.iter().chain([&a.writer]).all(|k| {
-                        let r = &self.pool.resources[k];
-                        !r.disabled
-                            && (m.allow_resources.is_empty() || m.allow_resources.contains(k))
-                            && m.requires.iter().all(|need| r.capabilities.contains(need))
-                    })
-                })
-                .map(|a| a.units(self.pool))
-                .min();
             let Some(units) = minimum else {
                 result["status"] = json!("no_matching_action");
                 return Ok(result);
             };
-            if units > u64::from(m.budget) {
+            if units > u64::from(job.mission.budget) {
                 result["status"] = json!("budget_exhausted");
                 result["required"] = json!(units);
                 return Ok(result);
