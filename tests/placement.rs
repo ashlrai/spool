@@ -621,6 +621,27 @@ fn a_damaged_job_does_not_hide_the_peer_behind_it() {
 }
 
 #[test]
+fn jobs_for_a_used_up_plan_do_not_hide_the_peer_behind_them() {
+    let f = wave();
+    let args = ["--jobs", "2", "--all-in", "--live"];
+    f.add("use", &["c"]);
+    assert_eq!(f.work(&args)["counts"], json!({"verified":1}));
+    f.add("flex", &["a", "b"]);
+    for i in 0..8 {
+        f.add(&format!("spent{i}"), &["c"]);
+    }
+    f.add("narrow", &["a"]);
+    f.work(&args);
+    for (id, writer) in [("flex", "b"), ("narrow", "a")] {
+        let job = f.cli(&["queue", "status", id]);
+        assert_eq!(job["status"], "verified", "{id}");
+        assert_eq!(job["writer"], writer, "{id}");
+    }
+    assert_eq!(f.cli(&["queue", "status", "spent0"])["status"], "blocked");
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1,"c":1}));
+}
+
+#[test]
 fn an_immediate_peer_can_cover_an_earlier_deadline() {
     for case in [
         "equal",

@@ -5,6 +5,7 @@ use crate::pace::{self, Limit};
 use std::collections::BTreeMap;
 
 const LOOKAHEAD: usize = 8;
+const MAX_PEERS: usize = 64;
 const MAX_STATES: usize = 256;
 const MAX_COLUMNS: usize = 512;
 
@@ -174,7 +175,7 @@ impl Lookahead<'_> {
         let mut peers = self
             .entries
             .iter()
-            .take(LOOKAHEAD)
+            .take(MAX_PEERS)
             .skip_while(|peer| Task::load(queue, (*peer).clone()).is_err())
             .map(|peer| candidates(queue, peer, pool, engine.permissions, ledger));
         let Some(first) = peers.next() else {
@@ -228,7 +229,11 @@ impl Lookahead<'_> {
                 states.retain(|_, rank| *rank < same);
             }
             let first_rank = states.values().next();
-            if fit == self.slots || states.values().all(|rank| Some(rank) == first_rank) {
+            // Only peers that could start now count, not those behind a used-up plan.
+            if fit == self.slots
+                || examined == LOOKAHEAD
+                || states.values().all(|rank| Some(rank) == first_rank)
+            {
                 break;
             }
             let Some(actions) = actions else { continue };
