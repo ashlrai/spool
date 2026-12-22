@@ -113,6 +113,7 @@ impl Suite {
         files: &Map<String>,
         proceed: impl Fn() -> Result<bool>,
     ) -> Result<Option<Passing>> {
+        crate::sandbox::prove(pool)?;
         let mut passing = Passing::new();
         for (index, mission) in self.missions.iter().enumerate() {
             if !proceed()? {

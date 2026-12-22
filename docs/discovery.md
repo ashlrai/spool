@@ -97,7 +97,7 @@ writable paths can defer the whole submission. Read-only files can overlap.
 * Declare checker code and data under `verify_files`. Checkers run in
   temporary directories with only the selected source materialized.
   They have your account's OS permissions, **including in preview**.
-  Avoid executing proposed code without an appropriate sandbox.
+  Avoid executing proposed code without [a sandbox](sandbox.md).
 
 ## Make the check decisive
 

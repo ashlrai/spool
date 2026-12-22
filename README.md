@@ -115,8 +115,8 @@ times there was nothing worth changing. They are in this repository, by the auth
   It cannot see a provider's bill, so set hard limits there too.
 - **Your files.** An agent gets the files picked for its job. With
   [its own tools](docs/providers.md#let-an-agent-use-its-own-tools) it can read
-  what your account can. A temporary folder is no sandbox, so run only checks
-  and agents you trust.
+  what your account can. A temporary folder is no sandbox. Run only checks and
+  agents you trust, or put the checks [inside a sandbox](docs/sandbox.md).
 
 ## Build it with us
 

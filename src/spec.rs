@@ -136,6 +136,11 @@ pub struct Pool {
     pub default: String,
     #[serde(default)]
     pub planner: Vec<String>,
+    /// Put in front of every check and guard. {dir} is the fresh folder of that
+    /// check, {seconds} its time limit. Only the pool can name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub check_inside: Option<Vec<String>>,
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -335,6 +340,10 @@ impl Pool {
         ensure!(
             self.planner.is_empty() || command_ok(&self.planner),
             "invalid planner command"
+        );
+        ensure!(
+            self.check_inside.as_deref().is_none_or(command_ok),
+            "invalid check_inside command"
         );
         for (name, g) in &self.groups {
             identifier(name)?;
@@ -640,7 +649,7 @@ mod path_tests {
     #[test]
     fn odd_pools_are_refused_or_can_be_used() {
         let pool = json!({
-            "version":1,"default":"solo","planner":["plan"],
+            "version":1,"default":"solo","planner":["plan"],"check_inside":["box","{dir}"],
             "windows":{
                 "week":{"kind":"periodic","limit":9,"seconds":604_800,"anchor":3},
                 "month":{"kind":"monthly","limit":9},

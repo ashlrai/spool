@@ -176,6 +176,7 @@
     "tests/recovery.rs",
     "tests/repair.rs",
     "tests/runtime.rs",
+    "tests/sandbox.rs",
     "tests/schema.rs",
     "tests/slack.rs",
     "tests/ssh_loopback.py",
