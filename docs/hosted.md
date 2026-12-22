@@ -135,10 +135,12 @@ spend subscription usage. Choose a new mission directory and run ID.
   --id "$RUN_ID" --action "$RESOURCE" --all-in --live --refresh
 ```
 
-Spool checks the built-in public catalog fingerprint, exact baseline
-fixture, known verifier hint and unmodified request digest. It constructs
-the prompt solely from the approved template. The client starts with an
-empty temporary Git repository with no remote or inherited Git configuration.
+Spool checks the fingerprint of the public wording, which covers every kind
+of challenge but not the sizes that are open. It also checks the exact
+baseline fixture, known verifier hint and unmodified request digest. It
+constructs the prompt solely from the approved template. The client starts
+with an empty temporary Git repository with no remote or inherited Git
+configuration.
 It requests the pinned saved environment and model, consumes the prompt on
 stdin and compares the final JSONL answer with the last-message file.
 Unexpected tools, commands, multiple answers and mismatches fail closed.

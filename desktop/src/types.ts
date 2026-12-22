@@ -85,7 +85,7 @@ export type Draft = Details & {id:string;token:string;file:string;poolHash:strin
   handoff?:{id:string;agent:string;worker:string;revision:number}}
 export type Challenge = {id:string;title:string;description:string;goal:string;status:'open'|'covered';prompt?:string}
 export type Catalog = {open:number;covered:number;challenges:Challenge[]}
-export type Case = {challenge:string; values:number[]; case_sha256:string;evidence:{before:[number,number];after:[number,number];change:string;shared_units:[number,number]}}
+export type Case = {challenge:string; values:number[]; case_sha256:string;evidence:{before:[number,number];after:[number,number];change:string;counts?:[string,string];shared_units?:[number,number]}}
 export type Control = 'pause'|'resume'|'drain'|'checkpoint'|'retry'|'cancel'
 export type Action = 'status'|'queue'|'agents'|'usage'|'changes'|'refresh'|'none'|'pause'|'resume'|'checkpoint'|'drain'
 export type LeadFocus = {id:string;revision:number;sha256:string;poolSha256:string}

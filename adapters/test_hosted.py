@@ -24,7 +24,7 @@ WINDOW = "codex-primary"
 GROUP = RESOURCE
 PACKET = {"version": 1, "challenge": "alias-3", "values": [1, 2, 3, 6]}
 OUT = hosted.canonical(PACKET)
-HINT = ('{"hints":["Use exactly four integers. Recalculate whole calls on both sides of the change."],'
+HINT = ('{"hints":["Use exactly four integers. Recalculate both sides of the change."],'
         '"stage":"baseline","version":1}')
 CONTRACT = dict(version=1, role="writer", goal="public-goal", files={"case-alias-3.json": "[]\n"},
                 writable=["case-alias-3.json"], briefs=[], feedback=HINT)
@@ -82,13 +82,14 @@ elif name == "codex" and args and args[0] == "exec":
     require(list(os.listdir(".")) == [".git"] and "[remote" not in pathlib.Path(".git/config").read_text())
     raw = sys.stdin.read()
     require(raw.startswith("Solve this public numerical example") and "PRIVATE" not in raw)
-    require('"challenge":"alias-3"' in raw and "[null,null,null,null]" in raw)
+    case = json.loads((base / "case.json").read_text())
+    require('"challenge":"%s"' % case["challenge"] in raw and "[null,null,null,null]" in raw)
     print(json.dumps(dict(type="thread.started", thread_id="PRIVATE_THREAD")))
     print(json.dumps(dict(type="turn.started")))
     print("PRIVATE_STDERR",file=sys.stderr)
     if (base / "fail").exists():
         raise RuntimeError("PRIVATE_PROVIDER")
-    answer = json.dumps(dict(version=1, challenge="alias-3", values=[1, 2, 3, 6]))
+    answer = json.dumps(dict(version=1, challenge=case["challenge"], values=case["values"]))
     pathlib.Path(args[-2]).write_text(answer + "\n")
     print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",text=answer, phase="final_answer"))))
     print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=100,output_tokens=30,cached_input_tokens=0))))
@@ -102,19 +103,6 @@ now=int(time.time())
 print(json.dumps(dict(version=1,observed_at=now,
                       windows={"codex-primary":dict(remaining_bps=10000,reset_at=now+3600)})))
 """
-
-REOPEN = """
-import json, os, subprocess, sys
-command = [ENGINE, *sys.argv[1:]]
-if command[1:] != ["community", "list"]:
-    os.execv(ENGINE, command)
-catalog = json.loads(subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout)
-for row in catalog["challenges"]:
-    if row["id"] == "alias-3":
-        row["status"] = "open"
-print(json.dumps(catalog))
-"""
-
 
 def pool(cmd):
     return {
@@ -156,6 +144,45 @@ class Fixture(unittest.TestCase):
                 dict(id="alias-3", goal="public-goal", prompt="private", status="open")
         ] * 15))), self.assertRaisesRegex(hosted.Stop, "public_catalog"):
             hosted.public_case("unused", "alias-3", self.root, 1)
+
+    @unittest.skipUnless(ENGINE, "set SPOOL_BIN to a built Spool CLI to read its public list")
+    def test_public_list_may_grow_but_never_change_its_wording(self):
+        raw = subprocess.run([ENGINE, "community", "list"], check=True, stdout=subprocess.PIPE).stdout
+
+        def select(challenge, change=lambda rows: None):
+            catalog = json.loads(raw)
+            change(catalog["challenges"])
+            with patch.object(hosted, "command", return_value=hosted.canonical(catalog)):
+                return hosted.public_case("unused", challenge, self.root, 1)
+
+        last = json.loads(raw)["challenges"][-1]
+        kind, size = last["id"].split("-")
+        number = str(int(size) + 1)
+
+        def grow(rows):
+            more = {k: v.replace("exactly %s " % size, "exactly %s " % number).replace(last["id"], kind + "-" + number)
+                    for k, v in last.items()}
+            rows.append(dict(more, status="open"))
+
+        self.assertIn("exactly " + number + " ", select(kind + "-" + number, grow)["goal"])
+        with self.assertRaisesRegex(hosted.Stop, "challenge_not_open"):
+            select(kind + "-" + number)
+        for row in json.loads(raw)["challenges"]:
+            size = row["id"].split("-")[1]
+
+            def edit(key, old, new):
+                def change(rows):
+                    text = next(r for r in rows if r["id"] == row["id"])
+                    self.assertIn(old, text[key])
+                    text[key] = text[key].replace(old, new, 1)
+                return change
+
+            for change in (edit("goal", "exactly " + size + " ", "exactly 99 "), edit("prompt", " only ", " all "),
+                           edit("prompt", "exactly " + size + " ", "exactly 99 "), edit("goal", "Replace", "Print"),
+                           edit("prompt", '"' + row["id"] + '"', '"other-1"'), edit("id", row["id"], "other-1"),
+                           list.clear):
+                with self.subTest(row=row["id"]), self.assertRaisesRegex(hosted.Stop, "public_catalog"):
+                    select(row["id"], change)
 
     def test_malformed_pool_json_is_reported_as_invalid(self):
         argv = ["hosted.py", "plan", "--pool", str(self.pool), "--spool", str(self.root / "spool"),
@@ -218,6 +245,13 @@ class Fixture(unittest.TestCase):
                         dict(values=[1, 2, "3", 4]), dict(note="PRIVATE"), dict(values=[1.0, 2, 3, 4])):
             with self.assertRaises(hosted.Stop):
                 hosted.numbers(hosted.canonical(dict(PACKET, **changes)), "alias-3")
+        for value, valid in ((250, True), (251, False)):
+            case = dict(version=1, challenge="turn-1", values=[value, 1, 1, 1])
+            with self.subTest(value=value):
+                if valid:
+                    self.assertEqual(hosted.numbers(hosted.canonical(case), "turn-1"), case)
+                else:
+                    self.assertRaises(hosted.Stop, hosted.numbers, hosted.canonical(case), "turn-1")
         with self.assertRaises(hosted.Stop):
             hosted.numbers(b'{"version":1,' + OUT[1:], "alias-3")
 
@@ -403,16 +437,16 @@ class Process(unittest.TestCase):
 
     def exercise(self, interrupt):
         engine = str(Path(ENGINE).resolve(strict=True))
-        # Every public case can be covered by now. The stand-in reopens one in
-        # the list and leaves the rest to the real engine.
-        reopened = self.bin / "spool"
-        reopened.write_text(f"#!{sys.executable} -I\nENGINE = {engine!r}\n" + REOPEN)
-        reopened.chmod(0o700)
+        rows = json.loads(self.invoke([engine, "community", "list"]).stdout)["challenges"]
+        challenge = next(row["id"] for row in rows if row["status"] == "open")
+        case = json.loads(self.invoke([engine, "community", "demo", challenge]).stdout)
+        packet = dict(version=1, challenge=challenge, values=case["values"])
+        (self.bin / "case.json").write_text(json.dumps(packet))
         task = self.root / "mission"
         draft = self.root / "private-hosted.json"
         setup = [engine, "--pool", draft]
-        args = ["--pool", str(self.pool), "--spool", str(reopened), "--resource", RESOURCE, "--window", WINDOW,
-                "--challenge", "alias-3", "--model", MODEL, "--environment", ENV]
+        args = ["--pool", str(self.pool), "--spool", engine, "--resource", RESOURCE, "--window", WINDOW,
+                "--challenge", challenge, "--model", MODEL, "--environment", ENV]
         cfg = pool(["pending"])
         for k in ("resources", "groups", "actions"):
             cfg[k] = {}
@@ -448,7 +482,7 @@ class Process(unittest.TestCase):
         self.assertFalse((self.bin / "calls").exists())
         if interrupt:
             (self.bin / "fail").touch()
-        self.invoke(setup + ["community", "prepare", "alias-3", task, "--practice", "--budget", "1"])
+        self.invoke(setup + ["community", "prepare", challenge, task, "--budget", "1"])
         mission = json.loads((task / "mission.json").read_bytes())
         mission["allow_resources"] = [RESOURCE]
         (task / "mission.json").write_bytes(hosted.canonical(mission))
@@ -470,7 +504,7 @@ class Process(unittest.TestCase):
             result = json.loads(ret.stdout)
             self.assertEqual(result["status"], "verified")
             self.invoke(status + ["--out", self.root / "packet.json"])
-            self.assertEqual(json.loads((self.root / "packet.json").read_bytes()), PACKET)
+            self.assertEqual(json.loads((self.root / "packet.json").read_bytes()), packet)
 
 
 if __name__ == "__main__":

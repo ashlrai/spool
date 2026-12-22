@@ -2,9 +2,10 @@
 
 ## Make a first contribution
 
-Turn a scheduling edge case into a regression test. With the `spool` CLI
-installed, these commands run one local worker and reproduce its result.
-No account, Python installation, Git checkout or network access is needed.
+Turn an edge case into a regression test. With the `spool` CLI installed,
+these commands run one local worker and reproduce its result. No account,
+Python installation, Git checkout or network access is needed. In a checkout,
+`cargo build --locked` puts the CLI at `target/debug/spool`.
 
 ```sh
 spool community list --table
@@ -13,11 +14,25 @@ spool community check case.json
 ```
 
 The two entries in each of `before` and `after` count whole calls for
-workers A and B. Look for the condition that changed the allocation.
-[Choose an open challenge](examples/community/README.md), solve it yourself
-or use a local model or subscription, then submit a one-line change to
-[`cases.json`](examples/community/cases.json). Only four integers go into
-the repository. The export omits your pool, machine names and conversations.
+workers A and B, or what `counts` names. Look for the condition that changed
+the result.
+
+Then solve one yourself, or let a local model or a subscription do it. Pick an
+open ID from the list. Save your answer, one JSON object, as `mine.json`. The
+last two commands need the checkout you built.
+
+```sh
+spool community prompt ID
+spool community check mine.json
+spool community check mine.json --patch --out mine.patch
+git apply mine.patch
+```
+
+That adds one line to [`cases.json`](examples/community/cases.json). Send it as
+a pull request. When all open sizes of a kind are solved, the next one opens.
+Only four integers go into the repository. The export omits your pool, machine
+names and conversations. [All ways to contribute a case](examples/community/README.md)
+include running it with your own workers.
 
 For your own project, [start a factory](examples/community/README.md#start-your-own-factory)
 with an approved pool, a failing check and a budget. You can use Spool

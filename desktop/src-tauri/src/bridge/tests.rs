@@ -642,11 +642,10 @@ fn open_demo(app: &Bridge) -> Result<Value> {
     app.handle("", request(json!({"op":"demo","challenge":id})))
 }
 
-/// The engine opens one again for these tests, in a debug build.
 fn open_case(catalog: &Value) -> Result<String> {
     let mut rows = catalog["challenges"].as_array().unwrap().iter();
     let row = rows.find(|r| r["status"] == "open");
-    let row = row.context("Run npm run prepare:engine -- --debug")?;
+    let row = row.context("No open challenge")?;
     Ok(row["id"].as_str().unwrap().to_owned())
 }
 
@@ -675,12 +674,7 @@ fn public_demo_exports_a_checked_patch_without_a_workspace() -> Result<()> {
             env!("CARGO_MANIFEST_DIR"),
             "/../../examples/community/cases.json"
         ))
-        .lines()
-        .map(|line| match line.starts_with(&format!("  \"{id}\": ")) {
-            true => format!("  \"{id}\": null,\n"),
-            false => format!("{line}\n"),
-        })
-        .collect::<String>(),
+        .replace("\r\n", "\n"),
     )?;
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     assert!(

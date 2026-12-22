@@ -206,6 +206,7 @@ function CaseDetail({app,item,job}:{app:App;item:Case;job?:string}){
   const [copied,setCopied]=useState(false)
   const [saved,setSaved]=useState('')
   const evidence=item.evidence
+  const [first,second]=evidence.counts??['Worker A','Worker B']
   const status=app.catalog?.challenges.find(c=>c.id===item.challenge)?.status
   const save=(format:'json'|'patch')=>app.perform(async()=>{
     setSaved('')
@@ -217,8 +218,8 @@ function CaseDetail({app,item,job}:{app:App;item:Case;job?:string}){
   return <Modal app={app} title="Verified contribution" wide>
     <div className="body">
       <div className="miniHeader good"><Check size={18}/><b>{item.challenge}</b> · {evidence.change}</div>
-      <div className="tableWrap"><table><thead><tr><th>Call allocation</th><th>Worker A</th><th>Worker B</th><th>Shared units</th></tr></thead>
-        <tbody>{(['before','after'] as const).map((side,i)=><tr key={side}><td>{pretty(side)}</td><td>{evidence[side][0]}</td><td>{evidence[side][1]}</td><td>{evidence.shared_units[i]}</td></tr>)}</tbody></table></div>
+      <div className="tableWrap"><table><thead><tr><th>{evidence.counts?'Result':'Call allocation'}</th><th>{first}</th><th>{second}</th>{evidence.shared_units&&<th>Shared units</th>}</tr></thead>
+        <tbody>{(['before','after'] as const).map((side,i)=><tr key={side}><td>{pretty(side)}</td><td>{evidence[side][0]}</td><td>{evidence[side][1]}</td>{evidence.shared_units&&<td>{evidence.shared_units[i]}</td>}</tr>)}</tbody></table></div>
       <p>The four values <code>[{item.values.join(', ')}]</code> and their replay evidence stay on this device until you share them.</p>
       {status==='open'?<p>Save JSON for independent replay. With Git installed, you can also save a patch for the public test suite. Check it against the latest checkout before submitting.</p>:
         status==='covered'&&<p>This build already covers the challenge. You can still save JSON for independent replay.</p>}

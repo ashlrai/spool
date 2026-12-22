@@ -23,9 +23,13 @@ from threading import Thread
 import time
 
 
-# Only public id/goal/prompt triples, excluding coverage and mutable labels.
-# Changes to the challenge templates require a fresh review. See hosted.md.
-CATALOG = "6f2dfb99adc48af43784037e236ddda80f6c322bcdd59949263206b857f07ff8"
+# The public goal and prompt of each kind of challenge, without the size, so
+# that the list can grow. Coverage and mutable labels do not count. Changes to
+# the wording require a fresh review. See hosted.md.
+CATALOG = "2cfcd49bfc03ae7f388a8d2bf5c93b78f1f168b5194e575aa0a631cabd751591"
+# The largest number in an answer to each kind.
+KINDS = dict(alias=64, busy=64, checks=150, grant=64, pause=149, tie=64, turn=250, weekly=64)
+CHALLENGE = re.compile("(%s)-([1-9][0-9]{0,2})" % "|".join(KINDS))
 VERSION = "0.179.0"
 SHA = re.compile("[0-9a-f]{64}")
 MODEL = re.compile(r"(?:gpt-[0-9]|o[0-9])[a-z0-9.-]{0,95}")
@@ -294,13 +298,22 @@ def valid_model(value):
     return MODEL.fullmatch(value) and ".." not in value and not value.endswith(("-latest", "-", "."))
 
 
+def wording(row):
+    match = CHALLENGE.fullmatch(row["id"])
+    require(match, "public_catalog")
+    kind, size = match.groups()
+    # The size shows up only in these two forms. Any other number stays and
+    # changes the hash.
+    return [kind] + [row[key].replace("exactly " + size + " ", "exactly N ").replace('"' + row["id"] + '"', '"N"')
+                     for key in ("goal", "prompt")]
+
+
 def public_case(spool, challenge, cwd, deadline):
     raw = command([spool, "community", "list"], cwd, environment(cwd), deadline)
     catalog = decode(raw)
     rows = catalog["challenges"]
-    require(catalog["version"] == 1 and len(rows) == 15, "public_catalog")
-    triples = sorted((row["id"], row["goal"], row["prompt"]) for row in rows)
-    require(sha(canonical(triples)) == CATALOG, "public_catalog")
+    kinds = sorted({tuple(wording(row)) for row in rows})
+    require(catalog["version"] == 1 and sha(canonical(kinds)) == CATALOG, "public_catalog")
     selected = next((row for row in rows if row["id"] == challenge), None)
     require(selected and selected["status"] == "open", "challenge_not_open")
     return selected
@@ -535,7 +548,7 @@ def request(data, case):
     # rejects the empty baseline. Do not forward any feedback to the provider.
     feedback = canonical(dict(
         version=1, stage="baseline",
-        hints=["Use exactly four integers. Recalculate whole calls on both sides of the change."],
+        hints=["Use exactly four integers. Recalculate both sides of the change."],
     )).decode()
     expected = dict(version=1, role="writer", goal=case["goal"], files={name: "[]\n"},
                     writable=[name], briefs=[], feedback=feedback)
@@ -548,7 +561,8 @@ def numbers(raw, challenge):
     require(set(value) == {"version", "challenge", "values"} and type(value["version"]) is int
             and value["version"] == 1 and value["challenge"] == challenge)
     items = value["values"]
-    require(isinstance(items, list) and len(items) == 4 and all(type(n) is int and 1 <= n <= 64 for n in items))
+    most = KINDS[challenge.split("-")[0]]
+    require(isinstance(items, list) and len(items) == 4 and all(type(n) is int and 1 <= n <= most for n in items))
     return dict(version=1, challenge=challenge, values=items)
 
 
@@ -651,7 +665,7 @@ def status(args):
         require(set(claim) == {"version", "plan_sha256", "challenge", "at"}
                 and type(claim["version"]) is int and claim["version"] == 1
                 and claim["plan_sha256"] == key and type(claim["at"]) is int
-                and re.fullmatch(r"(?:(?:weekly|alias|tie)-[1-3]|(?:busy|grant)-[2-4])", claim["challenge"]))
+                and CHALLENGE.fullmatch(claim["challenge"]))
         record = decode(read(done, 4096, private=True))
         packet = numbers(canonical(record["packet"]), claim["challenge"])
         digest = sha(json.dumps(packet, separators=(",", ":")).encode())
