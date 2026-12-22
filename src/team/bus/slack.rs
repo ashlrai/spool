@@ -351,9 +351,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     if !state.is_dir() {
         return Ok(hold("invalid_paths"));
     }
-    let Ok(_lease) = crate::upkeep::using_tools(&state) else {
-        return Ok(hold("local_hold"));
-    };
+    let _lease = crate::upkeep::using_tools(&state)?;
     // A claimed message can never be posted again. Do not start an
     // interpreter only to learn that from the same ledger.
     if matches!(opts.action, Action::Post(_))

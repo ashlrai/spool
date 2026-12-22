@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowRight, ArrowUp, Check, CircleCheck, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
-import { displayName, meterName, plain, soloWriters, workerName } from './model'
+import { displayName, meterName, plain, soloWriters, waits, workerName } from './model'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
@@ -263,7 +263,7 @@ export function Review({app,draft:d}:{app:App;draft:Draft}){
           <b>From your request · {d.handoff.id}</b>
           <span><WorkerNames ids={[d.handoff.worker]}/> · Team revision {d.handoff.revision}</span>
           <p className="caption">Queueing acknowledges the request. Spool uses this mission and its checks. It can choose any eligible route from the workers below.</p>
-          <p className="caption">Turning off sharing leaves submitted jobs in the queue. Cancel unclaimed work in the queue.</p>
+          <p className="caption">Turning off sharing leaves submitted jobs in the queue. You can cancel a waiting job there.</p>
         </div>}
         <div className="statement"><Markdown app={app} text={d.goal} title="Goal"/></div>
         {d.handoff?<Detail label="Bound job"><code>{d.id}</code></Detail>:
@@ -302,9 +302,9 @@ export function WorkControls({app}:{app:App}){
   return <Modal app={app} title="Run queue">
     <form onSubmit={e=>{e.preventDefault();void app.work(jobs,seconds)}}>
       <div className="body">
-        <p>The engine serves all eligible jobs in this pool, including interrupted work at confirmed checkpoints. Uncertain calls stay held.</p>
+        <p>The engine serves all eligible jobs in this pool, including interrupted work at confirmed checkpoints. A job whose call broke off goes on once its agent has ended.</p>
         <Detail label="Access">{s.all_in?'All-in · subscriptions, credits, SSH and local':'Local workers only'}</Detail>
-        <Detail label="Backlog">{q.counts.queued??0} queued · {q.counts.paused??0} paused · {q.ready_plans} plans ready</Detail>
+        <Detail label="Backlog">{waits.reduce((n,state)=>n+(q.counts[state]??0),0)} waiting · {q.ready_plans} plans ready</Detail>
         <div className="inputRow"><label className="field">Accept work<select value={seconds} onChange={e=>setSeconds(Number(e.target.value))}>
           <option value={0}>Drain available jobs</option><option value={900}>15 minutes</option><option value={3600}>1 hour</option>
           <option value={14400}>4 hours</option><option value={28800}>8 hours</option><option value={86400}>24 hours</option></select></label>

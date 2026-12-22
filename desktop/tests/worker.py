@@ -61,10 +61,14 @@ else:
         step("editing", 0.03, target="value.txt")
         step("testing", 0.1, target="python3 unittest", failed=not request["feedback"])
         step("replying", 0.06, tokens=1204)
+    if (root / "crash").exists():
+        # Only this call, so the next one can do the job.
+        (root / "crash").unlink()
+        sys.exit(3)
     if (root / "hold").exists():
         # Keep one call open while a test acts on the running job.
         (root / "holding").touch()
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while (root / "hold").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
     if "answer.json" in request["files"]:

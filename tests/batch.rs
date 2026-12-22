@@ -40,8 +40,10 @@ if (name == "a" and req["goal"].startswith("pause")) or (retry_reader and not (r
     active.rmdir()
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(75)
-if req["goal"] in ("uncertain", "pause-lost") and req["role"] == "writer":
-    sys.exit(4)
+if req["goal"] in ("uncertain", "pause-lost") and req["role"] == "writer" and not (root / "found").exists():
+    active.rmdir()
+    print('{"version":1,"status":"uncertain","stage":"transport"}')
+    sys.exit(70)
 if req["goal"].startswith("pause") and req["role"] == "writer":
     assert req["briefs"] == ["reviewed"]
 edits = {}
@@ -576,9 +578,24 @@ fn unresolved_worker_remains_charged_and_is_never_replayed() {
         assert_eq!(result["units"], 1);
     }
     assert_eq!(batch.calls(), "a writer\n");
-    let ledger = batch.ledger();
+    let mut ledger = batch.ledger();
     assert_eq!(ledger["spent"]["shared"], 1);
-    assert_eq!(ledger["pending"]["tasks-uncertain"]["total_units"], 1);
+    let call = &mut ledger["pending"]["tasks-uncertain"];
+    assert_eq!(call["total_units"], 1);
+    // The agent must have ended by now, so the job goes on.
+    call["until"] = json!(1);
+    fs::write(
+        batch.root().join(".spool/capacity.json"),
+        ledger.to_string(),
+    )
+    .unwrap();
+    fs::write(batch.root().join("found"), "").unwrap();
+    let result = batch.run(&["--resume"], 0);
+    assert_eq!(
+        (&result["status"], &result["units"]),
+        (&json!("verified"), &json!(2))
+    );
+    assert_eq!(batch.calls(), "a writer\na writer\n");
 }
 
 #[test]

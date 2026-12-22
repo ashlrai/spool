@@ -494,7 +494,6 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
 pub(crate) struct Assignment {
     pub id: String,
     pub resources: Vec<String>,
-    pub budget: u32,
     pub resume: bool,
     pub message: String,
     pub permissions: Permissions,
@@ -505,7 +504,7 @@ pub(crate) fn respond(pool: &Pool, state: &Path, job: Assignment) -> Result<Valu
     let opts = Options {
         id: Some(job.id),
         resource: job.resources,
-        budget: Some(job.budget),
+        budget: None,
         permissions: job.permissions,
         rolling_return: job.rolling_return,
         resume: job.resume,
@@ -617,14 +616,15 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
                 && saved.input_sha256 == e.input_hash()?,
             "leader snapshot, pool or permissions changed"
         );
-        if matches!(saved.status.as_str(), "running" | "paused")
+        let open = matches!(saved.status.as_str(), "running" | "paused" | "uncertain");
+        if open
             && let Some(check) = check
             && (snapshot.focused.is_none() || saved.replies.is_empty())
         {
             check()?;
         }
         if opts.permissions.all_in
-            && matches!(saved.status.as_str(), "running" | "paused")
+            && open
             && saved.replies.is_empty()
             && !Ledger::load(state)?.pending.contains_key(id)
         {

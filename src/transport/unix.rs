@@ -3,6 +3,7 @@ use anyhow::{Context, Result, ensure};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,16 @@ impl Drop for Group {
     }
 }
 
+/// Whether the group that was noted there has ended. Its number can belong to
+/// another program by now, and then the answer is no.
+pub(crate) fn ended(note: &Path) -> bool {
+    let group = std::fs::read_to_string(note).ok();
+    let group = group.and_then(|id| id.parse().ok()).filter(|id| *id > 1);
+    // SAFETY: signal 0 only asks whether the group is there.
+    group.is_some_and(|id| unsafe { libc::killpg(id, 0) } < 0)
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
 fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     let fd = pipe.as_raw_fd();
     // SAFETY: the borrowed pipe keeps its descriptor live for both calls.
@@ -67,6 +78,7 @@ pub(super) fn run(
     mut input: &[u8],
     timeout_ms: u64,
     limit: usize,
+    started: impl FnOnce(u32),
 ) -> Result<Output> {
     command.process_group(0);
     let start = Instant::now();
@@ -75,6 +87,7 @@ pub(super) fn run(
         child: super::spawn(&mut command).context("could not start command")?,
         stopped: false,
     };
+    started(group.child.id());
     let mut stdin = group.child.stdin.take();
     // None when it goes to a file.
     let mut stdout = group.child.stdout.take();

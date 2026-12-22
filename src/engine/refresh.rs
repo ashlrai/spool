@@ -46,7 +46,7 @@ impl Engine<'_> {
                     .iter()
                     .any(|id| !rec.replies.contains_key(&format!("{step}-reader-{id}")))
                 || ledger.usage.windows(self.pool, key)?.is_disjoint(&charged)
-                || super::handoff::writer_rejected(rec, key, step)
+                || super::handoff::out(rec, key, step, "writer")
             {
                 continue;
             }

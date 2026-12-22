@@ -1,17 +1,37 @@
 //! A quota refusal is a terminal result for that dispatch, not a failed
 //! verification attempt. Keep completed work and move only the unfinished
-//! part of the same attempt. An ambiguous transport never reaches this code.
+//! part of the same attempt. A call whose agent may still work never gets here.
 use super::*;
 use std::collections::BTreeSet;
 
-pub(super) fn writer_rejected(rec: &Record, key: &str, step: u8) -> bool {
-    rec.events.iter().any(|e| {
-        matches!(
-            e["event"].as_str(),
-            Some("edit_rejected" | "proposal_rejected" | "worker_stopped" | "dispatch_declined")
-        ) && e["detail"]["step"] == step
-            && e["detail"]["worker"] == key
-    })
+/// How many calls of a worker in this attempt ended without a usable answer, and
+/// how many nobody heard from.
+fn misses(rec: &Record, key: &str, step: u8, role: &str) -> (usize, usize) {
+    let (mut ended, mut lost) = (0, 0);
+    for event in &rec.events {
+        let d = &event["detail"];
+        let reads = d["role"] == "reader";
+        if d["step"] != step || d["worker"] != key || reads != (role == "reader") {
+            continue;
+        }
+        match event["event"].as_str() {
+            Some(
+                "edit_rejected" | "proposal_rejected" | "worker_stopped" | "dispatch_declined",
+            ) => ended += 1,
+            // When Spool itself had stopped, nobody took the time of the call,
+            // and that says nothing about the worker.
+            Some("unknown") if d["elapsed_ms"].is_u64() => lost += 1,
+            _ => {}
+        }
+    }
+    (ended, lost)
+}
+
+/// Whether a worker had its turn in this attempt. Each is asked once, and once
+/// more after all others if nobody heard from it.
+pub(super) fn out(rec: &Record, key: &str, step: u8, role: &str) -> bool {
+    let (ended, lost) = misses(rec, key, step, role);
+    ended > 0 || lost > 1
 }
 
 // The mission and pool are pinned, so a route the plan did not exclude can
@@ -115,6 +135,22 @@ impl Engine<'_> {
     }
 
     pub(super) fn attempt(&self, attempt: Attempt, rec: &mut Record) -> Result<Option<Reply>> {
+        // Whoever was lost is asked last, so first come all writers that can do
+        // without a lost reader.
+        let readers = &self.pool.actions[&rec.action].readers;
+        let gone = |id: &String| misses(rec, id, attempt.step, "reader").1 > 0;
+        if self.permissions.all_in && readers.iter().any(gone) {
+            let reply = self.ask(attempt, false, rec)?;
+            if reply.is_some() || rec.status != "running" {
+                return Ok(reply);
+            }
+        }
+        self.ask(attempt, true, rec)
+    }
+
+    /// Ask whoever can take the attempt. Without `review`, nobody is asked for a
+    /// missing review, and the attempt stays open.
+    fn ask(&self, attempt: Attempt, review: bool, rec: &mut Record) -> Result<Option<Reply>> {
         let Attempt { dir, step, .. } = attempt;
         if let Some((_, reply)) = saved_writer(rec, step)? {
             // A crash after a join but before verification costs no new call.
@@ -124,8 +160,11 @@ impl Engine<'_> {
         let initial = &pool.actions[&rec.action];
         let flexible = self.permissions.all_in;
         let budget = u64::from(self.mission.budget);
-        let prior = saved_writer(rec, step - 1)?.map_or(initial.writer.as_str(), |(id, _)| id);
-        let feedback = feedback::Feedback::for_attempt(self.mission, rec, prior, step)?;
+        let mut last = None;
+        for n in 1..step {
+            last = saved_writer(rec, n)?.map(|(_, reply)| (n, reply)).or(last);
+        }
+        let feedback = feedback::Feedback::for_attempt(self.mission, rec, last)?;
         let reader_id = |key: &str| format!("{step}-reader-{key}");
         let missing: Vec<_> = initial
             .readers
@@ -161,14 +200,16 @@ impl Engine<'_> {
         };
         // A rejection belongs to a writer for this attempt, across all its
         // actions. Check before paying for reviews on behalf of that writer.
-        let rejected = |rec: &Record, key: &str| writer_rejected(rec, key, step);
+        let rejected = |rec: &Record, key: &str| out(rec, key, step, "writer");
+        // No team can work without a reader that had its turn.
+        let unread = |rec: &Record| missing.iter().any(|id| out(rec, id, step, "reader"));
         // A live run pins the pool and cannot resume offline. An unavailable
         // probe can recover, but a worker without probe support cannot.
         let supports_mode = |key: &str| !self.permissions.live || pool.resources[key].probe;
         // A fresh review can serve any authorized writer requiring this
         // exact team. A solo successor cannot justify a reader charge.
         let mut teams = Vec::new();
-        if !missing.is_empty() {
+        if review && !missing.is_empty() && !unread(rec) {
             let limit = missing
                 .iter()
                 .map(|id| pool.resources[id].input_limit())
@@ -338,6 +379,7 @@ impl Engine<'_> {
                     )
                 });
             (
+                misses(rec, key, step, "writer").1 > 0,
                 !(learned == Some(id.as_str()) && cost(key) <= cost(&initial.writer)),
                 !fresh,
                 !alternative,
@@ -446,9 +488,14 @@ impl Engine<'_> {
                 pending.push(vec![key]);
             }
         }
+        if !review {
+            return Ok(None);
+        }
         // A partial join changes both the remaining cost and minimum
         // context. A rejected solo writer cannot revive its team on resume.
-        if !complete {
+        if unread(rec) {
+            had_rejection = true;
+        } else if !complete {
             for key in teams {
                 if rejected(rec, key) || !team_fits(rec, key) {
                     continue;
@@ -463,18 +510,6 @@ impl Engine<'_> {
                 pending.push(team);
             }
         }
-        // Re-read after this attempt's charges. A failed dispatch still
-        // consumes its account's cumulative limit and any one-time grant.
-        let can_resume = |routes: &[Vec<&str>]| -> Result<bool> {
-            let ledger = Ledger::load(self.state)?;
-            let at = now();
-            for keys in routes {
-                if ledger.can_recover(pool, keys, at)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        };
         let rejected_all = had_rejection && pending.is_empty() && unaffordable.is_none();
         let pending_min = pending
             .iter()
@@ -488,19 +523,25 @@ impl Engine<'_> {
         } else {
             cheapest
         };
+        // Re-read after this attempt's charges. A failed dispatch still
+        // consumes its account's cumulative limit and any one-time grant.
+        let ledger = Ledger::load(self.state)?;
+        let mut idle = ledger.clone();
+        idle.pending.clear();
+        let at = now();
+        let (mut later, mut busy) = (false, false);
+        for keys in &pending {
+            later |= ledger.can_recover(pool, keys, at)?;
+            let keys: Vec<_> = keys.iter().map(|&key| key.to_owned()).collect();
+            busy |= ledger.clone().stage_at(pool, &keys, at).is_err()
+                && idle.clone().stage_at(pool, &keys, at).is_ok();
+        }
         let mut detail = json!({"step":step});
-        let failure = if rec.units + required > budget {
-            detail["required"] = json!(required);
-            "budget_exhausted"
-        } else if rejected_all {
-            "no_valid_edit"
-        } else if pending.is_empty() {
-            // The mission, context ceilings, checked hints and completed
-            // reviews are immutable on resume. No reset can make them fit.
-            "context_exhausted"
-        } else if !can_resume(&pending)? {
-            "capacity_exhausted"
-        } else {
+        // A worker that is only busy is worth waiting for. One that is off, resting
+        // or out of reach can stay so for days, so only the last attempt waits for
+        // it. The others go on, and the next one may ask everybody again.
+        let more = had_rejection && step < initial.attempts(self.mission) && !busy;
+        if later && !more {
             rec.status = "paused".into();
             if !rec
                 .events
@@ -511,8 +552,22 @@ impl Engine<'_> {
                 rec.event(dir, "paused", detail)?;
             }
             return Ok(None);
+        }
+        let failure = if more || rejected_all {
+            "no_valid_edit"
+        } else if rec.units + required > budget {
+            detail["required"] = json!(required);
+            "budget_exhausted"
+        } else if pending.is_empty() {
+            // The mission, context ceilings, checked hints and completed
+            // reviews are immutable on resume. No reset can make them fit.
+            "context_exhausted"
+        } else {
+            "capacity_exhausted"
         };
-        rec.status = "failed".into();
+        if !more {
+            rec.status = "failed".into();
+        }
         rec.event(dir, failure, detail)?;
         Ok(None)
     }

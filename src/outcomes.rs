@@ -811,6 +811,7 @@ mod tests {
                     step: 1,
                     role: "writer".into(),
                     total_units: 1,
+                    until: None,
                 };
                 ledger.pending.insert(run.into(), call);
             };

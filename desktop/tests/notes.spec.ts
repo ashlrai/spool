@@ -3,7 +3,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { soon, visit } from './app'
-import { createFleet, test } from './native'
+import { createFleet, dieDuringCall, test } from './native'
 import type { Notes, Trace } from '../src/types'
 
 const shot=(page:Page,name:string)=>process.env.SPOOL_TEST_SHOTS?
@@ -82,6 +82,43 @@ test('a queued job takes a note, and a refused one keeps the draft',async({page,
   await expect(dialog).toContainText('no agent would read a note')
   const notes=await native.invoke<Notes>({token,request:{op:'notes',id:'later-job'}})
   expect(notes.notes.map(n=>[n.text,n.state])).toEqual([['First note','unread']])
+})
+
+test('a job whose call broke off says when it goes on, takes a note and can be cancelled',async({page,native})=>{
+  test.slow()
+  createFleet(native.root)
+  for(const id of ['broken-off','waiting-job'])native.cli('queue','add','mission.json','--id',id)
+  const {token}=await native.trust()
+  await dieDuringCall(native.root)
+  await native.load(page)
+  await visit(page,'Queue')
+  const row=(id:string)=>page.locator('table.jobs tr',{hasText:id})
+  await expect(row('broken-off')).toContainText('Uncertain')
+  await page.getByRole('button',{name:/^Review\s?\d/}).click()
+  await expect(page.getByText('No jobs here')).toBeVisible()
+  await page.getByRole('button',{name:/^Active\s?\d/}).click()
+  await row('broken-off').getByRole('button').click()
+  const dialog=page.getByRole('dialog',{name:'broken-off'})
+  await expect(dialog).toContainText(/An agent call broke off, and the agent may still work. Start the queue to go on with this job in (1m|\d+s) at the latest./)
+  // Its agent may still work, so nothing else may happen to it but a note.
+  await expect(dialog.getByRole('button',{name:'Cancel job'})).toHaveCount(0)
+  await dialog.getByLabel('Note to this job’s agents').fill('Keep the newline.')
+  await dialog.getByRole('button',{name:'Send note'}).click()
+  await expect(dialog.locator('.notes li')).toContainText('Waiting for the job to resume')
+  await page.keyboard.press('Escape')
+  await row('waiting-job').getByRole('button').click()
+  await page.getByRole('dialog',{name:'waiting-job'}).getByRole('button',{name:'Cancel job'}).click()
+  // It no longer waits, so it leaves this list.
+  await expect(row('waiting-job')).toHaveCount(0)
+  await page.getByRole('button',{name:/^All\s?\d/}).click()
+  await expect(row('waiting-job')).toContainText('Cancelled')
+
+  // Once the agent has ended, the next shift goes on.
+  rmSync(join(native.root,'hold'))
+  await expect.poll(async()=>{
+    await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+    return native.cli('queue','status','broken-off')
+  },{timeout:12_000}).toMatchObject({status:'verified',units:2})
 })
 
 test('a comment under a patch sends it back and a new job makes it again',async({page,native})=>{

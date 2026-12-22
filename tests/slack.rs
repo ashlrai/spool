@@ -254,9 +254,15 @@ fn idle_maintenance_and_external_submission_are_mutually_exclusive() {
     writer.try_lock().unwrap();
     let mut cmd = f.slack(&f.post());
     cmd.env(TOKEN, FAKE);
-    assert_eq!(receipt(cmd, 1), hold("local_hold"));
-    drop(writer);
-    f.unclaimed();
+    std::thread::scope(|s| {
+        let post = s.spawn(|| receipt(cmd, 1));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!post.is_finished());
+        f.unclaimed();
+        drop(writer);
+        // It goes on, as far as this computer without a runtime lets it.
+        assert_eq!(post.join().unwrap(), hold("unavailable"));
+    });
 }
 
 #[test]

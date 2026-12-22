@@ -171,7 +171,7 @@ function story(data:Activity):Line[]{
         text:c.outcome==='working'?<>{who} is {c.role==='reader'?'reviewing':'working on'} {job} {note}</>:
           c.outcome==='replied'?<>{who} {c.role==='reader'?'reviewed':'proposed a change to'} {job} in {took(c)} {note}</>:
           c.outcome==='quota'?<>{who} ran out of quota on {job}</>:c.outcome==='declined'?<>{who} declined {job}</>:
-          c.outcome==='rejected'?<>{who} sent an edit for {job} that could not be used</>:c.outcome==='stopped'?<>{who} ended without an answer on {job}</>:<>Lost contact with {who} on {job}</>})
+          c.outcome==='rejected'?<>{who} sent an answer for {job} that could not be used{c.why&&': '+c.why}</>:c.outcome==='stopped'?<>{who} ended without an answer on {job}{c.why&&': '+c.why}</>:<>Lost contact with {who} on {job}</>})
     }
     for(const m of run.marks)lines.push({key:run.run+m.kind+m.at+m.step,at:m.at,step:m.step,run,
       icon:m.kind==='passed'?Check:m.kind==='failed'?X:m.kind==='paused'?Pause:ArrowRight,tone:m.kind==='passed'?'good':m.kind==='failed'?'warn':'dim',

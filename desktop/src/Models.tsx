@@ -61,8 +61,10 @@ function blockReason(app:App,report:Report,id:string){
   if(!track.pending||track.candidate===track.model)return ''
   const prior=track.last_check
   if(prior?.model===track.candidate){
-    if(['started','uncertain'].includes(prior.status))return 'Held for review. Spool will not replay this call.'
-    if(prior.status==='failed')return 'Review the failed repair before retrying through the CLI.'
+    const open=['started','uncertain'].includes(prior.status)
+    if(open&&now-prior.at<3660)return prior.status==='started'?'This check has started and not ended yet.':
+      'This check broke off, and its agent may still work.'
+    if(open||prior.status==='failed')return 'Review the failed repair before retrying through the CLI.'
     if(prior.status==='verified')return 'The saved verification needs review.'
   }
   if(!ws?.access.trusted||!ws.access.allIn)return 'Review all-in access to run a live repair.'

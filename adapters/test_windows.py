@@ -38,7 +38,7 @@ class WindowsAdapters(unittest.TestCase):
     def test_cli_requires_native_program_and_only_allowed_environment(self):
         args = SimpleNamespace(
             provider="codex", model=None, timeout=4, quota_events=False, replace=False,
-            devin_workspace=None, steps=worker.Steps(),
+            devin_workspace=None, steps=worker.Steps(), reading=worker.Reading(),
         )
         with (
             patch.dict(os.environ, self.env, clear=True),

@@ -63,7 +63,7 @@ spend](all-in.md) first.
 | Take no new jobs for now | `spool queue pause`, then `spool queue resume` |
 | Finish what runs, then end | `spool queue stop` |
 | End sooner and go on later | `spool queue stop --checkpoint` |
-| Drop a job that has not begun | `spool queue cancel ID` |
+| Drop a job that waits | `spool queue cancel ID` |
 | Try a held job again | `spool queue retry ID` |
 | Ask for a finished change to be made differently | [`spool queue revise`](#send-a-patch-back) |
 | Put finished changes together on one branch | [`spool queue land`](#land-finished-changes-together) |
@@ -155,7 +155,7 @@ name the pool with `--pool`.
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`, then write a better goal or a larger budget |
 | `held` | The check itself broke, or a file changed | Repair that, then `spool queue retry ID` |
-| `uncertain` | An agent may still be running | Look, then [settle it](protocol.md#settle-an-uncertain-call) |
+| `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
 | `queued`, but `queue work` answers `pool_changed` under **Skipped** | You edited the pool after adding the job | Restart a running `queue work` and add the job with a new ID. `spool queue cancel ID` drops the old one |
 

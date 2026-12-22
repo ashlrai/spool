@@ -158,6 +158,15 @@ fn updates_require_verification_and_use_the_same_ledger_and_pool_fingerprint() {
 }
 
 #[test]
+fn maintenance_checks_a_new_model() {
+    let f = Setup::new();
+    f.run("upkeep configure --models --qualify");
+    let pass = f.run("upkeep maintain --live --all-in");
+    assert_eq!(pass["models"]["checks"]["worker"]["status"], "verified");
+    assert_eq!(f.run("models")["tracks"]["worker"]["model"], "example-1");
+}
+
+#[test]
 fn a_model_is_not_tried_when_checks_have_no_working_sandbox() {
     let mut f = Setup::new();
     let python = if cfg!(windows) { "python" } else { "python3" };
@@ -244,7 +253,7 @@ fn subscription_checks_require_permission_and_do_not_expand_model_scope() {
 #[test]
 fn generated_kit_is_offline_and_shares_claude_limits() {
     let f = Setup::new();
-    let setup=f.run("init team --track claude-cli,fable,codex,agy --connect claude,opus,fable,codex,agy --all-in --follow-models --terminal-events");
+    let setup=f.run("init team --track claude-cli,fable,codex,agy --connect claude,opus,fable,codex,agy --all-in --follow-models");
     assert_eq!(setup["contacted"], false);
     assert!(f.path().join("team/models.py").exists());
     let kit: Value =

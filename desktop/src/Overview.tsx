@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronRight, CircleCheck, ClipboardCheck, FileCode2, FileDiff, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, currentJobs, elapsed, formatNum, jobName, meterName, needsYou, percent, pretty, readingNote, recent, sortedWindows, until, usedPercent, workerName } from './model'
+import { absolute, currentJobs, elapsed, formatNum, jobName, meterName, needsYou, percent, pretty, readingNote, recent, sortedWindows, until, usedPercent, waits, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
 import { inventory, tally } from './inventory'
@@ -38,7 +38,7 @@ export function Home({app,panels,customize}:{app:App;panels:Panel[];customize:()
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
   const {jobs,signIn}=needsYou(s)
   const needs:[string,()=>void][]=[]
-  if(jobs)needs.push([jobs+(jobs===1?' job needs':' jobs need')+' review before work can continue.',queue])
+  if(jobs)needs.push([jobs+(jobs===1?' job needs':' jobs need')+' your review.',queue])
   if(signIn.length===1)needs.push([workerName(signIn[0])+' needs you to sign in again.',()=>app.open({type:'agent',id:signIn[0]})])
   else if(signIn.length)needs.push([signIn.length+' agents need you to sign in again.',()=>pick('"needs sign-in"')])
   for(const {words} of Object.values(s.queue.storage??{}))needs.push([words,()=>navigate('compute')])
@@ -111,8 +111,8 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const [previous,setPrevious]=useState(false)
   const q=s.queue
   const list=recent(previous?q.jobs:currentJobs(s)).filter(j=>!changes||j.status==='verified')
-  const match=(j:Job,f:string)=>f==='all'||(f==='active'?['running','queued','paused','blocked'].includes(j.status):
-    f==='review'?['failed','interrupted','held','uncertain','abandoned'].includes(j.status):j.status===f)
+  const match=(j:Job,f:string)=>f==='all'||(f==='active'?['running',...waits].includes(j.status):
+    f==='review'?['failed','held','abandoned'].includes(j.status):j.status===f)
   const filtered=list.filter(j=>match(j,filter)&&matches(app.query,j.id,jobName(j.id),j.writer,...j.calling?.workers??[],j.action,j.status,j.reason))
   return <div className="view">
     <div className="intro"><div><h1>{changes?'Changes':'Queue'}</h1>

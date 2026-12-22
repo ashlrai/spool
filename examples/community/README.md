@@ -106,7 +106,7 @@ Use `--allow subscription` on plan and run for subscription access, or
 `--all-in` on both to enable [quota handoffs](../../docs/all-in.md#what-a-handoff-preserves)
 with eligible workers. A handoff spends from the original budget.
 A paused run can continue with `resume`, the same mission, ID and
-permissions. Inspect an uncertain dispatch before retrying anything.
+permissions. If a call broke off, `resume` says when that is possible.
 
 ### Try a queue offline
 

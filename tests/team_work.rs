@@ -497,6 +497,30 @@ fn a_damaged_receipt_does_not_starve_a_later_intact_delivery() {
 }
 
 #[test]
+fn a_reply_whose_call_broke_off_has_a_second_one_once_its_agent_has_ended() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    f.write("a.lost", "");
+    assert_eq!(f.ok(WORK)["results"][0]["status"], "uncertain");
+    let args = ["respond", "--id", "one", "--live", "--resume"];
+    f.error(&args);
+    let path = f.path(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for call in ledger["pending"].as_object_mut().unwrap().values_mut() {
+        call["until"] = json!(1);
+    }
+    fs::write(path, ledger.to_string()).unwrap();
+    fs::remove_file(f.path("a.lost")).unwrap();
+    let reply = f.ok(&args);
+    assert_eq!(
+        (&reply["status"], &reply["units"]),
+        (&json!("verified"), &json!(2))
+    );
+    assert_eq!(f.events("calls"), ["a", "a"]);
+}
+
+#[test]
 fn uncertain_or_failed_attempts_are_never_replayed_or_promoted_to_verified() {
     let f = Fixture::new();
     f.init();

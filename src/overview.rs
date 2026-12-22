@@ -46,39 +46,25 @@ fn count(queue: &Value, key: &str) -> u64 {
 
 // Keep actions advisory. No bulk retry or settlement can be inferred from
 // aggregate counts, and a supervisor never starts from the status command.
-/// The part of a command that follows another, such as the model it names.
-fn argument(command: &[String], after: impl Fn(&str) -> bool) -> Option<&str> {
-    let end = command
-        .iter()
-        .position(|a| a == "--")
-        .unwrap_or(command.len());
-    let outer = &command[..end];
-    let at = outer.iter().position(|a| after(a))?;
-    outer.get(at + 1).map(String::as_str)
-}
-
 fn guidance(
     q: &Value,
     routes: usize,
     pending: usize,
     failed: bool,
 ) -> (&'static str, &'static str) {
-    if count(q, "uncertain") > 0 {
+    // These go on by themselves, after a broken-off call once its agent has ended.
+    let waits = count(q, "paused") + count(q, "uncertain") + count(q, "interrupted");
+    if q["unreadable"] != 0 || count(q, "held") > 0 {
         (
             "review",
-            "Inspect uncertain runs with spool queue status and use spool settle when stopped.",
-        )
-    } else if q["unreadable"] != 0 || count(q, "held") + count(q, "interrupted") > 0 {
-        (
-            "review",
-            "Inspect held or interrupted work with spool queue status before retrying.",
+            "Inspect held or unreadable jobs with spool queue status before retrying.",
         )
     } else if q["stopping"] == true {
         ("stopping", "The consumer is draining its current claims.")
     } else if pending > 0 && q["consumer_active"] == false {
         (
             "reservations",
-            "Inspect outstanding reservations with spool pool. A run may still be active.",
+            "An agent may still work on a call that broke off. spool queue status shows until when.",
         )
     } else if q["paused"] == true {
         (
@@ -92,14 +78,14 @@ fn guidance(
         )
     } else if count(q, "running") > 0 {
         ("working", "Follow active jobs with spool queue status.")
-    } else if count(q, "queued") + count(q, "paused") + q["ready_plans"].as_u64().unwrap_or(0) > 0
+    } else if count(q, "queued") + waits + q["ready_plans"].as_u64().unwrap_or(0) > 0
         && q["consumer_active"] == false
     {
         (
             "start_consumer",
             "Review the queue and start spool queue work with the intended permissions.",
         )
-    } else if count(q, "blocked") + count(q, "paused") > 0 {
+    } else if count(q, "blocked") + waits > 0 {
         (
             "waiting",
             "Inspect waiting jobs with spool queue status and check their allowed workers.",
@@ -188,13 +174,13 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     for (key, r) in &pool.resources {
         let g = &pool.groups[&r.group];
         let (kind, provider) = integrations::adapter(r, &g.billing);
-        let tool = argument(&r.command, |a| a.ends_with("worker.py"));
+        let tool = r.argument(|a| a.ends_with("worker.py"));
         let model = r
             .follow
             .as_ref()
             .and_then(|t| t.active.as_ref())
             .map(|a| a.model.as_str())
-            .or_else(|| argument(&r.command, |a| a == "--model"));
+            .or_else(|| r.argument(|a| a == "--model"));
         let mut seen = std::collections::BTreeSet::new();
         let windows: Vec<_> = g
             .windows
@@ -275,13 +261,13 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
 
 /// How many jobs are in which state, in words for people.
 pub fn jobs(q: &Value) -> [(u64, &'static str); 6] {
-    let inspect = count(q, "held") + count(q, "uncertain") + count(q, "interrupted");
+    let waits = ["blocked", "paused", "uncertain", "interrupted"].map(|state| count(q, state));
     [
         (count(q, "running"), "running"),
         (count(q, "queued"), "queued"),
-        (count(q, "blocked") + count(q, "paused"), "waiting"),
+        (waits.iter().sum(), "waiting"),
         (
-            inspect + q["unreadable"].as_u64().unwrap_or(0),
+            count(q, "held") + q["unreadable"].as_u64().unwrap_or(0),
             "to inspect",
         ),
         (count(q, "verified"), "verified"),

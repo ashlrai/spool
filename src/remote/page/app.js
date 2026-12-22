@@ -44,12 +44,16 @@ const paths = {
 const icon = (name, size = 20) => s('svg', { viewBox: '0 0 24 24', width: size, height: size, class: 'icon', 'aria-hidden': 'true' }, paths[name].map(d => s('path', { d })))
 
 const names = {
-  codex: 'Codex', claude: 'Claude', opus: 'Claude Opus', fable: 'Claude Fable', agy: 'Antigravity', grok: 'Grok', glm: 'GLM',
-  openai: 'OpenAI', anthropic: 'Anthropic', xai: 'xAI', devin: 'Devin', local: 'Local model', ollama: 'Ollama', search: 'Search worker',
+  codex: 'Codex', claude: 'Claude', opus: 'Claude Opus', sonnet: 'Claude Sonnet', haiku: 'Claude Haiku', fable: 'Claude Fable',
+  agy: 'Antigravity', gemini: 'Gemini', grok: 'Grok', glm: 'GLM', openai: 'OpenAI', anthropic: 'Anthropic', xai: 'xAI', devin: 'Devin',
+  cursor: 'Cursor', qwen: 'Qwen', local: 'Local model', ollama: 'Ollama', search: 'Search worker',
 }
 const windows = { short: 'short window', week: 'weekly', day: 'daily', grant: 'credits' }
 const pretty = id => id.replace(/[_-]/g, ' ').replace(/^./, c => c.toUpperCase())
-const workerName = id => names[id] ?? (id.endsWith('-qwen') ? 'Qwen, ' + pretty(id.slice(0, -5)) : id.startsWith('devin-') ? 'Devin, ' + pretty(id.slice(6)) : pretty(id))
+function workerName(id) {
+  const words = id.split('-'), of = (kind, own) => own.join('') && names[kind] && names[kind] + ', ' + pretty(own.join('-'))
+  return names[id] ?? (of(words[0], words.slice(1)) || of(words[words.length - 1], words.slice(0, -1)) || pretty(id))
+}
 const jobName = id => id.startsWith('find-') ? 'Repair ' + id.slice(5, 13) : id.replace(/([a-f0-9]{8})[a-f0-9]{25,}/g, '$1…')
 function brand(id) {
   const base = id.split('-')[0]
@@ -232,7 +236,7 @@ function draw() {
 // ---- Now ----
 function drawNow() {
   const q = data.queue, live = open()
-  const waiting = q.counts.queued ?? 0
+  const waiting = waits.reduce((n, state) => n + (q.counts[state] ?? 0), 0)
   section('hero', [live.length, q, data.can.start], () => {
     const title = live.length ? count(live.length, 'agent') + ' working' : q.consumer_active ? 'Listening for work' : q.paused ? 'Paused' : 'Nothing running'
     const done = q.counts.verified ?? 0
@@ -332,7 +336,8 @@ function story() {
 }
 
 // ---- Jobs ----
-const groups = [['Needs you', ['held', 'uncertain', 'interrupted', 'blocked', 'paused']], ['Working', ['running']], ['Waiting', ['queued']], ['Finished', null]]
+const waits = ['queued', 'blocked', 'paused', 'uncertain', 'interrupted']
+const groups = [['Needs you', ['held']], ['Working', ['running']], ['Waiting', waits], ['Finished', null]]
 const tones = { verified: 'good', failed: 'bad', abandoned: 'bad', running: 'live', queued: 'live', held: 'warn', uncertain: 'warn', interrupted: 'warn', blocked: 'warn', paused: 'warn' }
 function drawJobs() {
   section('jobs', [data.jobs, Math.floor(now() / 60)], () => {
@@ -388,18 +393,20 @@ function job(id) {
     if (key === last) return
     last = key
     const { notes } = found
+    const leftOff = { interrupted: 'The queue stopped in the middle', uncertain: 'An agent call broke off' + (row?.pending ? ', and the agent may still work' : '') }[row?.status]
     // The box stays where it is, so a refresh never interrupts typing.
     note.node.hidden = !notes.open || !notes.remaining
     put(about,
       row && h('p', { class: 'status ' + (tones[row.status] ?? '') }, h('i'), pretty(row.status), row.calling && ', ' + workerName(row.calling.workers[0]) + ' is on it'),
+      leftOff && h('p', { class: 'soft' }, leftOff + (data.queue.consumer_active ? '. The queue goes on' : '. Start work to go on') + ' with this job' + (row.until > now() ? ' in ' + duration(row.until - now()) + ' at the latest.' : '.')),
       h('p', { class: 'goal' }, found.goal),
       h('p', { class: 'soft' }, count(found.files, 'file') + ' in scope'),
       notes.notes.length > 0 && h('ul', { class: 'notes' }, notes.notes.map(n => h('li', null, h('p', null, n.text),
         h('small', null, n.state === 'sent' ? 'Read by ' + [...new Set(n.recipients.map(r => workerName(r.worker)))].join(', ') : noteState[n.state])))))
     put(more,
       notes.open && h('p', { class: 'soft' }, 'Agents see a note at their next call, not in the middle of one.'),
-      row?.status === 'held' && h('button', { class: 'wide', onclick: e => act(e.currentTarget, 'queue', { action: 'retry', id }, 'Back in the queue').then(ok => ok && close()) }, 'Try again'),
-      row?.status === 'queued' && h('button', { class: 'wide danger', onclick(e) {
+      row?.status === 'held' && !row.pending && h('button', { class: 'wide', onclick: e => act(e.currentTarget, 'queue', { action: 'retry', id }, 'Back in the queue').then(ok => ok && close()) }, 'Try again'),
+      row && !row.pending && [...waits, 'held'].includes(row.status) && h('button', { class: 'wide danger', onclick(e) {
         const b = e.currentTarget
         if (b.dataset.sure) return act(b, 'queue', { action: 'cancel', id }, 'Job canceled').then(ok => ok && close())
         b.dataset.sure = 'yes'; b.textContent = 'Tap again to cancel this job'

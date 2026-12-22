@@ -53,6 +53,7 @@ def item(part, **body):
     return {"type": "item." + part, "item": body}
 
 
+# The last pause is longer, so that a busy computer does not read the lines around it at once.
 CLAUDE = [
     {"type": "system", "subtype": "init"}, 0.2,
     {"type": "system", "subtype": "thinking_tokens"}, 0.2,
@@ -60,7 +61,7 @@ CLAUDE = [
     use("a", "Read", file_path="sum.py"), 0.1, back("a"), 0.1,
     use("b", "Bash", command="LOGIN=hunter2 cargo test --key hunter2"), 0.2, back("b", True), 0.1,
     use("c", "Edit", file_path="sum.py", old_string="hunter2", new_string="b"), back("c"), 0.1,
-    use("d", "Edit", file_path="sum.py", old_string="b", new_string="hunter2"), back("d"), 0.1,
+    use("d", "Edit", file_path="sum.py", old_string="b", new_string="hunter2"), back("d"), 0.3,
     {**use("x", "Read", file_path="other.py"), "parent_tool_use_id": "c"},
     claude({"type": "text", "text": "Fixed it."}),
     {"type": "result", "subtype": "success", "is_error": False, "result": "Fixed it.", "usage": {"input_tokens": 5, "output_tokens": 2}},
@@ -75,7 +76,7 @@ GROK = [
     grok("started", "c", "function", name="search_replace", arguments='{"file_path":"sum.py","old_string":"hunter2","new_string":"b"}'),
     grok("completed", "c", "function", name="search_replace", arguments="{}", result={"success": {}}), 0.1,
     grok("started", "d", "function", name="search_replace", arguments='{"file_path":"sum.py","old_string":"b","new_string":"hunter2"}'),
-    grok("completed", "d", "function", name="search_replace", arguments="{}", result={"success": {}}), 0.1,
+    grok("completed", "d", "function", name="search_replace", arguments="{}", result={"success": {}}), 0.3,
     claude({"type": "text", "text": "Fixed it."}),
     {"type": "result", "subtype": "success", "is_error": False, "result": "On it. Fixed it.", "usage": {"inputTokens": 5, "outputTokens": 2}},
 ]
@@ -87,7 +88,7 @@ CODEX = [
     item("started", id="b", type="command_execution", command="bash -lc 'cargo test --key hunter2'", exit_code=None), 0.2,
     item("completed", id="b", type="command_execution", command="bash -lc 'cargo test --key hunter2'", exit_code=101, status="failed"), 0.1,
     item("completed", id="c", type="file_change", changes=[{"path": "sum.py", "kind": "update"}], status="completed"), 0.1,
-    item("completed", id="d", type="command_execution", command="git checkout -- sum.py", exit_code=0, status="completed"), 0.1,
+    item("completed", id="d", type="command_execution", command="git checkout -- sum.py", exit_code=0, status="completed"), 0.3,
     item("completed", id="e", type="agent_message", text="Fixed it."),
     {"type": "turn.completed", "usage": {"input_tokens": 5, "cached_input_tokens": 4, "output_tokens": 2}},
 ]
@@ -115,7 +116,7 @@ class StepTests(unittest.TestCase):
         done = subprocess.run([sys.executable, "-I", WORKER, provider, "--allow-remote", *more], input=json.dumps(request),
                               env=env, capture_output=True, text=True, timeout=60)
         self.raw = done.stderr
-        last = {step["n"]: step for step in map(json.loads, done.stderr.splitlines() if trace else ())}
+        last = {step["n"]: step for step in map(json.loads, filter(lambda line: line[0] == "{", done.stderr.splitlines()))}
         return done, sorted(last.values(), key=lambda step: (step["at"], step["n"]))
 
     def test_each_agent_with_tools_tells_the_same_story(self):
@@ -132,7 +133,8 @@ class StepTests(unittest.TestCase):
                 self.assertGreaterEqual(tools[1]["end"] - tools[1]["at"], 100)
                 model = [step["kind"] for step in steps if "target" not in step]
                 self.assertIn("thinking", model)
-                self.assertEqual(model[-1], "replying")
+                # A program that takes its time to end after the reply is one more wait.
+                self.assertEqual([kind for kind in model if kind != "waiting"][-1], "replying")
                 # The steps cover the call from its start, in order, with an end each.
                 self.assertEqual(steps[0]["at"], 0)
                 self.assertTrue(all(step["end"] >= step["at"] for step in steps))
@@ -157,7 +159,7 @@ class StepTests(unittest.TestCase):
         text = claude({"type": "text", "text": REPLY})
         for provider, lines in (("grok", [GROK[0], text]), ("codex", [*CODEX[:2], {"type": "turn.failed", "error": {}}]),
                                 ("grok", [GROK[0], text, {**GROK[-1], "is_error": True}])):
-            done, steps = self.call(provider, lines, "--stop-events")
+            done, steps = self.call(provider, lines)
             self.assertEqual((done.returncode, json.loads(done.stdout)["status"]), (68, "worker_stopped"))
             self.assertTrue(steps and all("end" in step for step in steps))
 

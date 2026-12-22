@@ -6,10 +6,10 @@ from contextlib import contextmanager, suppress
 import errno
 import hashlib
 import json
-import math
 import os
 import re
 from pathlib import Path
+import select
 import shlex
 import shutil
 import signal
@@ -29,7 +29,6 @@ LOCAL = {"local": 8000, "ollama": 11434}
 API = {"openai": "api.openai.com", "anthropic": "api.anthropic.com", "xai": "api.grok.com"}
 ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
-STOPS = ("agy", "codex", "grok", "devin")
 WINDOWS = os.name == "nt"
 KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$")
 
@@ -75,33 +74,46 @@ class Refusal(Exception):
     """A static error safe to show without leaking provider output."""
 
 
-class EditRejected(Refusal):
+class Ended(Exception):
+    """The call is over without a usable answer. Its exit code and receipt tell
+    the engine how. See docs/protocol.md."""
+
+
+class EditRejected(Ended, Refusal):
     """A complete writer proposal failed to apply to the original text."""
 
-
-class ProposalRejected(Exception):
-    """A confirmed single turn completed without a usable writer proposal."""
+    code, status = 65, "edit_rejected"
 
 
-class WorkerStopped(Exception):
-    """This CLI process and its children are gone and left no usable answer."""
+class ProposalRejected(Ended):
+    """A complete answer is no proposal for this request."""
+
+    code, status = 66, "proposal_rejected"
 
 
-class DispatchDeclined(Refusal):
+class DispatchDeclined(Ended, Refusal):
     """The included Devin writer stopped before invoking --print."""
 
-
-class TerminalEvents:
-    """Only local control flow may set a diagnostic stage or attest completion."""
-
-    def __init__(self, enabled=False):
-        self.enabled = enabled
-        self.stage = "transport"
-        self.completed = False
+    code, status = 67, "dispatch_declined"
 
 
-class QuotaPaused(Exception):
+class WorkerStopped(Ended):
+    """The agent failed or ran out of time, and nothing of it runs any more."""
+
+    code, status = 68, "worker_stopped"
+
+
+class QuotaPaused(Ended, Refusal):
     """The provider rejected this request at its rate limit."""
+
+    code, status = 75, "quota_paused"
+
+
+class Reading:
+    """How far a call got, in one of a few fixed words that can always be told.
+    None before its agent is asked."""
+
+    stage = None
 
 
 def require(ok, reason="invalid worker data"):
@@ -452,40 +464,13 @@ def expand_replacements(request, operations):
     return edits
 
 
-def proposal(request, content, tokens, *, replace=False, terminal=None):
+def proposal(request, content, tokens, *, replace=False):
     require(isinstance(content, str) and len(content.encode()) <= LIMIT, "invalid model reply")
-    # Invalid usage cannot authorize a successor, even with an unusable proposal.
-    if terminal is not None:
-        terminal.stage = "usage"
-    if tokens is not None:
-        require(type(tokens) is int and tokens >= 0, "invalid token usage")
-        if replace and request["role"] == "writer":
-            require(tokens < 2**64, "invalid token usage")
-    confirmed = terminal is not None and terminal.completed and request["role"] == "writer"
-    if terminal is not None:
-        terminal.stage = "proposal_json"
+    require(tokens is None or type(tokens) is int and 0 <= tokens < 2**64, "invalid token usage")
     try:
         result = decode(content)
-    except json.JSONDecodeError:
-        if confirmed:
-            raise ProposalRejected() from None
-        raise
-    if terminal is not None:
-        terminal.stage = "proposal_shape"
-        # Provider errors and control objects are never writer proposals.
-        if terminal.enabled and isinstance(result, dict):
-            require(result.keys().isdisjoint({"status", "error", "is_error", "type"}))
-    try:
-        return validate_proposal(request, result, tokens, replace)
-    except EditRejected:
-        raise
-    except Refusal:
-        if confirmed:
-            raise ProposalRejected() from None
-        raise
-
-
-def validate_proposal(request, result, tokens, replace):
+    except ValueError:
+        raise Refusal("the answer is not JSON") from None
     field = "replacements" if replace and request["role"] == "writer" else "edits"
     require(isinstance(result, dict) and result.keys() == {"brief", field})
     require(isinstance(result["brief"], str) and result["brief"].strip())
@@ -667,7 +652,7 @@ def api_request(args, task, role):
         # For HTTP workers, require a status from a fixed HTTPS provider.
         # A CLI exit, a loopback server or model text cannot attest to this.
         if provider in API and response.status == 429:
-            raise QuotaPaused()
+            raise QuotaPaused("the rate limit of the provider is reached")
         require(response.status == 200, f"provider HTTP {response.status}")
         raw = response.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "provider output too large")
@@ -741,11 +726,16 @@ def devin_companion():
     return script if script.is_file() and not script.is_symlink() else None
 
 
-def devin_options(args):
+def devin_options(args, env):
+    if not args.devin_included:
+        # Its sessions can run in a background process, which goes on without this call.
+        about = subprocess.run(
+            cli_argv(["devin", "--help"]), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=args.timeout, check=False,
+        ).stdout
+        return ["--process-model", "in-process"] if b"--process-model" in about else []
     # The included route deliberately checks again on the worker just
     # before launch. A past catalog cannot promise today's CLI cost tier.
-    if not args.devin_included:
-        return []
     import importlib.util
 
     script = devin_companion()
@@ -770,7 +760,7 @@ def devin_options(args):
     return ["--permission-mode", "auto"]
 
 
-def devin_preflight(args, role):
+def devin_preflight(args, role, env):
     # Keep this boundary strictly before launching the prompt-bearing CLI.
     # A provider error, timeout or malformed reply cannot certify non-dispatch.
     try:
@@ -778,7 +768,7 @@ def devin_preflight(args, role):
             empty_workspace(args.devin_workspace),
             "Devin requires an empty pre-trusted directory with an absolute path",
         )
-        options = devin_options(args)
+        options = devin_options(args, env)
         require(empty_workspace(args.devin_workspace), "Devin workspace changed during plan check")
         return options
     except Refusal:
@@ -824,141 +814,97 @@ def require_claude_builtins(plugins):
         allowed.remove(name)
 
 
-def thinking_progress(event, previous):
-    # SDKThinkingTokensMessage estimates progress within a thinking block.
-    # These are never metering data or a substitute for a completed assistant.
-    required = {"type", "subtype", "session_id", "uuid", "estimated_tokens", "estimated_tokens_delta"}
-    require(event.keys() == required or event.keys() == required | {"user_message_uuid"})
-    total, delta = event["estimated_tokens"], event["estimated_tokens_delta"]
-    require(type(total) is int and type(delta) is int)
-    require(0 <= delta and previous + delta <= total < 2**53)
-
-    def uuid(value):
-        require(isinstance(value, str) and re.fullmatch(
-            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value
-        ))
-        return value.lower()
-
-    user = uuid(event["user_message_uuid"]) if "user_message_uuid" in event else None
-    return uuid(event["uuid"]), user, total
+def claude_tokens(usage):
+    """All tokens of a call. Claude counts what came from its cache apart, and the
+    others include it. None when the counts say nothing."""
+    spent = [usage.get(a) or usage.get(b) or 0 for a, b in (
+        ("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"),
+        ("cache_creation_input_tokens", None), ("cache_read_input_tokens", None))]
+    return sum(spent) if all(type(n) is int and n >= 0 for n in spent) and any(spent) else None
 
 
-def require_completed_usage(result, assistants):
-    usage = result["usage"]
-    for counts in [usage, *(event["message"].get("usage", {}) for event in assistants)]:
-        validate_usage(counts)
-        for key in ("cache_creation_input_tokens", "cache_read_input_tokens"):
-            if key in counts:
-                require(type(counts[key]) is int and 0 <= counts[key] < 2**64)
-        tools = counts.get("server_tool_use", {})
-        require(isinstance(tools, dict) and all(type(n) is int and n == 0 for n in tools.values()))
-    require("input_tokens" in usage and usage["output_tokens"] > 0)
-    cost = result.get("total_cost_usd", 0)
-    require(type(cost) in (int, float) and math.isfinite(cost) and cost >= 0)
-    models = result.get("modelUsage", {})
-    require(isinstance(models, dict))
-    for counts in models.values():
-        require(isinstance(counts, dict))
-        for key in ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"):
-            if key in counts:
-                require(type(counts[key]) is int and 0 <= counts[key] < 2**64)
-        searches = counts.get("webSearchRequests", 0)
-        require(type(searches) is int and searches == 0)
-
-
-def claude_result(text, code, *, strict=False, terminal=None, expected_model=None):
+def claude_result(text, code, *, reading=None, expected_model=None):
     """Validate one complete Claude Code stream. Never search generated text for errors."""
-    terminal = terminal or TerminalEvents()
-    terminal.stage = "transport"
+    reading = reading or Reading()
+    reading.stage = "transport"
     require(code in (0, 1))
-    terminal.stage = "stream_decode"
+    reading.stage = "stream_decode"
     # Split on LF only. Unicode line separators may occur inside JSON strings.
     require(2 <= text.count("\n") <= 256)
     events = [
         decode(line, parse_constant=lambda _: require(False))
         for line in text.removesuffix("\n").split("\n")
     ]
-    terminal.stage = "event_shape"
+    reading.stage = "event_shape"
     require(all(isinstance(event, dict) for event in events))
     init, result = events[0], events[-1]
-    terminal.stage = "session"
+    reading.stage = "session"
     session = init["session_id"]
     require(
         isinstance(session, str) and session and all(e["session_id"] == session for e in events)
     )
-    if terminal.enabled:
-        require(session.strip() and session.isprintable())
-    terminal.stage = "init_policy"
+    reading.stage = "init_policy"
     require(init["type"] == "system" and init["subtype"] == "init")
     require(init["tools"] == [] and init["mcp_servers"] == [])
-    require_claude_builtins(init.get("plugins", []))
-    terminal.stage = "terminal"
+    require_claude_builtins(init.get("plugins") or [])
+    reading.stage = "terminal"
     require(result["type"] == "result" and result["subtype"] == "success")
     require(type(result["num_turns"]) is int and result["num_turns"] in (0, 1))
-    require(result["permission_denials"] == [] and result.get("deferred_tool_use") is None)
-    queued = result.get("queued_turn_count", 0)
-    require(result.get("earlier_results", []) == [] and type(queued) is int and queued == 0)
+    # What is null or missing did not happen. That counts for all details beside the text.
+    others = ("permission_denials", "deferred_tool_use", "queued_turn_count", "earlier_results")
+    require(not any(map(result.get, others)))
     require(isinstance(result["result"], str))
-    terminal.stage = "reply_size"
+    reading.stage = "reply_size"
     require(len(result["result"].encode()) <= LIMIT)
 
     assistants = []
     texts = []
     retries = []
     status = None
-    rejected = False
-    progress_ids = set()
-    progress_user = None
-    estimated = 0
+    thought = False
     for event in events[1:-1]:
         # Only fixed labels reach the controller. Select before indexing so
         # missing fields have the same privacy boundary as unexpected values.
-        terminal.stage = "event_shape"
+        reading.stage = "event_shape"
         kind = event["type"]
         if kind == "rate_limit_event":
-            terminal.stage = "event_rate_status"
+            reading.stage = "event_rate_status"
             status = event["rate_limit_info"]["status"]
             require(status in ("allowed", "allowed_warning", "rejected"))
-            rejected |= status == "rejected"
         elif kind == "system":
-            terminal.stage = "event_system_status" if event.get("subtype") == "status" else "event_system_other"
+            reading.stage = "event_system_status" if event.get("subtype") == "status" else "event_system_other"
             if event["subtype"] == "thinking_tokens":
-                require(session.strip() and session.isprintable() and not texts)
-                frame, user, estimated = thinking_progress(event, estimated)
-                require(frame not in progress_ids and (not progress_ids or user == progress_user))
-                progress_ids.add(frame)
-                progress_user = user
+                thought = True  # An estimate for a display. It is no answer and counts nothing.
                 continue
             require(event["subtype"] == "api_retry")
-            terminal.stage = "event_retry"
+            reading.stage = "event_retry"
             # A retry is not a terminal refusal. Earlier ambiguous failures
             # also preclude a pause, even if a later request hit a limit.
             require(not assistants)
             retries.append((event["error"], event["error_status"]))
         else:
-            terminal.stage = "event_kind"
+            reading.stage = "event_kind"
             require(kind == "assistant")
-            terminal.stage = "event_parent_missing"
+            reading.stage = "event_parent_missing"
             require("parent_tool_use_id" in event)
-            terminal.stage = "event_parent"
+            reading.stage = "event_parent"
             require(event["parent_tool_use_id"] is None and event.get("agent_id") is None)
-            terminal.stage = "event_error_flags"
-            require(event.get("aborted", False) is False)
-            terminal.stage = "event_message_shape"
+            reading.stage = "event_error_flags"
+            require(not event.get("aborted"))
+            reading.stage = "event_message_shape"
             blocks = event["message"]["content"]
             require(isinstance(blocks, list) and blocks)
-            terminal.stage = "event_block_kind"
+            reading.stage = "event_block_kind"
             require(all(b["type"] in ("text", "thinking", "redacted_thinking") for b in blocks))
-            terminal.stage = "event_block_payload"
+            reading.stage = "event_block_payload"
             texts.extend(b["text"] for b in blocks if b["type"] == "text")
             assistants.append(event)
-            estimated = 0  # The next thinking block has its own running estimate.
 
-    terminal.stage = "terminal"
+    reading.stage = "terminal"
     # SDKResultMessage keeps subtype=success even for a terminal API error.
     # https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
     if result["is_error"] is True:
-        require(not progress_ids)
+        require(not thought)
         require(code == 1 and status in (None, "rejected"))
         require(
             all(
@@ -974,67 +920,42 @@ def claude_result(text, code, *, strict=False, terminal=None, expected_model=Non
         require(result["result"] in ("", "".join(texts)))
         require(result["stop_reason"] in (None, "stop_sequence"))
         require(message["stop_reason"] in (None, "stop_sequence"))
-        terminal.stage = "usage"
+        reading.stage = "usage"
         require(type(result["total_cost_usd"]) in (int, float) and result["total_cost_usd"] == 0)
         require(result["modelUsage"] == {})
         require_zero_usage(result["usage"])
         require_zero_usage(message["usage"])
-        raise QuotaPaused()
+        raise QuotaPaused("the rate limit of the provider is reached")
 
-    require(code == 0 and result["is_error"] is False and result.get("api_error_status") is None)
+    require(code == 0 and result["is_error"] is False)
     require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
-    require(result.get("terminal_reason", "completed") == "completed")
-    require(assistants and all(a.get("error") is None for a in assistants))
+    require((result.get("terminal_reason") or "completed") == "completed")
+    require(assistants and not result.get("local_command"))
     # A concrete channel pin must match both the answer and its usage.
     # CLI aliases resolve on the provider side and are intentionally distinct.
     if expected_model and expected_model.startswith("claude-"):
-        terminal.stage = "event_message_shape"
+        reading.stage = "event_message_shape"
         require(init.get("model") == expected_model)
         require(all(a["message"].get("model") == expected_model for a in assistants))
-        terminal.stage = "usage"
+        reading.stage = "usage"
         usage = result.get("modelUsage")
         require(isinstance(usage, dict) and expected_model in usage)
-    # Progress is acceptable only alongside a complete, independently checked
-    # reply. It cannot opt a quota-only caller into proposal rejection receipts.
-    check_completion = terminal.enabled or bool(progress_ids)
-    if check_completion:
-        require(not retries and not rejected and not result.get("local_command"))
-        require(result.get("structured_output") is None)
-        # A single assistant message can arrive as separate thinking/text blocks.
-        # Reject conflicting identities or evidence of an earlier failed attempt.
-        terminal.stage = "event_message_id"
-        identity = assistants[0]["message"].get("id")
-        require(identity is None or (isinstance(identity, str) and identity.strip()))
-        messages = [event["message"] for event in assistants]
-        terminal.stage = "event_error_flags"
-        for event in [*events, *messages]:
-            require(event.get("error") is None and event.get("is_error", False) is False)
-            require(event.get("api_error_status") is None and event.get("aborted", False) is False)
-            require(event.get("errors", []) == [])
-        for message in messages:
-            terminal.stage = "event_message_id"
-            require(message.get("id") == identity)
-            terminal.stage = "event_message_shape"
-            require(message.get("role", "assistant") == "assistant")
-            require(message.get("type", "message") == "message")
-            require(message.get("stop_reason") in (None, "end_turn"))
-            terminal.stage = "event_block_payload"
-            for block in message["content"]:
-                field = "data" if block["type"] == "redacted_thinking" else block["type"]
-                require(isinstance(block[field], str))
-        terminal.stage = "event_empty_text"
-        require(texts and result["result"].strip())
-    terminal.stage = "text_mismatch"
+    reading.stage = "event_error_flags"
+    messages = [event["message"] for event in assistants]
+    # An attempt that was refused and repeated on the way is no error of this answer.
+    for part in (init, *assistants, *messages, result):
+        require(not any(map(part.get, ("error", "is_error", "errors", "api_error_status", "aborted"))))
+    reading.stage = "event_empty_text"
+    require(texts and result["result"].strip())
+    reading.stage = "text_mismatch"
     require(result["result"].strip() == "".join(texts).strip())
-    terminal.stage = "usage"
-    if check_completion:
-        require_completed_usage(result, assistants)
-        terminal.completed = terminal.enabled
-    elif strict:
-        validate_usage(result.get("usage", {}))
-        for event in assistants:
-            validate_usage(event["message"].get("usage", {}))
-    return result["result"], None
+    reading.stage = "usage"
+    # The tools and searches of the provider are paid apart, and nobody asked for them.
+    for part in (result, *messages):
+        require(not any(((part.get("usage") or {}).get("server_tool_use") or {}).values()))
+    for used in (result.get("modelUsage") or {}).values():
+        require(not (used or {}).get("webSearchRequests"))
+    return result["result"], claude_tokens(result.get("usage") or {})
 
 
 def agy_command(model):
@@ -1142,10 +1063,11 @@ def agy_request(args, tmp, env, prompt, *, strict=False):
             if WINDOWS:
                 timer.cancel()
             if cli.poll() is None:
+                end_children(args)
                 cli.kill()
 
 
-def cli_request(args, task, role, tmp, *, terminal=None):
+def cli_request(args, task, role, tmp):
     provider = args.provider
     # Dedicated local sign-ins only. Do not pass ambient API credentials or
     # provider URL overrides to a subscription command.
@@ -1277,7 +1199,7 @@ def cli_request(args, task, role, tmp, *, terminal=None):
             }
             policy = tmp / "devin.json"
             policy.write_text(json.dumps(config), encoding="utf-8")
-            options = devin_preflight(args, role)
+            options = devin_preflight(args, role, env)
             argv = [
                 "devin",
                 "--print",
@@ -1291,11 +1213,10 @@ def cli_request(args, task, role, tmp, *, terminal=None):
                 *model,
             ]
 
-    text, code, tokens = run_cli(args, argv, prompt, cwd, env, tmp, terminal=terminal)
+    text, code, tokens = run_cli(args, argv, prompt, cwd, env, tmp)
     if args.quota_events:
         return claude_result(
-            text, code, strict=strict, terminal=terminal,
-            expected_model=args.model if provider == "claude" else None,
+            text, code, reading=args.reading, expected_model=args.model if provider == "claude" else None,
         )
     return text, tokens
 
@@ -1321,11 +1242,7 @@ def stream_reply(provider, output):
             finished = kind == "turn.completed" or event["subtype"] == "success" and event["is_error"] is False
             # Grok repeats everything it said on the way here.
             said = event["result"] if provider == "claude" else said or event.get("result")
-            # Claude counts what came from its cache apart. The others include it.
-            spent = [usage.get(a, usage.get(b, 0)) for a, b in (
-                ("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"),
-                ("cache_creation_input_tokens", None), ("cache_read_input_tokens", None))]
-            tokens = sum(spent) if all(type(n) is int and n >= 0 for n in spent) and any(spent) else None
+            tokens = claude_tokens(usage)
         elif kind == "turn.failed":
             finished = False
     if first is None:
@@ -1334,16 +1251,14 @@ def stream_reply(provider, output):
     return said, tokens
 
 
-def run_cli(args, argv, prompt, cwd, env, tmp, *, terminal=None):
+def run_cli(args, argv, prompt, cwd, env, tmp):
     if args.provider in ANY:
         return run_any(args, prompt.decode(), cwd, env, tmp)
+    if args.provider == "grok":
+        # Its windows can share a background service, which goes on without this call.
+        env = {**env, "GROK_SHARED_DAEMON": "0"}
     # Stay in Spool's process group so the supervisor can terminate descendants.
     with tempfile.TemporaryFile(dir=tmp) as output:
-        # Transfer the remaining deadline to communicate(). A SIGALRM
-        # during its timeout cleanup can interrupt the kill/wait sequence
-        # and leave the caller waiting for the original child to exit.
-        started = time.monotonic()
-        remaining = 0 if WINDOWS else signal.setitimer(signal.ITIMER_REAL, 0)[0]
         with args.steps.follow(output, cwd):
             completed = subprocess.run(
                 cli_argv(argv),
@@ -1352,14 +1267,10 @@ def run_cli(args, argv, prompt, cwd, env, tmp, *, terminal=None):
                 stderr=subprocess.DEVNULL,
                 cwd=cwd,
                 env=env,
-                timeout=remaining or args.timeout,
+                # The alarm has to come first. It also ends what the agent started.
+                timeout=args.timeout if WINDOWS else 2 * args.timeout,
                 check=not args.quota_events,
             )
-        if remaining:
-            left = remaining - (time.monotonic() - started)
-            if left <= 0:
-                deadline()
-            signal.setitimer(signal.ITIMER_REAL, left)
         # A stream repeats the assistant reply in the final result.
         limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)
@@ -1368,11 +1279,9 @@ def run_cli(args, argv, prompt, cwd, env, tmp, *, terminal=None):
             return reply[0], completed.returncode, reply[1]
         output.seek(0)
         raw = output.read(limit + 1)
-        if terminal is not None:
-            terminal.stage = "reply_size"
+        args.reading.stage = "reply_size"
         require(len(raw) <= limit, "CLI output too large")
-        if terminal is not None:
-            terminal.stage = "stream_decode"
+        args.reading.stage = "stream_decode"
         text = raw.decode()
         return text, completed.returncode, None
 
@@ -1387,7 +1296,7 @@ def prepare(args, request, room, env):
     is no wrong answer. The agent never starts."""
     project, steps = args.project.resolve(), args.steps
     places = {name: (room / name).resolve() for name in request["files"]}
-    reason = None
+    reason, args.reading.stage = None, "setup"
     steps.finish("model")
     steps.begin("setup", "command", "setup")
     steps.flush()
@@ -1431,6 +1340,7 @@ def prepare(args, request, room, env):
         reason = "setup failed"
     steps.finish("setup", failed=bool(reason))
     require(not reason, reason)
+    args.reading.stage = "transport"
     steps.begin("model", "waiting")
     steps.flush()
 
@@ -1791,14 +1701,9 @@ def options():
     parser.add_argument(
         "--quota-events", action="store_true", help="inspect Claude Code terminal 429s (claude/GLM)"
     )
-    parser.add_argument(
-        "--terminal-events", action="store_true",
-        help="report completed unusable writer proposals and failure stages with --quota-events",
-    )
-    parser.add_argument(
-        "--stop-events", action="store_true",
-        help="report a call that ended without a usable answer, for Codex, Grok, Devin, Antigravity or any agent with --project",
-    )
+    # Every worker tells how its call ended now. Pools for Spool up to 0.1.8 still ask for it.
+    for name in ("--stop-events", "--terminal-events"):
+        parser.add_argument(name, action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--probe", action="store_true", help="check prerequisites without inference"
     )
@@ -1863,8 +1768,6 @@ def options():
     )
     require(not args.require_account or args.provider in ("openai", "anthropic"), "invalid grant scope")
     require(not args.quota_events or args.provider in ("claude", "glm"), "invalid quota mode")
-    require(not args.terminal_events or args.quota_events, "--terminal-events needs --quota-events")
-    require(not args.stop_events or args.provider in STOPS or args.project, "--stop-events needs a one-shot CLI")
     require(not args.decline_events or args.devin_included, "--decline-events needs --devin-included")
     require(args.provider in LOCAL or args.allow_remote, "remote inference needs --allow-remote")
     require(1 <= args.timeout <= 3600, "invalid timeout")
@@ -1933,7 +1836,7 @@ def options():
         )
     else:
         args.max_tokens = 4096
-    args.steps = Steps()
+    args.steps, args.reading = Steps(), Reading()
     return args
 
 
@@ -1986,8 +1889,8 @@ def local_inventory(args):
 
 def grok_signed_out():
     """Grok's desktop apps keep their own sign-in, so an installed CLI often has
-    none. A call would then stop without an answer and hold its job. Listing
-    models is free and says so. Only that exact sentence counts."""
+    none. A call would then end without an answer. Listing models is free and
+    says so. Only that exact sentence counts."""
     result = subprocess.run(
         cli_argv(["grok", "models"]),
         env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"},
@@ -2081,14 +1984,71 @@ def deadline(*_):
     raise TimeoutError(errno.ETIMEDOUT, "worker deadline exceeded")
 
 
-def end_children():
-    """A CLI can leave helpers behind when it is killed at the deadline. They
-    share this process group, so end them before saying that nothing runs."""
-    if WINDOWS or os.getpgrp() != os.getpid():
-        return  # The supervisor's job object or process group covers these.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    os.killpg(0, signal.SIGTERM)
-    time.sleep(0.5)
+def watch():
+    """After Spool was killed nobody waits for this answer any more. End the call
+    then as at the deadline, so that it costs nothing more and the job can go on."""
+    output = select.poll()
+    # Asks for nothing but the end. An SSH server closes only one half of its pipe
+    # when the request was read, and POLLIN would take that for the end.
+    output.register(1, select.POLLOUT)
+    while not any(event & (select.POLLHUP | select.POLLERR) for _, event in output.poll(0)):
+        time.sleep(1)
+    signal.pthread_kill(threading.main_thread().ident, signal.SIGALRM)
+
+
+def processes():
+    """Every process that runs, with its parent and its group. Empty where ps is missing."""
+    try:
+        # One -o for each column, or some take the others for its title.
+        with subprocess.Popen(
+            "/bin/ps -A -o pid= -o ppid= -o pgid= -o stat=".split(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        ) as ps:
+            rows = [line.split(None, 3) for line in ps.stdout]
+        return [(int(pid), int(parent), int(group)) for pid, parent, group, state in rows
+                if state[:1] != b"Z" and int(pid) != ps.pid]
+    except (OSError, ValueError):
+        return []
+
+
+def end_children(args):
+    """End all that this worker started, before anybody says that nothing of it
+    runs. Many agents give their commands and servers a session of their own, and
+    once their parent is gone nobody knows whose they were. So call this while the
+    agent still runs. It is asked first, to save its sign-in and to end what only
+    it can find."""
+    if WINDOWS:
+        return  # The supervisor's job object covers these.
+    alarm(0)  # The deadline must not cut this short.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # Some pass it on to their whole group.
+    me, own = os.getpid(), os.getpgrp()
+    # A group that it does not lead has others in it.
+    ours, groups = set(), {me} if own == me else set()
+    # Grok can take 10 s to stop its own work. A short job leaves less time until
+    # Spool ends the call itself.
+    for sign, seconds in ((signal.SIGTERM, min(12, args.timeout / 30)), (signal.SIGKILL, 1)):
+        told, until = set(), time.monotonic() + seconds
+        while True:
+            table = processes()
+            if not table:
+                if own == me:
+                    os.killpg(me, signal.SIGTERM)
+                    time.sleep(0.5)
+                return
+            found, before = {me}, 0
+            while len(found) > before:
+                before = len(found)
+                found |= {pid for pid, parent, group in table if parent in found or group in groups or pid in ours}
+                groups |= {group for pid, _, group in table if pid in found} - {own}
+            ours = found - {me}
+            if not ours:
+                return
+            for pid in ours - told:
+                with suppress(OSError):
+                    os.kill(pid, sign)
+            told |= ours
+            if time.monotonic() > until:
+                break
+            time.sleep(0.05)
 
 
 @contextmanager
@@ -2110,52 +2070,48 @@ def workplace(project):
             yield room
 
 
-def dispatch(args, terminal):
+def answer(args, request, task):
+    """The agent's last words and the tokens it used, if it tells."""
+    if args.provider in CLI:
+        with workplace(args.project) as tmp:
+            try:
+                if args.project:
+                    return hands_request(args, request, tmp.resolve())
+                return cli_request(args, task, request["role"], tmp)
+            except Ended:
+                raise
+            except Exception:
+                end_children(args)  # While their folder is still there.
+                raise
+    if WINDOWS:
+        return windows_request(args.timeout, api_request, args, task, request["role"])
+    return api_request(args, task, request["role"])
+
+
+def dispatch(args):
     started = time.monotonic()
     alarm(args.timeout)
     raw = sys.stdin.buffer.read(LIMIT + 1)
     require(len(raw) <= LIMIT, "request too large")
     request = decode(raw.decode())
     task = task_text(request)
-    # Stop before the job's own limit, or Spool has to and nobody knows how the call went.
+    # Stop before the job's own limit, or Spool has to and nobody hears how the call went.
     args.timeout = min(args.timeout, max(1, request.get("timeout_ms", 4_000_000) * 9 // 10_000))
     alarm(args.timeout)
     if WINDOWS:
         args.timeout -= time.monotonic() - started
         if args.timeout <= 0:
             deadline()
-    if args.provider in CLI:
-        with workplace(args.project) as tmp:
-            try:
-                if args.project:
-                    result = hands_request(args, request, tmp.resolve())
-                else:
-                    result = cli_request(args, task, request["role"], tmp, terminal=terminal)
-            except EditRejected:
-                raise
-            except DispatchDeclined:
-                raise
-            except Exception:
-                if not args.stop_events:
-                    raise
-                end_children()
-                raise WorkerStopped from None
-    elif WINDOWS:
-        result = windows_request(args.timeout, api_request, args, task, request["role"])
-    else:
-        result = api_request(args, task, request["role"])
+    args.reading.stage = "transport"
+    said = answer(args, request, task)
     try:
-        reply = proposal(request, *result, replace=args.replace, terminal=terminal)
-    except EditRejected:
+        reply = proposal(request, *said, replace=args.replace)
+        wire = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+        require(len(wire) <= LIMIT, "reply too large")
+    except Ended:
         raise
-    except Exception:
-        if not args.stop_events:
-            raise
-        raise ProposalRejected from None
-    terminal.stage = "reply_size"
-    wire = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
-    require(len(wire) <= LIMIT, "reply too large")
-    terminal.stage = "transport"
+    except Exception as error:
+        raise ProposalRejected from error
     sys.stdout.buffer.write(wire)
 
 
@@ -2165,51 +2121,52 @@ def main():
         signal.signal(signal.SIGALRM, deadline)
     if args.probe:
         return probe(args)
-    terminal = TerminalEvents(args.terminal_events)
+
+    def stop(*_):
+        end_children(args)
+        deadline()
+
     try:
-        dispatch(args, terminal)
-    except (QuotaPaused, EditRejected, ProposalRejected, DispatchDeclined, WorkerStopped):
+        if not WINDOWS:
+            if os.environ.get("SSH_CONNECTION") and os.getpgrp() != os.getpid():
+                # Some login shells stay and have this in their group. It needs one of
+                # its own, to find what an agent left there.
+                os.setpgid(0, 0)
+            signal.signal(signal.SIGALRM, stop)
+            threading.Thread(target=watch, daemon=True).start()
+        dispatch(args)
+    except Ended:
         raise
     except Exception as error:
-        if not terminal.enabled:
-            raise
-        alarm(0)
+        stage = args.reading.stage
         if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
-            terminal.stage = "deadline"
-        diagnostic = dict(version=1, status="uncertain", stage=terminal.stage)
-        sys.stdout.buffer.write(json.dumps(diagnostic, separators=(",", ":")).encode())
-        sys.exit(70)
+            stage = "deadline"
+        # Spool up to 0.1.8 refuses a receipt with a stage. Only pools made for it have this option.
+        raise WorkerStopped(None if args.stop_events else stage) from error
     finally:
         args.steps.close()
+
+
+def reason(error):
+    """For someone who starts a worker by hand. Anything else can contain requests,
+    secrets or model text."""
+    if isinstance(error, Refusal):
+        return str(error)
+    if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        return "worker deadline exceeded"
+    return "worker failed or returned invalid data"
 
 
 if __name__ == "__main__":
     try:
         main()
-    except QuotaPaused:
+    except Ended as end:
         alarm(0)
-        sys.stdout.buffer.write(b'{"version":1,"status":"quota_paused"}')
-        sys.exit(75)
-    except EditRejected:
-        alarm(0)
-        sys.stdout.buffer.write(b'{"version":1,"status":"edit_rejected"}')
-        sys.exit(65)
-    except ProposalRejected:
-        alarm(0)
-        sys.stdout.buffer.write(b'{"version":1,"status":"proposal_rejected"}')
-        sys.exit(66)
-    except WorkerStopped:
-        alarm(0)
-        sys.stdout.buffer.write(b'{"version":1,"status":"worker_stopped"}')
-        sys.exit(68)
-    except DispatchDeclined:
-        alarm(0)
-        sys.stdout.buffer.write(b'{"version":1,"status":"dispatch_declined"}')
-        sys.exit(67)
-    except Refusal as error:
-        sys.exit(str(error))
-    except (TimeoutError, subprocess.TimeoutExpired):
-        sys.exit("worker deadline exceeded, provider outcome unknown")
-    except Exception:
-        # Exceptions and CLI stderr can contain requests, secrets or model text.
-        sys.exit("worker failed or returned invalid data")
+        receipt = {"version": 1, "status": end.status}
+        if isinstance(end, WorkerStopped) and end.args[0]:
+            receipt["stage"] = end.args[0]
+        sys.stdout.buffer.write(json.dumps(receipt, separators=(",", ":")).encode())
+        print(reason(end.__cause__ or end), file=sys.stderr)
+        sys.exit(end.code)
+    except Exception as error:
+        sys.exit(reason(error))

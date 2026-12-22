@@ -763,8 +763,8 @@ def main():
                 else:
                     result = dict(version=1, state="unknown", evidence="inventory_unknown")
             else:
-                # No model output, nonzero CLI code or timeout authorizes a
-                # handoff. The coordinator keeps the reservation for review.
+                # No model output, nonzero CLI code or timeout says that the
+                # session has ended, so nobody else may do the same work yet.
                 code = 70
                 result = dict(version=1, status="uncertain", stage="transport")
         else:

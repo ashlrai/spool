@@ -141,7 +141,7 @@ impl Factory {
             track = names(&self.track, 16)?;
             args.extend(["--track", &track]);
             if self.all_in {
-                args.extend(["--all-in", "--terminal-events"]);
+                args.push("--all-in");
             }
         }
         if !self.connect.is_empty() {

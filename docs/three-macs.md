@@ -33,9 +33,10 @@ spool peer --host spool-mini --install --expect REVIEW_SHA256
 
 This writes `~/spool-home/worker.py`, and keeps the old one beside it. A file that
 Spool did not publish is `unmanaged` and stays as it is. No pool, key or sign-in
-is sent. Installing is refused while a job runs or is `uncertain`. Check again until the
-status is `current`. After `changed` or `unconfirmed`, always check before you install
-once more. A newer Spool can bring a newer worker, so check again after an update.
+is sent. Installing is refused while `queue work` runs or an agent may still be at
+work. Check again until the status is `current`. After `changed` or `unconfirmed`,
+always check before you install once more. A newer Spool can bring a newer worker, so
+check again after an update.
 
 ## Let them work together
 
@@ -99,6 +100,7 @@ to agree within 15 seconds.
 
 ## When a connection breaks
 
-The other computer may still be working on the call. Spool keeps it reserved as
-`uncertain` and does not repeat it. Look there, then
-[settle it](protocol.md#settle-an-uncertain-call).
+The other computer may still be working on the call. The job is `uncertain`, and a
+running `queue work` goes on with it when the time of the call is over. If you know that
+nothing works there any more, you can [free the account
+sooner](protocol.md#settle-an-uncertain-call).

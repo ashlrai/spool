@@ -403,6 +403,10 @@ class DevinCommandTests(unittest.TestCase):
             if isinstance(self.answer, Exception):
                 raise self.answer
             data = self.answer
+        elif options["stdout"] == subprocess.PIPE:  # The worker's own question, without an inventory.
+            self.assertEqual((args, options["stdin"]), (["--help"], subprocess.DEVNULL))
+            # An old version can end its help with an error. That is no reason to stop.
+            return SimpleNamespace(returncode=2, stdout=b"--process-model MODE" if self.modern else b"Devin help")
         else:
             self.assertEqual(options["stdin"], subprocess.DEVNULL)
             self.assertEqual(options["env"]["NO_COLOR"], "1")
@@ -465,7 +469,8 @@ class DevinCommandTests(unittest.TestCase):
             patch.object(sys, "stdin", SimpleNamespace(buffer=request)),
             patch.object(sys, "stdout", SimpleNamespace(buffer=wire)),
             patch.object(signal, "signal"),
-            patch.object(signal, "setitimer", create=True, return_value=(0, 0)),
+            # Else a call that failed ends this test on a computer without ps.
+            patch.object(os, "killpg", create=True),
             self.assertRaises(SystemExit) as exit,
         ):
             runpy.run_path(worker.__file__, run_name="__main__")
@@ -501,14 +506,16 @@ class DevinCommandTests(unittest.TestCase):
         )
         self.assertEqual(sum("--print" in args for args in self.args), 1)
 
+    def over(self, code, data):
+        """The call ended, and it does not claim that it never began."""
+        self.assertIn((code, json.loads(data)["status"]), ((66, "proposal_rejected"), (68, "worker_stopped")))
+
     def test_only_opted_in_preflight_failure_can_attest_non_dispatch(self):
         marker = (67, b'{"version":1,"status":"dispatch_declined"}')
         self.catalog = payload(family("swe", model(HIGH, "Low cost"), model(MAX)))
         self.assertEqual(self.receipt(), marker)
         for role, enabled in (("reader", True), ("writer", False)):
-            code, data = self.receipt(role, enabled)
-            self.assertNotEqual(code, 67)
-            self.assertEqual(data, b"")
+            self.over(*self.receipt(role, enabled))
         self.catalog = CATALOG
         self.account = "Signed out\nPlan: Max"
         self.assertEqual(self.receipt(), marker)
@@ -522,9 +529,7 @@ class DevinCommandTests(unittest.TestCase):
         marker = '{"version":1,"status":"dispatch_declined"}'
         for timeout in (TimeoutError(PRIVATE), subprocess.TimeoutExpired(PRIVATE, 1)):
             with patch("subprocess.run", side_effect=timeout):
-                code, data = self.receipt()
-                self.assertNotEqual(code, 67)
-                self.assertEqual(data, b"")
+                self.over(*self.receipt())
         for self.answer in (
             marker,
             "broken",
@@ -532,9 +537,7 @@ class DevinCommandTests(unittest.TestCase):
             subprocess.CalledProcessError(67, PRIVATE, output=marker),
         ):
             self.args.clear()
-            code, data = self.receipt()
-            self.assertNotEqual(code, 67)
-            self.assertEqual(data, b"")
+            self.over(*self.receipt())
             self.assertEqual(sum("--print" in args for args in self.args), 1)
 
     def test_inventory_only_uses_documented_status_and_structured_models(self):
@@ -609,9 +612,14 @@ class DevinCommandTests(unittest.TestCase):
     def test_metered_uid_does_not_masquerade_as_a_verified_free_variant(self):
         args = self.options("--devin-workspace", self.workspace, "--model", "gpt-6.2")
         self.assertFalse(args.devin_included)
-        self.dispatch(args)
-        self.assertEqual(len(self.args), 1)
-        self.assertEqual(self.args[-1][-2:], ["--model", "gpt-6.2"])
+        for self.modern in (True, False):
+            self.args.clear()
+            self.dispatch(args)
+            self.assertEqual(self.args[:-1], [["--help"]])
+            self.assertEqual(self.args[-1][-2:], ["--model", "gpt-6.2"])
+            # Else its session could go on in the background after the call.
+            mode = self.args[-1][self.args[-1].index("--verbosity") + 2:self.args[-1].index("--prompt-file")]
+            self.assertEqual(mode, ["--process-model", "in-process"] if self.modern else [])
 
     def test_missing_plan_unlisted_uid_and_workspace_change_stop_before_prompt(self):
         args = self.included_args()

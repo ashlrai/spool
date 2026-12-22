@@ -156,7 +156,7 @@ impl Queue<'_> {
         // first answer can be lost, so confirm it even after the job finished.
         let duplicate = notes.iter().any(|note| note.text == text);
         ensure!(
-            duplicate || self.accepts_notes(&entry)?,
+            duplicate || entry.open(),
             "this job will not call another agent, so no agent would read a note"
         );
         // The hosted runner accepts one exact public request. Any extra text
@@ -184,23 +184,13 @@ impl Queue<'_> {
         Ok(report)
     }
 
-    /// An unconfirmed call blocks every later one, whatever the receipt says.
-    fn accepts_notes(&self, entry: &Entry) -> Result<bool> {
-        // A finished job stays closed, so its ledger and notes need no reading.
-        if !entry.resumable() && entry.status != Status::Held {
-            return Ok(false);
-        }
-        let view = self.view(entry, &Ledger::load(self.state)?, self.consumer_active()?)?;
-        Ok(view["status"] != "uncertain")
-    }
-
     /// Private: contains the text. Queue status and exports never do.
     pub(super) fn note_report(&self, id: &str) -> Result<Value> {
         let entry = self.get(id)?;
         let record = read::<Record>(&run_dir(self.state, &entry.run)?.join("record.json"))
             .ok()
             .filter(|rec| entry.matches_record(rec));
-        let open = self.accepts_notes(&entry)?
+        let open = entry.open()
             && read::<Mission>(&self.path(id).join("mission.json"))
                 .is_ok_and(|mission| mission.family != "community-pace");
         let notes: Vec<_> = self

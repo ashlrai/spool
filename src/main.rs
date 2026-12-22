@@ -472,16 +472,12 @@ fn app(cli: Cli) -> Result<Value> {
             let dir = past_run(state, id)?;
             let rec: Record = read(&dir.join("record.json"))?;
             let mut summary = rec.summary(&dir)?;
-            let ledger = Ledger::load(state)?;
-            let pending = ledger.pending.get(id);
-            summary["pending"] = json!(pending.is_some());
-            if let Some(hold) = pending {
-                summary["units"] = json!(hold.total_units);
-                summary["status"] = json!(if hold.confirmed(&rec) {
-                    "checkpointed"
-                } else {
-                    "uncertain"
-                });
+            let call = Ledger::load(state)?.pending.remove(id);
+            let alive = activity::alive(&dir);
+            summary["status"] = json!(rec.state(alive));
+            summary["pending"] = json!(call.is_some());
+            if let Some(call) = call.filter(|_| !alive && rec.unclear()) {
+                summary["until"] = json!(call.end(&rec));
             }
             return Ok(summary);
         }
@@ -911,7 +907,14 @@ fn serve() -> std::process::ExitCode {
                 || !(queue || improve)
                     && matches!(
                         result["status"].as_str(),
-                        Some("blocked" | "paused" | "failed" | "abandoned" | "uncertain")
+                        Some(
+                            "blocked"
+                                | "paused"
+                                | "failed"
+                                | "abandoned"
+                                | "uncertain"
+                                | "interrupted"
+                        )
                     )
             {
                 1.into()

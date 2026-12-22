@@ -44,7 +44,7 @@ that you have read](bus.md#send-through-imessage).
 | `run`, `run 4h` | Work until the queue is empty, or for some hours. Needs `--start` |
 | `pause`, `resume`, `stop` | Start nothing new, go on, or stop after the current step |
 | `note JOB your text` | The next agent on that job reads it |
-| `retry JOB`, `cancel JOB` | Queue a held job again, or drop one that has not begun |
+| `retry JOB`, `cancel JOB` | Queue a held job again, or drop one that waits |
 | `mute`, `unmute` | Get answers only, and no word when a job needs you, or get all news again |
 | `unlink`, `help` | Leave this chat, or list the commands |
 | Anything else | A question to the leader. Needs `--leader` |

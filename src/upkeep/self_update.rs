@@ -282,38 +282,41 @@ fn finish_pair(
 /// desktop can finish the paired activation on a normal exit. Running
 /// workers stay on their existing executable until the next process starts.
 /// `DISABLE_UPDATES=1` stops this automatic path, never a manual `run`.
-pub fn maintain(cli: bool, desktop: bool, source: bool, finish: bool) -> Value {
-    if env::var_os("DISABLE_UPDATES").is_some_and(|v| v == "1") {
-        let held = |wanted: bool, kind: &str| {
-            if !wanted {
-                return Value::Null;
-            }
-            let mut status = safe_call("status", kind, None, false);
-            if status["status"] != "error" {
-                status["reason"] = json!("updates_disabled");
-            }
-            status
-        };
-        return json!({"cli":held(cli,"cli"),"desktop":held(desktop,"desktop")});
-    }
+/// Nobody may work while a program is exchanged, and `rest` sees to that.
+/// Everything before, such as a download or a build, happens beside the work.
+pub fn maintain(
+    desktop: bool,
+    source: bool,
+    finish: bool,
+    rest: impl FnOnce() -> Result<fs::File>,
+) -> Value {
+    let disabled = env::var_os("DISABLE_UPDATES").is_some_and(|v| v == "1");
     let prepare = |kind: &str, build: bool| {
-        if finish {
-            safe_call("status", kind, None, false)
-        } else {
-            stage(kind, build)
+        if !finish && !disabled {
+            return stage(kind, build);
         }
+        let mut status = safe_call("status", kind, None, false);
+        if disabled && status["status"] != "error" {
+            status["reason"] = json!("updates_disabled");
+        }
+        status
     };
-    let mut binary = if cli {
-        prepare("cli", false)
+    let mut binary = prepare("cli", false);
+    let app = if desktop {
+        prepare("desktop", source)
     } else {
         Value::Null
     };
-    if desktop {
-        return finish_pair(binary, prepare("desktop", source), source, pinned);
+    if disabled || !(binary["staged"].is_string() || app["staged"].is_string()) {
+        return json!({"cli":binary,"desktop":app});
     }
-    if binary["staged"].is_string()
-        && let Some((version, sha)) = target(&binary, false)
-    {
+    let Ok(_rest) = rest() else {
+        return json!({"cli":binary,"desktop":app,"deferred":"busy"});
+    };
+    if desktop {
+        return finish_pair(binary, app, source, pinned);
+    }
+    if let Some((version, sha)) = target(&binary, false) {
         binary = pinned("install", "cli", &format!("v{version}"), false, sha);
     }
     json!({"cli":binary,"desktop":null})

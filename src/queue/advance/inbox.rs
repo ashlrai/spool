@@ -341,19 +341,19 @@ pub(in crate::queue) fn step(
     Ok(())
 }
 
-// Called with the admission lock immediately before the first claim.
-// An existing reservation must still be reconciled, even after cancellation.
+// Called with the admission lock immediately before each claim.
 pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<bool> {
     let Some(id) = &e.plan else { return Ok(true) };
-    if e.binding.is_some() {
-        return Ok(true);
-    }
+    let begun = e.binding.is_some();
     let Ok(mut t) = ticket(q, id) else {
-        return Ok(false);
+        return Ok(begun);
     };
     if matches!(t.progress.status, State::Cancelled | State::Invalid) {
         cancel_child(q, e)?;
         return Ok(false);
+    }
+    if begun {
+        return Ok(true);
     }
     // Publication precedes progress persistence. A crash in that interval
     // is recovered by step() before this child is eligible.
@@ -371,11 +371,10 @@ pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<b
     Ok(true)
 }
 
+/// One that an agent may still work on ends first. No shift goes on with it.
 fn cancel_child(q: &Queue, e: &Entry) -> Result<()> {
-    if e.binding.is_none() && matches!(e.status, Status::Queued | Status::Blocked) {
-        let mut child = e.clone();
-        child.set(Status::Cancelled, Some("plan_closed"));
-        save(&q.receipt(&child.id), &child)?;
+    if e.open() && q.idle(e)? {
+        q.give_up(e, Some("plan_closed"))?;
     }
     Ok(())
 }

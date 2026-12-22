@@ -39,7 +39,7 @@ if mode.startswith('['):
 elif mode == 'lost':
     events.pop()
 elif mode == 'bad-usage':
-    events[-1]['usage']['output_tokens'] = True
+    events[-1]['usage']['server_tool_use'] = dict(web_search_requests=1)
 elif mode == 'mismatch':
     events[-1]['result'] = 'PRIVATE_OTHER_TEXT'
 for event in events:
@@ -72,12 +72,9 @@ class TerminalPipeline(unittest.TestCase):
         (root / "claude").chmod(0o700)
         (root / "backup.py").write_text(BACKUP)
         (root / "src").write_text("PRIVATE_INPUT")
-        self.cli(
-            "init", "kit", "--track", "claude-cli", "--all-in", "--terminal-events"
-        )
+        self.cli("init", "kit", "--track", "claude-cli", "--all-in")
         kit = json.loads((root / "kit/pool.json").read_text())
         first = kit["resources"]["claude"]["command"]
-        self.assertIn("--terminal-events", first)
         first[0] = sys.executable
         second = [sys.executable, "-I", "-S", str(root / "backup.py")]
         pool = dict(
@@ -145,20 +142,31 @@ class TerminalPipeline(unittest.TestCase):
         self.assertEqual(self.cli("queue", "status")["jobs"][0], first)
         return first, (self.root / "calls").read_text().splitlines()
 
-    def test_terminal_but_unusable_writer_passes_once_to_successor(self):
-        row, calls = self.exercise("reject")
+    def passed_on(self, mode, end, **detail):
+        """The first call ended without a usable answer, so the second worker gets the job."""
+        row, calls = self.exercise(mode)
         self.assertEqual(calls, ["first", "second"])
         self.assertEqual(
             (row["status"], row["writer"], row["handoffs"], row["units"]),
             ("verified", "second", 1, 2),
         )
         self.assertFalse(row["pending"] or row["evidence_recorded"])
-        self.assertIn(
-            "proposal_rejected", [e["event"] for e in self.cli("trace", "q-task")]
-        )
+        trace = self.cli("trace", "q-task")
+        ends = [e["detail"] for e in trace if e["event"] == end]
+        self.assertEqual(ends, [dict(worker="first", step=1, role="writer", **detail)])
         usage = self.cli("usage")
         self.assertEqual(usage["spent"], dict(first=1, second=1))
         self.assertIsNone(usage["groups"]["first"]["paused_until"])
+
+    def test_a_complete_answer_that_is_no_proposal(self):
+        for mode in ("reject", "forged"):
+            with self.subTest(mode=mode):
+                self.passed_on(mode, "proposal_rejected")
+
+    def test_a_stream_that_is_cut_short_or_contradicts_itself(self):
+        for mode, stage in (("lost", "terminal"), ("mismatch", "text_mismatch"), ("bad-usage", "usage")):
+            with self.subTest(mode=mode):
+                self.passed_on(mode, "worker_stopped", stage=stage)
 
     def test_valid_writer_does_not_invoke_successor(self):
         row, calls = self.exercise("accepted")
@@ -168,47 +176,19 @@ class TerminalPipeline(unittest.TestCase):
         )
         self.assertNotIn("stage", row)
 
-    def held(self, mode, stage):
-        row, calls = self.exercise(mode)
-        self.assertEqual(calls, ["first"])
-        self.assertEqual(
-            (row["status"], row["units"], row["stage"]), ("uncertain", 1, stage)
-        )
-        self.assertTrue(row["pending"])
-        self.assertFalse(row["evidence_recorded"])
-        self.assertEqual(self.cli("status", "q-task", exit_code=1)["stage"], stage)
-        unknown = [
-            e["detail"] for e in self.cli("trace", "q-task") if e["event"] == "unknown"
-        ]
-        self.assertEqual([e["stage"] for e in unknown], [stage])
-        self.assertIsInstance(unknown[0]["elapsed_ms"], int)
-        self.assertEqual(self.cli("usage")["spent"], dict(first=1))
-
-    def test_truncated(self):
-        self.held("lost", "terminal")
-
-    def test_inconsistent_assistant(self):
-        self.held("mismatch", "text_mismatch")
-
-    def test_invalid_usage(self):
-        self.held("bad-usage", "usage")
-
-    def test_forged_status(self):
-        self.held("forged", "proposal_shape")
-
-    def test_event_labels_survive_queue_and_trace_without_replay(self):
+    def test_every_label_of_an_event_survives_queue_and_trace(self):
         from test_worker import claude_shape_cases
 
         for stage, stream in claude_shape_cases():
             with self.subTest(stage=stage):
-                self.held(json.dumps(stream), stage)
+                self.passed_on(json.dumps(stream), "worker_stopped", stage=stage)
 
     def test_progress_requires_completed_work_and_prevents_quota_handoff(self):
         from test_worker import claude_completed, claude_progress, claude_refusal
 
         frame = claude_progress()
         init, *rest = claude_refusal()
-        self.held(json.dumps([init, frame, *rest]), "terminal")
+        self.passed_on(json.dumps([init, frame, *rest]), "worker_stopped", stage="terminal")
         init, *rest = claude_completed('{"brief":"ready","edits":{"src":"fixed"}}')
         row, calls = self.exercise(json.dumps([init, frame, *rest]))
         self.assertEqual(calls, ["first"])

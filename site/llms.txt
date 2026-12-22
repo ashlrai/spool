@@ -63,8 +63,9 @@ answers in JSON. If you get text, your shell is a terminal: add --json.
    spool queue stop
 
    Nothing landed? `spool improve status` says why. Nothing moves? Look for the
-   JOB in `spool queue status`. The first command shows why it is blocked. The
-   second frees it if it is uncertain and you are sure that its agent has ended.
+   JOB in `spool queue status`. The first command shows why it is blocked. If it
+   is uncertain, its agent may still work. Once you are sure that this agent has
+   ended, the second gives the job up.
 
    spool plan .spool/queue/jobs/JOB/mission.json --all-in --live
    spool settle q-JOB --workers-stopped

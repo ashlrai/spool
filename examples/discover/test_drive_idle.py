@@ -92,19 +92,21 @@ def evaluate(case):
         self.assertEqual(self.plans, [0, 4, 4])
         self.assertEqual(json.loads((self.stage / "verified.json").read_bytes()), [[2], [1]])
 
-    def test_uncertain_receipt_during_export_is_rechecked_and_isolated(self):
+    def test_a_call_that_broke_off_during_an_export_is_waited_for(self):
         invoke = self.invoke
 
         def change(command, *args, **kwargs):
-            if command == "patch":
+            if command == "patch" and not self.now:
                 self.state, self.pending = "uncertain", True
             return invoke(command, *args, **kwargs)
 
-        self.invoke = change
+        def tick():
+            if self.now >= 6:
+                self.state, self.pending = "verified", False
+
+        self.invoke, self.tick = change, tick
         result = self.run_driver()
-        self.assertEqual(result["status"], "held")
-        self.assertEqual(result["isolated"], {"odd": "uncertain"})
-        self.assertEqual(self.now, 2)
+        self.assertEqual((result["status"], self.now), ("complete", 6))
         self.assertFalse(self.submissions)
 
     def test_projected_uncertainty_does_not_keep_reexporting_a_finished_sibling(self):

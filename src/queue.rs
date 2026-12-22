@@ -63,7 +63,7 @@ pub enum Command {
     },
     /// Allow new jobs again. Starts no shift.
     Resume,
-    /// Cancel a job that has not begun.
+    /// Cancel a job that does not run. What it spent stays spent.
     Cancel { id: String },
     /// Cancel a plan and its waiting job. A job that runs goes on.
     CancelPlan { id: String },
@@ -200,17 +200,24 @@ impl Entry {
         self.handoffs = handoffs;
     }
 
+    /// Whether it goes on by itself.
     fn resumable(&self) -> bool {
         matches!(
             self.status,
-            Status::Queued | Status::Blocked | Status::Running | Status::Paused
+            Status::Queued | Status::Blocked | Status::Running | Status::Paused | Status::Uncertain
         )
+    }
+
+    /// Whether something can still become of it.
+    fn open(&self) -> bool {
+        self.resumable() || self.status == Status::Held
     }
 
     /// The run and the ledger can know more than the receipt of such a job. Any
     /// other is what its receipt says.
     fn in_hand(&self, ledger: &Ledger) -> bool {
-        self.status == Status::Running || ledger.pending.contains_key(&self.run)
+        matches!(self.status, Status::Running | Status::Uncertain)
+            || ledger.pending.contains_key(&self.run)
     }
 
     fn set(&mut self, status: Status, reason: Option<&str>) {
@@ -459,11 +466,8 @@ impl Queue<'_> {
         // A crash can leave the receipt at running. Settlement updates only
         // the bound run and ledger. Recover both the final route and debits
         // here so a settled claim cannot block discovery or be resumed.
-        if matches!(
-            e.status,
-            Status::Running | Status::Uncertain | Status::Abandoned
-        ) && let Ok(rec) = read::<Record>(&run_dir(self.state, &e.run)?.join("record.json"))
-            && e.matches_record(&rec)
+        if (e.open() || e.status == Status::Abandoned)
+            && let Some(rec) = self.record(&e)
             && rec.status == "abandoned"
             && match snapshot {
                 Some(ledger) => !ledger.pending.contains_key(&e.run),
@@ -547,6 +551,15 @@ impl Queue<'_> {
         Ok((entries, unreadable))
     }
 
+    /// The record of the run that a job has begun.
+    fn record(&self, e: &Entry) -> Option<Record> {
+        e.binding.as_ref()?;
+        let path = run_dir(self.state, &e.run).ok()?.join("record.json");
+        read::<Record>(&path)
+            .ok()
+            .filter(|rec| e.matches_record(rec))
+    }
+
     fn view(&self, e: &Entry, ledger: &Ledger, active: bool) -> Result<Value> {
         let mut view = serde_json::to_value(e)?;
         // Only a count. A damaged notes file must not hide the whole queue.
@@ -555,36 +568,40 @@ impl Queue<'_> {
         {
             view["notes"] = json!(notes.len());
         }
-        let pending = ledger.pending.get(&e.run);
-        view["pending"] = json!(pending.is_some());
-        if e.in_hand(ledger) {
-            let dir = run_dir(self.state, &e.run)?;
-            let record = read::<Record>(&dir.join("record.json"))
-                .ok()
-                .filter(|r| e.matches_record(r));
-            if let Some(rec) = &record {
-                let (writer, handoffs) = rec.route();
-                view["writer"] = json!(writer);
-                view["handoffs"] = json!(handoffs);
+        // Only a call whose agent may still work is in there.
+        let call = ledger.pending.get(&e.run);
+        view["pending"] = json!(call.is_some());
+        if !e.in_hand(ledger) {
+            return Ok(view);
+        }
+        let record = self.record(e);
+        if let Some(rec) = &record {
+            let (writer, handoffs) = rec.route();
+            view["writer"] = json!(writer);
+            view["handoffs"] = json!(handoffs);
+            view["units"] = json!(rec.units);
+        }
+        if let Some(call) = call {
+            view["units"] = json!(call.total_units);
+        }
+        if active && e.status == Status::Running {
+            if let Some(calling) = record.as_ref().and_then(Record::open_call) {
+                view["calling"] = calling;
             }
-            if let Some(hold) = pending {
-                view["units"] = json!(hold.total_units);
-                if !record.as_ref().is_some_and(|r| hold.confirmed(r)) {
-                    if let Some(stage) = record.as_ref().and_then(Record::uncertain_stage) {
-                        view["stage"] = json!(stage);
-                    }
-                    if !active {
-                        view["status"] = json!("uncertain");
-                        view["reason"] = json!("unconfirmed_dispatch");
-                    } else if let Some(call) = record.as_ref().and_then(Record::open_call) {
-                        view["calling"] = call;
-                    }
-                }
-            } else if let Some(rec) = record {
-                view["units"] = json!(rec.units);
+            return Ok(view);
+        }
+        // Without a record only the ledger can tell.
+        let unclear = record.as_ref().map_or(call.is_some(), Record::unclear);
+        if e.status == Status::Running {
+            view["status"] = json!(if unclear { "uncertain" } else { "interrupted" });
+            view["reason"] = json!(unclear.then_some("unconfirmed_dispatch"));
+        }
+        if unclear {
+            if let Some(stage) = record.as_ref().and_then(Record::uncertain_stage) {
+                view["stage"] = json!(stage);
             }
-            if !active && view["status"] == "running" {
-                view["status"] = json!("interrupted");
+            if let Some(call) = call {
+                view["until"] = json!(record.as_ref().map(|rec| call.end(rec)).or(call.until));
             }
         }
         Ok(view)
@@ -941,20 +958,41 @@ impl Queue<'_> {
                 e.status == Status::Held,
                 "only held infrastructure failures are retryable"
             );
-            ensure!(
-                !Ledger::load(self.state)?.pending.contains_key(&e.run),
-                "dispatch still reserved"
-            );
-            e.set(Status::Queued, None);
         } else {
-            ensure!(
-                matches!(e.status, Status::Queued | Status::Blocked) && e.binding.is_none(),
-                "only unclaimed work can be cancelled"
-            );
-            e.set(Status::Cancelled, None);
+            ensure!(e.open(), "only a job that waits can be cancelled");
         }
+        ensure!(self.idle(&e)?, "its agent may still work");
+        if !retry {
+            return Ok(serde_json::to_value(self.give_up(&e, None)?)?);
+        }
+        e.set(Status::Queued, None);
         save(&self.receipt(id), &e)?;
         Ok(serde_json::to_value(e)?)
+    }
+
+    /// Whether surely nobody works on a job. A shift that died has left it at
+    /// running.
+    fn idle(&self, e: &Entry) -> Result<bool> {
+        let works = e.status == Status::Running && self.consumer_active()?;
+        Ok(!works && !Ledger::load(self.state)?.pending.contains_key(&e.run))
+    }
+
+    /// Cancel such a job and the run it has begun. The caller holds the edit lock.
+    fn give_up(&self, e: &Entry, why: Option<&str>) -> Result<Entry> {
+        let mut e = e.clone();
+        if self.record(&e).is_some() {
+            let dir = run_dir(self.state, &e.run)?;
+            let _lock = lock(&dir.join("lock"))?;
+            let mut rec = self.record(&e).context("run changed")?;
+            e.update_route(&rec);
+            e.units = rec.units;
+            if rec.open() {
+                rec.abandon(self.state, &dir)?;
+            }
+        }
+        e.set(Status::Cancelled, why);
+        save(&self.receipt(&e.id), &e)?;
+        Ok(e)
     }
 }
 
@@ -991,7 +1029,7 @@ pub(crate) fn activity(
             if status == "verified" {
                 last_verified = last_verified.max(Some(e.updated_at));
             }
-        } else if e.resumable() || matches!(e.status, Status::Held | Status::Uncertain) {
+        } else if e.open() {
             other_pending += 1;
         }
         if include_jobs {

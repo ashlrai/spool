@@ -1,8 +1,7 @@
-import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect } from './app'
-import { createFleet, engine, test, type nativeBridge } from './native'
+import { createFleet, dieDuringCall, test, type nativeBridge } from './native'
 
 type Native=ReturnType<typeof nativeBridge>
 type View={running:number;waits:boolean;tip:string;rows:{id:string;text:string}[]}
@@ -46,22 +45,20 @@ test('the item says what the window shows, and each row opens its place',async({
   const [job]=below(busy,'Running')
   expect(job.text).toMatch(/^held-job · Local model · \d+s$/)
 
-  // A shift that dies in the middle of a call leaves a job that only a person can settle.
+  // A shift that dies in the middle of a call leaves a job that waits for its
+  // agent to end. One whose check cannot start needs a person.
   await native.invoke({token,request:{op:'control',action:'resume'}})
-  rmSync(join(native.root,'holding'))
-  writeFileSync(join(native.root,'hold'),'')
-  const died=spawn(engine,['queue','work','--jobs','1','--live'],{cwd:native.root,stdio:'ignore',
-    env:{...process.env,XDG_CACHE_HOME:join(native.root,'..','cache')}})
-  await holding(native)
-  died.kill('SIGKILL')
-  await new Promise(done=>died.once('close',done))
-  rmSync(join(native.root,'hold'))
+  await dieDuringCall(native.root)
+  const mission=JSON.parse(readFileSync(join(native.root,'mission.json'),'utf8'))
+  writeFileSync(join(native.root,'broken.json'),JSON.stringify({...mission,verify:['no-such-program']}))
+  native.cli('queue','add','broken.json','--id','broken-check')
+  await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await read(true)
   const idle=await read()
-  expect(idle).toMatchObject({running:0,waits:true,tip:'Spool · Nothing is running · Needs you'})
+  expect(idle).toMatchObject({running:0,waits:true,tip:'Spool · Nothing is running, 1 waiting · Needs you'})
   expect(below(idle,'Running')).toEqual([])
   const needs=below(idle,'Needs you'),plans=below(idle,'Plans')
-  expect(needs.map(r=>r.text)).toEqual(['Codex needs you to sign in again','next-job · Uncertain'])
+  expect(needs.map(r=>r.text)).toEqual(['Codex needs you to sign in again','broken-check · Held'])
   expect(plans.map(r=>r.text.split(' · resets in ')[0]))
     .toEqual(['Google · weekly · 7.5% left','Claude · weekly · 28% left','Claude Fable · 38% left','Codex · primary · 57% left'])
   expect(plans[1].text).toMatch(/ · resets in 1d [23]h$/)
@@ -70,13 +67,13 @@ test('the item says what the window shows, and each row opens its place',async({
   await native.load(page)
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   const main=page.getByRole('main')
-  await expect(main.getByRole('button',{name:'1 job needs review before work can continue.'})).toBeVisible()
+  await expect(main.getByRole('button',{name:'1 job needs your review.'})).toBeVisible()
   await expect(main.getByRole('button',{name:needs[0].text+'.'})).toBeVisible()
   const spools=main.getByRole('list',{name:'Allowance left by provider'})
   for(const {text} of plans)await expect(spools).toContainText(/[\d.]+% left/.exec(text)![0])
 
   const choose=(row:{id:string})=>page.evaluate(id=>window.dispatchEvent(new CustomEvent('spool-open',{detail:JSON.parse(id)})),row.id)
-  for(const [row,name] of [[job,'held-job'],[needs[0],'Codex'],[needs[1],'next-job']] as const){
+  for(const [row,name] of [[job,'held-job'],[needs[0],'Codex'],[needs[1],'broken-check']] as const){
     await choose(row)
     await expect(page.getByRole('dialog',{name})).toBeVisible()
   }

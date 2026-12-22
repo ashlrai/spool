@@ -299,7 +299,9 @@ fn held_and_uncertain_jobs_exclude_new_versions_and_are_never_replayed() {
             "worker.py",
             r#"
 with (root / "calls").open("a") as log: print("called", file=log)
-if (root / "fault").read_text() == "uncertain": sys.exit(3)
+if (root / "fault").read_text() == "uncertain":
+    print('{"version":1,"status":"uncertain","stage":"transport"}')
+    sys.exit(70)
 "#,
         );
         d.prepend(

@@ -6,7 +6,7 @@ use std::{
     path::Path,
     process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const WORKER: &str = r#"
@@ -57,7 +57,11 @@ if name in ("s", "t") and job.startswith("quota") and not (root / (job + ".pause
     (root / (job + ".paused")).touch()
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(75)
-if job == "lost":
+if job == "lost" and not (root / "found").exists():
+    print('{"version":1,"status":"uncertain","stage":"transport"}')
+    sys.exit(70)
+if job == "crash" and not (root / "crashed").exists():
+    (root / "crashed").touch()
     sys.exit(4)
 if req["role"] == "reader":
     print(json.dumps(dict(brief="PRIVATE_REPLY",edits={})))
@@ -220,6 +224,14 @@ impl Queue {
             .collect()
     }
 
+    /// Let the time pass that the agent of a broken-off call has at most.
+    fn time_is_up(&self, id: &str) {
+        let path = self.root().join(".spool/capacity.json");
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        ledger["pending"][format!("q-{id}")]["until"] = json!(1);
+        fs::write(path, ledger.to_string()).unwrap();
+    }
+
     fn events(&self, id: &str) -> Vec<Value> {
         let path = self.root().join(format!(".spool/runs/q-{id}/record.json"));
         let record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -269,6 +281,36 @@ impl Queue {
             self.json(&["stop"]);
             running.join().unwrap();
         });
+    }
+
+    /// Kill a shift while the agent of a job works.
+    fn dies(&self, job: &str, flags: &[&str]) {
+        let args = [&["work"], flags].concat();
+        let mut shift = self.command(&args).stdout(Stdio::null()).spawn().unwrap();
+        self.wait(&format!("{job}.started"));
+        shift.kill().unwrap();
+        shift.wait().unwrap();
+    }
+
+    /// Let that agent end. Nobody hears its answer.
+    fn ends(&self, job: &str) {
+        fs::write(self.root().join("release"), "").unwrap();
+        let start = Instant::now();
+        while self.json(&["status", job])["pending"] == true {
+            assert!(start.elapsed() < Duration::from_secs(12));
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn run_state(&self, job: &str) -> Value {
+        let run = format!("q-{job}");
+        let args = ["--pool", "fleet.json", "status", &run];
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let out = spool.current_dir(self.root()).args(args).output().unwrap();
+        let state: Value = serde_json::from_slice(&out.stdout).unwrap();
+        // Zero is only for a run that goes on or went well.
+        assert_eq!(out.status.code(), Some(1), "{state}");
+        state["status"].clone()
     }
 
     fn stop_at(&self, work: &[&str], signal: &str, checkpoint: bool) -> Value {
@@ -1458,7 +1500,7 @@ fn terminal_and_uncertain_outcomes_are_never_dispatched_again() {
     }
     q.invoke(&["retry", "lost"], 2);
     q.invoke(&["cancel", "lost"], 2);
-    // This fixture's lost worker exited before its first work pass returned.
+    // This agent stopped before the first shift ended.
     let settled = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(q.root())
         .args([
@@ -1553,7 +1595,161 @@ fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
 }
 
 #[test]
-fn consumer_crash_after_dispatch_keeps_the_reservation_and_never_replays() {
+fn a_job_whose_call_broke_off_goes_on_once_the_agent_must_have_ended() {
+    let q = Queue::new();
+    q.add("lost", &["a", "b"], 0);
+    let work = ["work", "--all-in"];
+    let before = Instant::now();
+    q.json(&work);
+    let job = q.json(&["status", "lost"]);
+    assert_eq!(
+        (&job["status"], &job["units"]),
+        (&json!("uncertain"), &json!(1))
+    );
+    // The time of the mission and a minute, from when the call began.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let left = job["until"].as_u64().unwrap() - now.as_secs();
+    assert!(
+        left <= 80 && left + before.elapsed().as_secs() >= 79,
+        "{left}"
+    );
+    // Until then neither the job nor the units of its call go to anyone else.
+    q.note("lost", "PRIVATE_NOTE", 0);
+    assert_eq!(q.json(&work)["finished"], 0);
+    assert_eq!(q.calls(), "lost a\n");
+
+    q.time_is_up("lost");
+    assert_eq!(q.json(&["status", "lost"])["pending"], false);
+    fs::write(q.root().join("found"), "").unwrap();
+    q.json(&work);
+    // Another agent is asked first, and hears the note. Both calls count.
+    q.status("lost", "verified", 2);
+    assert_eq!(q.calls(), "lost a\nlost b\n");
+    assert!(q.goals()[1].2.contains("PRIVATE_NOTE"));
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(q.root())
+        .args(["--pool", "fleet.json", "analytics"])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let total = &report["workload"];
+    assert_eq!((&total["calls"], &total["units"]), (&json!(2), &json!(2)));
+    assert_eq!(
+        (&total["uncertain"], &total["verified"]),
+        (&json!(1), &json!(1))
+    );
+}
+
+#[test]
+fn a_crashed_agent_passes_its_job_on_at_once_or_gets_the_next_attempt() {
+    for (workers, second) in [(&["a", "b"][..], "b"), (&["a"], "a")] {
+        let q = Queue::new();
+        q.define("crash", workers);
+        let path = q.root().join("crash/m.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        m["attempts"] = json!(2);
+        fs::write(path, m.to_string()).unwrap();
+        q.json(&["add", "crash/m.json", "--id", "crash"]);
+        q.json(&["work", "--all-in"]);
+        q.status("crash", "verified", 2);
+        assert_eq!(q.calls(), format!("crash a\ncrash {second}\n"));
+        let events = q.events("crash");
+        let ended = |e: &&Value| e["event"] == "worker_stopped";
+        let why = &events.iter().find(ended).unwrap()["detail"]["why"];
+        assert_eq!(why, "exit code 4");
+    }
+}
+
+#[test]
+fn after_a_shift_died_in_a_call_the_next_one_waits_for_the_agent_to_end() {
+    let q = Queue::new();
+    q.add("interrupted", &["a"], 1);
+    let mut process = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    q.wait("interrupted.started");
+    process.kill().unwrap();
+    process.wait().unwrap();
+    assert_eq!(q.json(&["work"])["finished"], 0);
+    q.status("interrupted", "uncertain", 1);
+    // The agent answers nobody, and the job begins again as soon as it is gone.
+    fs::write(q.root().join("release"), "").unwrap();
+    q.wait("interrupted.finished");
+    let start = Instant::now();
+    while q.json(&["work"])["finished"] == 0 {
+        assert!(start.elapsed() < Duration::from_secs(12));
+        thread::sleep(Duration::from_millis(50));
+    }
+    q.status("interrupted", "verified", 2);
+    assert_eq!(q.calls(), "interrupted a\ninterrupted a\n");
+}
+
+#[test]
+fn a_job_of_a_dead_shift_can_be_dropped_as_soon_as_its_agent_has_ended() {
+    let q = Queue::new();
+    q.add("interrupted", &["a"], 1);
+    q.dies("interrupted", &[]);
+    q.status("interrupted", "uncertain", 1);
+    assert_eq!(q.run_state("interrupted"), "uncertain");
+    q.invoke(&["cancel", "interrupted"], 2);
+    // An older version may have put it on hold meanwhile. That says more.
+    let receipt = q.root().join(".spool/queue/jobs/interrupted/receipt.json");
+    let left = fs::read_to_string(&receipt).unwrap();
+    let mut held: Value = serde_json::from_str(&left).unwrap();
+    held["status"] = json!("held");
+    held["reason"] = json!("input_changed");
+    fs::write(&receipt, held.to_string()).unwrap();
+    let seen = q.json(&["status", "interrupted"]);
+    assert_eq!(
+        (&seen["status"], &seen["units"]),
+        (&json!("held"), &json!(1))
+    );
+    fs::write(&receipt, left).unwrap();
+
+    q.ends("interrupted");
+    // No other shift has looked at it since. It is no more trouble than before.
+    q.status("interrupted", "uncertain", 1);
+    assert_eq!(q.run_state("interrupted"), "uncertain");
+    q.json(&["cancel", "interrupted"]);
+    q.status("interrupted", "cancelled", 1);
+    assert_eq!(q.run_state("interrupted"), "abandoned");
+    assert_eq!(q.json(&["work"])["finished"], 0);
+    assert_eq!(q.calls(), "interrupted a\n");
+}
+
+#[test]
+fn a_shift_puts_down_what_another_one_began_with_other_options() {
+    let q = Queue::new();
+    q.add("interrupted", &["a"], 1);
+    q.dies("interrupted", &["--live"]);
+    q.ends("interrupted");
+    let report = q.json(&["work"]);
+    let why = "requires_original_mode";
+    assert_eq!(report["skipped"]["interrupted"], why);
+    let job = q.json(&["status", "interrupted"]);
+    assert_eq!(
+        (&job["status"], &job["reason"]),
+        (&json!("paused"), &json!(why))
+    );
+    assert_eq!(job["units"], 1);
+    q.json(&["work", "--live"]);
+    q.status("interrupted", "verified", 2);
+}
+
+#[test]
+fn a_job_on_hold_keeps_the_cost_of_its_broken_off_call() {
+    let q = Queue::new();
+    q.add("interrupted", &["a"], 1);
+    q.dies("interrupted", &[]);
+    q.ends("interrupted");
+    let source = ".spool/queue/jobs/interrupted/source/code";
+    fs::write(q.root().join(source), "PRIVATE_CHANGE\n").unwrap();
+    q.json(&["work"]);
+    q.status("interrupted", "held", 1);
+    let reason = &q.json(&["status", "interrupted"])["reason"];
+    assert_eq!(reason, "input_changed");
+}
+
+#[test]
+fn a_shift_that_died_in_a_call_leaves_the_reservation_and_its_run_can_be_settled() {
     let q = Queue::new();
     q.add("interrupted", &["a"], 1);
     let mut process = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
@@ -1561,8 +1757,6 @@ fn consumer_crash_after_dispatch_keeps_the_reservation_and_never_replays() {
     let during = q.json(&["status"]);
     process.kill().unwrap();
     process.wait().unwrap();
-    fs::write(q.root().join("release"), "").unwrap();
-    q.wait("interrupted.finished");
     assert_eq!(during["consumer_active"], true);
     assert_eq!(q.json(&["status"])["consumer_active"], false);
     // Repeating the submission must not report the lost call as running.
@@ -1578,6 +1772,7 @@ fn consumer_crash_after_dispatch_keeps_the_reservation_and_never_replays() {
     assert_eq!(again["status"], "uncertain", "{again}");
     assert_eq!(again["pending"], true);
     assert_eq!(again["units"], 1);
+    q.invoke(&["cancel", "interrupted"], 2);
     q.add("recovery", &["b"], 0);
     q.json(&["work"]);
     q.status("interrupted", "uncertain", 1);
@@ -1609,6 +1804,7 @@ fn consumer_crash_after_dispatch_keeps_the_reservation_and_never_replays() {
     assert_eq!(q.json(&["work"])["finished"], 0);
     assert_eq!(q.calls(), "interrupted a\nrecovery b\n");
     assert_eq!(fs::read_to_string(&receipt).unwrap(), old.to_string());
+    fs::write(q.root().join("release"), "").unwrap();
 }
 
 #[test]
@@ -2180,20 +2376,20 @@ fn notes_that_do_not_fit_are_left_out_without_costing_the_job_its_agent() {
 #[test]
 fn notes_are_refused_when_no_agent_could_use_them() {
     let q = Queue::new();
-    q.add("lost", &["a"], 0);
+    q.add("bad", &["a"], 0);
     for (text, reason) in [
         ("  \n", "needs some text"),
         ("PRIVATE_\u{1b}[2J", "control characters"),
     ] {
-        let refused = q.note("lost", text, 2);
+        let refused = q.note("bad", text, 2);
         assert!(refused["error"].as_str().unwrap().contains(reason));
     }
-    q.note("lost", &format!("PRIVATE_{}", "x".repeat(2000)), 2);
+    q.note("bad", &format!("PRIVATE_{}", "x".repeat(2000)), 2);
     q.note("missing", "PRIVATE_NOTE", 2);
     q.json(&["work"]);
-    q.status("lost", "uncertain", 1);
-    q.note("lost", "PRIVATE_NOTE", 2);
-    assert_eq!(q.notes("lost")["notes"], json!([]));
+    q.status("bad", "failed", 1);
+    q.note("bad", "PRIVATE_NOTE", 2);
+    assert_eq!(q.notes("bad")["notes"], json!([]));
 
     q.add("cancelled", &["a"], 0);
     q.json(&["cancel", "cancelled"]);
@@ -2555,7 +2751,7 @@ fn a_hands_on_agent_gets_the_comment_and_the_change_and_must_change_something() 
     let path = q.root().join("fleet.json");
     let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     pool["resources"]["a"] = json!({"group":"a","units":1,"context_bytes":32768,"env":["HOME"],
-        "command":["python3","-I",adapter,"claude","--allow-remote","--stop-events","--project",repo]});
+        "command":["python3","-I",adapter,"claude","--allow-remote","--project",repo]});
     fs::write(path, pool.to_string()).unwrap();
     let work = || {
         let path = std::env::var("PATH").unwrap();

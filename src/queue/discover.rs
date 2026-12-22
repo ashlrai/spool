@@ -453,7 +453,6 @@ impl Capacity {
                 cap.granted += u64::from(grant.units);
             }
             if e.resumable()
-                || e.status == Status::Uncertain
                 || (e.status == Status::Held && e.reason.as_deref() != Some("input_changed"))
             {
                 cap.active.extend(grant.target.paths().iter().cloned());

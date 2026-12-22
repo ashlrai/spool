@@ -377,7 +377,7 @@ function ToolInventory({report,now}:Data){
 type Action='status'|'check'|'run'
 const messages:Record<string,string>={
   complete:'Maintenance pass finished. Review the results below.',
-  disabled:'Maintenance has been disabled.',deferred:'Deferred until active or uncertain work clears.',
+  disabled:'Maintenance has been disabled.',deferred:'Deferred until the queue has stopped and every agent call has ended.',
   not_due:'Maintenance is not due yet.',
 }
 function Board({app}:Props){

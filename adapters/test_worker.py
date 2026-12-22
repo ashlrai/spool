@@ -4,12 +4,14 @@ import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import signal
 import socket
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import together
 from types import SimpleNamespace
 import unittest
@@ -77,6 +79,7 @@ prompt = file("--prompt-file").read_text() if "--prompt-file" in args else sys.s
 assert "repair the" in prompt and "DO_NOT_FORWARD" not in prompt
 assert all("repair the" not in arg and "KEY_STUB" not in arg for arg in args)
 assert not any(name.endswith("_API_KEY") or name == "ZAI_CODING_PLAN_KEY" for name in os.environ)
+assert os.environ.get("GROK_SHARED_DAEMON") == ("0" if sys.argv[0].endswith("grok") else None)
 if "--config" in args:
     policy = json.loads(file("--config").read_text())
     assert "exec" in policy["permissions"]["deny"] and not policy["subagents_enabled"]
@@ -91,6 +94,46 @@ print("PRIVATE_STDERR", file=sys.stderr)
 assert "--replace" not in args
 print(%r if '"replacements":' in prompt else %r)
 """ % (json.dumps(REPLACEMENT), json.dumps(ANSWER))
+
+# The start of an agent that has helpers. Each writes its number into a file.
+HELPERS = """
+import os, pathlib, signal, subprocess, sys, time
+home = pathlib.Path(os.environ["HOME"])
+
+def start(words, **how):
+    subprocess.Popen(["/bin/sh", "-c", "PATH=/bin:/usr/bin; " + words], cwd=home, **how)
+
+def wait_for(*names):
+    while not all((home / name).exists() and (home / name).read_text() for name in names):
+        time.sleep(0.02)
+
+def out_of_time():
+    (home / "over").touch()
+    os.kill(os.getppid(), signal.SIGALRM)  # As the clock of the worker does.
+    time.sleep(60)
+
+"""
+# Some login shells stay beside the program that they started.
+STAYS = "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))"
+# Runs the worker on a computer that is different in one thing.
+ELSEWHERE = """
+import runpy, signal, subprocess, sys
+%s
+del sys.argv[0]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+WITHOUT_PS = ELSEWHERE % """
+class Popen(subprocess.Popen):
+    def __init__(self, argv, **more):
+        if argv[0] == "/bin/ps":
+            raise FileNotFoundError(argv[0])
+        super().__init__(argv, **more)
+
+subprocess.Popen = Popen
+"""
+LATE_ALARM = ELSEWHERE % """
+signal.alarm = lambda seconds: signal.setitimer(signal.ITIMER_REAL, seconds and seconds + 0.5)
+"""
 
 
 def claude_builtins():
@@ -178,12 +221,10 @@ def claude_shape_cases():
     yield "event_parent_missing", [init, dict(type="assistant", message=message), result]
     yield "event_parent", [init, dict(reply, parent_tool_use_id="PRIVATE_TOOL"), result]
     yield "event_error_flags", [init, dict(reply, aborted=True), result]
-    other = dict(reply, message=dict(message, id="PRIVATE_ID"))
-    yield "event_message_id", [init, other, reply, result]
-    yield "event_message_shape", [init, dict(reply, message=dict(message, type="error")), result]
+    yield "event_message_shape", [init, dict(reply, message=dict(message, content=[])), result]
     for stage, block in (
         ("event_block_kind", dict(type="tool_use")),
-        ("event_block_payload", dict(type="redacted_thinking")),
+        ("event_block_payload", dict(type="text")),
         ("event_empty_text", dict(type="thinking", thinking="PRIVATE_THOUGHT")),
     ):
         yield stage, [init, dict(reply, message=dict(message, content=[block])), result]
@@ -201,7 +242,7 @@ class AdapterTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, worker.__file__, *args],
             env=self.env,
-            input=json.dumps(request).encode(),
+            input=request if isinstance(request, bytes) else json.dumps(request).encode(),
             capture_output=True,
             timeout=5,
         )
@@ -211,21 +252,32 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
         self.assertEqual(json.loads(result.stdout), dict(ANSWER, **usage))
 
-    def expect_failure(self, result):
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotEqual(result.returncode, 75)
-        self.assertNotEqual(result.returncode, 65)
-        self.assertEqual(result.stdout, b"")
+    def expect_end(self, result, code, receipt):
+        """The call is over, and it says nothing that could be private."""
+        self.assertEqual((result.returncode, result.stdout), (code, receipt), result.stderr)
         self.assertNotIn(b"Traceback", result.stderr)
-        for secret in (b"KEY_STUB", b"PRIVATE_STDERR", b"DO_NOT_FORWARD", b"repair the"):
+        for secret in (b"KEY_STUB", b"PRIVATE", b"DO_NOT_FORWARD", b"repair the"):
             self.assertNotIn(secret, result.stderr)
 
-    def expect_edit_rejection(self, result):
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (65, EDIT_RECEIPT, b""))
+    def expect_failure(self, result):
+        """Wrong arguments, no answer, or an answer that is no proposal."""
+        said = json.loads(result.stdout or "{}")
+        end = (result.returncode, said.get("status"))
+        self.assertIn(end, ((1, None), (66, "proposal_rejected"), (68, "worker_stopped")))
+        self.expect_end(result, end[0], result.stdout)
 
-    def expect_uncertain(self, result, stage):
-        receipt = b'{"version":1,"status":"uncertain","stage":"' + stage.encode() + b'"}'
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (70, receipt, b""))
+    def expect_edit_rejection(self, result):
+        self.expect_end(result, 65, EDIT_RECEIPT)
+
+    def expect_no_proposal(self, result):
+        self.expect_end(result, 66, PROPOSAL_RECEIPT)
+
+    def expect_stopped(self, result, stage=None):
+        end = b',"stage":"%s"}' % stage.encode() if stage else b"}"
+        self.expect_end(result, 68, b'{"version":1,"status":"worker_stopped"' + end)
+
+    def expect_pause(self, result):
+        self.expect_end(result, 75, QUOTA_RECEIPT)
 
     def fake_cli(self, name, code):
         path = self.home / name
@@ -279,7 +331,7 @@ class AdapterTests(unittest.TestCase):
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=False, replace=False, steps=worker.Steps())
+        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=False, replace=False, steps=worker.Steps(), reading=worker.Reading())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -421,10 +473,15 @@ print(json.dumps(dict(event="result", result=dict(
             {"writable": "x.py"},
             {"briefs": [{}]},
             {"feedback": ["x"]},
+            {"timeout_ms": "soon"},
         ):
-            self.expect_failure(
-                self.invoke("claude", "--allow-remote", request=dict(REQUEST, **change))
-            )
+            self.expect_stopped(self.invoke("claude", "--allow-remote", request=dict(REQUEST, **change)))
+        # Never with 1. From another computer that says nothing, and the job would wait.
+        for request in (b"", b"{", b"\xff", b"[]", b"{}", b'{"version":1,"version":1}', b" " * worker.LIMIT + b"{}"):
+            result = self.invoke("claude", "--allow-remote", request=request)
+            self.expect_stopped(result)
+            self.assertTrue(result.stderr.strip())
+        self.assertIn(b"request too large", result.stderr)
         self.assertFalse((self.home / "called").exists())
 
     def test_refuse_tool_injection_and_generated_usage(self):
@@ -591,7 +648,7 @@ print(json.dumps(dict(event="result", result=dict(
             self.expect_failure(self.invoke("claude", "--allow-remote"))
 
     def invoke_claude_stream(
-        self, events, code=1, provider="claude", replace=False, terminal=False, request=REQUEST
+        self, events, code=1, provider="claude", replace=False, request=REQUEST
     ):
         raw = "".join(
             (
@@ -614,31 +671,26 @@ assert sys.argv[sys.argv.index("--tools")+1] == ""
 assert "--strict-mcp-config" in sys.argv and "--safe-mode" in sys.argv
 prompt = sys.stdin.read()
 assert "repair the" in prompt and ('"replacements":' in prompt) == {replace and request["role"] == "writer"!r}
-assert "--terminal-events" not in sys.argv
 print("PRIVATE_STDERR", file=sys.stderr)
 sys.stdout.buffer.write({raw.encode()!r})
 sys.exit({code})
 """,
         )
         flags = ["--replace"] if replace else []
-        if terminal:
-            flags.append("--terminal-events")
         return self.invoke(provider, "--allow-remote", "--quota-events", *flags, request=request)
 
-    def test_terminal_mode_requires_both_flags_and_a_supported_provider(self):
-        self.fake_cli("claude", FAKE_CLI)
-        for provider in ("claude", "glm", "codex", "local"):
-            self.expect_failure(self.invoke(provider, "--allow-remote", "--terminal-events"))
-        for provider in ("codex", "local"):
-            self.expect_failure(self.invoke(
-                provider, "--allow-remote", "--model", "test", "--quota-events", "--terminal-events"
-            ))
-        self.observe("subscription", "available", "cli_present", "claude", "--allow-remote",
-                     "--quota-events", "--terminal-events")
-        self.assertFalse((self.home / "called").exists())
-        self.expect_failure(self.invoke_claude_stream(claude_completed("unusable"), code=0))
+    def test_pools_that_still_ask_how_a_call_ended_are_understood(self):
+        self.fake_cli("codex", FAKE_CLI)
+        self.expect_ok(self.invoke("codex", "--allow-remote", "--stop-events"))
+        self.fake_cli("claude", "print('PRIVATE prose')")
+        self.expect_no_proposal(self.invoke("claude", "--allow-remote", "--stop-events"))
+        # Their Spool may be as old, and that takes no receipt with a stage.
+        self.fake_cli("codex", "raise SystemExit(1)")
+        self.expect_stopped(self.invoke("codex", "--allow-remote", "--stop-events"))
+        self.expect_stopped(self.invoke("claude", "--allow-remote", "--quota-events", "--terminal-events"), "stream_decode")
+        self.assertNotIn(b"-events", self.invoke("--help").stdout.replace(b"--quota-events", b"").replace(b"--decline-events", b""))
 
-    def test_terminal_receipts_require_a_complete_unusable_writer_result(self):
+    def test_a_complete_answer_that_is_no_proposal_is_told_apart(self):
         self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
         for provider in ("claude", "glm"):
             for text, replace in (
@@ -647,53 +699,46 @@ sys.exit({code})
                 (json.dumps(ANSWER), True),
                 (json.dumps(dict(brief="x", replacements=[None])), True),
             ):
-                result = self.invoke_claude_stream(
-                    claude_completed(text), code=0, provider=provider, terminal=True, replace=replace
-                )
-                self.assertEqual((result.returncode, result.stdout, result.stderr),
-                                 (66, PROPOSAL_RECEIPT, b""))
+                self.expect_no_proposal(self.invoke_claude_stream(
+                    claude_completed(text), code=0, provider=provider, replace=replace
+                ))
             miss = json.dumps(REPLACEMENT).replace("x = -1", "missing")
             self.expect_edit_rejection(self.invoke_claude_stream(
-                claude_completed(miss), code=0, provider=provider, terminal=True, replace=True
+                claude_completed(miss), code=0, provider=provider, replace=True
             ))
-            paused = self.invoke_claude_stream(claude_refusal(), provider=provider, terminal=True)
-            self.assertEqual((paused.returncode, paused.stdout, paused.stderr), (75, QUOTA_RECEIPT, b""))
+            self.expect_pause(self.invoke_claude_stream(claude_refusal(), provider=provider))
 
         init, reply, result = claude_completed(json.dumps(REPLACEMENT))
         thought = dict(reply, message=dict(id="msg", content=[dict(type="thinking", thinking="x")]))
         warning = dict(type="rate_limit_event", rate_limit_info=dict(status="allowed_warning"))
         self.expect_ok(self.invoke_claude_stream(
-            [init, warning, thought, reply, result], code=0, terminal=True, replace=True
-        ))
+            [init, warning, thought, reply, result], code=0, replace=True
+        ), tokens=21)
 
-    def test_terminal_readers_and_control_objects_never_authorize_rejection(self):
         reader = dict(REQUEST, role="reader", writable=[])
         valid = dict(brief="ok", edits={})
         reply = self.invoke_claude_stream(
-            claude_completed(json.dumps(valid)), code=0, terminal=True, replace=True, request=reader
+            claude_completed(json.dumps(valid)), code=0, replace=True, request=reader
         )
         self.assertEqual(reply.returncode, 0, reply.stderr)
-        self.assertEqual(json.loads(reply.stdout), valid)
-        for text, stage in (("PRIVATE_STDERR", "proposal_json"), (json.dumps(ANSWER), "proposal_shape")):
-            self.expect_uncertain(self.invoke_claude_stream(
-                claude_completed(text), code=0, terminal=True, request=reader
-            ), stage)
+        self.assertEqual(json.loads(reply.stdout), dict(valid, tokens=21))
+        for text in ("PRIVATE_STDERR", json.dumps(ANSWER)):
+            self.expect_no_proposal(self.invoke_claude_stream(claude_completed(text), code=0, request=reader))
+        # What a model says is never taken for a receipt.
         for text in (PROPOSAL_RECEIPT.decode(), EDIT_RECEIPT.decode(), QUOTA_RECEIPT.decode(),
                      '{"error":"PRIVATE_STDERR"}', '{"type":"result","is_error":true}'):
-            self.expect_uncertain(self.invoke_claude_stream(
-                claude_completed(text), code=0, terminal=True
-            ), "proposal_shape")
+            self.expect_no_proposal(self.invoke_claude_stream(claude_completed(text), code=0))
 
-    def test_terminal_events_distinguish_unconfirmed_stream_stages(self):
+    def test_a_call_that_stopped_says_how_far_it_was_read(self):
         init, reply, result = claude_completed("PRIVATE_STDERR")
-        message = reply["message"]
+        message, paid = reply["message"], dict(server_tool_use={"web_search_requests": 1})
         jobs = []
 
-        def uncertain(stage, stream, code=0):
+        def stopped(stage, stream, code=0):
             jobs.append((
                 {"stage": stage, "stream": stream, "code": code},
-                lambda copy, stage=stage, stream=stream, code=code: copy.expect_uncertain(
-                    copy.invoke_claude_stream(stream, code=code, terminal=True), stage
+                lambda copy, stage=stage, stream=stream, code=code: copy.expect_stopped(
+                    copy.invoke_claude_stream(stream, code=code), stage
                 ),
             ))
 
@@ -709,38 +754,69 @@ sys.exit({code})
             ("event_kind", [init, reply, result, result]),
             ("event_parent", [init, dict(reply, agent_id="PRIVATE_AGENT"), result]),
             ("event_error_flags", [init, dict(reply, message=dict(message, is_error=True)), result]),
-            ("event_error_flags", [init, reply, dict(result, errors=None)]),
-            ("event_message_shape", [init, dict(reply, message=dict(message, stop_reason="max_tokens")), result]),
-            ("event_message_shape", [init, dict(reply, message=dict(message, content=[])), result]),
-            ("event_block_payload", [init, dict(reply, message=dict(content=[dict(type="text")])), result]),
+            ("event_error_flags", [init, dict(reply, error="rate_limit"), result]),
+            ("event_error_flags", [init, dict(reply, api_error_status=429), result]),
+            ("event_error_flags", [init, reply, dict(result, errors=["PRIVATE_ERROR"])]),
+            ("event_error_flags", [init, reply, dict(result, api_error_status=429)]),
+            ("event_error_flags", [init, reply, dict(result, aborted=True)]),
             ("event_empty_text", [init, reply, dict(result, result=" ")]),
             ("terminal", [init, reply]),
-            ("terminal", [init, dict(reply, error="rate_limit"), result]),
-            ("terminal", [init, dict(type="rate_limit_event", rate_limit_info=dict(status="rejected")), reply, result]),
-            ("terminal", [init, dict(type="system", subtype="api_retry", error="other", error_status=500), reply, result]),
             ("text_mismatch", [init, reply, dict(result, result="different")]),
-            ("usage", [init, dict(reply, message=dict(message, usage=dict(output_tokens=False))), result]),
+            ("usage", [init, dict(reply, message=dict(message, usage=paid)), result]),
+            ("usage", [init, reply, dict(result, usage=paid)]),
+            ("usage", [init, reply, dict(result, modelUsage={"model": {"webSearchRequests": 1}})]),
         ):
-            uncertain(stage, stream)
+            stopped(stage, stream)
         for change in (
             dict(is_error=True), dict(is_error=0), dict(subtype="error_max_turns"),
-            dict(num_turns=2), dict(terminal_reason="aborted_streaming"), dict(api_error_status=429),
+            dict(num_turns=2), dict(terminal_reason="aborted_streaming"),
             dict(permission_denials=["x"]), dict(stop_reason="max_tokens"), dict(queued_turn_count=1),
+            dict(earlier_results=["x"]), dict(deferred_tool_use={"id": "x"}), dict(local_command=True),
         ):
-            stream = [init, reply, dict(result, **change)]
-            jobs.append((
-                {"change": change},
-                lambda copy, stream=stream: copy.expect_uncertain(
-                    copy.invoke_claude_stream(stream, code=0, terminal=True), "terminal"
-                ),
-            ))
-        for usage in (None, {}, {"input_tokens": 1}, dict(input_tokens=1, output_tokens=0),
-                      dict(input_tokens=-1, output_tokens=1), dict(input_tokens=1, output_tokens=True),
-                      dict(input_tokens=1, output_tokens=1, server_tool_use={"web_search_requests": 1})):
-            uncertain("usage", [init, reply, dict(result, usage=usage)])
+            stopped("terminal", [init, reply, dict(result, **change)])
         for code, stage in ((1, "terminal"), (66, "transport"), (75, "transport")):
-            uncertain(stage, [init, reply, result], code)
+            stopped(stage, [init, reply, result], code)
         together.cases(self, jobs)
+
+    def test_odd_details_beside_a_complete_answer_do_not_count(self):
+        init, reply, result = claude_completed("done")
+        message, frame = reply["message"], claude_progress()
+        empty = dict.fromkeys(("server_tool_use", "cache_creation_input_tokens", "cache_read_input_tokens"))
+        thought = dict(reply, message=dict(id="other", content=[
+            dict(type="thinking"), dict(type="thinking", thinking=None), dict(type="redacted_thinking"),
+        ]))
+
+        def answered(*stream, tokens=21):
+            raw = "".join(json.dumps(dict(event, session_id="private")) + "\n" for event in stream)
+            with self.subTest(stream=stream):
+                self.assertEqual(worker.claude_result(raw, 0), ("done", tokens))
+
+        for usage, tokens in (
+            (None, None), ({}, None), (dict(input_tokens=0, output_tokens=0), None),
+            (dict(input_tokens=1, output_tokens=True), None), (dict(input_tokens=-1, output_tokens=1), None),
+            (dict(output_tokens=9), 9), (dict(input_tokens=12, output_tokens=0), 12),
+            (dict(empty, input_tokens=12, output_tokens=9), 21),
+        ):
+            answered(init, reply, dict(result, usage=usage), tokens=tokens)
+        for change in (
+            dict(errors=None), dict(errors=[]), dict(aborted=None), dict(terminal_reason=None), dict(permission_denials=None),
+            dict(queued_turn_count=None), dict(earlier_results=None), dict(local_command=False), dict(structured_output={}),
+            dict(total_cost_usd=None), dict(total_cost_usd=-1), dict(modelUsage=None), dict(modelUsage={"model": None}),
+            dict(modelUsage={"model": dict(inputTokens=None, webSearchRequests=None)}),
+        ):
+            answered(init, reply, dict(result, **change))
+        needed = ("type", "subtype", "is_error", "result", "num_turns", "stop_reason")
+        answered(init, reply, {name: result[name] for name in needed}, tokens=None)
+        for change in (
+            dict(usage=None), dict(usage=dict(empty, output_tokens=None)), dict(usage=dict(server_tool_use={"web_search_requests": 0})),
+            dict(id=""), dict(id=None), dict(role=None), dict(type=None),
+            dict(stop_reason="tool_use"), dict(stop_reason="stop_sequence"), dict(stop_reason="stop"),
+        ):
+            answered(init, dict(reply, message=dict(message, **change)), result)
+        answered(dict(init, plugins=None, errors=None), dict(reply, aborted=None), result)
+        answered(init, thought, reply, result)
+        for odd in (dict(uuid="PRIVATE_ID"), dict(user_message_uuid=None), dict(estimated_tokens="many"), dict(more=1)):
+            answered(init, frame, dict(frame, **odd), reply, frame, result)
 
     def test_thinking_progress_is_ignored_only_with_a_complete_reply(self):
         init, reply, result = claude_completed(json.dumps(REPLACEMENT))
@@ -755,82 +831,35 @@ sys.exit({code})
             id="msg", content=[dict(type="redacted_thinking", data="PRIVATE_DATA")]
         ))
         for frames in ([claude_progress()], [first, second, thought, third, redacted]):
-            for terminal in (False, True):
-                self.expect_ok(self.invoke_claude_stream(
-                    [init, *frames, reply, result], code=0, terminal=terminal, replace=True
-                ))
+            self.expect_ok(self.invoke_claude_stream(
+                [init, *frames, reply, result], code=0, replace=True
+            ), tokens=21)
         for stage, stream in (
             ("terminal", [init, first, result]),
             ("terminal", [init, first, reply]),
             ("text_mismatch", [init, first, reply, dict(result, result="PRIVATE_TEXT")]),
-            ("usage", [init, first, reply, dict(result, usage={})]),
         ):
-            self.expect_uncertain(self.invoke_claude_stream(stream, code=0, terminal=True), stage)
-            self.expect_failure(self.invoke_claude_stream(stream, code=0))
+            self.expect_stopped(self.invoke_claude_stream(stream, code=0), stage)
         bad_init, bad_reply, bad_result = claude_completed("PRIVATE_TEXT")
-        plain = self.invoke_claude_stream([bad_init, first, bad_reply, bad_result], code=0)
-        self.expect_failure(plain)
-        self.assertNotEqual(plain.returncode, 66)
-
-    def test_thinking_progress_rejects_malformed_or_stale_frames(self):
-        init, reply, result = claude_completed(json.dumps(ANSWER))
-        frame = claude_progress()
-        jobs = []
-        for change in (
-            dict(estimated_tokens=True), dict(estimated_tokens=8.0),
-            dict(estimated_tokens_delta=False), dict(estimated_tokens_delta=-1),
-            dict(estimated_tokens=2**53), dict(estimated_tokens_delta=9),
-            dict(uuid="PRIVATE_ID"), dict(user_message_uuid=None),
-            dict(user_message_uuid="PRIVATE_TURN"), dict(error="PRIVATE_ERROR"),
-            dict(subtype="informational"), dict(text="PRIVATE_TEXT"),
-        ):
-            stream = [init, dict(frame, **change), reply, result]
-            jobs.append((
-                {"change": change},
-                lambda copy, stream=stream: copy.expect_uncertain(
-                    copy.invoke_claude_stream(stream, code=0, terminal=True), "event_system_other"
-                ),
-            ))
-        other = dict(claude_progress(2, 12, 4), user_message_uuid=claude_progress(3)["uuid"])
-        for stream in (
-            [init, {k: v for k, v in frame.items() if k != "uuid"}, reply, result],
-            [init, frame, dict(frame, estimated_tokens=16), reply, result],
-            [init, frame, claude_progress(2, 7, 1), reply, result],
-            [init, dict(frame, user_message_uuid=claude_progress(4)["uuid"]), other, reply, result],
-            [init, reply, frame, result],
-            [init, dict(frame, session_id="PRIVATE_OTHER"), reply, result],
-        ):
-            stage = "session" if stream[1].get("session_id") == "PRIVATE_OTHER" else "event_system_other"
-            jobs.append((
-                {"stage": stage, "stream": stream},
-                lambda copy, stream=stream, stage=stage: copy.expect_uncertain(
-                    copy.invoke_claude_stream(stream, code=0, terminal=True), stage
-                ),
-            ))
-        together.cases(self, jobs)
+        self.expect_no_proposal(self.invoke_claude_stream([bad_init, first, bad_reply, bad_result], code=0))
 
     def test_thinking_progress_precludes_quota_pause_even_with_zero_usage(self):
         init, *rest = claude_refusal()
         for progress in (claude_progress(), claude_progress(1, 0, 0)):
-            stream = [init, progress, *rest]
-            self.expect_uncertain(self.invoke_claude_stream(stream, terminal=True), "terminal")
-            self.expect_failure(self.invoke_claude_stream(stream))
+            self.expect_stopped(self.invoke_claude_stream([init, progress, *rest]), "terminal")
 
-    def test_unrecognized_event_also_holds_apparent_quota_refusal(self):
+    def test_an_unknown_event_is_no_pause_even_before_a_quota_refusal(self):
         init, *rest = claude_refusal()
         unknown = dict(type="system", subtype="PRIVATE_SUBTYPE")
-        self.expect_uncertain(
-            self.invoke_claude_stream([init, unknown, *rest], code=1, terminal=True),
-            "event_system_other",
-        )
+        self.expect_stopped(self.invoke_claude_stream([init, unknown, *rest], code=1), "event_system_other")
 
-    def test_terminal_deadline_transport_and_size_are_not_terminal_rejections(self):
-        args = ("claude", "--allow-remote", "--quota-events", "--terminal-events")
-        self.expect_uncertain(self.invoke(*args), "transport")
+    def test_a_missing_agent_a_deadline_and_too_much_output_say_so(self):
+        args = ("claude", "--allow-remote", "--quota-events")
+        self.expect_stopped(self.invoke(*args), "transport")
         self.fake_cli("claude", "import time;time.sleep(30)")
-        self.expect_uncertain(self.invoke(*args, "--timeout", "1"), "deadline")
+        self.expect_stopped(self.invoke(*args, "--timeout", "1"), "deadline")
         self.fake_cli("claude", f"print('x' * {3 * worker.LIMIT + 1})")
-        self.expect_uncertain(self.invoke(*args), "reply_size")
+        self.expect_stopped(self.invoke(*args), "reply_size")
 
     def test_claude_terminal_quota_and_recovered_retry(self):
         init, limit, assistant, result = claude_refusal()
@@ -843,10 +872,7 @@ sys.exit({code})
             ("glm", [init, assistant, result]),
         ):
             with self.subTest(provider=name):
-                process = self.invoke_claude_stream(stream, provider=name)
-                self.assertEqual(process.returncode, 75, process.stderr)
-                self.assertEqual(process.stdout, QUOTA_RECEIPT)
-                self.assertEqual(process.stderr, b"")
+                self.expect_pause(self.invoke_claude_stream(stream, provider=name))
 
         # A rejected attempt can still lead to a valid, complete response.
         proposal = dict(ANSWER, brief="quota_paused\u2028HTTP 429")
@@ -868,23 +894,23 @@ sys.exit({code})
         )
         process = self.invoke_claude_stream([init, limit, retry, thinking, reply, ok], code=0)
         self.assertEqual(process.returncode, 0, process.stderr)
-        self.assertEqual(json.loads(process.stdout), proposal)
+        self.assertEqual(json.loads(process.stdout), dict(proposal, tokens=52))
         self.assertEqual(process.stderr, b"")
         compact = json.dumps(REPLACEMENT)
         compact_event = dict(reply, message={"content": [{"type": "text", "text": compact}]})
         for name in ("claude", "glm"):
             self.expect_ok(self.invoke_claude_stream(
                 [init, compact_event, dict(ok, result=compact)], code=0, provider=name, replace=True
-            ))
-            paused = self.invoke_claude_stream([init, assistant, result], provider=name, replace=True)
-            self.assertEqual((paused.returncode, paused.stdout, paused.stderr), (75, QUOTA_RECEIPT, b""))
+            ), tokens=52)
+            self.expect_pause(self.invoke_claude_stream([init, assistant, result], provider=name, replace=True))
         miss = compact.replace("x = -1", "PRIVATE_STDERR")
         missed = dict(reply, message={"content": [{"type": "text", "text": miss}]})
         finished = dict(ok, result=miss)
         self.expect_edit_rejection(
             self.invoke_claude_stream([init, missed, finished], code=0, replace=True)
         )
-        for bad in (dict(finished, result=compact), dict(finished, usage={"output_tokens": False})):
+        paid = {"server_tool_use": {"web_search_requests": 1}}
+        for bad in (dict(finished, result=compact), dict(finished, usage=paid)):
             self.expect_failure(self.invoke_claude_stream([init, missed, bad], code=0, replace=True))
         self.expect_failure(
             self.invoke_claude_stream([init, reply, dict(ok, result=json.dumps(ANSWER))], code=0)
@@ -909,23 +935,22 @@ sys.exit({code})
             with self.subTest(part=part):
                 if part == "match":
                     self.assertEqual(
-                        worker.claude_result(raw, 0, expected_model=model), ("done", None)
+                        worker.claude_result(raw, 0, expected_model=model), ("done", 21)
                     )
                 else:
                     with self.assertRaises(worker.Refusal):
                         worker.claude_result(raw, 0, expected_model=model)
-            self.assertEqual(worker.claude_result(raw, 0, expected_model="opus"), ("done", None))
+            self.assertEqual(worker.claude_result(raw, 0, expected_model="opus"), ("done", 21))
 
     def test_claude_stream_allows_only_known_builtin_metadata_without_tools(self):
         init, limit, assistant, result = claude_refusal()
         builtin = claude_builtins()[0]
-        for plugins in ([], [builtin]):
+        for plugins in (None, [], [builtin]):
             process = self.invoke_claude_stream([dict(init, plugins=plugins), limit, assistant, result])
             self.assertEqual(process.returncode, 75, process.stderr)
             self.assertEqual(process.stdout, QUOTA_RECEIPT)
         jobs = []
         for plugins in (
-            None,
             builtin,
             [builtin, builtin],
             [dict(builtin, name="custom", source="custom@builtin")],
@@ -990,6 +1015,7 @@ sys.exit({code})
             [dict(limit, rate_limit_info={"status": "allowed_warning"}), assistant],
             [limit, dict(assistant, error="authentication_failed")],
             [limit, dict(assistant, parent_tool_use_id="tool")],
+            [limit, dict(assistant, aborted=True)],
             [limit, dict(assistant, message=dict(message, content=[{"type": "tool_use"}]))],
             [
                 limit,
@@ -1038,20 +1064,6 @@ sys.exit({code})
         self.assertNotIn("--verbose", argv)
         self.assertNotIn("--output-format", argv)
         self.expect_failure(self.invoke("claude", "--allow-remote", "--quota-events"))
-
-    def test_cli_transfers_the_remaining_deadline_without_resetting_the_clock(self):
-        args = SimpleNamespace(provider="codex", model=None, timeout=90, quota_events=False, replace=False, steps=worker.Steps())
-        with (
-            patch.dict(os.environ, self.env, clear=True),
-            patch.object(worker.signal, "setitimer", return_value=(8.5, 0)) as alarm,
-            patch.object(worker.time, "monotonic", side_effect=[10, 12, 20, 29]),
-            patch("subprocess.run") as run,
-        ):
-            worker.cli_request(args, "task", "writer", self.home)
-            self.assertEqual(run.call_args.kwargs["timeout"], 8.5)
-            self.assertEqual([c.args[1] for c in alarm.call_args_list], [0, 6.5])
-            with self.assertRaises(TimeoutError):
-                worker.cli_request(args, "task", "writer", self.home)
 
     def test_worker_deadline(self):
         self.fake_cli("claude", "import time;time.sleep(30)")
@@ -1151,22 +1163,17 @@ assert os.environ["PATH"].split(":") == [
 
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
     def test_a_call_that_ended_says_so_and_leaves_nothing_running(self):
-        stopped = b'{"version":1,"status":"worker_stopped"}'
-        rejected = b'{"version":1,"status":"proposal_rejected"}'
         cases = (
-            ('raise SystemExit("PRIVATE_STDERR")', 68, stopped),
-            ('print("PRIVATE prose, not a proposal")', 66, rejected),
-            ('print("{}")', 66, rejected),
-            ('print(\'{"brief":"a","brief":"b","edits":{}}\')', 66, rejected),
+            ('raise SystemExit("PRIVATE_STDERR")', lambda copy, end: copy.expect_stopped(end, "transport")),
+            ('print("PRIVATE prose, not a proposal")', lambda copy, end: copy.expect_no_proposal(end)),
+            ('print("{}")', lambda copy, end: copy.expect_no_proposal(end)),
+            ('print(\'{"brief":"a","brief":"b","edits":{}}\')', lambda copy, end: copy.expect_no_proposal(end)),
         )
         jobs = []
-        for script, code, receipt in cases:
-            def one(copy, script=script, code=code, receipt=receipt):
+        for script, expect in cases:
+            def one(copy, script=script, expect=expect):
                 copy.fake_cli("codex", script)
-                result = copy.invoke("codex", "--allow-remote", "--stop-events")
-                copy.assertEqual((result.returncode, result.stdout, result.stderr), (code, receipt, b""))
-                # Without the operator's opt-in the outcome stays unknown.
-                copy.expect_failure(copy.invoke("codex", "--allow-remote"))
+                expect(copy, copy.invoke("codex", "--allow-remote"))
             jobs.append(({"script": script}, one))
         together.cases(self, jobs)
         # A CLI closed at its deadline can leave a helper of its own behind.
@@ -1179,25 +1186,175 @@ time.sleep(30)
         # Its own limit counts, or the one of the job.
         for option, request in ((("--timeout", "1"), REQUEST), ((), dict(REQUEST, timeout_ms=2000))):
             result = subprocess.run(
-                [sys.executable, worker.__file__, "codex", "--allow-remote", "--stop-events", *option],
+                [sys.executable, worker.__file__, "codex", "--allow-remote", *option],
                 env=self.env, input=json.dumps(request).encode(), capture_output=True, timeout=10,
                 start_new_session=True,
             )
-            self.assertEqual((result.returncode, result.stdout), (68, stopped))
-            helper = int((self.home / "helper").read_text())
-            state = subprocess.run(["ps", "-o", "stat=", "-p", str(helper)], capture_output=True, text=True)
-            self.assertIn(state.stdout.strip()[:1], ("", "Z"))
-        for provider in ("claude", "openai"):
-            self.expect_failure(self.invoke(provider, "--allow-remote", "--stop-events", "--model", "m"))
+            self.expect_stopped(result, "deadline")
+            self.gone("helper")
 
-    @unittest.skipIf(worker.WINDOWS, "--project needs macOS or Linux")
-    def test_help_names_every_case_of_stop_events_and_a_required_model(self):
-        for name in ("agy", "claude"):
-            self.fake_cli(name, FAKE_CLI)
-        self.observe("subscription", "available", "cli_present", "claude", "--allow-remote",
-                     "--stop-events", "--project", str(self.home))
-        self.observe("subscription", "available", "cli_present", "agy", "--allow-remote",
-                     "--stop-events", "--model", "gemini-test")
+    def gone(self, name):
+        """The process whose number is in this file has ended."""
+        pid = (self.home / name).read_text().strip()
+        state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True)
+        self.assertIn(state.stdout.strip()[:1], ("", "Z"), name)
+
+    def out_of_time(self, timeout, *start):
+        """A call that its agent brings to its deadline, and the seconds from there to its end."""
+        result = subprocess.run(
+            [sys.executable, *start, worker.__file__, "codex", "--allow-remote", "--timeout", str(timeout)],
+            env=self.env, input=json.dumps(REQUEST).encode(), capture_output=True, timeout=30, start_new_session=True)
+        self.expect_stopped(result, "deadline")
+        return time.time() - (self.home / "over").stat().st_mtime
+
+    @unittest.skipIf(worker.WINDOWS, "a job object ends all of a call there")
+    def test_nothing_that_an_agent_started_outlives_its_call(self):
+        self.fake_cli("codex", HELPERS + """
+def save(*_):
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)  # Whoever is asked twice has to hurry.
+    time.sleep(0.5)
+    os.kill(int((home / "daemon").read_text()), signal.SIGKILL)
+    (home / "saved").touch()
+    sys.exit()
+
+signal.signal(signal.SIGTERM, save)
+start("sleep 60 & echo $! > helper; wait")
+start("sleep 60 & echo $! > apart; wait", start_new_session=True)
+start("trap '' TERM; sleep 60 & echo $! > deaf; wait", start_new_session=True)
+# The parents of these are gone. One shares the group of the call and one that of
+# a process that runs. The last can only be found by the agent itself.
+start("(sleep 60 & echo $! > orphan)")
+start("(sleep 60 & echo $! > lost); sleep 60", start_new_session=True)
+start("(sleep 60 & echo $! > daemon)", start_new_session=True)
+wait_for("helper", "apart", "deaf", "orphan", "lost", "daemon")
+out_of_time()
+""")
+        self.out_of_time(60)
+        for name in ("helper", "apart", "deaf", "orphan", "lost", "daemon"):
+            self.gone(name)
+        self.assertTrue((self.home / "saved").exists())  # It had the time for that.
+
+    @unittest.skipIf(worker.WINDOWS, "a job object ends all of a call there")
+    def test_a_call_in_the_group_of_others_ends_only_what_it_started(self):
+        self.fake_cli("codex", HELPERS + """
+start("sleep 60 & echo $! > helper; wait")
+start("sleep 60 & echo $! > apart; wait", start_new_session=True)
+# Its parent ends when it is asked to, and then nothing connects it with the call.
+start("(trap '' TERM; exec sleep 60) & echo $! > deaf; wait")
+wait_for("helper", "apart", "deaf")
+out_of_time()
+""")
+        seconds = self.out_of_time(20, "-c", STAYS, sys.executable)
+        for name in ("helper", "apart", "deaf"):
+            self.gone(name)
+        self.assertLess(seconds, 3)  # A short job has less time for those that do not listen.
+
+    @unittest.skipIf(worker.WINDOWS, "a job object ends all of a call there")
+    def test_a_call_is_over_as_soon_as_all_of_it_has_ended(self):
+        self.fake_cli("codex", HELPERS + 'start("sleep 60 & echo $! > helper; wait")\nwait_for("helper")\nout_of_time()')
+        self.assertLess(self.out_of_time(90), 3)  # So long it would wait for one that does not listen.
+
+    @unittest.skipIf(worker.WINDOWS, "a job object ends all of a call there")
+    def test_a_late_alarm_still_finds_all_that_an_agent_started(self):
+        self.fake_cli("codex", HELPERS + """
+start("sleep 60 & echo $! > apart; wait", start_new_session=True)
+wait_for("apart")
+(home / "over").touch()
+time.sleep(60)
+""")
+        # Alarms ring late by some milliseconds. If the agent were killed before, nobody would know its helper.
+        self.out_of_time(3, "-c", LATE_ALARM)
+        self.gone("apart")
+
+    @unittest.skipIf(worker.WINDOWS, "a job object ends all of a call there")
+    def test_what_cannot_be_ended_holds_a_call_for_seconds_only(self):
+        clock = [0]
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        with (
+            patch("signal.signal"),
+            patch("os.kill") as kill,
+            patch.object(worker, "processes", return_value=[(7, os.getpid(), 7)]),
+            patch.object(worker.time, "monotonic", lambda: clock[0]),
+            patch.object(worker.time, "sleep", sleep),
+        ):
+            worker.end_children(SimpleNamespace(timeout=3600))
+        self.assertEqual([call.args for call in kill.call_args_list], [(7, signal.SIGTERM), (7, signal.SIGKILL)])
+        self.assertTrue(10 < clock[0] < 14, clock)  # Grok's guide asks for more than 10.
+
+    @unittest.skipIf(worker.WINDOWS, "a job object ends all of a call there")
+    def test_a_computer_without_ps_ends_at_least_the_group_of_a_call(self):
+        self.fake_cli("codex", HELPERS + 'start("sleep 60 & echo $! > helper; wait")\nwait_for("helper")\nout_of_time()')
+        self.out_of_time(90, "-c", WITHOUT_PS)
+        self.gone("helper")
+
+    @unittest.skipIf(worker.WINDOWS, "a job object ends all of a call there")
+    def test_an_agent_that_is_cut_off_leaves_nothing_behind(self):
+        self.fake_cli("agy", HELPERS + """
+start("sleep 60 & echo $! > apart; wait", start_new_session=True)
+wait_for("apart")
+print("{}", flush=True)
+time.sleep(60)
+""")
+        self.expect_stopped(self.invoke("agy", "--allow-remote", "--model", "gemini-3-pro"), "transport")
+        self.gone("apart")
+
+    @unittest.skipIf(worker.WINDOWS, "a job object ends all of a call there")
+    def test_what_an_agent_left_is_found_behind_a_login_shell_that_stays(self):
+        (self.home / ".local/bin").mkdir(parents=True)
+        self.fake_cli(".local/bin/codex", HELPERS + 'start("(sleep 60 & echo $! > orphan)")\nwait_for("orphan")\nsys.exit(1)')
+        self.env["SSH_CONNECTION"] = "synthetic"
+        result = subprocess.run(
+            [sys.executable, "-c", STAYS, sys.executable, worker.__file__, "codex", "--allow-remote"], env=self.env,
+            input=json.dumps(REQUEST).encode(), capture_output=True, timeout=30, start_new_session=True)
+        self.expect_stopped(result, "transport")
+        self.gone("orphan")
+
+    @unittest.skipIf(worker.WINDOWS, "a job object ends a worker with its Spool there")
+    def test_a_call_ends_once_nobody_waits_for_it(self):
+        def one(copy, ends):
+            copy.fake_cli("codex", """
+import os, pathlib, time
+pathlib.Path(os.environ["HOME"], "new").write_text(str(os.getpid()))
+pathlib.Path(os.environ["HOME"], "new").rename(pathlib.Path(os.environ["HOME"], "agent"))
+time.sleep(30)
+""")
+            its, ours = ends()
+            process = subprocess.Popen(
+                [sys.executable, worker.__file__, "codex", "--allow-remote"], env=copy.env,
+                stdin=its[0], stdout=its[1], stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+            copy.addCleanup(process.kill)
+            for end in {*its}:
+                os.close(end)
+            os.write(ours[0], json.dumps(REQUEST).encode())
+            if ours[0] == ours[1]:
+                # An SSH server closes only this half when the request is out.
+                socket.socket(fileno=os.dup(ours[0])).shutdown(socket.SHUT_WR)
+            else:
+                os.close(ours[0])
+            while not (copy.home / "agent").exists():
+                time.sleep(0.05)
+            time.sleep(1.5)
+            copy.assertIsNone(process.poll())  # Somebody still waits.
+            os.close(ours[1])
+            copy.assertNotEqual(process.wait(10), 0)
+            copy.gone("agent")
+
+        def pipes():
+            (request, ask), (hear, answer) = os.pipe(), os.pipe()
+            return (request, answer), (ask, hear)
+
+        def sockets():
+            its, ours = (end.detach() for end in socket.socketpair())
+            return (its, its), (ours, ours)
+
+        together.cases(self, [({"ends": ends.__name__}, lambda copy, ends=ends: one(copy, ends)) for ends in (pipes, sockets)])
+
+    @unittest.skipIf(worker.WINDOWS, "Antigravity needs macOS or Linux")
+    def test_help_and_refusals_name_a_required_model(self):
         for reason, *args in (
             (b"choose a Gemini model", "agy"),
             (b"choose an included SWE variant", "devin", "--devin-included", "--devin-workspace", str(self.home)),
@@ -1207,7 +1364,6 @@ time.sleep(30)
             self.assertIn(reason, result.stderr)
         self.env["COLUMNS"] = "1000"  # Keep each help text on one line.
         text = self.invoke("--help").stdout
-        self.assertIn(b"Antigravity or any agent with --project", text)
         self.assertIn(b"required for HTTP providers, agy and --devin-included", text)
 
     def test_a_signed_out_grok_is_skipped_and_an_api_key_never_signs_it_in(self):
@@ -1575,16 +1731,12 @@ print("You are not authenticated.")
             (200, dict(response, choices=[dict(choice, message=dict(content=EDIT_RECEIPT.decode()))])),
         ):
             self.expect_failure(self.invoke_mock_http("openai", status, body, "--replace"))
-        paused = self.invoke_mock_http("openai", 429, response, "--replace")
-        self.assertEqual((paused.returncode, paused.stdout, paused.stderr), (75, QUOTA_RECEIPT, b""))
+        self.expect_pause(self.invoke_mock_http("openai", 429, response, "--replace"))
 
     def test_provider_429_pauses_once_without_output_leaks(self):
         for name in ("anthropic", "openai", "xai"):
             with self.subTest(provider=name):
-                result = self.invoke_mock_http(name, 429, {"error": "PRIVATE_STDERR"})
-                self.assertEqual(result.returncode, 75, result.stderr)
-                self.assertEqual(result.stdout, QUOTA_RECEIPT)
-                self.assertEqual(result.stderr, b"")
+                self.expect_pause(self.invoke_mock_http(name, 429, {"error": "PRIVATE_STDERR"}))
 
     def test_other_responses_cannot_authorize_a_quota_pause(self):
         fake_error = {"error": {"code": 429, "message": "quota_paused PRIVATE_STDERR"}}
@@ -1829,9 +1981,9 @@ def load_tests(loader, tests, pattern):
     return together.suite(
         tests,
         alone=(
+            "test_what_cannot_be_ended_holds_a_call_for_seconds_only",
             "test_only_macos_claude_uses_the_effective_os_username",
             "test_invalid_macos_username_is_private_and_stops_before_dispatch",
-            "test_cli_transfers_the_remaining_deadline_without_resetting_the_clock",
             "test_api_probe_reports_presence_only",
             "test_deadline_during_probe_cleanup_is_still_a_probe_result",
             "test_ollama_generation_flags_are_provider_specific",

@@ -171,7 +171,7 @@ test('model checks bind a single reviewed channel candidate and leave public lis
   expect(fixture.calls.filter(c=>c.op==='models'&&c.qualify)).toEqual([qualify])
 })
 
-test('a changed candidate needs a new review, and uncertain checks never replay',async({page,fixture})=>{
+test('a changed candidate needs a new review, and so does a check that broke off',async({page,fixture})=>{
   fixture.changed=true
   await page.goto('/')
   await visit(page,'Models')
@@ -180,9 +180,20 @@ test('a changed candidate needs a new review, and uncertain checks never replay'
   await button(page,'Run live repair').click()
   await expect(page.getByRole('alert')).toContainText('Model changed')
   await expect(review).toBeDisabled()
-  fixture.models.tracks.codex.last_check={status:'uncertain',model:candidate,at:fixture.models.as_of,run:'model-'+'5'.repeat(64)}
+  const check={status:'started' as const,model:candidate,at:fixture.models.as_of,run:'model-'+'5'.repeat(64)}
+  fixture.models.tracks.codex.last_check=check
   await button(page,'Reload status').click()
-  await expect(page.getByText(/will not replay/)).toBeVisible()
+  await expect(page.getByText('This check has started and not ended yet.')).toBeVisible()
+  fixture.models.tracks.codex.last_check={...check,status:'uncertain'}
+  await visit(page,'Queue')
+  await visit(page,'Models')
+  await expect(page.getByText('This check broke off, and its agent may still work.')).toBeVisible()
+  await expect(review).toHaveCount(0)
+  // No agent works longer than an hour.
+  fixture.models.tracks.codex.last_check={...check,status:'uncertain',at:check.at-3700}
+  await visit(page,'Queue')
+  await visit(page,'Models')
+  await expect(page.getByText('Review the failed repair before retrying through the CLI.')).toBeVisible()
   await expect(review).toHaveCount(0)
   expect(fixture.calls.filter(c=>c.op==='models'&&c.qualify)).toEqual([qualify])
 })
@@ -255,7 +266,7 @@ test('saved policy needs local approval before idle maintenance, and approval ca
     tools:['codex'],fleet:true,cleanup:true,news:true,newsReaders:['codex'],keepImprove:false,models:false,qualify:false,integrations:false,
     source:false,spoolCli:false,spoolDesktop:false,intervalHours:12}}])
   await button(page,'Run maintenance').click()
-  await expect(page.getByText(/Deferred until active/)).toBeVisible()
+  await expect(page.getByText('Deferred until the queue has stopped and every agent call has ended.')).toBeVisible()
   expect(fixture.calls.filter(c=>c.op==='maintain')).toEqual([{op:'maintain',ifDue:false}])
   await button(page,'Revoke approval').click()
   await button(page,'Confirm removal').click()

@@ -34,6 +34,8 @@ export type Worker = WorkerInfo & {
 export type Job = {
   id:string; run:string; priority:number; status:string; action:string|null; writer:string|null; handoffs:number; units:number; submitted_ns:number; updated_at:number; pending:boolean;
   binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; recovery_recorded?:boolean; reason:string|null; why?:string|null; pool_sha256:string; notes?:number; revises?:string
+  /** When the agent of a call that broke off has ended at the latest. */
+  until?:number|null
   // Agents on a call this moment. Only a live consumer reports it.
   calling?:{workers:string[];role:string;step:number;at:number}
 }
@@ -67,7 +69,7 @@ export type VaultAccount = {account:string;owners:string[];email:string|null;ssh
 export type Vault = {keys:VaultKey[];accounts:VaultAccount[]}
 export type Awake = {here:string;hosts:Record<string,string>}
 export type ActivityCall = {worker:string;role:string;step:number;start:number;end:number|null;elapsed_ms:number|null;notes:number
-  outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost'}
+  outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost';why?:string}
 export type ActivityMark = {at:number;kind:'passed'|'failed'|'handoff'|'paused';step:number;worker?:string;from?:string}
 export type ActivityRun = {run:string;job:string|null;status:string;units:number;calls:ActivityCall[];marks:ActivityMark[]
   hands?:{app:string;at:number;actions:number}}

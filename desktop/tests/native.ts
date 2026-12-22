@@ -3,7 +3,7 @@ import { test as base, expect } from './app'
 import { spawn, execFileSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join, resolve } from 'node:path'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import type { Operation, Workspace } from '../src/types'
 
@@ -124,4 +124,16 @@ export function createFleet(root:string) {
     root:'.',files:['value.txt'],writable:['value.txt'],verify:cmd('verify'),
     guards:[{verify:cmd('guard'),timeout_ms:5000}],verify_files:[],allow_resources:['local'],budget:2,attempts:2,timeout_ms:12000,
   }))
+}
+/** A shift that is killed in the middle of a call. Its agent goes on until the file `hold` is gone. */
+export async function dieDuringCall(root:string){
+  const holding=join(root,'holding')
+  rmSync(holding,{force:true})
+  writeFileSync(join(root,'hold'),'')
+  // With the options of the app, as only a shift with the same ones goes on with the job.
+  const shift=spawn(engine,['queue','work','--jobs','1','--live','--learn'],{cwd:root,stdio:'ignore',
+    env:{...process.env,XDG_CACHE_HOME:join(root,'..','cache')}})
+  await expect.poll(()=>existsSync(holding),{timeout:20_000}).toBe(true)
+  shift.kill('SIGKILL')
+  await new Promise(done=>shift.once('close',done))
 }
