@@ -346,7 +346,7 @@ fn a_pool_without_a_sandbox_is_what_it_was() {
 }
 
 /// The example for one tool, as docs/sandbox.md has it.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn example(tool: &str) -> Vec<String> {
     let docs = fs::read_to_string("docs/sandbox.md").unwrap();
     docs.split("```json")
@@ -360,19 +360,17 @@ fn example(tool: &str) -> Vec<String> {
 }
 
 /// How many processes have this in their arguments.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn running(mark: &str) -> usize {
-    let lines = fs::read_dir("/proc").unwrap().flatten();
-    lines
-        .filter_map(|p| fs::read(p.path().join("cmdline")).ok())
-        .filter(|line| String::from_utf8_lossy(line).contains(mark))
-        .count()
+    let all = Command::new("ps").args(["-Awwo", "args="]).output();
+    let all = String::from_utf8_lossy(&all.unwrap().stdout).into_owned();
+    all.lines().filter(|line| line.contains(mark)).count()
 }
 
 /// Code under test that writes outside its folder and looks for a network, then
-/// one that never ends.
-#[cfg(target_os = "linux")]
-fn holds(inside: Vec<String>) {
+/// one that never ends. A sandbox that stays in front of it is a process, too.
+#[cfg(unix)]
+fn holds(inside: Vec<String>, processes: usize) {
     use std::{
         process::Stdio,
         time::{Duration, Instant},
@@ -430,8 +428,7 @@ sys.exit(3 if wrote or linked else Path("code").read_text() != "new")
         most = most.max(running(mark));
         std::thread::sleep(Duration::from_millis(50));
     }
-    // What Spool started, and the check inside.
-    assert!(most >= 2, "saw {most}");
+    assert!(most >= processes, "saw {most}");
     let end = Instant::now() + Duration::from_secs(20);
     while running(mark) > 0 {
         assert!(Instant::now() < end, "the check goes on inside the sandbox");
@@ -440,7 +437,7 @@ sys.exit(3 if wrote or linked else Path("code").read_text() != "new")
 }
 
 /// Written past the test runner, which hides what a passing test prints.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn skipped(why: &str) {
     use std::io::Write;
     let line = format!("skipped: {why}\n");
@@ -464,7 +461,7 @@ fn the_bubblewrap_example_holds() {
     match try_it {
         Err(_) => skipped("bubblewrap is not installed"),
         Ok(out) if !out.status.success() => skipped("bubblewrap may not start on this computer"),
-        Ok(_) => holds(example("bwrap")),
+        Ok(_) => holds(example("bwrap"), 2),
     }
 }
 
@@ -484,5 +481,17 @@ fn the_container_example_holds() {
     let me = tempfile::tempdir().unwrap().path().metadata().unwrap();
     let user = inside.iter().position(|arg| arg == "--user").unwrap() + 1;
     inside[user] = format!("{}:{}", me.uid(), me.gid());
-    holds(inside);
+    holds(inside, 2);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_example_holds() {
+    let nested = Command::new("sandbox-exec")
+        .args(["-p", "(version 1) (allow default)", "true"])
+        .status();
+    match nested.unwrap().success() {
+        true => holds(example("sandbox-exec"), 1),
+        false => skipped("this test is inside a sandbox already"),
+    }
 }

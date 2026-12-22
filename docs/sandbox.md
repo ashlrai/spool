@@ -75,6 +75,32 @@ let an ordinary account start `bwrap`. `spool doctor` tells you.
 `~/.cache/spool`. Add `"--bind"` with the full path of that folder, twice, before
 `"--chdir"`.
 
+## The sandbox of macOS
+
+Every Mac has `sandbox-exec`. Add this to the pool:
+
+```json
+{
+  "check_inside": [
+    "sandbox-exec", "-D", "DIR={dir}", "-p",
+    "(version 1) (allow default) (deny network*) (deny mach-lookup) (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\")) (deny file-write*) (allow file-write* (subpath (param \"DIR\")) (literal \"/dev/null\"))",
+    "env", "TMPDIR={dir}"
+  ]
+}
+```
+
+A check can write only in its folder, has no network and cannot ask another app
+to do something for it. The one name it may look up tells it who you are. Tests
+with Rust, Python, Node and C run in it. Swift needs the folder of its cache as
+well, so add another `subpath`.
+
+It does not stop a check from
+
+* reading every file that you can read, keys included. It cannot send them.
+* using up the processor, memory or disk.
+* using a hole in macOS. Apple calls the command outdated and keeps using what is
+  behind it.
+
 ## A container without a network
 
 This is for Docker. Get the image first with `docker pull`, and use one that has
