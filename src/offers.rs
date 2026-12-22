@@ -287,7 +287,7 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
         c.status = "review".into()
     }
     if let Some(c) = claim.as_mut()
-        && c.status != "review"
+        && c.status == "submitted"
         && coupled
         && p.observed_at > c.requested_at
         && p.reset_at == c.reset_at
