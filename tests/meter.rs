@@ -35,7 +35,7 @@ if role == "collect":
     elif mode == "invalid":
         readings["account"]["remaining_bps"] = 0
         readings["day"]["remaining_bps"] = 10001
-    elif mode == "disabled":
+    elif mode in ("disabled", "slow-disabled"):
         readings["account"]["remaining_bps"] = 0
         del readings["day"]
         sample["disabled_windows"] = ["day"]
@@ -49,6 +49,8 @@ if role == "collect":
             time.sleep(0.01)
         sys.exit(1)
     print(json.dumps(sample))
+    if mode == "slow-disabled":
+        time.sleep(2.1)
     sys.exit(1 if mode == "offline" else 0)
 assert json.load(sys.stdin)["role"] == "writer"
 with (root / "calls").open("a") as log:
@@ -788,6 +790,27 @@ fn disabled_collector_window_supersedes_an_older_passive_failure() {
     assert_eq!(refreshed["windows"]["account"]["error"], Value::Null);
     assert_eq!(refreshed["windows"]["account"]["remaining"], 0);
     assert_eq!(refreshed["windows"]["day"]["remaining"], 0);
+}
+
+#[test]
+fn a_reading_newer_than_a_slow_disabled_snapshot_restores_its_window() {
+    let f = Fixture::new();
+    f.mode("slow-disabled");
+    let refreshed = f.cli(&["usage", "--refresh"], "", 0);
+    assert_eq!(refreshed["windows"]["day"]["remaining"], 0);
+    let observed = refreshed["windows"]["account"]["observed_at"]
+        .as_u64()
+        .unwrap();
+    let mut sample = f.sample.clone();
+    sample["windows"].as_object_mut().unwrap().remove("account");
+    // The snapshot itself still outranks a reading from the same second.
+    sample["observed_at"] = json!(observed);
+    f.cli(&["observe"], &sample.to_string(), 2);
+    sample["observed_at"] = json!(observed + 1);
+    f.cli(&["observe"], &sample.to_string(), 0);
+    let usage = f.usage();
+    assert_eq!(usage["windows"]["day"]["remaining"], 11);
+    assert_eq!(usage["windows"]["account"]["remaining"], 0);
 }
 
 #[test]

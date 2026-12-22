@@ -330,7 +330,7 @@ impl Collected {
             ledger.block_window(
                 &id,
                 MeterFailure {
-                    at,
+                    at: self.observed_at,
                     passive: false,
                     disabled: true,
                 },
