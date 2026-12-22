@@ -1167,6 +1167,29 @@ fn worker_messages_cannot_spend_and_uncertain_answers_stay_pending() {
 }
 
 #[test]
+fn a_claimed_response_says_how_to_continue_without_a_new_call() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.write("primary", "lost");
+    f.send("again", "operator", "primary", None, "Please review.");
+    let args = ["team", "respond", "--id", "again", "--all-in", "--live"];
+    let first = f.cli(&args, "", 1);
+    let calls = f.calls();
+    let err = f.cli(&args, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("with --resume"), "{message}");
+    f.cli(&[&args[..], &["--resume"]].concat(), "", 1);
+    // A claim outlives its turn, so --resume cannot help here.
+    let run = format!(".spool/runs/{}", first["id"].as_str().unwrap());
+    fs::remove_dir_all(f.dir.path().join(run)).unwrap();
+    let err = f.cli(&args, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("under a new --id"), "{message}");
+    assert!(!message.contains("--resume"), "{message}");
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
 fn explicit_team_fallback_has_a_single_verified_writer_and_two_charges() {
     let f = Fixture::new();
     f.cli(&["team", "init", "--share-all"], "", 0);
