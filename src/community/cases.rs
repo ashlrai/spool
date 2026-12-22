@@ -766,6 +766,13 @@ mod tests {
         }
     }
 
+    /// The case file before anybody solved anything. What is open in it never
+    /// changes, however far the published one gets.
+    fn untouched() -> String {
+        let open = offered(|_| false).into_iter().map(|c| (c, None));
+        render(&open.collect())
+    }
+
     /// The text with one more solved case, and its line.
     fn solve(text: &str, c: Challenge, values: Numbers) -> (String, String) {
         let mut data = parse(text).unwrap();
@@ -811,7 +818,8 @@ mod tests {
 
     #[test]
     fn the_case_file_holds_only_open_sizes_that_were_solved() {
-        let text = INCLUDED.replace("\r\n", "\n");
+        let first = Challenge { rule: Alias, n: 3 };
+        let (text, _) = solve(&untouched(), first, first.example().unwrap());
         for line in [
             "  \"alias-32\": [1, 2, 32, 35],\n",
             "  \"alias-33\": [1, 2, 3, 4],\n",
@@ -827,14 +835,14 @@ mod tests {
 
     #[test]
     fn two_solutions_of_one_challenge_conflict_in_git_and_distant_lines_do_not() {
-        let base = INCLUDED.replace("\r\n", "\n");
-        let data = catalog().unwrap();
-        let open: Vec<_> = data
-            .iter()
-            .filter(|(_, v)| v.is_none())
-            .map(|(c, _)| *c)
-            .collect();
+        let open = offered(|_| false);
+        // Lines that stay as they are keep the two changes apart.
+        let ties = open.iter().filter(|c| c.rule == Tie);
+        let base = ties.fold(untouched(), |text, c| {
+            solve(&text, *c, c.example().unwrap()).0
+        });
         let (one, other) = (open[0], *open.last().unwrap());
+        assert!(one != other);
         let first = one.example().unwrap();
         let second = one
             .rule

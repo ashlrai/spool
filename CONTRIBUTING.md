@@ -29,7 +29,8 @@ git apply mine.patch
 ```
 
 That adds one line to [`cases.json`](examples/community/cases.json). Send it as
-a pull request. When all open sizes of a kind are solved, the next one opens.
+a pull request. When all open sizes of a kind are solved, the next one opens. If
+the list shows none open, [take an issue](AGENTS.md#take-a-job) instead.
 Only four integers go into the repository. The export omits your pool, machine
 names and conversations. [All ways to contribute a case](examples/community/README.md)
 include running it with your own workers.

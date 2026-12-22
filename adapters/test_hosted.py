@@ -169,6 +169,7 @@ class Fixture(unittest.TestCase):
             select(kind + "-" + number)
         for row in json.loads(raw)["challenges"]:
             size = row["id"].split("-")[1]
+            other = "exactly %d " % (int(size) + 1)
 
             def edit(key, old, new):
                 def change(rows):
@@ -177,8 +178,8 @@ class Fixture(unittest.TestCase):
                     text[key] = text[key].replace(old, new, 1)
                 return change
 
-            for change in (edit("goal", "exactly " + size + " ", "exactly 99 "), edit("prompt", " only ", " all "),
-                           edit("prompt", "exactly " + size + " ", "exactly 99 "), edit("goal", "Replace", "Print"),
+            for change in (edit("goal", "exactly " + size + " ", other), edit("prompt", " only ", " all "),
+                           edit("prompt", "exactly " + size + " ", other), edit("goal", "Replace", "Print"),
                            edit("prompt", '"' + row["id"] + '"', '"other-1"'), edit("id", row["id"], "other-1"),
                            list.clear):
                 with self.subTest(row=row["id"]), self.assertRaisesRegex(hosted.Stop, "public_catalog"):
