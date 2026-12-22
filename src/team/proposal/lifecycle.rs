@@ -20,7 +20,7 @@ pub(in crate::team) struct Record {
     agent_sha256: String,
     created_at: u64,
     request_sha256: String,
-    status: Status,
+    pub(super) status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     offer: Option<Offer>,
     #[serde(skip_serializing_if = "Option::is_none")]

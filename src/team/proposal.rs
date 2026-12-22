@@ -311,6 +311,11 @@ pub(super) fn run(pool: &Pool, state: &Path, pool_path: &Path, opts: Options) ->
         Action::Request { target } => {
             let t = get(pool, state)?;
             let offer = lifecycle::assigned(&t, &target.id, &target.agent)?;
+            // The first answer counts. Do not let an agent write a second one.
+            ensure!(
+                t.proposals[&target.id].status == lifecycle::Status::Offered,
+                "this proposal already has an answer, another one needs a new ID"
+            );
             offer.unchanged(pool)?;
             Ok(offer.packet())
         }
