@@ -250,6 +250,31 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
     }))
 }
 
+/// For a person: who is at work, then how the latest calls ended.
+pub fn table(report: &Value) -> String {
+    let (mut work, mut done) = (vec![], vec![]);
+    let as_of = report["as_of"].as_u64().unwrap_or_default();
+    for run in report["runs"].as_array().into_iter().flatten() {
+        let job = run["job"].as_str().or(run["run"].as_str());
+        for call in run["calls"].as_array().into_iter().flatten() {
+            let mut row = json!({"agent":call["worker"], "job":job});
+            if call["end"].is_null() {
+                let start = call["start"].as_u64().unwrap_or(as_of);
+                row["for_seconds"] = json!(as_of.saturating_sub(start));
+                work.push(row);
+            } else {
+                row["ended_at"] = call["end"].clone();
+                row["outcome"] = call["outcome"].clone();
+                row["took_ms"] = call["elapsed_ms"].clone();
+                done.push(row);
+            }
+        }
+    }
+    done.sort_by_key(|row| std::cmp::Reverse(row["ended_at"].as_u64()));
+    done.truncate(20);
+    crate::show::text(&json!({"at_work":work, "done_lately":done}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

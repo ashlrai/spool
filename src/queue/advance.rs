@@ -55,7 +55,7 @@ type Passing = BTreeSet<usize>;
 
 impl Suite {
     fn load(path: &Path, pool: &Pool) -> Result<Self> {
-        let path = path.canonicalize()?;
+        let path = crate::spec::find(path)?;
         let base = path.parent().context("missing plan directory")?;
         let plan: Plan = read(&path)?;
         ensure!(

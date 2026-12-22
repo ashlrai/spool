@@ -215,7 +215,7 @@ impl Campaign {
                 return Ok(t);
             }
         };
-        let path = path.canonicalize()?;
+        let path = crate::spec::find(path)?;
         let base = path.parent().context("missing profile directory")?;
         let profile: Discovery = read(&path)?;
         let paths = match (&profile.mission, &profile.missions) {

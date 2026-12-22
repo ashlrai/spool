@@ -4,7 +4,7 @@
 use crate::{
     activity::{Call, MAX_RUNS, scan, trace as calls},
     spec::{Map, Mission, Pool, Resource, hash, read},
-    store::{Record, now, run_dir},
+    store::{Record, now, past_run},
     vault,
 };
 use anyhow::Result;
@@ -245,7 +245,7 @@ impl Told {
 
 /// Print one run as JSON lines, one for each event.
 pub fn print(state: &Path, id: &str) -> Result<()> {
-    let dir = run_dir(state, id)?;
+    let dir = past_run(state, id)?;
     let mut record: Record = read(&dir.join("record.json"))?;
     let mut told = BTreeMap::<usize, Vec<Told>>::new();
     for call in Told::all(&dir, &record, crate::activity::alive(&dir)) {

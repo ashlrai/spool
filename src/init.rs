@@ -1,11 +1,12 @@
 //! Generate an offline starter kit. Enable only explicitly selected workers.
-use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, hash};
+use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, find, hash};
 use crate::store::save;
 use crate::transport::PYTHON;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
+    fmt::Write,
     fs,
     path::{Path, PathBuf},
 };
@@ -403,20 +404,39 @@ fn starter_pool(
 #[derive(serde::Serialize)]
 struct Step<'a> {
     id: &'static str,
+    /// What it is for, in words for a person.
+    why: &'static str,
     cwd: &'a Path,
     argv: Vec<&'a str>,
     contacts: Vec<&'a str>,
     command: String,
 }
 
+/// How to go to a folder, from where the reader is.
+pub(crate) fn cd(root: &Path) -> String {
+    let here = std::env::current_dir().and_then(|dir| dir.canonicalize());
+    let near = here.ok().and_then(|here| root.strip_prefix(here).ok());
+    let near = near.unwrap_or(root);
+    let safe = |b: u8| b.is_ascii_alphanumeric() || b"._-/".contains(&b);
+    match near.to_str() {
+        Some(name) if !name.starts_with('-') && name.bytes().all(safe) => format!("cd {name}"),
+        _ if cfg!(windows) => format!("Set-Location -LiteralPath {}", quoted(near)),
+        _ => format!("cd {}", quoted(near)),
+    }
+}
+
+#[cfg(unix)]
+fn quoted(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+}
+
 #[cfg(unix)]
 fn setup_command(root: &Path, argv: &[&str]) -> String {
-    let directory = root.to_string_lossy().replace('\'', "'\\''");
-    format!("(cd '{directory}' && {})", argv.join(" "))
+    format!("(cd {} && {})", quoted(root), argv.join(" "))
 }
 
 #[cfg(windows)]
-fn setup_command(root: &Path, argv: &[&str]) -> String {
+fn quoted(root: &Path) -> String {
     // PowerShell location changes can reject the verbatim prefix returned by
     // canonicalize. Only use the shorter spelling if it resolves to this kit.
     let original = root.to_string_lossy();
@@ -443,8 +463,14 @@ fn setup_command(root: &Path, argv: &[&str]) -> String {
             _ => directory.push(c),
         }
     }
+    format!("('{directory}')")
+}
+
+#[cfg(windows)]
+fn setup_command(root: &Path, argv: &[&str]) -> String {
     format!(
-        "& {{ Push-Location -LiteralPath ('{directory}') -ErrorAction Stop; try {{ {} }} finally {{ Pop-Location }} }}",
+        "& {{ Push-Location -LiteralPath {} -ErrorAction Stop; try {{ {} }} finally {{ Pop-Location }} }}",
+        quoted(root),
         argv.join(" ")
     )
 }
@@ -464,10 +490,11 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
     let mut steps = vec![];
     // The directory is the only user input in a shell command. Keep every
     // argv word fixed by the starter kit, including the local action name.
-    let mut add = |id, argv: Vec<&'a str>, contacts| {
+    let mut add = |id, why, argv: Vec<&'a str>, contacts| {
         let command = setup_command(root, &argv);
         steps.push(Step {
             id,
+            why,
             cwd: root,
             argv,
             contacts,
@@ -476,9 +503,19 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
     };
     let local = !pool.resources[&pool.default].disabled;
     if !pool.windows.is_empty() {
-        add("usage", vec!["spool", "usage", "--table"], vec![]);
+        add(
+            "usage",
+            "See how much each plan has left",
+            vec!["spool", "usage", "--table"],
+            vec![],
+        );
     } else if !local {
-        add("pool", vec!["spool", "pool"], vec![]);
+        add(
+            "pool",
+            "See what Spool can use",
+            vec!["spool", "pool"],
+            vec![],
+        );
     }
     if !pool.groups["devin"].windows.is_empty() {
         let plan = if pool.windows.contains_key("devin-pro-day") {
@@ -488,6 +525,7 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
         };
         add(
             "devin-demo",
+            "See how the reading of Devin's usage looks, with made-up numbers",
             vec![
                 PYTHON,
                 "-I",
@@ -501,11 +539,17 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
         );
     }
     if pool.collectors.contains_key("claude") {
-        add("install-claude", CLAUDE_INSTALL.to_vec(), vec!["npm"]);
+        add(
+            "install-claude",
+            "Install what reads Claude's usage",
+            CLAUDE_INSTALL.to_vec(),
+            vec!["npm"],
+        );
     }
     if !pool.collectors.is_empty() {
         add(
             "refresh",
+            "Ask each one how much is left now",
             vec!["spool", "usage", "--table", "--refresh"],
             pool.collectors.keys().map(String::as_str).collect(),
         );
@@ -514,11 +558,13 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
         let sources = || pool.model_sources.keys().map(String::as_str).collect();
         add(
             "discover-models",
+            "See which models each one offers",
             vec!["spool", "models", "--refresh"],
             sources(),
         );
         add(
             "qualify-models",
+            "Try new models on one small repair",
             vec!["spool", "models", "--qualify", "--all-in", "--live"],
             sources(),
         );
@@ -527,6 +573,7 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
         // A forecast reads the ledger and never polls a provider or starts work.
         add(
             "forecast",
+            "See who would get the first job",
             vec!["spool", "plan", "mission.json", "--all-in", "--forecast"],
             vec![],
         );
@@ -534,6 +581,7 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
     if local {
         add(
             "local-plan",
+            "See whether your local model is ready",
             vec![
                 "spool",
                 "plan",
@@ -548,6 +596,7 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
     if pool.actions.contains_key("team") {
         add(
             "team-plan",
+            "See whether the whole team is ready",
             vec![
                 "spool",
                 "plan",
@@ -657,9 +706,7 @@ pub fn init(options: Options) -> Result<Value> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let root = parent
-        .canonicalize()?
-        .join(dir.file_name().context("choose a new directory")?);
+    let root = find(parent)?.join(dir.file_name().context("choose a new directory")?);
     let devin_workspace = if let Some(path) = &devin_workspace {
         ensure!(
             path.is_absolute()
@@ -869,9 +916,27 @@ pub fn init(options: Options) -> Result<Value> {
         })
         .collect();
     let steps = setup_steps(&root, &pool, !connect.is_empty());
+    let enabled: Vec<_> = pool
+        .resources
+        .iter()
+        .filter(|(_, r)| !r.disabled)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let mut summary = match enabled.as_slice() {
+        [] => "Your factory is ready. No agent may work yet.".to_owned(),
+        ids => format!(
+            "Your factory is ready and may use {}. Nobody was contacted.",
+            ids.join(", ")
+        ),
+    };
+    write!(summary, "\n\n  {}\n", cd(&root))?;
+    for step in &steps {
+        write!(summary, "\n{}:\n  {}\n", step.why, step.argv.join(" "))?;
+    }
     Ok(json!({
+        "summary": summary,
         "track":track,"all_in":all_in,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
-        "enabled": pool.resources.iter().filter(|(_, r)| !r.disabled).map(|(id, _)| id).collect::<Vec<_>>(),
+        "enabled": enabled,
         "peers":peer_info, "worker": script, "worker_sha256":digest(WORKER.as_bytes()), "contacted":false,
         "pool_sha256": hash(&pool)?, "steps": steps, "next": steps[0].command,
         "team_plan": steps.iter().find(|s| s.id == "team-plan").map(|s| &s.command)

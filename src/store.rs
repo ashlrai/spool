@@ -129,22 +129,39 @@ pub fn lock(path: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(path)?;
-    // A program being started holds a copy of every descriptor until it runs,
-    // so a lock another thread just released can look taken for a moment.
-    for _ in 0..40 {
-        if f.try_lock().is_ok() {
-            return Ok(f);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    f.try_lock()
-        .context("busy, another coordinator holds the lock")?;
+    patiently(|| f.try_lock()).context("busy, another coordinator holds the lock")?;
     Ok(f)
+}
+
+/// Hold a lock file together with other readers.
+pub fn share(f: &File) -> Result<(), fs::TryLockError> {
+    patiently(|| f.try_lock_shared())
+}
+
+/// A program being started holds a copy of every descriptor until it runs, so a
+/// lock another thread just released can look taken for a moment.
+fn patiently(take: impl Fn() -> Result<(), fs::TryLockError>) -> Result<(), fs::TryLockError> {
+    for _ in 0..40 {
+        match take() {
+            Err(fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(1))
+            }
+            other => return other,
+        }
+    }
+    take()
 }
 
 pub fn run_dir(state: &Path, id: &str) -> Result<PathBuf> {
     identifier(id)?;
     Ok(state.join("runs").join(id))
+}
+
+/// The folder of a run that has started.
+pub fn past_run(state: &Path, id: &str) -> Result<PathBuf> {
+    let dir = run_dir(state, id)?;
+    ensure!(dir.is_dir(), "there is no run called {id}");
+    Ok(dir)
 }
 
 #[derive(Default, Serialize, Deserialize, Clone)]
@@ -634,6 +651,27 @@ pub fn settle(state: &Path, id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::quota::Window;
+
+    #[test]
+    fn a_lock_given_back_a_moment_later_is_not_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lock");
+        for take in [
+            |f: &File| share(f).is_ok(),
+            |f: &File| patiently(|| f.try_lock()).is_ok(),
+        ] {
+            let writer = lock(&path).unwrap();
+            let file = File::open(&path).unwrap();
+            assert!(!take(&file));
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    drop(writer);
+                });
+                assert!(take(&file));
+            });
+        }
+    }
 
     #[test]
     fn what_someone_looks_at_for_a_moment_can_still_be_moved() {

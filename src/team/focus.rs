@@ -25,8 +25,7 @@ impl Focus {
         let path = state::directory(state, pool, false)?.join("team.lock");
         ensure!(path.symlink_metadata()?.is_file(), "invalid team lock");
         let file = File::open(path)?;
-        file.try_lock_shared()
-            .context("team is being edited, review again")?;
+        crate::store::share(&file).context("team is being edited, review again")?;
         Ok(file)
     }
 

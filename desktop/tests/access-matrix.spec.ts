@@ -366,7 +366,7 @@ for(const mode of ['empty','tracking','local'] as const){
         trusted:true,allIn:false,autoRefresh:false,rolling:[],
       }},
       enabled:mode==='local'?['ollama']:[],tracking:mode!=='empty',
-      steps:mode==='empty'?[]:[{id:'inspect-pool',command:'spool pool',contacts:[]}],
+      steps:mode==='empty'?[]:[{id:'pool',why:'See what Spool can use',command:'spool pool',contacts:[]}],
     }
     const dialog=page.getByRole('dialog')
     await button('Create factory with Codex').click()
@@ -374,7 +374,7 @@ for(const mode of ['empty','tracking','local'] as const){
     if(mode==='local')await dialog.getByLabel('Model ID',{exact:true}).fill('test-model')
     await dialog.getByRole('button',{name:'Choose location'}).click()
     await expect(dialog).toContainText('/fixture/new/pool.json')
-    await expect(dialog.getByText('spool pool',{exact:true})).toHaveCount(mode==='empty'?0:1)
+    for(const text of ['spool pool','See what Spool can use'])await expect(dialog.getByText(text,{exact:true})).toHaveCount(mode==='empty'?0:1)
     if(mode==='empty')await expect(dialog).not.toContainText('Use these commands')
     const preview=dialog.getByRole('button',{name:'Preview first job'})
     if(mode==='local'){

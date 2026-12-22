@@ -18,6 +18,12 @@ pub fn hash<T: Serialize>(data: &T) -> Result<String> {
     Ok(digest(&serde_json::to_vec(data)?))
 }
 
+/// Where a path someone named really is. An error says which one is missing.
+pub fn find(path: &Path) -> Result<PathBuf> {
+    path.canonicalize()
+        .with_context(|| format!("cannot find {}", path.display()))
+}
+
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&fs::read(path).with_context(|| format!("read {}", path.display()))?)
         .with_context(|| format!("parse {}", path.display()))

@@ -10,7 +10,7 @@ use crate::{
     integrations, models, news,
     queue::Queue,
     spec::{Pool, digest, hash, read},
-    store::{Ledger, lock, now, save},
+    store::{Ledger, lock, now, save, share},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -303,8 +303,7 @@ pub fn existing_lease(state: &Path) -> Result<Option<File>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    f.try_lock_shared()
-        .context("maintenance is updating software")?;
+    share(&f).context("maintenance is updating software")?;
     Ok(Some(f))
 }
 
@@ -316,8 +315,7 @@ pub fn using_tools(state: &Path) -> Result<File> {
         .read(true)
         .write(true)
         .open(state.join("software.lock"))?;
-    f.try_lock_shared()
-        .context("maintenance is updating software")?;
+    share(&f).context("maintenance is updating software")?;
     Ok(f)
 }
 

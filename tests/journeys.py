@@ -37,7 +37,9 @@ def main(room):
     found = room / "repair/.spool/runs/repair/candidate/src/lab.rs"
     expect(found.read_bytes() == fixed, "the repaired file")
 
-    run(SPOOL, "up", room / "demo", "--live")
+    told = json.loads(run(SPOOL, "up", room / "demo", "--live"))["summary"]
+    story = told.split("\nPrint it as")[0]
+    expect(story in (ROOT / "README.md").read_text(encoding="utf-8"), f"the README to show this:\n{story}")
     demo = ["--pool", room / "demo/pool.json"]
     expect(run(SPOOL, "trace", "next", *demo), "a trace")
     expect(run(SPOOL, "patch", room / "demo/next/mission.json", "--id", "next", *demo), "a patch")
