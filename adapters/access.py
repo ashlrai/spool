@@ -182,12 +182,11 @@ def classify(tool, code, text):
             r"warning: could not open log file .+operation not permitted \(os error 1\).+", line, re.I)]
         require(lines)
         first, *rest = lines
-        require(not any(re.search(r"\b(?:logged in|authenticated|signed in)\b", line, re.I) for line in rest))
         signed_in = first in ("Logged in (via Devin).", "Logged in (via Windsurf).") or bool(
             re.fullmatch(r"(?:Logged in|Authenticated)(?: as .{1,512})?\.?", first))
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
         for line in rest:
-            require(not re.search(r"\b(?:invalid|expired|revoked|unauthorized|forbidden)\b", line, re.I))
+            require(not re.search(r"\b(?:logged in|authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden)\b", line, re.I))
             # A local login is independent of Devin's optional server lookup.
             # With network disabled the CLI still identifies its login method.
             if signed_in and re.search(r"failed to fetch from server\W+connection failed\b", line, re.I):
