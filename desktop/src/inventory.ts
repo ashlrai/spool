@@ -133,7 +133,7 @@ export function inventory(s:Snapshot,report:TopologyReport|null){
   return rows.sort((a,b)=>Number(!a.worker)-Number(!b.worker)||order.indexOf(a.kind)-order.indexOf(b.kind))
 }
 /** Every word must be found. One in quotes has to be a whole name, which is how the map asks. */
-export function matches(row:Row,query:string){
+export function matches(row:Pick<Row,'words'>,query:string){
   return (query.toLowerCase().match(/"[^"]*"|\S+/g)??[]).every(term=>
     term.length>1&&term.startsWith('"')?row.words.includes(term.slice(1,-1)):row.words.some(w=>w.includes(term)))
 }

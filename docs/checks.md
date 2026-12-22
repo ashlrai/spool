@@ -65,7 +65,8 @@ spool check --fix    # repair what can be repaired, such as the format
 | `cores`, `seconds` | How many cores one of them keeps busy, and how long it may take. |
 | `tools` | Commands that tell which version is installed. A new one means that every pass is earned again. |
 
-`spool schema checks` describes every field.
+`spool schema checks` describes every field. Before anything runs, `spool check`
+names every program that is missing and, for common ones, how to install it.
 
 **`needs` decides what it is worth.** With too many files, everything runs every
 time. With too few, the check fails, because its folder holds nothing else. But a
@@ -95,10 +96,11 @@ it.
   that needs both.
 - **`cores`** keeps two heavy ones from running at the same time.
 
-Groups with the same `first`, `keep` and `needs` share one build. A build that
-grows to three times its first size starts again from nothing, and one that
-nobody used for two days is removed. A check that takes ten times as long as it
-used to is stuck, and is stopped and reported like any other failure.
+Groups with the same `first`, `keep` and `needs` share one build. A build over
+3 GB that has grown to three times its first size starts again from nothing, and
+one that nobody used for two days is removed. A check that takes a minute more
+than ten times its usual time is stopped and counts as failed. So is any after
+five minutes, unless `seconds` allows more.
 
 ## In CI
 
@@ -111,5 +113,5 @@ CI is the place for what your computer cannot do: other systems, and everything
 again now and then with `--all`. What needs a secret, publishes or releases is no
 check and stays in a workflow of its own.
 
-Checks have all your rights. The [sandbox](sandbox.md) of a pool does not cover
-them yet.
+These checks run with all your rights. A sandbox in the pool covers those of each
+job, but [not `spool check`](sandbox.md#what-stays-outside).

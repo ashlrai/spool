@@ -5,6 +5,7 @@ import { Bus } from './Bus'
 import { move, owners, standard, type LayoutState, type Owner } from './layout'
 import { absolute, currentJobs, formatNum, jobName, modes, pretty, soloWriters, tones, until, views, type Mode } from './model'
 import { inventory, kinds, matches, moment, tally, why, type Kind, type Row } from './inventory'
+import { Keys, useVault } from './Keys'
 import { SpoolGauge } from './Spools'
 import { Team } from './Team'
 import { FleetMap } from './Topology'
@@ -12,6 +13,7 @@ import type { InboxThread, Page, TopologyReport } from './types'
 import { Dot, Empty, IconButton, ResourceName, SearchBox, Switch, useWidth, WorkerLabel, WorkerNames } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
+import { wordsOf } from './vault'
 import './resources.css'
 
 const ways:[Page,string][]=[['routes','Who reads and who writes for each kind of job.'],['memory','Decisions and messages the agents share.'],['network','Deliveries, handoffs and devices as they happen.']]
@@ -60,7 +62,8 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
   const all=useMemo(()=>inventory(s,report),[s,report]),rows=useMemo(()=>parked?all:all.filter(r=>!r.disabled),[all,parked])
   const fits=useCallback((r:Row)=>(!kind||r.kind===kind)&&(!mode||r.mode===mode)&&matches(r,query),[kind,mode,query])
   const found=useMemo(()=>rows.filter(fits),[rows,fits]),more=parked?0:all.filter(r=>r.disabled&&fits(r)).length
-  const filtered=!!(kind||mode||query.trim())
+  const filtered=!!(kind||mode||query.trim()),{vault,failure,again}=useVault(app)
+  const kept=useMemo(()=>vault&&!kind&&!mode?[...vault.keys,...vault.accounts].filter(item=>matches({words:wordsOf(item)},query)):[],[vault,kind,mode,query])
   // A search also finds what is no account: models, allowances, teams.
   const also=useMemo(()=>{
     const text=query.trim().toLowerCase(),own=new Set(rows.map(r=>r.key))
@@ -83,7 +86,7 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
   const unseen=!!report&&!report.nodes.some(n=>n.surface&&n.surface!=='api')
   async function check(){
     if(!app.requireTrust())return
-    void app.pull(true);setLooking(true)
+    void app.pull(true);setLooking(true);again()
     // The inventory finds them. The report that follows says how they are tied.
     try{await app.call({op:'integrations',refresh:true})}catch(e){app.report(e)}
     setLooking(false);void load({op:'topology',refresh:true})
@@ -129,13 +132,15 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
         <ul>{(whole?list:list.slice(0,few)).map(r=><Account key={r.key} row={r} app={app} report={report} grid={look.grid} leads={!!r.worker&&leads.has(r.worker)}/>)}</ul>
         {!whole&&<button className="link" onClick={()=>setFull([...full,id])}>Show {list.length-few} more</button>}
       </section>})}</div>}
-    {!found.length&&!also.length&&<Empty icon={Workflow} title="Nothing matches" body="Remove a filter to see more."><button className="btn" onClick={clear}>Clear filters</button></Empty>}
+    {!found.length&&!also.length&&!kept.length&&<Empty icon={Workflow} title="Nothing matches" body="Remove a filter to see more."><button className="btn" onClick={clear}>Clear filters</button></Empty>}
     {(more>0||parked)&&<p className="caption">{parked?'Accounts that are turned off in the pool file are shown.':more+(more===1?' more is':' more are')+' turned off in the pool file.'} <button className="link"
       onClick={()=>setParked(!parked)}>{parked?'Hide them':more===1?'Show it':'Show them'}</button></p>}
     {hidden.length>0&&<p className="caption rsHidden">Hidden {hidden.map(({id,rows:list})=>
       <button key={id} className="btn" aria-label={'Show '+owners[id]} onClick={()=>save({hidden:look.hidden.filter(x=>x!==id)})}>{owners[id]}<small>{list.length}</small></button>)}</p>}
     {also.length>0&&<section className="rsWays"><h2>Also in this factory</h2><div className="ties">{also.map(n=>
       <button key={n.id} onClick={()=>app.open({type:'node',id:n.id,report:report!})}><span>{pretty(n.kind)}</span><b>{n.label}</b></button>)}</div></section>}
+    {failure&&<p role="alert" className="errorBox">{failure}</p>}
+    {vault&&(kept.length>0||!filtered)&&<Keys app={app} vault={vault} items={kept} grid={look.grid} arrows={arrows}/>}
     <section className="rsWays"><h2>How they work together</h2><dl>
       <div><dt><button className="link" onClick={()=>app.open({type:'route'})}>Leader order</button></dt><dd>Who answers first when you message the leader.</dd></div>
       {ways.map(([id,text])=><div key={id}><dt><button className="link" onClick={()=>navigate(id)}>{views[id]}</button></dt><dd>{text}</dd></div>)}</dl></section>

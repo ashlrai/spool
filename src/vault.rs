@@ -15,6 +15,7 @@ use std::{
     io::{BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Subcommand)]
@@ -263,6 +264,27 @@ impl Vault {
         self.home.join("vault").join(name.replace('/', "."))
     }
 
+    /// An empty file. Its time is when a program last used the key. The name
+    /// of a key has no hyphen, so this is never another key's file.
+    fn mark(&self, name: &str) -> PathBuf {
+        self.file(&format!("{name}-used"))
+    }
+
+    /// The key itself, for a program. It gets it on a full disk too.
+    fn hand_over(&self, name: &str) -> Result<String> {
+        let value = self.value(name)?;
+        let _ = fs::File::create(self.mark(name)).and_then(|f| f.set_modified(SystemTime::now()));
+        Ok(value)
+    }
+
+    fn show(&self, name: &str) -> Value {
+        let key = &self.list.keys[name];
+        let used = saved(&self.mark(name)).and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+        json!({"name": name, "hosts": key.hosts, "kept": key.kept, "since": key.since,
+            "used_at": used.map(|t| t.as_secs()),
+            "given": if key.hosts.is_empty() { "itself" } else { "stand_in" }})
+    }
+
     fn value(&self, name: &str) -> Result<String> {
         let found = match self.list.keys[name].kept {
             Place::Keychain => keychain::get(name),
@@ -286,6 +308,7 @@ impl Vault {
             save(&self.file(name), &value)?;
             Place::File
         };
+        let _ = fs::remove_file(self.mark(name));
         let since = now();
         let key = Key { hosts, kept, since };
         self.list.keys.insert(name.to_owned(), key);
@@ -300,6 +323,7 @@ impl Vault {
             gone || key.kept == Place::File,
             "{name} is still in the keychain. Unlock it and try again"
         );
+        let _ = fs::remove_file(self.mark(name));
         match fs::remove_file(self.file(name)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(e).with_context(|| format!("{name} is still there"))
@@ -341,7 +365,7 @@ pub(crate) fn variable(name: &str) -> Option<String> {
     split(name).ok()?;
     let vault = Vault::open().ok()?;
     vault.list.keys.contains_key(name).then_some(())?;
-    vault.value(name).ok()
+    vault.hand_over(name).ok()
 }
 
 /// What the keys here are called. Never opens a value.
@@ -389,23 +413,24 @@ impl Loan {
         let mut loan = Self::default();
         let mut lent = Vec::new();
         for name in &names {
-            let (key, value) = (&vault.list.keys[name], vault.value(name)?);
-            let bare = split(name)?.1;
-            if key.hosts.is_empty() {
+            let (hosts, bare) = (&vault.list.keys[name].hosts, split(name)?.1);
+            if hosts.is_empty() {
+                let value = vault.hand_over(name)?;
                 loan.env.push((bare.to_owned(), value.clone()));
                 loan.bare.push((bare.to_owned(), value));
             } else {
                 let ticket = ticket()?;
                 loan.env.push((bare.to_owned(), ticket.clone()));
-                lent.push((bare, &key.hosts, value, ticket));
+                lent.push((bare, hosts, vault.value(name)?, ticket, vault.mark(name)));
             }
         }
         if lent.is_empty() {
             return Ok(loan);
         }
         let port = loan.serve(
-            &json!({"keys": lent.iter().map(|(name, hosts, value, ticket)| {
-            json!({"name": name, "hosts": hosts, "secret": value, "ticket": ticket})
+            &json!({"keys": lent.iter().map(|(name, hosts, value, ticket, mark)| {
+            json!({"name": name, "hosts": hosts, "secret": value, "ticket": ticket,
+                "mark": mark.to_string_lossy()})
         }).collect::<Vec<_>>()}),
         )?;
         let door = format!("http://127.0.0.1:{port}");
@@ -756,13 +781,8 @@ fn set(options: &Set) -> Result<Value> {
     usable(&value, &hosts)?;
     Vault::edit(|vault| {
         vault.put(&options.name, &value, hosts)?;
-        Ok(show(&options.name, &vault.list.keys[&options.name]))
+        Ok(vault.show(&options.name))
     })
-}
-
-fn show(name: &str, key: &Key) -> Value {
-    json!({"name": name, "hosts": key.hosts, "kept": key.kept, "since": key.since,
-        "given": if key.hosts.is_empty() { "itself" } else { "stand_in" }})
 }
 
 /// A value from one line of a .env file, without quotes or a trailing comment.
@@ -904,7 +924,7 @@ pub fn run(action: Action) -> Result<Value> {
         Action::Set(options) => set(&options),
         Action::List => {
             let vault = Vault::open()?;
-            let keys: Vec<_> = vault.list.keys.iter().map(|(n, k)| show(n, k)).collect();
+            let keys: Vec<_> = vault.list.keys.keys().map(|n| vault.show(n)).collect();
             Ok(json!({"keys": keys}))
         }
         Action::Remove { name } => {

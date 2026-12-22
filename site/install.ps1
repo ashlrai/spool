@@ -4,7 +4,8 @@
 #
 # It downloads one file, compares it with the checksum of its release and puts it
 # in %LOCALAPPDATA%\Programs\Spool, or in SPOOL_INSTALL_DIR. It changes nothing
-# else. To check who built a file, see
+# else, and nothing at all when the newest one is already there.
+# To check who built a file, see
 # https://github.com/ashlrai/spool/blob/main/docs/releases.md
 & {
   $ErrorActionPreference = 'Stop'
@@ -21,6 +22,12 @@
     default { throw "There is no download for $cpu. $build" }
   }
 
+  # Get-FileHash is missing where a newer PowerShell has started an older one.
+  $sum = {
+    $bytes = [IO.File]::ReadAllBytes((Get-Item $args[0]).FullName)
+    [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-'
+  }
+
   $room = Join-Path ([IO.Path]::GetTempPath()) "spool-$([Guid]::NewGuid())"
   New-Item -ItemType Directory $room | Out-Null
   try {
@@ -29,26 +36,27 @@
     if (-not $row) { throw "The newest release has no file for $system. $build" }
     $found = $row.Matches[0].Groups
     $tag = $found[3].Value
-    Write-Output "Downloading Spool $($tag.Substring(1))"
-    Invoke-WebRequest "$from/download/$tag/$($found[2].Value)" -OutFile "$room\spool.exe" -UseBasicParsing
-    # Get-FileHash is missing where a newer PowerShell has started an older one.
-    $bytes = [IO.File]::ReadAllBytes("$room\spool.exe")
-    $sum = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-'
-    if ($sum -ne $found[1].Value) {
-      throw 'The download does not match its checksum. Nothing was installed.'
-    }
-    & "$room\spool.exe" --version | Out-Null
-    if ($LASTEXITCODE) { throw "This system cannot run the download. $build" }
+    if ((Test-Path "$to\spool.exe") -and (& $sum "$to\spool.exe") -eq $found[1].Value) {
+      Write-Output "Spool $($tag.Substring(1)) is already here: $to\spool.exe"
+    } else {
+      Write-Output "Downloading Spool $($tag.Substring(1))"
+      Invoke-WebRequest "$from/download/$tag/$($found[2].Value)" -OutFile "$room\spool.exe" -UseBasicParsing
+      if ((& $sum "$room\spool.exe") -ne $found[1].Value) {
+        throw 'The download does not match its checksum. Nothing was installed.'
+      }
+      & "$room\spool.exe" --version | Out-Null
+      if ($LASTEXITCODE) { throw "This system cannot run the download. $build" }
 
-    New-Item -ItemType Directory -Force $to | Out-Null
-    # A program that runs cannot be replaced, but it can be moved aside.
-    if (Test-Path "$to\spool.exe") { Move-Item -Force "$to\spool.exe" "$to\spool.old.exe" }
-    Move-Item "$room\spool.exe" "$to\spool.exe"
+      New-Item -ItemType Directory -Force $to | Out-Null
+      # A program that runs cannot be replaced, but it can be moved aside.
+      if (Test-Path "$to\spool.exe") { Move-Item -Force "$to\spool.exe" "$to\spool.old.exe" }
+      Move-Item "$room\spool.exe" "$to\spool.exe"
+      Write-Output "It is here: $to\spool.exe"
+    }
   } finally {
     Remove-Item -Recurse -Force $room
   }
 
-  Write-Output "It is here: $to\spool.exe"
   $first = Get-Command spool -ErrorAction SilentlyContinue
   if (-not $first) {
     Write-Output "Add it to your path, then open a new window:"

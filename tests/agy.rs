@@ -111,7 +111,8 @@ impl Kit {
                 "agy",
                 "--allow-remote",
                 "--model",
-                "gemini-4-neon-low"
+                "gemini-4-neon-low",
+                "--stop-events"
             ])
         );
         kit

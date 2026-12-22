@@ -179,6 +179,7 @@ const UNKNOWN: &str = "Spool cannot tell that it only checks";
 const NOTHING: &str = "It prepares, builds or publishes, and checks nothing";
 const CHANGES: &str = "It changes files";
 const APART: &str = "It runs in a folder of its own";
+const VALUES: &str = "It needs values that only the workflow has";
 const SHELL: &str = "It needs a shell. Put it in a script to use it as a check";
 
 /// How a check starts, its name here, and the word without which it would
@@ -223,13 +224,31 @@ fn starts(line: &str, with: &str) -> bool {
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
 }
 
+/// Why a command that Spool cannot take in is none.
+fn about(line: &str, otherwise: &'static str) -> &'static str {
+    let own = |word: &&str| word.contains('=') && !word.starts_with('-');
+    let words: Vec<_> = line.split(' ').skip_while(own).collect();
+    let line = words.join(" ");
+    let mut tools = TOOLS.iter().map(|(start, ..)| *start);
+    if tools.any(|t| starts(&line, t))
+        || ["npm test", "npm run", "make"]
+            .iter()
+            .any(|t| starts(&line, t))
+    {
+        otherwise
+    } else if SETUP.split('|').any(|start| starts(&line, start)) {
+        NOTHING
+    } else {
+        UNKNOWN
+    }
+}
+
 /// What to make of a command, or why it cannot be a check.
 fn tool(run: Vec<String>, from: &str) -> Result<Found, &'static str> {
     let has = |word: &str| run.iter().any(|a| a == word);
     let line = run.join(" ");
     let Some((_, kind, id, word)) = TOOLS.iter().find(|(start, ..)| starts(&line, start)) else {
-        let setup = SETUP.split('|').any(|start| starts(&line, start));
-        return Err(if setup { NOTHING } else { UNKNOWN });
+        return Err(about(&line, UNKNOWN));
     };
     if has("--fix") || has("--write") || !(word.is_empty() || has(word)) {
         return Err(CHANGES);
@@ -338,9 +357,9 @@ impl Project<'_> {
     /// One command of a workflow.
     fn command(&mut self, line: &str, from: &str) {
         let found = match words(line) {
-            None if line.contains("${{") => Err("It needs values that only the workflow has"),
-            None => Err(SHELL),
-            Some(words) if words[0].contains('=') => Err(SHELL),
+            None if line.contains("${{") => Err(about(line, VALUES)),
+            None => Err(about(line, SHELL)),
+            Some(words) if words[0].contains('=') => Err(about(line, SHELL)),
             Some(words) => {
                 let run = plain(words, self.manager());
                 let names: Vec<_> = run.iter().map(String::as_str).collect();
@@ -462,7 +481,7 @@ impl Project<'_> {
                 for line in parts(&script) {
                     apart |= starts(&line, "cd");
                     if apart {
-                        self.leave(&line, from, APART, "");
+                        self.leave(&line, from, about(&line, APART), "");
                     } else {
                         self.command(&line, from);
                     }

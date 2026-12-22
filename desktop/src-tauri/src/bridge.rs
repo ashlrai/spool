@@ -25,6 +25,8 @@ mod device;
 #[path = "bridge/grok.rs"]
 mod grok;
 use grok::Meter;
+#[path = "bridge/keys.rs"]
+mod keys;
 #[path = "bridge/mission.rs"]
 mod mission;
 #[path = "bridge/peer.rs"]
@@ -821,6 +823,15 @@ impl Bridge {
             Request::PhoneRevoke { id } => {
                 ws.trusted()?;
                 self.phone_revoke(&ws, &id)
+            }
+            keys @ (Request::Keys {}
+            | Request::KeyAdd { .. }
+            | Request::KeyImport { .. }
+            | Request::KeyForget { .. }
+            | Request::AccountAdd { .. }
+            | Request::AccountForget { .. }) => {
+                ws.trusted()?;
+                self.keys(&ws, keys)
             }
             Request::Compute { refresh } => {
                 ws.trusted()?;
