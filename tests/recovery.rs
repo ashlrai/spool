@@ -481,7 +481,7 @@ fn corrupt_recovery_history_cannot_authorize_an_accelerated_retry() {
 
 #[test]
 fn a_rejected_recovery_window_is_named_on_the_command_line() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
     f.prepare("window", 1);
     let text = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
@@ -500,11 +500,24 @@ fn a_rejected_recovery_window_is_named_on_the_command_line() {
                 .iter()
                 .any(|s| flag.contains(s))
         })
-        .any(|flag| {
+        .find(|&flag| {
             text(&["queue", "work", "--all-in", "--live", flag, "wek"])
                 .contains("not wek; this pool has none that can recover")
         });
-    assert!(named, "{help}");
+    let flag = named.unwrap_or_else(|| panic!("{help}"));
+    // A subscription shares its window with a local account.
+    f.pool["windows"] = json!({"week":{"kind":"observed","limit":100,"max_age_seconds":90}});
+    f.pool["collectors"] = json!({"reader":{"command":["usage"],"windows":["week"]}});
+    f.pool["groups"]["a"]["billing"] = json!("subscription");
+    for name in ["a", "b"] {
+        f.pool["resources"][name]["windows"] = json!(["week"]);
+    }
+    f.prepare("window", 1);
+    let shared = text(&["queue", "work", "--all-in", "--live", flag, "week"]);
+    assert!(
+        shared.contains("account b is not a subscription"),
+        "{shared}"
+    );
     assert_eq!(f.calls(), "");
 }
 

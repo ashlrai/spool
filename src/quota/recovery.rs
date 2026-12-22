@@ -134,13 +134,14 @@ impl Policy {
             !accounts.is_empty(),
             "recovery needs an attached subscription"
         );
-        ensure!(
-            accounts.iter().all(|id| pool
-                .groups
-                .get(*id)
-                .is_some_and(|g| g.billing == "subscription")),
-            "only subscription windows can recover"
-        );
+        for id in accounts {
+            ensure!(
+                pool.groups
+                    .get(*id)
+                    .is_some_and(|g| g.billing == "subscription"),
+                "only subscription windows can recover; account {id} is not a subscription"
+            );
+        }
         Ok(())
     }
 
