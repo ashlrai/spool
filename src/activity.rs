@@ -2,7 +2,7 @@
 //! behind the live view. It carries IDs, times and outcomes only, never a goal,
 //! a reply, a source file or the text of a note.
 use crate::{
-    queue,
+    hands, queue,
     store::{Record, now},
 };
 use anyhow::{Context, Result, ensure};
@@ -65,6 +65,19 @@ struct Run {
     units: u64,
     calls: Vec<Call>,
     marks: Vec<Mark>,
+    /// The app an agent used last, when, and how often it used one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hands: Option<Value>,
+}
+
+fn last_app(dir: &Path) -> Option<Value> {
+    let done = hands::record(dir);
+    let done: Vec<_> = done
+        .iter()
+        .filter(|e| e["detail"]["failed"].is_null())
+        .collect();
+    let last = done.last()?;
+    Some(json!({"app":last["detail"]["app"],"at":last["at"],"actions":done.len()}))
 }
 
 /// Only the process running a job holds its lock. An old open call without one
@@ -231,7 +244,7 @@ pub(crate) fn scan<T>(
 pub fn run(state: &Path, options: &Options) -> Result<Value> {
     let as_of = now();
     let since = as_of.saturating_sub(u64::from(options.minutes) * 60);
-    let (rows, unreadable, truncated) = scan(state, since, MAX_RUNS, |_, record, live| {
+    let (rows, unreadable, truncated) = scan(state, since, MAX_RUNS, |dir, record, live| {
         let (mut calls, mut marks) = trace(&record, live);
         calls.retain(|c| c.end.is_none_or(|end| end >= since));
         marks.retain(|m| m.at >= since);
@@ -245,6 +258,7 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             units: record.units,
             calls,
             marks,
+            hands: last_app(dir),
             run: record.id,
         }
     })?;
@@ -289,6 +303,24 @@ mod tests {
             "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_run_names_the_app_that_was_really_used_last() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(last_app(dir.path()), None);
+        let line = |at: u64, app: &str, failed: Option<&str>| {
+            let detail = json!({"worker":"a","did":"press","app":app,"failed":failed});
+            json!({"at":at,"event":"hands","detail":detail}).to_string()
+        };
+        let lines = [
+            line(5, "Notes", None),
+            line(7, "Demo", None),
+            line(9, "Mail", Some("not yours")),
+        ];
+        fs::write(dir.path().join("hands.jsonl"), lines.join("\n")).unwrap();
+        let used = json!({"app":"Demo","at":7,"actions":2});
+        assert_eq!(last_app(dir.path()), Some(used));
     }
 
     #[test]

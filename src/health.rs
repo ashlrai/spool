@@ -85,7 +85,9 @@ impl Observation {
             return Self::unknown("probe_unsupported");
         }
         let mut result = Self::unknown("probe_failed");
-        let Ok(out) = transport::worker(r, None, None) else {
+        // Some workers can't use apps. Better to learn that before a task.
+        let hands = crate::hands::offer(pool, id, "probe").unwrap_or_default();
+        let Ok(out) = transport::worker(r, None, None, hands) else {
             return result;
         };
         if !out.success {

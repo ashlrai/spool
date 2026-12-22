@@ -1,0 +1,938 @@
+//! Spool's own hands: an agent uses a desktop app through its accessibility
+//! tree. It reads text and acts on references. Nothing here moves the pointer,
+//! presses a key or brings a window to the front, so a person can keep working.
+//! The pool file says which worker may use which app. See docs/hands.md.
+use crate::{
+    spec::{Pool, read},
+    store::{home, lock, now, run_dir},
+};
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Args, Subcommand};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs::{self, File},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    thread::sleep,
+    time::{Duration, Instant},
+};
+use view::{Line, Look, PRESS, Part, View, list, quote, reference};
+
+#[cfg(target_os = "macos")]
+mod mac;
+mod serve;
+#[cfg(all(test, unix))]
+mod tests;
+mod view;
+
+const TICK: Duration = Duration::from_millis(100);
+/// How long an app may do nothing, and how long it may keep changing, before
+/// an answer tells what it did.
+const QUIET: Duration = Duration::from_secs(1);
+const SLOW: Duration = Duration::from_secs(5);
+const START: Duration = Duration::from_secs(15);
+const LONGEST_WAIT: u64 = 45;
+/// While this file exists, no agent uses an app. One person has one screen, so
+/// it is in the folder that all projects share, and so are the locks.
+const STOP: &str = "hands.stop";
+/// A person who touched the computer this recently is still at it.
+const PRESENT: f64 = 30.0;
+
+/// Off limits whatever the pool says, because they hold secrets, run commands
+/// or change the system. Each is how a bundle ID starts. A build with such an
+/// ID counts too, because it opens the same data.
+const NEVER: [&str; 43] = [
+    "ai.ashlr.spool",
+    "co.zeit.hyper",
+    "com.1password",
+    "com.agilebits",
+    "com.apple.activitymonitor",
+    "com.apple.automator",
+    "com.apple.diskutility",
+    "com.apple.dt.xcode",
+    "com.apple.keychainaccess",
+    "com.apple.migrateassistant",
+    "com.apple.passwords",
+    "com.apple.scripteditor",
+    "com.apple.shortcuts",
+    "com.apple.systempreferences",
+    "com.apple.terminal",
+    "com.bitwarden",
+    "com.dashlane",
+    "com.exafunction.windsurf",
+    "com.github.wez.wezterm",
+    "com.google.android.studio",
+    "com.googlecode.iterm2",
+    "com.hicknhacksoftware.macpass",
+    "com.jetbrains",
+    "com.keepersecurity",
+    "com.lastpass",
+    "com.markmcguill.strongbox",
+    "com.microsoft.vscode",
+    "com.mitchellh.ghostty",
+    "com.nordsec.nordpass",
+    "com.raphaelamorim.rio",
+    "com.sibersystems.roboform",
+    "com.termius",
+    "com.todesktop.230313mzl4w4u92",
+    "com.vscodium",
+    "dev.warp",
+    "dev.zed",
+    "in.sinew.enpass",
+    "me.proton.pass",
+    "net.kovidgoyal.kitty",
+    "org.alacritty",
+    "org.keepass",
+    "org.tabby",
+    "pw.buttercup",
+];
+
+#[derive(Args)]
+pub struct Options {
+    /// Worker whose list of apps applies.
+    #[arg(long, global = true)]
+    worker: Option<String>,
+    /// Keep the record with this run.
+    #[arg(long, global = true)]
+    run: Option<String>,
+    /// The agent's copy of the project, where it builds its apps.
+    #[arg(long = "in", value_name = "DIR", global = true)]
+    copy: Option<PathBuf>,
+    /// The folder that all projects share. A worker does not have to pass on
+    /// the variables that say where it is.
+    #[arg(long, value_name = "DIR", global = true, hide = true)]
+    shared: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    #[command(flatten)]
+    Do(Verb),
+    /// Give one agent the same verbs as tools, over MCP stdio.
+    Serve,
+    /// Stop the hands of every agent at once.
+    Stop,
+    /// Let agents use their hands again.
+    Resume,
+    /// Show what macOS allows and which apps each worker may use.
+    Status,
+}
+
+// One definition for the command line, the tools an agent sees and what they
+// accept. The comments are what a person and an agent read about each verb. A
+// list of commands has room for the first line only.
+#[derive(Subcommand, Deserialize, JsonSchema)]
+#[serde(
+    tag = "name",
+    content = "arguments",
+    rename_all = "lowercase",
+    deny_unknown_fields
+)]
+enum Verb {
+    /// Read an app's windows as text.
+    ///
+    /// What you can use ends with a reference, such as @k3f9a.
+    See {
+        app: String,
+        /// Show only what contains this text and what is beside it, in full. This also finds
+        /// menu items.
+        find: Option<String>,
+    },
+    /// Press a button, link, tab, checkbox, row or menu item.
+    ///
+    /// Tells what changed.
+    Press {
+        app: String,
+        /// Reference of the control, or its exact name when only one has it.
+        #[arg(allow_hyphen_values = true)]
+        target: String,
+        /// What to choose from a popup, or from the context menu of another control.
+        #[arg(allow_hyphen_values = true)]
+        item: Option<String>,
+    },
+    /// Replace the text of a field, or set a slider to a number.
+    ///
+    /// Tells what changed.
+    Type {
+        app: String,
+        /// Reference of the field, or its exact name when only one has it.
+        #[arg(allow_hyphen_values = true)]
+        target: String,
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+    },
+    /// Start an app out of sight and read it.
+    ///
+    /// An app you built starts afresh each time.
+    Open {
+        app: String,
+        /// Show its window behind the others. A picture needs that.
+        #[arg(long)]
+        #[serde(default)]
+        shown: bool,
+    },
+    /// Wait until a text appears in an app.
+    Wait {
+        app: String,
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+        /// Wait until the text is gone instead.
+        #[arg(long)]
+        #[serde(default)]
+        gone: bool,
+        #[arg(long, default_value_t = ten(), value_parser = clap::value_parser!(u64).range(1..=LONGEST_WAIT))]
+        #[serde(default = "ten")]
+        #[schemars(range(min = 1, max = LONGEST_WAIT))]
+        seconds: u64,
+    },
+    /// Take a picture of an app's window.
+    ///
+    /// Only for what text can't tell.
+    Picture { app: String },
+    /// Quit an app you built.
+    Close { app: String },
+}
+
+fn ten() -> u64 {
+    10
+}
+
+impl Verb {
+    fn parts(&self) -> (&'static str, &str) {
+        match self {
+            Verb::See { app, .. } => ("see", app),
+            Verb::Press { app, .. } => ("press", app),
+            Verb::Type { app, .. } => ("type", app),
+            Verb::Open { app, .. } => ("open", app),
+            Verb::Wait { app, .. } => ("wait", app),
+            Verb::Picture { app } => ("picture", app),
+            Verb::Close { app } => ("close", app),
+        }
+    }
+}
+
+// Only macOS has a desk so far.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+enum Act<'a> {
+    Do(&'a str),
+    Select,
+    Text(&'a str),
+    Number(f64),
+}
+
+/// How much of an app to read.
+#[derive(Clone, Copy, PartialEq)]
+enum Read {
+    /// Its windows, but only the start of each long list.
+    Short,
+    /// Its windows.
+    Full,
+    /// Its windows and all its menus.
+    Menus,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Read {
+    /// How many children to read. An answer has room for what comes after a
+    /// long list. An open menu is there to choose from.
+    fn most(self, role: &str) -> usize {
+        match (self, role) {
+            (Read::Full | Read::Menus, _) | (_, "Menu") => usize::MAX,
+            (_, "List" | "Outline" | "Table") => 50,
+            _ => 200,
+        }
+    }
+}
+
+/// How it went with a menu.
+enum Menu {
+    Chosen,
+    /// Closed again, and what it held.
+    Closed(String),
+    Missing,
+}
+
+/// The apps of one computer. Tests bring their own.
+trait Desk {
+    /// What the app calls itself.
+    fn id(&self, app: &Path) -> Result<String>;
+    /// Turn to this app. False when it is not running. A build has to be one:
+    /// an agent can put anything in its place.
+    fn attach(&mut self, app: &Path, built: bool) -> Result<bool>;
+    fn look(&mut self, read: Read) -> Result<Look>;
+    /// Act on a part of the last look.
+    fn act(&mut self, at: usize, act: &Act) -> Result<()>;
+    /// Seconds since somebody used the mouse or the keyboard.
+    fn idle(&self) -> f64;
+    fn start(&mut self, app: &Path, afresh: bool, shown: bool) -> Result<()>;
+    fn quit(&mut self) -> Result<()>;
+    /// Quit the app when this process ends, however it ends.
+    fn leash(&self) -> Result<()>;
+    fn picture(&self, window: u32, to: &Path) -> Result<()>;
+}
+
+#[cfg(target_os = "macos")]
+fn desk() -> Result<Box<dyn Desk>> {
+    Ok(Box::new(mac::Mac::new()?))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn desk() -> Result<Box<dyn Desk>> {
+    bail!("Hands need macOS. They do not work on this system yet.")
+}
+
+/// What a person would call an app in the pool's list.
+fn app_name(listed: &str) -> &str {
+    let file = listed.rsplit('/').next().unwrap_or(listed);
+    file.strip_suffix(".app").unwrap_or(file)
+}
+
+/// Absolute paths are installed apps. The others are built by an agent and
+/// stay inside its copy of the project.
+pub fn valid(apps: &[String]) -> bool {
+    let mut names = BTreeSet::new();
+    apps.len() <= 32
+        && apps.iter().all(|app| {
+            let mut folders = app.strip_prefix('/').unwrap_or(app).split('/');
+            app.len() <= 1024
+                && app.ends_with(".app")
+                && !app.contains(char::is_control)
+                && folders.all(|f| !["", ".", "..", ".app"].contains(&f))
+                && names.insert(app_name(app).to_lowercase())
+        })
+}
+
+struct App {
+    name: String,
+    path: PathBuf,
+    /// Built in the agent's copy, so it may be started and quit at will.
+    built: bool,
+}
+
+/// What the client said while a call was running or waiting for its turn.
+#[derive(Default)]
+struct Client {
+    closed: AtomicBool,
+    cancelled: Mutex<BTreeSet<String>>,
+}
+
+struct Hands {
+    desk: Option<Box<dyn Desk>>,
+    pool: PathBuf,
+    shared: PathBuf,
+    /// Where each action is written down.
+    record: PathBuf,
+    worker: String,
+    copy: Option<PathBuf>,
+    /// Installed apps this agent acted on, until it is done.
+    held: HashMap<PathBuf, File>,
+    /// Set while an agent is connected.
+    client: Option<Arc<Client>>,
+    /// The request of the client that is being answered.
+    request: String,
+}
+
+/// Text, and a picture when one was asked for.
+type Answer = (String, Option<PathBuf>);
+
+impl Hands {
+    fn new(options: &Options, pool: &Path, state: &Path) -> Result<Self> {
+        fs::create_dir_all(state)?;
+        let folder = match &options.run {
+            Some(run) => run_dir(state, run)?,
+            None => state.into(),
+        };
+        Ok(Hands {
+            desk: None,
+            pool: pool.into(),
+            shared: options.shared.clone().map_or_else(home, Ok)?,
+            record: folder.join("hands.jsonl"),
+            worker: options
+                .worker
+                .clone()
+                .context("say whose apps with --worker")?,
+            copy: options
+                .copy
+                .as_ref()
+                .map(|c| c.canonicalize())
+                .transpose()?,
+            held: HashMap::new(),
+            client: None,
+            request: String::new(),
+        })
+    }
+
+    fn desk(&mut self) -> Result<&mut dyn Desk> {
+        if self.desk.is_none() {
+            self.desk = Some(desk()?);
+        }
+        Ok(self.desk.as_mut().expect("just set").as_mut())
+    }
+
+    /// The operator's list as it is now, so that a change counts at once.
+    fn apps(&self) -> Result<Vec<String>> {
+        let pool: Pool = read(&self.pool)?;
+        let worker = pool.resources.get(&self.worker);
+        let apps = &worker
+            .with_context(|| format!("unknown worker {}", self.worker))?
+            .apps;
+        ensure!(valid(apps), "invalid apps for {}", self.worker);
+        ensure!(
+            !apps.is_empty(),
+            "This worker may not use any app. The operator lists them as apps in the pool file."
+        );
+        Ok(apps.clone())
+    }
+
+    fn app(&mut self, asked: &str) -> Result<App> {
+        let apps = self.apps()?;
+        let names: Vec<_> = apps.iter().map(|a| app_name(a)).collect();
+        let at = names.iter().position(|n| n.eq_ignore_ascii_case(asked));
+        let at = at.with_context(|| {
+            format!(
+                "{} is not one of your apps: {}",
+                quote(asked, 80),
+                names.join(", ")
+            )
+        })?;
+        let (listed, name) = (Path::new(&apps[at]), names[at].to_owned());
+        let built = !apps[at].starts_with('/');
+        let path = if built {
+            let copy = self.copy.as_ref();
+            let copy = copy.context("say with --in where the agent builds its apps")?;
+            let path = copy.join(listed).canonicalize();
+            let path = path.with_context(|| format!("Build {} first", apps[at]))?;
+            ensure!(path.starts_with(copy), "{name} leads out of the copy");
+            path
+        } else {
+            let path = listed.canonicalize();
+            path.with_context(|| format!("{name} is not installed here"))?
+        };
+        let id = self.desk()?.id(&path)?.to_lowercase();
+        ensure!(
+            !NEVER.iter().any(|n| id.starts_with(n)) && !path.starts_with("/System/Library"),
+            "{name} is off limits for every agent, because it holds secrets, runs commands \
+             or changes the system."
+        );
+        Ok(App { name, path, built })
+    }
+
+    fn running(&self) -> Result<()> {
+        ensure!(
+            !stopped(&self.shared)?,
+            "The operator stopped all hands. Finish without using apps."
+        );
+        if let Some(client) = &self.client {
+            let cancelled = client.cancelled.lock().expect("nobody panics with it");
+            let over = client.closed.load(Relaxed) || cancelled.contains(&self.request);
+            ensure!(!over, "Nobody waits for this any more.");
+        }
+        Ok(())
+    }
+
+    /// Whether to go on, and no person is using the app, which was in front or
+    /// not a moment ago. Asked again before each step, because reading an app
+    /// takes time.
+    fn free(&mut self, front: bool, app: &App) -> Result<()> {
+        self.running()?;
+        ensure!(
+            !front || self.desk()?.idle() > PRESENT,
+            "A person is using {} right now. Try again later.",
+            app.name
+        );
+        Ok(())
+    }
+
+    /// Two agents in one app would undo each other's work.
+    fn hold(&mut self, app: &App) -> Result<()> {
+        if !app.built && !self.held.contains_key(&app.path) {
+            let name = &reference(&app.path.to_string_lossy())[1..];
+            fs::create_dir_all(&self.shared)?;
+            let file = lock(&self.shared.join(format!("hands-{name}.lock")));
+            let file = file.ok().with_context(|| {
+                format!("Another agent is using {}. Try again later.", app.name)
+            })?;
+            self.held.insert(app.path.clone(), file);
+        }
+        Ok(())
+    }
+
+    /// Written before anything happens, so nothing can happen without it. Never
+    /// what was typed or read, only what was used.
+    fn note(&self, what: &str, app: &str, more: &[(&str, String)]) -> Result<()> {
+        let mut detail = json!({"worker":self.worker,"did":what,"app":app});
+        for (key, text) in more {
+            detail[*key] = json!(text);
+        }
+        let line = json!({"at":now(),"event":"hands","detail":detail});
+        let mut file = File::options()
+            .append(true)
+            .create(true)
+            .open(&self.record)?;
+        Ok(file.write_all(format!("{line}\n").as_bytes())?)
+    }
+
+    /// All an agent can do passes through here.
+    fn call(&mut self, verb: &Verb) -> Result<Answer> {
+        let answer = self.perform(verb);
+        if let Err(error) = &answer {
+            let (what, app) = verb.parts();
+            let reason = error.to_string();
+            let reason = reason.lines().next().unwrap_or_default();
+            let app: String = app.chars().take(80).collect();
+            self.note(what, &app, &[("failed", reason.into())])?;
+        }
+        answer
+    }
+
+    fn perform(&mut self, verb: &Verb) -> Result<Answer> {
+        self.running()?;
+        let (what, asked) = verb.parts();
+        let app = self.app(asked)?;
+        let open = self.desk()?.attach(&app.path, app.built)?;
+        let starts = matches!(verb, Verb::Open { .. } | Verb::Close { .. });
+        ensure!(
+            open || starts,
+            "{} is not running. Open it first.",
+            app.name
+        );
+        if let Verb::Press { target, .. } | Verb::Type { target, .. } = verb {
+            self.hold(&app)?;
+            // Only one may have a name, also at the end of a long list.
+            let named = !target.starts_with('@');
+            let first = if named { Read::Full } else { Read::Short };
+            let mut before = self.look(first, 200)?;
+            if before.target(target)?.is_none() {
+                before = self.look(Read::Menus, 200)?;
+            }
+            self.free(before.front, &app)?;
+            let Some(line) = before.target(target)? else {
+                let here = self.look(Read::Short, 200)?.show(None);
+                let name = quote(target, 80);
+                bail!("{name} is not here, or not for agents. This is:\n{here}");
+            };
+            let mut used = vec![("control", line.part.label(80))];
+            if let Verb::Press {
+                item: Some(item), ..
+            } = verb
+            {
+                used.push(("item", quote(item, 80)));
+            }
+            self.note(what, &app.name, &used)?;
+            let answer = match verb {
+                Verb::Type { text, .. } => self.fill(&before, line, text)?,
+                Verb::Press { item, .. } => self.press(&before, line, item.as_deref(), &app)?,
+                _ => unreachable!(),
+            };
+            return Ok((answer, None));
+        }
+        self.note(what, &app.name, &[])?;
+        let answer = match verb {
+            Verb::See { find, .. } => {
+                let (read, longest) = match find {
+                    Some(_) => (Read::Menus, 4000),
+                    None => (Read::Short, 200),
+                };
+                let mut view = self.look(read, longest)?;
+                if view.loading() {
+                    self.settle(None, SLOW)?;
+                    view = self.look(read, longest)?;
+                }
+                view.show(find.as_deref())
+            }
+            Verb::Wait {
+                text,
+                gone,
+                seconds,
+                ..
+            } => self.wait(text, *gone, *seconds)?,
+            Verb::Open { shown, .. } => {
+                self.hold(&app)?;
+                if open && app.built {
+                    self.desk()?.quit()?;
+                }
+                if !open || app.built {
+                    self.running()?;
+                    self.desk()?.start(&app.path, app.built, *shown)?;
+                    let end = Instant::now() + START;
+                    while !self.desk()?.attach(&app.path, app.built)? {
+                        ensure!(
+                            Instant::now() < end,
+                            "{} did not start, or quit at once.",
+                            app.name
+                        );
+                        sleep(TICK);
+                    }
+                }
+                if app.built && self.client.is_some() {
+                    self.desk()?.leash()?;
+                }
+                self.settle(None, START)?.show(None)
+            }
+            Verb::Close { .. } => {
+                ensure!(
+                    app.built,
+                    "{} is not yours to close. Leave it open.",
+                    app.name
+                );
+                if open {
+                    self.desk()?.quit()?;
+                }
+                "The app has quit.\n".into()
+            }
+            Verb::Picture { .. } => {
+                let window = self.window(&app)?;
+                let file = self.record.with_file_name("hands.png");
+                self.desk()?.picture(window.window, &file)?;
+                // A panel can have opened while it was taken.
+                if let Err(error) = self.window(&app) {
+                    fs::remove_file(file)?;
+                    return Err(error);
+                }
+                return Ok((format!("{}\n", window.label(80)), Some(file)));
+            }
+            Verb::Press { .. } | Verb::Type { .. } => unreachable!(),
+        };
+        Ok((answer, None))
+    }
+
+    /// Read the app. A busy one gets some time to answer.
+    fn look(&mut self, read: Read, longest: usize) -> Result<View> {
+        let end = Instant::now() + SLOW;
+        let look = loop {
+            match self.desk()?.look(read) {
+                Err(_) if Instant::now() < end => sleep(TICK),
+                look => break look?,
+            }
+        };
+        let mut view = View::new(look, longest);
+        if read != Read::Short {
+            view.again = Read::Full;
+        }
+        Ok(view)
+    }
+
+    /// The window for a picture.
+    fn window(&mut self, app: &App) -> Result<Part> {
+        let view = self.look(Read::Short, 200)?;
+        let window = view.window();
+        let (window, panel) = window.context("This app has no window to take a picture of")?;
+        ensure!(
+            !panel,
+            "Another process shows something in this window, such as a file panel of macOS. It \
+             would be in the picture, and it is not for agents."
+        );
+        ensure!(
+            !view.hidden,
+            "{} is out of sight. {}",
+            app.name,
+            if app.built {
+                "Open it with shown first."
+            } else {
+                "Only a person can show it."
+            }
+        );
+        Ok(window.clone())
+    }
+
+    /// Read until the app has done something and is quiet again. Without a view
+    /// from before, until there is something to read.
+    fn settle(&mut self, before: Option<&View>, longest: Duration) -> Result<View> {
+        let start = Instant::now();
+        let read = before.map_or(Read::Short, |b| b.again);
+        let mut last: Option<View> = None;
+        loop {
+            sleep(TICK);
+            let view = match self.look(read, 200) {
+                Ok(view) => view,
+                // An app that is busy with the last action can't answer.
+                Err(_) if start.elapsed() <= longest => continue,
+                Err(error) if before.is_none() => return Err(error),
+                Err(error) => bail!("This was done, but what changed is not known. {error}"),
+            };
+            // A menu is on its way out after a choice, or it stays open.
+            let quiet = last.is_some_and(|l| l.same(&view))
+                && (!view.has("Menu") || start.elapsed() > QUIET);
+            let done = match before {
+                Some(before) => !view.same(before) || start.elapsed() > QUIET,
+                None => !view.loading() && (!view.bare() || start.elapsed() > SLOW),
+            };
+            if view.quit || quiet && done || start.elapsed() > longest {
+                return Ok(view);
+            }
+            last = Some(view);
+        }
+    }
+
+    fn press(
+        &mut self,
+        before: &View,
+        line: &Line,
+        item: Option<&str>,
+        app: &App,
+    ) -> Result<String> {
+        let part = &line.part;
+        let mut answer = String::new();
+        if part.popup() || item.is_some() {
+            match self.choose(before, line, item, app)? {
+                Menu::Chosen => (),
+                Menu::Missing if item.is_none() => (),
+                Menu::Missing => answer += "No menu opened in time, so nothing was chosen.\n",
+                Menu::Closed(choices) => match item {
+                    None => return Ok(choices),
+                    Some(item) => bail!("{} is not in this menu.\n{choices}", quote(item, 80)),
+                },
+            }
+        } else {
+            let act = match PRESS.iter().find(|a| part.can(a)) {
+                Some(action) => Act::Do(action),
+                None if part.selectable => Act::Select,
+                None => bail!("This control can't be pressed."),
+            };
+            self.desk()?.act(part.at, &act)?;
+        }
+        Ok(answer + &before.changes(&self.settle(Some(before), SLOW)?))
+    }
+
+    /// Select a row and look again. The menu of a list is about every row that
+    /// is selected, so no other one may be.
+    fn select(&mut self, before: &View, line: &Line) -> Result<View> {
+        self.desk()?.act(line.part.at, &Act::Select)?;
+        let end = Instant::now() + QUIET;
+        loop {
+            let view = self.look(before.again, 200)?;
+            if view.alone(&line.reference).is_some() {
+                return Ok(view);
+            }
+            ensure!(
+                Instant::now() < end,
+                "This row did not become the only one that is selected, so its menu stayed closed."
+            );
+            sleep(TICK);
+        }
+    }
+
+    /// Open a menu, choose and close it in one go, because an open menu keeps
+    /// its app busy. Without a match, close it and tell what it holds.
+    fn choose(
+        &mut self,
+        before: &View,
+        line: &Line,
+        item: Option<&str>,
+        app: &App,
+    ) -> Result<Menu> {
+        let (mut view, mut part) = (before, &line.part);
+        ensure!(
+            part.popup() || part.menu.is_some(),
+            "This control has no menu."
+        );
+        let selected;
+        if part.selectable {
+            selected = self.select(before, line)?;
+            self.free(selected.front, app)?;
+            view = &selected;
+            part = view.alone(&line.reference).expect("just found");
+        }
+        let (at, opens) = match part.menu {
+            Some(at) if !part.popup() => (at, "ShowMenu"),
+            _ => (part.at, "Press"),
+        };
+        self.desk()?.act(at, &Act::Do(opens))?;
+        let end = Instant::now() + QUIET;
+        // A page can have menus that are always there. Those are not it.
+        let new = |menu: &&Part| !view.open.contains(&menu.key);
+        let look = loop {
+            let look = self.desk()?.look(before.again).unwrap_or_default();
+            if look.open().iter().any(new) {
+                break look;
+            }
+            if Instant::now() > end {
+                return Ok(Menu::Missing);
+            }
+            sleep(TICK / 2);
+        };
+        let menus: Vec<_> = look.open().into_iter().filter(new).collect();
+        let choices = menus.iter().flat_map(|m| &m.kids);
+        let choices = choices.filter(|k| k.choice() && !k.disabled && k.kids.is_empty());
+        let named = choices.clone();
+        let named: Vec<_> = named.filter(|c| Some(c.name.as_str()) == item).collect();
+        let free = self.free(look.front, app);
+        if let ([choice], Ok(())) = (&named[..], &free) {
+            self.desk()?.act(choice.at, &Act::Do("Press"))?;
+            return Ok(Menu::Chosen);
+        }
+        let closes = menus.iter().filter(|m| m.can("Cancel"));
+        for menu in closes.clone() {
+            self.desk()?.act(menu.at, &Act::Do("Cancel"))?;
+        }
+        free?;
+        ensure!(
+            named.len() < 2,
+            "{} stands more than once in this menu, so nothing was chosen.",
+            quote(item.unwrap_or_default(), 80)
+        );
+        if closes.count() == 0 {
+            // A web page drew this one. It can stay open without harm.
+            return Ok(Menu::Missing);
+        }
+        let names: Vec<_> = choices.map(|c| quote(&c.name, 200)).collect();
+        if names.is_empty() {
+            return Ok(Menu::Closed("It has no choices for agents.\n".into()));
+        }
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        Ok(Menu::Closed(format!(
+            "choices:\n{}",
+            list(&names, "  ", "")
+        )))
+    }
+
+    fn fill(&mut self, before: &View, line: &Line, text: &str) -> Result<String> {
+        let part = &line.part;
+        let act = if part.takes_number() {
+            // "nan" and "inf" are numbers for a program, but no place on a slider.
+            let number = text.trim().parse().ok().filter(|n: &f64| n.is_finite());
+            Act::Number(number.context("A slider takes a number")?)
+        } else {
+            ensure!(part.takes_text(), "This control takes no text.");
+            Act::Text(text)
+        };
+        self.desk()?.act(part.at, &act)?;
+        let after = self.settle(Some(before), SLOW)?;
+        let mut answer = before.changes(&after);
+        // Some apps say yes and then ignore or rewrite what they were given.
+        if matches!(act, Act::Text(_)) && part.value.as_deref() != Some(text) {
+            let mut same = after.lines.iter().filter(|l| l.reference == line.reference);
+            ensure!(
+                !same.any(|l| l.part.value == part.value),
+                "The field did not take the text."
+            );
+            let here = after.lines.iter().filter(|l| l.place == line.place);
+            let here: Vec<_> = here.map(|l| l.part.value.as_deref()).collect();
+            if !here.is_empty() && !here.contains(&Some(text)) {
+                answer += "The field holds something else than what you typed.\n";
+            }
+        }
+        Ok(answer)
+    }
+
+    fn wait(&mut self, text: &str, gone: bool, seconds: u64) -> Result<String> {
+        let end = Instant::now() + Duration::from_secs(seconds.min(LONGEST_WAIT));
+        let mut first = None;
+        loop {
+            let look = self.desk()?.look(Read::Full);
+            match look.map(|l| View::new(l, 200)) {
+                Ok(view) => {
+                    let before = first.as_ref().unwrap_or(&view);
+                    if view.matching(text).is_empty() == gone {
+                        let mut answer = view.show(Some(text));
+                        if !before.same(&view) {
+                            answer += &before.changes(&view);
+                        }
+                        return Ok(answer);
+                    }
+                    ensure!(!view.quit, "The app has quit.");
+                    ensure!(
+                        Instant::now() < end,
+                        "The text did not {} within {seconds} seconds.\n{}",
+                        if gone { "go away" } else { "appear" },
+                        before.changes(&view)
+                    );
+                    first = first.or(Some(view));
+                }
+                // The end of what keeps it busy may be what the agent waits for.
+                Err(error) => ensure!(Instant::now() < end, error),
+            }
+            self.running()?;
+            sleep(TICK * 2);
+        }
+    }
+}
+
+static POOL: OnceLock<PathBuf> = OnceLock::new();
+
+/// Workers started from here on can be given hands.
+pub fn ready(pool: &Path) {
+    let _ = POOL.set(pool.into());
+}
+
+/// The command that gives a worker its hands in one run, as JSON. The worker
+/// adds `--in DIR serve`.
+pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
+    let Some(path) = POOL
+        .get()
+        .filter(|_| !pool.resources[worker].apps.is_empty())
+    else {
+        return Ok(None);
+    };
+    let (spool, shared) = (std::env::current_exe()?, home()?);
+    let words = [
+        spool.as_os_str(),
+        "--pool".as_ref(),
+        path.as_os_str(),
+        "hands".as_ref(),
+        "--shared".as_ref(),
+        shared.as_os_str(),
+    ];
+    let mut words = words.map(|w| w.to_string_lossy()).to_vec();
+    words.extend(["--worker", worker, "--run", run].map(Into::into));
+    Ok(Some(json!(words).to_string()))
+}
+
+/// Whether the operator stopped the hands of every agent, in every project.
+pub fn stopped(shared: &Path) -> Result<bool> {
+    Ok(shared.join(STOP).try_exists()?)
+}
+
+/// What agents did with apps in one run, oldest first.
+pub fn record(run: &Path) -> Vec<Value> {
+    let text = fs::read_to_string(run.join("hands.jsonl")).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
+    let shared = options.shared.clone().map_or_else(home, Ok)?;
+    let stop = shared.join(STOP);
+    match &options.command {
+        Command::Do(verb) => {
+            let (text, picture) = Hands::new(&options, pool, state)?.call(verb)?;
+            print!("{text}");
+            if let Some(file) = picture {
+                println!("{}", file.display());
+            }
+            return Ok(Value::Null);
+        }
+        Command::Serve => {
+            serve::serve(Hands::new(&options, pool, state)?)?;
+            return Ok(Value::Null);
+        }
+        Command::Stop => {
+            fs::create_dir_all(&shared)?;
+            fs::write(&stop, "")?;
+        }
+        Command::Resume if stopped(&shared)? => fs::remove_file(&stop)?,
+        Command::Resume | Command::Status => (),
+    }
+    let mut workers = json!({});
+    for (id, r) in read::<Pool>(pool)?.resources {
+        if !r.apps.is_empty() {
+            workers[id] = json!(r.apps);
+        }
+    }
+    let mut report = json!({"version":1,"stopped":stopped(&shared)?,"workers":workers});
+    report["macos"] = match desk() {
+        Ok(_) => json!("ready"),
+        Err(why) => json!(why.to_string()),
+    };
+    Ok(report)
+}

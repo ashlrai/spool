@@ -103,7 +103,8 @@ Who can do the work, and whose account pays. `spool init`
   names the [limits that do](usage.md#limits-of-your-own). `expires_at` ends it.
 - A **resource** is one worker. It gets `PATH`, [a temp folder of its
   own](storage.md#what-no-longer-piles-up) and the variables that `env` lists by name. All
-  others are withheld. `host` runs it on [another computer](three-macs.md).
+  others are withheld. `host` runs it on [another computer](three-macs.md). `apps`
+  lists the [Mac apps](hands.md) it may use.
   `disabled` switches it off. `spool pool --off WORKER` only gives it no new calls,
   until `spool pool --on WORKER`. A call that already runs finishes, and the file
   stays as it is.

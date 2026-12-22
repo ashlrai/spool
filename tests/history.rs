@@ -17,6 +17,7 @@ fn report(factory: &Path, command: &str) -> Value {
     let out = Command::new(SPOOL)
         .args(args)
         .current_dir(factory)
+        .env("XDG_CONFIG_HOME", factory.join("config"))
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
