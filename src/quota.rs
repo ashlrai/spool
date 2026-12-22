@@ -288,7 +288,8 @@ struct Counter {
     window: Window,
     last_at: u64,
     used: u64,
-    // Group rolling charges within each second. Fixed periods need no history.
+    // Group rolling charges within each second, or each ten-thousandth of a
+    // long window. Fixed periods need no history.
     events: VecDeque<(u64, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observation: Option<Observation>,
@@ -702,10 +703,16 @@ impl Usage {
                 }
                 o.last_charge_at = Some(at);
             }
-            if matches!(window, Window::Rolling { .. }) {
+            if let Window::Rolling { seconds, .. } = window {
+                // Every balance walks this history, so bound its length. The
+                // latest time in a group stands for all: never release early.
+                let step = (seconds / 10_000).max(1);
                 counter.events.drain(..balance.prune);
                 match counter.events.back_mut() {
-                    Some((time, total)) if *time == at => *total += units,
+                    Some((time, total)) if *time / step == at / step => {
+                        *time = at;
+                        *total += units;
+                    }
                     _ => counter.events.push_back((at, units)),
                 }
             }

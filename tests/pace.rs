@@ -325,6 +325,37 @@ fn restoring_a_changed_schedule_keeps_the_new_limit() {
 }
 
 #[test]
+fn a_long_rolling_window_shares_history_rows_between_nearby_charges() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":604800,"limit":40}});
+    for id in ["a", "b"] {
+        f.pool["groups"][id]["windows"] = json!(["week"]);
+    }
+    let root = f.root.path();
+    let job = root.join("job.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&job).unwrap()).unwrap();
+    for id in ["one", "two", "three"] {
+        mission["goal"] = json!(format!("repair {id}"));
+        fs::write(&job, mission.to_string()).unwrap();
+        fs::write(root.join("code"), "broken").unwrap();
+        f.cli(&["run", "job.json", "--id", id, "--all-in"]);
+        // Each charge lands in a different second.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    let ledger: Value =
+        serde_json::from_slice(&fs::read(root.join(".spool/capacity.json")).unwrap()).unwrap();
+    let text = ledger.to_string();
+    let (_, rest) = text.split_once("\"events\":[[").unwrap();
+    let (rows, _) = rest.split_once("]]").unwrap();
+    // Three nearby charges can straddle at most one group boundary.
+    assert!(rows.split("],[").count() <= 2, "{rows}");
+    let usage = f.cli(&["usage"]);
+    let week = &usage["windows"]["week"];
+    assert_eq!(week["error"], Value::Null);
+    assert_eq!(week["remaining"], 37);
+}
+
+#[test]
 fn a_changed_window_asks_for_a_reading_once_its_period_ended() {
     let mut f = Fleet::new();
     let root = f.root.path();
