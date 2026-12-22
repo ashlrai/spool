@@ -264,7 +264,7 @@ fn drain(
                                 request.attempt(pool, state, opts, false)
                             })
                             .unwrap_or_else(|_| request.hold("interrupted"));
-                            let _ = done.send((request.run, row));
+                            let _ = done.send((request.run, request.worker, row));
                         });
                     }
                 }
@@ -272,9 +272,21 @@ fn drain(
             if active.is_empty() {
                 break;
             }
-            let (id, row) = results.recv()?;
+            let (id, worker, row) = results.recv()?;
             active.remove(&id);
+            // Nothing was spent, so do not check this worker again in this pass.
+            let refused =
+                row["status"] != "verified" && row["units"].as_u64().unwrap_or_default() == 0;
             report.record(row, true);
+            if refused {
+                queue.retain(|request| {
+                    let keep = request.worker != worker;
+                    if !keep {
+                        report.record(request.hold("worker_unavailable"), false);
+                    }
+                    keep
+                });
+            }
         }
         Ok(())
     })
