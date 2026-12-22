@@ -10,12 +10,16 @@ use std::path::Path;
 /// Starting a container can take a few seconds.
 const START_MS: u64 = 30_000;
 
-/// Each ends with code 7, which no check may end with. Unix and nearly every
+/// Each ends with code 7, which no check may end with, if it can see the file
+/// that `prove` puts in its folder. Unix and nearly every
 /// container image have sh. Windows has cmd, but its container may run Linux.
 const HARMLESS: &[&[&str]] = if cfg!(windows) {
-    &[&["cmd", "/d", "/c", "exit 7"], &["sh", "-c", "exit 7"]]
+    &[
+        &["cmd", "/d", "/c", "if exist probe exit 7"],
+        &["sh", "-c", "test -r probe && exit 7"],
+    ]
 } else {
-    &[&["sh", "-c", "exit 7"]]
+    &[&["sh", "-c", "test -r probe && exit 7"]]
 };
 
 /// Run one check in its fresh folder, inside the sandbox if the pool names one.
@@ -40,8 +44,9 @@ pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) ->
 }
 
 /// Try the sandbox before anything depends on it. Some end with code 1 when they
-/// cannot start, and that would read as a wrong answer. The folder is empty, so
-/// a sandbox that would come out of a check's own files fails here too.
+/// cannot start, and that would read as a wrong answer. So would one that hides
+/// the folder. Only our own file is in it, so a sandbox that would come out of a
+/// check's own files fails here too.
 pub(crate) fn prove(pool: &Pool) -> Result<()> {
     if pool.check_inside.is_none() {
         return Ok(());
@@ -50,6 +55,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
     for program in HARMLESS {
         let program: Vec<_> = program.iter().map(|&s| s.to_owned()).collect();
         let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("probe"), "")?;
         ended = match run(pool, &program, dir.path(), START_MS) {
             Ok(out) if out.code == Some(7) => return Ok(()),
             Ok(out) => out.code.map_or("a signal".into(), |n| format!("code {n}")),
@@ -58,6 +64,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
     }
     bail!(
         "the sandbox in check_inside does not work, so nothing was checked: \
-         a test program should end with code 7 in it, but got: {ended}"
+         a test program should read a file in the check's folder and \
+         end with code 7, but got: {ended}"
     )
 }

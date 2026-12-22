@@ -318,10 +318,11 @@ fn tries(rec: &Record) -> Vec<Try> {
             "quota_paused" | "dispatch_declined" | "unknown" => open = None,
             kind @ ("joined" | "check") => {
                 if let Some((mut t, noted, stopped)) = open.take() {
-                    t.ms += d["elapsed_ms"].as_u64().unwrap_or(0);
+                    t.ms = t.ms.saturating_add(d["elapsed_ms"].as_u64().unwrap_or(0));
                     if kind == "joined" && !stopped {
                         open = Some((t, noted, stopped));
-                    } else if !noted {
+                    // More than a day is a damaged number or too old to count.
+                    } else if !noted && t.ms <= DAY * 1000 {
                         t.at = e["at"].as_u64().unwrap_or(0);
                         t.passed = d["passed"] == true;
                         done.push(t);
@@ -586,6 +587,12 @@ mod tests {
             ]));
             assert_eq!(helped, []);
         }
+        let damaged = found(json!([
+            dispatch(2, json!({})),
+            joined(3, u64::MAX),
+            event("check", 3, json!({"passed":true,"elapsed_ms":1})),
+        ]));
+        assert_eq!(damaged, []);
     }
 
     fn history(tries: &[(&str, u64, u64, bool)]) -> History {

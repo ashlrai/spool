@@ -164,7 +164,12 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
 /// The program after `--`, if it is one that Spool knows by name.
 fn program(command: &[String]) -> Option<&'static str> {
     let mut words = command.iter().skip_while(|word| *word != "--");
-    let name = match words.nth(1)?.rsplit(['/', '\\']).next()? {
+    let file = words.nth(1)?.rsplit(['/', '\\']).next()?;
+    // Windows names the same program with a suffix.
+    let stem = [".exe", ".cmd"]
+        .into_iter()
+        .find_map(|end| file.strip_suffix(end));
+    let name = match stem.unwrap_or(file) {
         "cursor-agent" => "cursor-cli",
         name => name,
     };

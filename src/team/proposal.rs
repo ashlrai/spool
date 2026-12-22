@@ -168,6 +168,14 @@ impl Offer {
             &self.writable,
         ))
     }
+    fn unchanged(&self, pool: &Pool) -> Result<()> {
+        // A teammate may read this error. Name no private path or verifier.
+        ensure!(
+            review::capture(pool, &self.mission_path, self).is_ok(),
+            "the offered inputs changed, close this proposal"
+        );
+        Ok(())
+    }
     fn packet(&self) -> Value {
         json!({"version":1,"id":self.id,"agent":self.agent,"request_sha256":self.request_sha256,
           "role":"writer","goal":self.goal,"files":self.files,"writable":self.writable})
@@ -301,7 +309,9 @@ pub(super) fn run(pool: &Pool, state: &Path, pool_path: &Path, opts: Options) ->
         } => hub.offer(&mission, target, expect.as_deref()),
         Action::Request { target } => {
             let t = get(pool, state)?;
-            Ok(lifecycle::assigned(&t, &target.id, &target.agent)?.packet())
+            let offer = lifecycle::assigned(&t, &target.id, &target.agent)?;
+            offer.unchanged(pool)?;
+            Ok(offer.packet())
         }
         Action::Submit { target, file, mcp } => {
             validate_offer(pool, state, &target.agent, &target.id)?;

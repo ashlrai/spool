@@ -213,7 +213,11 @@ impl Evidence {
         }
         if let Some(end) = self.weekly_expires_at {
             if end <= at {
-                return "expired";
+                return if self.boost_until.is_some_and(|t| t > at) {
+                    "boost"
+                } else {
+                    "expired"
+                };
             }
             if let Some(t) = self.ready_since {
                 return if self.observed_at >= t + 30 {
@@ -261,8 +265,10 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
         .claude_offer
         .as_ref()
         .filter(|e| e.pool_sha256 == signature);
+    // A saved time still in the future means the clock was set back. It
+    // cannot order readings, and is never fresh enough to confirm one.
     ensure!(
-        old.is_none_or(|e| e.observed_at <= p.observed_at),
+        old.is_none_or(|e| e.observed_at <= p.observed_at || e.observed_at > at),
         "out of order offer"
     );
     let coupled = matched(pool, l, p, at);

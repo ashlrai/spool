@@ -242,6 +242,19 @@ fn idle_maintenance_and_external_submission_are_mutually_exclusive() {
 }
 
 #[test]
+fn missing_local_state_is_an_invalid_path() {
+    let f = Fixture::setup();
+    fs::rename(
+        f.root.path().join(".spool"),
+        f.root.path().join("state-away"),
+    )
+    .unwrap();
+    let mut cmd = f.slack(&f.post());
+    cmd.env(TOKEN, FAKE);
+    assert_eq!(receipt(cmd, 1), hold("invalid_paths"));
+}
+
+#[test]
 fn an_explicit_worker_environment_cannot_receive_slack_authorization() {
     let f = Fixture::setup();
     let mut cmd = f.command("doctor --live");
@@ -295,6 +308,10 @@ if mode == 'large':
     sys.exit()
 if mode == 'stale':
     print(json.dumps(dict(state='checked', matched=1, imported=0, replay=True, more=True, after='1800000000.000003')))
+    sys.exit()
+if mode == 'uncommitted':
+    stamp = (base/'submitted').read_text()[:-6]+'100001'
+    print(json.dumps(dict(state='checked', matched=1, imported=1, replay=False, more=False, after=stamp)))
     sys.exit()
 if mode == 'fake_delivered':
     print(json.dumps(dict(version=1, pool_sha256=sys.argv[6], id=sys.argv[8], state='delivered')))
@@ -738,6 +755,18 @@ sys.exit(fixture['main']())
             );
             assert_eq!(f.attempts(), 2);
         }
+    }
+
+    #[test]
+    fn a_reply_receipt_requires_the_position_saved_in_the_local_ledger() {
+        let f = Fixture::simulated();
+        f.call(&f.post(), "ok", 0);
+        let initial = f.get("bus thread --id handoff");
+        assert_eq!(f.call("replies", "uncommitted", 1), hold("unavailable"));
+        assert_eq!(f.get("bus thread --id handoff"), initial);
+        let scan = f.call("replies", "ok", 0);
+        assert_eq!(scan["imported"], 1);
+        assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
     }
 
     #[test]

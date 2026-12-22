@@ -390,6 +390,27 @@ class ChatTests(unittest.TestCase):
             # Only the refused part is asked for twice.
             self.assertEqual([row[3][key] for row in wire.sent], parts[:2] + parts[1:])
 
+    def test_a_dropped_mail_sign_in_is_offline_and_not_a_bad_password(self):
+        class FakeIMAP:
+            left = 0
+
+            def __init__(self, error):
+                self.error = error
+
+            def login(self, *_):
+                raise self.error
+
+            def logout(self):
+                self.left += 1
+
+        box = chat.Email(EMAIL)
+        for error, state in [(chat.imaplib.IMAP4.abort("gone"), "offline"),
+                             (chat.imaplib.IMAP4.error("refused"), "bad_secret")]:
+            mail = FakeIMAP(error)
+            with patch.object(chat.imaplib, "IMAP4_SSL", return_value=mail):
+                self.trouble(state, box.inbox)
+            self.assertEqual(mail.left, 1)
+
     def test_a_rate_limited_reply_stops_retrying_on_shutdown(self):
         class Fake:
             tries = 0

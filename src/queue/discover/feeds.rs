@@ -150,6 +150,12 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
     }
 }
 
+fn source_missing(t: &Campaign) -> bool {
+    t.templates
+        .iter()
+        .any(|t| t.files.keys().any(|p| !t.mission.root.join(p).is_file()))
+}
+
 pub(in crate::queue) fn follow(
     mut feeds: Vec<Prepared<'_>>,
     released: &AtomicBool,
@@ -183,7 +189,6 @@ pub(in crate::queue) fn follow(
     let mut refill = false;
     loop {
         rotate(&mut feeds)?;
-        let mut paused = false;
         for feed in feeds.iter_mut().filter(|feed| feed.ready) {
             let scanner = &feed.scanner;
             let mut result = scanner.finish(&feed.template, std::mem::take(&mut feed.items))?;
@@ -201,7 +206,6 @@ pub(in crate::queue) fn follow(
                 passes: feed.passes,
                 updated_at: now(),
             };
-            paused |= row.status == "paused";
             feed.ready = row.counts.contains_key("backlog") || row.counts.contains_key("active");
             results.insert(row.id.clone(), result);
             active.update(original, row);
@@ -224,6 +228,7 @@ pub(in crate::queue) fn follow(
             wake = end.min(Instant::now() + Duration::from_secs(scanner.opts.interval_seconds));
         }
         refill = false;
+        let paused = results.values().any(|r| r["status"] == "paused");
         let deferred = !paused && feeds.iter().any(|feed| feed.ready);
         while Instant::now() < wake && scanner.controls()? == paused.then_some("paused") {
             if deferred && released.load(Ordering::Acquire) {
@@ -245,7 +250,27 @@ pub(in crate::queue) fn follow(
             }
             feed.ready |= !refill;
             if feed.ready {
-                feed.template = feed.scanner.reload()?;
+                feed.template = match feed.scanner.reload() {
+                    Ok(template) => template,
+                    // A deleted source defers only its own campaign until the
+                    // next ordinary pass. Changed authority still ends the shift.
+                    Err(_) if source_missing(&feed.template) => {
+                        let status = feed.scanner.controls()?.unwrap_or("check_error");
+                        let id = &feed.scanner.opts.id;
+                        if let Some(result) = results.get_mut(id) {
+                            result["status"] = json!(status);
+                        }
+                        for row in active.discovery.iter_mut().chain(active.feeds.values_mut()) {
+                            if row.id == *id {
+                                row.status = status.into();
+                                row.updated_at = now();
+                            }
+                        }
+                        feed.ready = false;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 feed.cap = Capacity::load(feed.scanner.q, &feed.template, &feed.scanner.opts.id)?;
             }
         }

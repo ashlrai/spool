@@ -220,6 +220,38 @@ class DesktopTests(unittest.TestCase):
         ):
             self.display([DAY, [WEEK[0], WEEK[1], hint]])
 
+    def test_displayed_reset_fits_its_quota_period(self):
+        for label, key, good, bad in (
+            ("Daily quota", "daily", ("1 day", "25 hours"), ("4 days", "26 hours")),
+            ("Weekly quota", "weekly", ("7 days", "169 hours"), ("8 days", "170 hours")),
+        ):
+            for length in good:
+                hint = "Resets in " + length
+                self.display(
+                    [[label, "37% used", hint]],
+                    {key: {"remaining_bps": 6300, "reset_hint": hint}},
+                )
+            for length in bad:
+                self.display([[label, "37% used", "Resets in " + length]])
+
+    def test_missing_developer_tools_are_named(self):
+        def failure():
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertNotIn(PRIVATE, err.getvalue())
+            return err.getvalue()
+
+        self.tools.side_effect = subprocess.CalledProcessError(2, PRIVATE)
+        message = failure()
+        self.assertIn("xcode-select --install", message)
+        self.assertNotIn("panel", message)
+        self.launch.assert_not_called()
+        self.tools.side_effect = None
+        self.child.wait.return_value = 1
+        self.assertIn("panel", failure())
+
     def test_no_tools_permission_or_stale_child_output(self):
         self.tools.side_effect = subprocess.CalledProcessError(1, PRIVATE)
         self.display([WEEK])

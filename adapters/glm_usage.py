@@ -222,9 +222,18 @@ def observe(argv):
     args = parser.parse_args(argv)
     mappings = {}
     for mapping in args.map:
-        period, target = mapping.split("=")
-        require(period in DURATIONS and period not in mappings)
-        require(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", target) and target not in mappings.values())
+        period, _, target = mapping.partition("=")
+        if (
+            period not in DURATIONS
+            or period in mappings
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", target)
+            or target in mappings.values()
+        ):
+            raise QuotaError(
+                "A --map value was not accepted. Use --map 5h=WINDOW or --map weekly=WINDOW, "
+                "with each period and window once. Name windows with 1 to 96 letters, digits, "
+                "underscores or hyphens."
+            )
         mappings[period] = target
 
     if args.fetch and WINDOWS:

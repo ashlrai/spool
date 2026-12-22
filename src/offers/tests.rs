@@ -247,3 +247,37 @@ fn different_pool_and_unconfirmed_press_never_unlock_credit() {
         None
     );
 }
+
+#[test]
+fn expired_weekly_does_not_hide_an_active_boost() {
+    let (p, mut l, mut view) = fixture();
+    view.weekly_expires_at = Some(500);
+    let e = decide(&p, &mut l, &view, 100, false).unwrap();
+    assert_eq!(e.deadline(&p, WEEK, 501), Some(30000));
+    assert_eq!(e.state(501), "boost");
+}
+
+#[test]
+fn a_reading_from_a_fast_clock_does_not_block_later_readings() {
+    let (p, mut l, mut view) = fixture();
+    let mut ahead = decide(&p, &mut l, &view, 100, true).unwrap();
+    ahead.observed_at = 5000;
+    ahead.ready_since = Some(50);
+    ahead.claim = Some(Claim {
+        requested_at: 40,
+        expires_at: 900,
+        reset_at: 12000,
+        prior_bps: 2000,
+        companions: Map::new(),
+        status: "unconfirmed".into(),
+    });
+    l.claude_offer = Some(ahead);
+    let e = decide(&p, &mut l, &view, 100, true).unwrap();
+    assert_eq!(e.observed_at, 100);
+    assert_eq!(e.ready_since, Some(100));
+    assert_eq!(e.state(100), "confirming");
+    assert_eq!(e.claim.as_ref().unwrap().expires_at, 900);
+    l.claude_offer = Some(e);
+    view.observed_at = 90;
+    assert!(decide(&p, &mut l, &view, 100, true).is_err());
+}

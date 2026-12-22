@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import fence
 
@@ -61,6 +61,30 @@ class CommandTests(unittest.TestCase):
             fence.main()
         self.assertEqual(end.exception.code, 69)
         self.assertIn("Install bubblewrap", said.getvalue())
+
+    def test_an_outer_folder_goes_before_one_inside_it(self):
+        with tempfile.TemporaryDirectory() as place:
+            outer = os.path.realpath(place)
+            inner = os.path.join(outer, "inner")
+            os.mkdir(inner)
+            with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("sys.argv", ["fence.py", "--write", inner, "--write", outer, "--", "true"]), \
+                    patch("fence.aside") as aside, patch("os.execv") as execv:
+                fence.main()
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        argv = execv.call_args[0][1]
+        self.assertEqual([argv[at + 1] for at, word in enumerate(argv) if word == "--bind"], [outer, inner])
+
+    def test_what_is_left_ends_even_when_ps_fails_at_first(self):
+        listings = [BlockingIOError(), Mock(stdout=b""), Mock(stdout=b" 1\n 7\n"), Mock(stdout=b" 1\n")]
+        with patch("fence.select"), patch("ctypes.CDLL") as library, patch("time.sleep"), \
+                patch("subprocess.run", side_effect=listings), patch("os.kill") as kill:
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: pid == 7 and service.value == b"fence")
+            fence.end_the_rest("fence", 1)
+        kill.assert_called_once_with(7, signal.SIGKILL)
 
     def test_bubblewrap_opens_the_folders_last(self):
         with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
@@ -111,6 +135,16 @@ attempt("the-folder-itself", lambda: os.rename(out / "kept", out / "room/kept"))
         self.assertEqual(worked, ["inside", "kept"])
         self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["kept", "mine", "room"])
         self.assertEqual((self.out / "mine").read_text(), "mine")
+
+    def test_a_folder_inside_another_stays_in_place(self):
+        self.argv = [*FENCE, "--write", self.kept, "--write", self.out, "--"]
+        worked = self.inside("""
+out = pathlib.Path(sys.argv[1])
+attempt("outer", lambda: (out / "new").write_text("x"))
+attempt("inner", lambda: (out / "kept/new").write_text("x"))
+attempt("the-folder-itself", lambda: os.rename(out / "kept", out / "moved"))
+""")
+        self.assertEqual(worked, ["outer", "inner"])
 
     def test_it_reads_and_uses_the_network_and_what_it_started_itself(self):
         with socket.create_server(("127.0.0.1", 0)) as server:

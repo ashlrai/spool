@@ -1,5 +1,7 @@
 import { defineConfig } from '@playwright/test'
 
+const chrome = process.env.SPOOL_TEST_CHROME
+
 export default defineConfig({
   testDir: './tests',
   globalSetup: './tests/browser.ts',
@@ -15,7 +17,9 @@ export default defineConfig({
     viewport: {width:1440,height:930},
     colorScheme: 'light',
     reducedMotion: 'reduce',
-    launchOptions: {executablePath:process.env.SPOOL_TEST_CHROME},
+    launchOptions: {executablePath:chrome},
+    // Safari's engine on a Mac and Chrome's elsewhere, as in the app itself.
+    browserName: chrome || process.platform !== 'darwin' ? 'chromium' : 'webkit',
     screenshot: 'only-on-failure',
     trace: 'off',
   },

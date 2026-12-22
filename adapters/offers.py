@@ -61,9 +61,11 @@ def parse(panel, now):
     keys = {}
     for row in rows:
         require(isinstance(row, list) and len(row) == 3)
-        require(all(type(v) is str and 0 < len(v) <= 85 and v.isprintable() for v in row))
+        require(all(type(v) is str and len(v) <= 85 and v.isprintable() for v in row))
         require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
         require(row[0] not in keys)
+        # A blank Duet cell must not hide the separate weekly meter.
+        require(all(row) or row[0] in {"Claude Duet credit", "24-hour limit"})
         keys[row[0]] = row
     weekly = keys["This week"]
     require(weekly[1].endswith("% used"))
@@ -82,7 +84,7 @@ def parse(panel, now):
     # Both Duet windows are required. They are separate from the account's
     # weekly subscription, and never provide evidence for a reset.
     duet = {}
-    if {"Claude Duet credit", "24-hour limit"} <= set(keys):
+    if {"Claude Duet credit", "24-hour limit"} <= set(keys) and all(map(all, rows)):
         try:
             duet = METER["normalize"]("claude", rows, zone, now,
                                        ["Claude Duet credit=duet-week", "24-hour limit=duet-day"])["windows"]
@@ -98,5 +100,7 @@ if __name__ == "__main__":
         raw = sys.stdin.buffer.read(8193)
         require(len(raw) <= 8192)
         print(json.dumps(parse(json.loads(raw), int(time.time())), separators=(",", ":")))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")
     except Exception:
         sys.exit("Could not confirm Claude offer labels.")

@@ -231,6 +231,11 @@ fn inspect(state: &Path, pool: &Pool, host: &str, with_cloud: bool) -> Result<Ca
             cloud,
         )
     });
+    // An unreachable computer must not replace its last catalog with nothing.
+    ensure!(
+        devin.is_some() || grok.is_some() || cloud.is_some(),
+        "no account reader answered"
+    );
     let prior = Catalog::cached(state, pool, host).ok().flatten();
     let cloud = if !with_cloud && host == LOCAL {
         prior.and_then(|c| c.cloud)

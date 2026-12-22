@@ -227,6 +227,54 @@ fn aliases_share_group_and_window_costs_without_charging_inherited_windows_twice
 }
 
 #[test]
+fn a_reading_after_the_reset_accepts_a_changed_observed_limit() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({"short":{"kind":"observed","limit":100,"max_age_seconds":300}});
+    f.pool["groups"]["a"]["windows"] = json!(["short"]);
+    f.pool["groups"]["b"]["windows"] = json!([]);
+    let observe = |f: &Fleet, observed_at: u64, reset_at: u64| {
+        let root = f.root.path();
+        let sample = json!({"version":1,"observed_at":observed_at,
+            "windows":{"short":{"remaining_bps":8000,"reset_at":reset_at}}});
+        fs::write(root.join("pool.json"), f.pool.to_string()).unwrap();
+        fs::write(root.join("sample.json"), sample.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .arg("observe")
+            .stdin(fs::File::open(root.join("sample.json")).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    observe(&f, f.at, f.at + 5);
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    f.pool["windows"]["short"]["limit"] = json!(200);
+    observe(&f, f.at + 5, f.at + 604800);
+    let usage = f.cli(&["usage"]);
+    let short = &usage["windows"]["short"];
+    assert_eq!(short["error"], Value::Null);
+    assert_eq!(short["remaining"], 160);
+    assert_eq!(short["reset_at"], f.at + 604800);
+}
+
+#[test]
+fn a_changed_schedule_reports_the_recorded_window_to_restore() {
+    let mut f = Fleet::new();
+    f.cli(&["observe"]);
+    f.pool["windows"]["short"]["max_age_seconds"] = json!(600);
+    let changed = f.cli(&["usage"]);
+    let error = changed["windows"]["short"]["error"].as_str().unwrap();
+    let (_, rest) = error.split_once("restore ").unwrap();
+    let (recorded, _) = rest.split_once(" in the pool").unwrap();
+    f.pool["windows"]["short"] = serde_json::from_str(recorded).unwrap();
+    let restored = f.cli(&["usage"]);
+    let short = &restored["windows"]["short"];
+    assert_eq!(short["error"], Value::Null);
+    assert_eq!(short["max_age_seconds"], 300);
+    assert_eq!(short["remaining"], 40);
+}
+
+#[test]
 fn missing_observations_have_no_usable_deadline_even_with_a_hard_expiry() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
@@ -390,6 +438,56 @@ fn mix_uses_every_call_before_the_only_consumers_hard_expiry() {
         assert_eq!(usage["spent"], json!({}));
         assert!(!f.root.path().join("calls").exists());
     }
+}
+
+#[test]
+fn mix_does_not_save_a_shared_balance_for_a_spent_consumer() {
+    for grant in [false, true] {
+        let mut f = Fleet::new();
+        f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":604800,"limit":100}});
+        for id in ["a", "b"] {
+            f.pool["groups"][id]["windows"] = json!(["week"]);
+        }
+        f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
+        if grant {
+            f.pool["windows"]["grant"] =
+                json!({"kind":"expires","limit":1,"expires_at":f.at+604800});
+            f.pool["resources"]["b"]["windows"] = json!(["grant"]);
+        } else {
+            f.pool["groups"]["b"]["limit"] = json!(1);
+        }
+        let before = f.cli(&["usage", "--pace"]);
+        assert_eq!(before["pace"]["mix"]["windows"]["week"]["budget"], 1);
+
+        // B spends its only call. Nothing can use the week after A expires.
+        let job = f.root.path().join("job.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&job).unwrap()).unwrap();
+        mission["allow_resources"] = json!(["b"]);
+        fs::write(job, mission.to_string()).unwrap();
+        f.cli(&["run", "job.json", "--id", "last", "--all-in"]);
+        let after = f.cli(&["usage", "--pace"]);
+        assert_eq!(after["spent"], json!({"b":1}));
+        let mix = &after["pace"]["mix"];
+        assert_eq!(mix["calls"], json!({"a":99}));
+        assert_eq!(mix["windows"]["week"], json!({"budget":99,"planned":99}));
+    }
+}
+
+#[test]
+fn mix_does_not_save_a_shared_balance_for_a_team_that_loses_a_reader() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":604800,"limit":100}});
+    for id in ["a", "b"] {
+        f.pool["groups"][id]["windows"] = json!(["week"]);
+    }
+    // B never expires, but its only action also needs A as a reader.
+    f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
+    f.pool["actions"]["b"] = json!({"readers":["a"],"writer":"b"});
+    let report = f.cli(&["usage", "--pace"]);
+    let mix = &report["pace"]["mix"];
+    assert_eq!(mix["windows"]["week"], json!({"budget":100,"planned":100}));
+    assert_eq!(mix["calls"], json!({"a":100}));
+    assert!(!f.root.path().join("calls").exists());
 }
 
 #[test]

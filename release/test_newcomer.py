@@ -109,6 +109,31 @@ class IssueTests(unittest.TestCase):
                          [("issues/3/comments", "--method", "POST"), ("issues/3", "--method", "PATCH")])
         self.assertIn(LINK, calls[2][3])
 
+    def test_a_result_that_was_cut_short_does_not_silence_the_report(self):
+        for cut in (0, 20):
+            calls, log = [], io.StringIO()
+
+            def github(route, *options, **more):
+                if "input" in more:
+                    calls.append((route, json.loads(more["input"])))
+                return ""
+
+            with self.subTest(cut=cut), tempfile.TemporaryDirectory() as room, \
+                    patch.object(newcomer, "github", github), patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                    contextlib.redirect_stdout(log):
+                for row in results():
+                    folder = Path(room) / row["system"]
+                    folder.mkdir()
+                    text = json.dumps(row)
+                    (folder / "result.json").write_text(text[:cut] if row["system"] == FEDORA else text,
+                                                        encoding="utf-8")
+                newcomer.main(["report", room])
+                ((route, issue),) = calls
+                self.assertEqual(route, "issues")
+                self.assertIn(f"### {FEDORA}\n\n{newcomer.STEPS['result']}", issue["body"])
+                self.assertEqual(issue["body"].count("### "), 1)
+                self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):

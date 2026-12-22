@@ -189,6 +189,20 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.executable("codex"), exe)
             self.assertIsNone(access.executable("claude"))
 
+    @unittest.skipIf(access.WINDOWS, "POSIX symlink")
+    def test_macos_status_protects_the_target_of_a_symlinked_home(self):
+        real, link = self.root / "real", self.root / "link"
+        real.mkdir()
+        link.symlink_to(real)
+        fake = Mock(returncode=1, stdout=io.BytesIO(b"Not logged in"))
+        fake.wait.return_value = 1
+        with patch.object(access, "MAC", True), patch.dict(os.environ, HOME=str(link)), \
+                patch.object(access.subprocess, "Popen", return_value=fake) as start:
+            self.assertEqual(access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2),
+                             (1, "Not logged in"))
+        self.assertIn("PROFILE=" + str(real), start.call_args.args[0])
+        self.assertEqual(start.call_args.kwargs["env"]["HOME"], str(link))
+
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
             (self.root / "codex.cmd").touch()

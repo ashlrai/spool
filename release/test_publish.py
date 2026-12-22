@@ -144,6 +144,24 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertFalse([d for d in self.did if "workflow" in d or "push" in d])
 
+    def test_a_write_that_stops_puts_every_version_back(self):
+        original = {name: (self.root / name).read_text(encoding="utf-8") for name in publish.VERSIONED}
+        real = Path.write_text
+        calls = {"n": 0}
+
+        def write(self, text, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                real(self, "", *args, **kwargs)
+                raise OSError("disk full")
+            return real(self, text, *args, **kwargs)
+
+        with patch.object(Path, "write_text", write):
+            with self.assertRaises(OSError):
+                publish.bump(self.root, "9.8.7")
+        for name, text in original.items():
+            self.assertEqual((self.root / name).read_text(encoding="utf-8"), text, name)
+
 
 if __name__ == "__main__":
     unittest.main()

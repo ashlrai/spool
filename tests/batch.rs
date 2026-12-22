@@ -659,6 +659,27 @@ fn passive_reading_cannot_supply_a_missing_grant() {
 }
 
 #[test]
+fn wait_ends_at_once_while_every_job_lacks_a_grant() {
+    let batch = Batch::new(&[("denied", "credit")]);
+    let start = Instant::now();
+    let result = batch.run(&["--wait-seconds", "20"], 1);
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "waited for a grant that cannot arrive"
+    );
+    assert_eq!(result["status"], "blocked");
+    assert!(
+        result["jobs"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("--allow credit")
+    );
+    assert!(!batch.root().join("calls").exists());
+    batch.run(&["--resume", "--allow", "credit"], 0);
+    assert_eq!(batch.calls(), "credit writer\n");
+}
+
+#[test]
 fn collectors_are_not_polled_while_every_job_lacks_a_grant() {
     let batch = Batch::with_passive_window(&[("denied", "credit")]);
     let polls = batch.root().join("polls");

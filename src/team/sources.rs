@@ -92,15 +92,17 @@ pub(super) fn project(root: &Path) -> Result<Packet> {
                 end = split
             }
             let (piece, rest) = remaining.split_at(end);
-            packet.memories.push(Note {
-                id: format!("project-{source}-{part:02}"),
-                author: OPERATOR.into(),
-                source: source.into(),
-                text: piece.into(),
-                expires_at: None,
-            });
+            if !piece.trim().is_empty() {
+                packet.memories.push(Note {
+                    id: format!("project-{source}-{part:02}"),
+                    author: OPERATOR.into(),
+                    source: source.into(),
+                    text: piece.into(),
+                    expires_at: None,
+                });
+                part += 1;
+            }
             remaining = rest.trim_start_matches(['\n', '\r']);
-            part += 1;
         }
     }
     Ok(packet)

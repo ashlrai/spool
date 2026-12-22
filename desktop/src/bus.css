@@ -128,7 +128,6 @@
 .bsChoices label>span{flex:1;min-width:0;overflow-wrap:anywhere}
 .bsChoices small,.bsPicker .bsLine span{color:var(--soft);font-size:11.5px}
 .bsChoices label>small{flex-shrink:0}
-.bsChoices input{margin:0;accent-color:var(--brand);width:14px;height:14px;flex-shrink:0}
 .bsChoices p{padding:12px}
 .bsSummary{padding:14px 16px;border-radius:10px;background:var(--float);border:1px solid var(--rule);font-size:13px}
 .bsSummary p{font-size:12.5px;line-height:1.6;color:inherit}

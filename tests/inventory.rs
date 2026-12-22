@@ -442,6 +442,27 @@ fn compute_rejects_impossible_uncapped_and_unfresh_machine_samples() {
 }
 
 #[test]
+fn disk_forecast_never_compares_free_with_available_bytes() {
+    let p = Pool::new();
+    let forecast = |before: Value, left: Value| {
+        let mut trend = [sample(p.now - 600), sample(p.now)];
+        trend[0]["disk_available_bytes"] = before;
+        trend[1]["disk_available_bytes"] = left;
+        let history = json!({"machines":{"local":{"trend":trend,"scan_failed":false}}});
+        write(&p.cache("compute", "local"), history.to_string());
+        p.ok(&["compute"])["machines"]["local"]["disk_forecast"].clone()
+    };
+    // The free bytes are the same in both samples.
+    let steady = json!({"bytes_per_hour":0,"full_at":null});
+    assert_eq!(forecast(json!(9000), Value::Null), steady);
+    assert_eq!(forecast(Value::Null, json!(9000)), steady);
+    assert_eq!(
+        forecast(json!(9000), json!(8400)),
+        json!({"bytes_per_hour":3600,"full_at":p.now + 8400})
+    );
+}
+
+#[test]
 fn local_is_reserved_for_the_coordinator_before_peer_setup_or_inventory() {
     let mut p = Pool::new();
     for alias in ["local", "LOCAL", "LoCaL"] {
@@ -743,6 +764,29 @@ fn ambiguous_tool_update_holds_until_observed_and_is_never_replayed() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_provider_scan_keeps_the_last_catalog() {
+    let p = Pool::new();
+    let known = providers(p.now);
+    write(&p.cache("providers", PEER), known.to_string());
+    let refresh = ["providers", "--host", PEER, "--refresh"];
+    p.stub("ssh", &json!({"unexpected":"output"}));
+    assert_eq!(
+        p.ok(&refresh)["machines"][PEER],
+        json!({"scan_failed":true})
+    );
+    let cached = p.ok(&["providers", "--host", PEER]);
+    assert_eq!(cached["machines"][PEER], known);
+    // One reader that answers is enough to replace the catalog.
+    let mut devin = known["devin"].clone();
+    devin["plan"] = json!("max");
+    p.stub("ssh", &devin);
+    assert_eq!(p.ok(&refresh)["machines"][PEER]["devin"], devin);
+    let cached = p.ok(&["providers", "--host", PEER]);
+    assert_eq!(cached["machines"][PEER]["devin"], devin);
+}
+
 fn client_caps(time: u64) -> Value {
     let absent = json!({"state":"missing","cli_version":null,"local":false,"cloud":false,"evidence":[],"active_local":null});
     json!({"version":1,"observed_at":time,"computer_use":{"freefall":true,"noca":false,"chatgpt_desktop":true},
@@ -975,6 +1019,43 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
 }
 
 #[test]
+fn a_windows_program_suffix_does_not_hide_the_provider() {
+    let mut p = Pool::new();
+    for (program, provider) in [
+        ("/usr/local/bin/goose", json!("goose")),
+        ("C:\\tools\\goose.exe", json!("goose")),
+        ("C:\\tools\\cursor-agent.cmd", json!("cursor-cli")),
+        ("C:\\tools\\other.exe", Value::Null),
+    ] {
+        p.config["resources"]["local"]["command"] =
+            json!(["python3", "PRIVATE_path/worker.py", "acp", "--", program]);
+        p.save();
+        let route = &p.ok(&["integrations"])["routes"]["local"];
+        assert_eq!(route["kind"], "cli", "{program}");
+        assert_eq!(route["provider"], provider, "{program}");
+    }
+}
+
+#[test]
+fn topology_says_when_machine_history_cannot_be_read() {
+    let p = Pool::new();
+    let unreadable = || {
+        node(&p.ok(&["topology"]), "host:local")["evidence"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Machine history could not be read"))
+    };
+    assert!(!unreadable());
+    // An interrupted write leaves only the start of the file.
+    let path = p.cache("compute", "local");
+    write(&path, r#"{"machines":{"local":"#);
+    assert!(unreadable());
+    let history = json!({"machines":{"local":{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&path, history.to_string());
+    assert!(!unreadable());
+}
+
+#[test]
 fn shared_topology_windows_do_not_keep_one_workers_provider() {
     let mut p = Pool::new();
     let single = p.ok(&["topology"]);
@@ -985,4 +1066,28 @@ fn shared_topology_windows_do_not_keep_one_workers_provider() {
     let shared = p.ok(&["topology", "--fleet"]);
     assert!(node(&shared, "account:plan")["provider"].is_null());
     assert!(node(&shared, "window:week")["provider"].is_null());
+}
+
+#[cfg(unix)]
+#[test]
+fn small_peer_clock_lead_stays_fresh_and_rejects_older_reports() {
+    let p = Pool::new();
+    let ahead = p.now + 10;
+    p.stub("ssh", &sign_ins(ahead));
+    let refresh = ["access", "--host", PEER, "--refresh"];
+    let first = p.ok(&refresh);
+    assert_eq!(first["machines"][PEER]["scan_failed"], false);
+    assert_eq!(first["machines"][PEER]["fresh"], true);
+    assert_eq!(first["machines"][PEER]["observed_at"], ahead);
+    p.stub("ssh", &sign_ins(ahead - 5));
+    let older = p.ok(&refresh);
+    assert_eq!(older["machines"][PEER]["scan_failed"], true);
+    assert_eq!(older["machines"][PEER]["fresh"], false);
+    assert_eq!(older["machines"][PEER]["observed_at"], ahead);
+    write(&p.cache("access", PEER), sign_ins(p.now + 3600).to_string());
+    let _ = fs::remove_file(p.cache("access", PEER).with_extension("failed"));
+    assert_eq!(
+        p.ok(&["access", "--host", PEER])["machines"][PEER]["fresh"],
+        false
+    );
 }

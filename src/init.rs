@@ -427,10 +427,13 @@ struct Step<'a> {
 pub(crate) fn cd(root: &Path) -> String {
     let here = std::env::current_dir().and_then(|dir| dir.canonicalize());
     let near = here.ok().and_then(|here| root.strip_prefix(here).ok());
-    let near = near.unwrap_or(root);
+    // Quotes do not stop a shell from reading a leading dash as options.
+    let near = near
+        .filter(|path| !path.to_string_lossy().starts_with('-'))
+        .unwrap_or(root);
     let safe = |b: u8| b.is_ascii_alphanumeric() || b"._-/".contains(&b);
     match near.to_str() {
-        Some(name) if !name.starts_with('-') && name.bytes().all(safe) => format!("cd {name}"),
+        Some(name) if name.bytes().all(safe) => format!("cd {name}"),
         _ if cfg!(windows) => format!("Set-Location -LiteralPath {}", quoted(near)),
         _ => format!("cd {}", quoted(near)),
     }
@@ -495,6 +498,19 @@ fn create_private(dir: &Path) -> std::io::Result<()> {
     }
     // Windows inherits permissions from the operator-selected parent.
     builder.create(dir)
+}
+
+struct KitCleanup {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for KitCleanup {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
 }
 
 fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<'a>> {
@@ -874,6 +890,10 @@ pub fn init(options: Options) -> Result<Value> {
         dir.display()
     );
     create_private(&root).context("choose a new directory under an existing parent")?;
+    let mut cleanup = KitCleanup {
+        path: root.clone(),
+        armed: true,
+    };
     fs::write(&script, WORKER)?;
     if follow_models {
         fs::write(
@@ -921,6 +941,7 @@ pub fn init(options: Options) -> Result<Value> {
     mission.verifier(&root)?;
     save(&root.join("mission.json"), &mission)?;
     save(&root.join("pool.json"), &pool)?;
+    cleanup.armed = false;
     let peer_info: Vec<_> = team
         .iter()
         .flat_map(|a| &a.readers)

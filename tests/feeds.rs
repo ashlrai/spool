@@ -290,6 +290,53 @@ fn bad_diagnostics_are_isolated_and_stop_during_a_check_closes_all_feeds() {
 }
 
 #[test]
+fn a_missing_source_defers_only_its_own_feed_until_it_returns() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.profile("two", &["b"], 2);
+    d.write("a", "good");
+    d.write("b", "good");
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            d.queue(&[
+                "work",
+                "--for-seconds",
+                "30",
+                "--interval-seconds",
+                "3600",
+                "--feed",
+                "gone=one",
+                "--feed",
+                "good=two",
+            ])
+        });
+        let both = |v: &Value, status: &str| {
+            v["feeds"]["gone"]["status"] == status && v["feeds"]["good"]["status"] == status
+        };
+        // Progress is saved after each pass, so edits here land in the wait.
+        // Pausing wakes that wait without needing a short interval.
+        d.wait(|v| both(v, "idle"));
+        fs::remove_file(d.0.path().join("a")).unwrap();
+        d.queue(&["pause"]);
+        d.wait(|v| both(v, "paused"));
+        d.write("b", "PRIVATE_INPUT");
+        d.queue(&["resume"]);
+        d.wait(|v| v["counts"]["verified"] == 1 && v["feeds"]["gone"]["status"] == "check_error");
+
+        d.write("a", "PRIVATE_INPUT");
+        d.queue(&["pause"]);
+        d.wait(|v| v["feeds"]["gone"]["status"] == "paused");
+        d.queue(&["resume"]);
+        d.wait(|v| v["counts"]["verified"] == 2);
+        d.queue(&["stop"]);
+        let result = handle.join().unwrap();
+        assert_eq!(result["finished"], 2);
+        assert_eq!(result["feeds"]["gone"]["jobs"], 1);
+        assert_eq!(result["feeds"]["good"]["jobs"], 1);
+    });
+}
+
+#[test]
 fn a_stale_blocked_job_releases_its_path_before_the_next_interval() {
     let d = Fixture::new();
     d.profile("old", &["a"], 1);

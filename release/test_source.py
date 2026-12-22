@@ -128,6 +128,14 @@ class SourceTests(unittest.TestCase):
             Builder.unpack(self.source, TAG, SHA, self.output)
         self.assertFalse(self.output.exists())
 
+    def test_damaged_compressed_data_is_reported_as_an_invalid_source(self):
+        blob = Builder.pack(self.files, TAG, SHA)
+        # Keep the 10-byte gzip header. 0xff starts an impossible block.
+        self.source.write_bytes(blob[:10] + b"\xff" + blob[11:])
+        with self.assertRaisesRegex(Stop, "invalid_source"):
+            Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertFalse(self.output.exists())
+
     def test_path_traversal_links_hidden_files_and_case_collisions_are_refused(self):
         excluded = ["src/../attack.rs", "/src/a.rs", "desktop/src/.env", "src/.git/config",
                     "src/other\\a.rs", "desktop/node_modules/demo.ts", "src/target/a.rs",
@@ -245,6 +253,25 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(calls[1][4:-1], ["tests/desktop_bundle.py", "app", "--target",
                                           "aarch64-apple-darwin", "--standalone", calls[2][-1], "--out"])
         self.assertEqual(calls[2][-2:], ["tests/platform_smoke.py", "target/desktop-engine/release/spool"])
+
+    @unittest.skipUnless(os.name == "posix", "process groups")
+    def test_an_interrupted_build_does_not_leave_its_command_running(self):
+        children = []
+        wait = subprocess.Popen.wait
+
+        def interrupt(child, timeout=None):
+            if not children:
+                children.append(child)
+                raise KeyboardInterrupt()
+            return wait(child, timeout)
+
+        with patch.object(subprocess.Popen, "wait", interrupt), self.assertRaises(KeyboardInterrupt):
+            Builder.run(self.root, None, [sys.executable, "-I", "-S", "-c", "import time; time.sleep(60)"],
+                        "source_build_failed")
+        child, = children
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.returncode, -source.signal.SIGKILL)
 
     def prepare_targets(self):
         self.files["desktop/scripts/engine.mjs"] = b"process.env.SPOOL_ENGINE_TARGET_DIR"

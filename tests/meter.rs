@@ -219,6 +219,23 @@ fn a_scoped_refresh_checks_every_selector_before_starting_any_collector() {
 }
 
 #[test]
+fn an_unknown_collector_error_names_it_and_the_available_ones() {
+    let f = Fixture::new();
+    f.usage(); // Writes pool.json.
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--refresh", "--collector", "misspelled"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for text in ["misspelled", "[provider]", "pool.json"] {
+        assert!(stderr.contains(text), "{stderr}");
+    }
+    assert!(!f.dir.path().join("polls").exists());
+}
+
+#[test]
 fn recovery_requires_a_collector_and_only_subscription_consumers() {
     let mut f = Fixture::new();
     let check = |id| ["usage", "--refresh", "--recover-window", id];
@@ -440,6 +457,29 @@ fn failed_refresh_blocks_cached_capacity_until_recovery_and_allows_local_fallbac
         fs::read_to_string(f.dir.path().join("polls")).unwrap(),
         "ok\noffline\nok\n"
     );
+}
+
+#[test]
+fn usage_table_names_a_failed_collector() {
+    let f = Fixture::new();
+    f.usage(); // Writes pool.json.
+    for (mode, code) in [("offline", 1), ("ok", 0)] {
+        f.mode(mode);
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.dir.path())
+            .args(["usage", "--refresh", "--table"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{stdout} {stderr}");
+        assert_eq!(
+            stdout.contains("Collector provider failed. No new readings from it."),
+            code == 1,
+            "{stdout}"
+        );
+        assert!(!stdout.contains("PRIVATE_"), "leaked collector data");
+    }
 }
 
 #[test]

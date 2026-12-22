@@ -1375,14 +1375,20 @@ def parse(argv):
     parser.add_argument("--claude-channel", choices=("latest", "stable"), default="latest")
     args = parser.parse_args(argv)
     if args.apply and len(args.tool or []) != 1:
-        parser.error("apply requires one tool")
+        parser.exit(
+            2, "Nothing was updated. Use --apply with exactly one --tool, such as --apply --tool codex.\n"
+        )
     if args.expect_current is not None or args.expect_available is not None:
         try:
             require(args.apply and args.expect_current and args.expect_available)
             version(args.tool[0], args.expect_current)
             version(args.tool[0], args.expect_available)
         except Refusal:
-            parser.error("expected versions must be paired with apply")
+            parser.exit(
+                2,
+                "Nothing was updated. Use --expect-current and --expect-available together with --apply. "
+                "Copy both versions from --check.\n",
+            )
     return args
 
 

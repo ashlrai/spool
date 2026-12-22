@@ -396,6 +396,27 @@ fn a_full_disk_holds_jobs_on_its_computer_only_and_says_why() {
 }
 
 #[test]
+fn a_full_disk_that_could_not_be_cleaned_says_that_cleaning_failed() {
+    let place = Place::new();
+    place.stand_ins();
+    // The disk can be read, but the sweep stops with an error.
+    place.write("disk-local.json", json!({"left":GIB}).to_string());
+    place.disk("studio", 500, 0);
+    place.add("mine", "here");
+    let done = place.work(&[]).wait_with_output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(place.job("mine"), (json!("blocked"), json!("disk_full")));
+    let told = fs::read_to_string(place.path("pool/.spool/queue/storage.json")).unwrap();
+    let told: Value = serde_json::from_str(&told).unwrap();
+    assert_eq!(told["local"]["status"], "full");
+    assert_eq!(
+        told["local"]["words"],
+        "The disk of this computer has 1.1 GB left, and cleaning failed. New jobs wait there \
+         until it has 10.7 GB. Check the connection and Python there."
+    );
+}
+
+#[test]
 fn jobs_wait_while_room_is_made_and_start_when_it_is_there() {
     let place = Place::new();
     place.stand_ins();
@@ -476,6 +497,7 @@ fn a_pool_names_only_its_computers_and_folders_that_can_be_searched() {
         "~/",
         "~/.",
         "work",
+        "1:/work",
         "../work",
         "/srv/../home",
         "~/work\n",

@@ -279,10 +279,11 @@ def local(source, port):
     for item in data:
         model = item.get("name", item.get("model")) if ollama else item["id"]
         # Avoid emitting private filesystem paths or advertising Ollama's
-        # cloud-backed models as local. Keep the exact advertised tag.
+        # cloud-backed models as local. Ollama also serves /v1/models, so check
+        # both sources. Keep the exact advertised tag.
         if model.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", model) or model == "default_model":
             continue
-        if ollama and (
+        if (
             item.get("remote_host")
             or item.get("remote_model")
             or model.lower().endswith(("-cloud", ":cloud"))
@@ -413,6 +414,13 @@ def main(args):
             print("Could not write the model inventory to standard output.", file=sys.stderr)
             return 1
         return 0
+    except ConnectionRefusedError:
+        print(
+            f"Nothing is listening on 127.0.0.1:{port}. "
+            f"Start the {args[0]} server or correct --port, then retry.",
+            file=sys.stderr,
+        )
+        return 1
     except Exception:
         print(
             "No reliable model inventory. Check --help and the selected provider.", file=sys.stderr

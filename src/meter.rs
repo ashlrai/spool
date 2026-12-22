@@ -530,9 +530,16 @@ fn refresh_with(
             .iter()
             .map(|name| {
                 ensure!(unique.insert(name), "duplicate collector");
-                pool.collectors
-                    .get_key_value(name)
-                    .context("unknown collector")
+                pool.collectors.get_key_value(name).with_context(|| {
+                    format!(
+                        "unknown collector {name}, choose from [{}] or add it to pool.json",
+                        pool.collectors
+                            .keys()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })
             })
             .collect::<Result<Vec<_>>>()?
     };

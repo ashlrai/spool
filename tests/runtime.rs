@@ -239,6 +239,72 @@ print(json.dumps(dict(brief='fix',edits=dict(code='new'))))
 }
 
 #[test]
+fn a_check_that_deletes_a_file_is_told_which_one() {
+    for (own, expected) in [
+        (false, "cannot read code after the check"),
+        (true, "cannot read verifier input"),
+    ] {
+        let mut p = Project::new();
+        let check = p.root().join("check");
+        let target = if own {
+            check.as_path()
+        } else {
+            Path::new("code")
+        };
+        p.mission["verify"] = json!(["sh", "-c", r#"rm -f "$1"; exit 1"#, "check", target]);
+        let failed = p.run(2);
+        let error = failed["error"].as_str().unwrap();
+        assert!(error.contains(expected), "{error}");
+        assert!(!p.root().join(".spool/capacity.json").exists());
+    }
+}
+
+#[test]
+fn a_check_that_changes_a_file_is_told_which_one() {
+    for (own, expected) in [
+        (false, "verifier modified its inputs: code"),
+        (true, "verifier input changed: "),
+    ] {
+        let mut p = Project::new();
+        let check = p.root().join("check");
+        let target = if own {
+            check.as_path()
+        } else {
+            Path::new("code")
+        };
+        let script = r#"rm -f "$1"; echo other > "$1"; exit 1"#;
+        p.mission["verify"] = json!(["sh", "-c", script, "check", target]);
+        let failed = p.run(2);
+        let error = failed["error"].as_str().unwrap();
+        assert!(error.contains(expected), "{error}");
+        assert!(!p.root().join(".spool/capacity.json").exists());
+    }
+}
+
+#[test]
+fn resume_says_which_input_changed_and_what_to_do() {
+    let mut p = Project::new();
+    p.run(0);
+    let refused = |p: &Project, what: &str| {
+        let out = p.out(&["resume", "m.json", "--id", "test"], 2);
+        let failed = parse(&out.stderr);
+        let error = failed["error"].as_str().unwrap();
+        let expected = format!("changed: {what}. Start again with a new --id");
+        assert!(error.contains(&expected), "{error}");
+    };
+    fs::write(p.root().join("code"), "edited").unwrap();
+    refused(&p, "a file of the mission");
+    p.pool["groups"]["shared"]["limit"] = json!(21);
+    refused(&p, "the pool and a file of the mission");
+    fs::write(p.root().join("code"), "old").unwrap();
+    refused(&p, "the pool");
+    p.pool["groups"]["shared"]["limit"] = json!(20);
+    p.mission["goal"] = json!("another goal");
+    refused(&p, "the mission or a file its check reads");
+    assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
+}
+
+#[test]
 fn already_passing_inputs_use_no_workers() {
     let p = Project::new();
     fs::write(p.root().join("code"), "new").unwrap();

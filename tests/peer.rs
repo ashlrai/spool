@@ -215,6 +215,36 @@ fn a_check_with_an_install_review_is_refused_before_connecting() {
 
 #[cfg(unix)]
 #[test]
+fn an_install_refused_for_an_unsafe_path_says_so() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    let check = peer(root, &["--check"]);
+    assert_eq!(check["status"], "missing");
+    let digest = check["review_sha256"].as_str().unwrap();
+    // The path becomes unsafe after the review. Keep the executable mode.
+    fs::write(
+        root.join("ssh"),
+        r#"#!/bin/sh
+/bin/cat >/dev/null
+echo call >>"$HOME/calls"
+echo '{"version":1,"status":"unsafe","installed_sha256":null,"backup_sha256":null}'
+"#,
+    )
+    .unwrap();
+    assert_eq!(peer(root, &["--check"])["status"], "unsafe");
+    let refused = peer(root, &["--install", "--expect", digest]);
+    assert_eq!(refused["status"], "unsafe");
+    assert!(refused["review_sha256"].is_null());
+    // One inspection each, and no write.
+    assert_eq!(
+        fs::read_to_string(root.join("remote/calls")).unwrap(),
+        "call\ncall\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_different_script_cannot_be_automatically_replaced() {
     let tmp = fixture();
     let root = tmp.path();

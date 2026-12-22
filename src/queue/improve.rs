@@ -1297,6 +1297,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                     };
                     ideas.insert(0, idea);
                     p.save()?;
+                } else {
+                    eprintln!(
+                        "dropping an idea for an area that the program does not have: {area:?}"
+                    );
                 }
                 fs::remove_file(note.path())?;
             }

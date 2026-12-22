@@ -206,7 +206,9 @@ struct Told {
 
 impl Told {
     fn load(dir: &Path, call: Call) -> Self {
-        let raw = fs::read_to_string(path(dir, call.event, &call.worker)).ok();
+        // A write that was cut inside a letter must not cost the steps before it.
+        let raw = fs::read(path(dir, call.event, &call.worker)).ok();
+        let raw = raw.map(|raw| String::from_utf8_lossy(&raw).into_owned());
         let truncated = raw.as_ref().is_some_and(|r| r.contains(TRUNCATED));
         let steps = raw.map(|raw| {
             let rows = raw
@@ -350,16 +352,18 @@ impl Sum {
             spent.traced += u64::from(told.steps.is_some());
             spent.ms += ms;
             // Tools can run side by side. Each moment counts once.
-            let mut until = 0;
+            let (mut until, mut known) = (0, 0);
             for s in steps {
                 let end = s.end.unwrap_or(s.at);
                 if end > until {
-                    *spent.time.entry(s.kind).or_default() += end - s.at.max(until);
+                    let ms = end - s.at.max(until);
+                    *spent.time.entry(s.kind).or_default() += ms;
+                    known += ms;
                     until = end;
                 }
             }
-            let known: u64 = spent.time.values().sum();
-            spent.untold_ms = spent.ms.saturating_sub(known);
+            // Steps that claim more than their call took hide no other call.
+            spent.untold_ms += ms.saturating_sub(known);
         }
     }
 

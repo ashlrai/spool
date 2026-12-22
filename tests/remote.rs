@@ -571,6 +571,30 @@ fn a_problem_on_the_computer_names_no_path_to_a_phone() {
 }
 
 #[test]
+fn an_unknown_leader_is_refused_with_the_workers_there_are() {
+    let factory = Factory::new(&[]);
+    let refused = |workers: &str| {
+        let out = factory
+            .command(&["remote", "serve", "--port", "0", "--leader", "codex"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let said = String::from_utf8_lossy(&out.stderr);
+        let why = "--leader names codex, which is not a worker in this pool.";
+        assert!(said.contains(&format!("{why} {workers}")), "{said}");
+    };
+    refused("Its only worker is solo");
+
+    let path = factory.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for id in ["ann", "bob"] {
+        pool["resources"][id] = pool["resources"]["solo"].clone();
+    }
+    fs::write(&path, pool.to_string()).unwrap();
+    refused("Its workers are ann, bob and solo");
+}
+
+#[test]
 fn the_server_ends_with_its_parent_and_there_is_only_one() {
     let mut factory = Factory::new(&[]);
     let second = factory
@@ -765,6 +789,37 @@ impl Chat<'_> {
         self.0.until(text, || self.replies().len() > before);
         self.replies()[before].1.clone()
     }
+}
+
+#[test]
+fn a_chat_message_is_read_again_when_its_place_could_not_be_saved() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    assert!(added.status.success());
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap();
+
+    // A folder in its place makes every write of the cursor fail.
+    let cursor = factory.root().join(".spool/chat/telegram.cursor");
+    fs::create_dir(&cursor).unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    chat.write("7", Chat::now(), code);
+    factory.until("problem", || {
+        let listed = factory.json(&["remote", "chat", "list"]);
+        let problem = listed["services"][0]["problem"].as_str();
+        problem.is_some_and(|p| p.contains("could not save"))
+    });
+    assert!(chat.replies().is_empty());
+
+    // Nobody sends it again. It is answered once its place can be kept.
+    fs::remove_dir(&cursor).unwrap();
+    factory.until("link", || !chat.replies().is_empty());
+    assert!(chat.replies()[0].1.contains("linked to"));
 }
 
 #[test]

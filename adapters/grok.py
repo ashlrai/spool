@@ -517,7 +517,9 @@ def launch(approved, root, expected):
         known = run_record(root, key, agent_id)
         return dict(meta, state="already_submitted" if known else "uncertain", run_id=known)
     available = cloud()
-    require(available["state"] == "ok", "cloud_unavailable")
+    # Name a missing key, refusal or rate limit, so it is not retried as an outage.
+    reason = available["state"]
+    require(reason == "ok", "cloud_unavailable" if reason == "failed" else reason)
     require(approved["mission"]["model"] in available["models"], "model_unavailable")
     public_reference(approved["mission"])
     # Atomic creation decides which process may issue the only POST. A
@@ -592,6 +594,8 @@ def token_usage(base, run_id):
 
 
 def status(root, key, usage, out):
+    # A worker's reply must never become the receipt of this or another job.
+    require(not out or not out.lower().endswith((".intent.json", ".run.json")), "arguments")
     approved = intent(root, key)
     request = approved["request"]
     agent_id = request["agentId"]

@@ -273,7 +273,7 @@ def convert(args):
     if args.out is not None:
         check_output(Path(args.out))
     # An existing packet can never be replaced, so do not read the source again.
-    require(args.out is None or not os.path.lexists(args.out), "source_or_output_unavailable")
+    require(args.out is None or not os.path.lexists(args.out), "output_exists_choose_new_path")
     raw = read_source(args)
     source, text = selected_text(args, raw)
     # The contributor supplies a stable public topic. Re-importing a changed

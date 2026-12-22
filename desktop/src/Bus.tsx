@@ -275,7 +275,7 @@ function DeviceRow({row,people,now,edit}:{row:Device; people:People; now:number;
   const focused=people.selected&&people.selected!==row.agent
   return <div className="bsDevice" role="group" aria-label={label+' · '+name(row.agent)}>
     <div className="bsLine">
-      <div className="bsMain"><Icon size={15}/><b>{label}</b>{platform&&<span>· {platform}</span>}</div>
+      <div className="bsMain"><Icon size={15}/><span><b>{label}</b>{platform&&' · '+platform}</span></div>
       <State state={state}/>
     </div>
     <DeviceMembers row={row} people={people} label={label}/>

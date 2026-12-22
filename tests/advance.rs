@@ -290,6 +290,31 @@ fn a_spent_budget_does_not_repeat_the_checks() {
 }
 
 #[test]
+fn an_infeasible_route_does_not_repeat_the_checks() {
+    for status in ["budget_exhausted", "no_matching_action"] {
+        let d = Example::new();
+        if status == "budget_exhausted" {
+            let mut pool = d.get("pool.json");
+            pool["resources"]["quick"]["units"] = json!(3);
+            d.set("pool.json", pool);
+        } else {
+            let mut first = d.get("boundary.json");
+            first["allow_resources"] = json!(["other"]);
+            d.set("boundary.json", first);
+        }
+        assert_eq!(d.advance()["status"], status);
+        // The second check really fails, so any recheck contradicts this record.
+        let path = ".spool/queue/plans/fix.json";
+        let mut history = d.get(path);
+        assert_eq!(history["baseline"], json!([2]));
+        history["baseline"] = json!([1, 2]);
+        d.set(path, history);
+        assert_eq!(d.advance()["status"], status);
+        assert_eq!(d.run(&["status"])["jobs"], json!([]));
+    }
+}
+
+#[test]
 fn missing_mission_root_names_the_missing_path() {
     let d = Example::new();
     let mut mission = d.get("balance.json");

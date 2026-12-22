@@ -207,7 +207,13 @@ def setup(worker_sha256, expected, payload_hex):
             backup = read(folder, backup_name)
             if backup is None:
                 backup = publish(folder, backup_name, previous[1], None, guard)
+            else:
+                # The earlier attempt may have stopped before syncing its backup.
+                os.fsync(folder)
             unchanged(backup[1] == previous[1])
+        else:
+            # A crash must not lose a new folder, even one left by an earlier attempt.
+            os.fsync(root)
         publish(folder, WORKER, payload, previous, guard)
         return "upgraded" if old else "installed", worker_sha256, old
 

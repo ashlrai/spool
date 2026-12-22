@@ -68,7 +68,8 @@ def observe():
     options = dict(env={"PATH": "/usr/bin:/bin"}, cwd="/", stderr=subprocess.DEVNULL)
     try:
         if not SWIFT.is_file() or SWIFT.is_symlink():
-            return empty("unsupported")
+            # A broken install is not an unsupported host.
+            return empty("failed")
         tools = subprocess.run(["/usr/bin/xcode-select", "--print-path"], **options,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=2, check=False)
         if tools.returncode:

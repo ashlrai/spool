@@ -280,8 +280,91 @@ fn selected_workers_poll_only_their_own_inventories() {
 }
 
 #[test]
+fn lost_evidence_is_replaced_by_one_new_qualification() {
+    let f = Setup::new();
+    let first = f.run("models --refresh --qualify --live");
+    let run = first["checks"]["worker"]["run"].as_str().unwrap();
+    fs::remove_file(f.path().join(".spool/runs").join(run).join("record.json")).unwrap();
+    assert!(f.run("models")["tracks"]["worker"]["model"].is_null());
+    let again = f.run("models --qualify --live");
+    assert_eq!(again["checks"]["worker"]["status"], "verified", "{again}");
+    assert_eq!(again["tracks"]["worker"]["model"], "example-1");
+    assert_eq!(
+        f.run("models --qualify --live")["checks"]["worker"]["status"],
+        "already_checked"
+    );
+    assert_eq!(f.events().matches("call ").count(), 2);
+}
+
+#[test]
+fn lost_evidence_for_a_newer_model_keeps_its_proven_predecessor() {
+    let f = Setup::new();
+    f.run("models --refresh --qualify --live");
+    f.inventory("example-2", true);
+    let newer = f.run("models --refresh --qualify --live");
+    assert_eq!(newer["tracks"]["worker"]["model"], "example-2", "{newer}");
+    let run = newer["checks"]["worker"]["run"].as_str().unwrap();
+    fs::remove_file(f.path().join(".spool/runs").join(run).join("record.json")).unwrap();
+    let report = f.run("models");
+    assert_eq!(report["tracks"]["worker"]["model"], "example-1", "{report}");
+    assert_eq!(report["tracks"]["worker"]["pending"], true);
+    assert_eq!(
+        f.run("plan mission.json --live")["models"]["worker"],
+        "example-1"
+    );
+    // The predecessor must not hide that the newer model needs a new check.
+    let again = f.run("models --qualify --live");
+    assert_eq!(again["checks"]["worker"]["status"], "verified", "{again}");
+    assert_eq!(again["tracks"]["worker"]["model"], "example-2");
+    assert_eq!(f.events().matches("call example-1").count(), 1);
+    assert_eq!(f.events().matches("call example-2").count(), 2);
+}
+
+#[test]
 fn tracked_worker_rejects_model_flag_as_program() {
     let mut f = Setup::new();
     f.1["resources"]["worker"]["command"] = json!(["--model", "legacy"]);
     f.command("models", 2);
+}
+
+#[test]
+fn local_only_refresh_allows_selected_local_worker_with_remote_source() {
+    let mut f = Setup::new();
+    f.1["model_sources"]["remote"] = json!({"host":"peer","command":["echo","unused"]});
+    let mut remote = f.1["resources"]["worker"].clone();
+    remote["host"] = json!("peer");
+    // A path of Windows is not a word that ssh passes on as it is.
+    remote["command"] = json!(["echo", "--model", "unused"]);
+    remote["follow"]["source"] = json!("remote");
+    f.1["resources"]["remote"] = remote;
+    f.1["actions"]["remote"] = json!({"writer":"remote"});
+    f.command("models --refresh --local-only", 2);
+    f.command(
+        "models --refresh --local-only --qualify --live --resource remote",
+        2,
+    );
+    let r = f.run("models --refresh --local-only --qualify --live --resource worker");
+    assert_eq!(r["checks"]["worker"]["status"], "verified", "{r}");
+    assert_eq!(f.events().matches("inventory").count(), 1);
+}
+
+#[test]
+fn refresh_recovers_from_a_future_cached_inventory_timestamp() {
+    let f = Setup::new();
+    let initial = f.run("models --refresh");
+    let key = initial["pool_sha256"].as_str().unwrap();
+    let cache_path = f.path().join(".spool").join(format!("models-{key}.json"));
+    let mut cache: Value = serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+    let observed = cache["sources"]["lab"]["last_good"]["observed_at"]
+        .as_u64()
+        .unwrap();
+    cache["sources"]["lab"]["last_good"]["observed_at"] = json!(observed + 3600);
+    fs::write(&cache_path, cache.to_string()).unwrap();
+    let stale = f.run("models");
+    assert_eq!(stale["sources"]["lab"]["fresh"], false);
+    assert!(stale["tracks"]["worker"]["candidate"].is_null());
+    let recovered = f.run("models --refresh");
+    assert_eq!(recovered["sources"]["lab"]["failed"], false, "{recovered}");
+    assert_eq!(recovered["sources"]["lab"]["fresh"], true, "{recovered}");
+    assert_eq!(recovered["tracks"]["worker"]["candidate"], "example-1");
 }

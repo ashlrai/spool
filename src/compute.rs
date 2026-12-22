@@ -156,8 +156,12 @@ impl Machine {
     /// than a week away nobody can tell from them.
     fn forecast(&self) -> Option<Value> {
         let (first, last) = (self.trend.first()?, self.trend.last()?);
-        let room = |s: &Sample| s.disk_available_bytes.or(s.disk_free_bytes);
-        let (before, left) = (i128::from(room(first)?), i128::from(room(last)?));
+        // Free and available bytes differ by what the system can give back.
+        let (before, left) = first
+            .disk_available_bytes
+            .zip(last.disk_available_bytes)
+            .or(first.disk_free_bytes.zip(last.disk_free_bytes))?;
+        let (before, left) = (i128::from(before), i128::from(left));
         let seconds = i128::from(last.observed_at.checked_sub(first.observed_at)?);
         if seconds < 240 {
             return None;

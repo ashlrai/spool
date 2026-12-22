@@ -274,6 +274,172 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
     assert!(!news(&["check", "--source", "elsewhere"]).status.success());
 }
 
+// Spool's own updater, built here against a stand-in for the installer, so
+// nothing is downloaded or replaced.
+#[allow(dead_code)]
+#[path = "../src/upkeep/self_update.rs"]
+mod self_update;
+
+mod spec {
+    pub fn digest(_: &[u8]) -> String {
+        unreachable!("no local build is adopted here")
+    }
+}
+
+mod transport {
+    use serde_json::{Value, json};
+    pub const PYTHON: &str = super::PYTHON;
+    pub struct Output {
+        pub stdout: Vec<u8>,
+        pub success: bool,
+        pub code: Option<i32>,
+    }
+    /// A newer release is staged, and an install always succeeds.
+    pub fn invoke(
+        argv: &[String],
+        _: &std::path::Path,
+        _: &[u8],
+        _: u64,
+        _: usize,
+        _: &[String],
+    ) -> anyhow::Result<Output> {
+        let status = match argv[4].as_str() {
+            "install" => "installed",
+            _ => "ready",
+        };
+        let sha = "a".repeat(40);
+        let reply = json!({"version":1,"kind":argv[6],"status":status,"managed":true,
+            "pending":false,"staged":"9.9.9","source":false,"tag":"v9.9.9",
+            "staged_sha":sha,"sha":sha,"verified":true});
+        Ok(Output {
+            stdout: reply.to_string().into_bytes(),
+            success: true,
+            code: Some(0),
+        })
+    }
+    pub fn object(bytes: &[u8]) -> anyhow::Result<Value> {
+        Ok(serde_json::from_slice(bytes)?)
+    }
+}
+
+#[test]
+fn disabled_updates_stop_only_the_automatic_update_of_spool() {
+    use clap::Parser;
+    #[derive(Parser)]
+    struct Manual {
+        #[command(flatten)]
+        options: self_update::Options,
+    }
+    // The setting belongs to a whole process, so this test runs itself again.
+    if std::env::var("DISABLE_UPDATES").as_deref() != Ok("1") {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "disabled_updates_stop_only_the_automatic_update_of_spool",
+            ])
+            .env("DISABLE_UPDATES", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        return;
+    }
+    for finish in [false, true] {
+        let both = self_update::maintain(true, true, false, finish);
+        for kind in ["cli", "desktop"] {
+            assert_eq!(both[kind]["reason"], "updates_disabled", "{both}");
+            assert_eq!(both[kind]["status"], "ready");
+        }
+        let cli = self_update::maintain(true, false, false, finish);
+        assert_eq!(cli["cli"]["reason"], "updates_disabled", "{cli}");
+        assert_eq!(cli["desktop"], Value::Null);
+    }
+    // A person who asks for an install still gets it.
+    let manual = Manual::try_parse_from(["self", "install", "--tag", "v9.9.9"])
+        .ok()
+        .unwrap();
+    let done = self_update::run(manual.options).unwrap();
+    assert_eq!(done["status"], "installed");
+    assert!(done.get("reason").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_update_holds_until_that_version_or_a_newer_one_is_current() {
+    let apply = |f: &Factory, state: &str, installed: &str, from: &str, to: &str| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let page = json!({"version":1,"observed_at":now,"platform":"linux","tools":{"claude":{
+            "current":installed,"available":installed,"manager":"npm","state":state,"detail":"checked"}}});
+        serve_changelog(f.root(), &page.to_string());
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .args(["upkeep", "apply", "--tool", "claude"])
+            .args(["--expect-current", from, "--expect-available", to])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        let v: Value = serde_json::from_slice(&out.stdout).expect(&err);
+        v["status"].clone()
+    };
+    for repaired in ["1.10.0", "1.11.0"] {
+        let f = Factory::new();
+        assert_eq!(apply(&f, "failed", "1.9.0", "1.9.0", "1.10.0"), "failed");
+        // 1.9.9 is older than 1.10.0, whatever its text sorts like.
+        assert_eq!(apply(&f, "current", "1.9.9", "1.9.9", "1.12.0"), "held");
+        assert_eq!(
+            apply(&f, "current", repaired, repaired, "1.12.0"),
+            "observed",
+            "{repaired}"
+        );
+        // The next update is no longer held back.
+        assert_eq!(
+            apply(&f, "updated", "1.12.0", repaired, "1.12.0"),
+            "updated"
+        );
+    }
+}
+
+#[test]
+fn a_worker_that_hides_its_model_server_is_named() {
+    let f = Factory::new();
+    let status = f.json(&["news", "status"]);
+    assert!(status.get("note").is_none());
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    fs::write(path, pool.replace("\"ollama\"", "\"openai-compatible\"")).unwrap();
+    let status = f.json(&["news", "status"]);
+    let note = status["note"].as_str().unwrap();
+    assert!(note.contains("solo") && note.contains("--source"));
+}
+
+#[test]
+fn an_unknown_reader_is_answered_with_the_workers_that_can_read() {
+    let f = Factory::new();
+    let out = f.run(&["news", "read", "--resource", "claude", "--live"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("claude, choose from solo"), "{err}");
+    assert!(f.asked().is_empty());
+}
+
+#[test]
+fn an_unknown_reader_is_offered_no_choice_when_no_worker_can_read() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    let off = pool.replace("\"probe\"", "\"disabled\":true,\"probe\"");
+    fs::write(path, off).unwrap();
+    let out = f.run(&["news", "read", "--resource", "claude", "--live"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("no solo action for claude"), "{err}");
+    assert!(!err.contains("choose from"), "{err}");
+}
+
 #[test]
 fn maintenance_pins_the_approved_mission_and_readers() {
     let f = Factory::new();

@@ -552,11 +552,25 @@ impl Drop for Slot {
     }
 }
 
+/// The workers a pool has, as a sentence for whoever named another one.
+fn workers(pool: &Pool) -> String {
+    let names: Vec<_> = pool.resources.keys().map(String::as_str).collect();
+    match names.split_last() {
+        None => "It has no workers".into(),
+        Some((last, [])) => format!("Its only worker is {last}"),
+        Some((last, rest)) => format!("Its workers are {} and {last}", rest.join(", ")),
+    }
+}
+
 fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     let config: Pool = spec::read(pool)?;
     config.validate()?;
     for id in &options.leader {
-        ensure!(config.resources.contains_key(id), "unknown worker {id}");
+        ensure!(
+            config.resources.contains_key(id),
+            "--leader names {id}, which is not a worker in this pool. {}",
+            workers(&config)
+        );
     }
     fs::create_dir_all(state)?;
     let _one = lock(&state.join("remote-serve.lock")).context("already serving this factory")?;

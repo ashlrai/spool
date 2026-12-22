@@ -360,8 +360,20 @@ def draft(tag, sha, target):
         f"before installing. This build has GitHub provenance. {mac} "
         "Authenticode signature or in-app update channel."
     )
-    run("gh", "release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
-        "--target", sha, "--title", f"Spool {tag}", "--notes", notes, *assets, bundle, timeout=300)
+    try:
+        run("gh", "release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
+            "--target", sha, "--title", f"Spool {tag}", "--notes", notes, *assets, bundle, timeout=300)
+    except ReleaseError:
+        # An upload that was cut off leaves its draft behind, and the gate would refuse every retry.
+        try:
+            for number in release_ids(tag):
+                made = api(f"/releases/{number}")
+                if made["draft"] is True and f"{REPO}@{sha}." in (made["body"] or ""):
+                    run("gh", "api", f"repos/{REPO}/releases/{number}", "--method", "DELETE")
+        except (ReleaseError, KeyError, ValueError, TypeError):
+            # Why the upload failed matters more than why its cleanup did.
+            print(f"An unfinished draft of {tag} may remain. Delete it in GitHub before a retry.")
+        raise
     check_tag(tag, sha)
     check_draft(tag, expected)
     print(f"Verified {len(expected)} assets in the unpublished {tag} draft.")

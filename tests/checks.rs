@@ -126,6 +126,16 @@ fn only_what_a_change_touches_runs_again() {
     assert_eq!((&there["ran"], &there["known"]), (&json!(0), &json!(2)));
 }
 
+/// Such as the same tests in another browser.
+#[test]
+fn a_pass_with_one_command_counts_for_no_other() {
+    let group = |id, word| json!({"id":id,"run":["echo",word],"needs":["a"]});
+    let repo = Repo::new(json!([group("one", "x"), group("two", "y")]), &[("a", "")]);
+    assert!(repo.check(&["--only", "one"]).0);
+    let (_, list) = repo.check(&["--list"]);
+    assert_eq!(list["run"], json!([{"id":"two","files":1}]));
+}
+
 #[test]
 fn a_failure_is_shown_and_never_remembered_and_nothing_is_left_behind() {
     let repo = Repo::new(each(), FILES);

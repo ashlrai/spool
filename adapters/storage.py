@@ -354,9 +354,14 @@ class Storage:
             return  # That would be somebody's home.
         if not WINDOWS and not any((base + "/").startswith(os.path.realpath(temp) + "/") for temp in TEMPS):
             return
-        with os.scandir(base) as items:
-            rows = [Row("leftovers", item.path, quiet=12 * HOUR) for item in items
-                    if not item.is_symlink() and not (item.name.startswith("spool-") and noted(item.path))]
+        try:
+            with os.scandir(base) as items:
+                rows = [Row("leftovers", item.path, quiet=12 * HOUR) for item in items
+                        if not item.is_symlink() and not (item.name.startswith("spool-") and noted(item.path))]
+        except OSError as error:
+            # What went before this still has to be reported.
+            self.refused[base] = f"cannot be read ({error.strerror}), check that this temp folder exists and is yours"
+            return
         with ThreadPoolExecutor(8) as pool:
             for row in filter(None, pool.map(self.look, rows)):
                 half = ASIDE.fullmatch(os.path.basename(row.path))

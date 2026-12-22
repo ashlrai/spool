@@ -456,6 +456,21 @@ fn handoff_before_original_dispatch_does_not_invent_an_extra_call() {
 }
 
 #[test]
+fn a_blocked_runs_directory_is_named_with_the_next_step() {
+    let p = Fleet::new();
+    let runs = p.root.path().join(".spool/runs");
+    fs::create_dir(p.root.path().join(".spool")).unwrap();
+    fs::write(&runs, "PRIVATE").unwrap();
+    let out = p.cli(&["analytics"]);
+    assert!(!out.status.success());
+    let text = format!("{out:?}");
+    assert!(text.contains("runs is not a directory. Move it"), "{text}");
+    assert!(!text.contains("PRIVATE"));
+    fs::rename(&runs, p.root.path().join("moved")).unwrap();
+    assert_eq!(p.analytics(&[])["workload"]["calls"], 0);
+}
+
+#[test]
 fn caps_resource_rows_without_losing_overall_counts() {
     let p = Fleet::new();
     let old = "d".repeat(64);

@@ -354,6 +354,23 @@ class Fixture(unittest.TestCase):
             self.assertNotIn("PRIVATE", str(status))
             self.assertFalse(Path(self.args.out).exists())
 
+    def test_repeated_review_says_it_is_already_reviewed(self):
+        args = SimpleNamespace(**dict(vars(self.args), operation="review", authorized_target=True,
+                                      isolated_environment=True, subscription_approved=True))
+        root = hosted.location(args.pool)
+        root.mkdir(mode=0o700)
+        receipt = root / (self.key + ".review.json")
+        hosted.once(receipt, dict(version=1))
+        saved = receipt.read_bytes()
+        with patch.object(hosted, "picker") as picker:
+            with self.assertRaisesRegex(hosted.Stop, "already_reviewed"):
+                hosted.authorize(args, self.key, None, self.root, 1)
+            args.subscription_approved = False
+            with self.assertRaisesRegex(hosted.Stop, "review_required"):
+                hosted.authorize(args, self.key, None, self.root, 1)
+            picker.assert_not_called()
+        self.assertEqual(receipt.read_bytes(), saved)
+
     def test_attempted_plan_is_not_rebuilt_by_later_probes(self):
         args = SimpleNamespace(**dict(vars(self.args), probe=True, live=True, isolated_environment=True))
         _, _, meter_key = hosted.meter(args, self.config)

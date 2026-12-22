@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react'
 import {CheckCheck, LockKeyhole, Send, X} from 'lucide-react'
 import {Brand} from './brands'
-import {IconButton, Spin} from './ui'
+import {IconButton, Spin, openDialog} from './ui'
 import type {App} from './useSpool'
 import type {BusReport} from './Bus'
 
@@ -59,11 +59,10 @@ export function SlackReview({app,initial,stale,close,refresh}:Props){
   const [outcome,setOutcome]=useState('')
   const {pool,item,result}=initial
   useEffect(()=>{
-    const d=dialog.current!
-    d.showModal()
+    const shut=openDialog(dialog.current!)
     let current=true
     void result.then(value=>{if(current)setResponse(value??{state:'unavailable'})})
-    return ()=>{current=false;d.close()}
+    return ()=>{current=false;shut()}
   },[result])
   const review=response&&matches(response,item)?response:null
   const pending=item.state==='submitted'

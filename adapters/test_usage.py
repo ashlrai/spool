@@ -255,6 +255,17 @@ time.sleep(10)
         self.reject({}, *AGY, "--fetch", "--timeout", "1")
         self.assertFalse(Path((home / "called").read_text()).exists())
 
+    def test_fetch_timeout_says_what_happened_and_what_to_do(self):
+        self.fake_cli("agy", "time.sleep(10)")
+        result = self.invoke({}, *AGY, "--fetch", "--timeout", "1")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(
+            result.stderr.strip(),
+            b"No observation. The CLI did not answer before the deadline. Check that it is "
+            b"online and signed in, then retry with --timeout up to 15.",
+        )
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
@@ -401,10 +412,11 @@ time.sleep(10)
             self.check(data, *strict, short=8500)
             self.assertEqual(self.codex_inventory(data)["recommended_track"], "codex")
 
-        # Explicit legacy mappings still use a window omitted by the other view.
-        data = {"rateLimits": single, "rateLimitsByLimitId": {"codex": dual}}
-        self.check(data, *CODEX, "--limit-id", "codex", "--map", "secondary=week",
-                   short=8500, week=0)
+        # Explicit legacy mappings still use a window omitted or null in the other view.
+        for default in (single, empty):
+            data = {"rateLimits": default, "rateLimitsByLimitId": {"codex": dual}}
+            self.check(data, *CODEX, "--limit-id", "codex", "--map", "secondary=week",
+                       short=8500, week=0)
 
     def test_codex_block_overrides_positive_weekly_balance(self):
         primary = {"windowDurationMins": 10080, "usedPercent": 1, "resetsAt": RESET}

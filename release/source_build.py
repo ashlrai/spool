@@ -21,6 +21,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import zlib
 
 
 _BUILD_LEASE = ContextVar("spool_source_build_lease", default=None)
@@ -118,7 +119,7 @@ class SourceBuild:
                               and name not in files and (name == "SOURCE.json" or cls.allowed(name)))
                     files[name] = archive.extractfile(entry).read()
             cls.check(files.pop("SOURCE.json", None) and data == cls.tar(files, tag, sha))
-        except (tarfile.TarError, EOFError, OSError, ValueError) as error:
+        except (tarfile.TarError, zlib.error, EOFError, OSError, ValueError) as error:
             raise SourceError("invalid_source") from error
         if output is None:
             return files
@@ -210,6 +211,12 @@ class SourceBuild:
                 except subprocess.TimeoutExpired:
                     os.killpg(child.pid, signal.SIGKILL)
                     raise SourceError("source_build_timeout")
+                except BaseException:
+                    # Ctrl-C does not reach a child in its own session.
+                    if child.poll() is None:
+                        os.killpg(child.pid, signal.SIGKILL)
+                        child.wait()
+                    raise
         except OSError as error:
             raise SourceError(reason) from error
 

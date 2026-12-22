@@ -47,6 +47,16 @@ pub(super) fn verify_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<
     Ok(())
 }
 
+// A leftover lock file alone says nothing about liveness.
+fn idle(dir: &Path) -> Result<bool> {
+    let file = File::open(dir.join("lock"))?;
+    match file.try_lock_shared() {
+        Err(fs::TryLockError::WouldBlock) => Ok(false),
+        Err(fs::TryLockError::Error(err)) => Err(err.into()),
+        Ok(()) => Ok(true),
+    }
+}
+
 fn status(dir: &Path, r: &Record, ledger: &Ledger) -> Result<(&'static str, u64)> {
     let hold = ledger.pending.get(&r.id);
     let units = hold.map_or(r.units, |h| h.total_units);
@@ -56,14 +66,14 @@ fn status(dir: &Path, r: &Record, ledger: &Ledger) -> Result<(&'static str, u64)
         "abandoned" if hold.is_none() => "abandoned",
         "uncertain" if hold.is_some() => "uncertain",
         "running" | "paused" if r.status == "running" || hold.is_none() => {
-            // A leftover lock file alone says nothing about liveness.
-            let file = File::open(dir.join("lock"))?;
-            match file.try_lock_shared() {
-                Err(fs::TryLockError::WouldBlock) => "running",
-                Err(fs::TryLockError::Error(err)) => return Err(err.into()),
-                Ok(()) if hold.is_some_and(|h| !h.confirmed(r)) => "uncertain",
-                Ok(()) if r.status == "paused" => "paused",
-                Ok(()) => "interrupted",
+            if !idle(dir)? {
+                "running"
+            } else if hold.is_some_and(|h| !h.confirmed(r)) {
+                "uncertain"
+            } else if r.status == "paused" {
+                "paused"
+            } else {
+                "interrupted"
             }
         }
         _ => anyhow::bail!("invalid leader status"),
@@ -113,14 +123,12 @@ fn project(
             && d["live"] == r.live,
         "invalid leader plan"
     );
-    if terminal(&r) && s.pool_sha256.is_some() {
-        ensure!(
-            dir.join("lead-completion.json").try_exists()?,
-            "missing completed leader receipt"
-        );
-    }
+    // A coordinator can stop after the final record but before its proof.
+    let unsealed = terminal(&r)
+        && s.pool_sha256.is_some()
+        && !dir.join("lead-completion.json").try_exists()?;
     verify_completion(&r, dir, &s)?;
-    let (state, units) = status(dir, &r, ledger)?;
+    let (mut state, units) = status(dir, &r, ledger)?;
     let (writer, handoffs) = r.route();
     let last = r.events.last().context("missing leader event")?;
     let at = last["at"].as_u64().context("missing leader time")?;
@@ -138,6 +146,9 @@ fn project(
             "invalid leader verification"
         );
     }
+    if unsealed {
+        state = if idle(dir)? { "interrupted" } else { "running" };
+    }
     let files = s.files()?;
     // The verifier includes this executable's path. A different installation
     // may read a turn without being able to continue its exact mission.
@@ -151,6 +162,8 @@ fn project(
         None
     };
     let value = receipt(&r, dir, files)?;
+    // Resuming saves the proof without a new call. Until then, hide the result.
+    let value = if unsealed { Value::Null } else { value };
     let mut row = json!({"id":id,"at":at,"status":state,"units":units,"writer":writer,
         "handoffs":handoffs,"action":value["action"],"resume":resume});
     s.add_focus_metadata(&mut row);

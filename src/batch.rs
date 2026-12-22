@@ -454,7 +454,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             }
         }
         if chosen.is_empty() {
-            if waiting.is_zero() || (remaining.is_empty() && paused.is_empty()) {
+            // Waiting cannot help when every unstarted job lacks a grant.
+            if waiting.is_zero() || (paused.is_empty() && candidates(&remaining).is_empty()) {
                 break;
             }
             let snapshot = summary(&batch, options, &mut results, &manifest.binding);

@@ -77,6 +77,28 @@ class UpkeepTests(unittest.TestCase):
             self.assertNotIn("PRIVATE", err.getvalue())
             load.assert_not_called()
 
+    def test_refused_apply_requests_say_what_to_correct(self):
+        pair = "--expect-current and --expect-available together with --apply"
+        for args, advice in (
+            (["--apply"], "exactly one --tool"),
+            (["--apply", "--tool", "claude", "--tool", "grok"], "exactly one --tool"),
+            (["--apply", "--tool", "grok", "--expect-current", "1.0.116"], pair),
+            (
+                ["--tool", "grok", "--expect-current", "1.0.116", "--expect-available", "1.0.117"],
+                pair,
+            ),
+        ):
+            err = io.StringIO()
+            with (
+                self.subTest(args=args),
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as exc,
+            ):
+                u.parse(args)
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn("Nothing was updated.", err.getvalue())
+            self.assertIn(advice, err.getvalue())
+
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
             if tool == "grok":

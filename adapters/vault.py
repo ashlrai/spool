@@ -185,7 +185,8 @@ class Door(BaseHTTPRequestHandler):
             raise Refused(400, "unexpected Host header")
         if "websocket" in self.headers.get("Upgrade", "").lower():
             raise Refused(501, "WebSockets are not supported")
-        host, slash, rest = self.path[1:].partition("/")
+        # A query may follow the host at once, as in a rewritten Location.
+        host, rest = re.match(r"([^/?]*)/?(.*)", self.path[1:]).groups()
         host = host.lower()
         if not any(host in k["hosts"] for k in self.keys):
             raise Refused(404, "start the path with a host that one of these keys may go to")
@@ -193,9 +194,11 @@ class Door(BaseHTTPRequestHandler):
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
         headers, pairs = unlock(self.keys, host, kept)
         # Some clients send letters outside ASCII as they are.
-        path = re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", slash + rest) or "/"
+        path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
         chunked = "chunked" in self.headers.get("Transfer-Encoding", "").lower()
         length = self.headers.get("Content-Length")
+        if length is not None and not re.fullmatch(r"[0-9]+", length):
+            raise Refused(400, "the Content-Length header is not valid")
         upstream = connect(host)
         try:
             upstream.putrequest(self.command, path, skip_host=True)

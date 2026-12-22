@@ -47,6 +47,7 @@ class ReleaseTests(unittest.TestCase):
         self.call = []
         self.uploaded = None
         self.bad_upload = False
+        self.cut_off = False
         self.tag_object = {"type": "commit", "sha": SHA}
         self.repo = {"full_name": release.REPO, "id": release.REPO_ID,
                      "default_branch": "main", "private": False}
@@ -102,11 +103,14 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn("--paginate", args)
                 return "77" if self.uploaded is not None else ""
             if route == "/releases/77":
+                if "DELETE" in args:
+                    self.uploaded = None
+                    return ""
                 assets = [{"name": name, "state": "uploaded", "digest": "sha256:" + asset_hash(body)}
                           for name, body in self.uploaded.items()]
                 if self.bad_upload:
                     assets[-1]["digest"] = "sha256:" + "0" * 64
-                return json.dumps({"draft": True, "tag_name": TAG, "assets": assets})
+                return json.dumps({"draft": True, "tag_name": TAG, "body": self.notes, "assets": assets})
         if args[:3] == ("gh", "attestation", "verify"):
             for flag, expected in (("--repo", release.REPO), ("--source-digest", SHA),
                                    ("--source-ref", release.BRANCH), ("--predicate-type", release.PREDICATE),
@@ -126,6 +130,9 @@ class ReleaseTests(unittest.TestCase):
             self.assertIsNone(self.uploaded)
             self.notes = args[args.index("--notes") + 1]
             self.uploaded = {p.name: p.read_bytes() for p in args if isinstance(p, Path)}
+            if self.cut_off:
+                self.uploaded.popitem()
+                raise release.ReleaseError("gh release was cut off")
             return "draft"
         self.fail(f"Unexpected external call: {args}")
 
@@ -493,6 +500,32 @@ exit "$RESULT"
         with self.assertRaisesRegex(release.ReleaseError, "Leave the draft unpublished"):
             release.draft(TAG, SHA, self.root)
         self.assertIsNotNone(self.uploaded)
+
+    def test_an_upload_that_was_cut_off_leaves_no_draft_in_the_way_of_a_retry(self):
+        self.cut_off = True
+        with self.assertRaisesRegex(release.ReleaseError, "was cut off"):
+            release.draft(TAG, SHA, self.root)
+        self.assertIsNone(self.uploaded)
+        self.cut_off = False
+        shutil.rmtree(self.root / "release-assets")
+        release.draft(TAG, SHA, self.root)
+        self.assertEqual(len(self.uploaded), 15)
+
+    def test_a_failed_cleanup_does_not_hide_why_the_upload_failed(self):
+        self.cut_off = True
+        for step in ("--paginate", "DELETE"):
+            def offline(*args, **_):
+                if self.uploaded is not None and step in args:
+                    raise release.ReleaseError("gh api did not complete successfully")
+                return self.fake_gh(*args)
+
+            with self.subTest(step=step), patch.object(release, "run", side_effect=offline), \
+                    self.assertRaisesRegex(release.ReleaseError, "was cut off"):
+                release.draft(TAG, SHA, self.root)
+            self.assertIsNotNone(self.uploaded)
+            self.uploaded = None
+            shutil.rmtree(self.root / "release-assets")
+        self.assertEqual(self.said.getvalue().count(f"draft of {TAG} may remain"), 2)
 
     def test_changed_source_at_the_same_commit_stops_before_attestation_or_draft(self):
         altered = {path: b"changed" for path in release.SourceBuild.REQUIRED}

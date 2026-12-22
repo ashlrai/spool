@@ -770,3 +770,33 @@ fn a_worker_can_be_turned_off_without_changing_the_pool() {
     assert!(error.contains("disabled in the pool file"));
     f.untouched();
 }
+
+#[test]
+fn doctor_reports_a_damaged_ledger_before_probing_any_worker() {
+    let f = Fleet::new();
+    let path = ".spool/capacity.json";
+    fs::create_dir(f.root().join(".spool")).unwrap();
+    f.write(path, "{\"spent\":");
+    f.raw(&["doctor", "--live"], 2);
+    f.untouched();
+    // The same command probes once the ledger is readable again.
+    fs::remove_file(f.root().join(path)).unwrap();
+    let report = f.cli(&["doctor", "--live"]);
+    assert_eq!(
+        report["resources"]["cpu"]["observation"]["state"],
+        "available"
+    );
+    assert!(f.root().join("cpu.probe").exists());
+}
+
+#[test]
+fn uncertain_runs_point_the_operator_to_settle() {
+    let f = Fleet::new();
+    f.write("lost", "");
+    f.add("missing", 1);
+    f.cli(&["queue", "work"]);
+    let view = f.cli(&["status"]);
+    assert_eq!(view["next"], "review");
+    let message = view["message"].as_str().unwrap();
+    assert!(message.contains("uncertain") && message.contains("spool settle"));
+}

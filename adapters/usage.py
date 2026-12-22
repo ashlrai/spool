@@ -162,7 +162,7 @@ def codex_sources(limits, alias):
 
 def codex_reading(limits, alias, source, now):
     remaining, reset, duration = codex_window(limits[source], now)
-    if alias is not None and source in alias:
+    if alias is not None and alias.get(source) is not None:
         other, deadline, minutes = codex_window(alias[source], now)
         require(duration is None or minutes is None or duration == minutes)
         # Tolerate minor drift without granting extra time or capacity.
@@ -511,6 +511,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except TimeoutError:
+        sys.exit("No observation. The CLI did not answer before the deadline. Check that it is "
+                 "online and signed in, then retry with --timeout up to 15.")
     except Exception:
         # One generic error, including for malformed JSON and missing windows.
         sys.exit("No observation. Check the snapshot, mappings and reset times with --help.")

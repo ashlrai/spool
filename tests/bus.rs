@@ -283,6 +283,59 @@ fn relay_keeps_provenance_once_without_acknowledging_or_dispatching_the_source()
 }
 
 #[test]
+fn relay_survives_a_clock_that_steps_back_after_the_reply_arrived() {
+    let s = Workspace::new();
+    let (scope, source) = s.relay_source();
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(&scope)
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let received = now() + 3600;
+    saved["messages"][&source]["at"] = json!(received);
+    fs::write(&state, saved.to_string()).unwrap();
+    let args = format!("bus --expect-pool {scope} relay --source {source} --agent qa");
+    let preview = s.ok(&args);
+    let confirm = format!("{args} --expect {}", preview["expect"].as_str().unwrap());
+    assert_eq!(s.ok(&confirm)["state"], "queued");
+    let inbox = s.ok("team inbox --agent qa");
+    assert_eq!(inbox["total"], 1);
+    assert_eq!(inbox["messages"][0]["text"], "PRIVATE_FROM_SLACK");
+    let kept: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let id = inbox["messages"][0]["id"].as_str().unwrap();
+    assert!(kept["messages"][id]["at"].as_u64().unwrap() >= received);
+    assert_eq!(s.ok(&confirm)["state"], "existing");
+    assert_eq!(s.ok("team inbox --agent qa")["total"], 1);
+}
+
+#[test]
+fn relay_says_when_an_outdated_approval_was_already_relayed() {
+    let s = Workspace::new();
+    let (scope, source) = s.relay_source();
+    let args = format!("bus --expect-pool {scope} relay --source {source} --agent qa");
+    let old = s.ok(&args)["expect"].as_str().unwrap().to_owned();
+    s.input(
+        "team send --from operator --to other --id unrelated",
+        json!({"text":"PRIVATE_ORDINARY"}),
+        true,
+    );
+    let new = s.ok(&args)["expect"].as_str().unwrap().to_owned();
+    assert_ne!(old, new);
+    assert_eq!(s.ok(&format!("{args} --expect {new}"))["state"], "queued");
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(s.0.path())
+        .args(format!("{args} --expect {old}").split_ascii_whitespace())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("already relayed"), "{stderr}");
+    assert_eq!(s.ok("team inbox --agent qa")["total"], 1);
+}
+
+#[test]
 fn relay_rejects_reserved_names_and_damaged_source_or_copy() {
     let s = Workspace::new();
     let (scope, source) = s.relay_source();
@@ -463,6 +516,30 @@ fn a_binding_cannot_be_reassigned_and_a_second_bridge_cannot_replay_a_claim() {
 }
 
 #[test]
+fn events_report_a_missing_network_state_file_clearly() {
+    let s = Workspace::new();
+    let scope = s.ok("bus status")["pool_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(&scope)
+            .join("state.json");
+    fs::remove_file(&state).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(s.0.path())
+        .args(["bus", "events"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("network state file is missing"), "{stderr}");
+}
+
+#[test]
 fn network_pages_are_contiguous_and_do_not_implicitly_acknowledge_mail() {
     let s = Workspace::new();
     s.message("activity");
@@ -559,6 +636,28 @@ fn a_fresh_measurement_taken_before_the_link_replaces_the_report() {
     sample["observed_at"] = json!(at - 6);
     s.input(args, sample, false);
     assert_eq!(s.ok("bus status")["devices"][0]["observed_at"], at - 5);
+}
+
+#[test]
+fn a_later_operating_system_report_keeps_the_hardware_sample() {
+    let s = Workspace::new();
+    s.ok("bus device --agent assistant --hosted linux");
+    let sample = json!({"version":1,"platform":"linux","observed_at":now(),"sample_ms":100,"cpu_threads":8,
+        "cpu_busy_bps":1,"ram_total_bytes":8192,"pressure":"normal","memory_pressure":"normal",
+        "disk_free_bytes":128,"disk_total_bytes":256});
+    let measured = s.input("bus device --agent assistant --measurement", sample, true);
+    assert_eq!(measured["devices"][0]["state"], "observed");
+    let again = s.ok("bus device --agent assistant --hosted macos");
+    assert_eq!(again["head"], measured["head"]);
+    assert_eq!(again["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(again["devices"][0]["state"], "observed");
+    assert_eq!(again["devices"][0]["platform"], "linux");
+    assert_eq!(again["devices"][0]["cpu_threads"], 8);
+    assert_eq!(again["devices"][0]["ram_total_bytes"], 8192);
+    assert_eq!(
+        again["devices"][0]["observed_at"],
+        measured["devices"][0]["observed_at"]
+    );
 }
 
 #[test]

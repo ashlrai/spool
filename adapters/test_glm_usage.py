@@ -313,6 +313,22 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), "--fetch")
         self.https.assert_not_called()
 
+    def test_rejected_map_explains_the_argument_not_the_response(self):
+        for args in (
+            ("--map", "daily=short"),
+            ("--map", "5h"),
+            ("--map", "5h="),
+            ("--map", "5h=short=" + PRIVATE),
+            ("--map", "5h=../../" + PRIVATE),
+            ("--map", "5h=short", "--map", "weekly=short"),
+            ("--map", "5h=short", "--map", "5h=other"),
+        ):
+            with self.subTest(args=args):
+                self.invoke(envelope(SHORT), *args, reason="--map 5h=WINDOW")
+                self.invoke(envelope(SHORT), "--fetch", *args, reason="--map 5h=WINDOW")
+        self.stdin.buffer.read.assert_not_called()
+        self.https.assert_not_called()
+
     def test_reject_redirect_http_error_partial_oversize_timeout(self):
         for status in (302, 307, 400, 401, 500):
             self.response.status = status

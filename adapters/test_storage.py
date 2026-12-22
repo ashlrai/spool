@@ -356,6 +356,15 @@ class StorageTests(unittest.TestCase):
                 self.assertNotIn("leftovers", self.sweep("--free", "all", "--leftovers")["kinds"])
         self.assertTrue(all(path.exists() for path in kept))
 
+    def test_a_temp_folder_that_is_not_there_does_not_hide_what_was_freed(self):
+        folder, lost = self.target(), self.temp / "deleted"
+        self.given["TEMP"] = str(lost)
+        report = self.sweep("--free", "all")
+        self.assertFalse(folder.exists())
+        self.assertGreater(report["kinds"]["caches"]["freed"], 0)
+        self.assertEqual(list(report["refused"]), [str(lost)])
+        self.assertIn("check that this temp folder exists", report["refused"][str(lost)])
+
     # What happens between the look and the removal.
 
     def test_what_took_the_place_of_a_folder_stays(self):

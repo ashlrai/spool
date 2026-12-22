@@ -271,7 +271,17 @@ fn accepted(
                 more,
             },
         ) => {
-            if imported > matched || *replay != (*requested || prior.is_some()) {
+            // A normal scan saves its position. Another scan may already have
+            // moved it further, but it can never be behind this receipt.
+            let committed = *replay
+                || after.as_str().is_none_or(|next| {
+                    delivery::thread(pool, state, &opts.id).is_ok_and(|t| {
+                        t["after"]
+                            .as_str()
+                            .is_some_and(|saved| (saved.len(), saved) >= (next.len(), next))
+                    })
+                });
+            if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
                 false
             } else if *matched == 0 {
                 !more
@@ -336,7 +346,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         .context("missing pool directory")?
         .join(".spool");
     if !state.is_dir() {
-        return Ok(hold("local_hold"));
+        return Ok(hold("invalid_paths"));
     }
     let Ok(_lease) = crate::upkeep::using_tools(&state) else {
         return Ok(hold("local_hold"));

@@ -333,6 +333,19 @@ print(commands[tuple(sys.argv[2:])])
                     self.assertEqual(path.stat().st_mode & 0o077, 0)
                 self.assertNotIn(PRIVATE.encode(), path.read_bytes())
 
+    def test_result_never_becomes_the_receipt_of_another_job(self):
+        _, launch, check = self.params()
+        other, launch_other, _ = self.params([*MISSION[:-1], "alias-4"])
+        with patch("grok.exchange", side_effect=self.provider):
+            self.invoke(launch)
+            before = len(self.calls)
+            for suffix in [".intent.json", ".run.json", ".INTENT.JSON"]:
+                path = self.state / (other + suffix)
+                self.assertEqual(self.invoke(check + ["--out", path], 1)["state"], "arguments")
+                self.assertFalse(path.exists())
+            self.assertEqual(len(self.calls), before)
+            self.assertEqual(self.invoke(launch_other)["state"], "submitted")
+
     def test_uncertain_submission_recovers_after_restart_without_another_post(self):
         self.lose = True
         _, launch, check = self.params()
@@ -452,6 +465,22 @@ print(commands[tuple(sys.argv[2:])])
                 ]
         self.assertEqual(replies.count("submitted"), 1)
         self.assertEqual(len(self.calls), 1)
+
+    def test_refused_launch_names_the_cause_and_leaves_no_receipt(self):
+        _, launch, _ = self.params()
+        with patch.dict(os.environ, {grok.KEY: ""}):
+            self.assertEqual(self.invoke(launch, 1)["state"], "missing")
+        self.network.assert_not_called()
+        for error, expected in [
+            (grok.Problem("unauthorized"), "unauthorized"),
+            (grok.Problem("forbidden"), "forbidden"),
+            (grok.Problem("rate_limited"), "rate_limited"),
+            (TimeoutError(PRIVATE), "cloud_unavailable"),
+        ]:
+            with patch("grok.exchange", side_effect=error) as network:
+                self.assertEqual(self.invoke(launch, 1)["state"], expected)
+                self.assertEqual(network.call_count, 1)
+        self.assertFalse(list(self.state.iterdir()))
 
     def test_public_exact_commit_is_verified_before_launch(self):
         _, launch, check = self.params(PUBLIC)

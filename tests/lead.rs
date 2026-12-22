@@ -529,6 +529,33 @@ fn history_skips_unrelated_runs_and_omits_corrupt_leader_data() {
 }
 
 #[test]
+fn history_lists_a_finished_turn_whose_completion_proof_was_never_saved() {
+    let f = Fixture::new();
+    let result = f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    // Crash between the final engine record and its completion proof.
+    let proof = f.dir.path().join(".spool/runs/turn/lead-completion.json");
+    fs::remove_file(proof).unwrap();
+    let held = f.cli(TEXT, "", 0);
+    assert_eq!(held["unreadable"], 0);
+    let row = &held["turns"][0];
+    assert_eq!(row["id"], "turn");
+    assert_eq!(row["status"], "interrupted");
+    assert_eq!(row["resume"], json!({"allIn":true,"live":true}));
+    assert!(row["answer"].is_null() && row["action"].is_null());
+    let lock = f.lock_turn();
+    let active = f.cli(HISTORY, "", 0)["turns"][0].clone();
+    assert_eq!(active["status"], "running");
+    assert!(active["resume"].is_null());
+    drop(lock);
+    assert_eq!(f.cli(RESUME, "", 0), result);
+    let saved = f.cli(TEXT, "", 0);
+    assert_eq!(saved["turns"][0]["status"], "verified");
+    assert_eq!(saved["turns"][0]["answer"], result["answer"]);
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
 fn history_rejects_dispatch_flags_and_out_of_range_limits() {
     let f = Fixture::new();
     for flags in [
@@ -1192,6 +1219,102 @@ fn recovering_interrupted_mail_commit_does_not_replay_work_or_treat_changed_proo
     assert_eq!(f.cli(&args, "", 0), done);
     assert_eq!(f.read(".spool/capacity.json"), settled);
     assert_eq!(f.calls(), calls);
+}
+
+#[test]
+fn a_verified_reply_waits_for_another_process_to_release_the_mailbox() {
+    deliver_to_busy_mailbox(false);
+}
+
+#[test]
+fn a_damaged_mailbox_fails_delivery_at_once_and_recovers_without_a_new_call() {
+    deliver_to_busy_mailbox(true);
+}
+
+fn deliver_to_busy_mailbox(damaged: bool) {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+    let f = Fixture::new();
+    let init = f.cli(&["team", "init", "--share-all"], "", 0);
+    let mailbox = format!(
+        ".spool/team/{}/state.json",
+        init["pool_sha256"].as_str().unwrap()
+    );
+    f.send("busy", "operator", "primary", None, "A busy mailbox.");
+    let code = r#"for _ in range(1000):
+    if (root/'release').exists():
+        break
+    time.sleep(0.01)
+if mode == 'stop':"#;
+    f.write(
+        "PRIVATE_COMMAND.py",
+        &WORKER.replace("if mode == 'stop':", code),
+    );
+    let wait = |ready: &dyn Fn() -> bool| {
+        for _ in 0..1000 {
+            if ready() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("worker made no progress");
+    };
+    let root = f.dir.path();
+    thread::scope(|s| {
+        let args = ["team", "respond", "--id", "busy", "--live", "--all-in"];
+        let f = &f;
+        let turn = s.spawn(move || f.cli(&args, "", if damaged { 2 } else { 0 }));
+        wait(&|| root.join("primary.input").exists());
+        // Hold every free lock beside the mailbox, as another process would.
+        let mut held = Vec::new();
+        let mut dirs = vec![root.join(".spool/team")];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_none_or(|e| e != "json") {
+                    let file = fs::File::options()
+                        .read(true)
+                        .write(true)
+                        .open(path)
+                        .unwrap();
+                    if file.try_lock().is_ok() {
+                        held.push(file);
+                    }
+                }
+            }
+        }
+        assert!(!held.is_empty());
+        f.write("release", "");
+        wait(&|| {
+            fs::read_dir(root.join(".spool/runs"))
+                .unwrap()
+                .flatten()
+                .any(|run| run.path().join("lead-completion.json").exists())
+        });
+        thread::sleep(Duration::from_millis(500));
+        let saved = fs::read_to_string(root.join(&mailbox)).unwrap();
+        if damaged {
+            f.write(&mailbox, "{");
+        }
+        let start = Instant::now();
+        drop(held);
+        let result = turn.join().unwrap();
+        if damaged {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            f.write(&mailbox, &saved);
+            assert_eq!(f.cli(&["team", "recover"], "", 0)["restored"], 1);
+        } else {
+            assert_eq!(result["status"], "verified");
+        }
+    });
+    let inbox = f.cli(&["team", "inbox", "--agent", "operator"], "", 0);
+    assert_eq!(inbox["total"], 1);
+    assert_eq!(inbox["messages"][0]["reply_to"], "busy");
+    assert_eq!(f.calls().lines().filter(|k| *k == "primary").count(), 1);
 }
 
 #[test]
@@ -1951,6 +2074,43 @@ fn focus_skips_a_small_worker_without_loosening_limits_or_dropping_mail() {
     let input: Value =
         serde_json::from_str(request["files"]["request.json"].as_str().unwrap()).unwrap();
     assert_eq!(input["focus"]["text"], body);
+}
+
+#[test]
+fn focus_waits_for_another_process_to_finish_a_brief_team_edit() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("review", "operator", "leader", None, "Operator request");
+    let request = f.focus("review");
+    let path = format!(
+        ".spool/team/{}/team.lock",
+        request["focus"]["pool_sha256"].as_str().unwrap()
+    );
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(f.dir.path().join(path))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let out = std::thread::scope(|s| {
+        let turn = s.spawn(|| f.cli(LEAD, &request.to_string(), 0));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        drop(lock);
+        turn.join().unwrap()
+    });
+    assert_eq!(out["status"], "verified");
+    assert_eq!(out["focus"], json!({"id":"review","from":"operator"}));
+    assert_eq!(f.calls().lines().filter(|k| *k == "primary").count(), 1);
+}
+
+#[test]
+fn an_unknown_leader_resource_is_named_before_any_call() {
+    let f = Fixture::new();
+    let args = ["lead", "--id", "turn", "--resource", "absent"];
+    let err = f.cli(&args, TURN, 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("unknown leader resource absent"));
+    assert!(f.calls().is_empty());
 }
 
 #[test]

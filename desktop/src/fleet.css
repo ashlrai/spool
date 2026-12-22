@@ -38,6 +38,5 @@
 }
 
 .resourceNames{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 12px;white-space:normal}
-.meters .inlineName,.checkRow b .inlineName,.digest .inlineName{vertical-align:middle}
 .meters .inlineName{gap:10px}
 .meters .spoolBrand{width:17px;height:17px}
