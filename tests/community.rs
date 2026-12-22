@@ -2,6 +2,9 @@
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
+#[cfg(unix)]
+mod support;
+
 const CASES: &str = "examples/community/cases.json";
 const SEEDS: &str = include_str!("../examples/community/cases.json");
 
@@ -575,8 +578,13 @@ fn unreadable_case_file_reports_a_clear_error() {
     let path = root.join("PRIVATE unreadable.json");
     fs::write(&path, "{}").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-    assert_eq!(
-        refusal(root, &["community", "check", "PRIVATE unreadable.json"]),
-        "could not read community case file"
-    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    support::like_anyone(&mut command);
+    let out = command
+        .current_dir(root)
+        .args(["community", "check", "PRIVATE unreadable.json"])
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(reply["error"], "could not read community case file");
 }

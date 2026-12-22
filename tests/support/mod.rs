@@ -1,3 +1,5 @@
+// Each file of tests uses some of these.
+#![allow(dead_code)]
 use std::{fs, path::Path};
 
 /// A running bridge checks for changes to the installed CLI's file identity.
@@ -28,4 +30,28 @@ pub fn install_cli(destination: &Path) {
             }
         }
     }
+}
+
+/// Root reads and writes what is closed to it, and a container often runs as
+/// root. Without that right it is like anyone else.
+#[cfg(unix)]
+pub fn like_anyone(command: &mut std::process::Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        const CAP_DAC_OVERRIDE: libc::c_ulong = 1;
+        const CAP_DAC_READ_SEARCH: libc::c_ulong = 2;
+        // SAFETY: one system call that touches no memory. For anyone but root
+        // it changes nothing.
+        unsafe {
+            command.pre_exec(|| {
+                for right in [CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH] {
+                    libc::prctl(libc::PR_CAPBSET_DROP, right, 0, 0, 0);
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = command;
 }
