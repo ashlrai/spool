@@ -106,6 +106,17 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.decode(body)
 
+    def test_unusable_tokens_hold_as_invalid_auth_and_unknown_errors_stay_generic(self):
+        for code, state in [("token_expired", "invalid_auth"), ("account_inactive", "invalid_auth"),
+                            ("not_authed", "invalid_auth"), ("PRIVATE_ERROR", "service_declined")]:
+            with self.subTest(code=code), patch.object(bus.http.client, "HTTPSConnection") as http:
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps({"ok": False, "error": code}).encode("utf8")
+                with self.assertRaises(bus.Hold) as held:
+                    bus.api(TOKEN, "auth.test", {})
+                self.assertEqual(str(held.exception), state)
+
     def test_missing_or_non_string_message_fields_hold_as_invalid_receipt(self):
         for row in (dict(text=BODY), dict(ts=1700000000, text=BODY)):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):

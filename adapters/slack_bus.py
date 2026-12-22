@@ -101,6 +101,9 @@ def api(token, method, params):
         data = decode(response.read(LIMIT + 1))
         if data.get("ok") is not True:
             code = data.get("error")
+            # Each of these needs a new token, so name the credential as the cause.
+            if code in ("token_expired", "account_inactive", "not_authed"):
+                code = "invalid_auth"
             raise Hold(code if code in ("not_in_channel", "channel_not_found", "missing_scope",
                                         "invalid_auth", "token_revoked", "ratelimited") else "service_declined")
         if method == "conversations.info":
