@@ -521,6 +521,33 @@ fn a_comment_after_an_empty_value_is_not_a_key() {
 }
 
 #[test]
+fn a_stand_in_never_takes_the_place_of_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    keep(home, &["MY_KEY", "--for", "a.dev"], KEY);
+    // A program that saves the key it was given has only the stand-in.
+    let script = r#"printf %s "$MY_KEY" | "$0" vault set MY_KEY --for a.dev"#;
+    let bin = env!("CARGO_BIN_EXE_spool");
+    let out = spool(home, &["vault", "run", "--", "sh", "-c", script, bin])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(text(out).contains("stand-in"));
+    // So does a person who copies from a cleaned file.
+    let out = feed(
+        spool(home, &["vault", "set", "MY_KEY", "--for", "a.dev"]),
+        "kept-in-spool-vault\n",
+    );
+    assert!(!out.status.success());
+    assert!(text(out).contains("stand-in"));
+    assert_eq!(holding(&home.join("config"), KEY), ["MY_KEY"]);
+    let line = format!("XAI_API_KEY=spool-{}\n", "0a".repeat(24));
+    fs::write(home.join(".env"), line).unwrap();
+    let out = good(spool(home, &["vault", "import", ".env"]).output().unwrap());
+    assert_eq!(out["kept"], json!([]));
+}
+
+#[test]
 fn a_key_in_a_comment_is_not_imported() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

@@ -758,6 +758,11 @@ fn usable(value: &str, hosts: &[String]) -> Result<()> {
         "a key for a host must be one line without spaces"
     );
     ensure!(!value.contains('\0'), "expected text");
+    // Either would take the place of the key and never work. See `ticket`.
+    ensure!(
+        value != CLEANED && !(value.starts_with("spool-") && value.len() == 54),
+        "that is Spool's stand-in and not the key, so nothing was kept. Paste the key itself"
+    );
     Ok(())
 }
 
