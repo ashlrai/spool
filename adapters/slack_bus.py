@@ -105,8 +105,11 @@ def api(token, method, params):
             # Each of these needs a new token, so name the credential as the cause.
             if code in ("token_expired", "account_inactive", "not_authed"):
                 code = "invalid_auth"
+            elif code == "ratelimited":
+                # The same state as an HTTP 429.
+                code = "rate_limited"
             raise Hold(code if code in ("not_in_channel", "channel_not_found", "missing_scope",
-                                        "invalid_auth", "token_revoked", "ratelimited") else "service_declined")
+                                        "invalid_auth", "token_revoked", "rate_limited") else "service_declined")
         if method == "conversations.info":
             data["_service_time"] = service_time(response.getheader("Date"))
         return data
