@@ -379,9 +379,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             .follow
             .as_ref()
             .context("missing channel")?;
+        let current = cache
+            .candidate(track)
+            .context("No current candidate, run spool models --refresh and review the result")?;
         ensure!(
-            cache.candidate(track) == Some(expected.as_str()),
-            "Model changed, review the current candidate"
+            current == expected,
+            "Model changed, review the current candidate {current} and pass --expect-model {current}"
         );
     }
     if opts.qualify {

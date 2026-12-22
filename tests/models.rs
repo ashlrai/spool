@@ -349,6 +349,20 @@ fn local_only_refresh_allows_selected_local_worker_with_remote_source() {
 }
 
 #[test]
+fn a_reviewed_model_that_does_not_match_names_the_next_step() {
+    let f = Setup::new();
+    let words = "models --qualify --live --resource worker --expect-model";
+    let missing = f.command(&format!("{words} example-1"), 2).to_string();
+    assert!(missing.contains("spool models --refresh"), "{missing}");
+    f.run("models --refresh");
+    let changed = f.command(&format!("{words} example-0"), 2).to_string();
+    assert!(changed.contains("--expect-model example-1"), "{changed}");
+    assert!(!f.events().contains("call"));
+    let r = f.run(&format!("{words} example-1"));
+    assert_eq!(r["checks"]["worker"]["status"], "verified", "{r}");
+}
+
+#[test]
 fn refresh_recovers_from_a_future_cached_inventory_timestamp() {
     let f = Setup::new();
     let initial = f.run("models --refresh");
