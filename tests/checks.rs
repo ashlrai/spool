@@ -212,7 +212,7 @@ fn a_shared_build_runs_once_and_sees_only_real_changes() {
     assert!(ok, "{said}");
     assert_eq!(said["ran"], 2);
 
-    // A build that no plan has used for a week makes room.
+    // A build that no plan has used for two days makes room.
     let memory = repo.0.path().join("cache/spool/checks");
     let memory = fs::read_dir(memory)
         .unwrap()
@@ -225,12 +225,37 @@ fn a_shared_build_runs_once_and_sees_only_real_changes() {
     fs::write(old.join("0/out/big"), "").unwrap();
     fs::write(old.join("0.lock"), "").unwrap();
     let list = fs::File::create(old.join("0.json")).unwrap();
-    let week = std::time::Duration::from_secs(8 * 86400);
-    list.set_modified(std::time::SystemTime::now() - week)
+    let days = std::time::Duration::from_secs(3 * 86400);
+    list.set_modified(std::time::SystemTime::now() - days)
         .unwrap();
+    // So does one of a repository that is not here any more.
+    let gone = memory.with_file_name("gone");
+    fs::create_dir_all(gone.join("built")).unwrap();
+    fs::rename(&old, gone.join("built/retired")).unwrap();
     assert!(repo.check(&["--all"]).0);
-    assert_eq!(fs::read_dir(&old).unwrap().count(), 0);
+    let left = fs::read_dir(gone.join("built/retired")).unwrap();
+    let left: Vec<_> = left.map(|item| item.unwrap().file_name()).collect();
+    assert_eq!(left, ["0.lock"]);
     assert!(memory.join("built/b/0/out/built").exists());
+
+    // A build tool adds files and rarely takes any away. Grown to several
+    // times its first size, a build starts again from nothing.
+    let built = memory.join("built/b/0");
+    let first: u64 = fs::read_to_string(memory.join("built/b/0.size"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(first > 0 && first < 10_000, "{first}");
+    repo.write("y.test", "test -s out/built\n");
+    let left_over = |bytes: u64| {
+        let file = fs::File::create(built.join("out/left-over")).unwrap();
+        file.set_len(bytes).unwrap();
+        assert!(repo.check(&["--all"]).0);
+        built.join("out/left-over").exists()
+    };
+    assert!(left_over(2 << 30));
+    assert!(!left_over(4 << 30));
 }
 
 #[test]
