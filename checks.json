@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "tools": [["rustc", "--version"], ["python3", "--version"], ["node", "--version"]],
+  "tools": [["rustc", "--version"], ["cargo", "fmt", "--version"], ["cargo", "clippy", "--version"], ["python3", "--version"], ["node", "--experimental-strip-types", "--version"], ["npm", "--version"]],
   "groups": [
     {
       "id": "style",
@@ -124,7 +124,7 @@
       "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
       "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
       "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
-      "env": ["SPOOL_TEST_CHROME"],
+      "env": ["SPOOL_TEST_CHROME", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"],
       "cores": 2
     },
     {
@@ -132,7 +132,8 @@
       "run": ["sh", "-c", "cd desktop && npx tsc --noEmit"],
       "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
       "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
-      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"]
+      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
+      "env": ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"]
     },
     {
       "id": "bridge",
@@ -140,6 +141,7 @@
       "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
       "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
       "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
+      "env": ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"],
       "cores": 2
     },
     {
@@ -149,6 +151,7 @@
       "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
       "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
       "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
+      "env": ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"],
       "cores": 4
     }
   ]

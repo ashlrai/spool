@@ -706,6 +706,55 @@ impl Task<'_, '_> {
     }
 }
 
+/// Is there a program of this name? One with a folder in it may be built first.
+fn found(program: &str) -> bool {
+    let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+    program.contains('/')
+        || std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path)
+                .any(|d| d.join(program).is_file() || d.join(&name).is_file())
+        })
+}
+
+/// What to say about a command that does not work here.
+fn lacks(tool: &[String]) -> String {
+    let there = found(&tool[0]);
+    let words: Vec<_> = tool.iter().map(String::as_str).collect();
+    let words = if there { &words[..] } else { &words[..1] };
+    let what = if there {
+        format!("`{}` does not work here.", words.join(" "))
+    } else {
+        format!("{} is missing.", tool[0])
+    };
+    match install(words) {
+        Some(how) => format!("{what} Install it with: {how}"),
+        None => what,
+    }
+}
+
+/// How to get what a new computer often lacks. Only shown, never run.
+fn install(tool: &[&str]) -> Option<&'static str> {
+    let (mac, windows) = (cfg!(target_os = "macos"), cfg!(windows));
+    // Other Linux systems have other names for these.
+    let apt = !mac && !windows && found("apt-get");
+    Some(match tool {
+        ["cargo", "clippy", ..] => "rustup component add clippy",
+        ["cargo", "fmt", ..] => "rustup component add rustfmt",
+        ["cargo" | "rustc", ..] if windows => "winget install Rustlang.Rustup",
+        ["cargo" | "rustc", ..] => "curl -sSf https://sh.rustup.rs | sh",
+        ["node" | "npm" | "npx", ..] if mac => "brew install node",
+        ["node" | "npm" | "npx", ..] if windows => "winget install OpenJS.NodeJS.LTS",
+        // Its own packages are too old in Ubuntu 24.04 and Debian 12.
+        ["node" | "npm" | "npx", ..] if apt => {
+            "curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs"
+        }
+        ["python3", ..] if mac => "brew install python",
+        ["python3", ..] if apt => "sudo apt-get install -y python3",
+        ["python", ..] if windows => "winget install Python.Python.3.13",
+        _ => return None,
+    })
+}
+
 #[derive(Default)]
 struct Board<'a, 'b> {
     open: Vec<Task<'a, 'b>>,
@@ -755,12 +804,22 @@ pub(crate) fn run_all(
             && (only.is_empty() || only.iter().any(|id| of(id, g)))
             && !except.contains(&g.id)
     });
-    let mut tools = vec![];
+    let (mut tools, mut missing) = (vec![], BTreeSet::new());
     for tool in &plan.tools {
-        let out = transport::invoke(tool, &source.repo, &[], 30_000, 1 << 16, &[])?;
-        ensure!(out.success, "cannot run {}", tool.join(" "));
-        tools.push(String::from_utf8_lossy(&out.stdout).into_owned());
+        match transport::invoke(tool, &source.repo, &[], 30_000, 1 << 16, &[]) {
+            Ok(out) if out.success => {
+                tools.push(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
+            _ => _ = missing.insert(lacks(tool)),
+        }
     }
+    if !choice.list {
+        let runs = plan.groups.iter().flat_map(|g| [&g.first, &g.run]);
+        let programs = runs.filter_map(|r| r.first()).filter(|p| !found(p));
+        missing.extend(programs.map(|p| lacks(std::slice::from_ref(p))));
+    }
+    // All of them at once, before anything is built.
+    ensure!(missing.is_empty(), "{}", Vec::from_iter(missing).join("\n"));
     let room = Room {
         source,
         memory,

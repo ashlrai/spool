@@ -22,6 +22,16 @@ fn spool(home: &Path, args: &[&str]) -> Command {
         .args(args)
         .current_dir(home)
         .env("XDG_CONFIG_HOME", home.join("config"));
+    // Root can write in a folder that is closed to its owner, and a container
+    // often runs as root. Without that right, it is like anyone else.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        const CAP_DAC_OVERRIDE: libc::c_ulong = 1;
+        command.pre_exec(|| {
+            libc::prctl(libc::PR_CAPBSET_DROP, CAP_DAC_OVERRIDE, 0, 0, 0);
+            Ok(())
+        });
+    }
     command
 }
 

@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test'
 
 export default defineConfig({
   testDir: './tests',
+  globalSetup: './tests/browser.ts',
   forbidOnly: !!process.env.CI,
   timeout: 60_000,
   expect: {timeout: 12_000},

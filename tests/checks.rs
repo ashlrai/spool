@@ -2,7 +2,7 @@
 //! those very files. It never touches the repository it reads.
 #![cfg(unix)]
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 struct Repo(tempfile::TempDir);
 
@@ -290,4 +290,54 @@ fn a_second_try_finds_the_build_it_shares() {
     let (ok, said) = repo.check(&[]);
     assert!(ok, "{said}");
     assert_eq!(said["unsteady"], json!([{"id":"b/x","end":"yes"}]));
+}
+
+#[test]
+fn a_new_computer_hears_what_is_missing_before_anything_runs() {
+    let groups = json!([
+        {"id":"made","run":["sh","-c","touch ../../ran"],"needs":["a"]},
+        {"id":"lint","run":["cargo","clippy"],"needs":["a"]},
+        {"id":"ours","run":["./tool"],"needs":["a"]},
+        {"id":"other","run":["no-such-tool"],"needs":["a"]}
+    ]);
+    let repo = Repo::new(groups, &[("a", "")]);
+    let mut plan: Value =
+        serde_json::from_slice(&fs::read(repo.root().join("checks.json")).unwrap()).unwrap();
+    plan["tools"] = json!([
+        ["cargo", "clippy", "--version"],
+        ["node", "--new", "--version"]
+    ]);
+    repo.write("checks.json", &plan.to_string());
+    // Only these are on the path. This Node is too old for the option.
+    let bin = repo.0.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let real = |name: &str| {
+        let path = std::env::var_os("PATH").unwrap();
+        let mut dirs = std::env::split_paths(&path);
+        dirs.find(|d| d.join(name).is_file()).unwrap().join(name)
+    };
+    for name in ["git", "sh"] {
+        std::os::unix::fs::symlink(real(name), bin.join(name)).unwrap();
+    }
+    fs::write(bin.join("node"), "#!/bin/sh\nexit 9\n").unwrap();
+    fs::set_permissions(bin.join("node"), PermissionsExt::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .arg("check")
+        .current_dir(repo.root())
+        .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8(out.stderr).unwrap();
+    for part in [
+        "cargo is missing. Install it with: curl",
+        "`node --new --version` does not work here.",
+        "no-such-tool is missing.",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    assert!(!said.contains("./tool") && !said.contains("git"), "{said}");
+    assert_eq!(said.matches("cargo is missing").count(), 1, "{said}");
+    assert!(!repo.0.path().join("ran").exists());
 }
