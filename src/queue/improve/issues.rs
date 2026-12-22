@@ -329,7 +329,7 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
             (_, Some(state), _) if state.open() => "It is being worked on.".into(),
             // Others were faster. That says nothing against the issue.
             (_, Some(state), _) if state != State::Overtaken => {
-                "No change for it landed. Edit it to try again.".into()
+                "No change for it landed. Edit it, then set the label again.".into()
             }
             _ if found.text.len() > longest => {
                 format!("It is longer than {longest} bytes. Split it up.")

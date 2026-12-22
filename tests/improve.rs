@@ -1628,7 +1628,7 @@ fn a_refused_issue_is_left_alone_until_its_text_changes() {
     let f = with_issues(&[asked.clone()]);
     f.verdict("refuse", REASON);
     assert_eq!(f.round()["refusals"][0]["issue"], 12);
-    let left = "No change for it landed. Edit it to try again.";
+    let left = "No change for it landed. Edit it, then set the label again.";
     assert_eq!(f.waits(12), left);
     // Closed, opened again and labeled again, it is still the same text. That
     // is known for longer than the change is in the log.
@@ -1646,8 +1646,14 @@ fn a_refused_issue_is_left_alone_until_its_text_changes() {
     assert_eq!(f.still_open(), [12]);
     assert!(!f.root().join("request").exists());
 
+    // An edit alone is not enough, so the message names both steps.
     asked["bodyText"] = json!("It should give zero.");
-    asked["lastEditedAt"] = json!("2026-01-01T12:30:00Z");
+    asked["lastEditedAt"] = json!("2026-01-01T13:30:00Z");
+    f.issues(&[asked.clone()]);
+    f.pass();
+    let told = "Edited after the label was set. Set it again.";
+    assert_eq!(f.waits(12), told);
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T14:00:00Z");
     f.issues(&[asked]);
     f.turns(3);
     assert_eq!(f.asked_for("It should give zero."), 1);
