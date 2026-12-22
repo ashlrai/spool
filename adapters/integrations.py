@@ -244,11 +244,12 @@ def python_sdks():
         site.getusersitepackages(),
     }
     return sdks(
-        label
+        PYTHON[name]
         for root in roots
         if root and os.path.isabs(root)
-        for package, label in PYTHON.items()
-        if any(path.is_dir() for path in Path(root).glob(package + "-[0-9]*.dist-info"))
+        for path in Path(root).glob("*-[0-9]*.dist-info")
+        for name, _, version in [os.path.normcase(path.name).partition("-")]
+        if name in PYTHON and "0" <= version[:1] <= "9" and path.is_dir()
     )
 
 
