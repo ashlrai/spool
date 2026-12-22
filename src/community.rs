@@ -479,6 +479,22 @@ fn demo(selected: Option<String>) -> Result<Packet> {
     Packet::checked(c, values)
 }
 
+fn check_out(out: &Option<PathBuf>) -> Result<()> {
+    if let Some(path) = out {
+        match path.symlink_metadata() {
+            Ok(_) => bail!(OUTPUT_EXISTS),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => bail!(OUTPUT_FAILED),
+        }
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        ensure!(dir.is_dir(), OUTPUT_FAILED);
+    }
+    Ok(())
+}
+
 pub fn run(command: Command, pool: &Path) -> Result<Value> {
     match command {
         Command::List { table } => list(table),
@@ -488,13 +504,7 @@ pub fn run(command: Command, pool: &Path) -> Result<Value> {
         }
         Command::Demo { challenge, out } => {
             // Skip the offline worker on a retry. The final persist still guards against races.
-            if let Some(path) = &out {
-                match path.symlink_metadata() {
-                    Ok(_) => bail!(OUTPUT_EXISTS),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(_) => bail!(OUTPUT_FAILED),
-                }
-            }
+            check_out(&out)?;
             demo(challenge)?.emit(Output { patch: false, out })
         }
         Command::Prepare {
@@ -515,12 +525,18 @@ pub fn run(command: Command, pool: &Path) -> Result<Value> {
                 "budget":budget,"resources":task.mission.allow_resources,"goal":task.mission.goal
             }))
         }
-        Command::Check { file, output } => Packet::inspect(&file)?.emit(output),
+        Command::Check { file, output } => {
+            check_out(&output.out)?;
+            Packet::inspect(&file)?.emit(output)
+        }
         Command::Export {
             job,
             mission,
             output,
-        } => export(job, pool, mission)?.emit(output),
+        } => {
+            check_out(&output.out)?;
+            export(job, pool, mission)?.emit(output)
+        }
         Command::Verify {
             challenge: id,
             contract,

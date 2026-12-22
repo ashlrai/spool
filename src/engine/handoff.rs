@@ -14,6 +14,17 @@ pub(super) fn writer_rejected(rec: &Record, key: &str, step: u8) -> bool {
     })
 }
 
+// The mission and pool are pinned, so a route the plan did not exclude can
+// only lose its authority when a resume omits a permission.
+fn was_planned(rec: &Record, name: &str) -> bool {
+    rec.events.iter().any(|e| {
+        e["event"] == "plan"
+            && e["detail"]["excluded"]
+                .as_object()
+                .is_some_and(|excluded| !excluded.contains_key(name))
+    })
+}
+
 fn saved_writer(rec: &Record, step: u8) -> Result<Option<(&str, &Reply)>> {
     let prefix = format!("{step}-writer-");
     let mut saved = rec
@@ -361,7 +372,15 @@ impl Engine<'_> {
                 if flexible {
                     // Direct resume may be missing a previously granted API
                     // permission. Its absence is not evidence of context failure.
-                    if name == &rec.action && team_fits(rec, key) {
+                    let planned = name == &rec.action || was_planned(rec, name);
+                    let fits = if action.readers.is_empty() {
+                        self.successor_request(key, &briefs, &feedback, Extra::default())
+                            .is_ok()
+                    } else {
+                        team_fits(rec, key)
+                    };
+                    if planned && fits {
+                        cheapest = cheapest.min(cost(key));
                         pending.push(vec![key]);
                     }
                     continue;

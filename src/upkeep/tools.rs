@@ -51,6 +51,18 @@ pub fn version(s: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() || b".+-".contains(&c))
 }
 
+/// Compares release numbers alone. Versions it cannot order are not newer.
+fn newer(a: &str, b: &str) -> bool {
+    let parts = |s: &str| -> Option<Vec<u64>> {
+        s.split(['-', '+'])
+            .next()?
+            .split('.')
+            .map(|n| n.parse().ok())
+            .collect()
+    };
+    parts(b).is_some_and(|b| parts(a).is_some_and(|a| a > b))
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Tool {
@@ -303,11 +315,15 @@ pub fn apply(
             "invalid update history"
         );
         if matches!(last.status.as_str(), "started" | "failed" | "unknown") {
-            // Only fresh evidence that the exact target is already installed
-            // can clear an interrupted write without operator intervention.
+            // Only fresh evidence that the exact target or a newer version is
+            // installed and current can clear an interrupted write.
             let report = check(state, pool, host, &tools)?;
             let row = &report.tools[tool];
-            if row.current.as_deref() != Some(&last.to) || row.state != "current" {
+            let installed = row
+                .current
+                .as_deref()
+                .is_some_and(|v| v == last.to || newer(v, &last.to));
+            if !installed || row.state != "current" {
                 return Ok(
                     json!({"status":"held","host":host,"tool":tool,"attempt":last,"result":row}),
                 );

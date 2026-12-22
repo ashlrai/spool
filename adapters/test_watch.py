@@ -244,6 +244,22 @@ class WatchTests(unittest.TestCase):
             ["inspect_failed", "add_failed", "queued"],
         )
 
+    def test_closed_output_exits_cleanly_and_keeps_the_job(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-S", *self.command("--once")],
+                stdout=writer,
+                stderr=subprocess.PIPE,
+                timeout=8,
+                env={"WATCH_SECRET": "PRIVATE"},
+            )
+        finally:
+            os.close(writer)
+        self.assertEqual((result.returncode, result.stderr), (141, b""))
+        self.assertEqual([e["event"] for e in self.once()], ["duplicate"])
+
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
         self.source.symlink_to(self.guard)

@@ -95,7 +95,7 @@ fn inputs(mission_path: &Path, expected: &str) -> Result<(Mission, Map<String>)>
     let verifier = mission.verifier(base)?;
     ensure!(
         hash(&(&mission, &before, &verifier))? == expected,
-        "mission, inputs or verifier changed"
+        "mission, inputs or verifier changed; restore them or run again with a new --id"
     );
     Ok((mission, before))
 }

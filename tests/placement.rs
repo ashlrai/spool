@@ -3,7 +3,12 @@
 mod worker;
 
 use serde_json::{Value, json};
-use std::{fs, process::Command};
+use std::{
+    fs,
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
 
 const WORKER: &str = r#"
 import json, sys
@@ -12,7 +17,7 @@ root, name = Path(__file__).parent, sys.argv[1]
 job = json.load(sys.stdin)['goal']
 with (root/'calls').open('a') as log:
     log.write(job + '=' + name + '\n')
-bad = name == 'b' and job.startswith('train')
+bad = name == 'b' and job.startswith('train') or (root/'bad').exists()
 print(json.dumps(dict(brief='edit', edits={'code':'wrong' if bad else 'fixed'})))
 "#;
 
@@ -107,6 +112,22 @@ fn a_peer_with_many_aliases_of_one_account_still_counts() {
     let mut f = Fleet::new();
     for i in 0..8 {
         let alias = format!("z{i}");
+        f.pool["resources"][&alias] = f.pool["resources"]["a"].clone();
+        f.pool["actions"][&alias] = json!({"writer":alias});
+    }
+    f.add("flex", &[]);
+    f.submit("narrow", json!({"requires":["special"]}));
+    let report = f.drain();
+    assert_eq!(report["jobs"][0]["writer"], "b");
+    assert_eq!(report["counts"], json!({"verified":2}));
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1}));
+}
+
+#[test]
+fn many_aliases_of_one_account_do_not_hide_another_first_writer() {
+    let mut f = Fleet::new();
+    for i in 0..8 {
+        let alias = format!("a{i}");
         f.pool["resources"][&alias] = f.pool["resources"]["a"].clone();
         f.pool["actions"][&alias] = json!({"writer":alias});
     }
@@ -248,6 +269,25 @@ fn forecast_uses_only_comparable_checked_runs_and_is_read_only() {
     assert_eq!(f.cli(&args)["forecast"]["actions"]["a"]["tasks"], 0);
 }
 
+#[test]
+fn a_later_failure_does_not_hide_a_verified_duration() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    for job in ["one", "two", "three"] {
+        f.add(job, &["a"]);
+    }
+    assert_eq!(f.drain()["counts"], json!({"verified":3}));
+    fs::write(f.dir.path().join("bad"), "").unwrap();
+    f.submit("again", json!({"goal":"one","allow_resources":["a"]}));
+    f.drain();
+    assert_eq!(f.cli(&["queue", "status", "again"])["status"], "failed");
+    let plan = f.cli(&["plan", "m.json", "--forecast", "--all-in", "--live"]);
+    let action = &plan["forecast"]["actions"]["a"];
+    assert_eq!(action["tasks"], 3);
+    assert_eq!(action["verified"], 3);
+    assert!(action["verified_p90_seconds"].as_u64().unwrap() >= 1);
+}
+
 fn wave() -> Fleet {
     let mut f = Fleet::new();
     for key in ["c", "d"] {
@@ -342,6 +382,54 @@ fn earlier_peers_take_precedence_when_the_whole_wave_cannot_fit() {
     assert_eq!(report["jobs"][2]["writer"], "b");
     assert_eq!(report["jobs"][3]["status"], "blocked");
     assert_eq!(report["units"], 3);
+}
+
+#[test]
+fn a_pool_edit_ends_an_idle_shift() {
+    let mut f = Fleet::new();
+    let root = f.dir.path().to_path_buf();
+    fs::write(root.join("pool.json"), f.pool.to_string()).unwrap();
+    let mut shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&root)
+        .args(["queue", "work", "--all-in", "--for-seconds", "20"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The shift has read its pool once it owns the queue.
+    while !root.join(".spool/queue/worker.lock").exists() {
+        assert!(shift.try_wait().unwrap().is_none(), "shift ended early");
+        thread::sleep(Duration::from_millis(20));
+    }
+    f.pool["groups"]["a"]["limit"] = json!(2);
+    f.add("late", &[]);
+    let out = shift.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        format!("{out:?}").contains("pool changed, restart the queue"),
+        "{out:?}"
+    );
+    assert!(!root.join("calls").exists());
+}
+
+#[test]
+fn a_damaged_job_does_not_hide_the_peer_behind_it() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
+    f.pool["groups"]["b"]["expires_at"] = json!(4_102_445_100_u64);
+    f.add("flex", &[]);
+    f.add("broken", &["a"]);
+    f.add("narrow", &["a"]);
+    let frozen = f.dir.path().join(".spool/queue/jobs/broken/mission.json");
+    fs::remove_file(frozen).unwrap();
+    let report = f.drain();
+    assert_eq!(report["units"], 2);
+    assert_eq!(f.cli(&["queue", "status", "broken"])["status"], "held");
+    for (id, writer) in [("flex", "b"), ("narrow", "a")] {
+        let job = f.cli(&["queue", "status", id]);
+        assert_eq!(job["status"], "verified", "{id}");
+        assert_eq!(job["writer"], writer, "{id}");
+    }
 }
 
 #[test]

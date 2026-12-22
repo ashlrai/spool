@@ -352,7 +352,7 @@ impl News {
         let mine = used(pool);
         let mut findings: Vec<_> = self.findings.iter().filter(|f| !f.dismissed).collect();
         findings.sort_by_key(|f| std::cmp::Reverse(f.found_at));
-        json!({
+        let mut view = json!({
             "version":1, "checked_at":self.checked_at,
             "sources":SOURCES.iter().map(|s| {
                 let feed = self.sources.get(s.id);
@@ -372,7 +372,22 @@ impl News {
                 row["name"] = json!(known(&f.source).map(|s| s.name));
                 row
             }).collect::<Vec<_>>(),
-        })
+        });
+        // This worker's command doesn't say which program serves its model.
+        let unnamed: Vec<_> = pool
+            .resources
+            .iter()
+            .filter(|(_, r)| !r.disabled)
+            .filter(|(_, r)| r.command.iter().any(|a| a == "openai-compatible"))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        if !unnamed.is_empty() {
+            view["note"] = json!(format!(
+                "{} can't name its model server. Use --source to follow it, such as lm-studio",
+                unnamed.join(", ")
+            ));
+        }
+        view
     }
 }
 
@@ -485,14 +500,28 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         (1..=16).contains(&by.len()) && by.iter().collect::<BTreeSet<_>>().len() == by.len(),
         "choose 1–16 distinct workers"
     );
+    let solo: BTreeSet<_> = pool
+        .actions
+        .values()
+        .filter(|a| a.readers.is_empty())
+        .map(|a| a.writer.as_str())
+        .collect();
+    let ready: Vec<_> = solo
+        .iter()
+        .filter(|id| !pool.resources[**id].disabled)
+        .copied()
+        .collect();
+    let choices = if ready.is_empty() {
+        String::new()
+    } else {
+        format!(", choose from {}", ready.join(", "))
+    };
     let mut units = 0u32;
     let mut largest = 0;
     for id in by {
         ensure!(
-            pool.actions
-                .values()
-                .any(|a| a.writer == *id && a.readers.is_empty()),
-            "no solo action for {id}"
+            solo.contains(id.as_str()),
+            "no solo action for {id}{choices}"
         );
         units = units.saturating_add(pool.resources[id].units);
         largest = largest.max(pool.resources[id].units);

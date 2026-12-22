@@ -692,6 +692,21 @@ fn reset_needs_fresh_grok_evidence_and_grant_before_automatic_placement() {
 }
 
 #[test]
+fn access_pool_pins_require_a_permission_request() {
+    let f = Reader::new();
+    let pin = "0".repeat(64);
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access", "--expect-pool", pin.as_str()])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let wrong: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(wrong["help"], "spool browser access --help");
+}
+
+#[test]
 fn grok_review_is_offline_and_pins_a_private_mapping_and_the_pool() {
     let r = Reader::new();
     let path = r.root.join("profile.json");
@@ -716,6 +731,31 @@ fn grok_review_is_offline_and_pins_a_private_mapping_and_the_pool() {
     assert_ne!(r.cli(&review, 0)["binding_sha256"], pin);
     std::os::unix::fs::symlink(&path, r.root.join("browser.json")).unwrap();
     r.cli(&["browser", "grok"], 2);
+    assert!(!r.root.join(".spool").exists());
+}
+
+#[test]
+fn grok_review_names_a_missing_profile() {
+    let r = Reader::new();
+    let spool = Path::new(env!("CARGO_BIN_EXE_spool"));
+    let error = |profile: &str| {
+        let out = r
+            .command(spool)
+            .args(["browser", "grok", "--profile", profile])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+        body["error"].as_str().unwrap().to_owned()
+    };
+    let path = r.root.join("profile.json");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(error("profile.json").contains("mode 600"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let missing = error("missing.json");
+    assert!(missing.contains("missing.json"), "{missing}");
+    assert!(!missing.contains("mode 600"));
     assert!(!r.root.join(".spool").exists());
 }
 

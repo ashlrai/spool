@@ -198,6 +198,9 @@ pub fn require<'a>(
 }
 
 pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Value> {
+    // A damaged ledger must fail before any probe is spent. Load it again
+    // afterwards to include reservations made while the probes ran.
+    Ledger::load(state)?;
     let reports = inspect(pool, permissions, pool.resources.keys());
     let ledger = Ledger::load(state)?;
     let mut report = diagnose(pool, permissions, &reports, &ledger, now())?;

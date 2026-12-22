@@ -108,16 +108,22 @@ impl Template {
         mission.root = base.join(&mission.root).canonicalize()?;
         let files = mission.snapshot(base)?;
         ensure!(
-            !mission.verify_hints.is_empty()
-                && mission.writable.iter().collect::<BTreeSet<_>>().len() == mission.writable.len(),
-            "discovery requires approved verifier hints and distinct writable files"
+            !mission.verify_hints.is_empty(),
+            "discovery mission {} requires approved verifier hints",
+            source.display()
+        );
+        ensure!(
+            mission.writable.iter().collect::<BTreeSet<_>>().len() == mission.writable.len(),
+            "discovery mission {} requires distinct writable files",
+            source.display()
         );
         let verifier = mission.verifier(base)?;
         for cmd in std::iter::once(&mission.verify).chain(mission.guards.iter().map(|g| &g.verify))
         {
             ensure!(
                 !matches!(cmd[0].as_str(), "{file}" | "{original}"),
-                "fixed verifier executable required"
+                "discovery mission {} requires a fixed verifier executable",
+                source.display()
             );
         }
         Ok(Self {
@@ -237,7 +243,11 @@ impl Campaign {
         let mut seen = BTreeSet::new();
         for (index, path) in paths.iter().enumerate() {
             let source = base.join(path).canonicalize()?;
-            ensure!(seen.insert(source.clone()), "duplicate discovery mission");
+            ensure!(
+                seen.insert(source.clone()),
+                "duplicate discovery mission {}",
+                source.display()
+            );
             let t = Template::load(source)?;
             let writes: Vec<_> = t
                 .mission
@@ -255,9 +265,16 @@ impl Campaign {
             }
             templates.push(t);
         }
+        let least = templates
+            .iter()
+            .map(|t| t.mission.budget)
+            .min()
+            .context("missing discovery mission")?;
         ensure!(
-            templates.iter().any(|t| t.mission.budget <= profile.budget),
-            "discovery needs at least one mission budget"
+            least <= profile.budget,
+            "discovery profile {} has budget {} but its cheapest mission needs {least}; raise the profile budget to at least {least}",
+            path.display(),
+            profile.budget
         );
         let pool_sha256 = hash(pool)?;
         // Pin authority, not live source bytes. Keep the original v1 tuple

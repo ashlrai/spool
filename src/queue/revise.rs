@@ -40,11 +40,12 @@ impl Revision {
 pub(super) fn reason(rec: &Record) -> Option<&'static str> {
     let mut calls = rec.events.iter().rev();
     let writer = calls.find(|e| e["event"] == "dispatch" && e["detail"]["role"] == "writer")?;
-    if !writer["detail"]["earlier_patch"].as_bool()? {
-        return Some("earlier_patch_did_not_fit");
-    }
+    let fits = writer["detail"]["earlier_patch"].as_bool()?;
     // The checks did not run, so they did not fail either.
-    (rec.events.last()?["detail"]["changed"] == false).then_some("no_new_change")
+    if rec.events.last()?["detail"]["changed"] == false {
+        return Some("no_new_change");
+    }
+    (!fits).then_some("earlier_patch_did_not_fit")
 }
 
 impl Queue<'_> {

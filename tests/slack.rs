@@ -242,6 +242,19 @@ fn idle_maintenance_and_external_submission_are_mutually_exclusive() {
 }
 
 #[test]
+fn missing_local_state_is_an_invalid_path() {
+    let f = Fixture::setup();
+    fs::rename(
+        f.root.path().join(".spool"),
+        f.root.path().join("state-away"),
+    )
+    .unwrap();
+    let mut cmd = f.slack(&f.post());
+    cmd.env(TOKEN, FAKE);
+    assert_eq!(receipt(cmd, 1), hold("invalid_paths"));
+}
+
+#[test]
 fn an_explicit_worker_environment_cannot_receive_slack_authorization() {
     let f = Fixture::setup();
     let mut cmd = f.command("doctor --live");

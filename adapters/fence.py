@@ -131,7 +131,8 @@ def main():
     if reason:
         print(reason, file=sys.stderr)
         sys.exit(69)
-    argv = (on_mac if mac else on_linux)([os.path.realpath(folder) for folder in args.write], args.program)
+    # An outer folder goes first. After one inside it, it would undo the rules of that one.
+    argv = (on_mac if mac else on_linux)(sorted(map(os.path.realpath, args.write)), args.program)
     os.execv(argv[0], argv)
 
 

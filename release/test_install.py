@@ -83,6 +83,7 @@ class UpdateTests(unittest.TestCase):
         self.bad_subject = False
         self.release("v1.0.0")
         self.run_command = updater.execute
+        self.download = updater.fetch
         self.enterContext(patch.object(updater, "api", side_effect=self.api))
         self.enterContext(patch.object(updater, "fetch", side_effect=self.fetch))
         self.enterContext(patch.object(updater, "execute", side_effect=self.execute))
@@ -1240,6 +1241,29 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Stop, "attestation_failed"):
                 self.app().run("stage", None)
         self.assertIsNone(self.app().run("status", None)["staged"])
+
+    def test_a_trickling_download_stops_at_its_deadline(self):
+        clock = 0
+
+        class Trickle(io.RawIOBase):
+            def readable(self):
+                return True
+
+            def readinto(self, buffer):
+                nonlocal clock
+                clock += 19  # Just under the socket timeout.
+                buffer[:1] = b"x"
+                return 1
+
+        class Reply(io.BufferedReader):
+            status = 200
+
+        with patch.object(updater, "build_opener") as opener, \
+             patch.object(updater.time, "monotonic", side_effect=lambda: clock):
+            opener.return_value.open.return_value = Reply(Trickle())
+            with self.assertRaisesRegex(updater.Stop, "download_limit"):
+                self.download("https://github.com/example", updater.MIB)
+        self.assertLess(clock, 120)
 
     def test_non_https_and_unknown_redirects_are_rejected(self):
         for url in ("http://github.com/example", "https://other.invalid/a", "https://github.com@other.invalid/a"):

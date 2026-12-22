@@ -121,7 +121,7 @@ fn typo(name: &str, typed: &str) -> bool {
         let at = left.find(*letter);
         at.map(|at| left.remove(at)).is_none()
     });
-    extra.count() + left.len() <= 2
+    extra.count().max(left.len()) <= 2
 }
 
 /// What is wrong, the closest thing that is right, and an example that works.

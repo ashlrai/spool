@@ -103,7 +103,8 @@ fn head_options<'a>(
     let billing = |a: &Action| &pool.groups[&pool.resources[&a.writer].group].billing;
     let deadline = choice.pace.as_ref().and_then(|p| p.spend_by);
     let price = selected.units(pool);
-    let mut seen = BTreeSet::from([&selected.writer]);
+    // Aliases with equal costs are one choice and must not crowd out others.
+    let mut seen = BTreeSet::from([pace::costs(pool, ledger, at, selected)]);
     let default = pool
         .actions
         .get_key_value(&choice.action)
@@ -117,7 +118,7 @@ fn head_options<'a>(
             || billing(a) != billing(selected)
             || a.units(pool) > price
             || a.attempts(engine.mission) != selected.attempts(engine.mission)
-            || !seen.insert(&a.writer)
+            || !seen.insert(pace::costs(pool, ledger, at, a))
         {
             continue;
         }
@@ -168,7 +169,18 @@ impl Lookahead<'_> {
         if heads.len() < 2 {
             return Ok(());
         }
-        let first = candidates(queue, &self.entries[0], pool, engine.permissions, ledger);
+        // A damaged job is held at its turn, so the one behind it is next.
+        let damaged = self
+            .entries
+            .iter()
+            .take(LOOKAHEAD)
+            .take_while(|peer| Task::load(queue, (*peer).clone()).is_err())
+            .count();
+        let entries = &self.entries[damaged..self.entries.len().min(LOOKAHEAD)];
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let first = candidates(queue, &entries[0], pool, engine.permissions, ledger);
         // A later deadline can serve the flexible head only if the very
         // next job can consume exactly the earlier account AND model
         // allowances now. A shared account alone does not prove that.
@@ -211,7 +223,7 @@ impl Lookahead<'_> {
         let mut examined = 0;
         let mut limited = false;
         let peers = std::iter::once(first).chain(
-            self.entries
+            entries
                 .iter()
                 .skip(1)
                 .take(LOOKAHEAD - 1)

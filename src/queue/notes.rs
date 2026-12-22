@@ -151,8 +151,12 @@ impl Queue<'_> {
         // between the status check and the write.
         let lock = self.edit()?;
         let entry = self.get(id)?;
+        let mut notes = self.notes(id)?;
+        // A repeated click or retried command must not send the text twice. Its
+        // first answer can be lost, so confirm it even after the job finished.
+        let duplicate = notes.last().is_some_and(|note| note.text == text);
         ensure!(
-            self.accepts_notes(&entry)?,
+            duplicate || self.accepts_notes(&entry)?,
             "this job will not call another agent, so no agent would read a note"
         );
         // The hosted runner accepts one exact public request. Any extra text
@@ -162,9 +166,6 @@ impl Queue<'_> {
             mission.family != "community-pace",
             "community cases run one fixed public request, so they cannot take notes"
         );
-        let mut notes = self.notes(id)?;
-        // A repeated click or retried command must not send the text twice.
-        let duplicate = notes.last().is_some_and(|note| note.text == text);
         if !duplicate {
             ensure!(
                 notes.len() < MAX_NOTES,

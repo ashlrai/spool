@@ -715,6 +715,21 @@ fn an_unreadable_idea_does_not_stop_the_other_ideas() {
 }
 
 #[test]
+fn an_idea_for_an_unknown_area_is_dropped_with_a_word() {
+    let f = Factory::new();
+    // Before the first run nobody knows the areas yet.
+    f.json(&["improve", "idea", "nowhere", "Skip rows that are None."]);
+    let said = || {
+        let out = f.run(&["improve", "run", "improve.json"]);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{err}");
+        err.lines().filter(|l| l.contains("nowhere")).count()
+    };
+    assert_eq!(said(), 1);
+    assert_eq!(said(), 0);
+}
+
+#[test]
 fn a_program_that_could_judge_itself_is_refused() {
     let f = Factory::new();
     let mut pool: Value =
@@ -1081,6 +1096,47 @@ fn a_service_that_only_comments_holds_nothing_up() {
     let ci = json!([{"name":"Linux","conclusion":"SUCCESS"},{"name":"A reviewer","conclusion":""}]);
     fs::write(f.root().join("ci"), ci.to_string()).unwrap();
     f.round();
+    f.pass();
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_project_with_workflows_waits_longer_for_checks_to_start() {
+    let age = |f: &Factory, seconds: u64| {
+        let progress = f.root().join(".spool/improve/main/progress.json");
+        let mut old: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
+        let sent = old["delivery"]["at"].as_u64().unwrap();
+        old["delivery"]["at"] = json!(sent - seconds);
+        fs::write(&progress, old.to_string()).unwrap();
+    };
+
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    fs::write(f.root().join("ci"), "[]").unwrap();
+    f.round();
+    age(&f, 120);
+    f.pass();
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+
+    let f = on_github();
+    let workflows = f.root().join("app/.github/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    fs::write(workflows.join("ci.yml"), "name: CI\n").unwrap();
+    f.commit("Add workflow");
+    f.git(&["push", "-q", "origin", "main"]);
+    f.program(json!({"ship":{"every_minutes":0}}));
+    fs::write(f.root().join("ci"), "[]").unwrap();
+    f.round();
+    age(&f, 120);
+    let waiting = f.pass();
+    assert_eq!(waiting["delivery"]["stage"], "checking");
+    assert_eq!(waiting["delivery"]["merged"], 0);
+    let why = waiting["delivery"]["why"].as_str().unwrap();
+    assert!(why.contains("workflow"), "{why}");
+    // Its workflows may never run here, so it says that this ends by itself.
+    assert!(why.contains("merges 30 minutes after"), "{why}");
+    age(&f, 30 * 60);
     f.pass();
     assert_eq!(f.pass()["delivery"]["merged"], 1);
 }

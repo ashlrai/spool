@@ -369,6 +369,23 @@ else:
             with patch("models.http.client.HTTPConnection", return_value=connection(raw)):
                 self.invoke("local", "--port", "8000", valid=False)
 
+    def test_refused_local_connection_names_the_port_and_next_step(self):
+        for args, port in ((("ollama",), 11434), (("local", "--port", "9001"), 9001)):
+            client = connection()
+            client.request.side_effect = ConnectionRefusedError(PRIVATE)
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                redirect_stdout(out),
+                redirect_stderr(err),
+                patch("models.http.client.HTTPConnection", return_value=client),
+            ):
+                code = models.main(list(args))
+            self.assertEqual((code, out.getvalue()), (1, ""))
+            self.assertIn(f"127.0.0.1:{port}", err.getvalue())
+            self.assertIn(f"Start the {args[0]} server", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+            client.close.assert_called_once()
+
     def test_public_catalogs_use_fixed_get_paths_and_never_return_text(self):
         endpoints = {}
 

@@ -2003,6 +2003,11 @@ fn a_note_sent_during_a_call_reaches_the_next_agent_and_never_becomes_evidence()
     assert_eq!(to[0]["worker"], "a");
     assert_eq!(to[0]["step"], 2);
     assert_eq!(to[0]["replied"], true);
+    // The first answer can be lost. A repeat still says what became of it.
+    let again = q.note("checkpoint-retry", "PRIVATE_NOTE keep\nthe cache", 0);
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["open"], false);
+    assert_eq!(again["notes"], report["notes"]);
     let refused = q.note("checkpoint-retry", "PRIVATE_NOTE late", 2);
     assert!(
         refused["error"]
@@ -2026,6 +2031,10 @@ fn a_note_that_misses_the_last_call_is_reported_unread() {
     });
     q.status("solo", "verified", 1);
     assert_eq!(q.notes("solo")["notes"][0]["state"], "unread");
+    let again = q.note("solo", "PRIVATE_NOTE", 0);
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["notes"][0]["state"], "unread");
+    assert_eq!(again["notes"].as_array().unwrap().len(), 1);
     // No agent saw it, so the result still describes the route alone.
     assert_eq!(q.json(&["status", "solo"])["evidence_recorded"], true);
     q.invoke(&["patch", "solo"], 0);
@@ -2289,6 +2298,19 @@ fn an_earlier_change_goes_along_when_it_fits_and_status_says_when_not() {
         assert_eq!(row["reason"], json!(said));
         assert_eq!(row["evidence_recorded"], false);
     }
+}
+
+#[test]
+fn a_repeated_change_is_the_reason_even_when_the_earlier_one_did_not_fit() {
+    let q = Queue::new();
+    q.add("long-8000", &["a"], 0);
+    q.json(&["work"]);
+    q.revise("long-8000", "next", "PRIVATE_COMMENT slow", 0);
+    q.json(&["work"]);
+    q.status("next", "failed", 1);
+    let events = q.events("next");
+    assert!(events.iter().any(|e| e["detail"]["earlier_patch"] == false));
+    assert_eq!(q.json(&["status", "next"])["reason"], "no_new_change");
 }
 
 #[test]

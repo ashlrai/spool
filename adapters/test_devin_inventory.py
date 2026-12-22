@@ -90,6 +90,19 @@ class DevinCatalogTests(unittest.TestCase):
                 devin.channels(report, variant)
         self.assertFalse(devin.preview_uid("../invalid"))
 
+    def test_rejected_preview_says_which_id_to_pass(self):
+        message = (
+            "Devin preview must be one exact model id, not an SWE, default, auto, or latest alias; "
+            "run devin_inventory.py with no flags to list model ids by cost tier"
+        )
+        for uid in ("glm-latest", "auto", "swe-2-1-high", "../invalid"):
+            with (
+                patch.object(sys, "argv", [devin.__file__, "--channels", "--devin-preview", uid]),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                runpy.run_path(devin.__file__, run_name="__main__")
+            self.assertEqual(stopped.exception.code, message)
+
     def test_plan_requires_one_recognized_line_and_discards_identity(self):
         self.assertEqual(devin.parse_plan("Logged in\n  Plan:              Max\n"), "max")
         self.assertEqual(devin.parse_plan("\x1b[32m✓\x1b[0m Logged in\nPlan: Pro\n"), "pro")

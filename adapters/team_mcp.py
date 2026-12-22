@@ -40,8 +40,8 @@ FIELDS = {
                      description="Require the revision from the first inbox page."),
     "query": dict(type="string", maxLength=128, pattern=QUERY, description="Up to 12 public search terms."),
     "id": dict(type="string", pattern=KEY),
-    "to": dict(type="string", pattern=KEY, description="Recipient's local team ID."),
-    "reply_to": dict(type="string", pattern=KEY),
+    "to": dict(type="string", pattern=KEY, description="Team ID of another member."),
+    "reply_to": dict(type="string", pattern=KEY, description="ID of the handoff being answered, never this call's own id."),
     "text": dict(type="string", minLength=1, maxLength=4096, description="Plain text up to 4096 UTF-8 bytes."),
     "expect": dict(type="string", pattern=DIGEST, description="Required prior content SHA-256 for an edit."),
 }
@@ -413,6 +413,10 @@ class Server:
                 message = ("Proposal unconfirmed. Check the assigned request and its local receipt."
                            if self.proposal is not None else
                            "Team operation unconfirmed. Check access, pool revision and the local record.")
+                if "revision" in fields:
+                    # Only inbox pages pin a revision. Repeating a stale one cannot succeed.
+                    message = ("Inbox page not read. Nothing changed by this call. The inbox may have moved on. "
+                               "Start again without offset or revision. If that fails, check access.")
                 value = tool_error(message)
             with self.lock:
                 del self.pending[request_id]
@@ -491,7 +495,7 @@ class Server:
         try:
             checked = arguments(name, fields, self.native.actor, self.proposal)
         except (ValueError, UnicodeError):
-            return self.result(idx, tool_error("Invalid arguments. Follow the tool schema and UTF-8 byte limits."), modern)
+            return self.result(idx, tool_error("Invalid arguments. Follow the tool schema and its descriptions."), modern)
         flag = threading.Event()
         try:
             self.jobs.put_nowait((idx, modern, name, fields, flag, checked))

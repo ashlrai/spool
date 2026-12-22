@@ -17,6 +17,7 @@ shift 2
 case "$*" in
   *caffeinate*)
     [ -e "$SPOOL_FAKE/down" ] && exit 255
+    [ -e "$SPOOL_FAKE/killed" ] && kill -9 $$
     printf 'Welcome to the \377 peer\n'
     [ -e "$SPOOL_FAKE/plain" ] && exit 1
     PATH="$SPOOL_FAKE/linux:$PATH" sh -c "$*"
@@ -235,6 +236,7 @@ fn sleep_can_be_allowed_and_an_offline_shift_contacts_no_peer() {
 fn a_peer_that_cannot_stay_awake_is_reported_and_still_works() {
     for (file, state) in [
         ("down", "unreachable"),
+        ("killed", "unreachable"),
         ("plain", "unsupported"),
         ("strict", "refused"),
     ] {

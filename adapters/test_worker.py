@@ -1190,6 +1190,26 @@ time.sleep(30)
         for provider in ("claude", "openai"):
             self.expect_failure(self.invoke(provider, "--allow-remote", "--stop-events", "--model", "m"))
 
+    @unittest.skipIf(worker.WINDOWS, "--project needs macOS or Linux")
+    def test_help_names_every_case_of_stop_events_and_a_required_model(self):
+        for name in ("agy", "claude"):
+            self.fake_cli(name, FAKE_CLI)
+        self.observe("subscription", "available", "cli_present", "claude", "--allow-remote",
+                     "--stop-events", "--project", str(self.home))
+        self.observe("subscription", "available", "cli_present", "agy", "--allow-remote",
+                     "--stop-events", "--model", "gemini-test")
+        for reason, *args in (
+            (b"choose a Gemini model", "agy"),
+            (b"choose an included SWE variant", "devin", "--devin-included", "--devin-workspace", str(self.home)),
+        ):
+            result = self.invoke(*args, "--allow-remote", "--probe")
+            self.expect_failure(result)
+            self.assertIn(reason, result.stderr)
+        self.env["COLUMNS"] = "1000"  # Keep each help text on one line.
+        text = self.invoke("--help").stdout
+        self.assertIn(b"Antigravity or any agent with --project", text)
+        self.assertIn(b"required for HTTP providers, agy and --devin-included", text)
+
     def test_a_signed_out_grok_is_skipped_and_an_api_key_never_signs_it_in(self):
         self.env["XAI_API_KEY"] = "KEY_STUB"
         self.fake_cli("grok", """import os, sys

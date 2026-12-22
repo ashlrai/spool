@@ -61,12 +61,20 @@ impl Feedback {
             // Keep v1 writer feedback and old input digests compatible.
             // A reader has no need for another worker's full proposed files.
             return Ok(if let Some(edits) = previous {
+                let mut writer = format!(
+                    "Previous proposal failed. Try a different edit. Previous edits: {}",
+                    serde_json::to_string(edits)?
+                );
+                // A cut object would look like the whole previous edit.
+                if writer.len() > LIMIT {
+                    writer = format!(
+                        "Previous proposal failed. Try a different edit. Previous edits were too long to include. Files edited: {}",
+                        serde_json::to_string(&edits.keys().collect::<Vec<_>>())?
+                    );
+                }
                 Self {
                     reader: "Previous proposal failed. Try a different approach.".into(),
-                    writer: compact(format!(
-                        "Previous proposal failed. Try a different edit. Previous edits: {}",
-                        serde_json::to_string(edits)?
-                    )),
+                    writer: compact(writer),
                 }
             } else {
                 Self::default()
@@ -85,7 +93,7 @@ impl Feedback {
                     .context("invalid verifier checkpoint")
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut message = json!({
+        let message = json!({
             "version":1, "stage":if prior == 0 {"baseline"} else {"retry"},
             "hints": hints,
         });
@@ -93,12 +101,19 @@ impl Feedback {
         ensure!(reader.len() <= LIMIT, "verifier feedback exceeds limit");
         let mut writer = reader.clone();
         if let Some(edits) = previous {
-            // Never truncate an encoded object. Omit optional edits first.
+            // Never truncate an encoded object. The last one that fits wins,
+            // so edits that are too long still leave their file names.
+            let names = edits.keys().collect::<Vec<_>>();
+            let mut options = vec![("previous_edits_omitted", json!(names))];
             if edits.values().map(String::len).sum::<usize>() <= LIMIT {
-                message["previous_edits"] = json!(edits);
-                let with_edits = serde_json::to_string(&message)?;
-                if with_edits.len() <= LIMIT {
-                    writer = with_edits;
+                options.push(("previous_edits", json!(edits)));
+            }
+            for (key, value) in options {
+                let mut told = message.clone();
+                told[key] = value;
+                let told = serde_json::to_string(&told)?;
+                if told.len() <= LIMIT {
+                    writer = told;
                 }
             }
         }

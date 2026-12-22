@@ -235,10 +235,11 @@ fn process(
         return Ok(json!(report));
     };
     if !opts.install || report.review_sha256.as_deref() != Some(expect) {
-        report.held(if report.status == "unavailable" {
-            "unconfirmed"
-        } else {
-            "changed"
+        report.held(match report.status {
+            "unavailable" => "unconfirmed",
+            // A new review cannot help until the peer's path is repaired.
+            "unsafe" => "unsafe",
+            _ => "changed",
         });
         return Ok(json!(report));
     }

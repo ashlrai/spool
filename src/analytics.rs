@@ -572,7 +572,11 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     for dir in [state, &runs] {
         match dir.symlink_metadata() {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            meta => ensure!(meta?.is_dir(), "invalid analytics directory"),
+            meta => ensure!(
+                meta?.is_dir(),
+                "{} is not a directory. Move it, or replace a link with its target, then retry",
+                dir.display()
+            ),
         }
     }
     // A run is saved after each of its calls, so one last saved before the window

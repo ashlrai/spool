@@ -339,7 +339,8 @@ impl Usage {
         if let Some(counter) = prior {
             ensure!(
                 counter.window.clock() == window.clock(),
-                "window {id} schedule changed"
+                "window {id} schedule changed; restore {} in the pool to keep its usage",
+                json!(counter.window)
             );
             ensure!(
                 counter.last_at <= at,
@@ -425,7 +426,13 @@ impl Usage {
             at - observed_at < max_age_seconds && at < reset_at,
             "stale observation for {id}"
         );
-        let prior = self.prior(id, window, at)?;
+        // Debits end at the provider reset. A later reading may therefore
+        // start a period with a changed limit or sample lifetime.
+        let schedule = match self.0.get(id) {
+            Some(c) if c.observation.is_some_and(|o| o.reset_at <= observed_at) => c.window,
+            _ => window,
+        };
+        let prior = self.prior(id, schedule, at)?;
         let changing = prior
             .and_then(|c| c.observation)
             .is_some_and(|o| observed_at < o.reset_at && reset_at != o.reset_at);

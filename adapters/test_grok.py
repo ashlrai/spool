@@ -453,6 +453,22 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(replies.count("submitted"), 1)
         self.assertEqual(len(self.calls), 1)
 
+    def test_refused_launch_names_the_cause_and_leaves_no_receipt(self):
+        _, launch, _ = self.params()
+        with patch.dict(os.environ, {grok.KEY: ""}):
+            self.assertEqual(self.invoke(launch, 1)["state"], "missing")
+        self.network.assert_not_called()
+        for error, expected in [
+            (grok.Problem("unauthorized"), "unauthorized"),
+            (grok.Problem("forbidden"), "forbidden"),
+            (grok.Problem("rate_limited"), "rate_limited"),
+            (TimeoutError(PRIVATE), "cloud_unavailable"),
+        ]:
+            with patch("grok.exchange", side_effect=error) as network:
+                self.assertEqual(self.invoke(launch, 1)["state"], expected)
+                self.assertEqual(network.call_count, 1)
+        self.assertFalse(list(self.state.iterdir()))
+
     def test_public_exact_commit_is_verified_before_launch(self):
         _, launch, check = self.params(PUBLIC)
         self.commit = "a" * 40

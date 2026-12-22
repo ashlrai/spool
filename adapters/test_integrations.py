@@ -377,6 +377,20 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE, err.getvalue())
         self.assertEqual(out.getvalue(), "")
 
+    def test_refresh_without_home_uses_the_account_home(self):
+        home = os.path.abspath(os.sep)
+        with (
+            patch.dict(os.environ),
+            patch("integrations.os.path.expanduser", return_value=home),
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            os.environ.pop("HOME", None)
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        self.assertEqual(cli.call_count, 1)
+        if os.name != "nt":
+            self.assertEqual(cli.call_args[0][2]["HOME"], home)
+
     @unittest.skipIf(os.name == "nt", "test executables use Unix shebangs")
     def test_isolated_stdin_invocation_with_fake_clis(self):
         with tempfile.TemporaryDirectory() as directory:

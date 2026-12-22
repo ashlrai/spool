@@ -41,6 +41,8 @@ mode = (root/key).read_text()
 if key == 'primary' and (root/'drop-review').exists():
     (root/'review.offline').touch()
     (root/'probes').touch()
+if key == 'primary' and (root/'drop-cash').exists():
+    (root/'cash.offline').touch()
 if mode == 'wrong-then-stop':
     mode = 'wrong' if json.loads(data["feedback"])["stage"] == "baseline" else "stop"
 if mode.startswith("receipt:"):
@@ -1460,6 +1462,44 @@ fn a_missing_api_grant_on_resume_cannot_retire_an_unfinished_review() {
     assert_eq!(done["status"], "verified");
     assert_eq!(done["units"], 3);
     assert_eq!(f.calls(), "review\nreview\nprimary\n");
+}
+
+#[test]
+fn a_missing_api_grant_on_resume_cannot_retire_a_planned_backup() {
+    let mut f = Fixture::new();
+    f.mission["allow_resources"] = json!(["review", "primary", "cash"]);
+    let root = f.dir.path();
+    fs::write(root.join("primary"), REJECT).unwrap();
+    fs::write(root.join("cash"), "fixed").unwrap();
+    // The backup is there for the plan and gone at the handoff.
+    fs::write(root.join("drop-cash"), "").unwrap();
+    let granted = |op, code| {
+        f.cli(
+            &[
+                op,
+                "mission.json",
+                "--id",
+                "live",
+                "--live",
+                "--all-in",
+                "--allow",
+                "api",
+            ],
+            code,
+        )
+    };
+    let paused = granted("run", 1);
+    assert_eq!(paused["status"], "paused");
+    assert_eq!(paused["units"], 2);
+    fs::remove_file(root.join("cash.offline")).unwrap();
+    // Without the grant nothing is sent, but the job can still go on.
+    assert_eq!(f.resume(1), paused);
+    assert_eq!(f.calls(), "review\nprimary\n");
+    let done = granted("resume", 0);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["writer"], "cash");
+    assert_eq!(done["units"], 3);
+    assert_eq!(f.calls(), "review\nprimary\ncash\n");
 }
 
 #[test]

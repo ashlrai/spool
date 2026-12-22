@@ -511,6 +511,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except TimeoutError:
+        sys.exit("No observation. The CLI did not answer before the deadline. Check that it is "
+                 "online and signed in, then retry with --timeout up to 15.")
     except Exception:
         # One generic error, including for malformed JSON and missing windows.
         sys.exit("No observation. Check the snapshot, mappings and reset times with --help.")

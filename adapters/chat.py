@@ -427,9 +427,12 @@ class Email:
             # Read only: a note to Spool must not change what is unread.
             box.select("INBOX", readonly=True)
             return box
-        except imaplib.IMAP4.error:
+        except imaplib.IMAP4.error as e:
             if box:
                 self.leave(box)
+            # A dropped connection says nothing about the password.
+            if isinstance(e, imaplib.IMAP4.abort):
+                raise Trouble("offline") from None
             raise Trouble("bad_secret", 300) from None
         except OSError:
             raise Trouble("offline") from None

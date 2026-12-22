@@ -100,7 +100,19 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                 continue;
             }
             let dir = run_dir(queue.state, &e.run)?;
-            ensure!(dir.symlink_metadata()?.is_dir(), "aliased run");
+            match dir.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                meta => ensure!(meta?.is_dir(), "aliased run"),
+            }
+            // A deleted run proves nothing. Its units stay in the bound, and
+            // the other jobs can still be credited.
+            let found = dir.join("record.json").symlink_metadata();
+            if found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                && !ledger.pending.contains_key(&e.run)
+            {
+                skipped += 1;
+                continue;
+            }
             let rec: Record = stored(&dir.join("record.json"))?;
             ensure!(
                 e.matches_record(&rec) && !ledger.pending.contains_key(&e.run),
@@ -118,6 +130,14 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                 continue;
             }
             let job = queue.path(&id);
+            // Deleted inputs prove nothing either. A link is still refused.
+            if ["mission.json", "source"].iter().any(|name| {
+                let found = job.join(name).symlink_metadata();
+                found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            }) {
+                skipped += 1;
+                continue;
+            }
             let mission: Mission = stored(&job.join("mission.json"))?;
             ensure!(
                 mission.root == Path::new("source")

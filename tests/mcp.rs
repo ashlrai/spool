@@ -566,6 +566,9 @@ fn a_read_only_member_can_finish_a_busy_inbox_without_acknowledging_messages() {
     let stale = server.call(3, "inbox", params);
     assert_eq!(stale["result"]["isError"], true);
     assert!(stale["result"].get("structuredContent").is_none());
+    // The refusal names the retry that works, which the next call follows.
+    let advice = stale["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(advice.contains("without offset or revision"), "{advice}");
     assert_eq!(
         server.call(4, "inbox", json!({}))["result"]["structuredContent"]["total"],
         17

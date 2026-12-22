@@ -206,7 +206,9 @@ struct Told {
 
 impl Told {
     fn load(dir: &Path, call: Call) -> Self {
-        let raw = fs::read_to_string(path(dir, call.event, &call.worker)).ok();
+        // A write that was cut inside a letter must not cost the steps before it.
+        let raw = fs::read(path(dir, call.event, &call.worker)).ok();
+        let raw = raw.map(|raw| String::from_utf8_lossy(&raw).into_owned());
         let truncated = raw.as_ref().is_some_and(|r| r.contains(TRUNCATED));
         let steps = raw.map(|raw| {
             let rows = raw

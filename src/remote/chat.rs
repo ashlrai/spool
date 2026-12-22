@@ -153,6 +153,7 @@ fn explain(state: &str) -> &'static str {
         "cannot_reach_you" => "The bot cannot message you yet. Add it to a server you are in",
         "used_elsewhere" => "Another program is using this bot",
         "blocked" => "You blocked this bot",
+        "unsaved" => "Spool could not save its place in this chat. Check your computer’s disk",
         "unknown_mail_server" => "Add your provider’s mail servers with --imap and --smtp",
         "slow_down" => "The service asked Spool to slow down",
         "offline" => "The service cannot be reached",
@@ -537,6 +538,11 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
                 Event::Message(message) => {
                     if commit(&server, &mine, &message.cursor) {
                         server.hear(&mine, message, &mut strangers);
+                    } else if service.file(&server.state, "json").exists() {
+                        // A later cursor would skip this message. Start again
+                        // from the last one saved, and read it then.
+                        server.chat_state(service, "unsaved");
+                        break;
                     }
                 }
             }

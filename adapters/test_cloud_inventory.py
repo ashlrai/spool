@@ -206,6 +206,40 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(r.stdout)
         self.assertNotIn(b"PRIVATE",r.stderr)
 
+    def test_unreadable_path_folder_does_not_hide_later_ones(self):
+        blocked = self.root / "blocked"
+        path = self.root / "codex"
+        path.write_bytes(b"never execute")
+        path.chmod(0o700)
+        real = Path.is_file
+
+        def is_file(file):
+            if file.parent == blocked:
+                raise PermissionError(13, "Permission denied")
+            return real(file)
+
+        with patch.object(cloud, "SEARCH", (blocked, self.root)), \
+                patch.object(cloud, "WINDOWS", False), patch.object(Path, "is_file", is_file):
+            self.assertEqual(cloud.executable("codex"), path)
+            self.assertIsNone(cloud.executable("noca"))
+
+    def test_unreadable_app_folder_does_not_lose_the_report(self):
+        plist = "Applications/ChatGPT.app/Contents/Info.plist"
+        blocked = (Path("/") / plist, self.root / "Microsoft/WindowsApps/ChatGPT.exe")
+        found = (self.root / plist, self.root / "Programs/ChatGPT/ChatGPT.exe")
+
+        def is_file(file):
+            if file in blocked:
+                raise PermissionError(13, "Permission denied")
+            return file in found
+
+        for mac in (True, False):
+            with patch.object(cloud, "MAC", mac), patch.object(cloud, "WINDOWS", not mac), \
+                    patch.dict(os.environ, LOCALAPPDATA=str(self.root)), \
+                    patch.object(Path, "is_file", is_file):
+                self.assertEqual(cloud.report()["computer_use"],
+                                 {"freefall": False, "noca": False, "chatgpt_desktop": True})
+
     def test_crlf_help_output_is_parsed(self):
         flags, commands = cloud.help_fields(
             "Usage: claude agents\r\nCommands:\r\n  list  List agents\r\nOptions:\r\n  --json\r\n",

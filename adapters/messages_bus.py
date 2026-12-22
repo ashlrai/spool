@@ -51,7 +51,10 @@ def packet(args, action):
                                stderr=subprocess.DEVNULL, env={}, timeout=10, check=False)
     check(completed.returncode == 0, "local_hold")
     check(len(completed.stdout) <= 32 * 1024)
-    row = json.loads(completed.stdout.decode("utf-8"), object_pairs_hook=unique)
+    try:
+        row = json.loads(completed.stdout.decode("utf-8"), object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        raise Hold("invalid_packet") from None
     check(isinstance(row, dict) and row.keys() == FIELDS and type(row["version"]) is int
           and row["version"] == 1)
     check(row["pool_sha256"] == args.expect_pool and row["id"] == args.id

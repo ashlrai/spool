@@ -220,6 +220,24 @@ class DesktopTests(unittest.TestCase):
         ):
             self.display([DAY, [WEEK[0], WEEK[1], hint]])
 
+    def test_missing_developer_tools_are_named(self):
+        def failure():
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertNotIn(PRIVATE, err.getvalue())
+            return err.getvalue()
+
+        self.tools.side_effect = subprocess.CalledProcessError(2, PRIVATE)
+        message = failure()
+        self.assertIn("xcode-select --install", message)
+        self.assertNotIn("panel", message)
+        self.launch.assert_not_called()
+        self.tools.side_effect = None
+        self.child.wait.return_value = 1
+        self.assertIn("panel", failure())
+
     def test_no_tools_permission_or_stale_child_output(self):
         self.tools.side_effect = subprocess.CalledProcessError(1, PRIVATE)
         self.display([WEEK])

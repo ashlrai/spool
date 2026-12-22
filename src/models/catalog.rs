@@ -341,31 +341,35 @@ impl Catalog {
                         && sample.models.iter().any(|m| m.id == a.model)
                 })
         };
-        let a = passed()
-            .find(|a| Some(a.model.as_str()) == candidate)
-            .or_else(|| passed().next())?;
-        let path = run_dir(state, &a.run).ok()?.join("record.json");
-        let rec: Record = crate::spec::read(&path).ok()?;
-        let mut calls = rec.events.iter().filter(|e| e["event"] == "dispatch");
-        let detail = &calls.next()?["detail"];
-        if rec.id != a.run
-            || rec.pool_sha256 != self.pool_sha256
-            || !rec.live
-            || rec.status != "verified"
-            || calls.next().is_some()
-            || detail["family"] != "model-qualification"
-            || detail["role"] != "writer"
-            || detail["step"] != 1
-            || detail["workers"] != json!([id])
-            || detail["models"][id] != a.model
-        {
-            return None;
-        }
-        Some(Active {
-            model: a.model.clone(),
-            run: a.run.clone(),
-            valid_until: sample.observed_at + MAX_AGE,
-        })
+        // Lost evidence revokes only its own attempt, not a proven predecessor.
+        let proven = |a: &Attempt| -> Option<Active> {
+            let path = run_dir(state, &a.run).ok()?.join("record.json");
+            let rec: Record = crate::spec::read(&path).ok()?;
+            let mut calls = rec.events.iter().filter(|e| e["event"] == "dispatch");
+            let detail = &calls.next()?["detail"];
+            if rec.id != a.run
+                || rec.pool_sha256 != self.pool_sha256
+                || !rec.live
+                || rec.status != "verified"
+                || calls.next().is_some()
+                || detail["family"] != "model-qualification"
+                || detail["role"] != "writer"
+                || detail["step"] != 1
+                || detail["workers"] != json!([id])
+                || detail["models"][id] != a.model
+            {
+                return None;
+            }
+            Some(Active {
+                model: a.model.clone(),
+                run: a.run.clone(),
+                valid_until: sample.observed_at + MAX_AGE,
+            })
+        };
+        passed()
+            .filter(|a| Some(a.model.as_str()) == candidate)
+            .find_map(proven)
+            .or_else(|| passed().find_map(proven))
     }
 
     pub fn report(&self, pool: &Pool, state: &Path) -> Value {

@@ -179,6 +179,45 @@ fn check_challenger(pool: &Pool, ledger: &Ledger, test: &[Task], at: u64) -> Res
     Ok(())
 }
 
+// A passing source gives no evidence and would abort a paid panel.
+// A cycle checks every round with this before its first round spends.
+fn check_failing(
+    pool: &Pool,
+    state: &Path,
+    permissions: &crate::Permissions,
+    task: &Task,
+) -> Result<()> {
+    ensure!(
+        !engine(pool, state, permissions, task).check(&task.files)?,
+        "task {} already passes",
+        task.id
+    );
+    Ok(())
+}
+
+// Every action must be able to take the task. This never contacts a worker.
+// A cycle checks every round with this before its first round spends.
+fn check_panel(
+    pool: &Pool,
+    state: &Path,
+    permissions: &crate::Permissions,
+    task: &Task,
+) -> Result<()> {
+    let offline = crate::Permissions {
+        all_in: false,
+        live: false,
+        allow: permissions.allow.clone(),
+    };
+    let choice = engine(pool, state, &offline, task).choose(Some(&pool.default), None, false)?;
+    ensure!(
+        choice.excluded.is_empty(),
+        "incomplete panel for {}: {:?}",
+        task.id,
+        choice.excluded
+    );
+    check_failing(pool, state, &offline, task)
+}
+
 // A campaign must be able to start every arm. Check grants and context
 // without launching workers. Project every permitted attempt on the panel.
 // A snapshot cannot guarantee future capacity, health or brief sizes.
@@ -195,26 +234,8 @@ fn preflight(
         "unknown incumbent action"
     );
     // Validate every panel member before contacting even one worker.
-    let offline = crate::Permissions {
-        all_in: false,
-        live: false,
-        allow: permissions.allow.clone(),
-    };
     for task in train.iter().chain(test) {
-        let choice =
-            engine(pool, state, &offline, task).choose(Some(&pool.default), None, false)?;
-        ensure!(
-            choice.excluded.is_empty(),
-            "incomplete panel for {}: {:?}",
-            task.id,
-            choice.excluded
-        );
-        // A passing source gives no evidence and would abort a paid panel.
-        ensure!(
-            !engine(pool, state, &offline, task).check(&task.files)?,
-            "task {} already passes",
-            task.id
-        );
+        check_panel(pool, state, permissions, task)?;
     }
     let peak = pool
         .actions
@@ -261,6 +282,28 @@ fn preflight(
     Ok(peak)
 }
 
+// A cycle checks every round with this before its first round spends.
+fn check_samples(pool: &Pool, floor: usize, train: &[Task], test: &[Task]) -> Result<()> {
+    ensure!(
+        floor > 0 && !train.is_empty() && pool.actions.len() >= 2,
+        "supply a sample floor and at least two actions"
+    );
+    let families: BTreeSet<_> = train
+        .iter()
+        .chain(test)
+        .map(|t| t.mission.family.clone())
+        .collect();
+    for family in families {
+        for split in [train, test] {
+            ensure!(
+                split.iter().filter(|t| t.mission.family == family).count() >= floor,
+                "insufficient samples for {family}"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn experiment(
     pool: &Pool,
     state: &Path,
@@ -286,23 +329,7 @@ pub fn experiment(
     let train = load(parent, &spec.train, &mut seen)?;
     let test = load(parent, &spec.test, &mut seen)?;
     let floor = spec.minimum_per_family;
-    ensure!(
-        floor > 0 && !train.is_empty() && pool.actions.len() >= 2,
-        "supply a sample floor and at least two actions"
-    );
-    let families: BTreeSet<_> = train
-        .iter()
-        .chain(&test)
-        .map(|t| t.mission.family.clone())
-        .collect();
-    for family in families {
-        for split in [&train, &test] {
-            ensure!(
-                split.iter().filter(|t| t.mission.family == family).count() >= floor,
-                "insufficient samples for {family}"
-            );
-        }
-    }
+    check_samples(pool, floor, &train, &test)?;
     let peak = preflight(pool, state, permissions, &base, &train, &test)?;
     fs::create_dir(out).context("use a fresh experiment output directory")?;
     let prefix = hash(&out.canonicalize()?)?[..12].to_string();
@@ -644,8 +671,12 @@ pub fn cycle(
         let path = parent.join(name);
         let experiment: Experiment = read(&path)?;
         let dir = path.parent().unwrap();
-        load(dir, &experiment.train, &mut seen)?;
-        load(dir, &experiment.test, &mut seen)?;
+        let train = load(dir, &experiment.train, &mut seen)?;
+        let test = load(dir, &experiment.test, &mut seen)?;
+        check_samples(pool, experiment.minimum_per_family, &train, &test)?;
+        for task in train.iter().chain(&test) {
+            check_panel(pool, state, permissions, task)?;
+        }
         paths.push(path);
     }
     let work = load(parent, &spec.work, &mut seen)?;

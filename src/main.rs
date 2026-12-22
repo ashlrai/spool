@@ -102,6 +102,27 @@ struct Permissions {
     live: bool,
 }
 
+// Experiments compare fixed routes, so automatic handoffs are not offered.
+#[derive(Args)]
+struct FixedPermissions {
+    /// Explicitly allow additional resource classes (comma-separated).
+    #[arg(long,value_delimiter=',',value_parser=["subscription","api","credit","ssh"])]
+    allow: Vec<String>,
+    /// Require fresh positive probes from opted-in workers.
+    #[arg(long)]
+    live: bool,
+}
+
+impl From<FixedPermissions> for Permissions {
+    fn from(fixed: FixedPermissions) -> Self {
+        Self {
+            all_in: false,
+            allow: fixed.allow,
+            live: fixed.live,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// See how busy each computer is.
@@ -334,7 +355,7 @@ enum Command {
         #[arg(long)]
         incumbent: Option<PathBuf>,
         #[command(flatten)]
-        permissions: Permissions,
+        permissions: FixedPermissions,
     },
     /// Compare ways to choose workers on the same tasks.
     Experiment {
@@ -344,7 +365,7 @@ enum Command {
         #[arg(long)]
         incumbent: Option<PathBuf>,
         #[command(flatten)]
-        permissions: Permissions,
+        permissions: FixedPermissions,
     },
 }
 
@@ -664,14 +685,10 @@ fn app(cli: Cli) -> Result<Value> {
             incumbent,
             permissions,
         } => {
-            ensure!(
-                !permissions.all_in,
-                "fixed experiment routes cannot use --all-in"
-            );
             return lab::cycle(
                 &pool,
                 state,
-                &permissions,
+                &permissions.into(),
                 &spec,
                 &out,
                 incumbent.as_deref().map(read).transpose()?,
@@ -683,14 +700,10 @@ fn app(cli: Cli) -> Result<Value> {
             incumbent,
             permissions,
         } => {
-            ensure!(
-                !permissions.all_in,
-                "fixed experiment routes cannot use --all-in"
-            );
             return lab::experiment(
                 &pool,
                 state,
-                &permissions,
+                &permissions.into(),
                 &spec,
                 &out,
                 incumbent.as_deref().map(read).transpose()?,
@@ -854,7 +867,17 @@ fn serve() -> std::process::ExitCode {
                 // takes thousands of writes.
                 let out =
                     text.map_or_else(|| result.to_string(), |text| show::plain(&text(&result)));
-                println!("{out}");
+                use std::io::Write;
+                // A reader such as `head` may leave early. The work still counts.
+                if let Err(err) = writeln!(std::io::stdout().lock(), "{out}")
+                    && err.kind() != std::io::ErrorKind::BrokenPipe
+                {
+                    eprintln!(
+                        "{}",
+                        json!({"error":format!("cannot print the result: {err}")})
+                    );
+                    return 2.into();
+                }
             }
             if result["status"] == "error" {
                 2.into()

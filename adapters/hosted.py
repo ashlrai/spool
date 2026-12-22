@@ -444,8 +444,9 @@ def authorize(args, key, binary, cwd, deadline):
     path = root / (key + ".review.json")
     approving = args.operation == "review"
     if approving:
-        require(args.authorized_target and args.isolated_environment and args.subscription_approved
-                and not os.path.lexists(path), "review_required")
+        require(args.authorized_target and args.isolated_environment and args.subscription_approved, "review_required")
+        # Asking for another review here would only repeat this step.
+        require(not os.path.lexists(path), "already_reviewed")
         root.parent.mkdir(mode=0o700, exist_ok=True)
         directory(root.parent)
         root.mkdir(mode=0o700, exist_ok=True)

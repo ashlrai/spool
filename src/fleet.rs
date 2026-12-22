@@ -181,7 +181,7 @@ pub trait Snapshot: Serialize + DeserializeOwned {
         let _lock = lock(&path.with_extension("lock"))?;
         if let Ok(Some(prev)) = Self::cached(state, pool, host)
             && prev.observed_at() > self.observed_at()
-            && prev.observed_at() <= now()
+            && prev.observed_at().saturating_sub(now()) <= 300
         {
             return Ok(());
         }

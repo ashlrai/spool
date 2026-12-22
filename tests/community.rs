@@ -178,6 +178,17 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
             "evidence",
             json!({"before":[5,2],"after":[5,3],"change":"test","shared_units":[0,0]}),
         ),
+        // The right claims, but as a list without their names.
+        (
+            "evidence",
+            json!([
+                record["evidence"]["change"],
+                null,
+                record["evidence"]["before"],
+                record["evidence"]["after"],
+                record["evidence"]["shared_units"]
+            ]),
+        ),
         ("challenge", json!("../alias-1")),
         ("verify", json!(["untrusted-program"])),
         ("version", json!(2)),
@@ -637,4 +648,28 @@ fn unreadable_case_file_reports_a_clear_error() {
         .unwrap();
     let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(reply["error"], "could not read community case file");
+}
+
+#[cfg(unix)]
+#[test]
+fn demo_with_missing_output_directory_skips_the_offline_worker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .env("TMPDIR", root.join("PRIVATE missing tmp"))
+        .args([
+            "community",
+            "demo",
+            "alias-1",
+            "--out",
+            "PRIVATE missing/case.json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let msg = reply["error"].as_str().unwrap();
+    assert!(msg.contains("--out") && msg.contains("directory"), "{msg}");
 }

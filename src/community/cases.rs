@@ -10,7 +10,10 @@ use crate::{
     store::Ledger,
 };
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+};
 use serde_json::{Value, json};
 use std::{
     cmp::{Ordering, Reverse},
@@ -135,7 +138,7 @@ pub(super) fn offered(solved: impl Fn(Challenge) -> bool) -> Vec<Challenge> {
 }
 
 #[derive(Serialize, Deserialize, Debug, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, remote = "Self")]
 pub(super) struct Evidence {
     change: String,
     /// What the two numbers count, where they are not calls of A and B.
@@ -145,6 +148,33 @@ pub(super) struct Evidence {
     pub(super) after: [u64; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shared_units: Option<[u64; 2]>,
+}
+
+impl Serialize for Evidence {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        // The derived function, which `remote` keeps apart from the trait.
+        Self::serialize(self, to)
+    }
+}
+
+/// The derived reader also takes a bare list, by position. Only an object
+/// names what it claims.
+impl<'de> Deserialize<'de> for Evidence {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Object;
+        impl<'de> Visitor<'de> for Object {
+            type Value = Evidence;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an evidence object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Evidence, M::Error> {
+                Evidence::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+        from.deserialize_map(Object)
+    }
 }
 
 impl Challenge {

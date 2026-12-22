@@ -168,6 +168,13 @@ def main(argv):
             result = report(read_rows(), int(time.time()), plan)
         print(json.dumps(result, separators=(",", ":")))
         return 0
+    except subprocess.CalledProcessError:
+        # Only the developer tools check raises this. The panel was never read.
+        print(
+            "No display reading. Apple developer tools are not ready. Run xcode-select --install.",
+            file=sys.stderr,
+        )
+        return 1
     except Exception:
         print(message, file=sys.stderr)
         return 1

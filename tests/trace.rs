@@ -233,6 +233,22 @@ fn a_step_left_open_by_the_cut_does_not_last_until_the_call_ends() {
 }
 
 #[test]
+fn a_write_cut_inside_a_letter_keeps_the_steps_before_it() {
+    let f = Factory::new();
+    f.steps(&[step(1, "reading", 0, 100, json!({"target":"café.rs"}))]);
+    f.work("app", "torn");
+    let kept = f.root().join(".spool/runs/q-torn/steps/2-ann.jsonl");
+    let mut raw = fs::read(&kept).unwrap();
+    raw.extend(b"{\"n\":2,\"kind\":\"reading\",\"at\":100,\"end\":200,\"target\":\"caf\xc3");
+    fs::write(&kept, raw).unwrap();
+    let call = f.call("torn");
+    let steps = call["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["target"], "café.rs");
+    assert_eq!(f.summary()["workers"]["ann"]["traced"], 1);
+}
+
+#[test]
 fn the_end_of_a_line_that_is_too_long_is_not_a_step() {
     let f = Factory::new();
     let long = "x".repeat(1024) + &step(2, "command", 0, 1, json!({})).to_string();

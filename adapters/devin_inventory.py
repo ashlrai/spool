@@ -212,7 +212,11 @@ if __name__ == "__main__":
         preview = None
         if len(args) == 3 and args[:2] == ["--channels", "--devin-preview"]:
             preview = args[2]
-            require(preview_uid(preview))
+            if not preview_uid(preview):
+                sys.exit(
+                    "Devin preview must be one exact model id, not an SWE, default, auto, or latest alias; "
+                    "run devin_inventory.py with no flags to list model ids by cost tier"
+                )
         else:
             require(args in ([], ["--channels"]))
         report, _ = inventory(included_only=bool(args))

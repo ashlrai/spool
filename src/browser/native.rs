@@ -94,8 +94,16 @@ impl Mapping {
             .profile
             .clone()
             .unwrap_or_else(|| path.with_file_name("browser.json"));
-        let bytes = profile_bytes(&profile)
-            .map_err(|_| anyhow::anyhow!("Choose a private browser profile (mode 600 on Unix)"))?;
+        let bytes = profile_bytes(&profile).map_err(|err| {
+            let missing = err
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            if missing {
+                anyhow::anyhow!("No browser profile at {}", profile.display())
+            } else {
+                anyhow::anyhow!("Choose a private browser profile (mode 600 on Unix)")
+            }
+        })?;
         let profile: Profile = serde_json::from_slice(&bytes)
             .map_err(|_| anyhow::anyhow!("Invalid browser profile"))?;
         let pool: Pool = read(path)?;

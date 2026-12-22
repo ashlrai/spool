@@ -25,7 +25,15 @@ impl Focus {
         let path = state::directory(state, pool, false)?.join("team.lock");
         ensure!(path.symlink_metadata()?.is_file(), "invalid team lock");
         let file = File::open(path)?;
-        crate::store::share(&file).context("team is being edited, review again")?;
+        // Mailbox edits are brief. Callers revalidate the message once locked.
+        let mut tries = 0;
+        while let Err(error) = crate::store::share(&file) {
+            if tries == 500 {
+                return Err(error).context("team is being edited, review again");
+            }
+            tries += 1;
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         Ok(file)
     }
 

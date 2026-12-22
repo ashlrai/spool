@@ -8,6 +8,7 @@ use crate::{
     spec::{Map, Pool},
     store::save,
 };
+use anyhow::Result;
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
@@ -108,11 +109,11 @@ impl Watch {
     fn run(&self, stopped: &Receiver<()>, mut known: Option<Sender<()>>) {
         let read = || Disk::read(&self.pool, &self.state, &self.host);
         let mut next = Instant::now();
-        // What a sweep saw that did not help enough.
+        // What a sweep saw that did not help enough, or that it failed.
         let mut found = None;
         loop {
             let disk = read();
-            let full = self.judge(disk.as_ref(), found.as_deref());
+            let full = self.judge(disk.as_ref(), found.as_ref());
             if !full {
                 found = None;
             }
@@ -122,7 +123,7 @@ impl Watch {
                 let look = tidy(&self.pool, &self.state, &self.host, disk.as_ref());
                 // Reading millions of files must not become the work itself.
                 next = Instant::now() + SWEEP.max(began.elapsed() * 10);
-                let takes = look.map(|look| look.takes()).unwrap_or_default();
+                let takes = look.map(|look| look.takes());
                 let still = self.judge(read().as_ref(), Some(&takes));
                 found = still.then_some(takes);
             }
@@ -134,7 +135,7 @@ impl Watch {
 
     /// Hold new jobs back from a full disk, and let go when there is room.
     /// Without a reading everything stays as it is.
-    fn judge(&self, disk: Option<&Disk>, takes: Option<&str>) -> bool {
+    fn judge(&self, disk: Option<&Disk>, takes: Option<&Result<String>>) -> bool {
         let mut holds = self.holds.lock().expect("disk holds");
         let old = holds.get(&self.host).cloned();
         let Some(disk) = disk else {
@@ -155,8 +156,8 @@ impl Watch {
     }
 }
 
-/// Why no job starts there. `takes` is known after a sweep.
-fn hold(host: &str, disk: &Disk, takes: Option<&str>) -> Hold {
+/// Why no job starts there. `takes` is known after a sweep, and an error when it failed.
+fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>) -> Hold {
     let (left, enough) = disk.short();
     let start = format!("The disk of {} has {} left", name(host), size(left));
     let Some(takes) = takes else {
@@ -165,12 +166,19 @@ fn hold(host: &str, disk: &Disk, takes: Option<&str>) -> Hold {
             words: format!("{start}. Spool is making room, and new jobs wait for that."),
         };
     };
+    let result = if takes.is_ok() {
+        "did not help enough"
+    } else {
+        "failed"
+    };
     let mut words = format!(
-        "{start}, and cleaning did not help enough. New jobs wait there until it has {}.",
+        "{start}, and cleaning {result}. New jobs wait there until it has {}.",
         size(enough)
     );
-    if !takes.is_empty() {
-        words += &format!(" What takes the space: {takes}.");
+    match takes {
+        Ok(takes) if takes.is_empty() => {}
+        Ok(takes) => words += &format!(" What takes the space: {takes}."),
+        Err(_) => words += " Check the connection and Python there.",
     }
     Hold {
         status: "full",
@@ -195,6 +203,7 @@ mod tests {
             host: "studio".into(),
             holds: Holds::default(),
         };
+        let swept = Ok(String::new());
         let judge = |available: u64, pressure, takes| {
             let (total, free) = (1000 * GIB, available * GIB);
             let disk = Disk {
@@ -212,7 +221,7 @@ mod tests {
         assert_eq!(told(), "");
         assert!(judge(4, Pressure::Critical, None));
         assert!(told().contains("cleaning") && told().contains("The disk of studio has 4.3 GB"));
-        assert!(watch.judge(None, None) && judge(8, Pressure::Elevated, Some("")));
+        assert!(watch.judge(None, None) && judge(8, Pressure::Elevated, Some(&swept)));
         assert!(told().contains("until it has 10.7 GB.\""));
         assert!(!judge(11, Pressure::Elevated, None));
         assert_eq!(told(), "{}");

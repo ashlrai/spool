@@ -214,6 +214,32 @@ fn help_and_mistakes_lead_to_the_next_command() {
 }
 
 #[test]
+fn two_wrong_letters_in_a_command_still_lead_to_the_closest_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["statid"]);
+    assert_eq!(code, 2);
+    let wrong = serde_json::from_str::<Value>(&shown).unwrap();
+    assert_eq!(wrong["closest"], "spool status");
+    assert_eq!(wrong["example"], "spool status");
+}
+
+#[test]
+fn fixed_routes_do_not_offer_all_in() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["experiment", "cycle"] {
+        let (code, shown) = run(dir.path(), false, &[name, "--help"]);
+        assert_eq!(code, 0, "{shown}");
+        assert!(shown.contains("--live"), "{shown}");
+        assert!(!shown.contains("--all-in"), "{shown}");
+        // The parser refuses it before anything looks for a pool.
+        let args = [name, "spec.json", "--out", "out", "--all-in"];
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 2, "{shown}");
+        assert!(!shown.contains("cannot open pool.json"), "{shown}");
+    }
+}
+
+#[test]
 fn a_long_report_is_one_write() {
     // Each write to this socket is a message of its own.
     let (ours, theirs) = std::os::unix::net::UnixDatagram::pair().unwrap();
@@ -226,4 +252,17 @@ fn a_long_report_is_one_write() {
     let size = ours.recv(&mut message).unwrap();
     serde_json::from_slice::<Value>(&message[..size]).unwrap();
     assert!(size > 1024, "a short report proves nothing");
+}
+
+#[test]
+fn a_reader_that_left_does_not_fail_the_command() {
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    drop(ours);
+    let done = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["schema", "observation"])
+        .stdout(std::os::fd::OwnedFd::from(theirs))
+        .output()
+        .unwrap();
+    let error = String::from_utf8(done.stderr).unwrap();
+    assert_eq!((done.status.code(), error.as_str()), (Some(0), ""));
 }

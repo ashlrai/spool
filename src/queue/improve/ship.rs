@@ -19,6 +19,8 @@ const RETRY: Duration = Duration::from_secs(300);
 const ASK_AGAIN: u64 = 3600;
 /// A project without checks on GitHub is merged on the strength of its own.
 const NO_CHECKS_AFTER: u64 = 120;
+/// A project with GitHub workflows waits longer before no checks count as none.
+const WORKFLOW_CHECKS_AFTER: u64 = 30 * 60;
 /// GitHub stops its own checks after six hours. What has not ended by then
 /// belongs to a service that never answers, and somebody should know.
 const LATE_AFTER: u64 = 6 * 3600;
@@ -229,6 +231,13 @@ impl Hub<'_> {
             .tree
             .git(&["merge-base", "--is-ancestor", a, b], &[])?
             .success)
+    }
+    fn has_workflows(&self, commit: &str) -> Result<bool> {
+        let out = self.tree.git(
+            &["ls-tree", "--name-only", commit, "--", ".github/workflows/"],
+            &[],
+        )?;
+        Ok(out.success && !out.stdout.trim_ascii().is_empty())
     }
     /// Take in a branch from the remote. False when it does not exist there.
     fn fetch(&self, branch: &str) -> Result<bool> {
@@ -487,8 +496,22 @@ impl Hub<'_> {
             }
             return Ok(None);
         }
-        if checks.is_empty() && store::now() < d.at + NO_CHECKS_AFTER {
-            return Ok(None);
+        if checks.is_empty() {
+            let workflows = self.has_workflows(head)?;
+            let wait = if workflows {
+                WORKFLOW_CHECKS_AFTER
+            } else {
+                NO_CHECKS_AFTER
+            };
+            if store::now() < d.at + wait {
+                if workflows {
+                    d.why = Some(format!(
+                        "Waiting for GitHub workflow checks to start. If none do, it merges {} minutes after it was sent.",
+                        wait / 60
+                    ));
+                }
+                return Ok(None);
+            }
         }
         // Only the exact commit whose checks were read here.
         self.text(

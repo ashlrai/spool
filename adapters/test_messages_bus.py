@@ -43,6 +43,24 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaises((bus.Hold, ValueError)):
                     bus.packet(self.args, "preview")
 
+    def test_unreadable_engine_output_is_held_before_any_claim(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            cmd = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "submit", "--expect", "b" * 64,
+                   "--confirm", "instinct"]
+            for data in [b"", json.dumps(self.row).encode()[:-1], b"\xff", b"[" * 20000]:
+                stdout = io.StringIO()
+                with patch.object(bus, "available", return_value=True), \
+                        patch.object(bus.subprocess, "run", return_value=SimpleNamespace(
+                            returncode=0, stdout=data)) as runner, redirect_stdout(stdout):
+                    self.assertEqual(bus.main(cmd), 2)
+                self.assertEqual(json.loads(stdout.getvalue()), {
+                    "state": "held", "reason": "invalid_packet", "check_local_receipt": True})
+                self.assertEqual(runner.call_count, 1)
+                self.assertIn("preview", runner.call_args[0][0])
+
     def test_no_contact_or_shell_targets(self):
         for alias in ["-arg", "user@example.invalid", "+15550000", "1234", "A", "  name",
                       "", "../name", "name;", "a\n", "a/b", "x" * 65]:

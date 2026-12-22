@@ -368,8 +368,9 @@ def sample(machine):
     if load is not None and (not math.isfinite(load) or load < 0):
         load = None
     # A sleep/wake boundary can make a short sample stale. Keep current
-    # memory, discard rates outside the observation window.
-    timely = 0.2 <= elapsed <= 0.5
+    # memory, discard rates outside the observation window. A saturated
+    # machine wakes this process late, so leave room to still report it.
+    timely = 0.2 <= elapsed <= 2
     cpu = busy(before[0], after[0]) if timely else None
     disk = optional(lambda: shutil.disk_usage(Path.home()))
     size, free = (disk.total, disk.free) if disk else (None, None)

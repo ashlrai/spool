@@ -1008,11 +1008,14 @@ fn consume(
                     }
                 }
                 left = !jobs.is_empty();
-                if left {
+                // A job skipped for its pool can mean that ours is the old one.
+                if left || skipped.values().any(|why| why == "pool_changed") {
                     ensure!(
                         hash(&read::<Pool>(pool_path)?)? == digest,
                         "pool changed, restart the queue"
                     );
+                }
+                if left {
                     // Poll on admission. A slow collector needed only by later work
                     // must not consume the shift while an earlier local job waits.
                     // Keep projections out of the ledger used for meter decisions.

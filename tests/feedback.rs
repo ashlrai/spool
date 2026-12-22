@@ -301,6 +301,49 @@ fn live_resume_uses_committed_rejection_without_replaying_paid_work() {
 }
 
 #[test]
+fn long_previous_edits_are_named_instead_of_cut_without_hints() {
+    let mut p = Project::new();
+    p.mission.as_object_mut().unwrap().remove("verify_hints");
+    // Without hints the feedback is plain text, so this worker only looks
+    // at whether there is any.
+    let worker = WORKER
+        .replace(
+            r#"json.loads(req["feedback"])"#,
+            r#"dict(hints=["Guard empty ranges."])"#,
+        )
+        .replace(r#""unassisted""#, r#""x" * 5000"#);
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    p.charges(4);
+    let requests = p.requests();
+    assert_eq!(
+        requests[2]["feedback"],
+        "Previous proposal failed. Try a different approach."
+    );
+    assert_eq!(
+        requests[3]["feedback"],
+        "Previous proposal failed. Try a different edit. Previous edits were too long to include. Files edited: [\"code\"]"
+    );
+}
+
+#[test]
+fn long_previous_edits_are_named_beside_the_hints() {
+    let p = Project::new();
+    let worker = WORKER.replace(
+        r#""intermediate""#,
+        r#""x" * 5000 if feedback["stage"] == "baseline" else "fixed""#,
+    );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    p.charges(4);
+    let requests = p.requests();
+    let mut expected = json!({"version":1,"stage":"retry","hints":["Handle zero."]});
+    assert_eq!(parse(requests[2]["feedback"].as_str().unwrap()), expected);
+    expected["previous_edits_omitted"] = json!(["code"]);
+    assert_eq!(parse(requests[3]["feedback"].as_str().unwrap()), expected);
+}
+
+#[test]
 fn infrastructure_failure_rechecks_only_the_saved_candidate() {
     let p = Project::new();
     p.write("fault", "");

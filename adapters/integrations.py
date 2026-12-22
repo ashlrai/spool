@@ -410,7 +410,10 @@ def scan(cli, binary, keys, deadline):
     rpc = cli == "codex"
     found = {}
     try:
-        home = os.environ.get("HOME") or (os.environ.get("USERPROFILE") if WINDOWS else None)
+        # Background services may start without HOME; use the account's own.
+        home = os.environ.get("HOME", os.path.expanduser("~")) or (
+            os.environ.get("USERPROFILE") if WINDOWS else None
+        )
         require(home and os.path.isabs(home))
         env = {"HOME": home, "PATH": os.environ["PATH"]}
         if WINDOWS:

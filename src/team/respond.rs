@@ -346,36 +346,50 @@ fn deliver(
         .as_str()
         .context("missing checked reply")?
         .to_owned();
-    edit(pool, state, None, |t| {
-        let request = t.messages.get(id).context("missing original message")?;
-        ensure!(
-            request.from == OPERATOR
-                && request.relay.is_none()
-                && request.to == msg.to
-                && request.text == msg.text
-                && request.at == msg.at
-                && !t.messages.contains_key(&reply),
-            "message changed during worker response"
-        );
-        let at = now();
-        let request = t.messages.get_mut(id).unwrap();
-        request.acknowledged_at.get_or_insert(at);
-        t.messages.insert(
-            reply,
-            Message {
-                from: msg.to.clone(),
-                to: OPERATOR.into(),
-                at,
-                acknowledged_at: None,
-                reply_to: Some(id.into()),
-                receipt: Some(receipt),
-                relay: None,
-                text,
-            },
-        );
-        Ok(true)
-    })?;
-    Ok(result)
+    let mut checked = Some((reply, receipt, text));
+    let mut waits = 0;
+    loop {
+        let saved = edit(pool, state, None, |t| {
+            let (reply, receipt, text) = checked.take().context("reply already prepared")?;
+            let request = t.messages.get(id).context("missing original message")?;
+            ensure!(
+                request.from == OPERATOR
+                    && request.relay.is_none()
+                    && request.to == msg.to
+                    && request.text == msg.text
+                    && request.at == msg.at
+                    && !t.messages.contains_key(&reply),
+                "message changed during worker response"
+            );
+            let at = now();
+            let request = t.messages.get_mut(id).unwrap();
+            request.acknowledged_at.get_or_insert(at);
+            t.messages.insert(
+                reply,
+                Message {
+                    from: msg.to.clone(),
+                    to: OPERATOR.into(),
+                    at,
+                    acknowledged_at: None,
+                    reply_to: Some(id.into()),
+                    receipt: Some(receipt),
+                    relay: None,
+                    text,
+                },
+            );
+            Ok(true)
+        });
+        // Another process may briefly hold the mailbox. Wait only while the
+        // edit has not begun and the mailbox is readable, so a changed
+        // message or damaged state still fails at once.
+        if saved.is_err() && checked.is_some() && waits < 100 && get(pool, state).is_ok() {
+            waits += 1;
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            continue;
+        }
+        saved?;
+        return Ok(result);
+    }
 }
 
 pub(super) fn recover(pool: &Pool, state: &Path) -> Result<Value> {

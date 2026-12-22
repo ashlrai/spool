@@ -758,6 +758,11 @@ fn usable(value: &str, hosts: &[String]) -> Result<()> {
         "a key for a host must be one line without spaces"
     );
     ensure!(!value.contains('\0'), "expected text");
+    // Either would take the place of the key and never work. See `ticket`.
+    ensure!(
+        value != CLEANED && !(value.starts_with("spool-") && value.len() == 54),
+        "that is Spool's stand-in and not the key, so nothing was kept. Paste the key itself"
+    );
     Ok(())
 }
 
@@ -788,6 +793,9 @@ fn set(options: &Set) -> Result<Value> {
 /// A value from one line of a .env file, without quotes or a trailing comment.
 fn dotenv(line: &str) -> Option<(&str, &str)> {
     let line = line.trim();
+    if line.starts_with('#') {
+        return None;
+    }
     let line = line.strip_prefix("export ").unwrap_or(line);
     let (name, value) = line.split_once('=')?;
     let quoted = ['"', '\'']
