@@ -154,7 +154,7 @@ impl Queue<'_> {
         let mut notes = self.notes(id)?;
         // A repeated click or retried command must not send the text twice. Its
         // first answer can be lost, so confirm it even after the job finished.
-        let duplicate = notes.last().is_some_and(|note| note.text == text);
+        let duplicate = notes.iter().any(|note| note.text == text);
         ensure!(
             duplicate || self.accepts_notes(&entry)?,
             "this job will not call another agent, so no agent would read a note"
