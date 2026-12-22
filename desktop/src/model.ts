@@ -1,16 +1,8 @@
+import names from './labels.json'
 import type { ExecutionTarget, Job, Page, Reading, Snapshot, Worker, Workspace } from './types'
 
-const providers: Record<string,string> = {
-  codex:'Codex',claude:'Claude',opus:'Claude Opus',fable:'Claude Fable',agy:'Antigravity',grok:'Grok',glm:'GLM',openai:'OpenAI',anthropic:'Anthropic',devin:'Devin',
-  local:'Local model',ollama:'Ollama',search:'Search worker',
-}
-const labels: Record<string,string> = {
-  'google-week':'Google · weekly','google-short':'Google · short window','claude-week':'Claude · weekly','claude-session':'Claude · session',
-  'claude-short':'Claude · 5 hours','devin-pro-day':'Devin Pro · daily','devin-pro-week':'Devin Pro · weekly',
-  'devin-max-week':'Devin Max · weekly','glm-short':'GLM · short window','glm-week':'GLM · weekly',
-  'duet-day':'Claude Duet · daily','duet-week':'Claude Duet · weekly','fable':'Claude Fable','codex-primary':'Codex · primary',
-  'codex-secondary':'Codex · secondary','grok-week':'Grok · weekly','openai-grant':'OpenAI credits','anthropic-grant':'Anthropic credits',
-}
+// The item in the menu bar reads the same file, so both use the same names.
+const {workers:providers,meters:labels}: Record<string,Record<string,string>> = names
 // Characters that turn the text direction can make a line read as something else.
 export function plain(text:string){return text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,'\ufffd')}
 export function pretty(id:string){return id.replace(/[_-]/g,' ').replace(/^./,s=>s.toUpperCase())}

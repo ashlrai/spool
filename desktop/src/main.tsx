@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, House, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon } from 'lucide-react'
 import { currentJobs, displayName, elapsed, needsYou, nextStatus, views } from './model'
+import type { Page, Sheet } from './types'
 import { useSpool, type App } from './useSpool'
 import { Wordmark } from './Spools'
 import { FleetView, UsageView } from './FleetView'
@@ -144,6 +145,15 @@ function Desktop(){
     }
     window.addEventListener('keydown',keyboard);return()=>window.removeEventListener('keydown',keyboard)
   },[app,state])
+  // A row of the item in the menu bar opens its place here.
+  useEffect(()=>{
+    function go(e:Event){
+      const {page,sheet}=(e as CustomEvent<{page?:Page;sheet?:Sheet}>).detail
+      if(page)app.navigate(page)
+      else if(sheet&&(sheet.type!=='job'||app.requireTrust()))app.open(sheet)
+    }
+    window.addEventListener('spool-open',go);return()=>window.removeEventListener('spool-open',go)
+  },[app])
   const message=app.error||app.notice
   return <Workers.Provider value={app.snapshot?.workers??{}}>
     {app.loading?<Spin text="Opening Spool…"/>:!app.session?

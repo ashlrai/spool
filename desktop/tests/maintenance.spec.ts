@@ -334,6 +334,23 @@ test('a disk that holds jobs back is named on the first page',async({page,fixtur
   await expect(page.getByRole('heading',{name:'Compute',exact:true})).toBeVisible()
 })
 
+test('a queue with thousands of jobs shows the newest and more on request',async({page,fixture})=>{
+  fixture.snapshot.queue.jobs=Array.from({length:5000},(_,i)=>({id:'job-'+i,run:'job-'+i,priority:0,status:i%2?'verified':'failed',
+    action:null,writer:null,handoffs:0,units:1,submitted_ns:0,updated_at:fixture.snapshot.as_of-i,pending:false,binding:null,
+    candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool}))
+  await page.goto('/')
+  await visit(page,'Work queue')
+  const rows=page.locator('table.jobs tbody tr')
+  await expect(rows).toHaveCount(50)
+  await expect(rows.first()).toContainText('job-0')
+  await button(page,'Show 50 more').click()
+  await expect(rows).toHaveCount(100)
+  // Another view of the list starts at its top again.
+  await page.getByRole('button',{name:/^Verified/}).click()
+  await expect(rows).toHaveCount(50)
+  await expect(rows.first()).toContainText('job-1')
+})
+
 test('a maintenance receipt tells what was freed, and an older one does not guess',async({page,fixture})=>{
   fixture.policy!.cleanup=true
   const at=fixture.snapshot.as_of

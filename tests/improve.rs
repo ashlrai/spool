@@ -401,6 +401,40 @@ fn the_one_that_breaks_the_others_is_found_in_halves_and_left_out() {
     assert_eq!(passed, 2);
 }
 
+/// The four are on the branch when somebody commits to the project as well.
+fn four_meet(theirs: &str, whole: &str) -> Factory {
+    let f = four_wait("import a, b, c, d");
+    assert_eq!(f.pass()["landed"], 4);
+    fs::write(f.root().join("app/a.py"), theirs).unwrap();
+    let count = format!("\nopen({:?}, 'a').write('x')\n", f.root().join("passed"));
+    fs::write(f.root().join("app/whole.py"), whole.to_owned() + &count).unwrap();
+    f.commit("By somebody else");
+    fs::write(f.root().join("passed"), "").unwrap();
+    f.pass();
+    f
+}
+
+#[test]
+fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
+    let theirs = "def value():\n    return 0 * 7\n";
+    for (whole, lost, runs) in [
+        ("import a, b, c, d", "a", 1),
+        // Together they fail. The first two pass, the third alone does not.
+        ("import a, b, c, d\nassert c.value() == 0", "ac", 3),
+    ] {
+        let f = four_meet(theirs, whole);
+        assert_eq!(f.git(&["show", "spool/improve:a.py"]), theirs.trim());
+        for name in ["b", "c", "d"] {
+            let code = f.git(&["show", &format!("spool/improve:{name}.py")]);
+            assert_eq!(code.contains("return 1"), !lost.contains(name), "{name}");
+        }
+        let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
+        assert_eq!(said.matches("Left-out: ").count(), lost.len(), "{said}");
+        let passed = fs::read_to_string(f.root().join("passed")).unwrap().len();
+        assert_eq!(passed, runs);
+    }
+}
+
 const LONG: &str = "def mean(rows):\n    total = 0\n    for row in rows:\n        total += row\n    return total / len(rows)\n";
 
 /// A factory about to ask for less code, whose worker answers with this.
@@ -500,6 +534,38 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 
     let out = f.run(&["improve", "idea", "nowhere/else", "Do it."]);
     assert!(!out.status.success());
+}
+
+#[test]
+fn an_area_waits_for_a_missing_file_while_the_others_go_on() {
+    let f = Factory::new();
+    let area = |id: &str, code: &str, test: &str| json!({"id":id,"files":[code],"tests":[test],"read":["old.md"],"test":[PYTHON,"-B",test]});
+    f.program(json!({"areas":[
+        area("mean", "code_.py", "check.py"),
+        area("later", "later.py", "check_later.py"),
+    ]}));
+    let run = || f.run(&["improve", "run", "improve.json"]);
+    let row = |id: &str| {
+        let status = f.json(&["improve", "status"]);
+        let rows = status["areas"].as_array().unwrap().clone();
+        rows.into_iter().find(|r| r["id"] == id).unwrap()
+    };
+    let told = run();
+    assert!(told.status.success());
+    let told = String::from_utf8(told.stderr).unwrap();
+    assert_eq!(told.matches("later.py").count(), 1, "{told}");
+    assert_eq!(row("later")["missing"], "later.py");
+    assert_eq!(row("mean")["missing"], Value::Null);
+    let open = |status: Value| {
+        let open = status["open"].as_array().unwrap().clone();
+        open.iter().map(|c| c["area"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(open(f.pass()), ["mean"]);
+    fs::write(f.root().join("app/later.py"), "").unwrap();
+    fs::write(f.root().join("app/check_later.py"), "").unwrap();
+    f.commit("Now it is there");
+    assert_eq!(open(f.pass()), ["mean", "later"]);
+    assert_eq!(row("later")["missing"], Value::Null);
 }
 
 #[test]

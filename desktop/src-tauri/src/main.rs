@@ -5,6 +5,7 @@ mod bridge;
 mod dialog;
 mod engine;
 mod factory;
+mod menubar;
 mod requests;
 mod session;
 
@@ -12,7 +13,7 @@ use bridge::Bridge;
 use requests::Request;
 use serde_json::Value;
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Manager, RunEvent, WindowEvent};
 
 // Native supervision continues while the WebView is minimized. No
 // listener starts from a pool file alone. The selected, unchanged workspace
@@ -24,6 +25,7 @@ enum Monitor {
     #[cfg(target_os = "macos")]
     BrowserUsage,
     Maintenance,
+    Readings,
 }
 fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
     let owner = Arc::downgrade(app);
@@ -33,6 +35,7 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
         #[cfg(target_os = "macos")]
         Monitor::BrowserUsage => ("spool-browser-usage", 60),
         Monitor::Maintenance => ("spool-upkeep", 60),
+        Monitor::Readings => ("spool-readings", 60),
     };
     std::thread::Builder::new()
         .name(name.into())
@@ -45,6 +48,9 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
                     let op = match monitor {
                         Monitor::Maintenance if ws.maintenance.is_some() => {
                             Some(Request::Maintain { if_due: true })
+                        }
+                        Monitor::Readings if ws.access.auto_refresh && app.unattended() => {
+                            Some(Request::Snapshot { refresh: true })
                         }
                         Monitor::Compute if ws.access.monitor_compute => {
                             Some(Request::Compute { refresh: true })
@@ -120,7 +126,11 @@ async fn dispatch(
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menubar::app_menu);
+    builder
+        .on_menu_event(|app, event| menubar::chosen(app, event.id().as_ref()))
         .setup(|app| {
             let paths = app.path();
             let data = paths.app_data_dir()?;
@@ -132,18 +142,26 @@ fn main() {
             let bridge = Arc::new(Bridge::new(engine::Engine::bundled()?, data, default_pool));
             observe(&bridge, Monitor::Compute)?;
             observe(&bridge, Monitor::Maintenance)?;
+            observe(&bridge, Monitor::Readings)?;
             observe(&bridge, Monitor::Offers)?;
             #[cfg(target_os = "macos")]
             observe(&bridge, Monitor::BrowserUsage)?;
             app.manage(bridge);
+            menubar::start(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![dispatch])
         .build(tauri::generate_context!())
         .expect("could not start Spool")
-        .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                finish(&app.state::<Arc<Bridge>>());
-            }
+        .run(|app, event| match event {
+            RunEvent::WindowEvent {
+                event: WindowEvent::CloseRequested { api, .. },
+                ..
+            } => menubar::close(app, &api),
+            // Its icon in the Dock was chosen.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => menubar::open(app, ""),
+            RunEvent::Exit => finish(&app.state::<Arc<Bridge>>()),
+            _ => {}
         });
 }

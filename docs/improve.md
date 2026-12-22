@@ -17,7 +17,8 @@ landed changes added or removed.
 
 Refusals and their reasons go into the next request, so that the same idea does
 not come back. A part rests once no question finds anything new, and wakes up when
-its files change.
+its files change. If one of them is gone or not there yet, that part waits and the
+others go on. `missing` in `spool improve status` names the file.
 
 Each request also says what was measured. Spool records [what agents do in a
 call](live.md#follow-a-call-step-by-step), so a request lists how long recent

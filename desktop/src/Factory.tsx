@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowRight, ArrowUp, Check, CircleCheck, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
 import { displayName, meterName, plain, soloWriters, workerName } from './model'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
@@ -8,6 +8,16 @@ import type { Draft, Setup, StarterProvider } from './types'
 
 function toggle<T>(list:T[],item:T){return list.includes(item)?list.filter(x=>x!==item):[...list,item]}
 
+const mac=navigator.platform.toLowerCase().includes('mac')
+const bar=mac?'menu bar':'system tray'
+/** It belongs to the app and not to a factory, so it changes at once. */
+function MenuBar({app:{call,report}}:{app:App}){
+  const [on,setOn]=useState<boolean>()
+  useEffect(()=>{call<boolean>({op:'menuBar'}).then(setOn,()=>undefined)},[call])
+  return <CheckRow title={'Show Spool in the '+bar} checked={!!on} disabled={on===undefined}
+    onChange={on=>void call<boolean>({op:'menuBar',on}).then(setOn,report)}
+    detail={'See what runs and what needs you without this window.'+(mac?' Closing the window then keeps Spool open.':'')+' Changes at once, for every factory.'}/>
+}
 export function Settings({app}:{app:App}){
   const ws=app.session!
   const s=app.snapshot
@@ -31,14 +41,14 @@ export function Settings({app}:{app:App}){
         detail="Use enabled subscriptions, promotional credits and SSH peers. Each job keeps its limits. Metered API workers stay excluded."/>
       <CheckRow title="Monitor connected computers" checked={trusted&&monitor} disabled={!trusted} onChange={setMonitor}
         detail="Sample CPU, memory, swap and free disk space every 20 seconds while Spool is open. Includes enabled SSH peers when using all resources."/>
-      {s?.windows['claude-week']&&navigator.platform.toLowerCase().includes('mac')&&<>
+      {s?.windows['claude-week']&&mac&&<>
         <CheckRow title="Watch Claude offers" checked={trusted&&offers} disabled={!trusted} onChange={setOffers}
           detail="Read the Chrome Usage dialog on this Mac and compare it with Claude Code. Needs Accessibility access."/>
         <CheckRow title="Use free weekly resets" checked={trusted&&allIn&&offers&&redeem} disabled={!trusted||!allIn||!offers} onChange={setRedeem}
           detail="After two matching checks, use a free weekly reset when exhausted or in its final 30 minutes. Never buys credits."/>
       </>}
       <CheckRow title="Keep readings current" checked={trusted&&autoRefresh} disabled={!trusted} onChange={setAuto}
-        detail="Run configured read-only probes and collectors every minute while the desktop is visible."/>
+        detail={`Run configured read-only probes and collectors every minute while this window is visible, or closed with Spool in the ${bar}.`}/>
       {ws.grokBinding&&<p>{trusted?'Manage the separate Grok monitor in Usage → Grok.':'Saving will also stop Grok monitoring.'}</p>}
       {(ws.grantBindings?.anthropic||ws.grantBindings?.openai)&&<p>{trusted?'Manage API credit monitoring by provider in Usage → Grants.':'Saving will also stop API credit monitoring.'}</p>}
       {trusted&&allIn&&supported.length>0&&<section className="formSection">
@@ -48,6 +58,7 @@ export function Settings({app}:{app:App}){
         <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<ResourceName id={id}>{meterName(id)}</ResourceName>} checked={rolling.includes(id)} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
       </section>}
       {app.working&&<p>Stop the active queue before switching its access.</p>}
+      <section className="formSection"><h3>This app</h3><MenuBar app={app}/></section>
     </div>
     <div className="modalActions"><button className="link" onClick={()=>app.navigate('updates')}>Updates</button><button className="link" onClick={()=>app.navigate('community')}>Contribute</button><span className="push"/>
       <button className="btn" onClick={app.choose} disabled={disabled}><FolderOpen size={15}/>Open another pool</button>
