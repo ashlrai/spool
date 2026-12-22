@@ -1014,6 +1014,26 @@ fn a_reading_that_cannot_be_withdrawn_fails_before_creating_state() {
 }
 
 #[test]
+fn a_shift_does_not_poll_for_a_worker_whose_own_limit_is_used_up() {
+    let mut f = Fixture::new();
+    let root = f.dir.path().to_owned();
+    f.pool["resources"]["remote"]["windows"] = json!(["day", "month"]);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(root.join("mission.json")).unwrap()).unwrap();
+    mission["allow_resources"] = json!(["remote"]);
+    fs::write(root.join("mission.json"), mission.to_string()).unwrap();
+    f.cli(&["observe"], &f.sample.to_string(), 0);
+    // One call takes two of the three units of the month.
+    assert_eq!(f.run("one", false), "remote");
+    assert_eq!(f.usage()["windows"]["month"]["remaining"], 1);
+    f.cli(&["queue", "add", "mission.json", "--id", "two"], "", 0);
+    f.cli(&["queue", "work", "--all-in"], "", 0);
+    let polls = fs::read_to_string(root.join("polls")).unwrap_or_default();
+    assert_eq!(polls.lines().count(), 0, "{polls}");
+    assert_eq!(fs::read_to_string(root.join("calls")).unwrap(), "remote\n");
+}
+
+#[test]
 fn invalid_observe_readings_fail_before_creating_state() {
     let f = Fixture::new();
     let mut bad_bps = f.sample.clone();
