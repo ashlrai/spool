@@ -2,7 +2,12 @@
 //! was done with them.
 #![cfg(unix)]
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 // What an agent reads can be tested without an app. These two stand in for what
 // the view takes from the rest of Spool.
@@ -157,6 +162,38 @@ fn the_operator_sees_who_may_use_what_and_stops_all_of_it() {
     assert_eq!(project.json(&["hands", "resume"])["stopped"], false);
     assert_eq!(project.json(&["hands", "resume"])["stopped"], false);
     assert_eq!(other(&["activity"])["hands_stopped"], false);
+}
+
+#[test]
+fn a_request_that_is_too_long_gets_one_answer() {
+    let project = Project::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let long = "x".repeat(5 << 19);
+    let long = json!({"jsonrpc":"2.0","id":1,"method":"ping","params":long});
+    let short = json!({"jsonrpc":"2.0","id":2,"method":"ping"});
+    let mut input = server.stdin.take().unwrap();
+    input
+        .write_all(format!("{long}\n{short}\n").as_bytes())
+        .unwrap();
+    drop(input);
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8(out.stdout).unwrap();
+    let said: Vec<Value> = said
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[0]["error"]["code"], -32700);
+    assert_eq!(said[1], json!({"jsonrpc":"2.0","id":2,"result":{}}));
 }
 
 #[test]
