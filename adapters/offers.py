@@ -41,7 +41,10 @@ def end_time(label, zone, now, *, pacific=False):
             continue
         if not pacific and local.replace(tzinfo=zone).tzname() != tz:
             continue
-        end = METER["timestamp"](local, zone)
+        try:
+            end = METER["timestamp"](local, zone)
+        except ValueError:
+            continue  # A clock change in one year must not reject the other.
         if now < end <= now + int(timedelta(days=100).total_seconds()):
             matches.append(end)
     require(len(matches) == 1)

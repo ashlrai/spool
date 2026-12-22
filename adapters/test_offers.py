@@ -75,6 +75,13 @@ class OfferReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["end_time"]("Nov 1, 1:15 AM EDT", ZoneInfo("America/New_York"), START - 70*86400)
 
+    def test_clock_change_in_another_year_does_not_reject_deadline(self):
+        utc = datetime.timezone.utc
+        now = int(datetime.datetime(2025, 10, 12, 19, 0, tzinfo=utc).timestamp())
+        end = int(datetime.datetime(2025, 11, 1, 5, 15, tzinfo=utc).timestamp())
+        self.assertEqual(
+            D["end_time"]("Nov 1, 1:15 AM EDT", ZoneInfo("America/New_York"), now), end)
+
     def test_unscoped_or_duplicated_weekly_rows_rejected(self):
         for extra in (
             ["This week", "1% used", "Resets Thu 6:00 PM"],
