@@ -431,6 +431,36 @@ fn a_check_that_changes_a_file_is_told_which_one() {
 }
 
 #[test]
+fn a_check_cannot_point_spool_at_another_file() {
+    for (own, expected) in [
+        (false, "verifier replaced its input with a link: code"),
+        (true, "verifier input is a link: "),
+    ] {
+        let mut p = Project::new();
+        let secret = p.root().join("secret");
+        fs::write(&secret, "TOPSECRET").unwrap();
+        let check = p.root().join("check");
+        let target = if own {
+            check.as_path()
+        } else {
+            Path::new("code")
+        };
+        let script = r#"rm -f "$1"; ln -s "$2" "$1"; exit 1"#;
+        p.mission["verify"] = json!(["sh", "-c", script, "check", target, &secret]);
+        let failed = p.out(&["run", "m.json", "--id", "test"], 2);
+        let error = parse(&failed.stderr)["error"].as_str().unwrap().to_owned();
+        assert!(error.contains(expected), "{error}");
+        assert!(
+            !error.contains("TOPSECRET")
+                && !String::from_utf8_lossy(&failed.stderr).contains("TOPSECRET"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(p.root().join("code")).unwrap(), "old");
+        assert!(!p.root().join(".spool/capacity.json").exists());
+    }
+}
+
+#[test]
 fn resume_says_which_input_changed_and_what_to_do() {
     let mut p = Project::new();
     p.run(0);

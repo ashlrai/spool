@@ -1124,6 +1124,9 @@ impl Engine<'_> {
 
     fn verify_inputs(&self) -> Result<()> {
         for (path, expected) in &self.verifier {
+            let meta = fs::symlink_metadata(path)
+                .with_context(|| format!("cannot read verifier input {path}"))?;
+            ensure!(meta.is_file(), "verifier input is a link: {path}");
             let bytes =
                 fs::read(path).with_context(|| format!("cannot read verifier input {path}"))?;
             ensure!(
@@ -1204,8 +1207,34 @@ impl Engine<'_> {
         );
         self.verify_inputs()?;
         for (name, body) in files {
-            let after = fs::read(dir.path().join(name))
-                .with_context(|| format!("cannot read {name} after the check"))?;
+            let rel = Path::new(name);
+            ensure!(
+                rel.is_relative()
+                    && !rel.components().any(|part| {
+                        matches!(
+                            part,
+                            std::path::Component::ParentDir
+                                | std::path::Component::RootDir
+                                | std::path::Component::Prefix(_)
+                        )
+                    }),
+                "verifier replaced its input with a link: {name}"
+            );
+            let mut path = dir.path().to_path_buf();
+            let parts: Vec<_> = rel.iter().collect();
+            for (index, part) in parts.iter().enumerate() {
+                path.push(part);
+                let meta = fs::symlink_metadata(&path)
+                    .with_context(|| format!("cannot read {name} after the check"))?;
+                let intact = if index + 1 == parts.len() {
+                    meta.is_file()
+                } else {
+                    meta.is_dir()
+                };
+                ensure!(intact, "verifier replaced its input with a link: {name}");
+            }
+            let after =
+                fs::read(&path).with_context(|| format!("cannot read {name} after the check"))?;
             ensure!(
                 after == body.as_bytes(),
                 "verifier modified its inputs: {name}"
