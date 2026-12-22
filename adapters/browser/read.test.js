@@ -130,6 +130,11 @@ test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () 
     (_, r) => { r.cells[0].getBoundingClientRect = () => ({ width: 0, height: 0 }); },
     (_, r) => { r.cells[0].colSpan = 3; },
     (_, r) => { r.cells[0].children.push(element("input")); },
+    t => {
+      const foot = element("tfoot", {}, [button("Load more")]);
+      foot.parentElement = t;
+      t.children.push(foot);
+    },
   ]) {
     const t = table();
     change(t, t.tBodies[0].rows[0]);
