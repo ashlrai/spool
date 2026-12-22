@@ -18,10 +18,9 @@ impl Revision {
     /// The earlier change with each break inside a line written out. Otherwise the
     /// text after it has no mark of a diff and can pass for the operator's words.
     fn marked(&self) -> String {
-        let mut shown = String::with_capacity(self.patch.len());
-        let mut chars = self.patch.chars().peekable();
-        while let Some(c) = chars.next() {
-            let ends = c == '\r' && chars.peek() == Some(&'\n');
+        let mut shown = String::new();
+        for (at, c) in self.patch.char_indices() {
+            let ends = self.patch[at..].starts_with("\r\n");
             if !ends && "\r\u{b}\u{c}\u{85}\u{2028}\u{2029}".contains(c) {
                 shown.extend(c.escape_default());
             } else {
