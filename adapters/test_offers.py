@@ -83,6 +83,17 @@ class OfferReaderTests(unittest.TestCase):
             with self.subTest(weekly=cell), self.assertRaises(ValueError):
                 D["parse"](panel, START)
 
+    def test_blank_fable_label_does_not_hide_other_meters(self):
+        expected = D["parse"](labels(), START)
+        for name in ("Fable", "Claude Fable"):
+            for cell in (1, 2):
+                with self.subTest(name=name, cell=cell):
+                    panel = labels()
+                    row = [name, "10% used", "Resets Friday 6:00 PM"]
+                    row[cell] = ""
+                    panel["rows"].append(row)
+                    self.assertEqual(D["parse"](panel, START), expected)
+
     def test_changed_contested_or_expired_dates_fail_closed(self):
         for update in (
             {"claim_by": "Dec 24, 2:59 AM EST"},

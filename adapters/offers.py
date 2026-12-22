@@ -64,8 +64,8 @@ def parse(panel, now):
         require(all(type(v) is str and len(v) <= 85 and v.isprintable() for v in row))
         require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
         require(row[0] not in keys)
-        # A blank Duet cell must not hide the separate weekly meter.
-        require(all(row) or row[0] in {"Claude Duet credit", "24-hour limit"})
+        # A blank Duet or Fable cell must not hide the separate weekly meter.
+        require(all(row) or row[0] != "This week")
         keys[row[0]] = row
     weekly = keys["This week"]
     require(weekly[1].endswith("% used"))
@@ -82,9 +82,10 @@ def parse(panel, now):
     # Both Duet windows are required. They are separate from the account's
     # weekly subscription, and never provide evidence for a reset.
     duet = {}
-    if {"Claude Duet credit", "24-hour limit"} <= set(keys) and all(map(all, rows)):
+    shown = [row for row in rows if all(row)]
+    if {"Claude Duet credit", "24-hour limit"} <= {row[0] for row in shown}:
         try:
-            duet = METER["normalize"]("claude", rows, zone, now,
+            duet = METER["normalize"]("claude", shown, zone, now,
                                        ["Claude Duet credit=duet-week", "24-hour limit=duet-day"])["windows"]
         except (KeyError, ValueError, TypeError, OverflowError):
             pass
