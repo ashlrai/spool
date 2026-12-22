@@ -928,6 +928,34 @@ fn invalid_review_selections_cannot_release_an_eligible_sibling_or_touch_a_colle
 }
 
 #[test]
+fn a_refused_selection_names_only_the_messages_that_need_correction() {
+    let f = Fixture::new();
+    f.init();
+    f.send("good", "operator", "a", None);
+    f.send("other", "operator", "b", None);
+    f.send("acked", "operator", "a", None);
+    f.ok(&["ack", "--agent", "a", "--id", "acked"]);
+    let args = [
+        "work",
+        "--agent",
+        "a",
+        "--live",
+        "--message",
+        "good,other,acked",
+    ];
+    let out = f.child(&args, None).wait_with_output().unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(message.contains("acked, other"), "{message}");
+    assert!(message.contains("--message or --agent"), "{message}");
+    assert!(!message.contains("good"), "{message}");
+    assert!(f.events("probes").is_empty() && f.events("calls").is_empty());
+    let pass = f.ok(&["work", "--agent", "a", "--live", "--message", "good"]);
+    assert_eq!(pass["verified"], 1, "{pass}");
+    assert_eq!(f.events("calls"), ["a"]);
+}
+
+#[test]
 fn a_damaged_prior_turn_does_not_disable_an_independent_unstarted_request() {
     let f = Fixture::new();
     f.init();
