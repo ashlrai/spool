@@ -488,24 +488,18 @@ impl Engine<'_> {
         } else {
             cheapest
         };
-        if rec.units + required > budget {
-            rec.status = "failed".into();
-            rec.event(
-                dir,
-                "budget_exhausted",
-                json!({"step":step,"required":required}),
-            )?;
+        let mut detail = json!({"step":step});
+        let failure = if rec.units + required > budget {
+            detail["required"] = json!(required);
+            "budget_exhausted"
         } else if rejected_all {
-            rec.status = "failed".into();
-            rec.event(dir, "no_valid_edit", json!({"step":step}))?;
+            "no_valid_edit"
         } else if pending.is_empty() {
             // The mission, context ceilings, checked hints and completed
             // reviews are immutable on resume. No reset can make them fit.
-            rec.status = "failed".into();
-            rec.event(dir, "context_exhausted", json!({"step":step}))?;
+            "context_exhausted"
         } else if !can_resume(&pending)? {
-            rec.status = "failed".into();
-            rec.event(dir, "capacity_exhausted", json!({"step":step}))?;
+            "capacity_exhausted"
         } else {
             rec.status = "paused".into();
             if !rec
@@ -513,13 +507,13 @@ impl Engine<'_> {
                 .last()
                 .is_some_and(|e| e["event"] == "paused" && e["detail"]["reason"].is_null())
             {
-                rec.event(
-                    dir,
-                    "paused",
-                    json!({"step":step,"completed_readers":briefs.len()}),
-                )?;
+                detail["completed_readers"] = json!(briefs.len());
+                rec.event(dir, "paused", detail)?;
             }
-        }
+            return Ok(None);
+        };
+        rec.status = "failed".into();
+        rec.event(dir, failure, detail)?;
         Ok(None)
     }
 }
