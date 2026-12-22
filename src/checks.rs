@@ -665,7 +665,14 @@ impl Kept {
             }
             fs::create_dir_all(&dir)?;
             // Without a list that can be read, it is laid out again from nothing.
-            let was: Files = read(&list).unwrap_or_default();
+            let mut was: Files = read(&list).unwrap_or_default();
+            // So is a file that a check changed or took away since.
+            let laid = list.metadata().and_then(|m| m.modified()).ok();
+            was.retain(|path, _| {
+                let at = dir.join(path).symlink_metadata();
+                let at = at.and_then(|m| m.modified()).ok();
+                keep.iter().any(|k| Path::new(path).starts_with(k)) || at.is_some() && at <= laid
+            });
             Self::clear(&dir, Path::new(""), &was, keep)?;
             return Ok(Self {
                 dir,
