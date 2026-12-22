@@ -768,6 +768,8 @@ fn serve() -> std::process::ExitCode {
     let cli = Cli::parse();
     let bus = matches!(cli.command, Command::Bus(_));
     let queue = matches!(cli.command, Command::Queue { .. });
+    // A paused improvement pass finished on purpose. It is not a failed job.
+    let improve = matches!(cli.command, Command::Improve { .. });
     let table = matches!(cli.command, Command::Usage { table: true, .. });
     let overview = matches!(
         cli.command,
@@ -785,7 +787,7 @@ fn serve() -> std::process::ExitCode {
             if result["status"] == "error" {
                 2.into()
             } else if (bus && result["check_local_receipt"] == true)
-                || !queue
+                || !(queue || improve)
                     && matches!(
                         result["status"].as_str(),
                         Some("blocked" | "paused" | "failed" | "abandoned" | "uncertain")

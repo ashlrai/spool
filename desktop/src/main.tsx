@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, Cpu, Network, Cable, RefreshCcwDot, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FileDiff, FolderOpen, Gauge, GitFork, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, Users, X, type LucideIcon } from 'lucide-react'
+import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, Cpu, Network, Cable, RefreshCcwDot, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FileDiff, FolderOpen, Gauge, GitFork, GitPullRequest, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, Users, X, type LucideIcon } from 'lucide-react'
 import { displayName, elapsed, nextStatus, views } from './model'
 import type { Page } from './types'
 import { useSpool, type App } from './useSpool'
@@ -9,6 +9,7 @@ import { FleetView, UsageView } from './FleetView'
 import { Agents, Community, Overview, Work } from './Overview'
 import { Leader } from './Leader'
 import { Live } from './Live'
+import { Improve } from './Improve'
 import { Sheets } from './Sheets'
 import { Customize } from './Customize'
 import { useLayout, type LayoutState } from './layout'
@@ -16,7 +17,7 @@ import { Mode } from './Mode'
 import { Dot, IconButton, Kbd, Mark, Spin, Workers } from './ui'
 import './style.css'
 
-const destinations:[Page,LucideIcon][]=[['overview',Boxes],['live',Activity],['queue',ListTodo],['agents',Users],['usage',Gauge],['changes',FileDiff],['analytics',ChartNoAxesCombined],['compute',Cpu],['models',Network],['integrations',Cable],['updates',RefreshCcwDot],['community',GitFork]]
+const destinations:[Page,LucideIcon][]=[['overview',Boxes],['live',Activity],['queue',ListTodo],['agents',Users],['usage',Gauge],['changes',FileDiff],['improve',GitPullRequest],['analytics',ChartNoAxesCombined],['compute',Cpu],['models',Network],['integrations',Cable],['updates',RefreshCcwDot],['community',GitFork]]
 const icons=Object.fromEntries(destinations) as Record<Page,LucideIcon>
 function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:()=>void}){
   const {nav}=state.layout
@@ -91,6 +92,7 @@ function Content({app,state,customize}:{app:App;state:LayoutState;customize:()=>
     case 'analytics':case 'compute':case 'integrations':case 'models':case 'updates':
       return <FleetView key={app.session!.token+app.page} app={app}/>
     case 'changes':return <Work key="changes" app={app} changes/>
+    case 'improve':return <Improve key={app.session!.token} app={app}/>
     default:{
       const {order,hidden}=state.layout.overview
       return <Overview app={app} panels={order.filter(id=>!hidden.includes(id))} customize={customize}/>

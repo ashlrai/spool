@@ -1344,6 +1344,22 @@ impl Bridge {
                 id,
                 priority,
             } => self.submit(&ws, &draft, &id, priority),
+            Request::Improve {} => call(&["improve", "status"]),
+            Request::ImproveIdea { area, text } => {
+                ws.trusted()?;
+                let area = identifier(&area)?;
+                ensure!(
+                    (4..=2000).contains(&text.trim().chars().count()),
+                    "Describe the idea in 4 to 2000 characters"
+                );
+                // The text is one argument. "--" keeps a leading dash from
+                // looking like a flag.
+                call(&["improve", "idea", "--", area, text.trim()])
+            }
+            Request::ImproveHold { paused } => {
+                ws.trusted()?;
+                call(&["improve", if paused { "pause" } else { "continue" }])
+            }
             _ => bail!("Unknown operation"),
         }
     }

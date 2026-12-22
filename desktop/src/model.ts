@@ -119,4 +119,4 @@ export function nextStatus(s:Snapshot){
   const q=s.queue
   return q.stopping?'Draining':q.paused?'Paused':q.consumer_active?(q.counts.running?'Working':'Listening'):'Idle'
 }
-export const views = { overview:'Overview', live:'Live', queue:'Work queue', agents:'Agents', usage:'Usage', changes:'Changes', analytics:'Analytics', compute:'Compute', models:'Models', integrations:'Connections', updates:'Updates', community:'Contribute' } as const
+export const views = { overview:'Overview', live:'Live', queue:'Work queue', agents:'Agents', usage:'Usage', changes:'Changes', improve:'Improve', analytics:'Analytics', compute:'Compute', models:'Models', integrations:'Connections', updates:'Updates', community:'Contribute' } as const

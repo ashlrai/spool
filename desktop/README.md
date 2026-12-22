@@ -91,6 +91,8 @@ also supports Chrome on Linux.
    verify it locally and save a patch to a new file.
 6. Open **Changes** to review a verified queue patch. A mailbox answer only
    passes a format check. Engineering missions run their own verifier.
+   Open **Improve** to watch the improvement loop, including what landed,
+   what was refused, and whether a change was merged and released.
 
 ![The Network tab shows route activity, receipts and device evidence beside the leader conversation. All data is synthetic.](../docs/images/network.png)
 

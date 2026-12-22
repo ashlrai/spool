@@ -129,7 +129,7 @@ test('compact app keeps navigation, dialogs and leader keyboard access',async({p
   await page.setViewportSize({width:790,height:580})
   await native.load(page)
   await expect(page.getByRole('heading',{name:'Fleet'})).toBeVisible()
-  for(const name of ['Overview','Work queue','Usage','Agents','Contribute','Changes']){
+  for(const name of ['Overview','Work queue','Usage','Agents','Contribute','Changes','Improve']){
     await nav(page,name).click()
     expect(await page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth),name).toBeLessThan(3)
   }

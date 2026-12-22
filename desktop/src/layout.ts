@@ -3,7 +3,7 @@ import type { Page } from './types'
 
 // How this computer shows Spool. Nothing here reaches the pool, its access
 // settings or a worker, so a bad value can only ever fall back to a default.
-export const pages:Page[]=['overview','live','queue','agents','usage','changes','analytics','compute','models','integrations','updates','community']
+export const pages:Page[]=['overview','live','queue','agents','usage','changes','improve','analytics','compute','models','integrations','updates','community']
 export const panels=['map','allowances','work'] as const
 export type Panel=typeof panels[number]
 export const panelNames:Record<Panel,string>={map:'Fleet map',allowances:'Resource pool',work:'Recent work'}

@@ -459,4 +459,12 @@ pub enum Request {
     Export {
         id: String,
     },
+    Improve {},
+    ImproveIdea {
+        area: String,
+        text: String,
+    },
+    ImproveHold {
+        paused: bool,
+    },
 }

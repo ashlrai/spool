@@ -5,7 +5,7 @@ export type TopologyNode = {
 export type TopologyEdge = {from:string; to:string; relation:string}
 export type TopologyReport = {version:1; as_of:number; pool_sha256:string; nodes:TopologyNode[]; edges:TopologyEdge[]}
 
-export type Page = 'overview'|'live'|'queue'|'agents'|'usage'|'changes'|'analytics'|'compute'|'models'|'integrations'|'updates'|'community'
+export type Page = 'overview'|'live'|'queue'|'agents'|'usage'|'changes'|'improve'|'analytics'|'compute'|'models'|'integrations'|'updates'|'community'
 export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean; rolling:string[]}
 export type GrantSource = 'anthropic'|'openai'
 export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null;
@@ -156,6 +156,9 @@ export type Operation =
   | {op:'submit';draft:string;id:string;priority:number}
   | {op:'chooseTeamMission';poolSha256:string;messageId:string;revision:number}
   | {op:'control';action:Control;id?:string}
+  | {op:'improve'}
+  | {op:'improveIdea';area:string;text:string}
+  | {op:'improveHold';paused:boolean}
   | {op:'work';jobs:number;seconds:number}
   | {op:'note';id:string;text:string}
   | {op:'trace';run:string}

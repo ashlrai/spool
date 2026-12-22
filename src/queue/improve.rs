@@ -70,6 +70,16 @@ pub enum Action {
         area: String,
         text: String,
     },
+    /// Stop handing out new improvements until you continue.
+    Pause {
+        #[arg(long, default_value = "main")]
+        id: String,
+    },
+    /// Let the loop take new work again.
+    Continue {
+        #[arg(long, default_value = "main")]
+        id: String,
+    },
 }
 
 #[derive(clap::Args)]
@@ -1040,12 +1050,46 @@ impl Round<'_> {
         self.save()
     }
 
-    fn view(&self) -> Value {
-        view(&self.progress, Some(&self.program))
+    fn paused(&self) -> Result<bool> {
+        self.dir.join("paused").try_exists().map_err(Into::into)
+    }
+
+    fn view(&self) -> Result<Value> {
+        view(
+            &self.progress,
+            Some(&self.program),
+            &self.dir,
+            self.pool,
+            false,
+        )
     }
 }
 
-fn view(progress: &Progress, program: Option<&Program>) -> Value {
+/// The runner holds `lock`. Another process sees that and knows the loop is up.
+fn running(dir: &Path) -> bool {
+    std::fs::File::open(dir.join("lock")).is_ok_and(|file| {
+        matches!(
+            file.try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        )
+    })
+}
+
+fn waiting(dir: &Path) -> Result<usize> {
+    let inbox = dir.join("ideas");
+    if !inbox.try_exists()? {
+        return Ok(0);
+    }
+    Ok(fs::read_dir(inbox)?.filter(|e| e.is_ok()).count())
+}
+
+fn view(
+    progress: &Progress,
+    program: Option<&Program>,
+    dir: &Path,
+    pool: &Pool,
+    live: bool,
+) -> Result<Value> {
     let count = |s: State| progress.log.iter().filter(|c| c.state == s).count();
     let recent = progress
         .log
@@ -1053,21 +1097,43 @@ fn view(progress: &Progress, program: Option<&Program>) -> Value {
         .rev()
         .filter(|c| !c.state.open())
         .take(20);
-    json!({
-        "version":1,
+    // The operator's own, not those a reviewer had.
+    let taken = progress.areas.values().flat_map(|t| &t.ideas);
+    let mut workers: Map<(usize, usize)> = Map::new();
+    for change in &progress.log {
+        if change.state.open() {
+            continue;
+        }
+        let Some(id) = change.by.as_deref() else {
+            continue;
+        };
+        let row = workers.entry(id.to_owned()).or_default();
+        row.1 += 1;
+        if change.state == State::Landed {
+            row.0 += 1;
+        }
+    }
+    Ok(json!({
+        "version":1, "as_of":now(), "pool_sha256":hash(pool)?,
+        "paused":dir.join("paused").try_exists()?, "running":live,
+        "waiting":waiting(dir)? + taken.filter(|i| !i.judge).count(),
         "landed":count(State::Landed), "refused":count(State::Refused),
         "nothing":count(State::Nothing), "broke":count(State::Broke),
         "overtaken":count(State::Overtaken), "granted_units":progress.granted,
         "lines":progress.log.iter().filter_map(|c| c.lines).sum::<i64>(),
         "open":progress.log.iter().filter(|c| c.state.open()).collect::<Vec<_>>(),
         "recent":recent.collect::<Vec<_>>(),
+        "landings":progress.log.iter().filter(|c| c.state == State::Landed).collect::<Vec<_>>(),
+        "refusals":progress.log.iter().filter(|c| c.state == State::Refused).collect::<Vec<_>>(),
+        "workers":workers.iter().map(|(id, (landed, closed))| json!({"id":id, "landed":landed, "closed":closed})).collect::<Vec<_>>(),
         "areas":progress.areas.iter().map(|(id, t)| json!({
             "id":id, "angles_tried":t.tried, "angles":ANGLES.len(), "ideas":t.ideas.len(),
             "landed":progress.log.iter().filter(|c| c.area == *id && c.state == State::Landed).count(),
+            "closed":progress.log.iter().filter(|c| c.area == *id && !c.state.open()).count(),
             "resting":t.ideas.is_empty() && t.tried >= ANGLES.len(),
         })).collect::<Vec<_>>(),
         "branch":program.map(|p| &p.branch), "delivery":progress.delivery,
-    })
+    }))
 }
 
 fn load(dir: &Path) -> Result<Progress> {
@@ -1080,12 +1146,32 @@ fn load(dir: &Path) -> Result<Progress> {
 }
 
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
-    let (Action::Run(Run { id, .. }) | Action::Status { id } | Action::Idea { id, .. }) = &action;
+    let id = match &action {
+        Action::Run(Run { id, .. })
+        | Action::Status { id }
+        | Action::Idea { id, .. }
+        | Action::Pause { id }
+        | Action::Continue { id } => id,
+    };
     validate_id(id)?;
     ensure!(id.len() <= 24, "choose a shorter ID");
     let dir = state.join("improve").join(id);
+    let report = |dir: &Path| view(&load(dir)?, None, dir, pool, running(dir));
     let opts = match action {
-        Action::Status { .. } => return Ok(view(&load(&dir)?, None)),
+        Action::Status { .. } => return report(&dir),
+        Action::Pause { .. } => {
+            fs::create_dir_all(&dir)?;
+            save(&dir.join("paused"), &true)?;
+            return report(&dir);
+        }
+        Action::Continue { .. } => {
+            let flag = dir.join("paused");
+            if flag.try_exists()? {
+                fs::remove_file(&flag)?;
+                crate::store::sync_directory(&dir)?;
+            }
+            return report(&dir);
+        }
         Action::Idea { area, text, .. } => {
             fs::create_dir_all(&dir)?;
             // The runner owns the progress file. Ideas arrive beside it.
@@ -1102,7 +1188,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             fs::create_dir_all(&inbox)?;
             let stamp = std::time::UNIX_EPOCH.elapsed()?.as_nanos();
             save(&inbox.join(format!("{stamp}.json")), &(&area, &text))?;
-            return Ok(json!({"version":1,"status":"noted","area":area}));
+            let mut out = report(&dir)?;
+            out["noted"] = json!(area);
+            return Ok(out);
         }
         Action::Run(opts) => opts,
     };
@@ -1154,8 +1242,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             }
         }
         let mut moved = p.collect()?;
-        // Hand out work before the project's checks, which can take minutes.
-        while !queue.paused()? && p.ask()?.is_some() {
+        // A pause finishes what is already out and asks for nothing new.
+        let held = p.paused()?;
+        while !queue.paused()? && !held && p.ask()?.is_some() {
             moved = true;
         }
         moved |= p.land()?;
@@ -1169,11 +1258,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             break "stopped";
         }
         let busy = p.progress.delivery.open() || p.progress.log.iter().any(|c| c.state.open());
-        if !moved && !busy {
+        if !moved && !busy && !held {
             break "resting";
         }
         if Instant::now() >= end {
-            break "working";
+            break if held && !busy { "paused" } else { "working" };
         }
         if !moved {
             let rest = Duration::from_secs(opts.interval_seconds);
@@ -1184,7 +1273,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         ship::finish(&p.dir, &mut p.progress, &mut watch);
         p.save()?;
     }
-    let mut out = p.view();
+    let mut out = p.view()?;
     out["status"] = json!(status);
     // Jobs wait in the queue until a consumer runs them.
     out["workers_running"] = json!(queue.consumer_active()?);

@@ -56,6 +56,16 @@ Have an idea of your own? It goes first:
 spool improve idea mean "Skip rows that are empty instead of failing."
 ```
 
+Pause new requests. Work already out still finishes, including a commit that
+is waiting on its checks:
+
+```sh
+spool improve pause
+spool improve continue
+```
+
+`continue` lets the next run ask again. It does not start the loop.
+
 ## Give it full authority
 
 Add `ship`, and accepted changes go all the way out with nobody in between:

@@ -114,11 +114,30 @@ impl Factory {
     fn json(&self, args: &[&str]) -> Value {
         let out = self.run(args);
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{args:?}: {err}");
+        assert!(
+            out.status.success(),
+            "{args:?} exited {:?}: {err}{}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout)
+        );
         serde_json::from_slice(&out.stdout).unwrap()
     }
     fn pass(&self) -> Value {
         self.json(&["improve", "run", "improve.json"])
+    }
+    fn spawn(&self, args: &[&str]) -> std::process::Child {
+        let tools = self.root().join("bin");
+        let path = std::env::var("PATH").unwrap_or_default();
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.root())
+            .env("PATH", format!("{}:{path}", tools.display()))
+            .env("XDG_CONFIG_HOME", self.root().join("config"))
+            .env("XDG_CACHE_HOME", self.root().join("cache"))
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
     }
     /// One change from its request to its end.
     fn round(&self) -> Value {
@@ -149,6 +168,14 @@ fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
     let change = &done["recent"][0];
     assert_ne!(change["by"], change["judged_by"]);
     assert_eq!(change["title"], "Return zero for an empty list");
+    assert_eq!(done["landings"][0]["commit"], change["commit"]);
+    assert_eq!(done["landings"][0]["by"], change["by"]);
+    assert_eq!(done["landings"][0]["judged_by"], change["judged_by"]);
+    assert_eq!(done["areas"][0]["id"], "mean");
+    assert_eq!(done["areas"][0]["closed"], 1);
+    assert_eq!(done["workers"][0]["landed"], 1);
+    assert_eq!(done["workers"][0]["closed"], 1);
+    assert_eq!(done["pool_sha256"].as_str().unwrap().len(), 64);
 
     let log = f.git(&["log", "--format=%an|%s", "spool/improve"]);
     assert_eq!(log, "Spool|Return zero for an empty list\nOp|Start");
@@ -197,6 +224,7 @@ fn a_refused_change_is_never_committed_and_its_reason_is_remembered() {
     let done = f.round();
     assert_eq!((&done["landed"], &done["refused"]), (&json!(0), &json!(1)));
     assert_eq!(done["recent"][0]["why"], reason);
+    assert_eq!(done["refusals"][0]["why"], reason);
     assert_eq!(
         f.git(&["rev-parse", "spool/improve"]),
         f.git(&["rev-parse", "main"])
@@ -312,7 +340,9 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
     );
     assert!(!f.root().join(".spool/queue/jobs").exists());
 
-    f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
+    let noted = f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
+    assert_eq!(noted["noted"], "mean");
+    assert_eq!(noted["waiting"], 1);
     f.pass();
     f.json(&["queue", "work", "--live"]);
     let asked = f.asked(false);
@@ -321,6 +351,41 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 
     let out = f.run(&["improve", "idea", "nowhere/else", "Do it."]);
     assert!(!out.status.success());
+}
+
+#[test]
+fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
+    let f = Factory::new();
+    let paused = f.json(&["improve", "pause"]);
+    assert_eq!(paused["paused"], true);
+    assert_eq!(paused["running"], false);
+    assert_eq!(paused["waiting"], 0);
+    let held = f.pass();
+    assert_eq!(held["status"], "paused");
+    assert!(!f.root().join(".spool/queue/jobs").exists());
+    let continued = f.json(&["improve", "continue"]);
+    assert_eq!(continued["paused"], false);
+    f.pass();
+    assert!(f.root().join(".spool/queue/jobs").exists());
+}
+
+#[test]
+fn status_sees_a_loop_that_is_already_running() {
+    let f = Factory::new();
+    f.json(&["improve", "pause"]);
+    let mut child = f.spawn(&["improve", "run", "improve.json", "--for-seconds", "20"]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut saw = false;
+    while std::time::Instant::now() < deadline {
+        if f.json(&["improve", "status"])["running"] == true {
+            saw = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(saw, "status never reported the loop as running");
 }
 
 #[test]
