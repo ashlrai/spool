@@ -219,7 +219,8 @@ fn fields(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
 }
 
 fn rank(key: &str) -> usize {
-    let first = "id name label title run status state blocked verified writer_runs units";
+    let first = "id name label title run status state blocked verified writer_runs units \
+        runs action why";
     let mut first = first.split(' ');
     first.position(|k| k == key).unwrap_or(usize::MAX)
 }
@@ -465,6 +466,16 @@ Jobs
         let rates = json!({"bytes_per_hour": -40_466_074_883_i64, "swap_in_bytes_per_sec": 2048});
         let shown = "Per hour         -40.5 GB\nSwap in per sec  2.0 kB";
         assert_eq!(page(&rates, 80), shown);
+    }
+
+    #[test]
+    fn what_runs_and_why_not_come_before_where_it_stands() {
+        let result =
+            json!({"left":[{"from":"a/long/way/down/to/ci.yml","runs":"make x","why":"no"}]});
+        let text = page(&result, 24);
+        assert!(text.contains("Runs    Why\n  make x  no\n"), "{text}");
+        let plan = json!({"why":"cheap","all_in":true,"action":"solo"});
+        assert!(page(&plan, 80).starts_with("Action  solo\nWhy     cheap\n"));
     }
 
     #[test]

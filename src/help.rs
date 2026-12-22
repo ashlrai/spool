@@ -398,6 +398,7 @@ spool improve pause
 spool improve continue
 spool check
 spool check --write
+spool check --write --list
 spool check --only unit,lint
 spool check --list
 spool prove --original ../before --test-file test_app.py -- python3 -m unittest

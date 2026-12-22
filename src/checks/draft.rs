@@ -785,7 +785,7 @@ fn page(plan: &Plan) -> Result<String> {
     Ok(out.trim_start().to_owned() + "\n")
 }
 
-pub(super) fn write(repo: &Path, memory: &Path, jobs: usize) -> Result<Value> {
+pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Result<Value> {
     let began = Instant::now();
     let at = repo.join(FILE);
     let free = fs::symlink_metadata(&at).is_err();
@@ -817,8 +817,26 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize) -> Result<Value> {
     let mut project = Project::new(&files, text.collect());
     project.look();
 
+    let mut found = std::mem::take(&mut project.found);
+    if list {
+        let rows = found.iter_mut().map(|d| {
+            let mut row = json!({"id":d.group.id,"runs":d.group.run.join(" "),"from":d.from});
+            // What it installs can run something too.
+            project.prepare(&mut d.group);
+            if !d.group.first.is_empty() {
+                row["first"] = json!(d.group.first.join(" "));
+            }
+            row
+        });
+        let rows: Vec<_> = rows.collect();
+        let left = &project.left;
+        return Ok(
+            json!({"version":1,"file":FILE,"status":"listed","checks":rows,"left_out":left}),
+        );
+    }
+
     let mut drafts = vec![];
-    for mut draft in std::mem::take(&mut project.found) {
+    for mut draft in found {
         match project.attempt(&room, &drafts, &mut draft)? {
             None => drafts.push(draft),
             Some((why, end)) => {

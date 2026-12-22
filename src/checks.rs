@@ -44,8 +44,9 @@ pub struct Options {
     #[arg(long, conflicts_with_all = ["commit", "list"])]
     fix: bool,
     /// Write a first `checks.json` from what the project runs as a check. Each
-    /// one is run a few times to see which files it needs.
-    #[arg(long, conflicts_with_all = ["commit", "list", "all", "fix", "only", "except", "part"])]
+    /// one is run a few times to see which files it needs. With `--list`, say
+    /// what that would run and run nothing.
+    #[arg(long, conflicts_with_all = ["commit", "all", "fix", "only", "except", "part"])]
     write: bool,
     /// Only these groups, or checks such as `engine/vault`.
     #[arg(
@@ -1333,7 +1334,7 @@ pub fn run(opts: Options) -> Result<Value> {
     };
     let jobs = opts.jobs.map_or_else(jobs, usize::from);
     if opts.write {
-        return draft::write(&repo, &memory, jobs);
+        return draft::write(&repo, &memory, jobs, opts.list);
     }
     let choice = Choice {
         again: opts.all,

@@ -32,7 +32,8 @@ starts one, it reads the scripts, targets and shell files that this one starts i
 turn, also before and after it. If a word there says that it does more, such as
 `publish`, `docker` or `--write`, it stays out. No other command of a workflow is
 run. But words are no proof. What does run has your rights, as when you start it
-yourself. So first read the scripts of a project that you do not know.
+yourself. For a project that you do not know, `spool check --write --list` shows
+the commands first and runs none of them.
 
 Read the result before you commit it. What was left out may only need your help:
 

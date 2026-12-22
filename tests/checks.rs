@@ -840,6 +840,11 @@ fn a_first_plan_leaves_nothing_else_behind_and_never_writes_over_one() {
         ("a", "\n"),
     ]);
     let plan = || fs::read(repo.root().join("checks.json")).unwrap();
+    // To look first starts nothing and writes nothing.
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    let all = ["make-check", "make-test", "make-lint"];
+    assert!(ok && ids(&said) == all && said["told"] == "", "{said}");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
     let mut before = vec![];
     // Also when somebody starts again.
     for _ in 0..2 {
@@ -847,7 +852,7 @@ fn a_first_plan_leaves_nothing_else_behind_and_never_writes_over_one() {
         assert!(ok && ids(&said) == ["make-test", "make-lint"], "{said}");
         assert!(said["told"].as_str().unwrap().contains("Trying make check"));
         assert_eq!(repo.git(&["status", "--porcelain"]), "?? checks.json\n");
-        let there = ["make-check", "make-test", "make-lint"].map(|id| repo.keeps(id));
+        let there = all.map(|id| repo.keeps(id));
         assert_eq!(there, [false, true, false]);
         before = plan();
         fs::remove_file(repo.root().join("checks.json")).unwrap();
@@ -872,6 +877,9 @@ fn a_first_plan_leaves_nothing_else_behind_and_never_writes_over_one() {
     let package = json!({"scripts":{"test":"cat a"},"devDependencies":{"b":"1"}});
     let repo = Repo::plain(&[("package.json", &package.to_string())]);
     repo.program("npm", "#!/bin/sh\necho offline\nexit 1\n");
+    let (_, said) = repo.check(&["--write", "--list"]);
+    assert_eq!(said["checks"][0]["runs"], "npm run test");
+    assert_eq!(said["checks"][0]["first"], "npm install --no-package-lock");
     let (_, said) = repo.check(&["--write"]);
     let why = "npm install --no-package-lock fails here";
     assert_eq!(left(&said, "npm run test"), why);
