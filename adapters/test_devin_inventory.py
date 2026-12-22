@@ -667,6 +667,26 @@ class DevinCommandTests(unittest.TestCase):
         ):
             devin.inventory()
 
+    def test_inventory_drops_relative_path_entries(self):
+        seen = []
+        original = self.command
+
+        def capture(argv, **options):
+            seen.append(options["env"]["PATH"].split(os.pathsep))
+            return original(argv, **options)
+
+        dirty = os.pathsep.join(("", ".", "relative/bin", str(self.home)))
+        with (
+            patch.dict(os.environ, {"PATH": dirty}),
+            patch("subprocess.run", side_effect=capture),
+        ):
+            devin.inventory()
+        self.assertEqual(len(seen), 3)
+        for entries in seen:
+            self.assertTrue(entries)
+            self.assertTrue(all(entry and Path(entry).is_absolute() for entry in entries))
+            self.assertIn(str(self.home), entries)
+
 
 if __name__ == "__main__":
     unittest.main()
