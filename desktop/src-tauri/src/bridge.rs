@@ -23,6 +23,7 @@ mod contribution;
 mod device;
 #[path = "bridge/grok.rs"]
 mod grok;
+use grok::Meter;
 #[path = "bridge/mission.rs"]
 mod mission;
 #[path = "bridge/peer.rs"]
@@ -48,7 +49,7 @@ pub struct Bridge {
     worker: Mutex<()>,
     leader: Mutex<()>,
     refresh: Mutex<()>,
-    grok_reader: Mutex<()>,
+    browser_reader: Mutex<()>,
     usage_access: Mutex<()>,
     maintenance: Mutex<()>,
     compute: Mutex<()>,
@@ -80,7 +81,7 @@ impl Bridge {
             worker: Mutex::new(()),
             leader: Mutex::new(()),
             refresh: Mutex::new(()),
-            grok_reader: Mutex::new(()),
+            browser_reader: Mutex::new(()),
             usage_access: Mutex::new(()),
             maintenance: Mutex::new(()),
             compute: Mutex::new(()),
@@ -97,7 +98,15 @@ impl Bridge {
     }
 
     fn select(&self, ws: Workspace) -> Result<Value> {
+        self.select_checked(ws, None)
+    }
+
+    fn select_checked(&self, ws: Workspace, expected_pool: Option<&str>) -> Result<Value> {
         let status = self.engine.json(Some(&ws.file), &["status"], None)?;
+        ensure!(
+            expected_pool.is_none_or(|pin| digest(pin) && status["pool_sha256"] == pin),
+            "Review the selected pool again"
+        );
         ws.validate_rolling(&status)?;
         ws.validate(&ws.token)?;
         if ws.access.trusted
@@ -151,6 +160,9 @@ impl Bridge {
                     fresh.grok_binding = prior
                         .grok_binding
                         .filter(|pin| cfg!(target_os = "macos") && digest(pin));
+                    if cfg!(target_os = "macos") {
+                        fresh.grant_bindings = prior.grant_bindings;
+                    }
                     fresh.maintenance = prior
                         .maintenance
                         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -329,6 +341,7 @@ impl Bridge {
             | Request::Practice { .. }
             | Request::Maintenance { .. }
             | Request::GrokMonitor { .. }
+            | Request::GrantMonitor { .. }
             | Request::Settings { .. } => {
                 let _change = self.session.try_write().map_err(|_| {
                     anyhow::anyhow!(
@@ -763,31 +776,55 @@ impl Bridge {
                 pool_sha256,
                 binding_sha256,
                 open_usage,
-            } => {
-                grok::require_host(&ws)?;
-                let pin = binding_sha256.as_deref();
-                ensure!(pin.is_some() || !open_usage, "Review the Grok meter first");
-                let reviewed = grok::inspect(&pool_sha256, pin, call)?;
-                if let Some(pin) = pin {
-                    let mode = grok::Mode::Manual {
-                        pool: &pool_sha256,
-                        open_usage,
-                    };
-                    grok::refresh(&self.grok_reader, pin, mode, call)
-                } else {
-                    Ok(reviewed)
-                }
-            }
+            } => Meter::Grok.usage(
+                &ws,
+                &self.browser_reader,
+                &pool_sha256,
+                binding_sha256.as_deref(),
+                open_usage,
+                checked_call,
+            ),
+            Request::GrantUsage {
+                source,
+                pool_sha256,
+                binding_sha256,
+                open_usage,
+            } => Meter::Grant(source).usage(
+                &ws,
+                &self.browser_reader,
+                &pool_sha256,
+                binding_sha256.as_deref(),
+                open_usage,
+                checked_call,
+            ),
             Request::GrokMonitor {
                 pool_sha256,
                 binding_sha256,
             } => {
                 grok::require_host(&ws)?;
                 if let Some(pin) = &binding_sha256 {
-                    grok::inspect(&pool_sha256, Some(pin), call)?;
+                    Meter::Grok.inspect(&pool_sha256, Some(pin), checked_call)?;
                 }
                 ws.grok_binding = binding_sha256;
                 self.select(ws)
+            }
+            Request::GrantMonitor {
+                source,
+                pool_sha256,
+                binding_sha256,
+            } => {
+                grok::require_host(&ws)?;
+                ensure!(digest(&pool_sha256), "Invalid grant pool");
+                if let Some(pin) = binding_sha256 {
+                    Meter::Grant(source).inspect(&pool_sha256, Some(&pin), checked_call)?;
+                    ws.grant_bindings.insert(source, pin);
+                } else {
+                    // A removed browser mapping must never prevent revocation.
+                    ws.grant_bindings.remove(&source);
+                }
+                self.select_checked(ws, Some(&pool_sha256)).map_err(|_| {
+                    anyhow::anyhow!("Review this factory before saving grant monitoring")
+                })
             }
             Request::GrokDue {} => {
                 grok::require_host(&ws)?;
@@ -795,7 +832,20 @@ impl Bridge {
                     .grok_binding
                     .as_deref()
                     .context("Grok monitoring is off")?;
-                grok::refresh(&self.grok_reader, pin, grok::Mode::Due, call)
+                Meter::Grok.refresh(&self.browser_reader, pin, grok::Mode::Due, checked_call)
+            }
+            Request::GrantDue { source } => {
+                grok::require_host(&ws)?;
+                let pin = ws
+                    .grant_bindings
+                    .get(&source)
+                    .context("Grant monitoring is off")?;
+                Meter::Grant(source).refresh(
+                    &self.browser_reader,
+                    pin,
+                    grok::Mode::Due,
+                    checked_call,
+                )
             }
             Request::UsageAccess {
                 pool_sha256,

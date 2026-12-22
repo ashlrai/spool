@@ -176,6 +176,12 @@ pub(crate) struct Reading {
     grant: Option<GrantProof>,
 }
 
+impl Reading {
+    pub(crate) fn has_grant_proof(&self) -> bool {
+        self.grant.is_some()
+    }
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct GrantProof {

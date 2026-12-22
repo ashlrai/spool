@@ -716,3 +716,59 @@ fn grok_review_is_offline_and_pins_a_private_mapping_and_the_pool() {
     r.cli(&["browser", "grok"], 2);
     assert!(!r.root.join(".spool").exists());
 }
+
+#[test]
+fn grant_review_never_opens_a_tab_and_separates_provider_consent() {
+    let r = Reader::new();
+    let path = r.root.join("profile.json");
+    let inspect = |source| {
+        r.cli(
+            &["browser", "grants", source, "--profile", "profile.json"],
+            0,
+        )
+    };
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let openai = inspect("openai");
+    let anthropic = inspect("anthropic");
+    for (report, site, window) in [
+        (&openai, "openai", "o-grant"),
+        (&anthropic, "anthropic", "a-grant"),
+    ] {
+        assert_eq!(report["source"], site);
+        assert_eq!(report["window"], window);
+        assert_eq!(report["status"], "ready");
+        assert_eq!(report["native"], cfg!(target_os = "macos"));
+        assert!(!report.to_string().contains("PRIVATE_"));
+        assert_eq!(report["interval_seconds"], 120);
+    }
+    let pin = anthropic["binding_sha256"].as_str().unwrap();
+    assert_ne!(openai["binding_sha256"], pin);
+    let review = ["browser", "grants", "openai", "--profile", "profile.json"];
+    r.cli(&[&review[..], &["--expect", pin, "--refresh"]].concat(), 2);
+    // Invalid verbs and mutually exclusive modes fail in clap, before
+    // the engine's JSON error handler can run.
+    for args in [
+        &["browser", "grants", "claude"][..],
+        &["browser", "grants", "openai", "--if-due", "--refresh"],
+        &[
+            "browser",
+            "grants",
+            "openai",
+            "--open-usage",
+            "--refresh",
+            "--if-due",
+            "--expect",
+            pin,
+        ],
+    ] {
+        let out = r
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).starts_with("error:"));
+    }
+    assert!(!r.root.join(".spool").exists());
+}

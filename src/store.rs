@@ -69,10 +69,30 @@ pub struct Ledger {
     // Keep the original block list for ledgers written before failures were dated.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub failures: Map<MeterFailure>,
+    // Display provenance only. Eligibility is always determined by Usage,
+    // the withdrawal list and any outstanding reservations.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub grant_checks: Map<GrantCheck>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub cooldowns: Map<u64>,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct GrantCheck {
+    pub binding_sha256: String,
+    pub interval_seconds: u64,
+    pub checked_at: u64,
+    pub status: GrantStatus,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantStatus {
+    Observed,
+    Inactive,
+    Unavailable,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -149,11 +169,13 @@ impl Ledger {
     }
 
     pub fn block_window(&mut self, id: &str, failure: MeterFailure) {
+        self.grant_checks.remove(id);
         self.unavailable.insert(id.to_owned());
         self.failures.insert(id.to_owned(), failure);
     }
 
     pub fn clear_window(&mut self, id: &str) {
+        self.grant_checks.remove(id);
         self.unavailable.remove(id);
         self.failures.remove(id);
     }
@@ -178,6 +200,29 @@ impl Ledger {
                     "collector unavailable"
                 });
                 rows[key]["unavailable_at"] = json!(self.failures.get(key).map(|f| f.at));
+            }
+        }
+        for (id, check) in &self.grant_checks {
+            if matches!(
+                pool.windows.get(id),
+                Some(crate::quota::Window::Observed { .. })
+            ) {
+                rows[id]["grant_check"] = json!(check);
+                if check.status == GrantStatus::Inactive
+                    && self.unavailable.contains(id)
+                    && self
+                        .failures
+                        .get(id)
+                        .is_some_and(|f| f.passive && !f.disabled && f.at == check.checked_at)
+                {
+                    rows[id]["error"] = json!(if at
+                        < check.checked_at.saturating_add(check.interval_seconds)
+                    {
+                        "no eligible grant"
+                    } else {
+                        "grant check due"
+                    });
+                }
             }
         }
         rows

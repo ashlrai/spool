@@ -137,6 +137,30 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observe(bad)
 
+    def test_closed_grants_are_distinct_from_a_broken_or_unrelated_table(self):
+        closed = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
+        grant = ["Promo", "$0.00 of $100", "API", "Jan 5, 2030", "Dec 1, 2029"]
+        for source, table in [
+            ("openai", [closed]),
+            ("openai", [["Dec 1, 2029", "Active", "$0 / $12", "Jan 5, 2030"]]),
+            ("anthropic", [grant]),
+            ("anthropic", [["Promo", "$12 of $50", "API", "Dec 1, 2029", "Nov 1, 2029"]]),
+        ]:
+            with self.assertRaises(D["NoEligibleGrant"]):
+                D["grants"](source, table, ZONE, NOW, "Promo")
+        for source, table in [
+            ("openai", [closed, closed]),
+            ("openai", [["?", *closed[1:]]]),
+            ("openai", [[*closed[:3], "unknown"]]),
+            ("openai", [closed, [closed[0], "Pending", *closed[2:]]]),
+            ("anthropic", [["Elsewhere", *grant[1:]]]),
+            ("anthropic", [[*grant[:2], "Batch API", *grant[3:]]]),
+            ("anthropic", []),
+        ]:
+            with self.assertRaises(ValueError) as raised:
+                D["grants"](source, table, ZONE, NOW, "Promo")
+            self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
+
     def test_positive_grants_require_receipt_before_expiration_and_observation(self):
         for source in ("openai", "anthropic"):
             def read(received, expires="Jan 5, 2030"):

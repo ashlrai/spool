@@ -40,6 +40,16 @@ copy of the engine. React edits reload in the running dev window.
   directory controlled by your OS user. Read the worker and verifier
   commands before trusting a pool. Review any changed configuration again.
 
+## Follow organization credits
+
+On a trusted Mac, open **Usage → Grants**. Inspect each provider’s
+[private mapping](../docs/browser.md#refresh-organization-grants-on-macos)
+and check its dedicated Chrome window. You can enable monitoring for
+OpenAI or Anthropic independently. An inactive grant, an expired reading
+and an unreadable table need different responses. Each card shows when
+Spool can verify a balance and expiry. The [extension](../docs/browser.md)
+also supports Chrome on Linux.
+
 ## Follow a handoff
 
 1. In **Agents → Topology**, select a worker. Follow its links to the model,

@@ -1,4 +1,4 @@
-use crate::session::Access;
+use crate::session::{Access, GrantSource};
 use serde::Deserialize;
 
 // Only omission can select another operation. An explicit null must not
@@ -247,10 +247,30 @@ pub enum Request {
         pool_sha256: String,
         binding_sha256: Option<String>,
     },
+    GrantUsage {
+        source: GrantSource,
+        pool_sha256: String,
+        #[serde(default, deserialize_with = "string_if_present")]
+        binding_sha256: Option<String>,
+        #[serde(default)]
+        open_usage: bool,
+    },
+    GrantMonitor {
+        source: GrantSource,
+        pool_sha256: String,
+        // Only explicit null disables this source.
+        #[serde(deserialize_with = "Option::<String>::deserialize")]
+        binding_sha256: Option<String>,
+    },
     // Only the native supervisor can request a background read.
     #[serde(skip)]
     #[allow(dead_code)] // The desktop_test harness has no supervisor.
     GrokDue {},
+    #[serde(skip)]
+    #[allow(dead_code)]
+    GrantDue {
+        source: GrantSource,
+    },
     Compute {
         refresh: bool,
     },

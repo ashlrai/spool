@@ -41,6 +41,17 @@ Keep one selected organization per source. The organization label is a cross-che
 3. Divide the selected remaining cents by that row’s original cents. Multiply by 10,000 and round down to whole basis points. A tiny first balance that rounds to zero blocks the reading. Only an exact zero in the table can prove depletion.
 4. Re-evaluate the complete table on the next observation. If the current grant has expired, the next eligible grant can supply its own observed period. Before expiry the stricter checks below apply.
 
+## Follow a dedicated Chrome window
+
+On macOS, the [native grant reader](browser.md#refresh-organization-grants-on-macos)
+can reload a dedicated Chrome window without bringing it forward or
+installing the extension. Use **Usage → Grants** or run
+`spool browser grants anthropic` or `spool browser grants openai` to
+review one mapping. A refresh distinguishes an inactive award from a
+failed check. Neither can make credits available. A missing organization
+or expected grant name needs review. A monthly award needs fresh evidence
+even if the prior award always renewed on the same day.
+
 ## Switching grants before expiry
 
 An account-bound reader sends the remaining fraction, deadline and compact fingerprints of the selected row, its scope and any eligible earlier rows with an explicit zero. The scope binds the provider, exact organization label, configured grant label, time zone and window ID. The row additionally binds the issue time, deadline, original amount and applicable API scopes. Changing the remaining balance alone preserves its identity. Spool saves one opaque binding to that row and the exact pool. It keeps no table, organization label, grant name or dollar amounts in the usage ledger.

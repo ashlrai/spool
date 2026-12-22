@@ -12,7 +12,7 @@ use std::{
 };
 
 mod access;
-mod grok;
+mod native;
 
 #[cfg(unix)]
 const NAME: &str = "ai.ashlr.spool";
@@ -35,7 +35,14 @@ pub enum Command {
     /// Check Mac usage reader access without loading any tabs or balances.
     Access(access::Options),
     /// Inspect a private Grok mapping. Refresh a dedicated Chrome window on macOS.
-    Grok(grok::Options),
+    Grok(native::Options),
+    /// Inspect an API grant mapping. Refresh a dedicated Chrome window on macOS.
+    Grants {
+        #[arg(value_enum)]
+        source: native::Grant,
+        #[command(flatten)]
+        options: native::Options,
+    },
     /// Inspect the local Spool native registration and mapped meter activity.
     Status {
         #[arg(long,default_value="chrome",value_parser=["chrome","chromium"])]
@@ -550,7 +557,14 @@ fn status(browser: &str, pool: &Path) -> Value {
 pub fn run(cmd: Command, pool: &Path) -> Result<Value> {
     match cmd {
         Command::Access(opts) => access::run(opts, pool),
-        Command::Grok(opts) => grok::run(opts, pool),
+        Command::Grok(opts) => native::run(opts, pool),
+        Command::Grants {
+            source,
+            mut options,
+        } => {
+            options.grant = Some(source);
+            native::run(options, pool)
+        }
         Command::Status { browser } => Ok(status(&browser, pool)),
         Command::Prepare { profile, out } => prepare(&profile, &out, pool),
         Command::Register(opts) => link(opts, true),

@@ -1,4 +1,4 @@
-// Read the signed-in Claude or Grok usage page in Chrome with macOS
+// Read usage meters or organization grants in Chrome with macOS
 // Accessibility. Do not change permissions, enumerate chats or read input
 // fields. Only Claude has a separate, explicit redemption operation.
 import AppKit
@@ -33,12 +33,15 @@ func children(_ n: AXUIElement) throws -> [AXUIElement] {
 }
 // URLs in AppleScript come exclusively from this closed set. The Claude
 // /new route permits reading an existing dialog, never a page reload.
-enum UsageSite {
-    case claude, grok
+enum UsageSite: String {
+    case claude, grok, anthropic, openai
+    var grants: Bool { self == .anthropic || self == .openai }
     var urls: [String] {
         switch self {
         case .claude: return ["https://claude.ai/settings/usage", "https://claude.ai/new#settings/usage"]
         case .grok: return ["https://grok.com/dashboard/usage"]
+        case .anthropic: return ["https://platform.claude.com/spending/billing"]
+        case .openai: return ["https://platform.openai.com/settings/organization/billing/credit-grants"]
         }
     }
 }
@@ -194,7 +197,7 @@ struct View {
 
 // The expected account is a local comparison only. Accept one string field,
 // rejecting duplicate JSON keys before Foundation can collapse them.
-func grokAccount(_ data: Data) throws -> String {
+func panelAccount(_ data: Data) throws -> String {
     guard data.count <= 2048, let raw = String(data:data,encoding:.utf8),
           raw.range(of:#"\A\s*\{\s*"account"\s*:\s*"(?:[^"\\]|\\.)*"\s*\}\s*\z"#,options:.regularExpression) != nil,
           let label = try JSONDecoder().decode([String:String].self, from:data)["account"],
@@ -205,14 +208,14 @@ func grokAccount(_ data: Data) throws -> String {
     return label
 }
 
-func readGrokAccount() throws -> String {
+func readPanelAccount() throws -> String {
     var data = Data()
     while data.count <= 2048 {
         let bytes = FileHandle.standardInput.readData(ofLength:2049 - data.count)
         if bytes.isEmpty { break }
         data.append(bytes)
     }
-    return try grokAccount(data)
+    return try panelAccount(data)
 }
 
 private enum GrokScope { case document, page, navigation, weekly }
@@ -289,6 +292,152 @@ func grokRows<Element>(
     return (panel,[["weekly",used,reset]])
 }
 
+// Only the two organization dashboards expose table data. Collect metadata
+// before reading any rows. Never descend into forms, inputs or invoice bodies.
+func grantRows<Element: Equatable>(
+    _ area: Element, site: UsageSite, account: String,
+    field: (Element,String) -> String?, list: (Element,String) throws -> [Element]?
+) throws -> (panel: Element, rows: [[String]]) {
+    try check(site.grants && field(area,"AXRole") == "AXWebArea")
+    let openAI = site == .openai
+    let headings = openAI ? ["Received","State","Balance","Expires"]
+                          : ["Name","Remaining balance","Applies to","Expires on","Date granted"]
+    var budget = 2400
+    func items(_ node: Element, _ key: String = "AXChildren") throws -> [Element] {
+        try check(field(node,"AXBusy") == nil)
+        let all = try list(node,key).unwrap()
+        budget -= all.count
+        try check(budget >= 0 && all.count <= 512)
+        return all
+    }
+    func count(_ node: Element, _ key: String, _ expected: Int) throws {
+        if let value = field(node,key) { try check(value == String(expected)) }
+    }
+    func verifyCell(_ cell: Element, _ row: Int, _ column: Int) throws {
+        try check(field(cell,"AXRole") == "AXCell")
+        try count(cell,"AXRowIndexRange",row)
+        try count(cell,"AXColumnIndexRange",column)
+        try count(cell,"AXARIAColumnIndex",column+1)
+    }
+    func matches(_ value: String, _ pattern: String) -> Bool {
+        value.range(of:pattern,options:.regularExpression) != nil
+    }
+    var accounts = 0, tables = [Element]()
+    var pending = try items(area)
+    while let node = pending.popLast() {
+        let role = try field(node,"AXRole").unwrap()
+        let kind = role == "AXGroup" ? field(node,"AXSubrole") ?? role : role
+        switch kind {
+        case "AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet":
+            throw PanelError.unavailable
+        case "AXTable":
+            tables.append(node)
+            try check(tables.count <= 8)
+            continue
+        case "AXLandmarkForm","AXTextField","AXTextArea","AXWebArea":
+            continue
+        default: break
+        }
+        let control = ["AXButton","AXPopUpButton","AXLink","AXComboBox"].contains(role)
+        if control || ["AXLandmarkNavigation","AXLandmarkRegion","AXToolbar"].contains(kind) {
+            let title = field(node,"AXTitle") ?? "", description = field(node,"AXDescription") ?? ""
+            if role == "AXPopUpButton" && title.utf8.elementsEqual(account.utf8) {
+                try check(description.isEmpty || description == title)
+                accounts += 1
+            } else {
+                for name in [title,description] where !name.isEmpty {
+                    try check(name.utf8.count <= 1024 && !matches(name.lowercased(),
+                        #"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) more)\b|^(?:next|previous|prev)$"#))
+                }
+            }
+            if control { continue }
+        }
+        if ["AXGroup","AXScrollArea","AXList","AXSplitGroup","AXTabGroup","AXToolbar"].contains(role)
+            || ["AXLandmarkMain","AXLandmarkRegion","AXLandmarkNavigation","AXLandmarkBanner"].contains(kind) {
+            pending.append(contentsOf:try items(node))
+        }
+    }
+    try check(accounts == 1)
+
+    func value(_ node: Element) throws -> String {
+        try check(field(node,"AXRole") == "AXStaticText" && field(node,"AXBusy") == nil)
+        let raw = try field(node,"AXValue").unwrap()
+        try check(raw.utf8.count <= 1024 && !matches(raw,#"\p{C}"#))
+        return raw.split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ")
+    }
+    var candidates = [(Element,[Element])]()
+    for table in tables {
+        let rows = try items(table,"AXRows")
+        guard let header = rows.first, field(header,"AXRole") == "AXRow" else { continue }
+        let cells = try items(header)
+        guard cells.count == headings.count, field(cells[0],"AXRole") == "AXCell",
+              let start = try items(cells[0]).first, field(start,"AXRole") == "AXStaticText",
+              try value(start) == headings[0] else { continue }
+        // A matching first column with a changed layout is ambiguous.
+        for (index,cell) in cells.enumerated() {
+            try verifyCell(cell,0,index)
+            var leaves = try items(cell)
+            if !openAI && index == 2 {
+                let info = try leaves.popLast().unwrap()
+                try check(field(info,"AXRole") == "AXPopUpButton" && field(info,"AXTitle") == "More info"
+                          && field(info,"AXDescription") == "More info")
+            }
+            try check(try value(only(leaves)) == headings[index])
+        }
+        candidates.append((table,rows))
+    }
+    let (table,rows) = try only(candidates)
+    try check((2...33).contains(rows.count))
+    if let visible = try list(table,"AXVisibleRows") { try check(visible == rows) }
+    for attr in ["AXRowCount","AXARIARowCount"] { try count(table,attr,rows.count) }
+    for attr in ["AXColumnCount","AXARIAColumnCount"] { try count(table,attr,headings.count) }
+    let date = #"\A(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4}(?:, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6})?\z"#
+    func cents(_ amount: String) throws -> Int64 {
+        try check(matches(amount,#"\A\$(?:0|[1-9][0-9]{0,9}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.[0-9]{2})?\z"#))
+        let digits = try Int64(amount.filter { $0.isNumber }).unwrap()
+        return amount.contains(".") ? digits : digits * 100
+    }
+    var result = [[String]](), deadlines = Set<[String]>()
+    for (i,row) in rows.enumerated() {
+        try check(field(row,"AXRole") == "AXRow")
+        try count(row,"AXIndex",i)
+        try count(row,"AXARIARowIndex",i+1)
+        if i == 0 { continue }
+        let cells = try items(row)
+        try check(cells.count == headings.count)
+        var data = [String]()
+        for (j,cell) in cells.enumerated() {
+            try verifyCell(cell,i,j)
+            let leaves = try items(cell).map(value)
+            let label: String
+            if j == (openAI ? 2 : 1) {
+                // Chrome can split "$x of $y" into four leaves, one blank.
+                try check((1...4).contains(leaves.count))
+                label = leaves.filter{!$0.isEmpty}.joined(separator:" ")
+                let amounts = label.components(separatedBy:openAI ? " / " : " of ")
+                try check(amounts.count == 2)
+                let left = try cents(amounts[0]), total = try cents(amounts[1])
+                try check(total > 0 && left <= total)
+            } else {
+                label = try only(leaves)
+            }
+            try check((1...256).contains(label.count) && !matches(label.lowercased(),#"…|\.{3}|\Aloading\z"#))
+            data.append(label)
+        }
+        try check(!result.contains(data) && matches(data[openAI ? 0 : 4],date))
+        if openAI { try check(["Active","Inactive","Expired"].contains(data[1])) }
+        if openAI && data[1] != "Active" {
+            try check(data[3] == "-" || matches(data[3],date))
+        } else {
+            try check(matches(data[3],date) && deadlines.insert([openAI ? "credit" : data[0],data[3]]).inserted)
+        }
+        result.append(data)
+    }
+    // dashboard.grants owns exact scope, calendar, expiry and positive-credit
+    // checks. Preserve inactive and exhausted rows in the complete table.
+    return (table,result)
+}
+
 // A tab ID is stable across reordering. Never target the front window, send
 // a keyboard shortcut or reload an arbitrary /new or /chat document. The
 // URL predicate travels with the reload command as well as the preflight.
@@ -324,7 +473,7 @@ struct UsageTab: Equatable {
                 considering case, diacriticals, hyphens, punctuation and white space
                     set w to window id \(window)
                     if mode of w is not "normal" or not visible of w or minimized of w then return false
-                    \(dedicated || site == .grok ? "if (count of tabs of w) is not 1 then return false" : "")
+                    \(dedicated || site != .claude ? "if (count of tabs of w) is not 1 then return false" : "")
                     if (id of active tab of w as text) is not "\(tab)" then return false
                     reload (first tab of window id \(window) whose id is "\(tab)" and URL is "\(url)" and loading is false)
                     return true
@@ -408,7 +557,7 @@ struct ChromeUsage {
     let app: NSRunningApplication
     let site: UsageSite
     let allowOpen: Bool
-    var dedicated: Bool { allowOpen || site == .grok }
+    var dedicated: Bool { allowOpen || site != .claude }
 
     init(site: UsageSite, allowOpen: Bool) throws {
         self.site = site
@@ -468,8 +617,8 @@ struct ChromeUsage {
             RunLoop.current.run(until:Date(timeIntervalSinceNow:0.25))
             try check(app.isActive)
             try check(try selected() == tab)
-            if site == .grok {
-                if try areas(.grok).count == 1 { return }
+            if site != .claude {
+                if try areas(site).count == 1 { return }
             } else if (try? usage(at:tab.url)) != nil { return }
         }
         throw PanelError.unavailable
@@ -528,13 +677,13 @@ func refreshed<Element: Equatable, Reading>(
 }
 
 // A fresh document can still be hydrating. Require two complete matching
-// Grok readings from the same document, region, account and browser tab.
-func confirmedGrok<Element: Equatable>(
+// readings from the same document, region or table, account and browser tab.
+func confirmedPanel<Element: Equatable>(
     tab: UsageTab, first: (RenderedUsage<Element>, Data),
     selected: () throws -> UsageTab, read: () throws -> (RenderedUsage<Element>, Data),
     pause: () -> Void
 ) throws -> Data {
-    try check(tab.site == .grok && !tab.loading)
+    try check(tab.site != .claude && !tab.loading)
     try check(try selected() == tab)
     pause()
     try check(try selected() == tab)
@@ -545,21 +694,55 @@ func confirmedGrok<Element: Equatable>(
 }
 
 typealias Render = RenderedUsage<AXUIElement>
-private func grokReading(_ account: String) throws -> (Render, Data) {
-    let area = try only(areas(.grok))
-    try check(permitted(area,site:.grok))
-    let view = try grokRows(area, account:account,
-        field:{ attr($0,$1) as? String }, descend:{ node in
-            try check(attr(node,"AXBusy") as? Bool != true)
-            return try children(node)
-        })
-    try check(permitted(area,site:.grok))
-    try check(try only(areas(.grok)) == area)
-    return (Render(area:area,panel:view.panel),try JSONSerialization.data(withJSONObject:view.rows))
+func panelData(_ rows: [[String]]) throws -> Data {
+    let data = try JSONSerialization.data(withJSONObject:rows,options:.withoutEscapingSlashes)
+    try check(data.count <= 8192)
+    return data
 }
 
-func reloadUsage(focusIfNeeded: Bool = false, grok: String? = nil) throws -> Data {
-    let site: UsageSite = grok == nil ? .claude : .grok
+// AX cell ranges are zero-based. If supplied, the cell must occupy just
+// one slot. Never accept a number in place of a visible string or title.
+func grantField(_ raw: CFTypeRef?, _ key: String) -> String? {
+    guard let raw else { return nil }
+    switch key {
+    case "AXBusy": return (raw as? Bool) == false ? nil : "busy"
+    case "AXRowIndexRange","AXColumnIndexRange":
+        var range = CFRange()
+        guard CFGetTypeID(raw) == AXValueGetTypeID(),
+              AXValueGetValue(raw as! AXValue,.cfRange,&range), range.length == 1
+        else { return "invalid" }
+        return String(range.location)
+    case "AXTitle","AXDescription","AXRole","AXSubrole","AXValue": return raw as? String
+    default: return (raw as? NSNumber)?.stringValue ?? raw as? String ?? "invalid"
+    }
+}
+
+private func accountReading(_ site: UsageSite, _ account: String) throws -> (Render, Data) {
+    let area = try only(areas(site))
+    try check(permitted(area,site:site))
+    let view: (panel:AXUIElement,rows:[[String]])
+    if site.grants {
+        view = try grantRows(area,site:site,account:account,field:{ node, key in
+            grantField(attr(node,key),key)
+        }, list:{ node, key in
+            guard let raw = attr(node,key) else { return nil }
+            return try (raw as? [AXUIElement]).unwrap()
+        })
+    } else {
+        try check(site == .grok)
+        view = try grokRows(area, account:account,
+            field:{ attr($0,$1) as? String }, descend:{ node in
+                try check(attr(node,"AXBusy") as? Bool != true)
+                return try children(node)
+            })
+    }
+    try check(permitted(area,site:site))
+    try check(try only(areas(site)) == area)
+    return (Render(area:area,panel:view.panel),try panelData(view.rows))
+}
+
+func reloadUsage(focusIfNeeded: Bool = false, site: UsageSite = .claude, account: String? = nil) throws -> Data {
+    try check((site == .claude) == (account == nil))
     let chrome = try ChromeUsage(site:site,allowOpen:focusIfNeeded)
     var restore: NSRunningApplication?
     defer {
@@ -579,7 +762,7 @@ func reloadUsage(focusIfNeeded: Bool = false, grok: String? = nil) throws -> Dat
     }
     func capture(_ url: String) throws -> (Render,Data) {
         try check(site.urls.contains(url))
-        if let grok { return try grokReading(grok) }
+        if let account { return try accountReading(site,account) }
         let view = try View(at:url)
         return (Render(area:view.area,panel:view.panel),try JSONSerialization.data(withJSONObject:view.payload()))
     }
@@ -600,7 +783,7 @@ func reloadUsage(focusIfNeeded: Bool = false, grok: String? = nil) throws -> Dat
             try check(target.matches(selected))
             return selected
         }, prior:{ url in
-            if let grok { return try grokReading(grok).0 }
+            if let account { return try accountReading(site,account).0 }
             let old = try usage(at:url)
             return Render(area:old.area,panel:old.panel)
         }, reload:{ tab in
@@ -623,10 +806,10 @@ func reloadUsage(focusIfNeeded: Bool = false, grok: String? = nil) throws -> Dat
             RunLoop.current.run(until:Date(timeIntervalSinceNow:0.3))
         })
     }
-    if site == .grok {
+    if site != .claude {
         let tab = try chrome.selected()
         try check(target.matches(tab))
-        return try confirmedGrok(tab:tab,first:first,selected:chrome.selected,
+        return try confirmedPanel(tab:tab,first:first,selected:chrome.selected,
             read:{ try capture(tab.url) }, pause:{ Thread.sleep(forTimeInterval:0.35) })
     }
     return first.1
@@ -709,7 +892,8 @@ func parentArea(_ n: AXUIElement) throws -> AXUIElement {
 }
 
 enum PanelAction: Equatable {
-    case read, open, reload, focusAndReload, grok(open: Bool), redeemFree(deadline: Int, remaining: Int)
+    case read, open, reload, focusAndReload, grok(open: Bool), grant(UsageSite, open: Bool)
+    case redeemFree(deadline: Int, remaining: Int)
 
     init(_ arguments: [String]) throws {
         if arguments.isEmpty { self = .read }
@@ -718,7 +902,11 @@ enum PanelAction: Equatable {
         else if arguments == ["--open","--reload"] { self = .focusAndReload }
         else if arguments == ["--grok","--reload"] { self = .grok(open:false) }
         else if arguments == ["--grok","--open","--reload"] { self = .grok(open:true) }
-        else if arguments.count == 3, arguments[0] == "--redeem-free",
+        else if arguments.count >= 3, arguments[0] == "--grant",
+                let site = UsageSite(rawValue:arguments[1]), site.grants,
+                [["--reload"], ["--open","--reload"]].contains(Array(arguments.dropFirst(2))) {
+            self = .grant(site,open:arguments.count == 4)
+        } else if arguments.count == 3, arguments[0] == "--redeem-free",
                 let deadline = Int(arguments[1]), let remaining = Int(arguments[2]) {
             self = .redeemFree(deadline:deadline, remaining:remaining)
         } else { throw PanelError.unavailable }
@@ -739,11 +927,12 @@ do {
     case .reload, .focusAndReload:
         FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:action == .focusAndReload))
     case let .grok(open):
-        let account = try readGrokAccount()
-        FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:open,grok:account))
+        FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:open,site:.grok,account:readPanelAccount()))
+    case let .grant(site,open):
+        FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:open,site:site,account:readPanelAccount()))
     }
 } catch {
-    let site = CommandLine.arguments.dropFirst().first == "--grok" ? "Grok" : "Claude"
+    let site = ["--grok":"Grok", "--grant":"organization grant"][CommandLine.arguments.dropFirst().first ?? ""] ?? "Claude"
     FileHandle.standardError.write(Data("No unique \(site) Usage panel.\n".utf8))
     exit(1)
 }

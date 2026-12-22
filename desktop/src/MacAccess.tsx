@@ -42,6 +42,6 @@ export function MacAccess({app}:{app:App}){
         {!access.accessibility?<button className="btn" disabled={disabled} onClick={()=>check('accessibility')}>Request Accessibility</button>:
           access.chrome==='prompt'&&<button className="btn" disabled={disabled} onClick={()=>check('automation')}>Request Chrome automation</button>}
       </div>:
-      <p>Check this app’s access for Claude and Grok. The check leaves your tabs and permissions unchanged.</p>}
+      <p>Check access for Claude, Grok and API grant pages. The check leaves your tabs and permissions unchanged.</p>}
   </section>
 }

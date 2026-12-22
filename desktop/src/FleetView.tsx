@@ -6,6 +6,7 @@ import type { ConnectionReport } from './Connections'
 import type { ProviderReport } from './Providers'
 import { Usage } from './Overview'
 import { GrokUsage } from './GrokUsage'
+import { GrantUsage } from './GrantUsage'
 import { MacAccess } from './MacAccess'
 import { absolute, duration, elapsed, views } from './model'
 import { ResourceName, Spin } from './ui'
@@ -124,14 +125,15 @@ export function UsageView({app}:Props){
   const mac=navigator.platform.toLowerCase().includes('mac')
   const grok=mac&&
     (!!app.session?.grokBinding||Object.values(app.snapshot!.windows).some(r=>r.kind==='observed'))
-  const choices=['Allowances','Resources',...(week?['Offers']:[]),...(grok?['Grok']:[])]
-  return <Usage app={app} show={tab==='Allowances'} showRefresh={tab!=='Grok'}>
+  const choices=['Allowances','Resources',...(week?['Offers']:[]),...(grok?['Grok']:[]),...(mac?['Grants']:[])]
+  return <Usage app={app} show={tab==='Allowances'} showRefresh={tab!=='Grok'&&tab!=='Grants'}>
     <div className="usageTabs" role="group" aria-label="Usage views">
       {choices.map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}
     </div>
     {tab!=='Allowances'&&!canRead?<NeedAccess app={app}/>:tab==='Resources'?
       <ResourceCatalog app={app} onGrok={grok?()=>setTab('Grok'):undefined}/>:
-      tab==='Offers'?<Offers app={app}/>:tab==='Grok'&&grok?<GrokUsage app={app}/>:null}
-    {mac&&canRead&&(tab==='Offers'||tab==='Grok')&&<MacAccess app={app}/>}
+      tab==='Offers'?<Offers app={app}/>:tab==='Grok'&&grok?<GrokUsage app={app}/>:
+      tab==='Grants'&&mac?<GrantUsage app={app}/>:null}
+    {mac&&canRead&&(tab==='Offers'||tab==='Grok'||tab==='Grants')&&<MacAccess app={app}/>}
   </Usage>
 }

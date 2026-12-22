@@ -104,6 +104,10 @@ def fingerprint(data):
     return hashlib.sha256(raw).hexdigest()
 
 
+class NoEligibleGrant(ValueError):
+    """A scoped table was read, but it supplies no positive, current grant."""
+
+
 def grants(source, rows, zone, now, grant, *, evidence=None):
     """Choose one independently attributable grant from a complete table."""
     require(source in ("anthropic", "openai"))
@@ -111,6 +115,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     if source == "anthropic":
         require(isinstance(grant, str) and 0 < len(grant) <= 128 and grant.isprintable())
     seen = set()
+    matched = False
     active = {}
     issued = {}
     for row in rows:
@@ -127,12 +132,20 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             require(all(scopes) and len(set(scopes)) == len(scopes))
             if "API" not in scopes:
                 continue
+            matched = True
         else:
             received, state, balance, expires = row
             left, total = cents_pair(balance, " / ")
             if state in ("Inactive", "Expired"):
+                # Some providers omit the expiration of an inactive award.
+                start = date_time(received, zone)
+                require(start <= now)
+                if expires != "-":
+                    require(start < date_time(expires, zone))
+                matched = True
                 continue
             require(state == "Active")
+            matched = True
             scopes = ["API"]
         start = date_time(received, zone)
         end = date_time(expires, zone)
@@ -145,7 +158,9 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         issued[end] = (left, start, total, sorted(scopes))
         if left:
             active[end] = left * 10000 // total
-    require(active)
+    require(matched)
+    if not active:
+        raise NoEligibleGrant()
     first = min(active)
     # A single unscoped meter can report zero *usable* basis points.
     # A sub-unit balance never proves depletion for rollover, and cannot

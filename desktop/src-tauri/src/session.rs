@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -50,6 +51,25 @@ pub struct Access {
     pub rolling: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum GrantSource {
+    Anthropic,
+    OpenAi,
+}
+
+type GrantBindings = BTreeMap<GrantSource, String>;
+
+fn read_grants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GrantBindings, D::Error> {
+    let pins = GrantBindings::deserialize(d)?;
+    if !pins.values().all(|pin| crate::engine::digest(pin)) {
+        return Err(serde::de::Error::custom(
+            "Invalid organization grant binding",
+        ));
+    }
+    Ok(pins)
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Workspace {
@@ -64,6 +84,13 @@ pub struct Workspace {
     /// A reviewed local weekly meter. Generic access changes cannot enable it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grok_binding: Option<String>,
+    /// Each digest binds one explicitly reviewed source, profile and pool.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "read_grants"
+    )]
+    pub grant_bindings: GrantBindings,
 }
 
 impl Workspace {
@@ -88,6 +115,7 @@ impl Workspace {
             access: Access::default(),
             maintenance: None,
             grok_binding: None,
+            grant_bindings: GrantBindings::new(),
         })
     }
 
@@ -165,6 +193,7 @@ impl Workspace {
         }
         if !access.trusted {
             self.grok_binding = None;
+            self.grant_bindings.clear();
         }
         self.access = access;
         Ok(())

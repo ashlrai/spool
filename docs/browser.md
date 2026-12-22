@@ -159,7 +159,7 @@ reading can immediately block those windows. When the host cannot be reached
 the last reading lasts at most until its freshness deadline or reset. Stopping
 the extension also leaves prior readings subject to that deadline.
 
-## Check Mac access for Claude and Grok
+## Check Mac access for native readers
 
 In a trusted factory, open **Usage → Offers** or **Usage → Grok** and choose
 **Check Mac access**. The check runs through the same bundled engine and
@@ -222,6 +222,59 @@ the window in place. **Open and check** can bring it forward. Choose
 **Review monitoring** to inspect the mapping and interval before enabling
 background checks while the app is open. Stop monitoring there even if
 the profile has moved. Removing trust also clears the saved approval.
+
+## Refresh organization grants on macOS
+
+Use the [private profile](#add-other-sources) beside your pool. Set the
+displayed time zone and exact organization label for each site. Anthropic
+also needs the grant name. Use one reader per window. The native reader
+uses the same Mac permissions and tools as the Grok reader.
+
+Sign in to [OpenAI Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants)
+or [Anthropic Billing](https://platform.claude.com/spending/billing). Keep
+each dashboard in its own normal, unminimized Chrome window with one tab.
+In a trusted factory, open **Usage → Grants**, inspect the mapping for that
+provider and choose **Check tab**. **Open and check** may open or raise a
+dedicated window. **Review monitoring** lets you enable periodic checks
+for just that provider while the app is open. Stop monitoring there or
+remove trust from the factory to revoke approval.
+
+You can also check from the CLI. Run from the pool directory or insert
+`--pool PATH` before `browser`. Inspect the mapping offline first.
+
+```sh
+spool browser grants anthropic
+spool browser grants openai
+```
+
+For one provider, copy its reviewed `binding_sha256` into `BINDING`.
+The digest binds the pool, provider, organization, grant label, window,
+time zone and interval. These example commands use the OpenAI binding.
+
+```sh
+spool browser grants openai --refresh --expect "$BINDING"
+spool browser grants openai --refresh --expect "$BINDING" --if-due
+spool usage --table
+```
+
+Only an explicit refresh can use `--open-usage`. A due check only reloads
+an existing dashboard. The reader requires two matching views of the
+organization and grant table after a reload. It rejects ambiguous tables,
+detected pagination, over 32 rows or over 8 KiB of projected data.
+
+| Refresh status | Meaning |
+| --- | --- |
+| `observed` | Spool accepted the fraction and expiry of [one eligible grant](promotions.md). |
+| `inactive` | The matching table supplies no current positive grant. |
+| `unavailable` | The reader could not verify the account, table, scope or change in grant. |
+| `not_due` | A recent check or attempt already covers this interval. |
+
+Both `inactive` and `unavailable` withdraw just this window. Neither
+invents a zero balance or future award. A newer concurrent reading wins.
+The ledger keeps a mapping digest, check time, interval and outcome for
+display after restart. A different reader writing this window clears that
+display record. Existing budgets, reservations and billing controls still
+apply. A fresh reading can let previously authorized work proceed.
 
 ## Refresh Claude Usage on macOS
 

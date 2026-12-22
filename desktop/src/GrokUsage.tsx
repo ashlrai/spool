@@ -2,14 +2,9 @@ import { useState } from 'react'
 import { Clock3, ExternalLink, Gauge, RefreshCw, Timer } from 'lucide-react'
 import { absolute, duration, elapsed, percent, readingValid } from './model'
 import { ResourceName } from './ui'
-import { useReport, type Report } from './useReport'
+import type { NativeUsage } from './types'
+import { useReport } from './useReport'
 import type { App } from './useSpool'
-
-type Meter=Report&{
-  version:1;source:'grok';binding_sha256:string;window:string;native:boolean
-  status:'ready'|'observed'|'unavailable'|'not_due';interval_seconds:number
-  as_of:number;next_at:number;observed_at:number|null;available:boolean;remaining_bps:number|null;reset_at:number|null
-}
 
 export function GrokUsage({app}:{app:App}){
   const s=app.snapshot!,pool=s.pool_sha256,now=app.now
@@ -17,10 +12,11 @@ export function GrokUsage({app}:{app:App}){
   const [review,setReview]=useState('')
   // The timer only reads local metadata. The native supervisor owns due checks.
   const inspect={op:'grokUsage' as const,poolSha256:pool}
-  const {data,error,busy,load}=useReport<Meter>(app,inspect,saved?15000:0)
+  const {data,error,busy,load}=useReport<NativeUsage<'grok'>>(app,inspect,saved?15000:0)
+  const monitor=(bindingSha256:string|null)=>app.monitorUsage({op:'grokMonitor',poolSha256:pool,bindingSha256})
   const blocked=busy||app.pendingOp
   const stop=saved&&<button className="btn" disabled={blocked}
-    onClick={()=>void app.monitorGrok(pool,null)}>Stop monitoring</button>
+    onClick={()=>void monitor(null)}>Stop monitoring</button>
   const reading=data&&s.windows[data.window]
   if(error||!data?.native||!reading||reading.kind!=='observed'){
     return <section className="benefit" aria-label="Grok weekly usage">
@@ -78,7 +74,7 @@ export function GrokUsage({app}:{app:App}){
     {changed?<p role="alert">The saved mapping no longer matches this meter. Stop monitoring and review the new mapping to resume.</p>:<>
       {!saved&&review===pin&&<div className="benefitTop">
         <b className="wrap">Monitor {data.window} on this Mac?</b>
-        <button className="btn primary" disabled={blocked} onClick={()=>{setReview('');void app.monitorGrok(pool,pin)}}>Enable monitoring</button>
+        <button className="btn primary" disabled={blocked} onClick={()=>{setReview('');void monitor(pin)}}>Enable monitoring</button>
         <button className="link" disabled={blocked} onClick={()=>setReview('')}>Cancel</button>
       </div>}
       {(stale||failed)&&<p role="alert">No fresh balance. Check the signed-in account and the weekly meter in Chrome.</p>}

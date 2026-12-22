@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import type { Access, Catalog, Control, Draft, Factory, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
-import { leaderRouting } from './model'
+import { leaderRouting, workerName } from './model'
 
 function dispatch<T>(token:string,request:Operation){
   return invoke<T>('dispatch',{token,request})
@@ -168,12 +168,13 @@ export function useSpool(){
     select(ws,false)
     tell(policy?'Automatic maintenance authorized for this factory.':'Automatic maintenance disabled.')
   })
-  const monitorGrok=(poolSha256:string,bindingSha256:string|null)=>perform(async()=>{
+  const monitorUsage=(request:Extract<Operation,{op:'grokMonitor'|'grantMonitor'}>)=>perform(async()=>{
     if(!requireTrust())return
-    const ws=await call<Workspace>({op:'grokMonitor',poolSha256,bindingSha256})
+    const ws=await call<Workspace>(request)
     if(active.current!==token||ws.token!==token)return
     setSession(ws)
-    tell(bindingSha256?'Watching the reviewed Grok meter on this Mac.':'Grok monitoring stopped.')
+    const meter=request.op==='grokMonitor'?'Grok':workerName(request.source)+' grant'
+    tell(request.bindingSha256?'Watching the reviewed '+meter+' meter on this Mac.':meter+' monitoring stopped.')
   })
   const preview=(op:Extract<Operation,{op:'prepare'|'chooseTeamMission'}>|{op:'firstMission'|'chooseMission'},onReady?:()=>void)=>perform(async()=>{
     if(!requireTrust())return
@@ -230,6 +231,6 @@ export function useSpool(){
   }
   return {session,loading,catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,refreshAt,leaders,pending,sending,query,setQuery,navigate,
-    call,report,tell,pull,pullHistory,perform,requireTrust,choose,practice,create,settings,configureMaintenance,monitorGrok,preview,submit,control,work,saveRouting,ask,copy}
+    call,report,tell,pull,pullHistory,perform,requireTrust,choose,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,work,saveRouting,ask,copy}
 }
 export type App=ReturnType<typeof useSpool>

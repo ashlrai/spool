@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Spool uses Google Chrome to find and refresh the usage pages you choose to monitor for Claude and Grok.</string>
+    <string>Spool uses Google Chrome to read the Claude and Grok usage pages and the Anthropic and OpenAI organization credit pages you choose to check or monitor.</string>
 </dict>
 </plist>

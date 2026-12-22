@@ -412,6 +412,12 @@ pub(crate) fn claude(pool: &Pool, state: &Path, rolling: bool) -> Result<bool> {
     Ok(poll(pool, state, c, &policy)?.is_some())
 }
 
+pub(crate) struct GrantReview<'a> {
+    pub binding: &'a str,
+    pub interval_seconds: u64,
+    pub inactive: bool,
+}
+
 /// Apply one window read through a native dashboard. A tab can take seconds
 /// to reload. Never replace a conflicting read or failure from another
 /// source that finished in that time. Preserve all outstanding reservations.
@@ -422,14 +428,19 @@ pub(crate) fn dashboard(
     before: &Ledger,
     start: u64,
     bytes: Option<&[u8]>,
+    review: Option<GrantReview<'_>>,
 ) -> Result<bool> {
     ensure!(
         matches!(pool.windows.get(id), Some(Window::Observed { .. })) && !collected(pool, id),
         "expected a dedicated browser window"
     );
-    let sample = bytes
-        .and_then(|b| Sample::parse(b).ok())
-        .filter(|s| s.observed_at >= start && s.windows.len() == 1 && s.windows.contains_key(id));
+    let sample = bytes.and_then(|b| Sample::parse(b).ok()).filter(|s| {
+        s.observed_at >= start
+            && s.windows.len() == 1
+            && s.windows
+                .get(id)
+                .is_some_and(|row| row.has_grant_proof() == review.is_some())
+    });
     let mut accepted = false;
     change(state, |ledger| {
         ensure!(
@@ -438,7 +449,10 @@ pub(crate) fn dashboard(
             "meter changed during refresh"
         );
         let at = now();
-        if sample.is_some_and(|s| s.apply(pool, ledger, at, Some(before)).is_ok()) {
+        if sample
+            .as_ref()
+            .is_some_and(|s| s.apply(pool, ledger, at, Some(before)).is_ok())
+        {
             accepted = true;
         } else {
             Unavailable {
@@ -447,6 +461,29 @@ pub(crate) fn dashboard(
                 windows: vec![id.to_owned()],
             }
             .apply(ledger, at)?;
+        }
+        // Store this alongside the decision in the same ledger transaction.
+        // clear_window and block_window discard it on any later reading.
+        if let Some(review) = review {
+            let (checked_at, status) = if accepted {
+                (
+                    sample.context("missing accepted reading")?.observed_at,
+                    GrantStatus::Observed,
+                )
+            } else if review.inactive && bytes.is_none() {
+                (at, GrantStatus::Inactive)
+            } else {
+                (at, GrantStatus::Unavailable)
+            };
+            ledger.grant_checks.insert(
+                id.to_owned(),
+                GrantCheck {
+                    binding_sha256: review.binding.to_owned(),
+                    interval_seconds: review.interval_seconds,
+                    checked_at,
+                    status,
+                },
+            );
         }
         Ok(())
     })?;

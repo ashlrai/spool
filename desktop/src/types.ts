@@ -7,10 +7,20 @@ export type TopologyReport = {version:1; as_of:number; pool_sha256:string; nodes
 
 export type Page = 'overview'|'queue'|'agents'|'usage'|'changes'|'analytics'|'compute'|'models'|'integrations'|'updates'|'community'
 export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean; rolling:string[]}
-export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null; grokBinding?:string|null}
+export type GrantSource = 'anthropic'|'openai'
+export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null;
+  grokBinding?:string|null; grantBindings?:Partial<Record<GrantSource,string>>}
+export type NativeUsage<S extends 'grok'|GrantSource> = {
+  version:1; source:S; pool_sha256:string; binding_sha256:string; window:string; native:boolean
+  status:'ready'|'observed'|'unavailable'|'not_due'|(S extends GrantSource?'inactive':never)
+  interval_seconds:number; as_of:number; next_at:number; observed_at:number|null
+  available:boolean; remaining_bps:number|null; reset_at:number|null
+}
 export type Maintenance = {fleet:boolean; tools:string[]; models:boolean; qualify:boolean; integrations:boolean; cleanup?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
 export type Grant = {free_slots:number; funded:number; paused:boolean; spend_by:number|null; next_hour:number|null;limiting_windows:string[]; limiting_groups:string[]}
-export type Reading = {kind:string; limit:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null}
+export type GrantCheck = {binding_sha256:string; checked_at:number; status:'observed'|'inactive'|'unavailable'; interval_seconds:number}
+export type Reading = {kind:string; limit:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
+  unavailable_at?:number|null; grant_check?:GrantCheck|null}
 export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:string[]}
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
@@ -89,6 +99,8 @@ export type Operation =
   | {op:'usageAccess';poolSha256:string;request?:'accessibility'|'automation'}
   | {op:'grokUsage';poolSha256:string;bindingSha256?:string;openUsage?:boolean}
   | {op:'grokMonitor';poolSha256:string;bindingSha256:string|null}
+  | {op:'grantUsage';source:GrantSource;poolSha256:string;bindingSha256?:string;openUsage?:boolean}
+  | {op:'grantMonitor';source:GrantSource;poolSha256:string;bindingSha256:string|null}
   | {op:'storage';host?:string;expectPlan?:string}
   | {op:'models';refresh:boolean;qualify:boolean;resource?:string;expectModel?:string}
   | {op:'maintenance';policy:Maintenance|null}

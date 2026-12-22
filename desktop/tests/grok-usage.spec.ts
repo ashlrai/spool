@@ -1,19 +1,29 @@
 import { expect, test, type Page } from '@playwright/test'
-import type { Operation, Snapshot, Workspace } from '../src/types'
+import type { GrantSource, Operation, Reading, Snapshot, Workspace } from '../src/types'
 
 const poolSha256='a'.repeat(64),bindingSha256='b'.repeat(64)
 const inspect={op:'grokUsage',poolSha256}
+const pins={anthropic:'d'.repeat(64),openai:'e'.repeat(64)}
+const grantInspect=(source:GrantSource)=>({op:'grantUsage',source,poolSha256})
 const now=1_900_000_000
-async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:boolean}={}){
+async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:boolean;grantBindings?:Workspace['grantBindings']}={}){
   await page.clock.install({time:now*1000})
   const trusted=options.trusted??true
   const workspace:Workspace={name:'Example',file:'/sample/pool.json',token:'c'.repeat(64),
-    access:{trusted,allIn:trusted,autoRefresh:false,rolling:[]},grokBinding:options.watch?bindingSha256:null}
+    access:{trusted,allIn:trusted,autoRefresh:false,rolling:[]},grokBinding:options.watch?bindingSha256:null,
+    grantBindings:options.grantBindings}
   const weekly={kind:'observed',limit:100,remaining:26,used:74,observed_at:now-30,observed_remaining_bps:2600,
     reset_at:now+86400,expires_at:null,expired:false,error:null,valid_until:now+900}
+  const grant=(source:GrantSource,window:string,bps:number)=>{
+    const row:Reading={...weekly,observed_remaining_bps:bps,reset_at:now+3*86400,
+      grant_check:{binding_sha256:pins[source],checked_at:weekly.observed_at,status:'observed',interval_seconds:120}}
+    return {source,window,pin:pins[source],status:'',bps,row}
+  }
+  const grants={anthropic:grant('anthropic','project-alpha',4116),openai:grant('openai','beta-allocation',8920)}
   const snapshot:Snapshot={
     pool_sha256:poolSha256,as_of:now,all_in:trusted,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],windows:{'weekly-custom':weekly},collectors:{},disabled_workers:{},mix:{calls:{}},
+    model_sources:[],recovery_windows:[],windows:{'weekly-custom':weekly,
+      ...Object.fromEntries(Object.values(grants).map(g=>[g.window,g.row]))},collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
       other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},
@@ -32,6 +42,25 @@ async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:b
     if(r.op==='grokMonitor'){
       workspace.grokBinding=r.bindingSha256
       return workspace
+    }
+    if(r.op==='grantMonitor'){
+      workspace.grantBindings={...workspace.grantBindings}
+      if(r.bindingSha256)workspace.grantBindings[r.source]=r.bindingSha256
+      else delete workspace.grantBindings[r.source]
+      return workspace
+    }
+    if(r.op==='grantUsage'){
+      const g=grants[r.source]
+      if(g.status==='missing')throw Error('Private organization diagnostic')
+      const available=!['inactive','unavailable'].includes(g.status)
+      if(r.bindingSha256&&(g.status==='inactive'||g.status==='unavailable')){
+        g.row.error='collector unavailable'
+        g.row.unavailable_at=now
+        g.row.grant_check={binding_sha256:g.pin,checked_at:now,status:g.status,interval_seconds:120}
+      }
+      return {version:1,source:g.source,native:true,window:g.window,pool_sha256:poolSha256,binding_sha256:g.pin,
+        status:g.status||(r.bindingSha256?'observed':'ready'),interval_seconds:120,as_of:now,next_at:now+90,
+        available,observed_at:g.row.observed_at,remaining_bps:available?g.bps:null,reset_at:available?g.row.reset_at:null}
     }
     if(r.op!=='grokUsage'){errors.push(r.op);return null}
     if(fixture.missing)throw Error('Do not display this diagnostic')
@@ -54,7 +83,8 @@ async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:b
   await expect(button('Allowances')).toBeVisible()
   expect(calls).toEqual([])
   const meter=page.getByRole('region',{name:'Grok weekly usage'})
-  return {fixture,calls,errors,button,meter,weekly}
+  const card=(name:string)=>page.getByRole('region',{name:name+' API grants'})
+  return {fixture,calls,errors,button,meter,weekly,grants,snapshot,anthropic:card('Anthropic'),openai:card('OpenAI')}
 }
 
 test('Mac permission setup stays separate from data reads, monitoring and opening a tab',async({page})=>{
@@ -158,13 +188,243 @@ test('stale readings disappear and a missing local profile still allows revocati
 })
 
 for(const mac of [true,false]){
-  test('Grok usage avoids profile access on '+(mac?'an untrusted workspace':'other platforms'),async({page})=>{
+  test('Grok and grant checks avoid profile access on '+(mac?'an untrusted workspace':'other platforms'),async({page})=>{
     const {button,calls,errors}=await factory(page,{mac,trusted:!mac})
     if(mac){
       await button('Grok').click()
       await expect(page.getByRole('main').getByRole('button',{name:'Review access'})).toBeVisible()
     }else await expect(button('Grok')).toHaveCount(0)
+    if(mac){
+      await button('Grants').click()
+      await expect(page.getByRole('main').getByRole('button',{name:'Review access'})).toBeVisible()
+      await expect(button('Inspect mapping')).toHaveCount(0)
+    }else await expect(button('Grants')).toHaveCount(0)
     expect(calls).toEqual([])
     expect(errors).toEqual([])
   })
 }
+
+for(const theme of ['light','dark'] as const){
+  test('API grant checks require a local mapping and a separate Chrome action in '+theme,async({page})=>{
+    await page.emulateMedia({colorScheme:theme})
+    if(theme==='dark')await page.setViewportSize({width:700,height:610})
+    const {button,anthropic,openai,calls,errors,grants}=await factory(page)
+    await button('Grants').click()
+    await expect(anthropic.locator('img[data-brand="anthropic"]')).toBeVisible()
+    await expect(openai.locator('img[data-brand="openai"]')).toBeVisible()
+    await expect(button('Check usage')).toHaveCount(0)
+    await expect(button('Check tab')).toHaveCount(0)
+    await expect(page.getByRole('region',{name:'Mac reader permissions'})).toBeVisible()
+    await page.clock.fastForward(61_000)
+    expect(calls).toEqual([])
+    await anthropic.getByText('Inspect mapping').click()
+    await expect(anthropic).toContainText('41.16%')
+    await expect(anthropic).toContainText('project-alpha')
+    await expect(anthropic).toContainText('Expires in')
+    await expect(anthropic).not.toContainText(pins.anthropic)
+    await expect(openai).not.toContainText('89.2%')
+    await openai.getByText('Inspect mapping').click()
+    await expect(openai).toContainText('89.2%')
+    await expect(openai).toContainText('beta-allocation')
+    expect(calls).toEqual([grantInspect('anthropic'),grantInspect('openai')])
+    if(process.env.SPOOL_TEST_SHOTS)await page.screenshot({path:process.env.SPOOL_TEST_SHOTS+'/grants-'+theme+'.png'})
+    for(const card of [anthropic,openai])expect(await card.evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+    grants.anthropic.status='inactive'
+    await anthropic.getByText('Check tab').click()
+    await expect(anthropic).toContainText('No eligible grant')
+    await expect(anthropic).not.toContainText('41.16%')
+    grants.openai.status='unavailable'
+    await openai.getByText('Open and check').click()
+    await expect(openai).toContainText('Check unavailable')
+    await expect(openai).not.toContainText('89.2%')
+    expect(calls.slice(2)).toEqual([{...grantInspect('anthropic'),bindingSha256:pins.anthropic,openUsage:false},
+      {...grantInspect('openai'),bindingSha256:pins.openai,openUsage:true}])
+    expect(errors).toEqual([])
+  })
+}
+
+test('grant monitors use independent review, registration and revocation, with no webview polling',async({page})=>{
+  const {button,anthropic,openai,calls,errors}=await factory(page,{grantBindings:{openai:pins.openai}})
+  await button('Grants').click()
+  await expect(openai.getByText('Stop monitoring')).toBeVisible()
+  expect(calls).toEqual([])
+  await anthropic.getByText('Inspect mapping').click()
+  await anthropic.getByText('Review monitoring').click()
+  await expect(anthropic).toContainText('every 2 minutes')
+  await button('Cancel').click()
+  expect(calls).toEqual([grantInspect('anthropic')])
+  await anthropic.getByText('Review monitoring').click()
+  await button('Enable monitoring').click()
+  await expect(anthropic).toContainText('Monitoring · every 2 minutes')
+  await page.clock.fastForward(181_000)
+  await expect(anthropic).toContainText('Check due')
+  await anthropic.getByText('Stop monitoring').click()
+  await expect(anthropic.getByText('Stop monitoring')).toHaveCount(0)
+  await expect(openai.getByText('Stop monitoring')).toBeVisible()
+  expect(calls).toEqual([grantInspect('anthropic'),
+    {op:'grantMonitor',source:'anthropic',poolSha256,bindingSha256:pins.anthropic},
+    {op:'grantMonitor',source:'anthropic',poolSha256,bindingSha256:null}])
+  expect(errors).toEqual([])
+})
+
+test('changed, missing and mismatched grant mappings never expose earlier balances or block revocation',async({page})=>{
+  const {grants,button,anthropic,openai,calls,errors}=await factory(page,{grantBindings:pins})
+  await button('Grants').click()
+  grants.anthropic.pin='f'.repeat(64)
+  grants.openai.status='missing'
+  await anthropic.getByText('Inspect mapping').click()
+  await expect(anthropic).toContainText('Mapping changed')
+  await expect(anthropic).not.toContainText('41.16%')
+  await openai.getByText('Inspect mapping').click()
+  await expect(openai).toContainText('browser.json')
+  await expect(openai).not.toContainText('Private organization')
+  await expect(button('Check tab')).toHaveCount(0)
+  await expect(button('Open and check')).toHaveCount(0)
+  await openai.getByText('Stop monitoring').click()
+  await expect(anthropic.getByRole('button',{name:'Stop monitoring'})).toBeVisible()
+  grants.openai.status=''
+  grants.openai.source='anthropic'
+  await openai.getByText('Inspect mapping').click()
+  await expect(openai).toContainText('Mapping unavailable')
+  await expect(openai).not.toContainText('89.2%')
+  expect(calls).toEqual([grantInspect('anthropic'),grantInspect('openai'),
+    {op:'grantMonitor',source:'openai',poolSha256,bindingSha256:null},grantInspect('openai')])
+  expect(errors).toEqual([])
+})
+
+test('a stale or inconsistent observation cannot supply grant amounts or expiry',async({page})=>{
+  const {grants,button,anthropic,openai,errors}=await factory(page)
+  grants.openai.bps=1234
+  grants.anthropic.row.valid_until=now+9
+  await button('Grants').click()
+  await anthropic.getByText('Inspect mapping').click()
+  await expect(anthropic).toContainText('41.16%')
+  await openai.getByText('Inspect mapping').click()
+  await expect(openai).toContainText('No verified expiry')
+  await expect(openai).not.toContainText('12.34%')
+  await page.clock.fastForward(12_000)
+  await expect(anthropic).toContainText('Stale reading')
+  await expect(anthropic).toContainText('No verified expiry')
+  await expect(anthropic).not.toContainText('41.16%')
+  expect(errors).toEqual([])
+})
+
+test('expiry withdraws the selected grant and a changed refresh binding requires a new inspection',async({page})=>{
+  const {grants,button,anthropic,openai,calls,errors}=await factory(page)
+  grants.openai.row.reset_at=now+90
+  await button('Grants').click()
+  await openai.getByText('Inspect mapping').click()
+  await expect(openai).toContainText('89.2%')
+  await page.clock.fastForward(100_000)
+  await expect(openai).toContainText('Grant expired')
+  await expect(openai).not.toContainText('89.2%')
+  await anthropic.getByText('Inspect mapping').click()
+  await expect(anthropic).toContainText('41.16%')
+  grants.anthropic.pin='f'.repeat(64)
+  await anthropic.getByText('Check tab').click()
+  await expect(anthropic).toContainText('Mapping unavailable')
+  await expect(anthropic).not.toContainText('41.16%')
+  await expect(anthropic.getByText('Review monitoring')).toHaveCount(0)
+  expect(calls).toEqual([grantInspect('openai'),grantInspect('anthropic'),
+    {...grantInspect('anthropic'),bindingSha256:pins.anthropic,openUsage:false}])
+  expect(errors).toEqual([])
+})
+
+test('saved grant bindings restore live readings without authorizing any Chrome actions',async({page})=>{
+  const {button,anthropic,openai,calls,errors,grants}=await factory(page,{grantBindings:pins})
+  await button('Grants').click()
+  await expect(anthropic).toContainText('41.16%')
+  await expect(openai).toContainText('89.2%')
+  await expect(button('Check tab')).toHaveCount(0)
+  await expect(button('Open and check')).toHaveCount(0)
+  await expect(button('Review monitoring')).toHaveCount(0)
+  await button('Allowances').click()
+  await button('Grants').click()
+  await expect(openai).toContainText('89.2%')
+  const row=grants.anthropic.row
+  row.observed_remaining_bps=2300
+  row.observed_at=row.grant_check!.checked_at=now-8
+  delete grants.openai.row.grant_check
+  await page.clock.fastForward(5000)
+  await expect(anthropic).toContainText('23%')
+  await expect(openai).not.toContainText('89.2%')
+  await expect(openai.getByText('Stop monitoring')).toBeVisible()
+  expect(calls).toEqual([])
+  await anthropic.getByRole('button',{name:'Stop monitoring'}).click()
+  await expect(anthropic).not.toContainText('23%')
+  await expect(anthropic.getByText('Check tab')).toHaveCount(0)
+  await anthropic.getByText('Inspect mapping').click()
+  await expect(anthropic.getByText('Check tab')).toBeVisible()
+  await expect(openai.getByText('Check tab')).toHaveCount(0)
+  expect(calls).toEqual([{op:'grantMonitor',source:'anthropic',poolSha256,bindingSha256:null},grantInspect('anthropic')])
+  expect(errors).toEqual([])
+})
+
+test('new observed, inactive and unavailable checks supersede the last inspection and expire independently',async({page})=>{
+  const {grants,snapshot,button,anthropic,openai,calls,errors}=await factory(page)
+  await button('Grants').click()
+  await anthropic.getByText('Inspect mapping').click()
+  await expect(anthropic).toContainText('41.16%')
+  await openai.getByText('Inspect mapping').click()
+  await expect(openai).toContainText('89.2%')
+  snapshot.as_of=now+3
+  for(const {row,source} of Object.values(grants)){
+    row.error='collector unavailable'
+    row.unavailable_at=snapshot.as_of
+    row.grant_check!.status=source==='anthropic'?'inactive':'unavailable'
+    row.grant_check!.checked_at=snapshot.as_of
+  }
+  await page.clock.fastForward(5000)
+  await expect(anthropic).toContainText('No eligible grant')
+  await expect(openai).toContainText('Check unavailable')
+  await expect(anthropic).not.toContainText('41.16%')
+  await expect(openai).not.toContainText('89.2%')
+  await page.clock.fastForward(121_000)
+  await expect(anthropic).toContainText('Check due')
+  await expect(openai).toContainText('Check due')
+  const row=grants.anthropic.row
+  row.error=null
+  delete row.unavailable_at
+  row.grant_check!.status='observed'
+  row.observed_at=row.grant_check!.checked_at=snapshot.as_of=now+125
+  row.observed_remaining_bps=1700
+  await page.clock.fastForward(5000)
+  await expect(anthropic).toContainText('17%')
+  delete row.grant_check
+  await page.clock.fastForward(5000)
+  await expect(anthropic).not.toContainText('17%')
+  await expect(anthropic).not.toContainText('41.16%')
+  expect(calls).toEqual([grantInspect('anthropic'),grantInspect('openai')])
+  expect(errors).toEqual([])
+})
+
+test('ambiguous or malformed grant evidence cannot restore a balance',async({page})=>{
+  const {grants,button,anthropic,openai,calls,errors}=await factory(page,{grantBindings:pins})
+  await button('Grants').click()
+  await expect(anthropic).toContainText('41.16%')
+  const a=grants.anthropic.row.grant_check!,b=grants.openai.row.grant_check!
+  b.binding_sha256=pins.anthropic
+  await page.clock.fastForward(5000)
+  await expect(anthropic).not.toContainText('41.16%')
+  await expect(openai).not.toContainText('89.2%')
+  b.binding_sha256=pins.openai
+  a.interval_seconds=3600
+  b.interval_seconds=60
+  await page.clock.fastForward(5000)
+  await expect(anthropic).toContainText('41.16%')
+  await expect(openai).toContainText('89.2%')
+  a.interval_seconds=3660
+  b.interval_seconds=121
+  await page.clock.fastForward(5000)
+  await expect(anthropic).not.toContainText('41.16%')
+  await expect(openai).not.toContainText('89.2%')
+  a.interval_seconds=b.interval_seconds=120
+  a.checked_at++
+  b.status='inactive'
+  grants.openai.row.unavailable_at=b.checked_at+1
+  await page.clock.fastForward(5000)
+  await expect(anthropic).not.toContainText('41.16%')
+  await expect(openai).not.toContainText('No eligible grant')
+  expect(calls).toEqual([])
+  expect(errors).toEqual([])
+})

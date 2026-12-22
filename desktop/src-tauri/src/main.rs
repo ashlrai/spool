@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use tauri::Manager;
 
-// Native supervision continues while the WebView is minimized. Neither
+// Native supervision continues while the WebView is minimized. No
 // listener starts from a pool file alone. The selected, unchanged workspace
 // has to carry this device's consent for the corresponding activity.
 #[derive(Clone, Copy)]
@@ -21,7 +21,7 @@ enum Monitor {
     Compute,
     Offers,
     #[cfg(target_os = "macos")]
-    Grok,
+    BrowserUsage,
     Maintenance,
 }
 fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
@@ -30,7 +30,7 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
         Monitor::Compute => ("spool-compute", 20),
         Monitor::Offers => ("spool-offers", 120),
         #[cfg(target_os = "macos")]
-        Monitor::Grok => ("spool-grok", 60),
+        Monitor::BrowserUsage => ("spool-browser-usage", 60),
         Monitor::Maintenance => ("spool-upkeep", 60),
     };
     std::thread::Builder::new()
@@ -53,7 +53,17 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
                             open_usage: false,
                         }),
                         #[cfg(target_os = "macos")]
-                        Monitor::Grok if ws.grok_binding.is_some() => Some(Request::GrokDue {}),
+                        Monitor::BrowserUsage => {
+                            // Serialize Chrome reads. Each source rechecks its own
+                            // consent and independent due time before collecting.
+                            if ws.grok_binding.is_some() {
+                                let _ = app.handle(&ws.token, Request::GrokDue {});
+                            }
+                            for &source in ws.grant_bindings.keys() {
+                                let _ = app.handle(&ws.token, Request::GrantDue { source });
+                            }
+                            None
+                        }
                         _ => None,
                     };
                     if let Some(op) = op {
@@ -123,7 +133,7 @@ fn main() {
             observe(&bridge, Monitor::Maintenance)?;
             observe(&bridge, Monitor::Offers)?;
             #[cfg(target_os = "macos")]
-            observe(&bridge, Monitor::Grok)?;
+            observe(&bridge, Monitor::BrowserUsage)?;
             app.manage(bridge);
             Ok(())
         })
