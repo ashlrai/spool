@@ -218,11 +218,11 @@ pub fn table(report: &Value) -> String {
     } else {
         text.push_str("\nPercentages come from providers. Units include local reservations.");
     }
-    // A refresh that just ran reports its own failures below.
-    let refreshed = report["collectors"]
+    // A refresh that just failed says so below.
+    let refresh_failed = report["collectors"]
         .as_object()
-        .is_some_and(|c| !c.is_empty());
-    if unread && !refreshed {
+        .is_some_and(|c| c.values().any(|ok| *ok == false));
+    if unread && !refresh_failed {
         text.push_str(
             "\nWindows without a current reading offer no units. Run spool usage --refresh,\n\
              or spool observe for windows no collector reads.",
