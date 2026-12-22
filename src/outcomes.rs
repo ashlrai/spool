@@ -204,9 +204,7 @@ fn trace_proof<'a>(
                 continue;
             }
             let dispatch = take(&mut events, "dispatch")?;
-            // An operator's note or comment helped this agent. Its result says
-            // nothing about how the route does with the frozen mission alone.
-            if !dispatch["notes"].is_null() || !dispatch["earlier_patch"].is_null() {
+            if helped(dispatch) {
                 return None;
             }
             let cost: u64 = workers
@@ -261,6 +259,12 @@ fn trace_proof<'a>(
     (events.next().is_none() && charged == rec.units).then_some(actions)
 }
 
+/// An operator's note or comment helped this agent. Its result says nothing
+/// about how the route does with the frozen mission alone.
+fn helped(dispatch: &Value) -> bool {
+    !dispatch["notes"].is_null() || !dispatch["earlier_patch"].is_null()
+}
+
 /// Tries older than a day say little about how an agent does now. Leaving them
 /// out also gives one that kept failing another chance without anybody asking.
 const DAY: u64 = 86_400;
@@ -278,7 +282,7 @@ struct Try {
 // Count the time a job lost, not only what it got: a stopped or unusable
 // answer and a failed check took theirs too. A quota pause, a declined call
 // and one whose end is unknown say nothing about the agent. Neither does a
-// call that an operator's note helped, or one that the first check helped.
+// call that the operator helped, or one that the first check helped.
 fn tries(rec: &Record) -> Vec<Try> {
     let mut done = Vec::new();
     let mut action = rec.action.clone();
@@ -304,7 +308,7 @@ fn tries(rec: &Record) -> Vec<Try> {
                         false,
                     )
                 });
-                *noted |= !d["notes"].is_null();
+                *noted |= helped(d);
             }
             "worker_stopped" | "proposal_rejected" | "edit_rejected" => {
                 if let Some((_, _, stopped)) = &mut open {
@@ -551,12 +555,15 @@ mod tests {
             checked,
             [want("a", 9, 7000, false), want("b", 15, 5000, false)]
         );
-        let helped = found(json!([
-            dispatch(2, json!({"notes":[1]})),
-            joined(3, 1000),
-            event("check", 3, json!({"passed":true})),
-        ]));
-        assert_eq!(helped, []);
+        // A note, or a change that was sent back with a comment.
+        for help in [json!({"notes":[1]}), json!({"earlier_patch":false})] {
+            let helped = found(json!([
+                dispatch(2, help),
+                joined(3, 1000),
+                event("check", 3, json!({"passed":true})),
+            ]));
+            assert_eq!(helped, []);
+        }
     }
 
     fn history(tries: &[(&str, u64, u64, bool)]) -> History {

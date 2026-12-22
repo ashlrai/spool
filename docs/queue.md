@@ -395,8 +395,8 @@ action starts with one average result, so that a single call decides little.
 
 Without a checked result for this family, the usual order decides. Only runs with
 the same pool revision and live mode count. Left out are quota pauses, declined
-calls, calls without a known end, calls that got a note, and everything after
-the first check of a job, which had its feedback.
+calls, calls without a known end, calls that got a note, jobs that were sent back,
+and everything after the first check of a job, which had its feedback.
 
 Each job says in one sentence why its first agent got it or what it waits for.
 Read `why` in `spool queue status ID`, or open the job in the app. `spool plan`
