@@ -227,6 +227,16 @@ class Import(unittest.TestCase):
         self.assertEqual(chosen["memories"][0]["source"], "instinct")
         self.assertNotIn("PRIVATE", str(chosen))
 
+    def test_copied_chat_page_requires_a_single_selected_answer(self):
+        for mark in ("", "##### "):
+            self.note.write_text(mark + "You said:\nPRIVATE_QUESTION\n" + mark + "ChatGPT said:\n" + ANS)
+            with self.subTest(mark=mark), self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*self.args("markdown", self.note))
+            chosen = self.convert(*self.args("markdown", self.note, "--lines", "4-4"))
+            self.assertEqual(chosen["memories"][0]["bytes"], len(ANS.encode()))
+        self.note.write_text("You said: ship weekly.\nyou\nyou: " + ANS)
+        self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
+
     def test_no_implicit_secret_transfer_or_echo(self):
         for secret in ("api_key = PRIVATE", "Authorization: Bearer PRIVATE_VALUE", "SESSION_ID=PRIVATE",
                        "password: PRIVATE", "sk-proj-PRIVATE_abcdefghj01234", "-----BEGIN PRIVATE KEY-----",
