@@ -296,6 +296,9 @@ if mode == 'large':
 if mode == 'stale':
     print(json.dumps(dict(state='checked', matched=1, imported=0, replay=True, more=True, after='1800000000.000003')))
     sys.exit()
+if mode == 'fake_delivered':
+    print(json.dumps(dict(version=1, pool_sha256=sys.argv[6], id=sys.argv[8], state='delivered')))
+    sys.exit()
 old_run = subprocess.run
 def local(argv, **kw):
     assert argv[:6] == [sys.argv[2], '--pool', sys.argv[4], 'bus', '--expect-pool', sys.argv[6]]
@@ -748,6 +751,7 @@ sys.exit(fixture['main']())
             f.call("replies --after 1800000000.000003", "stale", 1),
             hold("unavailable")
         );
+        assert_eq!(f.call(&f.post(), "fake_delivered", 1), hold("unavailable"));
         f.unclaimed();
     }
 }
