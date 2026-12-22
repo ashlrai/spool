@@ -313,6 +313,22 @@ fn already_passing_inputs_use_no_workers() {
 }
 
 #[test]
+fn a_command_that_finished_while_spool_was_paused_keeps_its_result() {
+    let mut p = Project::new();
+    p.mission["timeout_ms"] = json!(1500);
+    fs::write(p.root().join("code"), "new").unwrap();
+    // The check pauses Spool and finishes. Its helper wakes Spool too late.
+    fs::write(
+        p.root().join("check"),
+        r#"(sleep 2; kill -CONT "$PPID") &
+kill -STOP "$PPID"
+grep -qx new code"#,
+    )
+    .unwrap();
+    assert_eq!(p.run(0)["status"], "already_passing");
+}
+
+#[test]
 fn a_live_reservation_excludes_other_processes_on_the_same_account() {
     use std::{
         process::Stdio,
