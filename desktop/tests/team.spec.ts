@@ -197,6 +197,14 @@ test('private memory edits use the revealed digest and enforce UTF-8 limits',asy
   expect(errors).toEqual([])
 })
 
+test('names in a column start at one line, whatever mark they have',async({page})=>{
+  const {team}=await workspace(page)
+  const names=team.locator('.tmIdentity>span')
+  await expect(names).toHaveText(['Leader','You'])
+  const [leader,you]=await names.evaluateAll(all=>all.map(e=>e.getBoundingClientRect().left))
+  expect(Math.abs(leader-you)).toBeLessThan(1)
+})
+
 test('stale or mismatched detail stays hidden and removal never reads an expired body',async({page})=>{
   const {team,button,dialog,calls,errors,read}=await workspace(page)
   const secret='This text belongs to an unrelated pool'
@@ -267,6 +275,7 @@ test('mail remains local and only the operator’s incoming messages offer reply
   const recipient=dialog.getByLabel('Recipient')
   await expect(recipient).toHaveValue('leader')
   await expect(recipient).toBeDisabled()
+  await expect(recipient).toHaveCSS('opacity','0.6')
   await expect(dialog.getByLabel('Message text')).toHaveValue('')
   await dialog.getByLabel('Message text').fill('Local reply')
   await button('Send locally').click()

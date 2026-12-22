@@ -72,16 +72,19 @@ export function MetricBar({value,spent=false}:{value:number|null;spent?:boolean}
     {value!=null&&<span style={{width:Math.min(100,value)+'%'}}/>}
   </div>
 }
+/** Opens a dialog and returns what closes it. The dialog takes the focus itself
+    unless it names a field. Safari would ring Close, even after a click. */
+export function openDialog(dialog:HTMLDialogElement){
+  dialog.showModal()
+  dialog.tabIndex=-1
+  dialog.focus()
+  dialog.querySelector<HTMLElement>('[data-focus]')?.focus()
+  return ()=>dialog.close()
+}
 export function Modal({app,title,children,wide=false,close=app.close}:{app:App;title:string;children:ReactNode;wide?:boolean;close?:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null)
   // Closed while still on the page, so focus returns to what opened it.
-  useLayoutEffect(()=>{
-    const d=dialog.current!
-    d.showModal()
-    const target=d.querySelector<HTMLElement>('[data-focus]')
-    target?.focus()
-    return ()=>d.close()
-  },[])
+  useLayoutEffect(()=>openDialog(dialog.current!),[])
   return <dialog ref={dialog} aria-label={title} className={wide?'wide':''}
     onKeyDown={e=>e.stopPropagation()} onClick={e=>{if(e.target===e.currentTarget)close()}}
     onCancel={e=>{e.preventDefault();e.stopPropagation();close()}}>
@@ -108,7 +111,8 @@ export function Kbd({command=false,children}:{command?:boolean;children:ReactNod
   return <kbd>{command&&(navigator.platform.includes('Mac')?<Command size={11}/>:'Ctrl ')}{children}</kbd>
 }
 export function Host({name}:{name?:string|null}){
-  return name?<span className="inlineName"><Network size={14}/>{name}</span>:<span className="inlineName"><Monitor size={14}/>This computer</span>
+  const Icon=name?Network:Monitor
+  return <span className="inlineName"><Icon size={14}/><span>{name||'This computer'}</span></span>
 }
 export function Validator({passed}:{passed:boolean}){
   return <span className={'status '+(passed?'good':'bad')}>{passed?<Check size={14}/>:<X size={14}/>}{passed?'Passed':'Failed'}</span>

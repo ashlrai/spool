@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { CheckCheck, Copy, Plus, X } from 'lucide-react'
 import { Brand, identityMark } from './brands'
-import { IconButton } from './ui'
+import { IconButton, openDialog } from './ui'
 import type { TeamReport } from './Team'
 import type { App } from './useSpool'
 
@@ -33,11 +33,7 @@ export function TeamClient({team,app,refresh,close,accepted}:Props){
   const current=team.pool_sha256===app.snapshot?.pool_sha256&&app.session?.access.trusted
   const ready=creating?available:!!member&&team.share_all
   const config=current&&member&&team.share_all&&request?.id===member.id&&request.write===grant?request.json:''
-  useEffect(()=>{
-    const d=box.current!
-    d.showModal()
-    return ()=>d.close()
-  },[])
+  useEffect(()=>openDialog(box.current!),[])
   function reset(){
     setNotice('');setIssue('');setRequest(null)
   }

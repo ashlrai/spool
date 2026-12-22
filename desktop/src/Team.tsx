@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { Brand, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty, soloWriters, targetLabel, targetReady, workerName } from './model'
-import { Dot, Empty, IconButton, Spin } from './ui'
+import { Dot, Empty, IconButton, Spin, openDialog } from './ui'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import { useReport } from './useReport'
@@ -362,11 +362,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
       team.messages.some(root=>root.id===forwarded.root&&root.from===operator&&root.to===m.from&&!root.reply_to)):undefined
   const waiting=!!focusRoute&&app.sending
   const close=()=>{if(!working&&!waiting)show(null)}
-  useEffect(()=>{
-    const d=dialog.current!
-    d.showModal()
-    return ()=>d.close()
-  },[])
+  useEffect(()=>openDialog(dialog.current!),[])
   useEffect(()=>{if(edit)dialog.current?.querySelector<HTMLElement>('[data-focus]')?.focus()},[edit])
   function submit(){
     if(!ready||working||!edit||forget)return
@@ -732,11 +728,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
   const locked=running||!!reading
   const ready=!changed&&!locked&&count>0&&count<=8
   const title=done?'Reply results':failed?'Check your mailbox':running?'Running worker replies':confirm?'Confirm worker replies':'Choose worker replies'
-  useEffect(()=>{
-    const d=dialog.current!
-    d.showModal()
-    return ()=>d.close()
-  },[])
+  useEffect(()=>openDialog(dialog.current!),[])
   async function inspect(id:string){
     if(body?.id===id){setBody(null);return}
     setReading(id);setBody(null)

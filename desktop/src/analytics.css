@@ -19,26 +19,28 @@
 }
 .anMetric-verified {--ink-bar:var(--good)}
 @supports(color:color-mix(in srgb,red 50%,blue)){
+  .anTrend {--an-tint:color-mix(in srgb,var(--ink-bar) 5%,var(--paper))}
   .anMetric-verified {--base-bar:color-mix(in srgb,var(--good) 42%,var(--paper))}
 }
 .anMetric-units {--ink-bar:var(--teal)}
 .anMetric-latency {--ink-bar:var(--brand);--base-bar:var(--an-reader)}
 .anMetrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--rule)}
+/* Safari knows cqi from 16 on. Before that it takes the plain size in front. */
 .anMetrics button {
   position:relative;display:flex;align-items:start;gap:1px;flex-direction:column;
-  border-radius:0;min-height:87px;padding:11px clamp(12px,2cqi,23px);text-align:left;
+  border-radius:0;min-height:87px;padding:11px 17px;padding-inline:clamp(12px,2cqi,23px);text-align:left;
   font-size:12px;font-weight:520;color:var(--soft);font-variant-numeric:tabular-nums;
 }
 .anMetrics button:first-child {border-top-left-radius:11px}
 .anMetrics button:last-child {border-top-right-radius:11px}
 .anMetrics button+button {border-left:1px solid var(--rule)}
-.anMetrics button[aria-pressed=true] {color:var(--ink-bar);background:color-mix(in srgb,var(--ink-bar) 5%,var(--paper))}
+.anMetrics button[aria-pressed=true] {color:var(--ink-bar);background:var(--an-tint,var(--float))}
 .anMetrics button[aria-pressed=true]::after {
   content:"";position:absolute;bottom:-1px;height:2px;left:0;right:0;background:var(--ink-bar)
 }
 .anMetrics button:hover {background:var(--float)}
 .anMetrics button:focus-visible {z-index:1}
-.anMetrics strong {font-size:clamp(17px,2.65cqi,23px);font-weight:590;line-height:1.2;letter-spacing:-.6px}
+.anMetrics strong {font-size:20px;font-size:clamp(17px,2.65cqi,23px);font-weight:590;line-height:1.2;letter-spacing:-.6px}
 .anMetrics small {font-size:11px;font-weight:440;line-height:1.3}
 .anReadout {display:flex;align-items:center;gap:15px;padding:13px 18px 16px;flex-wrap:wrap;font-size:12px;color:var(--soft)}
 .anReadout b {margin-right:auto}
@@ -50,7 +52,7 @@
   padding:0 23px 12px 12px;color:var(--soft);font-size:11px;
 }
 .anAxis {display:flex;flex-direction:column;text-align:right;justify-content:space-between;margin:-8px 0}
-.anCursor {height:clamp(105px,15cqi,160px);cursor:crosshair;position:relative;touch-action:pan-y}
+.anCursor {height:130px;height:clamp(105px,15cqi,160px);cursor:crosshair;position:relative;touch-action:pan-y}
 .anCursor:focus-visible {border-radius:3px}
 .anCursor svg {width:100%;height:100%;overflow:visible}
 .anGuides {stroke:var(--rule);fill:none;stroke-dasharray:3 3}
@@ -86,7 +88,7 @@
 .anName .inlineName {max-width:100%;overflow:hidden}
 .anHistory {color:var(--soft)}
 .anShare {gap:10px;justify-content:end}
-.anShare>span {display:flex;overflow:hidden;background:var(--hover);width:clamp(36px,7cqi,100px);height:6px;border-radius:5px}
+.anShare>span {display:flex;overflow:hidden;background:var(--hover);width:60px;width:clamp(36px,7cqi,100px);height:6px;border-radius:5px}
 .anShare i {height:100%;background:var(--brand)}
 .anShare i+i {background:var(--an-reader)}
 .anCompare .anMore {padding:0;white-space:normal;text-align:left;background:var(--float)}

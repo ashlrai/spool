@@ -100,6 +100,8 @@ test('compare CLI status and inspect only workers bound to a matching signed-in 
   await expect(view.getByRole('rowheader')).toHaveCount(6)
   await expect(button('Refresh sign-ins')).toHaveAttribute('title',/Antigravity may contact Google/)
   await expect(details).toContainText('codex login status')
+  const [service,workers]=await details.getByRole('heading').evaluateAll(all=>all.map(e=>e.getBoundingClientRect()).map(r=>(r.top+r.bottom)/2))
+  expect(Math.abs(service-workers)).toBeLessThan(1)
   await expect(details.getByRole('button',{name:/Create factory/})).toHaveCount(0)
   await button('Claude Code · This computer · Signed out').click()
   await expect(details).toContainText('claude auth status')

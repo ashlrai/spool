@@ -268,8 +268,8 @@ function GrokAccess({scope,grok,cloud,now,allIn,busy,onRefresh,onSettings,onGrok
           <small>{cli}{grok?.cli_version?' · '+grok.cli_version:''}</small></div></div>
         <div className="pvMeta">
           <b>Usage command · {grok?pretty(grok.usage):'Unknown'}</b>
-          {here&&onGrok?<button className="link" onClick={onGrok}>Review weekly usage</button>:
-            <p>Weekly usage comes from the account meter.</p>}
+          <p>{here&&onGrok?<button className="link" onClick={onGrok}>Review weekly usage</button>:
+            'Weekly usage comes from the account meter.'}</p>
         </div>
         {grok&&<Seen at={grok.observed_at} now={now}/>}
       </div>
