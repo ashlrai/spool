@@ -17,8 +17,8 @@ On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`.
 newest command line for your system, compare it with its checksum and see that it
 starts. Then they put it in `~/.local/bin`, on Windows in
 `%LOCALAPPDATA%\Programs\Spool`, or in the folder you name in
-`SPOOL_INSTALL_DIR`. Run the line again to update. To check who built a file as
-well, download it by hand.
+`SPOOL_INSTALL_DIR`. Run the line again to update. It changes nothing when you
+have the newest one. To check who built a file as well, download it by hand.
 
 ## Choose a download
 
@@ -376,6 +376,13 @@ every package, and signs and releases nothing:
 gh workflow run release.yml --ref YOUR_BRANCH
 ```
 
+After a release, and once a day, [another workflow](../.github/workflows/install.yml)
+does what the README tells a new person to do, on every system. It installs the
+newest release with the line from the website, checks who built it, runs the line
+again and tries the demo. One open issue says what fails, and is closed when
+everything works. `gh workflow run install.yml` starts it by hand. From a branch,
+it only tries and reports nothing.
+
 ## Prepare a draft
 
 1. Review the release commit on `ashlrai/spool` main. Set the same stable
@@ -386,7 +393,7 @@ gh workflow run release.yml --ref YOUR_BRANCH
    python3 -I -S -O -m unittest discover -s release -v
    python3 -B -I -S -O tests/test_native_bundle.py -v
    python3 -B -I -S -O tests/test_desktop_launch.py -v
-   actionlint .github/workflows/ci.yml .github/workflows/release.yml
+   actionlint .github/workflows/*.yml
    ```
 2. Wait for [Verify](../.github/workflows/ci.yml) to pass for the main
    push. Every job must pass on that SHA. Keep

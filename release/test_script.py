@@ -95,6 +95,19 @@ class ScriptTests(unittest.TestCase):
         self.assertTrue(os.access(self.program, os.X_OK))
         self.assertEqual({p.name for p in self.to.iterdir()} - {"spool.old.exe"}, {self.program.name})
 
+    def test_the_same_line_again_changes_nothing(self):
+        self.release("v9.8.7")
+        self.install()
+        os.utime(self.program, (1, 1))
+        done = self.install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Spool 9.8.7 is already here", done.stdout)
+        # Whoever runs it again often did not find Spool the first time.
+        self.assertIn("Add it to your path", done.stdout)
+        self.assertEqual(self.program.stat().st_mtime, 1)
+        self.installed("v9.8.7")
+        self.assertEqual([p.name for p in self.to.iterdir()], [self.program.name])
+
     def test_a_wrong_or_missing_file_changes_nothing(self):
         self.release("v9.8.7")
         self.install()
