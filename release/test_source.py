@@ -128,6 +128,14 @@ class SourceTests(unittest.TestCase):
             Builder.unpack(self.source, TAG, SHA, self.output)
         self.assertFalse(self.output.exists())
 
+    def test_damaged_compressed_data_is_reported_as_an_invalid_source(self):
+        blob = Builder.pack(self.files, TAG, SHA)
+        # Keep the 10-byte gzip header. 0xff starts an impossible block.
+        self.source.write_bytes(blob[:10] + b"\xff" + blob[11:])
+        with self.assertRaisesRegex(Stop, "invalid_source"):
+            Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertFalse(self.output.exists())
+
     def test_path_traversal_links_hidden_files_and_case_collisions_are_refused(self):
         excluded = ["src/../attack.rs", "/src/a.rs", "desktop/src/.env", "src/.git/config",
                     "src/other\\a.rs", "desktop/node_modules/demo.ts", "src/target/a.rs",
