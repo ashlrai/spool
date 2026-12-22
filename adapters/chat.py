@@ -332,21 +332,11 @@ def html_text(raw):
             super().__init__(convert_charrefs=True)
             self.parts, self.hidden = [], []
 
-        def handle_starttag(self, tag, attrs):
-            self._open(tag, attrs)
-
-        def handle_endtag(self, tag):
-            self._close(tag)
-
-        def handle_startendtag(self, tag, attrs):
-            self._open(tag, attrs)
-            self._close(tag)
-
         def handle_data(self, data):
             if not self.hidden:
                 self.parts.append(data)
 
-        def _open(self, tag, attrs):
+        def handle_starttag(self, tag, attrs):
             if tag in self.void:
                 if not self.hidden and tag == "br":
                     self.parts.append("\n")
@@ -356,7 +346,7 @@ def html_text(raw):
             elif tag in self.blocks:
                 self.parts.append("\n")
 
-        def _close(self, tag):
+        def handle_endtag(self, tag):
             if tag in self.void:
                 return
             if tag in self.hidden:
