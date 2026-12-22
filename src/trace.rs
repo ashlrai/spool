@@ -501,7 +501,6 @@ fn same_work(state: &Path, run: &str, files: &Map<String>) -> bool {
 /// What recent work cost, in a few plain lines for the next agent. Names come
 /// from agents and projects, so they are quoted.
 fn told(sum: &Sum, rows: usize) -> String {
-    let mut text = String::new();
     let (mut calls, mut ms, mut time) = (0, 0, BTreeMap::<Kind, u64>::new());
     for spent in sum.workers.values() {
         (calls, ms) = (calls + spent.calls, ms + spent.ms);
@@ -516,11 +515,7 @@ fn told(sum: &Sum, rows: usize) -> String {
         .take(4)
         .map(|(kind, ms)| format!("{} {}", json!(kind).as_str().unwrap_or(""), long(*ms)))
         .collect();
-    text.push_str(&format!(
-        "\n- {} took {}",
-        many(calls, "agent call"),
-        long(ms)
-    ));
+    let mut text = format!("\n- {} took {}", many(calls, "agent call"), long(ms));
     if !time.is_empty() {
         text.push_str(&format!(": {}", time.join(", ")));
     }
@@ -530,6 +525,7 @@ fn told(sum: &Sum, rows: usize) -> String {
         let target = json!(target.as_deref().unwrap_or("")).to_string();
         text.push_str("\n- ");
         let times = many(n, "time");
+        let by = |what: &str, how: &str| format!("{} by {worker} {how}, {took}.", many(n, what));
         text.push_str(&match kind {
             Waste::Reread => {
                 format!("{target} was read again {times} with no edit to it in between, {took}.")
@@ -537,24 +533,9 @@ fn told(sum: &Sum, rows: usize) -> String {
             Waste::Retry => format!("{target} failed again {times}, {took}."),
             Waste::Idle => format!("{worker} waited 30 seconds or longer {times}, {took}."),
             Waste::Undone => format!("An edit to {target} was taken back {times}."),
-            Waste::NoAnswer => {
-                format!(
-                    "{} by {worker} ended without an answer, {took}.",
-                    many(n, "call")
-                )
-            }
-            Waste::BadAnswer => {
-                format!(
-                    "{} by {worker} could not be used, {took}.",
-                    many(n, "answer")
-                )
-            }
-            Waste::FailedCheck => {
-                format!(
-                    "{} by {worker} failed the checks, {took}.",
-                    many(n, "proposal")
-                )
-            }
+            Waste::NoAnswer => by("call", "ended without an answer"),
+            Waste::BadAnswer => by("answer", "could not be used"),
+            Waste::FailedCheck => by("proposal", "failed the checks"),
         });
     }
     text
