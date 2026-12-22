@@ -1766,7 +1766,7 @@ class WorkerParser(argparse.ArgumentParser):
 def options():
     parser = WorkerParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("provider", choices=(*LOCAL, *API, *CLI))
-    parser.add_argument("--model", help="model ID (required for HTTP providers)")
+    parser.add_argument("--model", help="model ID (required for HTTP providers, agy and --devin-included)")
     parser.add_argument("--require-account", action="store_true", help="require a scoped API grant")
     parser.add_argument("--port", type=int, help="loopback port only")
     parser.add_argument("--no-think", action="store_true", help="ask Ollama for think=false")
@@ -1785,7 +1785,7 @@ def options():
     )
     parser.add_argument(
         "--stop-events", action="store_true",
-        help="report a Codex, Grok, Devin or Antigravity call that ended without a usable answer",
+        help="report a call that ended without a usable answer, for Codex, Grok, Devin, Antigravity or any agent with --project",
     )
     parser.add_argument(
         "--probe", action="store_true", help="check prerequisites without inference"
