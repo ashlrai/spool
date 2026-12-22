@@ -537,6 +537,38 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 }
 
 #[test]
+fn an_area_waits_for_a_missing_file_while_the_others_go_on() {
+    let f = Factory::new();
+    let area = |id: &str, code: &str, test: &str| json!({"id":id,"files":[code],"tests":[test],"read":["old.md"],"test":[PYTHON,"-B",test]});
+    f.program(json!({"areas":[
+        area("mean", "code_.py", "check.py"),
+        area("later", "later.py", "check_later.py"),
+    ]}));
+    let run = || f.run(&["improve", "run", "improve.json"]);
+    let row = |id: &str| {
+        let status = f.json(&["improve", "status"]);
+        let rows = status["areas"].as_array().unwrap().clone();
+        rows.into_iter().find(|r| r["id"] == id).unwrap()
+    };
+    let told = run();
+    assert!(told.status.success());
+    let told = String::from_utf8(told.stderr).unwrap();
+    assert_eq!(told.matches("later.py").count(), 1, "{told}");
+    assert_eq!(row("later")["missing"], "later.py");
+    assert_eq!(row("mean")["missing"], Value::Null);
+    let open = |status: Value| {
+        let open = status["open"].as_array().unwrap().clone();
+        open.iter().map(|c| c["area"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(open(f.pass()), ["mean"]);
+    fs::write(f.root().join("app/later.py"), "").unwrap();
+    fs::write(f.root().join("app/check_later.py"), "").unwrap();
+    f.commit("Now it is there");
+    assert_eq!(open(f.pass()), ["mean", "later"]);
+    assert_eq!(row("later")["missing"], Value::Null);
+}
+
+#[test]
 fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
     let f = Factory::new();
     let paused = f.json(&["improve", "pause"]);

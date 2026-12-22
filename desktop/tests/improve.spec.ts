@@ -123,7 +123,7 @@ test('delivery follows the record from a pull request through a release',async({
     const dir=join(native.root,'.spool','improve','main')
     mkdirSync(dir,{recursive:true})
     writeFileSync(join(dir,'progress.json'),JSON.stringify({serial:1,granted:3,areas:{
-      mean:{source:'abc',next:1,tried:1,asked_at:1},spare:{source:'',next:0,tried:0,asked_at:0}},log,sound:'',delivery}))
+      mean:{source:'abc',next:1,tried:1,asked_at:1},spare:{source:'',next:0,tried:0,asked_at:0,missing:'src/gone.py'}},log,sound:'',delivery}))
   }
   save({stage:'checking',at:1700086400,commit,asked:0,number:7,url:'https://github.com/acme/app/pull/7',merged:0})
   await native.load(page)
@@ -136,6 +136,7 @@ test('delivery follows the record from a pull request through a release',async({
   await expect(page.getByText('Add ship to improve.json')).toHaveCount(0)
   await expect(list(page,'Landed').first()).toContainText('Say when the list is missing') // The newest one.
   await expect(list(page,'Areas',/spare/)).toContainText('None yet')
+  await expect(list(page,'Areas',/spare/)).toContainText('Waits for src/gone.py')
   const best=list(page,'Areas',/mean/)
   await expect(best).toContainText('2 of 2')
   await expect(best.locator('.meterBar')).not.toHaveClass(/tight|urgent/) // Full is good here.

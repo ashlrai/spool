@@ -305,6 +305,9 @@ struct Track {
     /// Waiting ideas. The operator's own come first.
     #[serde(default)]
     ideas: Vec<Idea>,
+    /// A file it names that the project does not have, or not yet.
+    #[serde(default)]
+    missing: Option<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -472,18 +475,16 @@ impl Round<'_> {
         format!("{kind}-{name}-{area}-{}", self.progress.serial)
     }
 
-    fn source(&self, area: &Area) -> Result<String> {
+    /// What an area is made of, or the first of its files that is not there.
+    fn source(&self, area: &Area) -> Result<std::result::Result<String, String>> {
         let mut files = Map::new();
         for name in area.files.iter().chain(&area.tests) {
-            let text = fs::read_to_string(self.tree.dir.join(name)).with_context(|| {
-                format!(
-                    "area {} names a file that isn't in the last commit: {name}",
-                    area.id
-                )
-            })?;
+            let Ok(text) = fs::read_to_string(self.tree.dir.join(name)) else {
+                return Ok(Err(name.clone()));
+            };
             files.insert(name.clone(), text);
         }
-        hash(&files)
+        hash(&files).map(Ok)
     }
 
     /// Whether the budget has this much left after judging what is being written.
@@ -529,6 +530,15 @@ impl Round<'_> {
             }
             let source = self.source(area)?;
             let track = self.progress.areas.entry(area.id.clone()).or_default();
+            let missing = source.as_ref().err().cloned();
+            if let Some(name) = missing.as_ref().filter(|_| track.missing != missing) {
+                let id = &area.id;
+                eprintln!("area {id} waits for a file that the project does not have: {name}");
+            }
+            track.missing = missing;
+            let Ok(source) = source else {
+                continue;
+            };
             if track.source != source {
                 track.source = source;
                 track.tried = 0;
@@ -657,12 +667,14 @@ impl Round<'_> {
             SIMPLIFY => vec![],
             _ => area.tests.clone(),
         };
+        let mut read = area.read.clone();
+        read.retain(|name| self.tree.dir.join(name).is_file());
         let mission = Mission {
             version: 1,
             family: "improve".into(),
             goal: self.goal(next),
             root: self.tree.dir.clone(),
-            files: [&area.files[..], &area.tests, &area.read].concat(),
+            files: [&area.files[..], &area.tests, &read].concat(),
             writable: [&area.files[..], &tests].concat(),
             verify: area.test.clone(),
             verify_files: vec![],
@@ -1103,7 +1115,8 @@ fn view(
             "id":id, "angles_tried":t.tried, "angles":ANGLES.len(), "ideas":t.ideas.len(),
             "landed":progress.log.iter().filter(|c| c.area == *id && c.state == State::Landed).count(),
             "closed":progress.log.iter().filter(|c| c.area == *id && !c.state.open()).count(),
-            "resting":t.ideas.is_empty() && t.tried >= ANGLES.len(),
+            "missing":t.missing,
+            "resting":t.missing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len(),
         })).collect::<Vec<_>>(),
         "branch":program.map(|p| &p.branch), "delivery":progress.delivery.view(&tree),
         "issues":progress.tracker.view(),
