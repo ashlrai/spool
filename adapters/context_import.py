@@ -265,6 +265,8 @@ def convert(args):
     if not re.fullmatch(r"(?:gb|w)-[a-f0-9]{32}", args.author):
         safe_text(args.author)
     require((args.expect is None) == (args.out is None), "review_required")
+    # An existing packet can never be replaced, so do not read the source again.
+    require(args.out is None or not os.path.lexists(args.out), "source_or_output_unavailable")
     raw = read_source(args)
     source, text = selected_text(args, raw)
     # The contributor supplies a stable public topic. Re-importing a changed

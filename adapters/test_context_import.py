@@ -271,6 +271,19 @@ class Import(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.assertEqual(self.convert(*save)["status"], "written")
 
+    def test_existing_output_is_refused_without_reading_source_again(self):
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        key = self.convert(*args)["preview_sha256"]
+        save = [*args, "--expect", key, "--out", str(self.output)]
+        self.assertEqual(self.convert(*save)["status"], "written")
+        packet = self.output.read_bytes()
+        with mock.patch.object(converter, "source_file", wraps=converter.source_file) as read:
+            for _ in range(3):
+                with self.assertRaises((converter.Refused, OSError)):
+                    self.convert(*save)
+        self.assertEqual(read.call_count, 0)
+        self.assertEqual(self.output.read_bytes(), packet)
+
     @unittest.skipUnless(ENGINE, "set SPOOL_BIN for native team import verification")
     def test_real_spool_import_requires_second_review_and_keeps_local_only(self):
         exe = Path(ENGINE).resolve(strict=True)
