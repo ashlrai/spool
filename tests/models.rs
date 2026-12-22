@@ -178,6 +178,25 @@ fn a_model_is_not_tried_when_checks_have_no_working_sandbox() {
 }
 
 #[test]
+fn a_skipped_failed_check_names_the_command_that_retries_it() {
+    let f = Setup::new();
+    f.write("fail", "");
+    let first = f.run("models --refresh --qualify --live");
+    assert_eq!(first["checks"]["worker"]["status"], "failed", "{first}");
+    fs::remove_file(f.path().join("fail")).unwrap();
+    let skipped = f.run("models --qualify --live");
+    let check = &skipped["checks"]["worker"];
+    assert_eq!(check["status"], "failed", "{skipped}");
+    assert_eq!(f.events().matches("call ").count(), 1);
+    let next = check["next"].as_str().expect("a next step");
+    assert!(next.contains("was not called again"), "{next}");
+    let (_, words) = next.split_once("run: spool ").unwrap();
+    let again = f.run(words);
+    assert_eq!(again["checks"]["worker"]["status"], "verified", "{again}");
+    assert_eq!(f.events().matches("call ").count(), 2);
+}
+
+#[test]
 fn uncertain_qualifications_never_automatically_replay() {
     let f = Setup::new();
     f.write("lost", "");
