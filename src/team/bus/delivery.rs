@@ -562,7 +562,8 @@ fn apply(
             });
         }
         local_id = id.to_owned();
-        d.delivered = Some(at);
+        // The clock can step back between the claim and its receipt.
+        d.delivered = Some(at.max(d.submitted));
         d.external_id = Some(data.external_id);
     }
     route.checked_at = Some(at);
