@@ -3,9 +3,14 @@
 @import './dialogs.css';
 @import './accents.css';
 
+/* WebKitGTK hands system-ui to fontconfig, which often picks a wide fallback.
+   The -webkit name gives the font chosen for the desktop. */
 :root{
-  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,-webkit-system-font,system-ui,sans-serif;
   font-size:13px;line-height:1.5;font-weight:430;color-scheme:light;
+  /* Clear paper. WebKitGTK 2.44, which Ubuntu 24.04 came with, fades from
+     transparent through grey, because transparent is a clear black. */
+  --clear:#fff0;
   --paper:#fff;--bg:#f6f7fa;--float:#fbfcfe;--hover:#edf0f5;--rule:#e4e7ee;--edge:#d7dce7;
   --ink:#192233;--text:#354055;--soft:#616d82;--quiet:#697389;--faint:#99a5bb;
   --brand:#4656d6;--brand-hover:#3544c9;--tint:#e9ecff;--haze:#f1f3ff;--tint-edge:#cbd2ff;
@@ -18,13 +23,13 @@
 }
 :root[data-theme=dark]{
   color-scheme:dark;
-  --paper:#17191e;--bg:#121418;--float:#1a1d23;--hover:#22262e;--rule:#262a33;--edge:#353b47;
+  --clear:#17191e00;--paper:#17191e;--bg:#121418;--float:#1a1d23;--hover:#22262e;--rule:#262a33;--edge:#353b47;
   --ink:#e4e7ee;--text:#c3c9d5;--soft:#99a2b3;--quiet:#8791a3;--faint:#5f697b;
   --teal:#74bfc0;--good:#6cc5a6;--ok-bg:#1a302a;--warn:#d9ab69;--warn-bg:#30271b;--bad:#ee97a2;--bad-bg:#331f25;
   --shadow:0 1px 2px #08091030;--line:#2a303d;--link:#414d6b;--dots:#282d38;
 }
 :root[data-theme=dark][data-shade=dim]{
-  --paper:#23262d;--bg:#1d2026;--float:#272b33;--hover:#2f343d;--rule:#31363f;--edge:#434a57;
+  --clear:#23262d00;--paper:#23262d;--bg:#1d2026;--float:#272b33;--hover:#2f343d;--rule:#31363f;--edge:#434a57;
   --ink:#e2e5ec;--text:#c8cdd8;--soft:#a5adbc;--quiet:#98a1b1;--faint:#6c7687;
   --good:#74c9ab;--ok-bg:#28433b;--warn:#dcb074;--warn-bg:#443826;--bad:#f0a0aa;--bad-bg:#452d34;
   --line:#363c49;--link:#515d7b;--dots:#363c48;
@@ -78,9 +83,16 @@ kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radi
 .dot.dim{background:var(--faint)}
 .spacer{margin-left:auto}
 input,select,textarea{border-radius:7px;background:var(--paper);padding:8px 10px;border:1px solid var(--edge);color:var(--ink);outline:none;min-width:0}
+/* WebKitGTK paints its own grey box over the background. Every system gets the
+   same arrow instead, and room for it whatever the padding is. */
+select{appearance:none;padding-right:26px!important;
+  background:var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238791a3' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") right 8px center/13px no-repeat}
 input::placeholder,textarea::placeholder{color:var(--quiet)}
 input:focus,textarea:focus,select:focus,.search:focus-within,.composer:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px var(--tint)}
 input[type=checkbox]{accent-color:var(--brand);flex-shrink:0;width:14px;height:14px;cursor:pointer;margin:0}
+/* WebKitGTK fills an empty box with white in the dark, so it looks chosen. */
+[data-theme=dark] input:is([type=checkbox],[type=radio]):not(:checked){appearance:none;padding:0;border-color:var(--faint);border-radius:3px}
+[data-theme=dark] input[type=radio]:not(:checked){border-radius:50%}
 input[type=checkbox]:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 input:disabled{opacity:.6}
 textarea{resize:vertical}
