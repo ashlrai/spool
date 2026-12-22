@@ -604,6 +604,29 @@ fn a_merge_in_between_is_taken_in_and_what_it_breaks_is_left_out() {
     assert_eq!(done["delivery"]["stage"], "checking");
 }
 
+#[test]
+fn a_failed_delivery_keeps_the_loop_from_resting() {
+    let f = Factory::new();
+    f.program(json!({"budget":1,"ship":{}}));
+    let dir = f.root().join(".spool/improve/main");
+    fs::create_dir_all(&dir).unwrap();
+    let commit = f.git(&["rev-parse", "main"]);
+    let progress = json!({"serial":0,"granted":1,"areas":{},"log":[],
+        "delivery":{"stage":"failing","at":0,"commit":commit,"merged":0}});
+    fs::write(dir.join("progress.json"), progress.to_string()).unwrap();
+
+    let done = f.json(&[
+        "improve",
+        "run",
+        "improve.json",
+        "--for-seconds",
+        "2",
+        "--interval-seconds",
+        "1",
+    ]);
+    assert_eq!(done["status"], "working");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_shipped_change_is_merged_and_released_without_anyone() {

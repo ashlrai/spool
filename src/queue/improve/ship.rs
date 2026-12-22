@@ -108,7 +108,7 @@ pub struct Delivery {
 
 impl Delivery {
     pub fn open(&self) -> bool {
-        self.stage == Stage::Checking || self.then.is_some()
+        matches!(self.stage, Stage::Checking | Stage::Failing) || self.then.is_some()
     }
 }
 
