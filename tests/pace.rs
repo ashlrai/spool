@@ -630,6 +630,28 @@ fn mix_does_not_save_a_shared_balance_for_a_team_that_loses_a_reader() {
 }
 
 #[test]
+fn mix_does_not_save_a_shared_balance_for_a_team_over_a_window_limit() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({
+        "week":{"kind":"rolling","seconds":604800,"limit":100},
+        "short":{"kind":"rolling","seconds":300,"limit":1}
+    });
+    f.pool["groups"]["a"]["windows"] = json!(["week"]);
+    f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
+    // The team needs two short units at once. No reset can provide them.
+    f.pool["groups"]["b"]["windows"] = json!(["week", "short"]);
+    f.pool["resources"]["c"] = f.pool["resources"]["b"].clone();
+    f.pool["actions"]["b"] = json!({"readers":["c"],"writer":"b"});
+    let report = f.cli(&["usage", "--pace"]);
+    let pace = &report["pace"];
+    assert_eq!(pace["actions"]["b"]["funded"], 0);
+    let mix = &pace["mix"];
+    assert_eq!(mix["windows"]["week"], json!({"budget":100,"planned":100}));
+    assert_eq!(mix["calls"], json!({"a":100}));
+    assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
 fn mix_shares_one_target_through_the_last_consumers_expiry() {
     for (first, last) in [("a", "b"), ("b", "a")] {
         let mut f = Fleet::new();
