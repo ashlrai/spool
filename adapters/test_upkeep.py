@@ -122,6 +122,14 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.prepare(self.claude, target, self.root)
 
+    def test_claude_release_version_is_read_to_end(self):
+        with patch.object(u.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.side_effect = [b"2.1.34", b"6", b""]
+            actual = u.release(self.claude, "stable", self.root)
+            self.assertEqual(actual, "2.1.346")
+
     def test_grok_validates_local_identity_channel_and_native_version(self):
         row = {
             "installer": "internal",

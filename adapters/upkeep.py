@@ -165,9 +165,14 @@ def public(host, path):
         conn.request("GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
         response = conn.getresponse()
         require(response.status == 200, "release_unavailable")
-        raw = response.read(LIMIT + 1)
+        raw = bytearray()
+        while len(raw) <= LIMIT:
+            chunk = response.read(min(65536, LIMIT + 1 - len(raw)))
+            if not chunk:
+                break
+            raw.extend(chunk)
         require(len(raw) <= LIMIT, "release_unavailable")
-        return raw
+        return bytes(raw)
     finally:
         conn.close()
 
