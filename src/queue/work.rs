@@ -151,6 +151,17 @@ impl Task {
         })
     }
 
+    // The mission limits who may write or review, whatever a saved plan says.
+    fn permits(&self, pool: &Pool, action: &Action) -> bool {
+        let m = &self.mission;
+        let mut keys = action.readers.iter().chain([&action.writer]);
+        keys.all(|key| {
+            let r = &pool.resources[key];
+            (m.allow_resources.is_empty() || m.allow_resources.contains(key))
+                && m.requires.iter().all(|need| r.capabilities.contains(need))
+        })
+    }
+
     // Static candidates for meter selection and placement hints. Neither
     // operation probes a worker or grants permission to dispatch it.
     fn candidates<'a>(&self, pool: &'a Pool, permissions: &Permissions) -> Result<Vec<&'a Action>> {
@@ -161,8 +172,6 @@ impl Task {
             r.input_limit() >= bytes
                 && health::authorize(pool, permissions, key).is_ok()
                 && (!permissions.live || r.probe)
-                && (m.allow_resources.is_empty() || m.allow_resources.contains(key))
-                && m.requires.iter().all(|need| r.capabilities.contains(need))
         };
         let mut actions = Vec::new();
         let budget = u64::from(m.budget);
@@ -180,6 +189,7 @@ impl Task {
                 continue;
             }
             if action.units(pool) <= budget
+                && self.permits(pool, action)
                 && allowed(&action.writer, writer)
                 && action.readers.iter().all(|key| allowed(key, reader))
             {
@@ -510,7 +520,8 @@ fn prepare(
                 && rec.candidate_sha256.is_none()
                 && rec.live == opts.permissions.live
                 && rec.all_in() == opts.permissions.all_in
-                && pool.actions.contains_key(&rec.action)
+                && let Some(action) = pool.actions.get(&rec.action)
+                && task.permits(pool, action)
                 && rec.events.len() == 1
                 && rec.events[0]["event"] == "plan"
                 && rec.events[0]["run"] == e.run
