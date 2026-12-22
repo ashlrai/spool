@@ -456,6 +456,27 @@ fn status_reports_stale_or_unusable_readers_without_running_them() {
 }
 
 #[test]
+fn register_recovers_an_exact_launcher_left_without_a_manifest() {
+    let f = Reader::registered();
+    let path = f.registry("chrome");
+    let host = f.root.join(READER).join(format!("host-chrome-{ID}"));
+    fs::remove_file(&path).unwrap();
+    assert!(host.exists());
+    f.link("register", "chrome", ID, 0);
+    assert_eq!(f.cli(&["browser", "status"], 0)["state"], "registered");
+
+    // A repeated registration is refused and leaves the working host alone.
+    f.link("register", "chrome", ID, 2);
+    assert_eq!(f.cli(&["browser", "status"], 0)["state"], "registered");
+
+    fs::remove_file(&path).unwrap();
+    fs::write(&host, "changed").unwrap();
+    f.link("register", "chrome", ID, 2);
+    assert!(!path.exists());
+    assert_eq!(fs::read_to_string(&host).unwrap(), "changed");
+}
+
+#[test]
 fn deleted_reader_can_only_unregister_the_original_host() {
     let f = Reader::registered();
     fs::remove_dir_all(f.root.join(READER)).unwrap();

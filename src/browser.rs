@@ -381,9 +381,17 @@ fn link(opts: Link, register: bool) -> Result<Value> {
         verify_reader_files(&dir, binding.files()?)?;
         let script = launcher(&binding, &dir, &origin)?;
         fs::create_dir_all(path.parent().unwrap())?;
-        install(&host, script.as_bytes(), 0o700)?;
+        // An interrupted link can leave this exact launcher without a manifest.
+        let kept = inspect_file(&host, Some(0o700), 32 * 1024)
+            .is_ok_and(|bytes| bytes == script.as_bytes());
+        if !kept {
+            install(&host, script.as_bytes(), 0o700)?;
+        }
         if let Err(e) = install(&path, &serde_json::to_vec_pretty(&expected)?, 0o600) {
-            let _ = fs::remove_file(&host);
+            // Keep a launcher that the existing registration already uses.
+            if !read::<Value>(&path).is_ok_and(|entry| entry == expected) {
+                let _ = fs::remove_file(&host);
+            }
             return Err(e);
         }
     } else {
