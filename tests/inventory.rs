@@ -1616,6 +1616,39 @@ fn small_peer_clock_lead_stays_fresh_and_rejects_older_reports() {
 
 #[cfg(unix)]
 #[test]
+fn a_failed_sign_in_scan_says_how_to_recover() {
+    let p = Pool::new();
+    let offline = ["access", "--host", PEER];
+    let refresh = [&offline[..], &["--refresh"]].concat();
+    let next = format!("run access --host {PEER} --refresh");
+    let path = p.cache("access", PEER);
+    let explains = |args: &[&str], reason: &str| {
+        let report = p.ok(args);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        let error = peer["scan_error"].as_str().unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert!(error.contains(&next), "{error}");
+    };
+    // An interrupted write leaves only the start of the file.
+    write(&path, r#"{"version":1,"#);
+    explains(&offline, "could not be read");
+    p.stub("ssh", &json!({"unexpected":"output"}));
+    explains(&refresh, "scan failed: invalid inventory response");
+    // The failed scan left its marker, and no report is saved.
+    fs::remove_file(&path).unwrap();
+    explains(&offline, "did not finish");
+    p.stub("ssh", &sign_ins(p.now));
+    for args in [&refresh[..], &offline] {
+        let report = p.ok(args);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["fresh"], true);
+        assert!(peer.get("scan_error").is_none());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn new_sign_in_readings_are_reported_when_they_cannot_be_saved() {
     let p = Pool::new();
     p.stub("ssh", &sign_ins(p.now));
