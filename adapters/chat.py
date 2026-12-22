@@ -609,7 +609,8 @@ def deliver(link, row, ended):
             # that said "later" is asked again.
             if str(e) != "slow_down" or row.get("typing"):
                 return None
-            ended.wait(e.wait)
+            if ended.wait(e.wait):
+                return None
         except STRANGE:
             return None
     return None

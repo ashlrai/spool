@@ -372,6 +372,20 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(about["chat"], "me@gmail.com")
         self.assertTrue(smtp.closed)
 
+    def test_a_rate_limited_reply_stops_retrying_on_shutdown(self):
+        class Fake:
+            tries = 0
+
+            def send(self, *_):
+                self.tries += 1
+                raise chat.Trouble("slow_down", 30)
+
+        ended = chat.threading.Event()
+        ended.set()
+        fake = Fake()
+        chat.deliver(fake, dict(chat="1", text="hi"), ended)
+        self.assertEqual(fake.tries, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
