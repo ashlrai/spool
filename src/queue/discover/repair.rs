@@ -105,13 +105,13 @@ impl Options {
                 .with_context(|| format!("invalid repair pin {name:?}"))?;
             ensure!(
                 !files.iter().any(|p| root.join(p) == file),
-                "keep checker pins separate from worker files"
+                "keep checker pins separate from worker files: {name:?}"
             );
             let path = file.to_str().context("expected a UTF-8 checker path")?;
             for arg in self.verify.iter_mut().filter(|arg| *arg == name) {
                 *arg = path.into();
             }
-            ensure!(pins.insert(file), "duplicate repair pin");
+            ensure!(pins.insert(file), "duplicate repair pin {name:?}");
         }
         Ok(Mission {
             version: 1,

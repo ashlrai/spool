@@ -401,6 +401,19 @@ fn low_repair_budget_names_the_minimum_required_budget() {
 }
 
 #[test]
+fn conflicting_repair_pin_is_named_before_checking() {
+    let r = Repo::new();
+    // One is already a worker file, the other is already pinned.
+    for pin in ["private.txt", "expected.txt"] {
+        let refused = r.repair(&["--pin", pin], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains(pin), "{error}");
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn bad_repair_resource_is_named_before_checking() {
     let r = Repo::new();
     let unknown = r.repair(&["--resource", "ghost"], 2);
