@@ -193,8 +193,9 @@ On either Mac architecture, close the desktop before installing a packaged relea
 `~/Applications/Spool.app`. If it is running, the package stays staged.
 Spool checks the app identifier, version, launcher, sibling CLI,
 [code signature and OS approval](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
-An unsigned or rejected app cannot be activated by this helper. macOS
-approves only a release that Apple [notarized](signing.md). Once Spool has
+macOS approves only a release that Apple [notarized](signing.md). One that Apple
+did not notarize updates only an app that macOS did not approve either, and only
+with its GitHub provenance. So put the first app there yourself. Once Spool has
 checked a Mac file, the response says `developer_id` or `local` under
 `signature`. Managed updates require a filesystem supporting atomic app swaps.
 
@@ -339,10 +340,7 @@ engine can finish after the app exits. The CLI repeats the idle and
 provenance checks, activates the app first and then replaces the CLI.
 Each replacement is atomic. If the process stops between replacements,
 the next pass can finish the CLI against the installed app's exact revision.
-On Intel Macs, configure only `--spool-cli`. macOS won't approve the
-downloaded desktop until releases are notarized, and a pair waits for its
-desktop before it updates the CLI. Update the app from a reviewed local
-build. Windows and Linux use their system installers for desktop upgrades.
+Windows and Linux use their system installers for desktop upgrades.
 Use `spool upkeep disable` to remove this pool's maintenance policy.
 
 ### Restore a previous version
