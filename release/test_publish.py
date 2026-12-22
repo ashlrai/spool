@@ -115,6 +115,23 @@ class PublishTests(unittest.TestCase):
             self.rows[0]["published_at"] = out.strftime("%Y-%m-%dT%H:%M:%SZ")
             self.assertEqual(self.run_all(every=24) is not None, published)
 
+    def test_a_release_by_another_run_during_the_checks_is_not_followed_at_once(self):
+        tag, after = f"v{self.now}", f"v{publish.successor(self.now)}"
+        self.rows, self.tags = [self.draft(tag, False)], {tag: OLD}
+        now = datetime.now(timezone.utc)
+        self.rows[0]["published_at"] = (now - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.merges = [NEW, "d" * 40]
+
+        def wait(*_):
+            self.tags[after] = "c" * 40
+            self.rows.insert(0, self.draft(after, False))
+            self.rows[0]["published_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with patch.object(publish, "wait", wait):
+            self.run_all(every=24)
+        self.assertEqual(self.out, [])
+        self.assertFalse([d for d in self.did if "git tag" in d or "gh workflow run" in d])
+
     def test_a_release_that_is_being_built_is_finished_before_the_next(self):
         tag, after = f"v{self.now}", f"v{publish.successor(self.now)}"
         self.tags, self.building = {tag: OLD}, dict(status="in_progress", conclusion=None)
