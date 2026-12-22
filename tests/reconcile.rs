@@ -177,6 +177,24 @@ fn a_deleted_run_is_not_credited_and_does_not_block_the_others() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn an_aliased_run_without_a_record_is_refused_and_not_skipped() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let run = root.join(".spool/runs/q-good");
+    let moved = root.join("moved");
+    fs::rename(&run, &moved).unwrap();
+    fs::remove_file(moved.join("record.json")).unwrap();
+    std::os::unix::fs::symlink(&moved, &run).unwrap();
+    cli(root, INSPECT, 2);
+    // The link is still there when the folder it names is gone.
+    fs::remove_dir_all(&moved).unwrap();
+    cli(root, INSPECT, 2);
+    fs::remove_file(&run).unwrap();
+    assert_eq!(cli(root, INSPECT, 0)["accepted_jobs"], 1);
+}
+
 #[test]
 fn stale_previews_changed_pools_and_ambiguous_histories_never_reduce_reserve() {
     let tmp = fixture();
