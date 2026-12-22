@@ -386,6 +386,18 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 }
 
 #[test]
+fn a_plan_shows_a_waiting_idea_and_leaves_it_waiting() {
+    let f = Factory::new();
+    f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(plan["next"][0]["angle"], "idea");
+    let goal = plan["next"][0]["goal"].as_str().unwrap();
+    assert!(goal.contains("Skip rows that are None."), "{goal}");
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 1);
+    assert_eq!(f.pass()["open"][0]["angle"], "idea");
+}
+
+#[test]
 fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
     let f = Factory::new();
     let paused = f.json(&["improve", "pause"]);

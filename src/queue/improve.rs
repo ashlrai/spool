@@ -1124,6 +1124,39 @@ impl Round<'_> {
         self.save()
     }
 
+    /// Take in the operator's waiting ideas. A plan only reads them.
+    fn take_ideas(&mut self, plan: bool) -> Result<()> {
+        for item in fs::read_dir(&self.dir)?.filter_map(|e| e.ok()) {
+            if item.file_name() != "ideas" {
+                continue;
+            }
+            let mut notes: Vec<_> = fs::read_dir(item.path())?.filter_map(|e| e.ok()).collect();
+            notes.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+            for note in notes {
+                let (area, text): (String, String) = match read(&note.path()) {
+                    Ok(idea) => idea,
+                    Err(err) => {
+                        eprintln!(
+                            "skipping an unreadable idea in {}; fix or delete it: {err}",
+                            note.path().display()
+                        );
+                        continue;
+                    }
+                };
+                if self.program.area(&area).is_some() {
+                    let ideas = &mut self.progress.areas.entry(area).or_default().ideas;
+                    ideas.insert(0, Idea { text, judge: false });
+                }
+                if plan {
+                    continue;
+                }
+                self.save()?;
+                fs::remove_file(note.path())?;
+            }
+        }
+        Ok(())
+    }
+
     fn paused(&self) -> Result<bool> {
         self.dir.join("paused").try_exists().map_err(Into::into)
     }
@@ -1288,6 +1321,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         program,
     };
     if opts.plan {
+        p.take_ideas(true)?;
         let mut next = vec![];
         while let Some(one) = p.next()? {
             let id = p.program.areas[one.index].id.clone();
@@ -1304,31 +1338,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     let generation = queue.stop_generation()?;
     let status = loop {
-        for item in fs::read_dir(&p.dir)?.filter_map(|e| e.ok()) {
-            if item.file_name() != "ideas" {
-                continue;
-            }
-            let mut notes: Vec<_> = fs::read_dir(item.path())?.filter_map(|e| e.ok()).collect();
-            notes.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
-            for note in notes {
-                let (area, text): (String, String) = match read(&note.path()) {
-                    Ok(idea) => idea,
-                    Err(err) => {
-                        eprintln!(
-                            "skipping an unreadable idea in {}; fix or delete it: {err}",
-                            note.path().display()
-                        );
-                        continue;
-                    }
-                };
-                if p.program.area(&area).is_some() {
-                    let ideas = &mut p.progress.areas.entry(area).or_default().ideas;
-                    ideas.insert(0, Idea { text, judge: false });
-                    p.save()?;
-                }
-                fs::remove_file(note.path())?;
-            }
-        }
+        p.take_ideas(false)?;
         let mut moved = p.collect()?;
         // A pause finishes what is already out and asks for nothing new.
         let held = p.paused()?;
