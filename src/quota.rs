@@ -77,6 +77,19 @@ impl Window {
         self
     }
 
+    // Restoring a clock must not undo a limit the operator has since changed.
+    fn with_limit(mut self, value: u64) -> Self {
+        match &mut self {
+            Self::Periodic { limit, .. }
+            | Self::Monthly { limit }
+            | Self::Rolling { limit, .. }
+            | Self::Expires { limit, .. } => *limit = value,
+            // The recorded limit is part of an observed window's clock.
+            Self::Observed { .. } => {}
+        }
+        self
+    }
+
     /// Fixed interval [start, end). An anchor is any known boundary, even
     /// a future reset. Rolling windows instead release each debit separately.
     pub fn period(&self, at: u64) -> Result<(u64, u64)> {
@@ -358,7 +371,7 @@ impl Usage {
             ensure!(
                 counter.window.clock() == window.clock(),
                 "window {id} schedule changed; restore {} in the pool to keep its usage",
-                json!(counter.window)
+                json!(counter.window.with_limit(window.limit()))
             );
             ensure!(
                 counter.last_at <= at,

@@ -300,6 +300,31 @@ fn a_changed_schedule_reports_the_recorded_window_to_restore() {
 }
 
 #[test]
+fn restoring_a_changed_schedule_keeps_the_new_limit() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":604800,"limit":40}});
+    for id in ["a", "b"] {
+        f.pool["groups"][id]["windows"] = json!(["week"]);
+    }
+    f.cli(&["run", "job.json", "--id", "one", "--all-in"]);
+    assert_eq!(f.cli(&["usage"])["windows"]["week"]["remaining"], 39);
+
+    // The operator lowers the limit and also changes the duration.
+    f.pool["windows"]["week"] = json!({"kind":"rolling","seconds":3600,"limit":5});
+    let changed = f.cli(&["usage"]);
+    let error = changed["windows"]["week"]["error"].as_str().unwrap();
+    let (_, rest) = error.split_once("restore ").unwrap();
+    let (recorded, _) = rest.split_once(" in the pool").unwrap();
+    f.pool["windows"]["week"] = serde_json::from_str(recorded).unwrap();
+    let restored = f.cli(&["usage"]);
+    let week = &restored["windows"]["week"];
+    assert_eq!(week["error"], Value::Null);
+    assert_eq!(week["seconds"], 604800);
+    assert_eq!(week["limit"], 5);
+    assert_eq!(week["remaining"], 4);
+}
+
+#[test]
 fn a_changed_window_asks_for_a_reading_once_its_period_ended() {
     let mut f = Fleet::new();
     let root = f.root.path();
