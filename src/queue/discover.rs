@@ -108,9 +108,14 @@ impl Template {
         mission.root = base.join(&mission.root).canonicalize()?;
         let files = mission.snapshot(base)?;
         ensure!(
-            !mission.verify_hints.is_empty()
-                && mission.writable.iter().collect::<BTreeSet<_>>().len() == mission.writable.len(),
-            "discovery requires approved verifier hints and distinct writable files"
+            !mission.verify_hints.is_empty(),
+            "discovery mission {} requires approved verifier hints",
+            source.display()
+        );
+        ensure!(
+            mission.writable.iter().collect::<BTreeSet<_>>().len() == mission.writable.len(),
+            "discovery mission {} requires distinct writable files",
+            source.display()
         );
         let verifier = mission.verifier(base)?;
         for cmd in std::iter::once(&mission.verify).chain(mission.guards.iter().map(|g| &g.verify))

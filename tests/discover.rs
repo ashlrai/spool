@@ -713,3 +713,39 @@ fn reviewed_repository_suite_finds_missing_bounds_and_fits_default_worker_input(
     );
     assert!(!d.root().join(".spool").exists());
 }
+
+#[test]
+fn discovery_refusals_name_the_mission_and_missing_requirement() {
+    for (bad, expected, other) in [
+        (
+            "verify_hints",
+            "approved verifier hints",
+            "distinct writable files",
+        ),
+        (
+            "writable",
+            "distinct writable files",
+            "approved verifier hints",
+        ),
+    ] {
+        let d = suite(&[(&["a"], 1), (&["b"], 1)], 2, 2);
+        d.edit("job-1.json", |m| {
+            m[bad] = if bad == "verify_hints" {
+                json!({})
+            } else {
+                json!(["b", "b"])
+            };
+        });
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(d.root())
+            .arg("queue")
+            .args(SUITE)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("job-1.json"), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!stderr.contains(other), "{stderr}");
+    }
+}
