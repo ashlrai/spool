@@ -372,31 +372,27 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let mut waiting = Duration::from_secs(options.wait_seconds);
     // Neither a new reading nor a free slot can supply a missing grant or
     // widen the resources a mission allows.
+    let granted = |key: &String| health::authorize(pool, &options.permissions, key).is_ok();
+    let allowed = |i: usize, key: &String| {
+        let resources = &missions[i].0.allow_resources;
+        resources.is_empty() || resources.contains(key)
+    };
     let candidates = |remaining: &BTreeSet<usize>| -> Vec<_> {
         pool.actions
             .iter()
             .filter_map(|(name, action)| {
-                let granted = action
-                    .readers
-                    .iter()
-                    .chain([&action.writer])
-                    .all(|key| health::authorize(pool, &options.permissions, key).is_ok());
+                let keys = action.readers.iter().chain([&action.writer]);
                 let requested = remaining.iter().any(|&i| {
                     let family = &missions[i].0.family;
-                    let allowed = &missions[i].0.allow_resources;
                     let pin = batch.jobs[i].action.as_ref().or_else(|| {
                         policy
                             .as_ref()
                             .map(|p| p.routes.get(family).unwrap_or(&pool.default))
                     });
-                    pin.is_none_or(|id| name == id)
-                        && action
-                            .readers
-                            .iter()
-                            .chain([&action.writer])
-                            .all(|key| allowed.is_empty() || allowed.contains(key))
+                    pin.is_none_or(|id| name == id) && keys.clone().all(|key| allowed(i, key))
                 });
-                (granted && requested).then_some((action.readers.as_slice(), &action.writer))
+                (keys.clone().all(granted) && requested)
+                    .then_some((action.readers.as_slice(), &action.writer))
             })
             .collect()
     };
@@ -474,7 +470,6 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             let mut watched = BTreeSet::new();
             for &i in &paused {
                 let original = &pool.actions[&manifest.started[&tasks[i].run]];
-                let allowed = &missions[i].0.allow_resources;
                 let backups = pool
                     .actions
                     .values()
@@ -486,7 +481,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         .iter()
                         .chain([&original.writer])
                         .chain(backups)
-                        .filter(|key| allowed.is_empty() || allowed.contains(key)),
+                        .filter(|key| allowed(i, key)),
                 );
             }
             // wait_for_capacity only detects blocked -> available changes
@@ -499,7 +494,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             });
             let handoffs = watched
                 .into_iter()
-                .filter(|key| health::authorize(pool, &options.permissions, key).is_ok())
+                .filter(|key| granted(key))
                 .map(|key| ([].as_slice(), key));
             // A sibling may also have released a slot before this snapshot.
             // Recheck once, then wait for a capacity transition.
