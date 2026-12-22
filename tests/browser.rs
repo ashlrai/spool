@@ -465,6 +465,17 @@ fn deleted_reader_can_only_unregister_the_original_host() {
 }
 
 #[test]
+fn deleted_reader_unregisters_through_a_linked_parent() {
+    let f = Reader::registered();
+    fs::remove_dir_all(f.root.join(READER)).unwrap();
+    std::os::unix::fs::symlink(&f.root, f.root.join("alias")).unwrap();
+    let reader = format!("alias/{READER}");
+    let args = ["browser", "unregister", &reader, "--extension-id", ID];
+    f.cli(&args, 0);
+    assert!(!f.registry("chrome").exists());
+}
+
+#[test]
 fn rejected_reset_withdraws_the_previous_positive_balance() {
     let f = Reader::registered();
     let at = now() - 5;
