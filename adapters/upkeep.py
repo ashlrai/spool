@@ -130,6 +130,16 @@ def bounded(path):
     return data
 
 
+def read_bounded(stream):
+    data = bytearray()
+    while len(data) <= LIMIT:
+        chunk = stream.read(min(65536, LIMIT + 1 - len(data)))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return bytes(data)
+
+
 def background(fn, *args):
     future = Future()
 
@@ -165,15 +175,10 @@ def public(host, path):
         conn.request("GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
         response = conn.getresponse()
         require(response.status == 200, "release_unavailable")
-        raw = bytearray()
-        while len(raw) <= LIMIT:
-            chunk = response.read(min(65536, LIMIT + 1 - len(raw)))
-            if not chunk:
-                break
-            raw.extend(chunk)
+        raw = read_bounded(response)
         require(len(raw) <= LIMIT, "release_unavailable")
         require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
-        return bytes(raw)
+        return raw
     finally:
         conn.close()
 
@@ -217,18 +222,9 @@ def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=Fals
         creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
     )
 
-    def output():
-        data = bytearray()
-        while len(data) <= LIMIT:
-            chunk = child.stdout.read(min(65536, LIMIT + 1 - len(data)))
-            if not chunk:
-                break
-            data.extend(chunk)
-        return bytes(data)
-
     try:
         deadline = time.monotonic() + timeout
-        data = b"" if mutate else background(output).result(timeout=timeout)
+        data = b"" if mutate else background(read_bounded, child.stdout).result(timeout=timeout)
         require(
             len(data) <= LIMIT and child.wait(timeout=max(0, deadline - time.monotonic())) == 0,
             "command_failed",
