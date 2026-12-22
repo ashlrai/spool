@@ -11,6 +11,8 @@ const labels: Record<string,string> = {
   'duet-day':'Claude Duet · daily','duet-week':'Claude Duet · weekly','fable':'Claude Fable','codex-primary':'Codex · primary',
   'codex-secondary':'Codex · secondary','grok-week':'Grok · weekly','openai-grant':'OpenAI credits','anthropic-grant':'Anthropic credits',
 }
+// Characters that turn the text direction can make a line read as something else.
+export function plain(text:string){return text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,'\ufffd')}
 export function pretty(id:string){return id.replace(/[_-]/g,' ').replace(/^./,s=>s.toUpperCase())}
 export function workerName(id:string){
   if(Object.hasOwn(providers,id))return providers[id]

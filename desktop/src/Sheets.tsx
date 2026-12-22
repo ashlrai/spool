@@ -3,7 +3,7 @@ import { ArrowRight, Check, Clipboard, Copy, Download, FileDiff, GitFork, ListTo
 import { Brand } from './brands'
 import { inventory, kinds, linksOf, nodeStates, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, otherCapabilities, percent, pretty, recent, runName, shortId, targetLabel, targetReady, tones, until, usedPercent, views, workerName, workerState } from './model'
+import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, otherCapabilities, percent, plain, pretty, recent, runName, shortId, targetLabel, targetReady, tones, until, usedPercent, views, workerName, workerState } from './model'
 import { hostIn, hostName, services } from './names'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
@@ -91,7 +91,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
 }
 
 function Diff({patch}:{patch:string}){
-  const lines=patch.split('\n')
+  const lines=plain(patch).split('\n')
   return <div className="diff" role="region" aria-label="Verified Git patch" tabIndex={0}>
     <pre>{lines.slice(0,4000).map((line,i)=><div key={i} className={line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'insert':line.startsWith('-')?'remove':''}>{line||' '}</div>)}</pre>
     {lines.length>4000&&<p className="caption">Showing 4,000 lines. Save the patch for the complete diff.</p>}

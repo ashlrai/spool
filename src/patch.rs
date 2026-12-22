@@ -5,7 +5,11 @@ use crate::{
     transport::{Output, invoke_git},
 };
 use anyhow::{Context, Result, ensure};
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::{IsTerminal, Write},
+    path::Path,
+};
 
 fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
     // The snapshot contains exact bytes. Keep line endings independent
@@ -119,11 +123,18 @@ pub(crate) fn changed_lines(state: &Path, mission_path: &Path, id: &str) -> Resu
 }
 
 pub fn emit(state: &Path, mission_path: &Path, id: &str) -> Result<()> {
-    let patch = with_verified(state, mission_path, id, |before, after| {
+    print(with_verified(state, mission_path, id, |before, after| {
         diff(&before, &after)
-    })?;
-    std::io::stdout().lock().write_all(&patch)?;
-    Ok(())
+    })?)
+}
+
+/// A person reads it in a terminal. Git reads it from a pipe.
+pub(crate) fn print(mut patch: Vec<u8>) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    if out.is_terminal() {
+        patch = crate::show::plain(&String::from_utf8_lossy(&patch)).into();
+    }
+    Ok(out.write_all(&patch)?)
 }
 
 // Keep the run lock through construction and recheck the unlocked source

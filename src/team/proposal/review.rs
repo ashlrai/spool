@@ -1,7 +1,7 @@
 //! Review an untrusted replacement map against the operator's original mission.
 //! Only verify() runs its commands. A preview is never an execution receipt.
 use super::*;
-use crate::{Permissions, engine::Engine, patch, queue::Snapshot, spec};
+use crate::{Permissions, engine::Engine, patch, queue::Snapshot, show, spec};
 
 const MAX_PATCH: usize = 768 * 1024;
 
@@ -45,21 +45,7 @@ fn capture(pool: &Pool, path: &Path, offer: &Offer) -> Result<Snapshot> {
 // Preserve normal source whitespace, including CRLF. Bare carriage returns,
 // terminal controls and bidirectional overrides can conceal the reviewed diff.
 pub(super) fn visible(text: &str) -> bool {
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\n' | '\t' => (),
-            '\r' if chars.peek() == Some(&'\n') => (),
-            '\u{061c}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}' => return false,
-            _ if c.is_control() => return false,
-            _ => (),
-        }
-    }
-    true
+    !text.replace("\r\n", "\n").contains(show::hides)
 }
 
 fn diff(before: &Map<String>, after: &Map<String>) -> Result<String> {

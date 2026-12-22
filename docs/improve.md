@@ -87,7 +87,8 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
    not ended after six hours is not waited for any longer.
 3. `then` runs in a clean copy of what was merged. Use it to publish a release.
    `SPOOL_COMMIT` holds the commit. It can run twice after a crash, so it must
-   be safe to repeat.
+   be safe to repeat. It has your environment, keys included, and so has any
+   merged code that it builds or runs.
 4. If a check fails on GitHub, what it said becomes the next request. The fix
    goes on top of the same pull request, and it is tried again.
 5. What others merged in the meantime is taken in. A waiting change that no

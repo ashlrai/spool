@@ -124,6 +124,28 @@ test('changed input invalidates an approved preview and pool edits revoke trust'
   expect(existsSync(join(native.root,'events'))).toBe(false)
 })
 
+test('a command and a patch cannot look like something else',async({page,native})=>{
+  createFleet(native.root)
+  const file=join(native.root,'mission.json'),mission=JSON.parse(readFileSync(file,'utf8'))
+  mission.verify.push('\u202eodd')
+  mission.guards[0].verify.push('\u2066odd')
+  writeFileSync(file,JSON.stringify(mission))
+  writeFileSync(join(native.root,'value.txt'),'before\u202e\n')
+  native.cli('queue','add','mission.json','--id','turned')
+  native.cli('queue','work')
+  await native.trust()
+  await native.load(page)
+  await visit(page,'Changes')
+  await page.locator('table.jobs button',{hasText:'turned'}).click()
+  const dialog=page.getByRole('dialog')
+  await expect(dialog.getByRole('region')).toContainText('-before\ufffd')
+  await page.keyboard.press('Escape')
+  await page.getByRole('banner').getByRole('button',{name:'New job'}).click()
+  await dialog.getByText('Preview starter job').click()
+  await expect(dialog).toContainText('"verify","\ufffdodd"')
+  await expect(dialog).toContainText('"guard","\ufffdodd"')
+})
+
 test('compact app keeps navigation, dialogs and leader keyboard access',async({page,native})=>{
   createFleet(native.root)
   await native.trust(true)

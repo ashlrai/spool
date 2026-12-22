@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { ArrowDown, ArrowRight, ArrowUp, Check, CircleCheck, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
-import { displayName, meterName, soloWriters, workerName } from './model'
+import { displayName, meterName, plain, soloWriters, workerName } from './model'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
@@ -262,8 +262,8 @@ export function Review({app,draft:d}:{app:App;draft:Draft}){
         <Detail label="Workers">{d.resources?.length?<WorkerNames ids={d.resources}/>:'Any eligible worker'}</Detail>
         <Detail label="Source folder"><code>{d.root}</code></Detail>
         <Detail label="Shared files">{d.files.join(', ')}</Detail><Detail label="Writable">{d.writable.join(', ')}</Detail>
-        <Detail label="Verifier"><code>{JSON.stringify(d.verify)}</code></Detail>
-        {d.guardCommands.map((cmd,i)=><Detail key={i} label={'Guard '+(i+1)}><code>{JSON.stringify(cmd)}</code></Detail>)}
+        <Detail label="Verifier"><code>{plain(JSON.stringify(d.verify))}</code></Detail>
+        {d.guardCommands.map((cmd,i)=><Detail key={i} label={'Guard '+(i+1)}><code>{plain(JSON.stringify(cmd))}</code></Detail>)}
         {!!d.verifyFiles.length&&<Detail label="Verifier files">{d.verifyFiles.join(', ')}</Detail>}
         <Detail label="Input SHA-256"><code>{d.inputHash}</code></Detail>
         <CheckRow title="I trust this mission and its checks" detail="Workers receive these files. Checks run with your OS permissions. An active consumer may start immediately." checked={confirmed} onChange={setConfirmed}/>

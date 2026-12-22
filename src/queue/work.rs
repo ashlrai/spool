@@ -27,6 +27,9 @@ pub struct Options {
     /// Accept arrivals and reconsider blocked work for this long, then drain in-flight jobs.
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800))]
     for_seconds: u64,
+    /// Start nothing new after this long, even while jobs wait.
+    #[arg(long, hide = true, value_name = "SECONDS")]
+    at_most: Option<u64>,
     /// Refresh relevant meters on placement, after spending, at resets and once a minute.
     #[arg(long)]
     refresh: bool,
@@ -757,6 +760,7 @@ fn consume(
     mut meters: meter::QueueMeters,
 ) -> Result<Drain> {
     let cancelled = &signals.cancelled;
+    let began = Instant::now();
     let mut stopping = false;
     // Terminal IDs are immutable. Avoid reopening and decoding their
     // receipts twice a second throughout a long-running shift.
@@ -852,7 +856,12 @@ fn consume(
             if active.is_empty() {
                 waiting_for_peer.clear();
             }
-            stopping = stopping || cancelled.load(Ordering::Acquire) || queue.stopping()?;
+            stopping = stopping
+                || cancelled.load(Ordering::Acquire)
+                || queue.stopping()?
+                || opts
+                    .at_most
+                    .is_some_and(|most| began.elapsed().as_secs() >= most);
             if stopping && active.is_empty() {
                 break;
             }

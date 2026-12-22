@@ -827,7 +827,7 @@ fn serve() -> std::process::ExitCode {
         Ok(result) => {
             match text {
                 _ if result.is_null() => {}
-                Some(text) => println!("{}", text(&result)),
+                Some(text) => println!("{}", show::plain(&text(&result))),
                 None => println!("{result}"),
             }
             if result["status"] == "error" {
@@ -845,7 +845,7 @@ fn serve() -> std::process::ExitCode {
             }
         }
         Err(err) if person => {
-            eprintln!("spool: {err:#}");
+            eprintln!("spool: {}", show::plain(&format!("{err:#}")));
             2.into()
         }
         Err(err) => {
