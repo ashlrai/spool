@@ -34,6 +34,7 @@ const INHIBIT: &str = r#"#!/bin/sh
 echo "$1" >> "$SPOOL_FAKE/asked"
 case "$1" in *lid*) exit 1;; esac
 [ -e "$SPOOL_FAKE/strict" ] && exit 1
+while [ -e "$SPOOL_FAKE/gate" ]; do /bin/sleep 0.1; done
 touch "$SPOOL_FAKE/holding"
 # With the banner, an empty line and "spool held" this is exactly as much as
 # Spool reads of it. Padding would end an unfinished banner line, so skip it then.
@@ -245,6 +246,42 @@ fn a_banner_without_a_final_newline_cannot_hide_a_held_peer() {
     shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
     shift.finish(work);
     shift.file("released");
+}
+
+#[test]
+fn a_held_peer_is_reported_after_its_first_save_failed() {
+    let shift = Shift::new();
+    let gate = shift.root().join("gate");
+    fs::write(&gate, "").unwrap();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    // Let this computer settle first, so that only the peer has news to save.
+    shift.until("settled states", || {
+        let awake = shift.awake();
+        awake["hosts"]["studio"] == "starting" && awake["here"] != "starting"
+    });
+    let mut paths = vec![shift.root().to_path_buf()];
+    let status = loop {
+        let path = paths.pop().expect("a status file");
+        if let Ok(entries) = fs::read_dir(&path) {
+            paths.extend(entries.flatten().map(|entry| entry.path()));
+            continue;
+        }
+        let text = fs::read(&path).unwrap_or_default();
+        let value: Value = serde_json::from_slice(&text).unwrap_or_default();
+        if value["hosts"]["studio"] == "starting" {
+            break path;
+        }
+    };
+    // No file can replace a directory, so the save of "held" fails.
+    fs::remove_file(&status).unwrap();
+    fs::create_dir(&status).unwrap();
+    fs::remove_file(&gate).unwrap();
+    shift.file("holding");
+    thread::sleep(Duration::from_secs(1));
+    fs::remove_dir(&status).unwrap();
+    shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
+    shift.finish(work);
 }
 
 #[test]

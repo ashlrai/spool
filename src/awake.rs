@@ -49,6 +49,8 @@ pub(crate) fn allow_sleep(yes: bool) {
 struct States {
     here: &'static str,
     hosts: Map<&'static str>,
+    #[serde(skip)]
+    saved: bool,
 }
 
 #[derive(Default)]
@@ -60,15 +62,17 @@ struct Report {
 impl Report {
     fn set(&self, host: Option<&str>, state: &'static str) {
         let mut states = self.states.lock().expect("awake states");
-        match host {
-            Some(host) => {
-                states.hosts.insert(host.into(), state);
-            }
-            None => states.here = state,
+        let changed = match host {
+            Some(host) => states.hosts.insert(host.into(), state) != Some(state),
+            None => std::mem::replace(&mut states.here, state) != state,
+        };
+        if !changed && states.saved {
+            return;
         }
         if let Some(path) = &self.path {
-            // Only a status line. Failing to write it cannot stop a shift.
-            let _ = save(path, &*states);
+            // Only a status line. Failing to write it cannot stop a shift, and
+            // the next report tries again.
+            states.saved = save(path, &*states).is_ok();
         }
     }
 }
@@ -192,7 +196,10 @@ fn watch(
             report.set(host, "held");
             // Blocks until the holder exits, because it prints nothing else. A
             // process it leaves behind can keep its output open, so look at both.
-            while lines.recv_timeout(GRACE) == Err(RecvTimeoutError::Timeout) && running(slot) {}
+            while lines.recv_timeout(GRACE) == Err(RecvTimeoutError::Timeout) && running(slot) {
+                // Writes only if the last save failed.
+                report.set(host, "held");
+            }
         }
         let code = exit(slot);
         if stop.load(Ordering::Acquire) {
