@@ -198,6 +198,20 @@ test("send only the negotiated built-in command and retain just mapped limits", 
   assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
 });
 
+test("a late result does not make the usage report look newer", async (t) => {
+  let clock = 1893456000000;
+  t.mock.method(Date, "now", () => clock);
+  const [init, usage, result] = events();
+  function* data() {
+    yield init;
+    yield usage;
+    clock += 10000;
+    yield result;
+  }
+  const sample = await collect(mock([builtin], data(), {}), {}, {});
+  assert.equal(sample.observed_at, 1893456000);
+});
+
 test("2.1.354 adds two built-ins, both still require an exact builtin source", async () => {
   const data = events();
   for (const name of ["cc-plugin-flag-gate", "cc-plugin-flag"]) {

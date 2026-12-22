@@ -174,6 +174,7 @@ export async function collect(query, options, config) {
     ]);
     let session;
     let report;
+    let observed;
     for await (const event of stream) {
       check(typeof event.session_id === "string" && event.session_id.length);
       if (!session) {
@@ -198,6 +199,8 @@ export async function collect(query, options, config) {
       if (event.type === "assistant") {
         check(!report && event.usage_report && !event.error && !event.parent_tool_use_id);
         report = event.usage_report;
+        // The result can follow late. Date the reading by its own arrival.
+        observed = Math.floor(Date.now() / 1000);
         continue;
       }
       check(
@@ -214,7 +217,7 @@ export async function collect(query, options, config) {
           empty(event.modelUsage) &&
           none(event.permission_denials),
       );
-      return observation(report, options, Math.floor(Date.now() / 1000));
+      return observation(report, options, observed);
     }
     throw new Error("Missing result");
   };
