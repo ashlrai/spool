@@ -116,15 +116,13 @@ def opened():
     """What this user's other programs have open. None when that cannot be told."""
     if WINDOWS:
         return set()  # It refuses to move a folder that is in use.
-    found, seen, here, own = set(), False, key(os.stat(".")), str(os.getpid())
+    own = str(os.getpid()), key(os.stat("."))
     try:
-        for pid, item in open_on_mac() if MAC else open_on_linux():
-            if pid != own:
-                found.add(item)
-            seen |= pid == own and item == here
+        listed = set(open_on_mac() if MAC else open_on_linux())
     except (OSError, subprocess.SubprocessError):
         return None
-    return found if seen else None
+    # A list that lacks this program itself cannot be trusted.
+    return {item for pid, item in listed if pid != own[0]} if own in listed else None
 
 
 def open_on_mac():
