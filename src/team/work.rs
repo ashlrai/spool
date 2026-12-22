@@ -198,6 +198,17 @@ fn drain(
                     }
                 };
                 if current.share_all {
+                    // A request acknowledged since selection must not use the allowance.
+                    queue.retain(|request| {
+                        let pending = current
+                            .messages
+                            .get(request.key)
+                            .is_some_and(|m| m.acknowledged_at.is_none());
+                        if !pending {
+                            report.record(request.hold("no_longer_pending"), false);
+                        }
+                        pending
+                    });
                     let cap = usize::from(opts.jobs)
                         .min(limit - report.attempted)
                         .min(state::MAX_MESSAGES.saturating_sub(current.messages.len()));

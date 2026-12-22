@@ -551,6 +551,36 @@ fn sharing_revocation_stops_later_admissions_and_new_messages_wait_for_another_p
 }
 
 #[test]
+fn a_request_acknowledged_while_queued_does_not_use_the_allowance() {
+    let f = Fixture::new();
+    f.init();
+    f.send("a", "operator", "a", None);
+    f.send("b", "operator", "b", None);
+    f.send("c", "operator", "c", None);
+    f.write("barrier", "");
+    let args = [
+        "work", "--agent", "a,b,c", "--live", "--jobs", "1", "--limit", "2",
+    ];
+    let pass = f.child(&args, None);
+    f.wait_for("a.started");
+    f.ok(&["ack", "--agent", "b", "--id", "b"]);
+    f.write("release", "");
+    let out = Fixture::result(pass.wait_with_output().unwrap(), true);
+    assert_eq!(out["attempted"], 2, "{out}");
+    assert_eq!(out["verified"], 2, "{out}");
+    assert_eq!(out["held"], 1, "{out}");
+    assert_eq!(out["deferred"], 0, "{out}");
+    let rows = out["results"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row["message_id"] == "b" && row["reason"] == "no_longer_pending"),
+        "{out}"
+    );
+    assert_eq!(f.events("calls"), ["a", "c"]);
+    assert!(f.events("probes").iter().all(|name| name != "b"));
+}
+
+#[test]
 fn an_interrupted_mailbox_commit_is_charged_once_and_recoverable_offline() {
     let f = Fixture::new();
     f.init();
