@@ -331,6 +331,7 @@ else:
                     "models": [
                         {"name": "org/local:7b"},
                         {"name": "huge-cloud"},
+                        {"name": "Huge-Cloud:Latest"},
                         {"name": "remote:cloud"},
                         {"name": "remote", "remote_model": "test"},
                     ]

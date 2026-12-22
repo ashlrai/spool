@@ -286,6 +286,7 @@ def local(source, port):
             item.get("remote_host")
             or item.get("remote_model")
             or model.lower().endswith(("-cloud", ":cloud"))
+            or model.lower().rsplit(":", 1)[0].endswith("-cloud")
         ):
             continue
         rows.append((model, []))
