@@ -65,6 +65,37 @@ if (styles !== 53) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_dashboard_shared_ancestors_are_styled_once(self):
+        body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
+            "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
+        harness = r"""
+function capture() {
+    let styles = 0;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100;
+    const rect = {left:0, top:0, right:10, bottom:10};
+    const element = (parentElement, opacity, innerText) => ({parentElement, opacity, innerText,
+        closest:()=>null, getBoundingClientRect:()=>rect, contains:()=>true});
+    let root = element(null, "1");
+    for (let i = 0; i < 20; i++) root = element(root, "1");
+    const faded = element(root, "0"), cells = [];
+    for (let i = 0; i < 30; i++)
+        cells.push(element(i === 1 || i === 2 ? faded : root, "1", "Grant " + i));
+    const getComputedStyle = el => {
+        styles++;
+        return {visibility:"visible", display:"block", opacity:el.opacity};
+    };
+    const document = {visibilityState:"visible", hasFocus:()=>true, elementFromPoint:()=>root};
+    const result = BODY;
+    return {styles, names:JSON.parse(result).rows.map(row => row[0])};
+}
+const {styles, names} = capture();
+if (names.length !== 28 || names.includes("Grant 1") || names.includes("Grant 2")) process.exit(1);
+// 21 shared ancestors, 28 visible cells, and two checks per faded cell.
+if (styles !== 53) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_unreadable_label_does_not_give_its_amount_to_an_earlier_label(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""

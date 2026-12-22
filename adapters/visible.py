@@ -110,13 +110,15 @@ _DASHBOARD = r"""
     const focused = () => location.href === EXPECTED_URL && window === top &&
         document.visibilityState === 'visible' && document.hasFocus();
     if (!focused()) return '';
+    const shown = new Set();
     function visible(el) {
         if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
-        for (let p = el; p; p = p.parentElement) {
+        for (let p = el; p && !shown.has(p); p = p.parentElement) {
             const style = getComputedStyle(p);
             if (style.visibility !== 'visible' || style.display === 'none' ||
                 Number(style.opacity) === 0) return false;
         }
+        for (let p = el; p && !shown.has(p); p = p.parentElement) shown.add(p);
         const r = el.getBoundingClientRect();
         const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
         const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
