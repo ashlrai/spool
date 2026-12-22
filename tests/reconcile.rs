@@ -154,6 +154,30 @@ fn preview_and_apply_preserve_money_and_never_dispatch() {
 }
 
 #[test]
+fn a_deleted_run_is_not_credited_and_does_not_block_the_others() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let ledger = root.join(".spool/capacity.json");
+    let run = root.join(".spool/runs/q-good");
+    let before = fs::read(&ledger).unwrap();
+    let full = cli(root, INSPECT, 0);
+    for whole in [false, true] {
+        if whole {
+            fs::remove_dir_all(&run).unwrap();
+        } else {
+            fs::remove_file(run.join("record.json")).unwrap();
+        }
+        let report = cli(root, INSPECT, 0);
+        assert_eq!(report["accepted_jobs"], 1);
+        assert_eq!(report["audit"]["proven_unrelated_units"], 4);
+        assert_eq!(report["audit"]["proposed_bound"], 9);
+        // A preview that still counted the deleted run no longer applies.
+        apply(root, full["preview_sha256"].as_str().unwrap(), 2);
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+    }
+}
+
+#[test]
 fn stale_previews_changed_pools_and_ambiguous_histories_never_reduce_reserve() {
     let tmp = fixture();
     let root = tmp.path();

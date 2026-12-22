@@ -100,6 +100,15 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                 continue;
             }
             let dir = run_dir(queue.state, &e.run)?;
+            // A deleted run proves nothing. Its units stay in the bound, and
+            // the other jobs can still be credited.
+            let found = dir.join("record.json").symlink_metadata();
+            if found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                && !ledger.pending.contains_key(&e.run)
+            {
+                skipped += 1;
+                continue;
+            }
             ensure!(dir.symlink_metadata()?.is_dir(), "aliased run");
             let rec: Record = stored(&dir.join("record.json"))?;
             ensure!(
