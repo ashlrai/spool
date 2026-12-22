@@ -366,6 +366,43 @@ fn disabled_updates_stop_only_the_automatic_update_of_spool() {
     assert!(done.get("reason").is_none());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_update_holds_until_that_version_or_a_newer_one_is_current() {
+    let apply = |f: &Factory, state: &str, installed: &str, from: &str, to: &str| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let page = json!({"version":1,"observed_at":now,"platform":"linux","tools":{"claude":{
+            "current":installed,"available":installed,"manager":"npm","state":state,"detail":"checked"}}});
+        serve_changelog(f.root(), &page.to_string());
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .args(["upkeep", "apply", "--tool", "claude"])
+            .args(["--expect-current", from, "--expect-available", to])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        let v: Value = serde_json::from_slice(&out.stdout).expect(&err);
+        v["status"].clone()
+    };
+    for repaired in ["1.10.0", "1.11.0"] {
+        let f = Factory::new();
+        assert_eq!(apply(&f, "failed", "1.9.0", "1.9.0", "1.10.0"), "failed");
+        // 1.9.9 is older than 1.10.0, whatever its text sorts like.
+        assert_eq!(apply(&f, "current", "1.9.9", "1.9.9", "1.12.0"), "held");
+        assert_eq!(
+            apply(&f, "current", repaired, repaired, "1.12.0"),
+            "observed",
+            "{repaired}"
+        );
+        // The next update is no longer held back.
+        assert_eq!(
+            apply(&f, "updated", "1.12.0", repaired, "1.12.0"),
+            "updated"
+        );
+    }
+}
+
 #[test]
 fn a_worker_that_hides_its_model_server_is_named() {
     let f = Factory::new();
