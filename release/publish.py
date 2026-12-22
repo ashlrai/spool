@@ -112,8 +112,9 @@ def publish(given, every=0):
     run("git", "merge", "--quiet", "--ff-only", "origin/main")
     head = run("git", "rev-parse", "origin/main")
     require(run("git", "rev-parse", "HEAD") == head, "Push your own commits first.")
-    known = {r["tag_name"]: r for r in releases()}
-    public = [r["tag_name"] for r in releases() if not r["draft"] and not r["prerelease"]]
+    rows = releases()
+    known = {r["tag_name"]: r for r in rows}
+    public = [r["tag_name"] for r in rows if not r["draft"] and not r["prerelease"]]
     before = public[0] if public else None
     if before and tagged(before) == head:
         return say(f"{before} is already released, and nothing changed since.")
