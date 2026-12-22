@@ -124,15 +124,12 @@ pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Sen
                 read(text)
             })
         };
-        for example in &valid {
-            assert!(
-                give(example.clone().into_bytes()),
-                "an example is no longer valid"
-            );
-        }
+        assert!(
+            valid.iter().all(|text| give(text.clone().into())),
+            "an example is no longer valid"
+        );
         let mut odd = Odd::new(5);
-        let took = (0..MANY).filter(|_| give(odd.text(&valid))).count();
-        done.send(took)
+        done.send((0..MANY).filter(|_| give(odd.text(&valid))).count())
     });
     let took = end.recv_timeout(PATIENCE).unwrap_or_else(|_| {
         let given = given.lock().unwrap().clone();
