@@ -601,7 +601,8 @@ fn a_size_that_is_not_open_yet_can_be_checked_but_not_published() {
     fs::write(root.join("case.json"), case.to_string()).unwrap();
     let check = ["community", "check", "case.json", "--patch"];
     assert!(cli(root, &check[..3])["evidence"]["after"].is_array());
-    for args in [&check, &["community", "prepare", id, "work"]] {
+    let prepare = ["community", "prepare", id, "work", "--practice"];
+    for args in [&check[..], &prepare[..4], &prepare[..]] {
         assert_eq!(
             refusal(root, args),
             "challenge opens when the smaller sizes are covered"

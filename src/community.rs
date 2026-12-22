@@ -525,8 +525,10 @@ pub fn run(command: Command, pool: &Path) -> Result<Value> {
             budget,
         } => {
             let c = challenge(&id)?;
-            if !practice {
-                require_open(&catalog()?, c)?;
+            let cases = catalog()?;
+            // Practice allows a covered challenge, not one that is still to open.
+            if !practice || !cases.contains_key(&c) {
+                require_open(&cases, c)?;
             }
             let task = prepare(c, &dir, resource, budget, pool)?;
             Ok(json!({
