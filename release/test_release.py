@@ -543,6 +543,28 @@ exit "$RESULT"
         release.draft(TAG, SHA, self.root)
         self.assertEqual(len(self.uploaded), 15)
 
+    def test_an_interrupt_or_a_malformed_reply_leaves_no_draft_in_the_way_of_a_retry(self):
+        def interrupt(*args, **_):
+            result = self.fake_gh(*args)
+            if args[:3] == ("gh", "release", "create"):
+                raise KeyboardInterrupt
+            return result
+
+        def malformed(*args, **_):
+            result = self.fake_gh(*args)
+            return "" if self.uploaded is not None and args[2].endswith(f"/git/ref/tags/{TAG}") else result
+
+        for stop, error in ((interrupt, KeyboardInterrupt), (malformed, ValueError)):
+            with self.subTest(error=error):
+                with patch.object(release, "run", side_effect=stop), self.assertRaises(error):
+                    release.draft(TAG, SHA, self.root)
+                self.assertIsNone(self.uploaded)
+                shutil.rmtree(self.root / "release-assets")
+                release.draft(TAG, SHA, self.root)
+                self.assertEqual(len(self.uploaded), 15)
+                self.uploaded = None
+                shutil.rmtree(self.root / "release-assets")
+
     def test_a_failed_cleanup_does_not_hide_why_the_upload_failed(self):
         self.cut_off = True
         for step in ("--paginate", "DELETE"):
