@@ -70,6 +70,12 @@ fn timestamp(s: &str) -> bool {
     delivery::remote_id("slack", s)
 }
 
+// Canonical timestamps have no leading zero and exactly six fractional
+// digits. Compare without floating-point rounding. No cursor sorts first.
+fn order(s: Option<&str>) -> Option<(usize, &str)> {
+    s.map(|s| (s.len(), s))
+}
+
 impl Action {
     fn args(&self) -> Result<Vec<&str>> {
         let (mut argv, review) = match self {
@@ -276,14 +282,11 @@ fn accepted(
         ) => {
             // A normal scan saves its position. Another scan may already have
             // moved it further, but it can never be behind this receipt.
+            let next = order(after.as_str());
             let committed = *replay
-                || after.as_str().is_none_or(|next| {
-                    delivery::thread(pool, state, &opts.id).is_ok_and(|t| {
-                        t["after"]
-                            .as_str()
-                            .is_some_and(|saved| (saved.len(), saved) >= (next.len(), next))
-                    })
-                });
+                || next.is_none()
+                || delivery::thread(pool, state, &opts.id)
+                    .is_ok_and(|t| order(t["after"].as_str()) >= next);
             if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
                 false
             } else if *matched == 0 {
@@ -291,15 +294,9 @@ fn accepted(
                     && (after.is_null() || after.as_str().is_some_and(timestamp))
                     && (!replay || *after == json!(prior))
             } else {
-                // Canonical timestamps have no leading zero and exactly six
-                // fractional digits. Compare without floating-point rounding.
                 *matched <= 15
-                    && after.as_str().is_some_and(|next| {
-                        timestamp(next)
-                            && prior
-                                .as_deref()
-                                .is_none_or(|prev| (next.len(), next) > (prev.len(), prev))
-                    })
+                    && after.as_str().is_some_and(timestamp)
+                    && next > order(prior.as_deref())
             }
         }
         _ => false,
