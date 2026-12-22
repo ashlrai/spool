@@ -10,7 +10,8 @@ On Windows it is `irm https://spool.ashlr.ai/install.ps1 | iex`. The script for
 [macOS and Linux](../site/install.sh) or for [Windows](../site/install.ps1) takes the file
 for your system, compares it with the checksum of its release and sees that it starts. Then
 it puts it in `~/.local/bin`, on Windows in `%LOCALAPPDATA%\Programs\Spool`, or in the
-folder you name in `SPOOL_INSTALL_DIR`. It changes nothing else.
+folder you name in `SPOOL_INSTALL_DIR`. It changes nothing else. Run the line again to
+update. When you have the newest one, nothing happens.
 
 If there is no file for your computer, or it does not open, build Spool yourself. The
 [command line](start.md#1-install-it) takes one command, the
@@ -181,6 +182,12 @@ This builds and opens every package of a branch you pushed. It signs and release
 ```sh
 gh workflow run release.yml --ref YOUR_BRANCH
 ```
+
+After a release, and once a day, [another workflow](../.github/workflows/install.yml) does
+what the README tells a new person to do, on 16 systems. It installs the newest release with
+the line from the website, checks who built it, runs the line again and tries the demo. One
+issue says what fails, and it is closed when everything works. `gh workflow run install.yml`
+starts it by hand. From another branch it only tries and reports nothing.
 
 ### Prepare a draft
 
