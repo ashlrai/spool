@@ -17,8 +17,8 @@ On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`.
 newest command line for your system, compare it with its checksum and see that it
 starts. Then they put it in `~/.local/bin`, on Windows in
 `%LOCALAPPDATA%\Programs\Spool`, or in the folder you name in
-`SPOOL_INSTALL_DIR`. Run the line again to update. To check who built a file as
-well, download it by hand.
+`SPOOL_INSTALL_DIR`. Run the line again to update. It changes nothing when you
+have the newest one. To check who built a file as well, download it by hand.
 
 ## Choose a download
 

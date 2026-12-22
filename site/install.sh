@@ -4,7 +4,8 @@
 #   curl -fsSL https://spool.ashlr.ai/install.sh | sh
 #
 # It downloads one file, compares it with the checksum of its release and puts it
-# in ~/.local/bin, or in SPOOL_INSTALL_DIR. It changes nothing else.
+# in ~/.local/bin, or in SPOOL_INSTALL_DIR. It changes nothing else, and nothing at
+# all when the newest one is already there.
 # To check who built a file, see
 # https://github.com/ashlrai/spool/blob/main/docs/releases.md
 set -eu
@@ -42,18 +43,23 @@ main() {
   [ -n "$name" ] || stop "The newest release has no file for $system. $build"
   tag=${name#spool-}
   tag=${tag%"-$system"}
-  echo "Downloading Spool ${tag#v}"
-  curl -fsSL -o "$name" "$from/download/$tag/$name" || stop "The download failed. Try again."
   if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
-  grep " [ *]$name\$" SHA256SUMS | $sum -c - >/dev/null 2>&1 ||
-    stop "The download does not match its checksum. Nothing was installed."
-  chmod +x "$name"
-  "./$name" --version >/dev/null 2>&1 || stop "This system cannot run the download. $build"
+  wanted=$(sed -n "s/ [ *]$name\$//p" SHA256SUMS)
+  if [ -x "$to/spool" ] && [ "$($sum <"$to/spool")" = "$wanted  -" ]; then
+    echo "Spool ${tag#v} is already here: $to/spool"
+  else
+    echo "Downloading Spool ${tag#v}"
+    curl -fsSL -o "$name" "$from/download/$tag/$name" || stop "The download failed. Try again."
+    [ "$($sum <"$name")" = "$wanted  -" ] ||
+      stop "The download does not match its checksum. Nothing was installed."
+    chmod +x "$name"
+    "./$name" --version >/dev/null 2>&1 || stop "This system cannot run the download. $build"
 
-  # Moved into place in one step, so a Spool that runs is never half replaced.
-  cp "$name" "$to/.spool-new"
-  mv -f "$to/.spool-new" "$to/spool"
-  echo "It is here: $to/spool"
+    # Moved into place in one step, so a Spool that runs is never half replaced.
+    cp "$name" "$to/.spool-new"
+    mv -f "$to/.spool-new" "$to/spool"
+    echo "It is here: $to/spool"
+  fi
   first=$(command -v spool || true)
   if [ -z "$first" ]; then
     echo "Add it to your path: export PATH=\"$to:\$PATH\""
