@@ -520,7 +520,7 @@ impl Scanner<'_> {
         let t = Campaign::load(&self.opts.profile, &pool)?;
         ensure!(
             self.pin == t.pin,
-            "discovery profile, pool or verifier changed"
+            "discovery profile, mission, pool or verifier changed"
         );
         Ok(t)
     }
