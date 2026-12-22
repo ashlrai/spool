@@ -458,6 +458,12 @@ impl Hub<'_> {
         }
         if now["mergeable"] == "CONFLICTING" {
             // Someone else's merge came in between. Checks do not even start.
+            ensure!(
+                self.fetch(&self.ship.into)?,
+                "{} has no branch {}",
+                self.ship.remote,
+                self.ship.into
+            );
             self.send(d)?;
             return Ok(None);
         }

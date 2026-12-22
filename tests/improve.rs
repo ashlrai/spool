@@ -960,6 +960,47 @@ fn a_merge_in_between_is_taken_in_and_what_it_breaks_is_left_out() {
     assert_eq!(done["delivery"]["stage"], "checking");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_conflicting_pull_request_fetches_the_remote_target_branch() {
+    let f = on_github();
+    let root = f.root().to_owned();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.ci("");
+    assert_eq!(f.round()["delivery"]["stage"], "checking");
+
+    // Somebody else merges on GitHub, so the local tracking ref is still behind.
+    let hub = root.join("hub.git");
+    let remote = root.join("remote");
+    let theirs = "def mean(rows):\n    return sum(rows) / max(1, len(rows))\n";
+    f.git(&[
+        "clone",
+        "-q",
+        hub.to_str().unwrap(),
+        remote.to_str().unwrap(),
+    ]);
+    fs::write(remote.join("code_.py"), theirs).unwrap();
+    f.git(&[
+        "-C",
+        remote.to_str().unwrap(),
+        "commit",
+        "-qam",
+        "By somebody else",
+    ]);
+    f.git(&[
+        "-C",
+        remote.to_str().unwrap(),
+        "push",
+        "-q",
+        "origin",
+        "main",
+    ]);
+
+    let done = f.pass();
+    assert_eq!(done["overtaken"], 1, "{done}");
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), theirs.trim());
+}
+
 #[test]
 fn a_failed_delivery_keeps_the_loop_from_resting() {
     let f = Factory::new();
