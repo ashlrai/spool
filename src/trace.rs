@@ -25,6 +25,8 @@ pub(crate) const ASK: &str = "LC_SPOOL_TRACE";
 const MAX_LINE: u64 = 1024;
 const MAX_STEPS: u32 = 2000;
 const MAX_FILE: usize = 1024 * 1024;
+/// No call takes a day, and a sum of times without a limit can overflow.
+const MAX_MS: u64 = 24 * 60 * 60 * 1000;
 const TRUNCATED: &str = "{\"truncated\":true}";
 /// A shorter wait is an ordinary answer time.
 const IDLE_MS: u64 = 30_000;
@@ -86,9 +88,12 @@ impl Step {
 
     /// The worker may be anyone's program, so nothing it sends is taken as is.
     fn clean(mut self, shift: u64, secrets: &[(String, String)]) -> Option<Self> {
-        self.at = self.at.checked_add(shift)?;
+        self.at = self.at.checked_add(shift).filter(|at| *at <= MAX_MS)?;
         self.end = match self.end {
-            Some(end) => Some(end.checked_add(shift).filter(|end| *end >= self.at)?),
+            Some(end) => {
+                let lasts = |end: &u64| (self.at..=MAX_MS).contains(end);
+                Some(end.checked_add(shift).filter(lasts)?)
+            }
             None => None,
         };
         self.target = self.target.and_then(|t| {

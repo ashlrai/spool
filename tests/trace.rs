@@ -227,6 +227,19 @@ fn the_end_of_a_line_that_is_too_long_is_not_a_step() {
 }
 
 #[test]
+fn a_step_that_lasts_longer_than_any_call_is_not_kept() {
+    let f = Factory::new();
+    f.steps(&[
+        step(1, "waiting", 0, u64::MAX, json!({})),
+        step(2, "waiting", 0, u64::MAX, json!({})),
+        json!({"n":3,"kind":"waiting","at":u64::MAX}),
+    ]);
+    f.work("app", "one");
+    assert_eq!(f.summary()["waste"], json!([]));
+    assert_eq!(f.call("one")["steps"], Value::Null);
+}
+
+#[test]
 fn the_summary_says_where_time_went_and_what_was_done_again() {
     let f = Factory::new();
     let read = |n, at| step(n, "reading", at, at + 100, json!({"target":"src/a.rs"}));
