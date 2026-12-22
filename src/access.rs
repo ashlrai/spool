@@ -131,9 +131,8 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
             out["platform"] = json!(row.platform);
             out["fresh"] = json!(
                 !failed
-                    && at
-                        .checked_sub(row.observed_at)
-                        .is_some_and(|n| n < FRESH_FOR)
+                    && row.observed_at.saturating_sub(at) <= 300
+                    && at.saturating_sub(row.observed_at) < FRESH_FOR
             );
         }
         for p in PROVIDERS {

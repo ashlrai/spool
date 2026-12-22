@@ -1048,3 +1048,27 @@ fn shared_topology_windows_do_not_keep_one_workers_provider() {
     assert!(node(&shared, "account:plan")["provider"].is_null());
     assert!(node(&shared, "window:week")["provider"].is_null());
 }
+
+#[cfg(unix)]
+#[test]
+fn small_peer_clock_lead_stays_fresh_and_rejects_older_reports() {
+    let p = Pool::new();
+    let ahead = p.now + 10;
+    p.stub("ssh", &sign_ins(ahead));
+    let refresh = ["access", "--host", PEER, "--refresh"];
+    let first = p.ok(&refresh);
+    assert_eq!(first["machines"][PEER]["scan_failed"], false);
+    assert_eq!(first["machines"][PEER]["fresh"], true);
+    assert_eq!(first["machines"][PEER]["observed_at"], ahead);
+    p.stub("ssh", &sign_ins(ahead - 5));
+    let older = p.ok(&refresh);
+    assert_eq!(older["machines"][PEER]["scan_failed"], true);
+    assert_eq!(older["machines"][PEER]["fresh"], false);
+    assert_eq!(older["machines"][PEER]["observed_at"], ahead);
+    write(&p.cache("access", PEER), sign_ins(p.now + 3600).to_string());
+    let _ = fs::remove_file(p.cache("access", PEER).with_extension("failed"));
+    assert_eq!(
+        p.ok(&["access", "--host", PEER])["machines"][PEER]["fresh"],
+        false
+    );
+}
