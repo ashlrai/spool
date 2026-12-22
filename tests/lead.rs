@@ -556,6 +556,34 @@ fn history_lists_a_finished_turn_whose_completion_proof_was_never_saved() {
 }
 
 #[test]
+fn history_builds_no_receipt_for_turns_older_than_the_limit() {
+    let f = Fixture::new();
+    for id in ["first", "second", "third"] {
+        let args = [
+            "lead",
+            "--id",
+            id,
+            "--resource",
+            "primary",
+            "--all-in",
+            "--live",
+        ];
+        f.cli(&args, TURN, 0);
+    }
+    // Each receipt built from a damaged reply adds one to the unreadable count.
+    for id in ["first", "second"] {
+        f.write(&format!(".spool/runs/{id}/candidate/answer.json"), "{}");
+    }
+    let page = f.cli(&[HISTORY, &["--limit", "1"]].concat(), "", 0);
+    assert_eq!(page["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(page["turns"][0]["id"], "third");
+    assert_eq!(page["unreadable"], 0, "built receipts for omitted turns");
+    let all = f.cli(HISTORY, "", 0);
+    assert_eq!(all["turns"], page["turns"]);
+    assert_eq!(all["unreadable"], 2);
+}
+
+#[test]
 fn history_rejects_dispatch_flags_and_out_of_range_limits() {
     let f = Fixture::new();
     for flags in [
