@@ -76,6 +76,8 @@ def observe():
             # A check killed by a signal says nothing about the host.
             return empty("failed")
         if tools.returncode:
+            print("roster reader found no Apple developer tools; run xcode-select --install, then retry",
+                  file=sys.stderr)
             return empty("unsupported")
         with SWIFT.open("rb") as helper:
             result = subprocess.run(["/usr/bin/swift", "-"], stdin=helper, stdout=subprocess.PIPE,

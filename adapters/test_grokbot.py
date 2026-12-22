@@ -1,6 +1,7 @@
 """Roster packet checks and synthetic Swift selectors. No live app access."""
 
 from copy import deepcopy
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -135,7 +136,9 @@ class RosterTests(unittest.TestCase):
             launch.assert_not_called()
         with patch.object(grokbot.sys, "platform", "darwin"), patch.object(grokbot.subprocess, "run") as launch:
             launch.return_value.returncode = 1
-            self.assertEqual(grokbot.observe()["state"], "unsupported")
+            with patch.object(grokbot.sys, "stderr", new_callable=io.StringIO) as hint:
+                self.assertEqual(grokbot.observe()["state"], "unsupported")
+            self.assertIn("run xcode-select --install, then retry", hint.getvalue())
             self.assertEqual(launch.call_count, 1)
             self.assertEqual(launch.call_args.args[0], ["/usr/bin/xcode-select", "--print-path"])
 
