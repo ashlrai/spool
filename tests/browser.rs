@@ -566,6 +566,33 @@ fn conflicting_profiles_and_changed_artifacts_cannot_be_registered() {
 }
 
 #[test]
+fn register_rejects_shared_reader_files_and_directories() {
+    let f = Reader::new();
+    f.cli(PREPARE, 0);
+    let reader = f.root.join(READER);
+    let host = reader.join("host.py");
+
+    let alias = f.root.join("host-alias.py");
+    fs::hard_link(&host, &alias).unwrap();
+    f.link("register", "chrome", ID, 2);
+    assert!(!f.registry("chrome").exists());
+    fs::remove_file(&alias).unwrap();
+
+    fs::set_permissions(&host, fs::Permissions::from_mode(0o644)).unwrap();
+    f.link("register", "chrome", ID, 2);
+    assert!(!f.registry("chrome").exists());
+    fs::set_permissions(&host, fs::Permissions::from_mode(0o600)).unwrap();
+
+    fs::set_permissions(&reader, fs::Permissions::from_mode(0o755)).unwrap();
+    f.link("register", "chrome", ID, 2);
+    assert!(!f.registry("chrome").exists());
+    fs::set_permissions(&reader, fs::Permissions::from_mode(0o700)).unwrap();
+
+    f.link("register", "chrome", ID, 0);
+    assert!(f.registry("chrome").exists());
+}
+
+#[test]
 fn native_host_rejects_untrusted_frames_and_wrong_pool_without_writing() {
     let f = Reader::registered();
     let at = now();

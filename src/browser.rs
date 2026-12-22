@@ -371,7 +371,19 @@ fn link(opts: Link, register: bool) -> Result<Value> {
     let origin = format!("chrome-extension://{id}/");
     let expected = manifest(&host, &origin);
     if register {
-        let binding: Binding = read(&dir.join("binding.json"))?;
+        use std::os::unix::fs::MetadataExt;
+        for folder in [&dir, &dir.join("extension")] {
+            let m = folder.symlink_metadata()?;
+            // SAFETY: geteuid has no arguments or preconditions.
+            ensure!(
+                m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o777 == 0o700,
+                "reader directory must be private (mode 700)"
+            );
+        }
+        let binding: Binding = serde_json::from_slice(
+            &inspect_file(&dir.join("binding.json"), Some(0o600), 64 * 1024)
+                .context("reader changed, prepare again")?,
+        )?;
         ensure!(
             binding.binary == std::env::current_exe()?
                 && binding.python == python(&binding.profile.timezone)?,
@@ -379,15 +391,14 @@ fn link(opts: Link, register: bool) -> Result<Value> {
         );
         let files = binding.files()?;
         for (name, data) in &files {
-            let p = dir.join(name);
             ensure!(
-                p.symlink_metadata()?.is_file() && fs::read(p)? == *data,
+                inspect_file(&dir.join(name), Some(0o600), MAX as u64)
+                    .is_ok_and(|bytes| bytes == *data),
                 "reader changed, prepare again"
             );
         }
-        let extension = dir.join("extension");
         ensure!(
-            extension.symlink_metadata()?.is_dir() && fs::read_dir(&extension)?.count() == 4,
+            fs::read_dir(dir.join("extension"))?.count() == 4,
             "unexpected extension files"
         );
         let script = launcher(&binding, &dir, &origin)?;
