@@ -330,6 +330,11 @@ impl Usage {
         Some(self.0.get(id)?.observation?.observed_at)
     }
 
+    pub(crate) fn charged_after(&self, id: &str, at: u64) -> bool {
+        let last = |c: &Counter| c.observation?.last_charge_at;
+        self.0.get(id).and_then(last).is_some_and(|t| t > at)
+    }
+
     pub(crate) fn revision(&self, id: &str) -> Option<u64> {
         Some(self.0.get(id)?.observation?.revision)
     }

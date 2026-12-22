@@ -5,6 +5,9 @@ import { tmpdir, userInfo } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Spool then goes on with the last reading until that is too old.
+const late = Object.assign(new Error("Timed out"), { exitCode: 75 });
+
 function check(value) {
   if (!value) throw new Error("No reliable Claude usage observation");
 }
@@ -211,7 +214,7 @@ export async function collect(query, options, config) {
   };
   try {
     const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error("Timed out")), 15000);
+      timer = setTimeout(() => reject(late), 30000);
     });
     return await Promise.race([run(), timeout]);
   } finally {
@@ -285,10 +288,12 @@ function isMain() {
 }
 
 if (isMain()) {
-  main().catch(() => {
+  main().catch((error) => {
     process.stderr.write(
-      "No reliable Claude report. Check the CLI, SDK, account and reader options.\n",
+      error === late
+        ? "Claude Code did not answer in 30 seconds. The computer or the network may be busy.\n"
+        : "No reliable Claude report. Check the CLI, SDK, account and reader options.\n",
     );
-    process.exitCode = 1;
+    process.exitCode = error?.exitCode ?? 1;
   });
 }

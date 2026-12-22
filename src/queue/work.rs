@@ -874,6 +874,7 @@ fn consume(
         let mut active: Vec<Slot> = Vec::new();
         let mut producers: Vec<(String, thread::ScopedJoinHandle<'_, Result<()>>)> = vec![];
         let signal = &sender;
+        let mut readers = vec![];
         let mut ready = Vec::new();
         loop {
             // A notice can arrive just before is_finished() changes. Join
@@ -1092,7 +1093,20 @@ fn consume(
                                 .filter(|key| seen.insert((*key).clone()))
                                 .collect();
                             if !keys.is_empty() {
-                                meters.refresh(pool, queue.state, &mut observed, &keys)?;
+                                // A drain ends once nothing can start, so it needs
+                                // to know. A shift goes on and hears of it later.
+                                if timed {
+                                    let source = (pool, queue.state);
+                                    meters.refresh_beside(
+                                        scope,
+                                        &mut readers,
+                                        source,
+                                        &mut observed,
+                                        &keys,
+                                    )?;
+                                } else {
+                                    meters.refresh(pool, queue.state, &mut observed, &keys)?;
+                                }
                                 let fingerprint = hash(&observed)?;
                                 if fingerprint != actual {
                                     actual = fingerprint;

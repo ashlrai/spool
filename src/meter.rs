@@ -18,7 +18,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod queue;
+pub(crate) use queue::QueueMeters;
+
 const MAX_BYTES: usize = 65_536;
+/// A busy computer can take half a minute just to start a CLI.
+const LIMIT: Duration = Duration::from_secs(45);
+/// How a source says that it only took too long.
+const LATE: i32 = 75;
+/// How many sources read at the same time.
+const READERS: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -340,26 +349,42 @@ impl Collected {
     }
 }
 
-fn fetch(c: &Collector) -> Result<Collected> {
+/// None if the source was late, which says nothing about the account.
+fn fetch(c: &Collector, limit: Duration) -> Result<Option<Collected>> {
     let wd = tempfile::tempdir()?;
-    let start = now();
-    let result = transport::invoke(&c.command, wd.path(), &[], 20_000, MAX_BYTES, &c.env)?;
+    let (start, began) = (now(), Instant::now());
+    let ms = limit.as_millis() as u64;
+    let result = match transport::invoke(&c.command, wd.path(), &[], ms, MAX_BYTES, &c.env) {
+        Err(_) if began.elapsed() >= limit => return Ok(None),
+        result => result?,
+    };
+    if result.code == Some(LATE) {
+        return Ok(None);
+    }
     ensure!(result.success, "collector unavailable");
     let sample: Collected = parse(&result.stdout)?;
     sample.validate(c, start)?;
-    Ok(sample)
+    Ok(Some(sample))
 }
 
 // Snapshot just before launching this command. Commit as soon as it finishes
 // so a slow peer cannot keep a failed window spendable or age out a reading.
 fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Result<Option<u64>> {
     let before = Ledger::load(state)?;
-    let sample = std::panic::catch_unwind(|| fetch(collector))
+    let answer = std::panic::catch_unwind(|| fetch(collector, LIMIT))
         .ok()
         .and_then(Result::ok);
+    let late = matches!(answer, Some(None));
+    let sample = answer.flatten();
     let mut committed_at = None;
     change(state, |ledger| {
         let at = now();
+        // A call that began after a reading makes it useless, not wrong.
+        let late = late
+            || sample.as_ref().is_some_and(|s| {
+                let mut ids = s.windows.keys();
+                ids.any(|id| ledger.usage.charged_after(id, s.observed_at))
+            });
         // The sample may still lower the balance after a concurrent poll.
         // Never let it confirm a return across a race or disabled sibling.
         let complete = sample
@@ -380,8 +405,10 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Re
             for key in &collector.windows {
                 // Preserve any result committed while this poll was running.
                 // Worker reservations do not advance the observation revision.
+                // After a late one, the last reading counts until it is too old.
                 if window_unchanged(&before, ledger, key)
                     && ledger.failures.get(key).is_none_or(|f| f.at < at)
+                    && !(late && ledger.usage.remaining(pool, key, at).is_ok())
                 {
                     ledger.block_window(
                         key,
@@ -553,115 +580,9 @@ fn refresh_with(
         .collect())
 }
 
-/// Queue-only polling state. Deadlines wake a collector; only fresh, committed
-/// observations can authorize work. A failed poll consumes its wakeup too.
-#[derive(Default)]
-pub(crate) struct QueueMeters {
-    policy: Policy,
-    polled: Map<Instant>,
-    resets: Map<u64>,
-    spent: Map<u64>,
-    dirty: BTreeSet<String>,
-}
-
-impl QueueMeters {
-    pub fn new(pool: &Pool, windows: &[String], rolling: &[String]) -> Result<Self> {
-        Ok(Self {
-            policy: Policy::configured(pool, windows, rolling)?,
-            ..Self::default()
-        })
-    }
-
-    pub fn refresh(
-        &mut self,
-        pool: &Pool,
-        state: &Path,
-        ledger: &mut Ledger,
-        keys: &BTreeSet<&String>,
-    ) -> Result<()> {
-        let at = now();
-        let mut needed = BTreeSet::new();
-        for key in keys {
-            let r = &pool.resources[*key];
-            let group = &pool.groups[&r.group];
-            if ledger.paused_until(&r.group, at).is_none()
-                && group.expires_at.is_none_or(|expiry| expiry > at)
-                && group
-                    .limit
-                    .saturating_sub(ledger.spent.get(&r.group).copied().unwrap_or_default())
-                    >= u64::from(r.units)
-            {
-                needed.extend(ledger.usage.windows(pool, key)?);
-            }
-        }
-        if needed.is_empty() {
-            return Ok(());
-        }
-
-        // Reconcile real usage once the last reservation clears. A different
-        // alias may need the same window later, so retain unpolled changes.
-        let busy: BTreeSet<_> = ledger.pending.values().flat_map(|r| &r.groups).collect();
-        let mut changed = BTreeSet::new();
-        for (group, spent) in &ledger.spent {
-            if !busy.contains(group) && self.spent.get(group) != Some(spent) {
-                self.spent.insert(group.clone(), *spent);
-                changed.insert(group);
-            }
-        }
-        for (key, worker) in &pool.resources {
-            if changed.contains(&worker.group) {
-                self.dirty
-                    .extend(ledger.usage.windows(pool, key)?.into_iter().cloned());
-            }
-        }
-
-        // A newer reading from another process can move a reset forward.
-        for id in &needed {
-            if ledger.unavailable.contains(*id) {
-                self.resets.remove(*id);
-            } else if let Some(reset) = ledger.usage.window_deadline(pool, id, at, 0) {
-                self.resets.insert((*id).clone(), reset);
-            }
-        }
-        let sources: Vec<_> = pool
-            .collectors
-            .iter()
-            .filter(|(name, c)| {
-                let due = self
-                    .polled
-                    .get(*name)
-                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(60));
-                c.windows.iter().any(|id| {
-                    needed.contains(id)
-                        && (due
-                            || self.policy.due(ledger, id, at)
-                            || self.dirty.contains(id)
-                            || self.resets.get(id).is_some_and(|reset| *reset <= at))
-                })
-            })
-            .collect();
-        if sources.is_empty() {
-            return Ok(());
-        }
-        let results = collect(pool, state, sources, &self.policy)?;
-        *ledger = Ledger::load(state)?;
-        for (name, committed_at) in results {
-            for id in &pool.collectors[&name].windows {
-                self.dirty.remove(id);
-                self.resets.remove(id);
-                // Even a reset that elapsed while waiting for a slower
-                // peer was a valid deadline at this collector's commit.
-                if let Some(at) = committed_at
-                    && !ledger.unavailable.contains(id)
-                    && let Some(reset) = ledger.usage.window_deadline(pool, id, at, 0)
-                {
-                    self.resets.insert(id.clone(), reset);
-                }
-            }
-            self.polled.insert(name, Instant::now());
-        }
-        Ok(())
-    }
+fn join<T>(reader: thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
+    let result = reader.join();
+    result.map_err(|_| anyhow::anyhow!("collector panicked"))?
 }
 
 fn collect(
@@ -675,17 +596,14 @@ fn collect(
         return Ok(outcomes);
     }
     fs::create_dir_all(state)?;
-    for chunk in sources.chunks(4) {
+    for chunk in sources.chunks(READERS) {
         thread::scope(|scope| -> Result<()> {
             let threads: Vec<_> = chunk
                 .iter()
                 .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, c, policy))))
                 .collect();
-            for (id, h) in threads {
-                let applied = h
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("collector panicked"))??;
-                outcomes.insert(id.clone(), applied);
+            for (id, reader) in threads {
+                outcomes.insert(id.clone(), join(reader)?);
             }
             Ok(())
         })?;

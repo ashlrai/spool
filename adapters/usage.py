@@ -472,7 +472,7 @@ def main():
                         help="map all Codex windows and require same-bucket views to agree on them")
     parser.add_argument("--group", action="append", help="exact model group for agy usage")
     parser.add_argument("--fetch", action="store_true", help="contact Codex or agy for usage")
-    parser.add_argument("--timeout", type=int, help="fetch deadline in seconds (1-15, default 10)")
+    parser.add_argument("--timeout", type=int, help="fetch deadline in seconds (1-30, default 30)")
     args = parser.parse_args()
     require(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
     require(not args.inventory or args.provider in ("codex", "agy"))
@@ -480,7 +480,7 @@ def main():
         require(args.limit_id is None or args.limit_id == ["codex"])
     require((args.group is not None) == (args.provider == "agy" and not args.inventory))
     require(not args.group or len(args.group) == 1)
-    require(args.timeout is None or (args.fetch and 1 <= args.timeout <= 15))
+    require(args.timeout is None or (args.fetch and 1 <= args.timeout <= 30))
     selected = args.limit_id[0] if args.limit_id else None
     group = args.group[0] if args.group else None
     require(all(name and name.isprintable() for name in (selected, group) if name is not None))
@@ -488,7 +488,7 @@ def main():
     if args.require_complete:
         require(args.provider == "codex" and mappings and "primary" in mappings)
     if args.fetch:
-        data = fetch(args.provider, args.timeout or 10)
+        data = fetch(args.provider, args.timeout or 30)
     else:
         data = decode(sys.stdin.buffer.read(MAX_BYTES + 1))
     now = int(time.time())
@@ -513,8 +513,10 @@ if __name__ == "__main__":
     try:
         main()
     except TimeoutError:
-        sys.exit("No observation. The CLI did not answer before the deadline. Check that it is "
-                 "online and signed in, then retry with --timeout up to 15.")
+        print("No observation. The CLI did not answer before the deadline. Check that it is "
+              "online and signed in.", file=sys.stderr)
+        # Spool then goes on with the last reading until that is too old.
+        sys.exit(75)
     except Exception:
         # One generic error, including for malformed JSON and missing windows.
         sys.exit("No observation. Check the snapshot, mappings and reset times with --help.")

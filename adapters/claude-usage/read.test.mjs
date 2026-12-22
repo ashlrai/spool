@@ -263,6 +263,19 @@ test("reject mixed sessions, tools, credit fallback and any model execution", as
   }
 });
 
+test("a client that never answers is late, which is no bad report", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const state = {};
+  const silent = new Promise(() => {});
+  const reading = collect(mock(silent, events(), state), {}, {});
+  t.mock.timers.tick(30000);
+  await assert.rejects(reading, { exitCode: 75 });
+  assert.deepEqual(state, { closed: true });
+  const data = events();
+  data[1].usage_report.rate_limits.extra_usage.is_enabled = true;
+  await assert.rejects(collect(mock([builtin], data, {}), {}, {}), (e) => !("exitCode" in e));
+});
+
 test("an unexpected session window blocks the weekly profile, dual requires both", () => {
   assert.deepEqual(Object.keys(observation(report(), {}, 1).windows), ["claude-week"]);
   const two = report([week, short]);
