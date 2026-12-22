@@ -263,6 +263,10 @@ impl Inbox {
                 t.progress.status,
                 State::Queued | State::Waiting | State::Stopped
             ) {
+                // A crash can close a plan before its children. Finish that once.
+                if matches!(t.progress.status, State::Cancelled | State::Invalid) {
+                    ready.push(id.clone());
+                }
                 self.done.insert(id);
             } else if t.pool_sha256 != pool_hash {
                 skipped.insert(format!("plan:{id}"), "pool_changed".into());
@@ -284,6 +288,10 @@ pub(in crate::queue) fn step(
     cancelled: &AtomicBool,
 ) -> Result<()> {
     let mut t = ticket(q, id)?;
+    if matches!(t.progress.status, State::Cancelled | State::Invalid) {
+        let _edit = q.edit()?;
+        return cancel_children(q, &t);
+    }
     if !t.ready(q) {
         return Ok(());
     }

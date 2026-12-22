@@ -359,6 +359,22 @@ fn source_drift_after_a_publication_crash_retracts_the_blocked_child() {
 }
 
 #[test]
+fn restart_retracts_the_blocked_child_of_a_plan_closed_before_a_crash() {
+    for closed in ["cancelled", "invalid"] {
+        let d = Shift::blocked();
+        // Reproduce a crash after the plan was closed, before its child was.
+        d.edit(".spool/queue/registered/fix.json", |t| {
+            t["progress"]["status"] = json!(closed);
+        });
+        // The child still lacks permission, so it never reaches a claim.
+        let report = d.run(&["work"]);
+        assert_eq!(report["plans"]["fix"]["status"], closed);
+        assert_eq!(report["counts"], json!({"cancelled":1}));
+        d.remains_cancelled(closed);
+    }
+}
+
+#[test]
 fn a_registration_cannot_name_the_job_of_another_plan() {
     let d = Shift::new(&["fix", "other"]);
     d.require_grant("fix/boundary.json");
