@@ -1333,3 +1333,26 @@ fn small_peer_clock_lead_stays_fresh_and_rejects_older_reports() {
         false
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn new_sign_in_readings_are_reported_when_they_cannot_be_saved() {
+    let p = Pool::new();
+    p.stub("ssh", &sign_ins(p.now));
+    let refresh = ["access", "--host", PEER, "--refresh"];
+    // A directory in its place keeps the reading from being written.
+    let path = p.cache("access", PEER);
+    fs::create_dir_all(&path).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert_eq!(peer["fresh"], true);
+    assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
+    assert!(peer["cache_error"].is_string());
+    fs::remove_dir(&path).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
+    assert!(peer.get("cache_error").is_none());
+    assert!(path.is_file());
+}
