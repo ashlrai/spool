@@ -2,6 +2,7 @@
 // node --experimental-strip-types --test desktop/src/markdown.test.mjs
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { runInThisContext } from 'node:vm'
 import { inline, parse, plain, webLink } from './markdown.ts'
 
 const em = (...children) => ({type: 'em', children})
@@ -11,6 +12,11 @@ const link = (to, ...children) => ({type: 'link', to, children})
 const br = {type: 'break'}
 const p = (...text) => ({type: 'paragraph', text})
 const reads = (source, ...nodes) => assert.deepEqual(inline(source), nodes, source)
+// Only this can stop a reader that never ends, and say so.
+const ends = work => {
+  globalThis.work = work
+  return runInThisContext('work()', {timeout: 5000})
+}
 
 test('emphasis pairs, nests and stays text when it does not close', () => {
   reads('**bold** and *lean* and ~~gone~~ and _so_', strong('bold'), ' and ', em('lean'), ' and ', {type: 'del', children: ['gone']}, ' and ', em('so'))
@@ -35,6 +41,11 @@ test('code keeps every mark inside it', () => {
   reads('\\*plain\\* \\d', '*plain* \\d')
 })
 
+test('an escaped backtick before another one is only text', () => {
+  ends(() => reads('\\``', '``'))
+  ends(() => reads('\\``` and `b`', '``` and ', code('b')))
+})
+
 test('links hold their address and a sentence keeps its full stop', () => {
   reads('[docs](https://a.dev/x_(y) "Title")', link('https://a.dev/x_(y)', 'docs'))
   reads('[`a[0]`](src/a.ts#L1)', link('src/a.ts#L1', code('a[0]')))
@@ -46,6 +57,11 @@ test('links hold their address and a sentence keeps its full stop', () => {
   reads('[a](https://a.dev)**b**', link('https://a.dev', 'a'), strong('b'))
   reads('[half](https://a.dev', '[half](', link('https://a.dev', 'https://a.dev'))
   reads('[x] and [y]', '[x] and [y]')
+})
+
+test('a link can hold brackets', () => {
+  ends(() => reads('[[]]()', link('', '[]')))
+  ends(() => reads('[![ci](a.png)](https://a.dev) [[1]](b)', link('https://a.dev', '![ci](a.png)'), ' ', link('b', '[1]')))
 })
 
 test('only a plain web address can leave the app', () => {
@@ -115,11 +131,50 @@ test('very long and hostile text stays fast', () => {
     '- item\n', 'word\n', '**a *b _c __d ~~e ', '|a|b|\n|-|-|\n'].map(s => s.repeat(n / s.length))
   hostile.push('# a' + ' '.repeat(n) + 'b', '# ' + '#'.repeat(n) + 'x', '-' + ' '.repeat(n) + 'x', 'a|b\n' + '-'.repeat(n) + 'x', 'https://a.dev/' + ')'.repeat(n),
     ('- a' + '\n'.repeat(400)).repeat(1000), Array.from({length: 900}, (_, i) => '`'.repeat(i + 1)).join('x'), Array.from({length: 900}, (_, i) => ' '.repeat(i) + '- x').join('\n'),
-    '|'.repeat(n / 2) + '\n' + '|-'.repeat(n / 4))
+    '|'.repeat(n / 2) + '\n' + '|-'.repeat(n / 4), '~'.repeat(n) + '`', ' '.repeat(n / 10) + '```' + '\n'.repeat(n / 10), '` ' + 'a'.repeat(n) + '`')
   for (const text of hostile) {
     const start = performance.now()
     parse(text)
     const took = performance.now() - start
     assert.ok(took < 2000, JSON.stringify(text.slice(0, 12)) + ' took ' + took.toFixed() + ' ms')
+  }
+})
+
+// The same numbers each time, so what went wrong once goes wrong again.
+test('odd text is read to its end and loses no letter', () => {
+  let state = 5
+  const below = n => {
+    state = Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0
+    return ((state ^ state >>> 13) >>> 0) % n
+  }
+  const pick = from => from[below(from.length)]
+  // Only small letters are counted. What may go, such as a line break in a table, has none.
+  const valid = ['# one ##\n\ntwo **three *four*** and _five_\nsix\n---\n', '- a\n  - [ ] b\n\n    c\n- [X] d\n\n1. e\n2) f\n', '> g\n> > h\ni\n\n***\n',
+    '| j | k |\n|:-:|--:|\n| `l` \\| m | n<BR>o |\n', '```ts p\n\tq\n\n```\n~~~\nr\n', '    s\n\n      t\n', '[u [v]](https://w.dev/(x)) ![y](z.png)<https://a.dev>, https://b.dev/c).\n', '`` d`e `` ~~f~~ \\*g\\* \\``h`\n']
+  const pieces = ['*', '**', '_', '~~', '`', '```', '~~~', '[', ']', '](', '(', ')', '<', '>', '!', '|', '|-|', '---', '===', '- ', '1. ', '# ', '> ', '\n', '\n\n', '\r', ' ', '    ', '\t', '\\',
+    '<BR>', 'https://', '\0', '\u00a0', '\u2028', '\ud800', '😀', 'é', 'ab']
+  const text = () => {
+    let text = below(8) ? pick(valid) : ''
+    for (let left = 1 + below(text ? 4 : 12); left; left--) {
+      const at = below(text.length + 1), other = pick(valid), from = below(other.length)
+      text = text.slice(0, at) + pick([pick(pieces), other.slice(from, from + below(20)), pick(pieces).repeat(below(9))]) + text.slice(at + below(3) * below(9))
+    }
+    return text
+  }
+  const letters = node => typeof node === 'string' ? node : Array.isArray(node) ? node.map(letters).join('') :
+    ['info', 'text', 'children', 'to', 'items', 'blocks', 'rows'].map(key => node[key] ? letters(node[key]) : '').join('')
+  let given
+  try {
+    ends(() => {
+      for (let n = 0; n < 20_000; n++) {
+        given = text()
+        const found = letters(parse(given))
+        let at = 0
+        for (const c of given.match(/[a-z]/g) ?? []) assert.ok(at = found.indexOf(c, at) + 1, 'lost ' + c)
+      }
+    })
+  } catch (error) {
+    error.message += ' in ' + JSON.stringify(given)
+    throw error
   }
 })

@@ -20,6 +20,8 @@ mod mcp;
 mod meter;
 mod models;
 mod news;
+#[cfg(test)]
+mod odd;
 mod offers;
 mod outcomes;
 mod overview;

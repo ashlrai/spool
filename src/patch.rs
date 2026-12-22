@@ -157,7 +157,21 @@ fn with_verified<T>(
     );
 
     let (mission, before) = inputs(mission_path, &rec.input_sha256)?;
-    let baseline = hash(&before)?;
+    let after = candidate(&rec, &mission, &before)?;
+    let expected = hash(&after)?;
+    let result = build(before, after)?;
+    ensure!(
+        tree_hash(&dir.join("candidate"))? == expected,
+        "verified candidate changed"
+    );
+    inputs(mission_path, &rec.input_sha256)?;
+    Ok(result)
+}
+
+/// The files as the last check saw them, if the record proves that it passed.
+fn candidate(rec: &Record, mission: &Mission, before: &Map<String>) -> Result<Map<String>> {
+    let id = rec.id.as_str();
+    let baseline = hash(before)?;
     ensure!(
         rec.events.iter().any(|e| e["run"] == id
             && e["event"] == "baseline"
@@ -194,21 +208,100 @@ fn with_verified<T>(
     let mut after = before.clone();
     after.extend(writer.edits.clone());
     ensure!(
-        after != before && hash(&after)? == expected,
+        after != *before && hash(&after)? == expected,
         "writer output changed"
     );
-    let result = build(before, after)?;
-    ensure!(
-        tree_hash(&dir.join("candidate"))? == expected,
-        "verified candidate changed"
-    );
-    inputs(mission_path, &rec.input_sha256)?;
-    Ok(result)
+    Ok(after)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn odd_records_are_refused_or_give_the_checked_files() -> Result<()> {
+        let mission: Mission = serde_json::from_value(json!({
+            "version":1,"family":"fix","goal":"Fix it.","root":".","files":["a","b"],"writable":["a"],
+            "verify":["true"],"budget":1,"timeout_ms":1000
+        }))?;
+        let files = |a: &str| Map::from([("a".into(), a.into()), ("b".into(), "same".into())]);
+        let (before, after) = (files("old"), files("new"));
+        let record = json!({
+            "id":"fix","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"one",
+            "status":"verified","units":1,"candidate_sha256":hash(&after)?,
+            "replies":{"1-writer-cpu":{"brief":"done","edits":{"a":"new"}}},
+            "events":[
+                {"run":"fix","event":"baseline","detail":{"passed":false,"snapshot_sha256":hash(&before)?}},
+                {"run":"fix","event":"check","detail":{
+                    "step":1,"passed":true,"changed":true,"snapshot_sha256":hash(&after)?}}
+            ]
+        });
+        crate::odd::each(vec![record.to_string()], move |raw| {
+            let Ok(rec) = serde_json::from_slice::<Record>(raw) else {
+                return false;
+            };
+            let Ok(found) = candidate(&rec, &mission, &before) else {
+                return false;
+            };
+            assert_eq!(found, after);
+            true
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn odd_changes_survive_the_way_through_git() -> Result<()> {
+        // Not here: Git refuses a backslash after .git, and Git 2.43 loses a
+        // binary file in a folder whose name ends with a space.
+        let names = [
+            "-x",
+            "a b/c",
+            "\"q\"",
+            "tab\t",
+            "line\nend",
+            "\u{202e}.rs",
+            "日本",
+            "a/.gitattributes",
+            ".gitattributes",
+            " b",
+            "b ",
+            "%00",
+            "--- a",
+            "x\\n",
+        ];
+        let lines = [
+            "one",
+            "one\r",
+            "",
+            "* text eol=crlf ident binary",
+            "$Id$",
+            "\\ No newline at end of file",
+            "--- a/x",
+            "+++ b/x",
+            "@@ -1 +1 @@",
+            "diff --git a/x b/x",
+            "GIT binary patch",
+        ]
+        .map(String::from);
+        let mut odd = crate::odd::Odd::new(7);
+        let mut given = 0;
+        while given < crate::odd::MANY {
+            let mut text = || {
+                let lines: Vec<_> = (0..odd.below(150)).map(|_| odd.text(&lines)).collect();
+                given += lines.len();
+                String::from_utf8_lossy(&lines.join(&b'\n')).into_owned()
+            };
+            let before: Map<_> = names
+                .into_iter()
+                .filter(|n| source_path(n))
+                .map(|n| (n.to_owned(), text()))
+                .collect();
+            let after = before.keys().map(|n| (n.clone(), text())).collect();
+            diff(&before, &after)?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn cumulative_diff_tracks_only_the_first_and_last_snapshot() -> Result<()> {
