@@ -363,6 +363,24 @@ test("no tab opens if storage cannot record a poll in progress", async () => {
   assert.match(w.titles.at(-1), /local storage unavailable/);
 });
 
+test("a click that storage cannot save is shown and the next click works", async () => {
+  const w = worker();
+  await w.click();
+  assert.equal(w.badges.at(-1), "ON");
+  const { set } = w.chrome.storage.local;
+  w.chrome.storage.local.set = async () => { throw Error("private"); };
+  await w.click();
+  assert.equal(w.badges.at(-1), "!");
+  assert.match(w.titles.at(-1), /could not be read or saved/);
+  assert.doesNotMatch(w.titles.at(-1), /private/);
+  w.chrome.storage.local.set = set;
+  await w.click();
+  assert.equal(w.badges.at(-1), "OFF");
+  assert.equal(w.timer(), undefined);
+  assert.deepEqual(w.local, { enabled: false });
+  assert.equal(w.sent.length, 1);
+});
+
 test("overlapping alarms coalesce, disabling during a read suppresses delivery", async () => {
   let started, finish;
   const busy = new Promise(resolve => { started = resolve; });
