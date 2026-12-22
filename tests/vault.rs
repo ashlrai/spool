@@ -241,7 +241,7 @@ print(os.environ["SPOOL_VAULT_URL"].split(":")[-1], flush=True)
 #[test]
 fn a_signal_sent_to_spool_alone_is_for_the_program() {
     let dir = tempfile::tempdir().unwrap();
-    let program = "import time\nprint('ready', flush=True)\ntry: time.sleep(10)\nexcept KeyboardInterrupt: raise SystemExit(9)";
+    let program = "import time\ntry: print('ready', flush=True); time.sleep(10)\nexcept KeyboardInterrupt: raise SystemExit(9)";
     let run = ["vault", "run", "--", "python3", "-c", program];
     let (mut child, mut lines) = start(spool(dir.path(), &run));
     assert_eq!(lines.next().as_deref(), Some("ready"));

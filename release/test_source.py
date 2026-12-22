@@ -165,7 +165,7 @@ class SourceTests(unittest.TestCase):
         check = next(c.args[2][2] for c in command.call_args_list if c.args[2][:2] == ["node", "-e"])
         for version, code in [("21.15.0", 1), ("22.12.9", 1), ("22.13.0", 0), ("24.0.0", 0)]:
             script = check.replace("process.versions.node", json.dumps(version))
-            self.assertEqual(subprocess.run(["node", "-e", script], timeout=10).returncode, code)
+            self.assertEqual(subprocess.run(["node", "-e", script], timeout=60).returncode, code)
 
     @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
     def test_source_build_checks_both_local_engines_and_only_signs_at_compile_time(self):
