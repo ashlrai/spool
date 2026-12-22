@@ -21,8 +21,8 @@ export type NativeUsage<S extends 'grok'|GrantSource> = {
 export type Maintenance = {fleet:boolean; tools:string[]; models:boolean; qualify:boolean; integrations:boolean; cleanup?:boolean; news?:boolean; newsReaders?:string[]; keepImprove?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
 export type Grant = {free_slots:number; funded:number; paused:boolean; spend_by:number|null; next_hour:number|null;limiting_windows:string[]; limiting_groups:string[]}
 export type GrantCheck = {binding_sha256:string; checked_at:number; status:'observed'|'inactive'|'unavailable'; interval_seconds:number}
-export type Reading = {kind:string; limit:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
-  unavailable_at?:number|null; grant_check?:GrantCheck|null}
+export type Reading = {kind:string; limit:number; seconds?:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
+  unavailable_at?:number|null; grant_check?:GrantCheck|null; reads?:boolean}
 export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:string[]; peer?:string|null
   kind?:'cli'|'local_api'|'api'|'worker'|'external'; provider?:string|null; tool?:string|null; model?:string|null}
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}

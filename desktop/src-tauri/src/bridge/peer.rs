@@ -130,13 +130,7 @@ fn setup_with(
         "Invalid peer review"
     );
     ensure!(
-        !host.is_empty()
-            && host.len() <= 255
-            && !host.starts_with('-')
-            && !host.eq_ignore_ascii_case("local")
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+        alias(host) && !host.eq_ignore_ascii_case("local"),
         "Choose a configured peer SSH alias"
     );
     // Keep separate reviews for different peers, but never race a check and

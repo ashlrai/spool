@@ -282,14 +282,14 @@ test('editing a hosted computer preserves automatic links and reports a lost upd
   await dialog.getByLabel('Find a member').fill('teammate-10')
   await check('teammate-10').check()
   await button('Review links').click()
-  await expect(dialog).toContainText('claude, teammate-10')
+  await expect(dialog).toContainText('Claude, teammate-10')
   await expect(dialog).not.toContainText(id)
   await expect(button('Save links')).toBeInViewport()
   expect(await dialog.locator('.body').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(3)
   expect(deviceOps).toEqual([])
   service.record=()=>{throw Error('Private worker detail')}
   await button('Save links').click()
-  await expect(dialog.getByRole('alert')).toContainText('Change unconfirmed')
+  await expect(dialog.getByRole('alert')).toContainText('Spool does not know whether this was saved')
   await expect(dialog).not.toContainText('Private worker detail')
   await expect(button('Save links')).toBeDisabled()
   expect(deviceOps).toEqual([{op:'busDevice',poolSha256:report.pool_sha256,head:report.head,
@@ -311,7 +311,7 @@ test('new network activity invalidates a device review, and pausing disables all
   await expect(button('Save links')).toBeEnabled()
   report.head++
   await page.clock.fastForward(6000)
-  await expect(dialog.getByRole('alert')).toContainText('Network activity changed')
+  await expect(dialog.getByRole('alert')).toContainText('Something changed meanwhile')
   await expect(button('Save links')).toBeDisabled()
   await button('Cancel').click()
   expect(deviceOps).toEqual([])

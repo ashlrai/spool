@@ -21,7 +21,7 @@ def end_time(label, zone, now, *, pacific=False):
     """Resolve a yearless, minute-granularity promotional deadline."""
     require(isinstance(label, str) and 8 <= len(label) <= 40)
     parts = re.fullmatch(
-        r"([A-Z][a-z]{2} [1-9][0-9]?), ([0-9]{1,2})(:[0-9]{2})? ([AP]M) ([A-Z]{2,6})", label
+        r"([A-Z][a-z]{2} [1-9][0-9]?), ([0-9]{1,2})(:[0-9]{2})? ([AP]M) (\S+)", label
     )
     require(parts)
     day, hour, minutes, am_pm, tz = parts.groups()
@@ -39,7 +39,7 @@ def end_time(label, zone, now, *, pacific=False):
             )
         except ValueError:
             continue
-        if not pacific and local.replace(tzinfo=zone).tzname() != tz:
+        if not pacific and tz not in METER["zone_names"](local, zone):
             continue
         try:
             end = METER["timestamp"](local, zone)

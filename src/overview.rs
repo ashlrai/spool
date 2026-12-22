@@ -255,6 +255,10 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
         "updates":upkeep::tools::waiting(state, pool),
     });
+    for (id, row) in snapshot["windows"].as_object_mut().into_iter().flatten() {
+        // Whether Spool reads it, or waits until another program does.
+        row["reads"] = json!(meter::collected(pool, id));
+    }
     snapshot["queue"] = queue;
     if !opts.jobs {
         show::trim(&mut snapshot);

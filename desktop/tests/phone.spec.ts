@@ -62,7 +62,7 @@ function everyPlan(root:string,cli:(...args:string[])=>unknown){
   const worker=(group:string,more={})=>({...pool.resources.local,group,...more})
   const plan=(limit:number,windows:string[]=[])=>({billing:'subscription',limit,slots:1,windows})
   const save=()=>writeFileSync(file,JSON.stringify(pool))
-  pool.windows['google-week'].max_age_seconds=1
+  pool.windows['google-week'].max_age_seconds=2
   save()
   cli('status','--refresh','--all-in')
   pool.windows['glm-week']=pool.windows['openai-plan-of-the-whole-team-week']=pool.windows['claude-week']
@@ -524,6 +524,7 @@ seen = int(setup["cursor"] or 0)
 while True:
     rows = (home / "in").read_text().splitlines() if (home / "in").exists() else []
     for n, text in enumerate(rows[seen:], seen + 1):
+        if text == "break": say(event="trouble", state="bad_secret"); os._exit(0)
         say(event="message", cursor=str(n), id=str(n), sender="7", chat="70", at=int(time.time()), text=text)
     seen = max(seen, len(rows)); time.sleep(0.05)
 `)
@@ -564,6 +565,9 @@ exec "${real}" "$@"
     expect(await page.content()).not.toContain('123456789:right')
     expect(readFileSync(join(native.root,'.spool','remote.json'),'utf8')).not.toContain('123456789:right')
 
+    // A linked chat that broke says so, and what helps.
+    say('break')
+    await soon(page,expect=>expect(sheet.getByRole('status')).toHaveText('Telegram does not work nowThe token or password was not accepted. Disconnect it, then connect it again.'))
     await sheet.getByRole('button',{name:'Disconnect Telegram'}).click()
     await expect(sheet.getByRole('button',{name:/Telegram/})).toContainText('The easiest to set up')
     expect(existsSync(join(native.root,'.spool','chat','telegram.json'))).toBe(false)

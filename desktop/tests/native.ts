@@ -67,8 +67,6 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
   }
   return {
     root,load,invoke,trust,
-    // Access cannot change while the app still reads something.
-    idle:()=>expect.poll(()=>pending.size).toBe(0),
     cli:(...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,env,encoding:'utf8'})),
     input:(body:unknown,...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,env,input:JSON.stringify(body),encoding:'utf8'})),
     async close(){child.stdin.end();await closed},

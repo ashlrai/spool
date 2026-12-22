@@ -1,8 +1,9 @@
 //! Local assertions of access only. No measurement, remote command, worker
 //! provisioning, service lookup or SSH connection is available on this path.
 use crate::{
+    engine::digest,
     requests::DeviceLink,
-    session::{identifier, names},
+    session::{alias, identifier, names},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -13,14 +14,7 @@ pub(super) fn record(
     link: DeviceLink,
     call: impl Fn(&[&str]) -> Result<Value>,
 ) -> Result<Value> {
-    ensure!(
-        head > 0
-            && pool.len() == 64
-            && pool
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-        "Invalid activity snapshot"
-    );
+    ensure!(head > 0 && digest(pool), "Invalid activity snapshot");
     let status = call(&["bus", "--expect-pool", pool, "status"])?;
     ensure!(
         status["pool_sha256"] == pool && status["enabled"] == true && status["head"] == head,
@@ -57,15 +51,7 @@ pub(super) fn record(
     match &link {
         DeviceLink::Connected { host, agents } => {
             // The engine also requires local or an enabled SSH alias in this pool.
-            ensure!(
-                !host.is_empty()
-                    && host.len() <= 255
-                    && !host.starts_with('-')
-                    && host
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
-                "Invalid host"
-            );
+            ensure!(alias(host), "Invalid host");
             list = members(agents)?;
             args.extend(["device", "--host", host.as_str(), "--agent", &list]);
         }

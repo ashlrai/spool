@@ -4,10 +4,7 @@ use super::*;
 
 fn selected(pool: &str, agent: &str) -> Result<()> {
     ensure!(
-        pool.len() == 64
-            && pool
-                .bytes()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        digest(pool)
             && agent.len() <= 64
             && agent
                 .as_bytes()

@@ -7,15 +7,20 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 #[derive(Clone)]
 pub struct Engine(pub PathBuf);
 
-pub(crate) fn digest(s: &str) -> bool {
-    s.len() == 64
+pub(crate) fn hex(s: &str, length: usize) -> bool {
+    s.len() == length
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+pub(crate) fn digest(s: &str) -> bool {
+    hex(s, 64)
 }
 
 pub(crate) mod slack {
@@ -93,6 +98,22 @@ fn command(executable: &Path, args: &[&str], pinned: bool) -> Command {
     cmd
 }
 
+/// A Mac makes a pipe and hides it from other programs in two steps. A program
+/// that starts in between holds that pipe too, and whoever reads it then waits
+/// for both: the window for the end of a shift. So starting takes turns.
+fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+fn start(cmd: &mut Command, input: Stdio) -> Result<Child> {
+    let _turn = turn();
+    cmd.stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Could not start the bundled engine")
+}
+
 // Discard excess bytes while draining the pipe to EOF. Closing a full
 // pipe early could interrupt a worker after its dispatch was charged.
 fn capture(mut pipe: impl Read, limit: usize) -> io::Result<Option<Vec<u8>>> {
@@ -135,12 +156,7 @@ impl Engine {
     /// A long-running engine that ends when its input closes.
     pub fn attach(&self, pool: &Path, args: &[String]) -> Result<Child> {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.prepare(Some(pool), &args, false)?
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Could not start the bundled engine")
+        start(&mut self.prepare(Some(pool), &args, false)?, Stdio::piped())
     }
 
     fn prepare(&self, pool: Option<&Path>, args: &[&str], bare: bool) -> Result<Command> {
@@ -196,16 +212,8 @@ impl Engine {
             data.as_ref().is_none_or(|s| s.len() <= 65_536),
             "Shorten the message or clear the conversation context"
         );
-        let mut child = cmd
-            .stdin(if data.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Could not start the bundled engine")?;
+        let stdin = data.as_ref().map_or_else(Stdio::null, |_| Stdio::piped());
+        let mut child = start(&mut cmd, stdin)?;
         // Read and write simultaneously. Always reap the child, even if the
         // engine rejects input early. Never infer failed dispatch from a pipe.
         let stdin = child
@@ -314,6 +322,21 @@ mod tests {
                 assert!(removed(&invalid, true));
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_quick_question_and_the_phone_server_never_start_at_the_same_moment() {
+        let (done, all) = std::sync::mpsc::channel();
+        let (quick, server) = (Engine("/bin/echo".into()), done.clone());
+        let slow = quick.clone();
+        let turn = turn();
+        std::thread::spawn(move || done.send(quick.bytes(None, &["{}"], None).is_ok()));
+        std::thread::spawn(move || server.send(slow.attach(Path::new("/pool.json"), &[]).is_ok()));
+        let early = all.recv_timeout(std::time::Duration::from_millis(100));
+        assert!(early.is_err());
+        drop(turn);
+        assert_eq!(all.iter().collect::<Vec<_>>(), [true, true]);
     }
 
     #[test]

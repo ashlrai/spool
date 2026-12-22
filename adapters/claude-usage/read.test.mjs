@@ -263,6 +263,19 @@ test("reject mixed sessions, tools, credit fallback and any model execution", as
   }
 });
 
+test("a client that never answers is late, which is no bad report", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const state = {};
+  const silent = new Promise(() => {});
+  const reading = collect(mock(silent, events(), state), {}, {});
+  t.mock.timers.tick(30000);
+  await assert.rejects(reading, { exitCode: 75 });
+  assert.deepEqual(state, { closed: true });
+  const data = events();
+  data[1].usage_report.rate_limits.extra_usage.is_enabled = true;
+  await assert.rejects(collect(mock([builtin], data, {}), {}, {}), (e) => !("exitCode" in e));
+});
+
 test("an unexpected session window blocks the weekly profile, dual requires both", () => {
   assert.deepEqual(Object.keys(observation(report(), {}, 1).windows), ["claude-week"]);
   const two = report([week, short]);
@@ -325,6 +338,19 @@ test("accept absolute resets only, truncating fractions before the freshness che
   ]) {
     assert.throws(() => weeklyReading({ resets_at }, now), resets_at);
   }
+});
+
+test("a limit nobody has used yet has no reset, and still gives work", () => {
+  const unused = { percent: 0, resets_at: null };
+  const limits = [{ ...week, ...unused }, { ...short, ...unused }];
+  const full = { remaining_bps: 10000, reset_at: 1300 };
+  assert.deepEqual(observation(report(limits), { dual: true }, 1000).windows,
+    { "claude-week": full, "claude-short": full });
+  // Without a reset, any use is unclear.
+  for (const percent of [0.1, 100, null, undefined]) {
+    assert.throws(() => weeklyReading({ percent, resets_at: null }, 1000));
+  }
+  assert.throws(() => weeklyReading({ percent: 0, resets_at: undefined }, 1000));
 });
 
 test("reject missing, duplicate, malformed, stale and unmapped readings", () => {

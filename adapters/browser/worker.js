@@ -72,7 +72,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   const origins = [new URL(url).origin + "/*"];
   if (!await chrome.permissions.contains({ origins }) || generation !== ticket) return null;
   const tab = await chrome.tabs.create({ url, active: false });
-  lease.open = true;
+  lease.id = tab.id;
   const state = { id: tab.id, windowId: tab.windowId, source, url };
   owned.set(tab.id, state);
   try {
@@ -86,9 +86,12 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       if (!state.loaded) continue;
       const target = documentId ? { tabId: tab.id, documentIds: [documentId] } :
         { tabId: tab.id, frameIds: [0] };
+      // A busy computer can need seconds for a look. Date it from before, so
+      // that a reset in between cannot move old usage into the next window.
+      const observed_at = Math.floor(Date.now() / 1000);
       const result = await bounded(chrome.scripting.executeScript({
         target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
-      }), 2500);
+      }), deadline - Date.now());
       if (ticket !== generation || !await current(state) || !state.loaded) return null;
       const entry = result[0];
       if (result.length !== 1 || entry?.frameId !== 0 || typeof entry.documentId !== "string" || !entry.documentId ||
@@ -111,7 +114,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       const snapshot = JSON.stringify(offer ? {rows, offer} : rows);
       if (new TextEncoder().encode(snapshot).length > 8192) return null;
       if (previous === snapshot && Date.now() < deadline) {
-        return { rows, offer, observed_at: Math.floor(Date.now() / 1000) };
+        return { rows, offer, observed_at };
       }
       previous = snapshot;
     }
@@ -121,7 +124,6 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       // Recheck at the last possible point. A changed tab also voids the sample.
       if (!await current(state) || owned.get(tab.id) !== state) throw new Error();
       await chrome.tabs.remove(tab.id);
-      lease.open = false;
     } finally {
       owned.delete(tab.id);
     }
@@ -131,14 +133,17 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
 async function sample(profile, ticket) {
   // Store a boolean before opening. If Chrome kills this worker, or ownership
   // changes, a later alarm cannot accumulate unattended tabs for this source.
+  // Session storage ends with Chrome, so quitting during a read pauses nothing.
   const key = marker(profile.source);
-  if ((await chrome.storage.local.get(key))[key]) return paused;
+  if ((await chrome.storage.session.get(key))[key]) return paused;
   if (generation !== ticket) return "off";
-  await chrome.storage.local.set({ [key]: true });
-  const lease = { open: false };
+  await chrome.storage.session.set({ [key]: true });
+  const lease = {};
   const reading = await capture(profile, ticket, lease).catch(() => null);
+  // The tab may also be gone because the person closed it or its window.
+  const open = lease.id !== undefined && await chrome.tabs.get(lease.id).then(() => true, () => false);
   if (generation !== ticket) return "off";
-  if (!lease.open) await chrome.storage.local.remove(key);
+  if (!open) await chrome.storage.session.remove(key);
   if (generation !== ticket) return "off";
   const payload = {
     version: 1, source: profile.source,
@@ -148,11 +153,11 @@ async function sample(profile, ticket) {
   if (reading?.offer && profile.offers && profile.source === "claude") payload.offer = reading.offer;
   try {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 10000);
-    if (lease.open) return paused;
+    if (open) return paused;
     if (!reading) return "dashboard unavailable";
     return reply?.ok === true ? "accepted" : "reading rejected";
   } catch {
-    return lease.open ? paused + " Native host unavailable." : "native host unavailable";
+    return open ? paused + " Native host unavailable." : "native host unavailable";
   }
 }
 
@@ -179,15 +184,16 @@ async function poll(ticket) {
 }
 
 function configure(toggle) {
-  // Stop invalidates in-flight reads synchronously, before touching storage.
-  const ticket = ++generation;
+  // A click invalidates in-flight reads synchronously, before touching storage.
+  // A start or update of Chrome joins the read that an overdue alarm began.
+  const ticket = toggle ? ++generation : generation;
   settings = settings.then(async () => {
     const stored = await chrome.storage.local.get("enabled");
     const enabled = toggle ? stored.enabled !== true : stored.enabled === true;
     if (!enabled) await chrome.alarms.clear(alarmName);
     if (toggle) {
       await chrome.storage.local.set({ enabled });
-      await chrome.storage.local.remove(SPOOL.profiles.map(p => marker(p.source)));
+      await chrome.storage.session.remove(SPOOL.profiles.map(p => marker(p.source)));
     }
     if (enabled) await chrome.alarms.create(alarmName, { periodInMinutes: SPOOL.interval });
     if (ticket === generation) await display(enabled);

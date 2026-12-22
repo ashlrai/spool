@@ -54,31 +54,33 @@ export function until(at:number|null,now:number){return at==null?'—':at<=now?'
 export function readingValid(r:Reading,now:number){
   return !r.error&&!r.expired&&[r.valid_until,r.reset_at,r.expires_at].every(t=>t==null || t>now)
 }
-export function usedPercent(r:Reading,now:number):number|null{
-  if(!readingValid(r,now))return null
+/** What was used when it was last read, however long ago. A credit that has ended says nothing. */
+export function lastUsed(r:Reading,now:number):number|null{
+  if(r.expires_at!=null&&r.expires_at<=now)return null
   if(r.observed_remaining_bps!=null)return (10000-r.observed_remaining_bps)/100
-  if(r.kind!=='observed' && r.used!=null && r.limit>0)return Math.min(100,r.used*100/r.limit)
-  return null
+  return r.kind!=='observed'&&r.used!=null&&r.limit>0?Math.min(100,r.used*100/r.limit):null
 }
+export const usedPercent=(r:Reading,now:number)=>readingValid(r,now)?lastUsed(r,now):null
 export function percent(value:number|null){
   if(value===null)return '—'
   if(value>0 && value<0.01)return '<0.01%'
   if(value<100 && value>99.99)return '>99.99%'
   return value.toLocaleString('en-US',{maximumFractionDigits:2})+'%'
 }
-export function readingNote(r:Reading,now:number){
-  if(r.error)return r.error.replace(/ for [\w-]+$/,'').replace(/_/g,' ')
-  if(r.expired)return 'Expired'
-  if(!readingValid(r,now))return 'Refresh needed'
-  if(r.remaining===0)return 'No units left'
-  return r.observed_at?elapsed(r.observed_at,now):'Local ledger'
-}
+/** What is left, for a glance. The exact number stands in the details. */
+export function about(left:number){return left>0&&left<.1?'<0.1%':Number(left.toFixed(left<10?1:0))+'%'}
 export function sortedWindows(s:Snapshot,now:number){
   return Object.entries(s.windows).sort(([a,x],[b,y])=>Number(usedPercent(x,now)===null)-Number(usedPercent(y,now)===null)||
     (x.reset_at??x.expires_at??Infinity)-(y.reset_at??y.expires_at??Infinity)||a.localeCompare(b))
 }
 export function currentJobs(s:Snapshot){
   return s.queue.jobs.filter(j=>j.pool_sha256===s.pool_sha256)
+}
+/** The jobs an agent works on. An open call names its agents. Between calls, while checks run,
+ * a job still belongs to its last writer, or to the one its route starts with. */
+export function jobsOf(s:Snapshot,id:string){
+  return currentJobs(s).filter(j=>j.status==='running'&&(j.calling?j.calling.workers.includes(id):
+    j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id)))
 }
 export function recent(rows:Job[]){return [...rows].sort((a,b)=>b.updated_at-a.updated_at||b.submitted_ns-a.submitted_ns)}
 /** Jobs in these states go on by themselves while the queue runs. */
@@ -149,34 +151,41 @@ export function targetReady(s:Snapshot,w:Worker){
     o?.state==='available'&&o.evidence==='worker_ready'&&
     o.checked_at<=s.as_of&&s.as_of<=now&&now-o.checked_at<30
 }
+/** What keeps a worker from new calls, in the words of the engine. What was used up stays so
+    until it starts over, also when nothing could read it since. */
+export function blockedBy(s:Snapshot,w:Worker){
+  const spent=/^(?:stale observation|collector unavailable) for/.test(w.blocked??'')&&
+    w.windows.find(id=>s.windows[id]?.observed_remaining_bps===0&&!s.windows[id].expired)
+  return spent?'quota exhausted in window '+spent:w.blocked??''
+}
 export function workerState(s:Snapshot,id:string,w:Worker){
-  // An open call names its agents. Between calls, while checks run, the job
-  // still belongs to its last writer, or to the one its route starts with.
-  const active=currentJobs(s).find(j=>j.status==='running'&&(j.calling?j.calling.workers.includes(id):
-    j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id)))
-  if(active)return 'Working'
+  if(jobsOf(s,id).length)return 'Working'
   if(w.off)return 'Off'
-  const why=w.blocked??''
-  if(why.includes('requires --allow'))return 'Needs All-in'
+  const why=blockedBy(s,w)
+  // All-in never covers an API that is paid for each call.
+  if(why.includes('requires --allow'))return why.endsWith(' api')?'Not allowed':'Needs all-in'
   if(w.signed_out||w.observation?.evidence==='signed_out'||why.includes('(signed_out)'))return 'Needs sign-in'
   if(why.includes('no free slots'))return 'Busy'
   if(/^(?:quota exhausted|expired|group .* paused until)/.test(why))return 'Limited'
   if(w.observation?.state==='unavailable')return 'Offline'
   if(w.observation?.state==='unknown')return 'Unknown'
-  if(why)return /^(?:missing|stale) observation|^collector/.test(why)?'No reading':'Blocked'
+  const late=/^(?:missing|stale) observation for (\S+)/.exec(why)
+  // With all-in, a shift reads what it needs before it starts an agent.
+  if(late)return s.all_in&&s.windows[late[1]]?.reads?'Not checked':'No reading'
+  if(why&&!why.includes('requires --live'))return why.startsWith('collector')?'No reading':'Blocked'
   if(w.target&&!targetReady(s,w))return 'Unverified'
   return 'Ready'
 }
 /** When a limited worker can go on, if anything says so. */
 export function limitedUntil(s:Snapshot,w:Worker){
-  const id=/window (\S+)$/.exec(w.blocked??'')?.[1]
+  const id=/window (\S+)$/.exec(blockedBy(s,w))?.[1]
   return s.groups[w.group]?.paused_until??(id?s.windows[id]?.reset_at:null)??null
 }
 /** What the state of an agent, a key or a computer comes down to, best first. */
-export const modes={working:'Working',ready:'Ready',busy:'Busy',limited:'Limited',signin:'Needs sign-in',look:'Needs a look',idle:'Not in use',off:'Off'} as const
+export const modes={working:'Working',ready:'Ready',busy:'Busy',unread:'Not checked',limited:'Limited',signin:'Needs sign-in',look:'Needs a look',idle:'Not in use',off:'Off'} as const
 export type Mode=keyof typeof modes
-export const tones:Record<Mode,string>={working:'blue',ready:'good',busy:'dim',limited:'warn',signin:'warn',look:'warn',idle:'dim',off:'dim'}
-const states:Record<string,Mode>={Working:'working',Busy:'busy',Ready:'ready',Limited:'limited','Needs sign-in':'signin',Configured:'idle','Needs All-in':'off',Disabled:'off',Off:'off'}
+export const tones:Record<Mode,string>={working:'blue',ready:'good',busy:'dim',unread:'dim',limited:'warn',signin:'warn',look:'warn',idle:'dim',off:'dim'}
+const states:Record<string,Mode>={Working:'working',Busy:'busy',Ready:'ready','Not checked':'unread',Limited:'limited','Needs sign-in':'signin',Configured:'idle','Needs all-in':'off','Not allowed':'off',Disabled:'off',Off:'off'}
 export const modeOf=(state:string):Mode=>states[state]??'look'
 export const agentColor=(state:string)=>tones[modeOf(state)]
 /** What only a person can settle: jobs to review and tools to sign in to. A job

@@ -42,7 +42,6 @@ export function useSpool(){
   const [now,setNow]=useState(seconds)
   const [working,setWorking]=useState(false)
   const [refreshing,setRefreshing]=useState(false)
-  const [refreshAt,setRefreshAt]=useState<number|null>(null)
   const [chosen,setChosen]=useState<string[]|null>(null)
   const [pending,setPending]=useState<{id:string;message:string}|null>(null)
   const [sending,setSending]=useState(false)
@@ -82,7 +81,7 @@ export function useSpool(){
     setSession(ws)
     setError('');setReadError('');setNotice('')
     setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(null)
-    setRefreshAt(null);lastLive.current=0
+    lastLive.current=0
     if(reset)navigate('overview')
     try {
       const list=JSON.parse(localStorage.getItem('route:'+ws.token)??'null')
@@ -118,7 +117,6 @@ export function useSpool(){
       if(generation!==epoch.current)return
       setSnapshot(prev=>prev&&prev.as_of>result.as_of?prev:retainProbes(result,prev))
       setReadError('');setNow(seconds())
-      if(refresh)setRefreshAt(result.as_of)
     }catch(e){
       if(generation===epoch.current){
         if(!refresh)setReadError(errorText(e))
@@ -250,7 +248,7 @@ export function useSpool(){
     catch{report('Clipboard access unavailable. Select the text and copy it manually.');return false}
   }
   return {session,loading,catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
-    sheet,open,close,refreshing,working,pendingOp,refreshAt,leaders,pending,sending,query,setQuery,navigate,
+    sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
     call,report,tell,pull,pullHistory,perform,requireTrust,choose,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy}
 }
 export type App=ReturnType<typeof useSpool>

@@ -221,46 +221,40 @@ pub(super) fn run(
         thread::Builder::new().spawn_scoped(scope, move || {
             let _ = writer.send(write_input(stdin, input).map(|()| None));
         })?;
-        let mut status = None;
         let mut output = None;
-        loop {
-            let remaining = timeout.saturating_sub(start.elapsed());
-            ensure!(!remaining.is_zero(), "command timed out");
-            if status.is_none() {
-                status = group.child.try_wait().context("observe command status")?;
-                if status.is_some() {
-                    // Stop descendants even when they inherited a pipe and the
-                    // leader succeeded. Drain any buffered bytes after closing.
-                    drop(group.job.take());
-                }
+        let status = loop {
+            let status = group.child.try_wait().context("observe command status")?;
+            if let Some(status) = status {
+                break status;
             }
-            let delay = remaining.min(Duration::from_millis(10));
+            // Spool itself may have been paused past the limit. A command that
+            // finished meanwhile has a result, so only a running one is too late.
+            ensure!(start.elapsed() < timeout, "command timed out");
+            let delay = Duration::from_millis(10);
             match results.recv_timeout(delay) {
-                Ok(result) => {
-                    if let Some(data) = result? {
-                        output = Some(data);
-                    }
-                }
+                Ok(result) => output = result?.or(output),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    if let Some(status) = status {
-                        return Ok(Output {
-                            success: status.success(),
-                            code: status.code(),
-                            stdout: output.context("missing command output")?,
-                        });
-                    }
-                    thread::sleep(delay);
-                }
+                Err(RecvTimeoutError::Disconnected) => thread::sleep(delay),
             }
+        };
+        // Stop descendants even when they inherited a pipe and the leader
+        // succeeded. Drain any buffered bytes after closing.
+        drop(group.job.take());
+        for result in results {
+            output = result?.or(output);
         }
+        Ok(Output {
+            success: status.success(),
+            code: status.code(),
+            stdout: output.context("missing command output")?,
+        })
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::{PYTHON, invoke};
+    use crate::transport::{PYTHON, command, invoke};
 
     fn python(program: &str, input: &[u8], timeout: u64, limit: usize) -> Result<Output> {
         let dir = tempfile::tempdir()?;
@@ -339,6 +333,23 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(error.to_string(), "command output exceeds limit");
+    }
+
+    #[test]
+    fn a_command_that_finished_while_spool_was_paused_keeps_its_result() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let program = "print('ok', end='', flush=True); open('done', 'w')";
+        let argv = [PYTHON, "-I", "-S", "-c", program].map(String::from);
+        let command = command(&argv, dir.path(), &[])?;
+        let result = run(command, b"", 1, 2, |_| {
+            while !dir.path().join("done").exists() {
+                thread::sleep(Duration::from_millis(10));
+            }
+            thread::sleep(Duration::from_secs(1));
+        })?;
+        assert!(result.success);
+        assert_eq!(result.stdout, b"ok");
+        Ok(())
     }
 
     #[test]

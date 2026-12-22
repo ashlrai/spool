@@ -8,13 +8,10 @@
   font-variant-numeric:tabular-nums;
 }
 .computeView .intro {flex-wrap:wrap}
-.computeActions,.computeInspect,.computeFacts,.computeWorkers,.computeWarning {display:flex;align-items:center}
-.computeActions {gap:16px;flex-wrap:wrap}
-.computeActions .link {color:var(--soft)}
-.computeActions .link:hover {color:var(--brand)}
-.computeFleet {border:1px solid var(--rule);border-radius:12px;overflow:auto;max-height:275px;flex-shrink:0}
+.computeInspect,.computeFacts,.computeWarning {display:flex;align-items:center}
+.computeFleet {border:1px solid var(--rule);border-radius:12px;overflow:hidden}
 .computeGrid {display:grid;grid-template-columns:var(--compute-cols);align-items:center;gap:14px;padding:0 16px}
-.computeHeading {position:sticky;top:0;background:var(--float);height:33px;color:var(--soft);font-weight:510;font-size:11.5px;z-index:1}
+.computeHeading {background:var(--float);height:33px;color:var(--soft);font-weight:510;font-size:11.5px}
 .computeMachine {width:100%;min-height:59px;border-top:1px solid var(--rule);text-align:left;border-radius:0;font-size:12.5px}
 .computeMachine:hover {background:var(--float)}
 .computeMachine[aria-pressed=true] {background:var(--haze);box-shadow:inset 3px 0 var(--brand)}
@@ -71,12 +68,6 @@
 .computeFacts {border-top:1px solid var(--rule);margin-top:12px;padding:10px 0;flex-wrap:wrap;gap:6px 22px;font-size:11.5px;color:var(--soft)}
 .computeFacts b {padding-left:4px;font-weight:530}
 .computeNarrow {display:none}
-.computeWorkers {gap:7px;flex-wrap:wrap}
-.computeWorkers button:not(.link) {padding:6px 10px;gap:10px;max-width:100%;border:1px solid var(--rule);border-radius:8px;
-  background:var(--paper);color:var(--ink);font-size:12px;font-weight:510}
-.computeWorkers .inlineName span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.computeWorkers button:not(.link):hover {background:var(--float);border-color:var(--edge)}
-.computeWorkers .link {margin-left:4px}
 .storagePanel .sectionHead {margin-bottom:6px}
 .storagePanel .computeWarning {margin-top:10px}
 .storageMachines {border:1px solid var(--rule);border-radius:12px;margin-top:12px;overflow:hidden;font-size:12.5px}
@@ -104,7 +95,6 @@
   .computePlot {grid-template-columns:var(--compute-label) minmax(0,1fr);padding-right:5px}
   .computeAxis {margin-right:5px}
   .computeNarrow {display:inline}
-  .computeFleet {max-height:308px}
   .computeHeading {display:none}
   .computeMachine {min-height:81px;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:10px 13px}
   .computeMachine:first-of-type {border-top:0}
@@ -117,14 +107,12 @@
   .computeValue:nth-child(4)::before {content:"Swap used"}
   .computeValue:nth-child(5)::before {content:"Disk free"}
   .computeLabels strong {font-size:17px}
-  .computeActions {flex-direction:row-reverse;gap:12px}
 }
 @container(max-width:420px) {
   .computeMachine {grid-template-columns:repeat(2,minmax(0,1fr))}
   .computeIdentity {grid-column:1}
   .computeHealth {grid-column:2}
   .computeView {--compute-label:92px;--compute-gap:9px}
-  .computeActions {justify-content:flex-end}
   .computeHistory {padding:0 10px}
   .computeInspect {gap:6px;font-size:11px}
   .computeLabels small {white-space:normal;line-height:1.25}

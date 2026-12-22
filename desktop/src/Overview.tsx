@@ -1,11 +1,11 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
-import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronRight, ClipboardCheck, FileCode2, FileDiff, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, count, currentJobs, elapsed, formatNum, jobName, jobWaits, meterName, needsYou, percent, pretty, readingNote, recent, sortedWindows, time, toReview, until, usedPercent, views, waitingJobs, waits, workerName } from './model'
+import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronRight, ClipboardCheck, FileCode2, FileDiff, Gauge, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
+import { absolute, count, currentJobs, elapsed, formatNum, jobName, jobWaits, needsYou, recent, time, toReview, views, waitingJobs, waits, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
-import { inventory, tally } from './inventory'
-import { Empty, MetricBar, SearchBox, Status, useMore, WorkerLabel, WorkerNames, ResourceName } from './ui'
+import { inventory, ownLimit, tally } from './inventory'
+import { Empty, MetricBar, SearchBox, Status, useMore, WorkerLabel, WorkerMark, WorkerNames } from './ui'
 import { FleetMap } from './Topology'
 import { SpoolRack } from './Spools'
 import { WorkingNow } from './Live'
@@ -45,7 +45,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
       {agents.length?<FleetMap s={s} onPick={pick} onQueue={queue}/>:<Empty title="No agent is turned on" body="Connect an account, or turn one on in Resources.">
         <button className="btn" onClick={()=>app.open({type:'factory'})}>Connect an account</button></Empty>}</section>,
     allowances:<section><div className="sectionHead"><h2>Resource pool</h2><More page="usage" app={app}/></div>
-      <SpoolRack s={s} now={app.now} fallback={<Meters app={app} compact/>}/></section>,
+      <SpoolRack s={s} now={app.now}/></section>,
     work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div>
       {/* What an agent has right now stands above, under Working now. */}
       <JobList app={app} jobs={recent(currentJobs(s)).filter(j=>!busy||!j.calling).slice(0,5)}/></section>,
@@ -141,56 +141,36 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
   </div>
 }
 
-function Meters({app,compact=false}:{app:App;compact?:boolean}){
-  const s=app.snapshot!
-  const rows=sortedWindows(s,app.now)
-  if(!rows.length){
-    const groups=Object.entries(s.groups).filter(([id])=>Object.values(s.workers).some(w=>w.group===id))
-    if(!groups.length)return <Empty title="No usage sources yet" body="Select a tracked provider or local model in a new factory."/ >
-    return <div className="tableWrap"><table>
-      <thead><tr><th>Group</th><th>Billing</th><th>Active slots</th><th>Used units</th><th>Local limit</th></tr></thead>
-      <tbody>{groups.map(([id,g])=><tr key={id}><td><ResourceName id={id}><b>{id}</b></ResourceName></td><td>{pretty(g.billing)}</td><td>{g.active} / {g.slots}</td><td>{formatNum(g.used)}</td><td>{formatNum(g.limit)}</td></tr>)}</tbody>
-    </table></div>
-  }
-  const short=rows.filter(([id,r])=>r.observed_at!==null||Object.values(s.workers).some(w=>w.windows.includes(id)))
-  const shown=compact?(short.length?short:rows).slice(0,6):rows
-  return <div className="tableWrap"><table className="meters"><thead>
-    <tr><th>Allowance</th><th>Used</th>{!compact&&<th>Units left</th>}<th>Resets in</th><th>Reading</th></tr>
-    </thead><tbody>{shown.map(([id,r])=>{
-      const used=usedPercent(r,app.now)
-      const end=r.reset_at??r.expires_at
-      return <tr key={id}>
-        <td title={id}><ResourceName id={id}><b>{meterName(id)}</b></ResourceName></td>
-        <td><div className="barCell"><MetricBar value={used} spent/><b className="number">{percent(used)}</b></div></td>
-        {!compact&&<td className="number">{used==null?'—':formatNum(r.remaining)}</td>}
-        <td title={absolute(end)}>{until(end,app.now)}</td>
-        <td className={r.error||used==null?'dim':r.remaining===0?'warn':'secondary'} title={r.error||absolute(r.observed_at)}>{readingNote(r,app.now)}</td>
-      </tr>
-    })}</tbody></table></div>
-}
-
 export function Usage({app,children,show=true,showRefresh=true}:{app:App;children?:React.ReactNode;show?:boolean;showRefresh?:boolean}){
-  const s=app.snapshot!
-  const mix=Object.entries(s.mix.calls)
-  const workers=Object.entries(s.workers)
+  const s=app.snapshot!,mix=Object.entries(s.mix.calls),most=Math.max(...mix.map(x=>x[1]))
+  const windows=Object.values(s.windows),read=Math.max(0,...windows.map(r=>r.observed_at??0))
+  const own=Object.entries(s.groups).flatMap(([id,g])=>{
+    const limit=ownLimit(g),workers=Object.keys(s.workers).filter(w=>s.workers[w].group===id)
+    return limit&&workers.length?[{id,workers,names:workers.map(workerName),...limit}]:[]
+  }).sort((a,b)=>a.share-b.share)
   return <div className="view">
     <div className="intro"><div><h1>Usage</h1>
-      <p>{app.refreshAt?'Last live check '+elapsed(app.refreshAt,app.now):'Local snapshot · '+elapsed(s.as_of,app.now)}</p></div>
-      {showRefresh&&<button className="btn" disabled={app.refreshing} onClick={()=>app.pull(true)}><RefreshCw size={15} className={app.refreshing?'spin':''}/>{app.refreshing?'Checking…':'Check usage'}</button>}</div>
+      {windows.length>0&&<p>{read?'Read '+elapsed(read,app.now).toLowerCase()+'.':'Nothing was read yet.'} {!app.session?.access.autoRefresh&&
+        <button className="link" onClick={()=>app.open({type:'access'})}>Keep readings current</button>}</p>}</div>
+      {/* Keeps its room, so the tabs below stay where they are. */}
+      {windows.length>0&&<button className="btn" style={showRefresh?undefined:{visibility:'hidden'}} disabled={app.refreshing} onClick={()=>app.pull(true)}><RefreshCw size={15} className={app.refreshing?'spin':''}/>{app.refreshing?'Checking…':'Check usage'}</button>}</div>
     {children}
+    {show&&!windows.length&&!own.length&&<Empty icon={Gauge} title="No allowance to watch" body="The limits of a plan or a credit show up here once an agent uses it.">
+      <button className="btn" onClick={()=>app.open({type:'factory'})}>Connect an account</button></Empty>}
     {show&&<>
-    <section><div className="sectionHead"><h2>Allowances</h2><button className="link" onClick={()=>app.open({type:'access'})}>Meter settings <ArrowRight size={14}/></button></div>
-      <SpoolRack s={s} now={app.now}/><Meters app={app}/><p className="caption">Provider percentages measure usage. Units are local spending limits, including reservations. A dash means there’s no current reading.</p></section>
-    <section><div className="sectionHead"><h2>Next hour</h2><span className="secondary">Shared limits counted once</span></div>
-      {mix.length?<div className="mixList">{mix.map(([id,n])=><div key={id}>
-        <WorkerLabel id={id}/><MetricBar value={n*100/Math.max(...mix.map(x=>x[1]))}/><b>{rangeCount(n,'call')}</b>
-      </div>)}</div>:<Empty title="No hourly target" body="Spool needs an eligible worker with a fresh, expiring allowance to estimate a target."/>}
-      <p className="caption">Targets pace the available units toward reset. A provider can consume a different amount with each call.</p></section>
-    <section><div className="sectionHead"><h2>Worker limits</h2><span className="secondary">Slots and funding can overlap</span></div>
-      <div className="tableWrap"><table><thead><tr><th>Worker</th><th>Group</th><th>Funded calls</th><th>Free group slots</th><th>Spend by</th></tr></thead>
-      <tbody>{workers.map(([id,w])=><tr key={id} onClick={()=>app.open({type:'agent',id})}><td><button className="rowButton"><WorkerLabel id={id}/></button></td>
-        <td><ResourceName id={w.group}/></td><td>{formatNum(w.funding.funded)}</td><td>{w.funding.free_slots} / {w.slot_limit}</td>
-        <td>{until(w.funding.spend_by,app.now)}</td></tr>)}</tbody></table></div></section>
+    {windows.length>0&&<SpoolRack s={s} now={app.now}/>}
+    {own.length>0&&<section><div className="sectionHead"><h2>Spool’s own limits</h2></div>
+      <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
+        <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} size={19}/>
+          <span>{names.length<3?names.join(', '):workerName(id)+' · '+names.length+' agents'}</span></button>
+        <MetricBar value={share}/><b className={share<=10?'warn':''}>{text} left</b>
+      </div>)}</div>
+      <p className="caption">The pool file sets them. Each call counts, and they do not start over.</p></section>}
+    {mix.length>0&&<section><div className="sectionHead"><h2>Next hour</h2></div>
+      <div className="mixList">{mix.map(([id,n])=><div key={id}>
+        <WorkerLabel id={id}/><MetricBar value={n*100/most}/><b>{rangeCount(n,'call')}</b>
+      </div>)}</div>
+      <p className="caption">At this rate nothing is left over when the limits start over.</p></section>}
     </>}
   </div>
 }

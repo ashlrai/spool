@@ -1271,6 +1271,44 @@ fn assert_one_refresh_at_reset(q: &Queue) {
 }
 
 #[test]
+fn a_shift_starts_the_next_job_while_a_reading_is_renewed() {
+    let q = metered("ok");
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let reset = SystemTime::now() + Duration::from_secs(600);
+    let reset = reset.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    // The second reading ends only after the second job has begun.
+    let command = r#"
+import json, sys, time
+from pathlib import Path
+root, reset = Path(sys.argv[1]), int(sys.argv[2])
+if (root / "read").exists():
+    (root / "again").touch()
+    deadline = time.monotonic() + 10
+    while not (root / "two.started").exists():
+        if time.monotonic() > deadline:
+            (root / "held").touch()
+            break
+        time.sleep(0.02)
+(root / "read").touch()
+print(json.dumps(dict(version=1, observed_at=int(time.time()), windows=dict(
+    short=dict(remaining_bps=9000, reset_at=reset)))))
+"#;
+    pool["collectors"] = json!({"slow":{"windows":["short"],
+        "command":["python3","-I","-S","-c",command,q.root(),reset.to_string()]}});
+    fs::write(path, pool.to_string()).unwrap();
+    q.add("one", &["t"], 1);
+    q.add("two", &["t"], 0);
+    q.shift(
+        &["--allow", "subscription", "--refresh", "--jobs", "1"],
+        || q.wait("two.finished"),
+    );
+    assert_eq!(q.calls(), "one t\ntwo t\n");
+    assert!(q.root().join("again").exists());
+    assert!(!q.root().join("held").exists(), "the queue waited for it");
+}
+
+#[test]
 fn a_fresh_reading_wakes_blocked_work_even_when_the_balance_is_unchanged() {
     let q = metered("funded");
     q.add("waiting", &["t"], 1);

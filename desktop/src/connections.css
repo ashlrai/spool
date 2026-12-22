@@ -1,10 +1,9 @@
-/* The machine table doubles as a set of filters for the inventory below. */
+/* The table of computers doubles as a set of filters for the list below. */
 .view.connections { gap: 20px; }
 .connections .intro, .cnActions { flex-wrap: wrap; }
 .cnActions { display: flex; align-items: center; gap: 8px; }
 .cnMachines, .cnCatalog { min-width: 0; }
-.cnMatrix { max-height: min(318px, 43vh); }
-.cnMatrix table { border-collapse: separate; border-spacing: 0; table-layout: fixed; min-width: 604px; }
+.cnMatrix table { border-collapse: separate; border-spacing: 0; table-layout: fixed; min-width: 580px; }
 .cnMatrix thead th { position: sticky; top: 0; z-index: 1; }
 .cnMatrix th, .cnMatrix td { padding: 3px; text-align: center; }
 .cnMatrix th:first-child {
@@ -38,18 +37,15 @@
   display: flex; flex-wrap: wrap; gap: 14px 25px; margin-top: 7px; padding: 12px 14px;
   border-radius: 8px; background: var(--float); overflow-wrap: anywhere; max-height: 190px; overflow: auto;
 }
-.cnFilters {
-  display: grid; gap: 8px;
-  grid-template-columns: minmax(156px, 2.5fr) minmax(102px, 1.1fr) minmax(138px, 1fr) minmax(120px, 1fr);
-}
-.cnFilters select { width: 100%; font-size: 12px; height: 34px; padding: 5px 8px; text-overflow: ellipsis; }
-.cnFilters .search { width: auto; min-width: 0; }
-.cnResults { display: flex; gap: 12px; color: var(--soft); font-size: 12px; align-items: center; min-height: 36px; }
-.cnResults .link { font-size: inherit; }
+.cnFilters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; color: var(--soft); font-size: 12px; }
+.cnFilters select { font-size: 12px; height: 34px; }
+.cnFilters .search { width: 260px; }
+.cnFilters .link { font-size: inherit; }
 .cnGrid {
   width: 100%; display: grid; align-items: center; gap: 12px; padding: 0 12px;
   grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.13fr) minmax(0, 1fr) minmax(113px, .88fr) 15px;
 }
+:where(.cnOne) .cnGrid { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.13fr) minmax(113px, .88fr) 15px; }
 .cnColumns {
   min-height: 32px; color: var(--soft); background: var(--float); font-size: 11.5px;
   font-weight: 510; border: 1px solid var(--rule); border-radius: 8px 8px 0 0;
@@ -80,22 +76,19 @@
   .cnMatrix th:first-child { width: 198px; }
 }
 @container (max-width: 725px) {
-  .cnFilters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .cnFilters .search { grid-column: 1/-1; }
   .cnGrid { gap: 0 8px; padding-inline: 7px; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 109px 14px; }
   .cnEntry { min-height: 56px; }
-  .cnColumns span:nth-child(3) { display: none; }
+  .cnEntries:not(.cnOne) .cnColumns span:nth-child(3) { display: none; }
   .cnTitle, .cnSignal, .cnChevron { grid-row: 1/3; }
   .cnTitle { grid-column: 1; }
   .cnOrigin { grid-column: 2; grid-row: 1; align-self: end; }
+  :where(.cnOne) .cnOrigin { grid-row: 1/3; align-self: center; }
   .cnLocation { grid-column: 2; grid-row: 2; font-size: 11px; align-self: start; }
   .cnSignal { grid-column: 3; }
   .cnChevron { grid-column: 4; }
   .cnSignal .status { font-size: 11.5px; gap: 5px; }
 }
 @container (max-width: 520px) {
-  .cnFilters { gap: 6px; }
-  .cnFilters select { font-size: 11.5px; padding-inline: 4px; }
   .cnGrid { grid-template-columns: minmax(0, 1fr) 108px 13px; gap: 3px 6px; }
   .cnColumns { display: none; }
   .cnEntry { border-top: 1px solid var(--rule); border-bottom: 0; padding-block: 10px; }

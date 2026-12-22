@@ -13,23 +13,23 @@ type Props={
   disabled:boolean;stale:boolean
 }
 const labels:Record<Status,[string,string]>={
-  custom:['Custom routes','This peer uses custom commands. Manage its worker on the remote computer.'],
-  missing:['Worker missing','Install the bundled adapter for these routes.'],
-  current:['Worker is current','The installed adapter matches this build of Spool.'],
-  update:['Update available','Spool recognizes this earlier version and will save a backup before replacing it.'],
-  unmanaged:['Unrecognized file','Spool will leave this file untouched. Review it on the peer.'],
-  unsafe:['Unsafe destination','Check ownership, permissions, links and existing worker backups on the peer before continuing.'],
-  unavailable:['Peer unavailable','Check the SSH connection and Python 3 installation on this peer.'],
-  installed:['Worker installed','The new file matches the reviewed adapter. Sign-ins and model access are separate.'],
-  upgraded:['Worker updated','The updated file and backup match the reviewed versions.'],
-  changed:['Review expired','The peer or adapter changed. Inspect it again to review the current files.'],
-  unconfirmed:['Result unconfirmed','The worker may have changed. Inspect this peer before taking further action.'],
-  cancelled:['Confirmation cancelled','Inspect this peer again to start a new review.'],
+  custom:['Set up by hand','These agents start with commands of their own. Look after them on that computer.'],
+  missing:['Not there yet','These agents can work there once the file is installed.'],
+  current:['Up to date','The file there is the one of this Spool.'],
+  update:['Update ready','Spool knows the older file there, and keeps a copy of it.'],
+  unmanaged:['Unknown file','Spool did not write the file there and leaves it alone. Look at it on that computer.'],
+  unsafe:['Not safe to write','Check the owner, rights, links and copies of the file on that computer.'],
+  unavailable:['No answer','Check the SSH connection and Python 3 on that computer.'],
+  installed:['Installed','The file there is the one you reviewed. Each agent still needs its own sign-in.'],
+  upgraded:['Updated','The new file and the copy of the old one are as you reviewed them.'],
+  changed:['Something changed meanwhile','Check again to see what is there now.'],
+  unconfirmed:['Not certain','The file may have changed. Check again before you do anything else.'],
+  cancelled:['Cancelled','Check again to start anew.'],
 }
 const digest=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)
 const destination='~/spool-home/worker.py'
 
-// Validate the whole receipt against the selected peer. Only a fresh inspection
+// Validate the whole receipt against the selected computer. Only a fresh inspection
 // can create an actionable review. A terminal result never grants another write.
 function matches(row:Report,host:string,pool:string,routes:string[],previous:Report|null){
   if(row?.version!==1||Object.keys(row).length!==9||row.host!==host||row.pool_sha256!==pool||!digest(row.worker_sha256)||
@@ -85,7 +85,7 @@ export function PeerSetup({app,host,select,machines,disabled,stale}:Props){
     lock.current=true
     setReport(null)
     setError('')
-    setPending(prior?'Waiting for confirmation and checking the result on '+host+'…':'Inspecting '+host+' over SSH…')
+    setPending(prior?'Waiting for your answer, then checking '+host+'…':'Asking '+host+'…')
     try{
       const result=await app.call<Report>({op:'peerSetup',poolSha256:pool,host,
         ...(prior?.review_sha256?{expect:prior.review_sha256}:{})})
@@ -93,45 +93,45 @@ export function PeerSetup({app,host,select,machines,disabled,stale}:Props){
       if(!matches(result,host,pool,routes,prior))throw Error()
       setReport(result)
     }catch{
-      if(ticket===revision.current)setError(prior?labels.unconfirmed[1]:'Could not verify the inspection. Check the SSH alias and inspect again.')
+      if(ticket===revision.current)setError(prior?labels.unconfirmed[1]:'The answer could not be verified. Check the name in your SSH settings and try again.')
     }finally{
       lock.current=false
       setPending('')
     }
   }
 
-  return <section className="amPeer" aria-label="SSH worker setup">
+  return <section className="amPeer" aria-label="Agents on another computer">
     <div className="amPeerHead">
-      <h3><ServerCog size={16}/>SSH worker</h3>
-      <select aria-label="SSH peer" value={selected?host:''} onChange={e=>select(e.target.value)}>
-        <option disabled value="">Choose a peer</option>
+      <h3><ServerCog size={16}/>Agents on another computer</h3>
+      <select aria-label="Other computer" value={selected?host:''} onChange={e=>select(e.target.value)}>
+        <option disabled value="">Choose a computer</option>
         {peers.map(([id])=><option key={id}>{id}</option>)}
       </select>
       <button className="btn" disabled={blocked} onClick={()=>void request(null)}>
-        {pending?<LoaderCircle className="spin" size={14}/>:<Search size={14}/>}{report||error?'Inspect again':'Inspect worker'}
+        {pending?<LoaderCircle className="spin" size={14}/>:<Search size={14}/>}{report||error?'Check again':'Check file'}
       </button>
     </div>
-    {pending?<p role="status">{pending}</p>:stale?<p role="alert">Refresh this factory and sign-ins before inspecting a peer.</p>:
-      error?<p role="alert">{error}</p>:!report?<p>Check the adapter on one Mac or Linux peer. Inspection leaves files and sign-ins unchanged.</p>:
+    {pending?<p role="status">{pending}</p>:stale?<p role="alert">Check sign-ins first. This page is not current.</p>:
+      error?<p role="alert">{error}</p>:!report?<p>They need one file of Spool there. A check changes nothing.</p>:
       <div className="amPeerResult">
         <div role="status" className={'amPeerState '+(success?'good':review||report.status==='cancelled'?'':'warn')}>
           {success?<CheckCircle2 size={15}/>:!review&&report.status!=='cancelled'?<CircleAlert size={15}/>:null}
           <strong>{labels[report.status][0]} · {host}</strong>
         </div>
         <p>{labels[report.status][1]}</p>
-        {report.workers.length>0&&<p>Routes · <b>{report.workers.join(' · ')}</b></p>}
+        {report.workers.length>0&&<p>Agents · <b>{report.workers.join(' · ')}</b></p>}
         {(review||success||report.status==='unmanaged')&&<dl>
-          <dt>Worker file</dt><dd>{destination}</dd>
-          {report.installed_sha256&&<><dt>Installed SHA-256</dt><dd>{report.installed_sha256}</dd></>}
-          {review&&<><dt>Bundled SHA-256</dt><dd>{report.worker_sha256}</dd></>}
-          {backup&&<><dt>{review?'Planned backup':'Verified backup'}</dt><dd>~/spool-home/.worker-{backup}.bak</dd></>}
-          {review&&<><dt>Review SHA-256</dt><dd>{report.review_sha256}</dd></>}
+          <dt>File</dt><dd>{destination}</dd>
+          {report.installed_sha256&&<><dt>SHA-256 there now</dt><dd>{report.installed_sha256}</dd></>}
+          {review&&<><dt>SHA-256 of the new file</dt><dd>{report.worker_sha256}</dd></>}
+          {backup&&<><dt>{review?'Copy it will keep':'Copy it kept'}</dt><dd>~/spool-home/.worker-{backup}.bak</dd></>}
+          {review&&<><dt>SHA-256 of this review</dt><dd>{report.review_sha256}</dd></>}
         </dl>}
         {review&&<>
-          <p>Confirm in a separate native dialog to install the public adapter over SSH. Sign-ins stay on their own computer.</p>
-          {active&&<p role="alert">Finish active queue work and resolve pending reservations before changing this worker.</p>}
+          <p>A dialog of the system asks you once more. Then Spool writes the file over SSH. No sign-in is sent.</p>
+          {active&&<p role="alert">Wait until no job runs and no call is open. Then the file can be changed.</p>}
           <div className="amPeerActions">
-            <button className="btn" onClick={()=>setReport(null)}>Cancel review</button>
+            <button className="btn" onClick={()=>setReport(null)}>Cancel</button>
             <button className="btn primary" disabled={blocked||active} onClick={()=>void request(review)}>
               {review.status==='missing'?'Continue to install':'Continue to update'}<ArrowRight size={14}/>
             </button>

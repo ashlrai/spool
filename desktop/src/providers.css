@@ -1,12 +1,11 @@
 /* Keep the catalog usable in the center pane with the leader open. */
 .pvPanel { display: grid; grid-template-columns: minmax(0,1fr); gap: 24px; container: providers / inline-size; }
 .pvPanel section { min-width: 0; }
-.pvToolbar, .pvHost, .pvActions, .pvHead, .pvHead h2, .pvByline, .pvWorkers, .pvTitle,
+.pvToolbar, .pvHost, .pvHead, .pvHead h2, .pvByline, .pvWorkers, .pvTitle,
 .pvWorkerLine, .pvVariantHead, .pvPager, .pvCosts, .pvCloud { display: flex; align-items: center; gap: 8px; }
 .pvHead, .pvWorkerLine, .pvPager { justify-content: space-between; }
 .pvToolbar, .pvByline, .pvWorkers, .pvHead, .pvCosts, .pvWorkerLine, .pvCloud { flex-wrap: wrap; }
 .pvToolbar { gap: 9px 12px; }
-.pvActions { margin-left: auto; }
 .pvHost { position: relative; max-width: 100%; }
 .pvHost > svg { position: absolute; left: 11px; color: var(--soft); pointer-events: none; }
 .pvHost select { width: 190px; max-width: 100%; padding: 6px 10px 6px 34px; font-weight: 540; }
@@ -15,7 +14,6 @@
 .pvHead h2 span { background: var(--haze); border: 1px solid var(--tint-edge); border-radius: 5px; color: var(--brand); font-weight: 550; letter-spacing: 0; font-size: 11px; padding: 2px 6px; }
 .pvByline, .pvSeen, .pvPager, .pvWorkerLine { font-size: 12px; color: var(--soft); }
 .pvByline, .pvCosts span { font-variant-numeric: tabular-nums; }
-.pvByline .pvSeen { border-left: 1px solid var(--edge); padding-left: 9px; }
 .pvSeen { white-space: nowrap; }
 .pvPanel .caption { margin-top: 8px; }
 .pvWorkers { min-width: 0; gap: 4px 10px; }
@@ -71,6 +69,7 @@
 .pvWorkerLine { margin-top: auto; padding-top: 11px; border-top: 1px solid var(--rule); }
 .pvLines { border-block: 1px solid var(--rule); }
 .pvLine { display: grid; gap: 8px 14px; align-items: center; padding-block: 14px; grid-template-columns: minmax(138px,.56fr) minmax(0,1fr) auto; }
+.pvLine > :is(.btn, .link) { grid-column: 3; justify-self: end; }
 .pvLine + .pvLine, .pvLines > .caption { border-top: 1px solid var(--rule); }
 .pvLines > .caption { padding-block: 11px; margin: 0; }
 .pvTitle { gap: 10px; }
@@ -85,7 +84,7 @@
 .pvMissing p { margin-top: 3px; }
 @container providers (max-width: 694px) {
   .pvLine { grid-template-columns: minmax(132px,.7fr) minmax(0,1fr); }
-  .pvLine > .btn, .pvLine > .link, .pvLine > .pvSeen { justify-self: start; grid-column: 2; }
+  .pvLine > .btn, .pvLine > .link { justify-self: start; grid-column: 2; }
   .pvCloud { grid-column: 1/-1; }
 }
 @container providers (max-width: 596px) {
@@ -93,16 +92,14 @@
   .pvVariant { border-left: 0; border-top: 1px solid var(--rule); padding: 14px; gap: 11px; }
   .pvRows { max-height: 216px; }
   .pvCopy { grid-template-columns: minmax(0,1fr) auto; align-items: end; }
-  .pvToolbar > .pvSeen { display: none; }
 }
 @container providers (max-width: 427px) {
   .pvFilters { grid-template-columns: minmax(0,1fr); }
   .pvToolbar { gap: 10px; }
   .pvHost { width: 100%; }
   .pvHost select { width: 100%; }
-  .pvToolbar > .pvSeen { display: inline; }
   .pvVariant { gap: 12px; }
   .pvCosts button { padding-inline: 7px; }
   .pvLine { grid-template-columns: minmax(0,1fr); }
-  .pvLine > .btn, .pvLine > .link, .pvLine > .pvSeen { grid-area: auto; }
+  .pvLine > .btn, .pvLine > .link { grid-area: auto; }
 }

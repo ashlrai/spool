@@ -1,18 +1,20 @@
-import { Fragment, useId, type ReactNode } from 'react'
+import { useId } from 'react'
 import { brandKey } from './brands'
-import { absolute, elapsed, meterName, percent, readingNote, sortedWindows, until, usedPercent } from './model'
-import type { Snapshot } from './types'
+import { isCredit, readAt, unread } from './inventory'
+import { about, absolute, duration, lastUsed, meterName, percent, readingValid, until } from './model'
+import type { Reading, Snapshot } from './types'
 import { ResourceName } from './ui'
 import './spools.css'
 
-type Row=[string,Snapshot['windows'][string]]
+type Row=[string,Reading]
 
 // Thread thickness is the reading. A full spool reaches the flange, an empty
-// one shows its bare core and a missing reading is never drawn as zero.
-export function SpoolGauge({left}:{left:number|null}){
+// one shows its bare core, an old reading is pale and a missing one is never
+// drawn as zero.
+export function SpoolGauge({left,old=false}:{left:number|null;old?:boolean}){
   const share=left===null?0:Math.min(100,Math.max(0,left))/100
   const half=share?7.5+share*15.5:0
-  return <svg className={'spoolGauge'+(left===null?' unread':'')} viewBox="0 0 60 66" aria-hidden="true" focusable="false">
+  return <svg className={'spoolGauge'+(left===null?' unread':old?' old':'')} viewBox="0 0 60 66" aria-hidden="true" focusable="false">
     <rect className="spoolCore" x="24" y="9" width="12" height="48"/>
     {half>0&&<g className="spoolThread">{Array.from({length:7},(_,i)=>
       <rect key={i} x={30-half} width={half*2} y={12.4+i*6.1} height="5" rx="2.5" transform={`rotate(-5 30 ${14.9+i*6.1})`}/>)}</g>}
@@ -44,32 +46,53 @@ function label(id:string){
   return {owner,window:rest.join(' · ').replace(/^./,s=>s.toUpperCase())}
 }
 
-export function SpoolRack({s,now,fallback=null}:{s:Snapshot;now:number;fallback?:ReactNode}){
-  const read:Row[]=[],unread:Row[]=[]
-  for(const row of sortedWindows(s,now))(usedPercent(row[1],now)===null?unread:read).push(row)
-  if(!read.length)return fallback
-  const shelves=new Map<string,Row[]>()
-  for(const row of read){
-    const key=brandKey(row[0])??label(row[0]).owner
-    shelves.set(key,[...(shelves.get(key)??[]),row])
+const hour=3600
+/** How long an allowance runs, or 0 where nothing tells. Setup gives each length one name. */
+function lengthOf(id:string,r:Reading,s:Snapshot,now:number){
+  if(/-(short|session)$/.test(id))return 5*hour
+  if(id.endsWith('-day'))return 24*hour
+  if(id==='fable'||/-(week|secondary)$/.test(id))return 168*hour
+  // Codex calls its only limit primary too. Only a week ends this late.
+  if(id==='codex-primary')return r.reset_at!-now>5*hour?168*hour:s.windows['codex-secondary']?5*hour:0
+  return r.kind==='periodic'?r.seconds!:0
+}
+/** When it is used up at its average pace so far: never before it starts over is Infinity,
+    and null is too early to tell. */
+function pace(r:Reading,length:number,used:number,now:number){
+  const at=r.observed_at??now,past=length-(r.reset_at!-at)
+  if(used>=100||past<length/20||past>length)return null
+  const gone=at+(100-used)*past/used
+  return {past,gone:gone<r.reset_at!?gone:Infinity}
+}
+
+export function SpoolRack({s,now}:{s:Snapshot;now:number}){
+  // The order of the pool, so that nothing moves while limits start over.
+  const shelves=new Map<string,Row[]>(),blank=new Map<string,Row[]>()
+  for(const row of Object.entries(s.windows)){
+    const [id,r]=row,read=lastUsed(r,now)!==null
+    const map=read?shelves:blank,key=read?brandKey(id)??label(id).owner:unread(r)
+    map.set(key,[...(map.get(key)??[]),row])
   }
   return <div className="rack">
-    <ul className="shelves" aria-label="Allowance left by provider">{[...shelves].map(([key,rows])=>
-      <li key={key} className="shelf" data-thread={key}>
+    {shelves.size>0&&<ul className="shelves" aria-label="Allowance left by provider">{[...shelves].map(([key,rows])=>{
+      const maker=label(rows[0][0]).owner
+      return <li key={key} className="shelf" data-thread={key}>
         <ul>{rows.map(([id,r])=>{
-          const left=100-usedPercent(r,now)!
-          const end=r.reset_at??r.expires_at
-          const {owner,window}=label(id)
-          return <li key={id} title={r.observed_at?'Read '+elapsed(r.observed_at,now):readingNote(r,now)}>
-            <SpoolGauge left={left}/>
-            <strong className={left<=10?'warn':''}>{percent(left)}<span> left</span></strong>
-            <b>{rows.length>1||window?window||owner:owner}</b>
-            <small title={absolute(end)}>{end==null?'No reset date':r.reset_at?'Resets in '+until(end,now):'Ends in '+until(end,now)}</small>
+          const used=lastUsed(r,now)!,left=100-used,old=!readingValid(r,now),end=r.reset_at??r.expires_at
+          const {owner,window}=label(id),credit=isCredit(id,r),length=credit?0:lengthOf(id,r,s,now),run=length&&!old?pace(r,length,used,now):null
+          const name=id==='codex-primary'&&length?length===5*hour?'5 hours':'Weekly':window||owner
+          return <li key={id} className={old?'old':undefined} title={percent(left)+' left. '+readAt(r,now)+'.'}>
+            <SpoolGauge left={left} old={old}/>
+            <strong className={left<=10?'warn':''}>{about(left)}<span> left</span></strong>
+            {name!==maker&&<b>{name}</b>}
+            <small title={absolute(end)}>{end==null?'No reset date':end<=now?'It has reset since':(credit?'Ends in ':'Resets in ')+until(end,now)}</small>
+            {old?<small className={r.error?.startsWith('collector')?'warn':''}>{r.error&&!/^(?:stale|grant check)/.test(r.error)?unread(r):readAt(r,now)}</small>:run&&<small className={run.gone<Infinity?'warn':''} title={percent(used)+' used in the first '+duration(run.past)}>
+              {run.gone<Infinity?'Runs out in about '+duration(Math.max(60,run.gone-now)):'Should last until then'}</small>}
           </li>
         })}</ul>
-        <h3><ResourceName id={rows[0][0]}>{label(rows[0][0]).owner}</ResourceName></h3>
-      </li>)}</ul>
-    {unread.length>0&&<p className="unreadNote"><SpoolGauge left={null}/><span><b>No current reading</b> for {unread.map(([id],i)=>
-      <Fragment key={id}>{i>0&&', '}<span title={readingNote(s.windows[id],now)}>{meterName(id).replace(' · ',' ')}</span></Fragment>)}</span></p>}
+        <h3><ResourceName id={rows[0][0]}>{maker}</ResourceName></h3>
+      </li>})}</ul>}
+    {[...blank].map(([why,rows])=><p key={why} className="unreadNote"><SpoolGauge left={null}/><span><b>{rows.map(([id])=>meterName(id).replace(' · ',' ')).join(', ')}</b>: {why[0].toLowerCase()+why.slice(1)}</span></p>)}
+    {!shelves.size&&!blank.size&&<p className="caption">No agent here draws from a plan or a credit.</p>}
   </div>
 }

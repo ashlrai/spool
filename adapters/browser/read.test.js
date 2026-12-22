@@ -98,6 +98,11 @@ test("background billing tabs yield only normalized cells from the intended tabl
   assert.deepEqual(run("openai", [button(" Example\n Org "), other, table([expired, credit])]),
     [expired, credit]);
   assert.deepEqual(run("anthropic", [button(), table(), other], { labels: [] }), [promo]);
+  // Outside North America a browser writes the offset.
+  for (const zone of ["GMT+1", "GMT-3:30"]) {
+    const abroad = promo.with(3, "Feb 1, 2031, 9:45 AM " + zone);
+    assert.deepEqual(run("anthropic", [button(), table([abroad], true)], { labels: [] }), [abroad]);
+  }
 });
 
 test("billing requires one rendered exact organization button", () => {
@@ -194,6 +199,9 @@ test("reads the banked weekly item and boost once, and only on an opted-in usage
   assert.deepEqual(result, {rows:[daily], offer:{
     rows: [daily, week], weekly_reset: "Dec 25, 2:59 AM EST", boost_until: "Jan 3, 4 PM PT", claim_by:"Dec 25, 2:59 AM EST"
   }});
+  for (const node of [group, promo]) node.innerText = node.innerText.replace("2:59 AM EST", "8:59 AM GMT+1");
+  const { weekly_reset, claim_by } = run("claude", [p], opts).offer;
+  assert.deepEqual([weekly_reset, claim_by], ["Dec 25, 8:59 AM GMT+1", "Dec 25, 8:59 AM GMT+1"]);
   group.children[0].disabled = true;
   assert.equal(run("claude", [p], opts).offer.weekly_reset, "");
   p.children.push(group);

@@ -45,7 +45,7 @@ export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=
           <button aria-pressed={layout.roomy} onClick={()=>change({roomy:true})}>Roomy</button>
           <button aria-pressed={!layout.roomy} onClick={()=>change({roomy:false})}>Compact</button></div>
       </section>
-      <section><h3>Panels</h3>
+      <section><h3>Window</h3>
         <div className="choice"><span>Sidebar</span><div className="segmented" role="group" aria-label="Sidebar">
           <button aria-pressed={!mini} onClick={()=>change({rail:'open'})}>Names</button>
           <button aria-pressed={mini} onClick={()=>change({rail:'mini'})}>Icons</button></div></div>
@@ -55,16 +55,16 @@ export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=
       </section>
       <section><h3>Quick prompts</h3>
         <div className="promptList">{layout.prompts.map((text,i)=><div key={i}>
-          <input value={text} maxLength={200} aria-label={'Quick prompt '+(i+1)} placeholder="Ask the leader…" onChange={e=>change({prompts:layout.prompts.map((x,n)=>n===i?e.target.value:x)})}/>
+          <input value={text} autoFocus={!text} maxLength={200} aria-label={'Quick prompt '+(i+1)} placeholder="Ask the leader…" onChange={e=>change({prompts:layout.prompts.map((x,n)=>n===i?e.target.value:x)})}/>
           <IconButton icon={Trash2} text={'Remove prompt '+(i+1)} run={()=>change({prompts:layout.prompts.filter((_,n)=>n!==i)})}/></div>)}</div>
         {layout.prompts.length<promptLimit&&<button className="btn" onClick={()=>change({prompts:[...layout.prompts,'']})}><Plus size={14}/>Add prompt</button>}
       </section>
-      <Arrange<Place> title="Sidebar" items={layout.nav.order} hidden={layout.nav.hidden} names={places} fixed="home" onChange={nav=>change({nav})}/>
-      <Arrange<Panel> title="Home" items={layout.overview.order} hidden={layout.overview.hidden} names={panelNames} onChange={overview=>change({overview})}/>
+      <Arrange<Place> title="Places in the sidebar" items={layout.nav.order} hidden={layout.nav.hidden} names={places} fixed="home" onChange={nav=>change({nav})}/>
+      <Arrange<Panel> title="Panels on Home" items={layout.overview.order} hidden={layout.overview.hidden} names={panelNames} onChange={overview=>change({overview})}/>
       {layout.nav.order.filter(id=>pagesOf[id].length>1).map(id=>
-        <Arrange<Page> key={id} title={places[id]+' tabs'} items={layout.tabs.order.filter(p=>pagesOf[id].includes(p))} hidden={layout.tabs.hidden} names={views}
+        <Arrange<Page> key={id} title={'Tabs in '+places[id]} items={layout.tabs.order.filter(p=>pagesOf[id].includes(p))} hidden={layout.tabs.hidden} names={views}
           onChange={({order,hidden})=>change({tabs:{order:[...layout.tabs.order.filter(p=>!order.includes(p)),...order],hidden}})}/>)}
-      <Arrange<Owner> title="Resource groups" items={layout.resources.order} hidden={layout.resources.hidden} names={owners} onChange={v=>change({resources:{...layout.resources,...v}})}/>
+      <Arrange<Owner> title="Providers in Everything" items={layout.resources.order} hidden={layout.resources.hidden} names={owners} onChange={v=>change({resources:{...layout.resources,...v}})}/>
     </div>
     <footer><span>Saved on this computer</span><button className="link" onClick={state.reset}>Reset layout</button></footer>
   </aside>

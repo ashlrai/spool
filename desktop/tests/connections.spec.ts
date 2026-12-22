@@ -1,0 +1,92 @@
+import { type Page } from '@playwright/test'
+import { expect, test, visit } from './app'
+import type { ConnectionReport } from '../src/Connections'
+import type { Operation, Snapshot } from '../src/types'
+
+type Machine=ConnectionReport['machines'][string]
+const now=Math.floor(Date.now()/1000),hash='b'.repeat(64)
+const list=(...items:object[])=>({state:'ok',items:items.map(i=>({enabled:true,callable:null,reachable:null,auth:'unknown',tools:null,...i})),other:0})
+const none={state:'missing',items:[],other:0}
+const unread:Machine={connectors:null,scan_failed:false,software:null}
+function machine():Machine{
+  const tool=(current:string|null,state:string)=>({state,current,available:current,observed_at:now-600,manager:'npm',detail:'latest_release'})
+  return {scan_failed:false,software:{version:1,platform:'macos',observed_at:now-600,tools:{codex:tool('0.179.0','current'),gemini:tool(null,'missing')}},
+    connectors:{version:1,observed_at:now-600,refresh:true,sources:{codex_apps:list({id:'github',callable:true,tools:42}),codex_plugins:list({id:'browser'}),
+      codex_mcp:list({id:'playwright',reachable:true,tools:21},{id:'supabase',auth:'signed_out'}),claude_plugins:none,node_sdks:list(),python_sdks:list()}}} as unknown as Machine
+}
+
+async function connections(page:Page,machines:Record<string,Machine>){
+  const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,model_sources:[],recovery_windows:[],
+    windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},workers:{},actions:{},eligible_actions:{},groups:{},
+    queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]}} as Snapshot
+  const errors:string[]=[],calls:Operation[]=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.exposeFunction('connectionsFixture',({request:r}:{request:Operation})=>{
+    calls.push(r)
+    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}}
+    if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(r.op==='history')return {turns:[],unreadable:0}
+    if(r.op==='snapshot')return snapshot
+    if(r.op==='integrations')return {version:1,pool_sha256:hash,as_of:now,machines}
+    if(r.op==='accessReport')return {version:1,pool_sha256:hash,as_of:now,machines:Object.fromEntries(Object.keys(machines).map(id=>[id,{scan_failed:false,fresh:false,providers:{}}]))}
+    errors.push(r.op);return null
+  })
+  await page.addInitScript(()=>{
+    const shell=window as unknown as {connectionsFixture:(frame:unknown)=>Promise<unknown>}
+    Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{invoke:(_:string,frame:unknown)=>shell.connectionsFixture(frame)}})
+  })
+  await page.goto('/')
+  await visit(page,'Connections')
+  return {view:page.locator('.connections'),errors,calls}
+}
+const names=(page:Page)=>page.locator('.cnEntry .cnTitle strong')
+
+test('what needs somebody stands first, and the table of computers filters the list',async({page})=>{
+  const {view,errors}=await connections(page,{local:machine(),studio:machine()})
+  await expect(names(page)).toHaveText(['Supabase','Supabase','GitHub','Browser','Playwright','Codex','GitHub','Browser','Playwright','Codex'])
+  await expect(view.getByRole('combobox')).toHaveCount(1)
+  // A tool that is not there has no plugins to list. Nothing is wrong with that.
+  await expect(view).not.toContainText('Not everything was read')
+  const cell=view.getByRole('button',{name:'2 mcp servers on studio'})
+  await cell.click()
+  await expect(cell).toHaveAttribute('aria-pressed','true')
+  await expect(names(page)).toHaveText(['Supabase','Playwright'])
+  await expect(view.getByRole('status')).toHaveText('2 results')
+  await view.getByRole('button',{name:'Clear filters'}).click()
+  await view.getByLabel('State').selectOption('Needs attention')
+  await expect(names(page)).toHaveText(['Supabase','Supabase'])
+  // With the keyboard: open the row, close it, and stand on it again.
+  const row=page.locator('.cnEntry').last()
+  await row.focus()
+  await page.keyboard.press('Enter')
+  const sheet=page.getByRole('dialog',{name:'Supabase details'})
+  await expect(sheet).toContainText('Signed out')
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  await expect(row).toBeFocused()
+  expect(errors).toEqual([])
+})
+
+test('one computer needs no column for it',async({page})=>{
+  const {view,errors}=await connections(page,{local:machine()})
+  await expect(names(page)).toHaveText(['Supabase','GitHub','Browser','Playwright','Codex'])
+  await expect(view.locator('.cnColumns span')).toHaveText(['Tool','Source','State'])
+  await expect(view.locator('.cnEntries')).not.toContainText('This computer')
+  expect(errors).toEqual([])
+})
+
+test('before the first check each view asks for it once, and the tabs keep the focus',async({page})=>{
+  const {view,errors,calls}=await connections(page,{local:unread,studio:unread})
+  await expect(view.locator('.empty')).toHaveText(/^No tools were read yet.*A check can start the MCP servers/)
+  await expect(view.getByRole('table')).toHaveCount(0)
+  await expect(view.getByRole('searchbox')).toHaveCount(0)
+  const tab=view.getByRole('button',{name:'Sign-ins',exact:true})
+  await tab.focus()
+  await page.keyboard.press('Enter')
+  await expect(view.locator('.empty')).toHaveText(/^No computer was checked yet/)
+  await expect(view.getByRole('table')).toHaveCount(0)
+  await expect(tab).toBeFocused()
+  await expect(view.getByRole('button',{name:/^Check /})).toHaveText('Check sign-ins')
+  expect(calls.filter(r=>'refresh' in r&&r.refresh)).toEqual([])
+  expect(errors).toEqual([])
+})

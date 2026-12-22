@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Operation, Reading, Snapshot } from '../src/types'
 
 // Synthetic allowances only. No engine, account or provider is contacted.
-async function usage(page:Page,theme:'light'|'dark'='light',windows?:Record<string,Reading>){
+async function usage(page:Page,theme:'light'|'dark'='light',more:(row:(bps:number|null,hours:number,error?:string|null)=>Reading)=>Partial<Snapshot>=()=>({})){
   const token='a'.repeat(64),now=Math.floor(Date.now()/1000)
   const row=(bps:number|null,hours:number,error:string|null=null)=>({kind:'observed',limit:10000,remaining:bps??0,used:bps===null?null:10000-bps,
     observed_at:bps===null?null:now-40,observed_remaining_bps:bps,reset_at:bps===null?null:now+hours*3600+90,expires_at:null,
@@ -12,10 +12,11 @@ async function usage(page:Page,theme:'light'|'dark'='light',windows?:Record<stri
   const snapshot:Snapshot={
     pool_sha256:'b'.repeat(64),as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},workers:{},actions:{},eligible_actions:{},groups:{},
-    windows:windows??{'claude-week':row(1300,92),fable:row(4600,92),'google-week':row(175,4),'google-short':row(10000,5),
+    windows:{'claude-week':row(1300,92),fable:row(4600,92),'google-week':row(175,4),'google-short':row(10000,4),
       'grok-week':row(9900,140),'devin-max-week':row(7800,125),'codex-primary':row(0,115),
-      'glm-short':row(null,0,'missing observation'),'glm-week':row(null,0,'missing observation'),'duet-week':row(null,0,'stale observation')},
+      'glm-short':row(null,0,'missing observation for glm-short'),'glm-week':row(null,0,'missing observation for glm-week'),'duet-week':row(null,0,'stale observation for duet-week')},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},
+    ...more(row),
   }
   const errors:string[]=[]
   page.on('pageerror',e=>errors.push(e.message))
@@ -29,6 +30,7 @@ async function usage(page:Page,theme:'light'|'dark'='light',windows?:Record<stri
   })
   await page.addInitScript(theme=>{
     localStorage.setItem('theme',theme)
+    Object.defineProperty(navigator,'platform',{value:'MacIntel'})
     const shell=window as unknown as {rackFixture:(frame:unknown)=>Promise<unknown>}
     Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{invoke:(command:string,frame:unknown)=>{
       if(command!=='dispatch')throw Error('Unexpected command')
@@ -40,7 +42,7 @@ async function usage(page:Page,theme:'light'|'dark'='light',windows?:Record<stri
   await expect(page.getByRole('heading',{name:'Usage',exact:true,level:1})).toBeVisible()
   const rack=page.getByRole('list',{name:'Allowance left by provider'})
   const thread=(text:string)=>rack.locator('.shelf>ul>li',{hasText:text}).locator('.spoolThread rect').first()
-  return {rack,thread,errors,row}
+  return {rack,thread,errors}
 }
 
 test('the rack draws what is left and groups windows that share a provider',async({page})=>{
@@ -52,8 +54,10 @@ test('the rack draws what is left and groups windows that share a provider',asyn
   const width=async(text:string)=>Number(await thread(text).getAttribute('width'))
   expect(await width('100% left')).toBeGreaterThan(await width('78% left'))
   expect(await width('78% left')).toBeGreaterThan(await width('13% left'))
-  expect(await width('13% left')).toBeGreaterThan(await width('1.75% left'))
-  await expect(page.locator('.meters tr',{hasText:'98.25%'}).locator('.meterBar')).toHaveClass(/urgent/)
+  expect(await width('13% left')).toBeGreaterThan(await width('1.8% left'))
+  await expect(rack.locator('.warn',{hasText:'1.8% left'})).toBeVisible()
+  // Only pages that could give one of these limits have a place here.
+  await expect(page.getByRole('group',{name:'Usage views'}).getByRole('button')).toHaveText(['Allowances','Offers','Grok'])
   expect(errors).toEqual([])
 })
 
@@ -63,19 +67,64 @@ test('an exhausted allowance is bare and a missing reading is never shown as zer
   await expect(codex).toContainText('0% left')
   await expect(codex.locator('.spoolThread')).toHaveCount(0)
   await expect(rack).not.toContainText('GLM')
-  const note=page.locator('.unreadNote')
-  await expect(note).toContainText('No current reading')
-  await expect(note).toContainText('GLM weekly')
-  await expect(note).toContainText('Claude Duet weekly')
-  await expect(page.locator('table.meters tbody tr')).toHaveCount(10)
+  // One line for each reason, in the words of Everything.
+  await expect(page.locator('.unreadNote')).toHaveText(['GLM 5 hours, GLM weekly: usage was never read','Claude Duet weekly: last reading is too old'])
 })
 
-test('without any reading the page keeps its table and draws no spools',async({page})=>{
-  const empty={kind:'observed',limit:100,remaining:0,used:null,observed_at:null,observed_remaining_bps:null,
-    reset_at:null,expires_at:null,valid_until:null,expired:false,error:'missing observation'} as unknown as Reading
-  await usage(page,'light',{'claude-week':empty})
-  await expect(page.locator('.rack')).toHaveCount(0)
-  await expect(page.locator('table.meters')).toBeVisible()
+test('each allowance says when it starts over and whether it lasts until then',async({page})=>{
+  const {rack}=await usage(page,'light',row=>({windows:{
+    'claude-short':row(4210,2.2),'claude-week':row(7205,60),fable:row(0,60),'codex-primary':row(3000,100),'google-short':row(1000,4.9),
+    'openai-grant':row(8300,12*24),own:{...row(0,36),observed_at:null,observed_remaining_bps:null,kind:'periodic',seconds:4*86400,limit:120,used:90,remaining:30}}}))
+  const said=(text:string)=>rack.locator('.shelf>ul>li',{hasText:text})
+  // 58% went in 2h 47m, so the rest is gone before the five hours are over.
+  await expect(said('42% left')).toContainText(/5 hoursResets in 2h 13m.*Runs out in about 1h 5\dm$/)
+  await expect(said('72% left')).toContainText(/WeeklyResets in 2d 12h.*Should last until then$/)
+  // Its only limit is a week, whatever Codex calls it.
+  await expect(said('30% left')).toContainText(/WeeklyResets in 4d 4h.*Runs out in about 1d 5h$/)
+  await expect(said('25% left')).toContainText(/Resets in 1d 12h.*Runs out in about (19h 59m|20h 0m)$/)
+  // Used up, only just begun, or over for good: nothing to foresee.
+  await expect(said('0% left').first()).toHaveText(/Claude FableResets in 2d 12h$/)
+  await expect(said('10% left')).toHaveText(/5 hoursResets in 4h 55m$/)
+  await expect(said('83% left')).toHaveText(/CreditsEnds in 12d 0h$/)
+})
+
+test('an old reading keeps its place, pale and with its age, and foresees nothing',async({page})=>{
+  const {rack,errors}=await usage(page,'light',row=>{
+    const old=(bps:number,hours:number,error:string|null)=>{const r=row(bps,hours,error);return {...r,observed_at:r.observed_at!-3*3600,valid_until:r.observed_at!-2*3600}}
+    return {windows:{'claude-week':old(6400,60,'collector unavailable'),'google-short':old(4000,-1,'stale observation for google-short'),'google-week':old(500,60,null),
+      'codex-primary':row(0,60),'codex-secondary':old(9000,60,'disabled by provider'),'openai-grant':{...row(8300,60),kind:'expires',observed_at:null,observed_remaining_bps:null,reset_at:null,expires_at:row(1,-1).reset_at,expired:true}}}
+  })
+  const said=(text:string)=>rack.locator('.shelf>ul>li',{hasText:text})
+  await expect(said('64% left')).toHaveText(/WeeklyResets in 2d 12hUsage could not be read$/)
+  await expect(said('40% left')).toHaveText(/5 hoursIt has reset sinceRead 3h 0m ago$/)
+  await expect(said('5% left')).toHaveText(/WeeklyResets in 2d 12hRead 3h 0m ago$/)
+  await expect(said('90% left')).toContainText('Waits for another limit')
+  await expect(rack.locator('.spoolGauge.old')).toHaveCount(4)
+  await expect(rack.locator('.shelf[data-thread=codex]>ul>li').first()).not.toHaveClass('old')
+  // What has ended for good is no allowance any more.
+  await expect(page.locator('.unreadNote')).toHaveText('OpenAI credits: its credit has ended')
+  expect(errors).toEqual([])
+})
+
+test('limits of the pool file stand below, the tightest first',async({page})=>{
+  const group=(used:number,limit:number)=>({active:0,slots:2,used,limit,billing:'subscription',windows:[],expires_at:null,paused_until:null})
+  const agent=(group:string)=>({group,billing:'subscription',windows:[],remote:false,state:'ready',blocked:null,capabilities:[],units:1,slot_limit:2}) as unknown as Snapshot['workers'][string]
+  await usage(page,'light',()=>({windows:{},workers:{'devin-air':agent('devin'),'devin-mini':agent('devin'),grok:agent('grok'),codex:agent('codex')},
+    groups:{codex:group(9,4294967295),devin:group(220,400),grok:group(285,300),spare:group(0,5)}}))
+  await expect(page.getByRole('button',{name:'Check usage'})).toHaveCount(0)
+  await expect(page.getByRole('group',{name:'Usage views'})).toHaveCount(0)
+  const limits=page.locator('section',{has:page.getByRole('heading',{name:'Spool’s own limits'})})
+  await expect(limits.locator('.mixList>div')).toHaveText(['Grok15 of 300 left','Devin · Air, Devin · Mini180 of 400 left'])
+  await limits.getByRole('button',{name:'Devin · Air'}).click()
+  await expect(page.locator('.rsName')).toHaveText(['Devin · Air','Devin · Mini'])
+})
+
+test('without a plan, a credit or a limit the page says so and nothing else',async({page})=>{
+  await usage(page,'light',()=>({windows:{}}))
+  await expect(page.getByRole('main').getByRole('button')).toHaveText(['Connect an account'])
+  await expect(page.getByText('No allowance to watch')).toBeVisible()
+  await visit(page,'Home')
+  await expect(page.locator('.rack')).toHaveText('No agent here draws from a plan or a credit.')
 })
 
 for(const theme of ['light','dark'] as const)test('the '+theme+' rack fits narrow and wide windows',async({page})=>{

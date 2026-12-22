@@ -57,8 +57,9 @@ function factory(){
     refused:{'~/old':'is not there'},kinds:{checks:{items:9,bytes:23*gb,removable:20*gb,freed},caches:{items:0,bytes:0,removable:0,freed:0},
       work:{items:2,bytes:gb,removable:gb,freed:0},leftovers:{items:80,bytes:210*gb,removable:36*gb,freed:0}}}})
   const stores={local:kept(),studio:kept(),offline:{leftovers:false,look:null}}
+  const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>}
   const calls:Operation[]=[]
-  const state={workspace,snapshot,models,releases,calls,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
+  const state={workspace,snapshot,models,releases,compute,calls,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
     news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
   function invoke(req:Operation){
     calls.push(req)
@@ -105,7 +106,9 @@ function factory(){
         workspace.maintenance=req.policy?approval:null
         return workspace
       case 'maintain':return {version:1,status:'deferred',reason:'busy'}
-      case 'compute':return {...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}}}
+      case 'compute':return compute
+      case 'topology':return {...header,nodes:[],edges:[]}
+      case 'keys':return {keys:[],accounts:[]}
       case 'storage':
         if(state.lost&&req.free)throw Error('Connection lost')
         return {...header,machines:req.free?{[req.host!]:kept(20*gb)}:stores}
@@ -149,28 +152,30 @@ const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
 test('model checks bind a single reviewed channel candidate and leave public listings advisory',async({page,fixture})=>{
   await page.goto('/')
   await visit(page,'Models')
-  const review=button(page,'Review qualification for codex')
+  const review=button(page,'Check the new model of Codex')
   await expect(review).toBeVisible()
   expect(fixture.calls.filter(c=>c.op==='models')).toEqual([cached])
   const channel=page.getByRole('article',{name:'Codex model channel'})
   await expect(channel).toContainText('gpt-example-1')
   await expect(channel).toContainText(candidate)
-  await expect(page.getByText('Saved catalog')).toBeVisible()
-  const news=page.locator('section').filter({has:page.getByRole('heading',{name:'Public releases'})})
+  await expect(page.locator('.modelSources').first()).toContainText('Check failedRead 1h')
+  const news=page.locator('section').filter({has:page.getByRole('heading',{name:'What the makers announced'})})
   await news.locator('summary').filter({hasText:'Codex'}).click()
   await expect(news.getByText('gpt-public-only')).toBeVisible()
   await expect(news.getByRole('button')).toHaveCount(0)
-  await button(page,'Refresh catalogs').click()
+  await button(page,'Check models').click()
   await expect(review).toBeEnabled()
   expect(fixture.calls.filter(c=>c.op==='models').at(-1)).toEqual({...cached,refresh:true})
   await review.click()
-  await expect(page.getByText(/one writer call/)).toContainText(candidate)
+  await expect(channel).toContainText('up to one call (1 unit) of openai')
+  await expect(channel).toContainText('Check '+candidate+' with Codex?')
   await button(page,'Cancel').click()
+  await expect(review).toBeFocused()
   expect(fixture.calls.some(c=>c.op==='models'&&c.qualify)).toBe(false)
   await review.click()
-  await button(page,'Run live repair').click()
-  await expect(page.getByText('Codex · Repair verified · 1 unit')).toBeVisible()
-  await expect(channel).toContainText('Matches approval')
+  await button(page,'Start the check').click()
+  await expect(page.getByText('Codex · Passed · 1 unit')).toBeVisible()
+  await expect(channel).toContainText('New modelNone')
   await expect(review).toHaveCount(0)
   expect(fixture.calls.filter(c=>c.op==='models'&&c.qualify)).toEqual([qualify])
 })
@@ -179,14 +184,14 @@ test('a changed candidate needs a new review, and so does a check that broke off
   fixture.changed=true
   await page.goto('/')
   await visit(page,'Models')
-  const review=button(page,'Review qualification for codex')
+  const review=button(page,'Check the new model of Codex')
   await review.click()
-  await button(page,'Run live repair').click()
+  await button(page,'Start the check').click()
   await expect(page.getByRole('alert')).toContainText('Model changed')
   await expect(review).toBeDisabled()
   const check={status:'started' as const,model:candidate,at:fixture.models.as_of,run:'model-'+'5'.repeat(64)}
   fixture.models.tracks.codex.last_check=check
-  await button(page,'Reload status').click()
+  await button(page,'Read again').click()
   await expect(page.getByText('This check has started and not ended yet.')).toBeVisible()
   fixture.models.tracks.codex.last_check={...check,status:'uncertain'}
   await visit(page,'Queue')
@@ -197,7 +202,7 @@ test('a changed candidate needs a new review, and so does a check that broke off
   fixture.models.tracks.codex.last_check={...check,status:'uncertain',at:check.at-3700}
   await visit(page,'Queue')
   await visit(page,'Models')
-  await expect(page.getByText('Review the failed repair before retrying through the CLI.')).toBeVisible()
+  await expect(page.getByText('It did not pass. Read its run before you try again in a terminal.')).toBeVisible()
   await expect(review).toHaveCount(0)
   expect(fixture.calls.filter(c=>c.op==='models'&&c.qualify)).toEqual([qualify])
 })
@@ -207,11 +212,11 @@ test('local access and expired catalogs block live qualification',async({page,fi
   fixture.snapshot.all_in=false
   await page.goto('/')
   await visit(page,'Models')
-  await expect(page.getByText(/Review all-in access/)).toBeVisible()
-  await expect(button(page,'Review qualification for codex')).toHaveCount(0)
+  await expect(button(page,'A check needs all-in')).toBeVisible()
+  await expect(button(page,'Check the new model of Codex')).toHaveCount(0)
   fixture.models.sources.codex.observed_at-=86400
-  await button(page,'Refresh catalogs').click()
-  await expect(page.getByText('Refresh the signed-in catalog.')).toBeVisible()
+  await button(page,'Check models').click()
+  await expect(page.getByText('The list of its account is too old. Check models first.')).toBeVisible()
   await visit(page,'Updates')
   await button(page,'Review scope').click()
   await expect(page.getByRole('checkbox',{name:/Include connected/})).toBeDisabled()
@@ -315,7 +320,7 @@ test('normal quit is suggested only for staged versions with a matching revision
 test('machine history and disk space share the keyboard cursor, and a filling disk says when it is full',async({page,fixture})=>{
   await page.goto('/')
   await visit(page,'Compute')
-  const slider=page.getByRole('slider',{name:'Inspect machine history'})
+  const slider=page.getByRole('slider',{name:'Readings over time'})
   // What the system would give back counts as free.
   await expect(slider).toHaveAttribute('aria-valuetext',/Disk free 29 GiB/)
   await expect(page.locator('.computeDetails')).toContainText('128 GiB total9 GiB at once')
@@ -323,10 +328,32 @@ test('machine history and disk space share the keyboard cursor, and a filling di
   await slider.press('ArrowLeft')
   await expect(slider).toHaveAttribute('aria-valuetext',/CPU busy 12%.*Disk free 31 GiB/)
   await button(page,'Latest').click()
-  await page.getByRole('button',{name:/^studio,/}).click()
-  await expect(page.getByText(/readings are stale/)).toBeVisible()
+  // An older reading says its age and raises no alarm.
+  const studio=page.getByRole('button',{name:/^studio, Normal/})
+  await expect(studio.locator('.status.dim')).toHaveText('Normal')
+  await expect(studio).toContainText('2m ago')
+  await studio.click()
+  await expect(page.getByRole('region',{name:'studio details'})).toContainText('Saved ')
+  await expect(page.locator('.computeFleet .warn')).toHaveCount(0)
+  await page.getByRole('button',{name:/^This computer,/}).click()
+  await button(page,'1 agent').click()
+  await expect(page.locator('.rsName')).toHaveText(['Codex','This computer'])
   // Reading every file is not for a page that is only opened.
   expect(fixture.calls.some(c=>c.op==='storage')).toBe(false)
+})
+
+test('one computer stands without a list, and before the first check the page asks for it once',async({page,fixture})=>{
+  fixture.compute.machines={local:fixture.compute.machines.local}
+  await page.goto('/')
+  await visit(page,'Compute')
+  await expect(page.getByRole('slider',{name:'Readings over time'})).toBeVisible()
+  await expect(page.getByRole('region',{name:'Computers'})).toHaveCount(0)
+  fixture.compute.machines={local:{sample:null,scan_failed:false,fresh:false,workers:['codex'],trend:[]}}
+  await page.reload()
+  await visit(page,'Compute')
+  await expect(page.getByText('Not read yet.')).toBeVisible()
+  await expect(page.locator('.computeView .empty')).toHaveCount(1)
+  await expect(page.locator('.computeView')).not.toContainText('—')
 })
 
 test('storage tells what takes the space and frees it on one computer when asked',async({page,fixture})=>{

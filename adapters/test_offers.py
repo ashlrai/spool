@@ -37,6 +37,17 @@ class OfferReaderTests(unittest.TestCase):
         self.assertEqual(data["duet"]["duet-day"]["remaining_bps"], 8395)
         self.assertNotEqual(data["duet"]["duet-day"]["reset_at"], data["reset_at"])
 
+    def test_end_is_the_same_in_a_zone_without_an_american_abbreviation(self):
+        for zone, label in (("Europe/Berlin", "8:59 AM GMT+1"), ("Asia/Kolkata", "1:29 PM GMT+5:30")):
+            panel = dict(labels(), timezone=zone, weekly_reset="Dec 25, " + label,
+                         claim_by="Dec 25, " + label)
+            with self.subTest(zone=zone):
+                data = D["parse"](panel, START)
+                self.assertEqual(data["weekly_expires_at"], 1798185540)
+                self.assertTrue(data["holiday_weekly"])
+                with self.assertRaises(ValueError):
+                    D["parse"](dict(panel, timezone="Asia/Tokyo"), START)
+
     def test_banner_alone_cannot_indicate_a_redeemable_reset(self):
         panel = labels()
         panel.update(weekly_reset="")

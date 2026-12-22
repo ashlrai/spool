@@ -90,7 +90,7 @@ function Welcome({app}:{app:App}){
     <div className="welcomeInner">
       <div className="brand"><Mark size={34}/><strong><Wordmark height={32}/></strong></div>
       <div className="welcomeCopy"><h1>Bring your agents<br/>to the same queue.</h1>
-        <p>Connect your machines and accounts. Give them a task, a budget and a test to pass.</p></div>
+        <p>Connect your accounts and computers. Give them a task, a budget and a test to pass.</p></div>
       <div className="welcomeOptions">
         <button onClick={()=>app.open({type:'factory'})}><Boxes/><strong>Create a factory</strong><p>Start with local models or connected subscriptions.</p><ArrowRight size={17}/></button>
         <button onClick={()=>app.navigate('community')}><GitFork/><strong>Join the project</strong><p>Pick a public scheduling challenge and contribute a test case.</p><ArrowRight size={17}/></button>

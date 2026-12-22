@@ -24,6 +24,27 @@ pub fn identifier(id: &str) -> Result<&str> {
     Ok(id)
 }
 
+/// The name of a computer in the SSH configuration. The engine checks that the
+/// pool has it.
+pub fn alias(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 255
+        && !host.starts_with('-')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// Replace a private file as a whole. A crash never leaves half of one.
+pub fn keep(dir: &Path, name: &str, value: &impl Serialize) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut tmp = NamedTempFile::new_in(dir)?;
+    tmp.write_all(&serde_json::to_vec(value)?)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dir.join(name))?;
+    Ok(())
+}
+
 pub fn names(ids: &[String], max: usize) -> Result<String> {
     ensure!(
         !ids.is_empty() && ids.len() <= max,
@@ -95,9 +116,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn open(path: &Path) -> Result<Self> {
-        let file = path
-            .canonicalize()
-            .context("Could not open this pool. Choose its pool.json again.")?;
+        let file = Self::find(path)?;
         let dir = file.parent().context("Missing pool directory")?;
         let name = if file.file_name().is_some_and(|f| f == "pool.json") {
             dir.file_name()
@@ -119,6 +138,11 @@ impl Workspace {
         })
     }
 
+    fn find(path: &Path) -> Result<PathBuf> {
+        path.canonicalize()
+            .context("Could not open this pool. Choose its pool.json again.")
+    }
+
     fn fingerprint(file: &Path) -> Result<String> {
         let mut hash = Sha256::new();
         hash.update(file.as_os_str().as_encoded_bytes());
@@ -130,7 +154,7 @@ impl Workspace {
     pub fn validate(&self, token: &str) -> Result<()> {
         ensure!(
             token == self.token
-                && self.file.canonicalize()? == self.file
+                && Self::find(&self.file)? == self.file
                 && Self::fingerprint(&self.file)? == self.token,
             "The pool changed. Reopen the file to review permissions."
         );
@@ -208,15 +232,6 @@ impl Workspace {
                 "Choose an eligible subscription window for early resets"
             );
         }
-        Ok(())
-    }
-
-    pub fn save(&self, dir: &Path) -> Result<()> {
-        fs::create_dir_all(dir)?;
-        let mut tmp = NamedTempFile::new_in(dir)?;
-        tmp.write_all(&serde_json::to_vec(self)?)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(dir.join("workspace.json"))?;
         Ok(())
     }
 }
