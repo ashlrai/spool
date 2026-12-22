@@ -25,6 +25,7 @@ class PublishTests(unittest.TestCase):
             shutil.copy(publish.ROOT / name, self.root / name)
         self.now = publish.version(self.root)
         self.did, self.tags, self.head = [], {}, NEW
+        self.local_tags = {}
         self.rows, self.merges, self.out, self.building = [], [], [], None
         self.stop = self.refused = None
 
@@ -46,8 +47,19 @@ class PublishTests(unittest.TestCase):
     def run_all(self, checks="success", every=0):
         def run(*argv, timeout=60):
             self.did.append(" ".join(argv))
+            if argv[1] == "rev-parse" and argv[-1].endswith("^{commit}"):
+                name = argv[-1][:-len("^{commit}")]
+                if name not in self.local_tags:
+                    raise publish.ReleaseError("no such tag")
+                return self.local_tags[name]
             if argv[1] == "rev-parse":
                 return self.head
+            if argv[1] == "tag" and argv[2] == "--list":
+                return self.local_tags.get(argv[3], "")
+            if argv[1] == "tag":
+                if argv[-2] in self.local_tags:
+                    raise publish.ReleaseError("tag already exists")
+                self.local_tags[argv[-2]] = argv[-1]
             if argv[1] == "fetch" and self.merges:
                 self.head = self.merges.pop(0)
             if argv[1] == "commit" and self.stop:
@@ -95,7 +107,7 @@ class PublishTests(unittest.TestCase):
     def test_a_merge_while_the_checks_run_is_taken_along(self):
         self.merges = [NEW, OLD]
         self.assertEqual(self.run_all()[3], f"v{self.now}")
-        self.assertEqual([d for d in self.did if "git tag" in d], [f"git tag -m Spool v{self.now} v{self.now} {OLD}"])
+        self.assertEqual([d for d in self.did if "git tag -m" in d], [f"git tag -m Spool v{self.now} v{self.now} {OLD}"])
 
     def test_a_version_that_is_taken_moves_on(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
@@ -196,6 +208,14 @@ class PublishTests(unittest.TestCase):
         self.assertTrue([d for d in self.did if "git commit" in d])
         self.assertEqual(self.head, NEW)
         self.assertFalse([d for d in self.did if "git tag" in d or "gh workflow run" in d])
+
+    def test_a_tag_left_by_a_stopped_push_is_used_on_the_next_run(self):
+        self.refused = publish.ReleaseError("git push failed")
+        with self.assertRaisesRegex(publish.ReleaseError, "git push failed"):
+            self.run_all()
+        self.refused = None
+        self.assertEqual(self.run_all()[3], f"v{self.now}")
+        self.assertEqual(len([d for d in self.did if d.startswith("git tag -m")]), 1)
 
     def test_a_write_that_stops_puts_every_version_back(self):
         original = {name: (self.root / name).read_text(encoding="utf-8") for name in publish.VERSIONED}

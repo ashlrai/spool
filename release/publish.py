@@ -165,7 +165,11 @@ def publish(given, every=0):
             if run("git", "rev-parse", "origin/main") != head:
                 # GitHub builds the newest commit there. Take along what came in.
                 return publish(given, every)
-            run("git", "tag", "-m", f"Spool {tag}", tag, head)
+            if run("git", "tag", "--list", tag):
+                require(run("git", "rev-parse", f"{tag}^{{commit}}") == head,
+                        f"{tag} is already a local tag for another commit. Delete it and run this again.")
+            else:
+                run("git", "tag", "-m", f"Spool {tag}", tag, head)
             run("git", "push", "--quiet", "origin", f"refs/tags/{tag}", timeout=300)
         begun = newest("release.yml", head, "workflow_dispatch")
         ended = begun and begun["conclusion"]
