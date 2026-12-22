@@ -1186,6 +1186,32 @@ fn an_offline_worker_is_checked_once_however_many_requests_are_queued() {
 }
 
 #[test]
+fn a_worker_that_runs_out_during_a_pass_does_not_use_the_remaining_allowance() {
+    let mut f = Fixture::new();
+    f.pool["windows"]["shared"] = json!({"kind":"expires","limit":1,"expires_at":u64::MAX});
+    f.pool["groups"]["l"]["windows"] = json!(["shared"]);
+    f.init();
+    f.send("a1", "operator", "a", None);
+    f.send("a2", "operator", "a", None);
+    f.send("b", "operator", "b", None);
+    f.write("a.paused", "");
+    let out = f.ok(&[
+        "work", "--agent", "a,b", "--live", "--all-in", "--jobs", "1", "--limit", "2",
+    ]);
+    assert_eq!(out["attempted"], 2, "{out}");
+    assert_eq!(out["verified"], 1, "{out}");
+    assert_eq!(out["held"], 2, "{out}");
+    assert_eq!(out["deferred"], 0, "{out}");
+    let rows = out["results"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row["message_id"] == "a2" && row["reason"] == "capacity"),
+        "{out}"
+    );
+    assert_eq!(f.events("calls"), ["a", "b"]);
+}
+
+#[test]
 fn an_unreadable_ledger_keeps_inflight_results_and_names_the_rest() {
     let f = Fixture::new();
     f.init();
