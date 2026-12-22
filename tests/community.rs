@@ -575,6 +575,26 @@ fn missing_case_file_reports_a_clear_error_without_leaking_paths() {
 
 #[cfg(unix)]
 #[test]
+fn demo_without_a_temporary_directory_hides_its_private_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .env("TMPDIR", root.join("PRIVATE missing"))
+        .args(["community", "demo", "alias-1"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(
+        reply["error"],
+        "could not create a temporary directory for the demo"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn unreadable_case_file_reports_a_clear_error() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
