@@ -112,7 +112,16 @@ def publish(given, every=0):
     tag = "v" + version(ROOT)
     release = known.get(tag)
     at = tagged(tag)
-    if (release and not release["draft"]) or (at and at != head):
+    older = None
+    if at and at != head and (not release or release["draft"]):
+        older = newest("release.yml", at, "workflow_dispatch")
+        if older and older["status"] != "completed" and every:
+            return say(f"{tag} is being built. What came since waits for the next one.")
+        # What was begun goes out first, unless its build failed.
+        older = older and older["conclusion"] in (None, "success")
+    if older:
+        head = at
+    elif (release and not release["draft"]) or (at and at != head):
         # That version is taken. A tag never moves to other source.
         new = successor(version(ROOT))
         while tagged("v" + new):
@@ -146,12 +155,16 @@ def publish(given, every=0):
                 return newest("release.yml", head, "workflow_dispatch")
         wait("the packages", look, 90)
         release = next((r for r in releases() if r["tag_name"] == tag), None)
-    require(release and release["draft"], f"Expected a draft of {tag}.")
+    if release and not release["draft"]:
+        return say(f"{tag} was published by another run.")
+    require(release, f"Expected a draft of {tag}.")
     require(len(release["assets"]) == ASSETS, f"{tag} has {len(release['assets'])} files instead of {ASSETS}.")
     body = notes(tag, before, given) + "\n\n---\n\n" + (release["body"] or "")
     subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest", "--notes-file", "-"],
                    input=body.encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
     say(f"Published https://github.com/{REPO}/releases/tag/{tag}")
+    if older:
+        publish(None, every)
 
 
 if __name__ == "__main__":
