@@ -218,14 +218,15 @@ impl Told {
                 .into_values()
                 .collect();
             steps.sort_by_key(|s| (s.at, s.n));
-            // A worker that was stopped could not finish its last line.
+            // A worker that was stopped could not finish its last line. After a
+            // cut the end may have been told but not kept, so it is not known.
             if call.end.is_some() {
                 let last = steps
                     .iter()
                     .map(|s| s.end.unwrap_or(s.at))
                     .max()
                     .unwrap_or(0);
-                let end = call.elapsed_ms.unwrap_or(last);
+                let end = call.elapsed_ms.filter(|_| !truncated).unwrap_or(last);
                 for s in steps.iter_mut().filter(|s| s.end.is_none()) {
                     s.end = Some(end.max(s.at));
                 }
