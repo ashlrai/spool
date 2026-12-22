@@ -284,6 +284,18 @@ class Import(unittest.TestCase):
         self.assertEqual(read.call_count, 0)
         self.assertEqual(self.output.read_bytes(), packet)
 
+    def test_existing_output_reason_says_to_choose_a_new_path(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        self.write(args)
+        packet = self.output.read_bytes()
+        save = [*args, "--expect", self.convert(*args)["preview_sha256"], "--out"]
+        status = self.run_adapter([*save, str(self.output)], ok=False)
+        self.assertEqual(status["reason"], "output_exists_choose_new_path")
+        self.assertEqual(self.output.read_bytes(), packet)
+        other = self.root / "second-note.json"
+        self.assertEqual(self.run_adapter([*save, str(other)])["status"], "written")
+        self.assertEqual(other.read_bytes(), packet)
+
     def test_invalid_output_path_is_refused_without_reading_source(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
