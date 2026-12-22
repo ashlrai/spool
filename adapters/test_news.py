@@ -123,6 +123,12 @@ class NewsTests(unittest.TestCase):
         entry = self.read("claude-code", page)["entries"][0]
         self.assertTrue(entry["at"] is None or entry["at"] > time.time() - 14 * 86400)
 
+    def test_a_malformed_entry_link_falls_back_to_the_source_page(self):
+        broken = '<feed><entry><title>v1</title><link href="https://[bad"/><content>ok</content></entry></feed>'
+        row = self.read("ollama", broken)["entries"][0]
+        self.assertEqual((row["title"], row["text"], row["url"]),
+                         ("v1", "ok", "https://github.com/ollama/ollama/releases"))
+
 
 if __name__ == "__main__":
     unittest.main()

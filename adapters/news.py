@@ -140,8 +140,11 @@ def on_site(source, home, link):
 def entry(source, url, title, at, body, link=None):
     page = SOURCES[source][0]
     # A page may link anywhere. Only its own site is worth offering to a reader.
-    link = urljoin(page, link) if link else url
-    if not on_site(source, url, link):
+    try:
+        link = urljoin(page, link) if link else url
+        if not on_site(source, url, link):
+            link = url
+    except ValueError:
         link = url
     title = re.sub(r"\s*\{#[^}]*\}\s*$", "", plain(title, TITLE).replace("\n", " "))
     body = plain(body, TEXT)
