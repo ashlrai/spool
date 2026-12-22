@@ -379,6 +379,26 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(memory["swap_total_bytes"])
         self.assertIsNone(memory["swap_used_bytes"])
 
+    def test_windows_disk_counts_only_what_the_quota_of_the_user_allows(self):
+        usage = m.shutil.disk_usage("/")._replace(total=10 * m.GIB, free=500 * m.GIB)
+
+        def read(free, ok=1):
+            class Kernel:
+                @staticmethod
+                def GetDiskFreeSpaceExW(_path, available, _total, _free):
+                    available._obj.value = free * m.GIB
+                    return ok
+            windows = m.Windows.__new__(m.Windows)
+            windows.kernel = Kernel()
+            host = Fixture()
+            host.platform, host.disk = "windows", windows.disk
+            with patch.object(m.shutil, "disk_usage", return_value=usage):
+                row = sample(host)
+            return row["disk_free_bytes"], row["disk_pressure"]
+        self.assertEqual(read(0), (0, "critical"))
+        self.assertEqual(read(4), (4 * m.GIB, "normal"))
+        self.assertEqual(read(4, ok=0), (None, "unknown"))
+
     def test_dynamic_commit_limit_keeps_physical_and_pagefile_observations(self):
         counters = m.Performance(physical=1_000_000, available=300_000, limit=900_000,
                                  committed=900_001, page_size=4096)
