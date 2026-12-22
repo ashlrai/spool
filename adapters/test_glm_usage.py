@@ -152,6 +152,15 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_default_display_shows_reported_window_beside_a_disabled_one(self):
+        short = {"remaining_bps": 8765, "reset_at": NOW + 600}
+        week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
+        no_short = dict(SHORT, disabled=True)
+        no_week = dict(WEEK, disabled=True)
+        self.invoke(envelope(no_short, WEEK), expected={"weekly": week})
+        self.invoke(envelope(SHORT, no_week), expected={"5h": short})
+        self.invoke(envelope(no_short, no_week), reason="disabled")
+
     def test_summary_diagnoses_resets_without_creating_an_observation(self):
         for reset, state in (
             (None, "reset_missing"),

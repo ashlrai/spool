@@ -264,7 +264,11 @@ def observe(argv):
             )
         selected = {target: windows[period] for period, target in mappings.items()}
         return dict(sample, windows=selected)
-    if any(window.get("state") == "disabled" for window in windows.values()):
+    # A disabled period has no reading. Leave it out, like a missing one.
+    windows = {
+        period: window for period, window in windows.items() if window.get("state") != "disabled"
+    }
+    if not windows:
         raise QuotaError("A quota period is disabled. Inspect with --summary.")
     return dict(sample, source="glm-coding-plan", windows=windows)
 
