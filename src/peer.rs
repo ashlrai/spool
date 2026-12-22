@@ -263,8 +263,12 @@ fn process(
         && receipt.version == 1
     {
         match receipt.status.as_str() {
-            "changed" => report.held("changed"),
-            "unsafe" => report.held("unsafe"),
+            "changed" if receipt.installed_sha256.is_none() && receipt.backup_sha256.is_none() => {
+                report.held("changed")
+            }
+            "unsafe" if receipt.installed_sha256.is_none() && receipt.backup_sha256.is_none() => {
+                report.held("unsafe")
+            }
             op if op == success
                 && receipt.installed_sha256.as_ref() == Some(&report.worker_sha256)
                 && receipt.backup_sha256 == old =>

@@ -267,3 +267,32 @@ fn a_different_script_cannot_be_automatically_replaced() {
             .contains("write")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_refused_install_receipt_with_extra_digests_is_unconfirmed() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    let check = peer(root, &["--check"]);
+    assert_eq!(check["status"], "missing");
+    let digest = check["review_sha256"].as_str().unwrap();
+    let sha = check["worker_sha256"].as_str().unwrap();
+    fs::write(
+        root.join("ssh"),
+        format!(
+            "#!/bin/sh\n\
+             data=$(/bin/cat)\n\
+             case \"$data\" in\n\
+               *\"None, None)\") echo '{{\"version\":1,\"status\":\"missing\",\"installed_sha256\":null,\"backup_sha256\":null}}' ;;\n\
+               *) echo '{{\"version\":1,\"status\":\"changed\",\"installed_sha256\":\"{sha}\",\"backup_sha256\":null}}' ;;\n\
+             esac\n"
+        ),
+    )
+    .unwrap();
+    let outcome = peer(root, &["--install", "--expect", digest]);
+    assert_eq!(outcome["status"], "unconfirmed");
+    assert!(outcome["installed_sha256"].is_null());
+    assert!(outcome["backup_sha256"].is_null());
+    assert!(outcome["review_sha256"].is_null());
+}
