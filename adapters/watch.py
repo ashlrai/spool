@@ -227,14 +227,17 @@ def main():
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        try:
+            sys.exit(main())
+        except BrokenPipeError:
+            raise
+        except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError):
+            # Configuration, child diagnostics and parser errors can include private source or paths.
+            event("refused")
+            sys.exit(2)
     except KeyboardInterrupt:
         sys.exit(130)
     except BrokenPipeError:
         # Nobody reads our events. Drop the unsent one so the exit flush cannot fail again.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         sys.exit(141)
-    except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError):
-        # Configuration, child diagnostics and parser errors can include private source or paths.
-        event("refused")
-        sys.exit(2)
