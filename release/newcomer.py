@@ -201,22 +201,17 @@ def describe(failing, link):
 
 def decide(failing, issues, link):
     """The calls to GitHub that are due. `issues` holds the number of each open issue and what we said there."""
-    ours = []
-    for number, said in issues:
-        told = STATE.findall("\n".join(said))
-        if told:
-            ours.append((number, told[-1]))
-            if failing:
-                break
+    # Lazy, so no thread is read after the issue in use.
+    ours = ((number, told[-1]) for number, said in issues if (told := STATE.findall("\n".join(said))))
     if not failing:
         done = (f"<!-- newcomer {state(failing)} -->\nEverything works again. "
                 f"[This run]({link}) tried all {len(SYSTEMS)} systems.")
         return [call for number, _ in ours for call in (
             ("POST", f"issues/{number}/comments", {"body": done}),
             ("PATCH", f"issues/{number}", {"state": "closed", "state_reason": "completed"}))]
-    if not ours:
+    number, last = next(ours, (None, None))
+    if number is None:
         return [("POST", "issues", {"title": TITLE, "body": describe(failing, link)})]
-    number, last = ours[0]
     if last == state(failing):
         return []
     return [("POST", f"issues/{number}/comments", {"body": describe(failing, link)})]
