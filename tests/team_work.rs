@@ -1012,6 +1012,27 @@ fn a_byte_order_mark_before_piped_json_does_not_lose_the_handoff() {
 }
 
 #[test]
+fn a_message_cannot_hide_its_reading_order_from_the_operator() {
+    let f = Fixture::new();
+    f.init();
+    let before = f.ok(&["status"]);
+    let args = ["send", "--id", "note", "--from", "a", "--to", "leader"];
+    for mark in ['\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}'] {
+        let body = json!({"text":format!("PRIVATE_REQUEST {mark}txet")});
+        let out = f.child(&args, Some(body)).wait_with_output().unwrap();
+        let message = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, false);
+        assert!(message.contains("direction overrides"), "{message}");
+    }
+    assert_eq!(f.ok(&["status"]), before);
+    let text = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}\u{200f} ok";
+    let out = f.child(&args, Some(json!({"text":text})));
+    Fixture::result(out.wait_with_output().unwrap(), true);
+    let saved = f.ok(&["read", "--kind", "message", "--id", "note"]);
+    assert_eq!(saved["text"], text);
+}
+
+#[test]
 fn a_mailbox_cannot_take_the_name_of_a_disabled_worker() {
     let mut f = Fixture::new();
     f.pool["resources"]["off"]["disabled"] = json!(true);
