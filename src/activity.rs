@@ -342,7 +342,8 @@ mod tests {
         let lock = fs::File::create(dir.join("lock")).unwrap();
         lock.lock().unwrap();
         assert_eq!(shown()[0]["calls"][0]["outcome"], "working");
-        drop(lock);
+        // A program that starts in another test can still have a copy of it.
+        lock.unlock().unwrap();
         assert_eq!(shown(), json!([]));
     }
 }
