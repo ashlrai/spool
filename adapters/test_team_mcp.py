@@ -340,6 +340,16 @@ print(json.dumps(packet))
         with self.assertRaises(ValueError):
             m.project(row, "inbox", "alice", SCOPE, 0)
 
+    def test_brief_projection_rejects_repeated_note_ids(self):
+        agent = dict(id="alice", role="agent", channel="local", provider="custom")
+        text = "shared note"
+        entry = dict(id="n", author="alice", source="agent", revision=1, updated_at=1, text=text,
+                     sha256=hashlib.sha256(text.encode()).hexdigest())
+        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=2,
+                   agents=[agent], memories=[entry, dict(entry)], next_offset=None)
+        with self.assertRaises(ValueError):
+            m.project(row, "brief", "alice", SCOPE, 0)
+
     def test_relay_keeps_local_provenance_and_requires_the_untrusted_label(self):
         relay = dict(transport="slack", source="inbound-" + "a" * 48, root="question", untrusted=True)
         row = {"id": "relay-" + "f" * 48, "from": "operator", "to": "alice", "at": 4, "text": "Reported."}
