@@ -180,6 +180,27 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(stale["cpu_busy_bps"])
         self.assertEqual(stale["pressure"], "unknown")
 
+    def test_a_slow_first_reading_still_leaves_time_between_the_readings(self):
+        clock = [0]
+        delays = iter([0.3, 0.01])
+
+        def wait(seconds):
+            clock[0] += seconds
+
+        def snapshot():
+            # One tick of work follows the first reading, then only idle time.
+            wait(next(delays))
+            ticks = round((clock[0] - 0.3) * 100)
+            work = min(1, ticks)
+            return (work, ticks - work), None, None
+        host = Fixture()
+        host.snapshot = snapshot
+        with patch.object(m.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(m.time, "sleep", side_effect=wait):
+            row = m.sample(host)
+        self.assertEqual(row["cpu_busy_bps"], 476)
+        self.assertEqual(row["pressure"], "normal")
+
     def test_linux_guest_time_is_not_counted_twice_and_affinity_selects_only_matching_cores(self):
         ticks = ("cpu  60 10 20 90 20 10 5 5 55 5\n"
                  "cpu0 50 10 10 50 0 0 0 0 40 5\n"

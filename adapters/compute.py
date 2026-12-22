@@ -349,7 +349,9 @@ class Windows:
 def sample(machine):
     start = time.monotonic()
     before = machine.snapshot()
-    time.sleep(max(0, SAMPLE_SECONDS - (time.monotonic() - start)))
+    # A slow first reading must not leave the two readings with no time between
+    # them. One tick of work would then look like a saturated machine.
+    time.sleep(max(0.2, SAMPLE_SECONDS - (time.monotonic() - start)))
     after = machine.snapshot()
     elapsed = time.monotonic() - start
     memory = machine.memory()
