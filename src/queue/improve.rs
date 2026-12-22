@@ -361,6 +361,9 @@ struct Change {
     issue: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     judge: Option<String>,
+    /// The first review ended without a verdict, and this is the second.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    again: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -703,6 +706,7 @@ impl Round<'_> {
             state: State::Writing,
             issue,
             judge: None,
+            again: false,
             title: None,
             why: None,
             by: None,
@@ -737,6 +741,12 @@ impl Round<'_> {
             // The queue never goes on with a job from before the pool changed.
             _ => (entry.identity.pool_sha256 != hash(self.pool)?).then_some(None),
         })
+    }
+
+    fn has(&self, worker: &Option<String>) -> bool {
+        worker
+            .as_ref()
+            .is_some_and(|w| self.pool.resources.contains_key(w))
     }
 
     fn judge(&mut self, index: usize, entry: &Entry) -> Result<()> {
@@ -899,6 +909,12 @@ impl Round<'_> {
             match (change.state, ended) {
                 (State::Writing, Some(entry)) => self.judge(index, &entry)?,
                 (State::Judging, Some(entry)) => self.hear(index, &entry)?,
+                // A review changes nothing, so it does no harm to ask once more.
+                (State::Judging, None) if !change.again && self.has(&change.by) => {
+                    self.progress.log[index].again = true;
+                    let entry = self.q.get(&change.job)?;
+                    self.judge(index, &entry)?;
+                }
                 (state, _) => {
                     let change = &mut self.progress.log[index];
                     change.state = if state == State::Writing {

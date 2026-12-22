@@ -218,7 +218,7 @@ impl Resource {
 }
 
 // Keep pre-probe pool revisions valid for policies and recovery.
-fn is_false(value: &bool) -> bool {
+pub(crate) fn is_false(value: &bool) -> bool {
     !*value
 }
 

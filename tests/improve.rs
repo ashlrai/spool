@@ -272,6 +272,28 @@ fn a_refused_change_is_never_committed_and_its_reason_is_remembered() {
 }
 
 #[test]
+fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
+    let f = Factory::new();
+    f.verdict("land", "Fine.");
+    let waits = f.round();
+    assert_eq!(
+        (&waits["landed"], &waits["refused"]),
+        (&json!(0), &json!(0))
+    );
+    f.verdict("land", REASON);
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!(f.pass()["landed"], 1);
+
+    let f = Factory::new();
+    f.verdict("land", "Fine.");
+    f.round();
+    f.json(&["queue", "work", "--live"]);
+    let done = f.pass();
+    assert_eq!((&done["landed"], &done["refused"]), (&json!(0), &json!(1)));
+    assert_eq!(done["recent"][0]["why"], "Its review was never finished.");
+}
+
+#[test]
 fn a_change_that_breaks_the_project_never_reaches_the_branch() {
     let f = Factory::new();
     let whole = "import inspect, code_\nassert 'if rows' not in inspect.getsource(code_)\n";
