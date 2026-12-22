@@ -94,6 +94,39 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result["observed_at"], NOW - 1)
         self.assertEqual(result["windows"]["main"], {"remaining_bps": 0, "reset_at": NOW})
 
+    def test_unusable_mappings_never_capture_the_page(self):
+        captures = []
+
+        def capture(browser, source, account):
+            captures.append(source)
+            return [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        def run(source, *mappings):
+            argv = ["dashboard.py", source, "--browser", "safari", "--timezone", "America/New_York"]
+            if source == "openai":
+                argv += ["--account", "Example"]
+            for mapping in mappings:
+                argv += ["--map", mapping]
+            with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                    mock.patch.object(D["time"], "time", lambda: NOW), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                D["main"]()
+
+        for source, *mappings in (
+            ("claude", "This week"),
+            ("claude", "This week=bad name"),
+            ("claude", "This week=main", "This week=other"),
+            ("claude", "This week=main", "24-hour limit=main"),
+            ("openai", "weekly=main"),
+        ):
+            with self.subTest(source=source, mappings=mappings):
+                with self.assertRaises(ValueError):
+                    run(source, *mappings)
+                self.assertEqual(len(captures), 0)
+        run("claude", "This week=main")
+        self.assertEqual(len(captures), 1)
+
     def test_claude_three_independent_meters(self):
         rows = [
             ["This week", "36.123% used", "Resets Thursday 6:00 PM"],
