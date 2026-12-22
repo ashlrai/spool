@@ -1,0 +1,97 @@
+# A project that improves itself
+
+`spool improve` keeps a project getting better without being asked. Each round
+takes one part of it and one question, such as "find an input this handles
+wrong". A worker proposes a single change with a test that fails before it and
+passes after it. A worker **on another account** reads the change and says land
+or refuse, and why. What is accepted runs through every check of the project,
+together with everything accepted so far, and becomes one commit.
+
+Refusals and their reasons shape the next request, so the same idea does not
+come back. A part rests once no question finds anything new, and wakes up when
+its files change.
+
+## Start
+
+Your project needs [checks](#checks) and a [pool](../README.md#connect-your-own-compute)
+with workers on at least two accounts. Describe what to improve in `improve.json`:
+
+```json
+{
+  "version": 1,
+  "repo": "../my-project",
+  "aim": "A small library for exact sums. Correct first, then fast.",
+  "areas": [
+    {
+      "id": "mean",
+      "files": ["src/mean.py"],
+      "tests": ["tests/test_mean.py"],
+      "test": ["python3", "-m", "unittest", "tests/test_mean.py"]
+    }
+  ],
+  "budget": 200
+}
+```
+
+```sh
+spool improve run improve.json --plan
+spool queue work --all-in --live --for-seconds 21600 &
+spool improve run improve.json --for-seconds 21600
+```
+
+`--plan` shows the first requests and starts nothing. Changes land on the branch
+`spool/improve`. Your own checkout is never touched. Read them with
+`git log main..spool/improve`, or see what was refused and why with
+`spool improve status`.
+
+Have an idea of your own? It goes first:
+
+```sh
+spool improve idea mean "Skip rows that are empty instead of failing."
+```
+
+## Give it full authority
+
+Add `ship`, and accepted changes go all the way out with nobody in between:
+
+```json
+"ship": { "into": "main", "every_minutes": 60, "then": ["./release.sh"] }
+```
+
+1. Accepted changes are pushed and opened as one pull request on GitHub, with
+   what changed and what the judge said about it.
+2. Once its checks pass there, that exact commit is merged.
+3. `then` runs in a clean copy of what was merged. Use it to publish a release.
+   `SPOOL_COMMIT` holds the commit. It can run twice after a crash, so it must
+   be safe to repeat.
+4. If a check fails on GitHub, what it said becomes the next request. The fix
+   goes on top of the same pull request, and it is tried again.
+
+Nobody is asked for approval. What stays is proof: the change's own test, a
+second opinion and the project's checks. Those are what keep a fast loop from
+building on something broken. To step in, close the pull request, push to its
+branch, or run `spool queue stop`.
+
+It uses `git` and [`gh`](https://cli.github.com) as you, or as the
+[account](vault.md#the-right-account-for-each-organization) you added for that
+owner. The workers themselves never hold your sign-in.
+
+## Checks
+
+`checks.json` at the top of the project lists its checks and the files each one
+reads. `spool check` runs those a change needs, side by side, and remembers what
+already passed on the same files. Use the same command by hand and in CI.
+
+```json
+{
+  "version": 1,
+  "groups": [
+    { "id": "lint", "run": ["ruff", "check", "."], "needs": ["**/*.py"] },
+    { "id": "tests", "each": "tests/test_{name}.py",
+      "run": ["python3", "-m", "unittest", "tests/test_{name}.py"],
+      "needs": ["src/**", "tests/**"] }
+  ]
+}
+```
+
+`spool schema checks` and `spool schema improvement` describe every field.

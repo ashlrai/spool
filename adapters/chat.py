@@ -3,13 +3,15 @@
 
 The engine decides who may speak and what a message does. This only moves
 text. It reads one JSON setup line on stdin, then one JSON line for each
-reply. It writes one JSON line for each message or change of state. A secret
-arrives on stdin alone, and no service error text is ever passed on.
+reply or stored cursor. It writes one JSON line for each message or change
+of state. A secret arrives on stdin alone, and no service error text is
+ever passed on.
 """
 import email
 import email.policy
 from email.message import EmailMessage
 from email.utils import getaddresses, make_msgid, parsedate_to_datetime
+from html.parser import HTMLParser
 import http.client
 import imaplib
 import json
@@ -107,7 +109,21 @@ class Telegram:
         self.token = setup["secret"]
         if not re.fullmatch(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", self.token):
             raise Trouble("bad_secret")
+        # `after` is the offset Telegram has been allowed to forget.
+        # `pending` has been handed to the engine and is not stored yet.
         self.after = int(setup.get("cursor") or 0)
+        self.pending = self.after
+        self.gate = threading.Condition()
+
+    def confirm(self, cursor):
+        try:
+            cursor = int(cursor)
+        except (TypeError, ValueError):
+            return
+        with self.gate:
+            if cursor > self.after:
+                self.after = cursor
+                self.gate.notify_all()
 
     def api(self, method, **params):
         status, data = call(self.host, "POST", f"/bot{self.token}/{method}", {}, params,
@@ -127,15 +143,34 @@ class Telegram:
         return dict(name=me["username"], link="https://t.me/" + me["username"], chat=None)
 
     def read(self):
-        for row in self.api("getUpdates", offset=self.after, timeout=25,
-                            allowed_updates=["message"]):
-            self.after = max(self.after, row["update_id"] + 1)
+        # getUpdates forgets every update below offset. Do not move it until
+        # the engine has stored the cursor, or a crash here drops the message.
+        with self.gate:
+            if self.pending > self.after:
+                self.gate.wait(0.05)
+                if self.pending > self.after:
+                    return
+            offset = self.after
+        rows = self.api("getUpdates", offset=offset, timeout=25, allowed_updates=["message"])
+        high, found = offset, []
+        for row in rows:
+            high = max(high, int(row["update_id"]) + 1)
             m = row.get("message") or {}
             who, chat = m.get("from") or {}, m.get("chat") or {}
             # A group has other readers. Only a private chat is one person.
             if chat.get("type") == "private" and not who.get("is_bot") and m.get("text"):
-                yield dict(id=str(row["update_id"]), sender=str(who["id"]), chat=str(chat["id"]),
-                           at=m["date"], text=m["text"], cursor=str(self.after))
+                found.append(dict(
+                    id=str(row["update_id"]), sender=str(who["id"]), chat=str(chat["id"]),
+                    at=m["date"], text=m["text"], cursor=str(int(row["update_id"]) + 1)))
+        if high == offset:
+            return
+        self.pending = high
+        if not found:
+            yield dict(event="cursor", cursor=str(high))
+            return
+        # Trailing updates that were not messages still have to be stored.
+        found[-1]["cursor"] = str(high)
+        yield from found
 
     def send(self, chat, text, _reply):
         for part in pieces(text, 4000):
@@ -232,9 +267,22 @@ class Slack:
         return dict(name=me["user"], chat=self.room, link=link)
 
     def read(self):
-        data = self.api("conversations.history", get=True, channel=self.room,
-                        oldest=self.after, limit=50)
-        for m in sorted(data["messages"], key=lambda m: float(m["ts"])):
+        # The newest page comes back first. Read every page back to the cursor
+        # before delivering, or a long pause keeps the latest page and loses
+        # the older ones.
+        rows, cursor, seen = [], "", set()
+        while cursor not in seen:
+            seen.add(cursor)
+            query = dict(channel=self.room, oldest=self.after, limit=50)
+            if cursor:
+                query["cursor"] = cursor
+            data = self.api("conversations.history", get=True, **query)
+            rows.extend(data["messages"])
+            meta = data.get("response_metadata") or {}
+            cursor = str(meta.get("next_cursor") or "") if data.get("has_more") is True else ""
+            if not cursor:
+                break
+        for m in sorted(rows, key=lambda m: float(m["ts"])):
             if float(m["ts"]) <= float(self.after):
                 continue
             self.after = m["ts"]
@@ -254,13 +302,75 @@ class Slack:
         pass
 
 
+def html_text(raw):
+    """Words a person would read. Styles, scripts and marked quotes are not."""
+
+    class Plain(HTMLParser):
+        skip = {"script", "style", "head", "title"}
+        blocks = {"p", "div", "tr", "li", "h1", "h2", "h3", "h4", "table"}
+        # These do not end. Leaving <br> on the stack would hide the rest.
+        void = {"br", "img", "hr", "meta", "link", "wbr"}
+
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.parts, self.hidden = [], []
+
+        def handle_starttag(self, tag, attrs):
+            self._open(tag, attrs)
+
+        def handle_endtag(self, tag):
+            self._close(tag)
+
+        def handle_startendtag(self, tag, attrs):
+            self._open(tag, attrs)
+            self._close(tag)
+
+        def handle_data(self, data):
+            if not self.hidden:
+                self.parts.append(data)
+
+        def _open(self, tag, attrs):
+            if tag in self.void:
+                if not self.hidden and tag == "br":
+                    self.parts.append("\n")
+                return
+            if self.hidden or tag in self.skip or tag == "blockquote" or self._marked(attrs):
+                self.hidden.append(tag)
+            elif tag in self.blocks:
+                self.parts.append("\n")
+
+        def _close(self, tag):
+            if tag in self.void:
+                return
+            if tag in self.hidden:
+                # Mail often leaves inner tags open. The outer one ends them.
+                while self.hidden.pop() != tag:
+                    pass
+            elif not self.hidden and tag in self.blocks:
+                self.parts.append("\n")
+
+        @staticmethod
+        def _marked(attrs):
+            blob = " ".join(
+                value or "" for key, value in attrs if key.lower() in ("class", "id")
+            ).lower()
+            # Gmail marks the copied thread this way instead of a blockquote.
+            return "gmail_quote" in blob or "gmail_attr" in blob
+
+    parser = Plain()
+    parser.feed(raw)
+    parser.close()
+    lines = [" ".join(line.split()) for line in "".join(parser.parts).splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines).strip())
+
+
 class Email:
     """A secret address that only its owner knows, on a mailbox they own.
 
     From is easy to forge, so a message must also be addressed to the secret
     tag. Mail that the provider itself marked as failing is refused.
     """
-    pause = 15
+    pause, fetches = 15, 3
     known = {
         "gmail.com": ("imap.gmail.com", "smtp.gmail.com"),
         "googlemail.com": ("imap.gmail.com", "smtp.gmail.com"),
@@ -279,7 +389,16 @@ class Email:
         if not self.imap or not self.smtp:
             raise Trouble("unknown_mail_server")
         self.tagged = f"{name}+spool-{setup['tag'].lower()}@{domain}"
-        self.after = int(setup.get("cursor") or 0)
+        # A cursor from before generations were stored is just the UID.
+        self.validity, self.after, self.misses = None, 0, {}
+        raw = setup.get("cursor")
+        if raw:
+            text = str(raw)
+            if ":" in text:
+                validity, uid = text.split(":", 1)
+                self.validity, self.after = int(validity), int(uid)
+            else:
+                self.after = int(text)
         self.subjects = {}
 
     def inbox(self):
@@ -311,20 +430,73 @@ class Email:
         return dict(name=self.tagged, link=f"mailto:{quote(self.tagged, safe='@+')}?subject=Spool",
                     chat=self.me)
 
+    def position(self):
+        if self.validity is None:
+            return str(self.after)
+        return f"{self.validity}:{self.after}"
+
+    @staticmethod
+    def generation(box, name):
+        _kind, data = box.response(name)
+        for item in reversed(data or []):
+            if item is None:
+                continue
+            token = item.split()[0] if isinstance(item, (bytes, str)) else item
+            return int(token)
+        raise Trouble("offline")
+
+    def sync(self, box):
+        validity, nxt = self.generation(box, "UIDVALIDITY"), self.generation(box, "UIDNEXT")
+        changed = self.validity != validity
+        if self.validity not in (None, validity):
+            # The mailbox was rebuilt. Those UIDs belong to another life, so
+            # everything already in it is in the past.
+            self.after = max(0, nxt - 1)
+        self.validity = validity
+        return changed
+
+    def fetch(self, box, uid):
+        try:
+            _, parts = box.uid("FETCH", str(uid), "(BODY.PEEK[]<0.262144>)")
+        except imaplib.IMAP4.abort:
+            raise Trouble("offline") from None
+        except OSError:
+            raise Trouble("offline") from None
+        except imaplib.IMAP4.error:
+            return None
+        if not parts:
+            return None
+        return next((part[1] for part in parts if isinstance(part, tuple) and len(part) > 1), None)
+
     def read(self):
         box = self.inbox()
         try:
-            since = time.strftime("%d-%b-%Y", time.gmtime(time.time() - 86400))
-            _, found = box.uid("SEARCH", None, "SINCE", since, "TO", f'"{self.tagged}"')
+            # Store the generation even when nothing new arrived, or a later
+            # rebuild looks like a cursor that never had one.
+            if self.sync(box):
+                yield dict(event="cursor", cursor=self.position())
+            _, found = box.uid(
+                "SEARCH", None, "UID", f"{self.after + 1}:*", "TO", f'"{self.tagged}"'
+            )
             for uid in sorted(int(n) for n in (found[0] or b"").split()):
                 if uid <= self.after:
                     continue
-                _, parts = box.uid("FETCH", str(uid), "(BODY.PEEK[]<0.262144>)")
+                raw = self.fetch(box, uid)
+                if raw is None:
+                    # A hole has to be tried again. One that never arrives must
+                    # not hold back every later letter.
+                    self.misses[uid] = self.misses.get(uid, 0) + 1
+                    if self.misses[uid] < self.fetches:
+                        break
+                    self.after = uid
+                    self.misses.pop(uid, None)
+                    yield dict(event="cursor", cursor=self.position())
+                    continue
+                self.misses.pop(uid, None)
                 self.after = uid
-                raw = next((p[1] for p in parts if isinstance(p, tuple)), None)
-                row = self.parse(raw) if raw else None
+                row = self.parse(raw)
                 if row:
-                    yield dict(row, cursor=str(uid))
+                    yield dict(row, cursor=self.position())
         except (imaplib.IMAP4.error, OSError):
             raise Trouble("offline") from None
         finally:
@@ -337,7 +509,11 @@ class Email:
             sender = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("From", [])])]
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
             part = m.get_body(("plain",))
-            text = part.get_content() if part else ""
+            if part is not None:
+                text = part.get_content()
+            else:
+                part = m.get_body(("html",))
+                text = html_text(part.get_content()) if part is not None else ""
             subject, key = str(m["Subject"] or "Spool"), str(m["Message-ID"] or "")
             # The provider writes the first one. Later ones came with the mail.
             verdict = str(next(iter(m.get_all("Authentication-Results", [])), "")).lower()
@@ -411,6 +587,11 @@ SERVICES = dict(telegram=Telegram, discord=Discord, slack=Slack, email=Email)
 
 
 def deliver(link, row, ended):
+    if "ack" in row:
+        confirm = getattr(link, "confirm", None)
+        if confirm:
+            confirm(row["ack"])
+        return None
     for _ in range(3):
         try:
             if row.get("typing"):
@@ -433,7 +614,12 @@ def serve(setup):
 
     def listen():
         for line in sys.stdin:
-            outbox.put(json.loads(line))
+            row = json.loads(line)
+            # A stored cursor must not wait behind a reply that is still sending.
+            if "ack" in row:
+                deliver(link, row, ended)
+            else:
+                outbox.put(row)
         # The engine closed this. Finish what it asked for, then leave at once.
         # A poll left open would block the next run from reading this bot.
         ended.set()
@@ -459,7 +645,10 @@ def serve(setup):
                 threading.Thread(target=listen, daemon=True).start()
                 ready = True
             for row in link.read():
-                say(event="message", **dict(row, text=row["text"][:TEXT]))
+                if row.get("event") == "cursor":
+                    say(event="cursor", cursor=row["cursor"])
+                else:
+                    say(event="message", **dict(row, text=row["text"][:TEXT]))
             ended.wait(link.pause)
         except Trouble as e:
             say(event="trouble", state=str(e))

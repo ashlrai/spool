@@ -156,10 +156,18 @@ fn edit<T>(change: impl FnOnce(&mut Accounts, &Path) -> Result<T>) -> Result<T> 
 
 /// The owner of this repository's origin, if there is one.
 fn here() -> Option<(String, String)> {
-    let dir = std::env::current_dir().ok()?;
-    let command = transport::project_command(&dir, &["remote", "get-url", "origin"]).ok()?;
+    at(&std::env::current_dir().ok()?)
+}
+fn at(dir: &Path) -> Option<(String, String)> {
+    let command = transport::project_command(dir, &["remote", "get-url", "origin"]).ok()?;
     let out = transport::run(command, &[], 10_000, 1 << 14).ok()?;
     owner(std::str::from_utf8(&out.stdout).ok()?)
+}
+
+/// Whether an account was added for the owner of this repository.
+pub(crate) fn covers(dir: &Path) -> bool {
+    let owner = at(dir);
+    load().is_ok_and(|a| choose(&a, None, owner.as_ref()).is_ok())
 }
 
 /// The account to use. Anything unclear is refused, never guessed.

@@ -455,10 +455,10 @@ impl Loan {
         })?;
         drop(self);
         #[cfg(unix)]
-        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+        let stopped = std::os::unix::process::ExitStatusExt::signal(&status).map(|s| 128 + s);
         #[cfg(windows)]
-        let signal: Option<i32> = None;
-        std::process::exit(status.code().unwrap_or(128 + signal.unwrap_or(1)))
+        let stopped = None;
+        std::process::exit(status.code().or(stopped).unwrap_or(1))
     }
 }
 

@@ -4,7 +4,9 @@
 //! already accepted, and commits it to a branch of Spool's own. What landed
 //! and what was refused, with the reason, shapes the next request.
 //!
-//! Your checkout is never touched and nothing is ever pushed.
+//! Your checkout is never touched. Nothing leaves your computer unless the
+//! program says `ship`, and then nobody is asked again.
+mod ship;
 use super::*;
 use crate::{checks, store::Record, transport};
 use anyhow::bail;
@@ -112,6 +114,9 @@ pub struct Program {
     #[serde(default = "timeout")]
     #[schemars(range(min = 1000, max = 1800000))]
     timeout_ms: u64,
+    /// Merge accepted changes on GitHub and release them, without asking.
+    #[serde(default)]
+    ship: Option<ship::Ship>,
 }
 fn branch() -> String {
     "spool/improve".into()
@@ -166,6 +171,9 @@ impl Program {
                 && p.aim.len() <= 4096,
             "a program needs 1–64 areas, a backlog of 1–32 and 1–8 attempts"
         );
+        if let Some(ship) = &p.ship {
+            ship.check()?;
+        }
         let mut ids = BTreeSet::new();
         for a in &p.areas {
             validate_id(&a.id)?;
@@ -223,6 +231,8 @@ struct Progress {
     /// The last commit known to pass every check.
     #[serde(default)]
     sound: String,
+    #[serde(default)]
+    delivery: ship::Delivery,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -432,18 +442,22 @@ impl Tree {
     fn follow(&self, repo: &Path) -> Result<()> {
         let base = transport::project_git(repo, &["rev-parse", "HEAD"], &[], None)?;
         ensure!(base.success, "commit your project first");
-        let base = String::from_utf8(base.stdout)?.trim().to_owned();
+        self.take(String::from_utf8(base.stdout)?.trim())
+    }
+
+    /// Add another line of work to the branch, or fail and leave it as it was.
+    fn take(&self, base: &str) -> Result<()> {
         let within = |a: &str, b: &str| {
             Ok::<_, anyhow::Error>(
                 self.git(&["merge-base", "--is-ancestor", a, b], &[])?
                     .success,
             )
         };
-        if within(&base, "HEAD")? {
+        if within(base, "HEAD")? {
             return Ok(());
         }
-        if within("HEAD", &base)? {
-            self.text(&["reset", "--hard", &base])?;
+        if within("HEAD", base)? {
+            self.text(&["reset", "--hard", base])?;
         } else if !self
             .git(
                 &[
@@ -451,7 +465,7 @@ impl Tree {
                     "--no-edit",
                     "-m",
                     "Merge the project's latest commits",
-                    &base,
+                    base,
                 ],
                 &[],
             )?
@@ -1011,7 +1025,7 @@ fn view(progress: &Progress, program: Option<&Program>) -> Value {
             "landed":progress.log.iter().filter(|c| c.area == *id && c.state == State::Landed).count(),
             "resting":t.ideas.is_empty() && t.tried >= ANGLES.len(),
         })).collect::<Vec<_>>(),
-        "branch":program.map(|p| &p.branch),
+        "branch":program.map(|p| &p.branch), "delivery":progress.delivery,
     })
 }
 
@@ -1087,6 +1101,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         return Ok(json!({"version":1,"status":"plan","branch":p.program.branch,"next":next}));
     }
     p.sound()?;
+    let mut watch = ship::Watch::default();
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     let generation = queue.stop_generation()?;
     let status = loop {
@@ -1112,6 +1127,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             moved = true;
         }
         moved |= p.land()?;
+        moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
         let extra = p.progress.log.len().saturating_sub(LOG);
         if extra > 0 && p.progress.log[..extra].iter().all(|c| !c.state.open()) {
             p.progress.log.drain(..extra);
@@ -1120,7 +1136,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         if queue.stop_generation()? != generation {
             break "stopped";
         }
-        if !moved && !p.progress.log.iter().any(|c| c.state.open()) {
+        let busy = p.progress.delivery.open() || p.progress.log.iter().any(|c| c.state.open());
+        if !moved && !busy {
             break "resting";
         }
         if Instant::now() >= end {
@@ -1131,6 +1148,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             std::thread::sleep(rest.min(end.saturating_duration_since(Instant::now())));
         }
     };
+    if status != "stopped" {
+        ship::finish(&p.dir, &mut p.progress, &mut watch);
+        p.save()?;
+    }
     let mut out = p.view();
     out["status"] = json!(status);
     // Jobs wait in the queue until a consumer runs them.

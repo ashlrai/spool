@@ -100,8 +100,12 @@ impl Factory {
         self.git(&["commit", "-qm", message]);
     }
     fn run(&self, args: &[&str]) -> std::process::Output {
+        let tools = self.root().join("bin");
+        let path = std::env::var("PATH").unwrap_or_default();
         Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(self.root())
+            .env("PATH", format!("{}:{path}", tools.display()))
+            .env("XDG_CONFIG_HOME", self.root().join("config"))
             .env("XDG_CACHE_HOME", self.root().join("cache"))
             .args(args)
             .output()
@@ -282,4 +286,131 @@ fn a_program_that_could_judge_itself_is_refused() {
         !out.status.success() && err.contains("checked out"),
         "{err}"
     );
+}
+
+/// Stands in for GitHub: one bare repository, one pull request, and the
+/// checks named in `ci`. It merges for real.
+const GH: &str = r#"#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+root = Path(sys.argv[0]).parent.parent
+argv, hub, file = sys.argv[1:], root / "hub.git", root / "request"
+def git(*args):
+    return subprocess.run(["git", "-C", str(hub), "-c", "user.name=Hub", "-c", "user.email=hub@localhost", *args],
+                          check=True, capture_output=True, text=True).stdout.strip()
+with (root / "calls").open("a") as log:
+    print(json.dumps(argv), file=log)
+now = json.loads(file.read_text()) if file.exists() else None
+verb = argv[1]
+if argv[0] == "run":
+    print("test\tRun\tKeyError: 'windows'")
+elif verb == "list":
+    print(json.dumps([now] if now and now["state"] == "OPEN" else []))
+elif verb == "create":
+    now = dict(number=7, url="https://github.com/acme/app/pull/7", state="OPEN", body=sys.stdin.read(),
+               title=argv[argv.index("--title") + 1], mergeCommit=None)
+    print(now["url"])
+elif verb == "view":
+    now["headRefOid"] = git("rev-parse", "spool/improve")
+    now["statusCheckRollup"] = json.loads((root / "ci").read_text())
+    print(json.dumps(now))
+elif verb == "merge":
+    head = argv[argv.index("--match-head-commit") + 1]
+    assert head == git("rev-parse", "spool/improve")
+    made = git("commit-tree", head + "^{tree}", "-p", "main", "-p", head, "-m", "Merge")
+    git("update-ref", "refs/heads/main", made)
+    now.update(state="MERGED", mergeCommit=dict(oid=made))
+if now:
+    file.write_text(json.dumps(now))
+"#;
+
+#[cfg(unix)]
+#[test]
+fn a_shipped_change_is_merged_and_released_without_anyone() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Factory::new();
+    let root = f.root().to_owned();
+    fs::create_dir(root.join("bin")).unwrap();
+    fs::write(root.join("bin/gh"), GH).unwrap();
+    fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    f.git(&["clone", "-q", "--bare", ".", "../hub.git"]);
+    f.git(&["remote", "add", "origin", "../hub.git"]);
+    // A remote path is relative to the folder Git runs in.
+    let hub = root.join("hub.git");
+    f.git(&["remote", "set-url", "origin", hub.to_str().unwrap()]);
+    let release = "echo \"$SPOOL_COMMIT $(git rev-parse HEAD)\" >> ../../../../released";
+    f.program(json!({"ship":{"every_minutes":0,"then":["sh","-c",release]}}));
+    let ci = |state: &str| {
+        let check = json!([{"name":"Windows","status":"COMPLETED","conclusion":state,
+            "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]);
+        fs::write(root.join("ci"), check.to_string()).unwrap();
+    };
+    let calls = |verb: &str| {
+        let all = fs::read_to_string(root.join("calls")).unwrap_or_default();
+        all.lines().filter(|l| l.contains(verb)).count()
+    };
+
+    // It lands, and goes out in the same pass. Running checks are waited for.
+    ci("");
+    let done = f.round();
+    assert_eq!(done["delivery"]["stage"], "checking", "{done}");
+    assert_eq!(
+        done["delivery"]["url"],
+        "https://github.com/acme/app/pull/7"
+    );
+    let request: Value = serde_json::from_slice(&fs::read(root.join("request")).unwrap()).unwrap();
+    assert_eq!(request["title"], "Return zero for an empty list");
+    assert!(request["body"].as_str().unwrap().contains(REASON));
+    f.pass();
+    assert_eq!(calls("\"merge\""), 0);
+
+    // A failure there is the next thing somebody is asked to fix.
+    ci("FAILURE");
+    let done = f.pass();
+    assert_eq!(done["delivery"]["stage"], "failing");
+    assert_eq!(done["delivery"]["why"], "Windows failed on GitHub");
+    let sent = || {
+        let rows = f.asked(false);
+        rows.iter()
+            .filter(|r| r["goal"].to_string().contains("KeyError"))
+            .count()
+    };
+    let more = json!({"code_.py":format!("ANY = 1\n{FIXED}"),
+        "check.py":format!("{TEST}assert mean([]) == 0\nfrom code_ import ANY\n")});
+    let more = json!({"brief":"Work on every system. One of them failed.","edits":more});
+    fs::write(root.join("change"), more.to_string()).unwrap();
+    let said = json!({"verdict":"land","reason":REASON,"quote":"from code_ import ANY"});
+    let said = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
+    fs::write(root.join("verdict"), said.to_string()).unwrap();
+    for _ in 0..6 {
+        f.pass();
+        f.json(&["queue", "work", "--live"]);
+        if sent() > 0 {
+            break;
+        }
+    }
+    assert!(sent() > 0);
+
+    // The fix goes on top of the same request. Once it passes, everything
+    // else happens by itself.
+    assert_eq!(calls("\"create\""), 1);
+    ci("SUCCESS");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let done = loop {
+        let done = f.pass();
+        if done["delivery"]["released"].is_string() || std::time::Instant::now() > end {
+            break done;
+        }
+    };
+    let merged = f.git(&["ls-remote", "origin", "refs/heads/main"]);
+    let merged = merged.split_whitespace().next().unwrap().to_owned();
+    assert_eq!(done["delivery"]["released"], json!(merged), "{done}");
+    assert_eq!(done["delivery"]["merged"], 1);
+    let released = fs::read_to_string(root.join("released")).unwrap();
+    assert!(
+        released.lines().all(|l| l == format!("{merged} {merged}")),
+        "{released}"
+    );
+    assert_eq!(f.git(&["status", "--porcelain"]), "");
+    assert_eq!(calls("\"merge\""), 1);
 }

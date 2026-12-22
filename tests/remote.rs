@@ -481,8 +481,13 @@ say(event="ready", name="my_bot", link="https://t.me/my_bot", chat=None)
 if not setup["check"]:
     def replies():
         for line in sys.stdin:
-            if not json.loads(line).get("typing"):
-                with (root / "out").open("a") as log: log.write(line)
+            row = json.loads(line)
+            if row.get("typing"):
+                continue
+            if "ack" in row:
+                with (root / "acks").open("a") as log: log.write(str(row["ack"]) + "\n")
+                continue
+            with (root / "out").open("a") as log: log.write(line)
         import os; os._exit(0)
     threading.Thread(target=replies, daemon=True).start()
     seen = int(setup["cursor"] or 0)
@@ -522,13 +527,21 @@ impl Chat<'_> {
         std::time::UNIX_EPOCH.elapsed().unwrap().as_secs()
     }
     fn write(&self, sender: &str, at: u64, text: &str) {
+        self.write_id(&Self::next_id(), sender, at, text);
+    }
+    fn write_id(&self, id: &str, sender: &str, at: u64, text: &str) {
         let mut log = fs::File::options()
             .create(true)
             .append(true)
             .open(self.0.root().join("in"))
             .unwrap();
-        let row = json!({"id":"1","sender":sender,"chat":format!("c{sender}"),"at":at,"text":text});
+        let row = json!({"id":id,"sender":sender,"chat":format!("c{sender}"),"at":at,"text":text});
         writeln!(log, "{row}").unwrap();
+    }
+    fn next_id() -> String {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed).to_string()
     }
     fn replies(&self) -> Vec<(String, String)> {
         fs::read_to_string(self.0.root().join("out"))
@@ -646,6 +659,28 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     let answer = chat.ask("Should we run the rest now?");
     assert!(answer.starts_with("Two jobs are ready."), "{answer}");
     assert!(answer.ends_with("Send “run” to do that."), "{answer}");
+
+    // The same id must not act twice, and the engine confirms what it stored.
+    let before = chat.replies().len();
+    let at = Chat::now();
+    chat.write_id("same-message", "7", at, "status");
+    chat.write_id("same-message", "7", at, "pause");
+    factory.until("once", || chat.replies().len() > before);
+    thread::sleep(Duration::from_secs(1));
+    let extra: Vec<_> = chat.replies()[before..]
+        .iter()
+        .map(|(_, text)| text.clone())
+        .collect();
+    assert_eq!(extra.len(), 1, "{extra:?}");
+    assert!(!extra[0].contains("Paused"), "{extra:?}");
+    let seen = fs::read_to_string(factory.root().join(".spool/chat/telegram.seen")).unwrap();
+    assert!(seen.contains("same-message"), "{seen}");
+    let cursor = fs::read_to_string(factory.root().join(".spool/chat/telegram.cursor")).unwrap();
+    let acks = fs::read_to_string(factory.root().join("acks")).unwrap();
+    assert!(
+        acks.lines().any(|line| line == cursor),
+        "{cursor:?} {acks:?}"
+    );
 
     let listed = factory.json(&["remote", "chat", "list"]);
     assert!(!listed.to_string().contains(&secret));

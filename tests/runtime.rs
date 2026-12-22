@@ -683,3 +683,12 @@ fn a_disappearing_allocation_can_resume_without_billing_the_lost_slot() {
     assert_eq!(receipt["status"], "verified");
     assert_eq!(receipt["units"], 1);
 }
+
+/// Windows starts a program with 1 MB of stack.
+#[test]
+fn every_command_fits_the_smallest_stack() {
+    let run = format!("ulimit -s 1000 && '{}' --help", env!("CARGO_BIN_EXE_spool"));
+    let out = Command::new("sh").args(["-c", &run]).output().unwrap();
+    assert!(out.status.success(), "{:?}", out.status);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Usage: spool"));
+}

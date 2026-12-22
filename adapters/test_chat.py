@@ -67,14 +67,47 @@ class ChatTests(unittest.TestCase):
         bot = chat.Telegram(TELEGRAM)
         with on:
             got = list(bot.read())
+            # The cursor covers skipped updates too, but Telegram is not told
+            # until the engine says it has stored that cursor.
             self.assertEqual([(m["text"], m["sender"], m["chat"], m["cursor"]) for m in got],
-                             [("m5", "7", "70", "6")])
+                             [("m5", "7", "70", "9")])
+            self.assertEqual(len(wire.sent), 1)
+            bot.confirm(got[0]["cursor"])
             list(bot.read())
-            # Everything seen is confirmed, including what was skipped.
             self.assertEqual(wire.sent[1][3]["offset"], 9)
             bot.send("70", "hi", "")
         self.assertEqual({row[0] for row in wire.sent}, {"api.telegram.org"})
         self.assertEqual(wire.sent[2][3]["text"], "hi")
+
+    def test_telegram_does_not_acknowledge_until_the_engine_stores_it(self):
+        def update(n, text="hi"):
+            return dict(update_id=n, message=dict(
+                **{"from": dict(id=7, is_bot=False), "chat": dict(id=70, type="private"),
+                   "date": 1000, "text": text}))
+        wire, on = through((200, dict(ok=True, result=[update(5, "one"), update(6, "two")])),
+                           (200, dict(ok=True, result=[update(7, "three")])))
+        bot = chat.Telegram(TELEGRAM)
+        with on:
+            self.assertEqual([m["text"] for m in bot.read()], ["one", "two"])
+            self.assertEqual(list(bot.read()), [])
+            self.assertEqual(len(wire.sent), 1)
+            bot.confirm("6")
+            self.assertEqual(list(bot.read()), [])
+            self.assertEqual(len(wire.sent), 1)
+            chat.deliver(bot, {"ack": "7"}, type("Wait", (), {"wait": lambda *_: None})())
+            self.assertEqual([m["text"] for m in bot.read()], ["three"])
+            self.assertEqual(wire.sent[-1][3]["offset"], 7)
+        # A batch of nothing worth reading still needs a stored cursor.
+        wire, on = through((200, dict(ok=True, result=[dict(update_id=9)])),
+                           (200, dict(ok=True, result=[])))
+        bot = chat.Telegram(dict(TELEGRAM, cursor="8"))
+        with on:
+            self.assertEqual(list(bot.read()), [dict(event="cursor", cursor="10")])
+            self.assertEqual(list(bot.read()), [])
+            self.assertEqual(len(wire.sent), 1)
+            bot.confirm("10")
+            self.assertEqual(list(bot.read()), [])
+            self.assertEqual(wire.sent[-1][3]["offset"], 10)
 
     def test_discord_and_slack_read_only_their_owner(self):
         now = int(time.time())
@@ -107,6 +140,26 @@ class ChatTests(unittest.TestCase):
         sent = wire.sent[1][3]
         self.assertEqual(sent["text"], "&lt;!channel&gt; &amp; &lt;b&gt;")
         self.assertIs(sent["mrkdwn"], False)
+
+    def test_slack_reads_every_page_back_to_the_cursor_oldest_first(self):
+        now = int(time.time())
+
+        def msg(i, text):
+            return dict(ts=f"{now}.{i:06d}", user=SLACK["person"], text=text)
+
+        wire, on = through(
+            (200, dict(ok=True, messages=[msg(5, "new"), msg(4, "mid")], has_more=True,
+                       response_metadata=dict(next_cursor="PAGE2"))),
+            (200, dict(ok=True, messages=[msg(2, "older"), msg(3, "old")], has_more=False,
+                       response_metadata=dict(next_cursor=""))),
+        )
+        bot = chat.Slack(SLACK)
+        bot.room = "D1"
+        with on:
+            self.assertEqual([m["text"] for m in bot.read()], ["older", "old", "mid", "new"])
+        self.assertEqual(len(wire.sent), 2)
+        self.assertIn("cursor=PAGE2", wire.sent[1][2])
+        self.assertNotIn("has_more", wire.sent[0][2])
 
     def test_failures_are_a_closed_list_and_carry_no_service_text(self):
         bot = chat.Telegram(TELEGRAM)
@@ -155,6 +208,102 @@ class ChatTests(unittest.TestCase):
         self.assertIsNone(box.parse(b"\xff\x00 not mail"))
         # With no text, a phone's subject line is the message.
         self.assertEqual(box.parse(self.letter(box, body="", Subject="pause"))["text"], "pause")
+
+    def test_html_only_mail_keeps_the_words_and_drops_marked_quotes(self):
+        box = chat.Email(EMAIL)
+        html = """<html><head><title>unlink</title><style>pause { color: red }</style>
+            <script>run()</script></head><body><p>status</p><blockquote><p>stop</blockquote>
+            <div class="gmail_quote">On Mon, Dec 21, 2026 someone wrote:<br>cancel</div>
+            <p>On Friday we ship.</p></body></html>"""
+        text = box.parse(self.html(box, html))["text"]
+        self.assertEqual(text, "status\n\nOn Friday we ship.")
+        for word in ("unlink", "pause", "run", "stop", "cancel"):
+            self.assertNotIn(word, text)
+        both = EmailMessage()
+        both["From"], both["To"] = "Me <me@gmail.com>", box.tagged
+        both["Date"] = format_datetime(datetime.now(timezone.utc))
+        both["Message-ID"], both["Subject"] = "<both@mail>", "Spool"
+        both.set_content("jobs")
+        both.add_alternative("<p>run</p>", subtype="html")
+        self.assertEqual(box.parse(bytes(both))["text"], "jobs")
+
+    def html(self, box, html):
+        m = EmailMessage()
+        m["From"], m["To"] = "Me <me@gmail.com>", box.tagged
+        m["Date"] = format_datetime(datetime.now(timezone.utc))
+        m["Message-ID"], m["Subject"] = "<html@mail>", "ignored subject"
+        m.set_content(html, subtype="html")
+        return bytes(m)
+
+    def test_mail_searches_forward_from_the_uid_and_restarts_when_the_mailbox_does(self):
+        box = chat.Email(dict(EMAIL, cursor="40"))
+        kept = self.letter(box)
+        mail = self.mailbox(8, 100, {41: kept})
+        with patch.object(box, "inbox", return_value=mail):
+            got = list(box.read())
+        messages = [m for m in got if "text" in m]
+        self.assertEqual([m["text"] for m in messages], ["status"])
+        self.assertEqual(messages[0]["cursor"], "8:41")
+        self.assertEqual(got[0]["cursor"], "8:40")
+        self.assertIn("UID", mail.searches[0])
+        self.assertIn("41:*", mail.searches[0])
+        self.assertNotIn("SINCE", mail.searches[0])
+        self.assertIn("TO", mail.searches[0])
+        # An old cursor has no generation. Adopting the current one must not
+        # skip the mail that was already waiting.
+        self.assertEqual(box.after, 41)
+
+        box = chat.Email(dict(EMAIL, cursor="5:40"))
+        mail = self.mailbox(9, 10, {4: kept, 11: kept})
+        with patch.object(box, "inbox", return_value=mail):
+            got = list(box.read())
+        self.assertEqual([m["cursor"] for m in got if "text" in m], ["9:11"])
+        self.assertEqual(got[0]["cursor"], "9:9")
+        self.assertIn("10:*", mail.searches[0])
+        self.assertNotIn(4, mail.fetches)
+
+    def test_a_failed_fetch_is_retried_then_stepped_over(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        mail = self.mailbox(8, 20, {5: None, 6: self.letter(box)})
+        with patch.object(box, "inbox", return_value=mail):
+            for _ in range(chat.Email.fetches - 1):
+                self.assertEqual(list(box.read()), [])
+                self.assertEqual(box.after, 4)
+            rows = list(box.read())
+        self.assertEqual([m["text"] for m in rows if "text" in m], ["status"])
+        self.assertEqual(mail.fetches, [5] * chat.Email.fetches + [6])
+        self.assertGreaterEqual(box.after, 6)
+        self.assertTrue(any(m.get("event") == "cursor" and m["cursor"] == "8:5" for m in rows))
+
+    def mailbox(self, validity, uidnext, rows):
+        class Mailbox:
+            def __init__(self):
+                self.searches, self.fetches = [], []
+
+            def response(self, name):
+                values = {"UIDVALIDITY": validity, "UIDNEXT": uidnext}
+                if name not in values:
+                    return ("OK", [None])
+                return ("OK", [str(values[name]).encode()])
+
+            def uid(self, command, *args):
+                if command == "SEARCH":
+                    self.searches.append(args)
+                    listed = b" ".join(str(uid).encode() for uid in sorted(rows))
+                    return ("OK", [listed])
+                if command == "FETCH":
+                    uid = int(args[0])
+                    self.fetches.append(uid)
+                    body = rows[uid]
+                    if body is None:
+                        return ("OK", [None])
+                    return ("OK", [(b"BODY[]", body)])
+                raise AssertionError(command)
+
+            def logout(self):
+                pass
+
+        return Mailbox()
 
     def test_mail_replies_keep_their_thread_and_never_answer_themselves(self):
         box = chat.Email(EMAIL)

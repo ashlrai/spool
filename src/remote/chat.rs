@@ -31,6 +31,10 @@ const ADAPTER: &str = include_str!("../../adapters/chat.py");
 const FRESH: u64 = 600;
 const LOOK: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(20);
+/// How long an adapter may take to finish after its input is closed.
+const STOP: Duration = Duration::from_secs(2);
+/// Message ids already handled. Old enough to leave this window can act once more.
+const SEEN: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -119,6 +123,10 @@ enum Event {
     },
     Trouble {
         state: String,
+    },
+    /// The adapter moved its reading position without a message to act on.
+    Cursor {
+        cursor: String,
     },
     Message(Message),
 }
@@ -255,6 +263,7 @@ fn add(add: Add, state: &Path) -> Result<Value> {
     fs::create_dir_all(state.join("chat"))?;
     let _ = fs::remove_file(service.file(state, "cursor"));
     let _ = fs::remove_file(service.file(state, "state"));
+    let _ = fs::remove_file(service.file(state, "seen"));
     // The same private file mode as every other record here.
     save(&service.file(state, "json"), &settings)?;
     let mut report = link(service, state)?;
@@ -325,7 +334,7 @@ pub(super) fn run(action: Action, state: &Path) -> Result<Value> {
         Action::Link { service } => link(service, state),
         Action::List => list(state),
         Action::Remove { service } => {
-            for kind in ["json", "cursor", "state"] {
+            for kind in ["json", "cursor", "state", "seen"] {
                 match fs::remove_file(service.file(state, kind)) {
                     Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                         return Err(err.into());
@@ -348,6 +357,7 @@ pub(super) fn run(action: Action, state: &Path) -> Result<Value> {
 struct Line {
     service: Service,
     input: Mutex<Option<ChildStdin>>,
+    child: Mutex<Option<Child>>,
     ended: AtomicBool,
 }
 
@@ -363,6 +373,35 @@ impl Line {
     /// The adapter finishes what it was given, then leaves.
     fn hang_up(&self) {
         self.input.lock().expect("chat line").take();
+    }
+    /// Wait until what it already read has been handled. Kill it if it stays.
+    fn stop(&self) {
+        self.hang_up();
+        let deadline = Instant::now() + STOP;
+        while !self.ended.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        if !self.ended.load(Ordering::Acquire) {
+            self.kill();
+            let deadline = Instant::now() + STOP;
+            while !self.ended.load(Ordering::Acquire) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+    fn kill(&self) {
+        if let Some(child) = self.child.lock().expect("chat child").as_mut() {
+            let _ = child.kill();
+        }
+    }
+    /// The reader has consumed every line. Reap the process, then say so.
+    fn finish(&self) {
+        let child = self.child.lock().expect("chat child").take();
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.ended.store(true, Ordering::Release);
     }
 }
 
@@ -384,21 +423,25 @@ fn supervise(server: &Weak<Server>, lines: &Lines) {
         for service in Service::ALL {
             let raw = fs::read_to_string(service.file(&server.state, "json")).ok();
             let print = raw.as_deref().map(digest);
-            let mut open = lines.lock().expect("chat lines");
-            let old = known.get(&service);
-            let same = old.map(|(p, _)| p) == print.as_ref();
-            let live = open
-                .get(&service)
-                .is_some_and(|l| !l.ended.load(Ordering::Acquire));
-            if same && (print.is_none() || live) {
-                continue;
-            }
-            // A line that failed waits its turn. New settings start at once.
-            if same && old.is_some_and(|(_, at)| at.elapsed() < RETRY) {
-                continue;
-            }
-            if let Some(line) = open.remove(&service) {
-                line.hang_up();
+            let previous = {
+                let mut open = lines.lock().expect("chat lines");
+                let old = known.get(&service);
+                let same = old.map(|(p, _)| p) == print.as_ref();
+                let live = open
+                    .get(&service)
+                    .is_some_and(|line| !line.ended.load(Ordering::Acquire));
+                if same && (print.is_none() || live) {
+                    continue;
+                }
+                // A line that failed waits its turn. New settings start at once.
+                if same && old.is_some_and(|(_, at)| at.elapsed() < RETRY) {
+                    continue;
+                }
+                open.remove(&service)
+            };
+            // It can still be reading. Wait until that copy has finished.
+            if let Some(line) = previous {
+                line.stop();
             }
             known.remove(&service);
             let (Some(raw), Some(print)) = (raw, print) else {
@@ -410,7 +453,7 @@ fn supervise(server: &Weak<Server>, lines: &Lines) {
                 .and_then(|settings| connect(&server, &settings));
             match started {
                 Ok(line) => {
-                    open.insert(service, line);
+                    lines.lock().expect("chat lines").insert(service, line);
                 }
                 Err(_) => server.chat_state(service, "stopped"),
             }
@@ -418,6 +461,38 @@ fn supervise(server: &Weak<Server>, lines: &Lines) {
         drop(server);
         thread::sleep(LOOK);
     }
+}
+
+/// The cursor is on disk before the adapter may move a position the service
+/// itself forgets. A crash before this rereads. It does not skip.
+fn commit(server: &Server, line: &Line, cursor: &str) -> bool {
+    if !line.service.file(&server.state, "json").exists() {
+        return false;
+    }
+    if fs::write(line.service.file(&server.state, "cursor"), cursor).is_err() {
+        return false;
+    }
+    line.write(&json!({"ack": cursor}));
+    true
+}
+
+/// True the first time this id is handled. The record survives a restart.
+fn claim(state: &Path, service: Service, id: &str) -> bool {
+    static GATE: Mutex<()> = Mutex::new(());
+    let _gate = GATE.lock().expect("chat seen");
+    let path = service.file(state, "seen");
+    let mut ids: Vec<String> = fs::read(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default();
+    if ids.iter().any(|seen| seen == id) {
+        return false;
+    }
+    ids.push(id.to_owned());
+    if ids.len() > SEEN {
+        ids.drain(0..ids.len() - SEEN);
+    }
+    save(&path, &ids).is_ok()
 }
 
 fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
@@ -431,6 +506,7 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
     let line = Arc::new(Line {
         service,
         input: Mutex::new(child.stdin.take()),
+        child: Mutex::new(Some(child)),
         ended: AtomicBool::new(false),
     });
     server.chat_state(service, "starting");
@@ -451,12 +527,17 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
                 }
                 Event::Trouble { state } => server.chat_state(service, &state),
                 Event::Invite { .. } => {}
-                Event::Message(message) => server.hear(&mine, message, &mut strangers),
+                Event::Cursor { cursor } => {
+                    let _ = commit(&server, &mine, &cursor);
+                }
+                Event::Message(message) => {
+                    if commit(&server, &mine, &message.cursor) {
+                        server.hear(&mine, message, &mut strangers);
+                    }
+                }
             }
         }
-        mine.ended.store(true, Ordering::Release);
-        let _ = child.kill();
-        let _ = child.wait();
+        mine.finish();
     });
     Ok(line)
 }
@@ -733,9 +814,8 @@ impl Server {
         if !service.file(&self.state, "json").exists() {
             return;
         }
-        // Saved first. A crash can lose a message, but never repeat one.
-        let saved = fs::write(service.file(&self.state, "cursor"), &message.cursor);
-        if saved.is_err() {
+        // Recorded before it can act. A crash can lose one, and cannot repeat it.
+        if !claim(&self.state, service, &message.id) {
             return;
         }
         let Some(device) = self.linked(service, Some(&message.sender)) else {
@@ -1085,5 +1165,68 @@ mod tests {
             usage_text(&state),
             "claude: 28% left, resets in 2h 0m\nlocal: 75% left\nold: no current reading"
         );
+    }
+
+    fn spawn_adapter(script: &str) -> Arc<Line> {
+        let mut child = Command::new(PYTHON)
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let output = child.stdout.take().unwrap();
+        let line = Arc::new(Line {
+            service: Service::Telegram,
+            input: Mutex::new(child.stdin.take()),
+            child: Mutex::new(Some(child)),
+            ended: AtomicBool::new(false),
+        });
+        let mine = line.clone();
+        thread::spawn(move || {
+            for _ in BufReader::new(output).lines() {}
+            mine.finish();
+        });
+        line
+    }
+
+    #[test]
+    fn the_old_adapter_ends_before_a_new_one_can_start() {
+        let line = spawn_adapter("import sys\nsys.stdin.read()\n");
+        let started = Instant::now();
+        line.stop();
+        assert!(line.ended.load(Ordering::Acquire));
+        assert!(line.child.lock().unwrap().is_none());
+        assert!(started.elapsed() < STOP);
+
+        let line = spawn_adapter("import time\ntime.sleep(30)\n");
+        let started = Instant::now();
+        line.stop();
+        let elapsed = started.elapsed();
+        assert!(line.ended.load(Ordering::Acquire));
+        assert!(line.child.lock().unwrap().is_none());
+        assert!(elapsed >= STOP && elapsed < STOP + STOP, "{elapsed:?}");
+    }
+
+    #[test]
+    fn a_message_id_is_handled_once_and_remembered_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        fs::create_dir_all(state.join("chat")).unwrap();
+        assert!(claim(state, Service::Telegram, "early"));
+        assert!(!claim(state, Service::Telegram, "early"));
+        for n in 0..SEEN {
+            assert!(claim(state, Service::Telegram, &format!("n{n}")));
+        }
+        assert!(!claim(state, Service::Telegram, &format!("n{}", SEEN - 1)));
+        // The oldest id has left the window, so a later process may see it again.
+        assert!(claim(state, Service::Telegram, "early"));
+        let ids: Vec<String> =
+            serde_json::from_slice(&fs::read(Service::Telegram.file(state, "seen")).unwrap())
+                .unwrap();
+        assert_eq!(ids.len(), SEEN);
+        assert!(ids.contains(&"early".to_owned()));
+        assert!(!ids.contains(&"n0".to_owned()));
+        assert!(!claim(state, Service::Telegram, "early"));
     }
 }

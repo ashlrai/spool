@@ -746,6 +746,16 @@ fn main() -> std::process::ExitCode {
     // SAFETY: called once at startup before any worker threads.
     #[cfg(unix)]
     let _ = UMASK.set(unsafe { libc::umask(0o077) });
+    // Windows gives a main thread 1 MB, less than describing every command
+    // takes. A thread of our own has the same room on every system.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(serve)
+        .map(|work| work.join().unwrap_or(101.into()))
+        .unwrap_or(1.into())
+}
+
+fn serve() -> std::process::ExitCode {
     let cli = Cli::parse();
     let bus = matches!(cli.command, Command::Bus(_));
     let queue = matches!(cli.command, Command::Queue { .. });
