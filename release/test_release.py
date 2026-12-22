@@ -256,14 +256,43 @@ class ReleaseTests(unittest.TestCase):
             "GITHUB_REPOSITORY": release.REPO, "GITHUB_REPOSITORY_ID": str(release.REPO_ID),
             "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": release.BRANCH,
             "GITHUB_SHA": SHA, "GITHUB_WORKFLOW_SHA": SHA,
-            "GITHUB_WORKFLOW_REF": f"{release.WORKFLOW}@{release.BRANCH}",
+            "GITHUB_WORKFLOW_REF": f"{release.WORKFLOW}@{release.BRANCH}", "SPOOL_RELEASE_TAG": TAG,
         }
         self.assertEqual(release.check_context(env, SHA), SHA)
-        for key in env:
+        for key in env.keys() - {"SPOOL_RELEASE_TAG"}:
             with self.subTest(key=key), self.assertRaises(release.ReleaseError):
                 release.check_context({**env, key: "wrong"}, SHA)
         with self.assertRaises(release.ReleaseError):
             release.check_context(env, MOVED)
+
+    def test_a_trial_builds_any_branch_and_releases_nothing(self):
+        branch = "refs/heads/faster"
+        env = {
+            "GITHUB_REPOSITORY": release.REPO, "GITHUB_REPOSITORY_ID": str(release.REPO_ID),
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": branch, "GITHUB_SHA": SHA,
+            "GITHUB_WORKFLOW_SHA": SHA, "GITHUB_WORKFLOW_REF": f"{release.WORKFLOW}@{branch}", "SPOOL_RELEASE_TAG": "",
+        }
+        self.assertEqual(release.check_context(env, SHA), SHA)
+        with self.assertRaises(release.ReleaseError):
+            release.check_context({**env, "SPOOL_RELEASE_TAG": TAG}, SHA)
+        with patch.object(release, "os") as system, patch.object(release, "gate") as gate, \
+                patch.object(release, "source") as source, patch.object(release, "run", return_value=SHA), \
+                patch.object(release, "assemble") as assemble, patch.object(release, "draft") as draft:
+            system.environ = env
+            with patch.object(sys, "argv", ["spool_release.py", "gate"]):
+                release.main()
+            gate.assert_not_called()
+            source.assert_called_once()
+            for op in ("assemble", "draft"):
+                with patch.object(sys, "argv", ["spool_release.py", op]), \
+                        self.assertRaisesRegex(release.ReleaseError, "releases nothing"):
+                    release.main()
+            assemble.assert_not_called()
+            draft.assert_not_called()
+        # The jobs that sign and publish never start for one.
+        config = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        for job in ("attest", "draft"):
+            self.assertRegex(config, rf"\n  {job}:\n    if: inputs\.tag\n")
 
     def test_noncanonical_or_untrusted_tags_fail_before_any_external_process(self):
         for tag in ["", "1.0.0", "v1.2", "v1.2.3+meta", "v1.2.3-rc.1", "v01.2.3", "v1.2.3\n",

@@ -242,3 +242,10 @@ fn generated_kit_is_offline_and_shares_claude_limits() {
     );
     assert!(!f.path().join("bad").exists());
 }
+
+#[test]
+fn tracked_worker_rejects_model_flag_as_program() {
+    let mut f = Setup::new();
+    f.1["resources"]["worker"]["command"] = json!(["--model", "legacy"]);
+    f.command("models", 2);
+}

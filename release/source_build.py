@@ -44,7 +44,7 @@ class SourceBuild:
         "desktop/src-tauri/icons/128x128.png", "desktop/src-tauri/icons/128x128@2x.png",
         "desktop/src-tauri/icons/icon.icns", "desktop/src-tauri/icons/icon.ico",
         "release/install.py", "release/source_build.py",
-        "tests/platform_smoke.py", "tests/desktop_bundle.py",
+        "tests/platform_smoke.py", "tests/desktop_bundle.py", "tests/desktop_launch.py",
     })
     ALLOWED = re.compile(
         r"(?:src/.*\.(?:rs|html|css|js|webmanifest)|adapters/.*\.(?:py|swift|mjs|js)|"

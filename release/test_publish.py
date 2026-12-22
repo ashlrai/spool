@@ -24,7 +24,7 @@ class PublishTests(unittest.TestCase):
             shutil.copy(publish.ROOT / name, self.root / name)
         self.now = publish.version(self.root)
         self.did, self.tags, self.head = [], {}, NEW
-        self.rows = []
+        self.rows, self.merges = [], []
 
     def test_one_version_is_written_everywhere(self):
         kept = {n: (self.root / n).read_text().splitlines() for n in publish.VERSIONED}
@@ -43,6 +43,8 @@ class PublishTests(unittest.TestCase):
             self.did.append(" ".join(argv))
             if argv[1] == "rev-parse":
                 return self.head
+            if argv[1] == "fetch" and self.merges:
+                self.head = self.merges.pop(0)
             if argv[1] == "commit":
                 self.head = "c" * 40
             if argv[1] == "ls-remote":
@@ -70,6 +72,11 @@ class PublishTests(unittest.TestCase):
         order = [next(i for i, d in enumerate(self.did) if part in d)
                  for part in ("git tag", "git push", "gh workflow run")]
         self.assertEqual(order, sorted(order))
+
+    def test_a_merge_while_the_checks_run_is_taken_along(self):
+        self.merges = [NEW, OLD]
+        self.assertEqual(self.run_all()[3], f"v{self.now}")
+        self.assertEqual([d for d in self.did if "git tag" in d], [f"git tag -m Spool v{self.now} v{self.now} {OLD}"])
 
     def test_a_version_that_is_taken_moves_on(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}

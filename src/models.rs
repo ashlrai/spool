@@ -221,7 +221,9 @@ pub fn validate(pool: &Pool) -> Result<()> {
             .filter(|(_, s)| s.as_str() == "--model");
         if let Some((i, _)) = switches.next() {
             ensure!(
-                r.command.get(i + 1).is_some_and(|m| clean_id(m)) && switches.next().is_none(),
+                i > 0
+                    && r.command.get(i + 1).is_some_and(|m| clean_id(m))
+                    && switches.next().is_none(),
                 "invalid model argument"
             );
         }

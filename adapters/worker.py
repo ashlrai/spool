@@ -1307,7 +1307,10 @@ def stream_reply(provider, output):
             finished = kind == "turn.completed" or event["subtype"] == "success" and event["is_error"] is False
             # Grok repeats everything it said on the way here.
             said = event["result"] if provider == "claude" else said or event.get("result")
-            spent = [usage.get(a, usage.get(b, 0)) for a, b in (("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"))]
+            # Claude counts what came from its cache apart. The others include it.
+            spent = [usage.get(a, usage.get(b, 0)) for a, b in (
+                ("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"),
+                ("cache_creation_input_tokens", None), ("cache_read_input_tokens", None))]
             tokens = sum(spent) if all(type(n) is int and n >= 0 for n in spent) and any(spent) else None
         elif kind == "turn.failed":
             finished = False

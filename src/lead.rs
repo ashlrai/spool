@@ -144,7 +144,7 @@ fn answer(bytes: &[u8]) -> Option<Answer> {
 // Always use the protocol failure code (1) for an invalid proposal, including
 // the deliberately empty baseline. Never relay rejected output as feedback.
 pub fn check() -> Result<Value> {
-    let valid = answer(&fs::read("answer.json")?).is_some();
+    let valid = fs::read("answer.json").is_ok_and(|bytes| answer(&bytes).is_some());
     Ok(json!({"status": if valid { "ok" } else { "failed" }}))
 }
 
