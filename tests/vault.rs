@@ -255,37 +255,48 @@ fn a_terminal_gets_nothing_of_a_key_and_keeps_its_echo() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let script = r#"
-import os, pty, sys, time
-def type(keys, then):
-    pid, fd = pty.fork()
-    if pid == 0:
-        os.execv("/bin/sh", ["sh", "-c", 'trap : INT; "$0" vault set A_KEY --open; ' + then, sys.argv[1]])
-    out = b""
-    while b"Return: " not in out: out += os.read(fd, 4096)
-    time.sleep(0.5)
-    # A paste arrives in parts.
-    for part in keys:
-        os.write(fd, part)
-        time.sleep(0.05)
-    try:
-        while got := os.read(fd, 4096): out += got
-    except OSError: pass
-    os.waitpid(pid, 0)
-    return out.decode()
-# What a shell would read next, and run.
-rest = 'stty -icanon min 0 time 5; echo "left [$(dd bs=99 count=1 2>/dev/null)]"'
-print(type([b"one-line-key\n"], rest))
-print(type([b"-----BEGIN KEY-----\nTOPSECRET\n", b"END"], rest))
-print(type([b"\x03"], 'stty -a | tr " ;" "\\n\\n" | grep -x -e echo -e -echo'))
+import json, os, pty, sys, time
+spool, keys, source, then = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv("/bin/sh", ["sh", "-c", f'trap : INT; "$0" vault set A_KEY --open {source}; {then}', spool])
+out = b""
+while b"Return: " not in out: out += os.read(fd, 4096)
+time.sleep(0.5)
+# A paste arrives in parts, slowly over a slow connection.
+for part in json.loads(keys):
+    os.write(fd, part.encode())
+    time.sleep(0.25)
+try:
+    while got := os.read(fd, 4096): out += got
+except OSError: pass
+os.waitpid(pid, 0)
+print(out.decode())
 "#;
-    let shown = Command::new("python3")
-        .args(["-c", script, env!("CARGO_BIN_EXE_spool")])
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .output()
-        .unwrap();
-    let shown = text(shown);
-    assert_eq!(shown.matches("left []").count(), 2, "{shown}");
-    assert!(shown.contains("more than one line"), "{shown}");
+    // What a shell would read next, and run.
+    let rest = r#"stty -icanon min 0 time 5; echo "left [$(dd bs=99 count=1 2>/dev/null)]""#;
+    let echo = r#"stty -a | tr " ;" "\n\n" | grep -x -e echo -e -echo"#;
+    let cases = [
+        (json!(["one-line-key\n"]), "", rest),
+        (json!(["-----BEGIN KEY-----\nTOPSECRET\n", "END"]), "", rest),
+        (json!(["first-line\nTOPSECRET"]), "", rest),
+        (json!(["first-line\nTOPSECRET"]), "< /dev/tty", rest),
+        (json!(["\u{3}"]), "", echo),
+    ]
+    .map(|(keys, source, then)| {
+        Command::new("python3")
+            .args(["-c", script, env!("CARGO_BIN_EXE_spool")])
+            .args([&keys.to_string(), source, then])
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    let shown = cases.map(|child| text(child.wait_with_output().unwrap()));
+    let shown = shown.concat();
+    assert_eq!(shown.matches("left []").count(), 4, "{shown}");
+    assert_eq!(shown.matches("more than one line").count(), 3, "{shown}");
     assert!(!shown.contains("TOPSECRET") && !shown.contains("one-line-key"));
     assert!(!shown.contains("-echo"), "{shown}");
     assert_eq!(holding(&home.join("config"), "one-line-key"), ["A_KEY"]);

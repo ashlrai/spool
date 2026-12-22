@@ -29,6 +29,8 @@ LIMIT = 4 * 1024 * 1024
 TEXT = 8192
 AGENT = "DiscordBot (https://github.com/ashlrai/spool, 1)"
 # The service answered in a shape this does not know.
+# Mail would otherwise carry this computer's name, after a slow search for it.
+HERE = "[127.0.0.1]"
 STRANGE = (KeyError, TypeError, ValueError, AttributeError, IndexError)
 
 
@@ -545,10 +547,10 @@ class Email:
         try:
             context = trust()
             if self.smtp == "smtp.mail.me.com":
-                server = smtplib.SMTP(self.smtp, 587, timeout=20)
+                server = smtplib.SMTP(self.smtp, 587, HERE, timeout=20)
                 server.starttls(context=context)
             else:
-                server = smtplib.SMTP_SSL(self.smtp, 465, timeout=20, context=context)
+                server = smtplib.SMTP_SSL(self.smtp, 465, HERE, timeout=20, context=context)
             server.login(self.me, self.secret)
             return server
         except smtplib.SMTPAuthenticationError:
@@ -563,8 +565,9 @@ class Email:
             subject = "Re: " + subject
         m["Subject"], m["To"] = subject, chat
         m["From"], m["Reply-To"] = f"Spool <{self.me}>", f"Spool <{self.tagged}>"
+        letter_id = make_msgid("spool", self.me.partition("@")[2])
         # These stop this program, and other automatic ones, from answering.
-        m["Message-ID"], m["X-Spool"], m["Auto-Submitted"] = make_msgid("spool"), "1", "auto-replied"
+        m["Message-ID"], m["X-Spool"], m["Auto-Submitted"] = letter_id, "1", "auto-replied"
         if reply in self.subjects and re.fullmatch(r"<[!-;=?-~]{3,250}>", reply):
             m["In-Reply-To"] = m["References"] = reply
         m.set_content(text)

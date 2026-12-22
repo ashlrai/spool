@@ -626,7 +626,8 @@ impl Queue<'_> {
     }
 
     /// An open-ended job from the operator's own mission. Its test command
-    /// must pass with the change and fail on the new tests without it.
+    /// must pass with the change and fail on the new tests without it. With no
+    /// tests to extend, it must pass and leave less code than before.
     pub(crate) fn improve(
         &self,
         id: &str,
@@ -639,7 +640,8 @@ impl Queue<'_> {
         let path = mission.canonicalize()?;
         let mut mission: Mission = read(&path)?;
         ensure!(
-            !tests.is_empty() && tests.iter().all(|t| mission.writable.contains(t)),
+            (project.is_some() || !tests.is_empty())
+                && tests.iter().all(|t| mission.writable.contains(t)),
             "choose test files the mission may write"
         );
         fs::create_dir_all(&self.dir)?;
@@ -665,6 +667,9 @@ impl Queue<'_> {
         }
         for test in tests {
             verify.extend(["--test-file".into(), test.clone()]);
+        }
+        if tests.is_empty() {
+            verify.push("--shorter".into());
         }
         verify.push("--".into());
         verify.append(&mut mission.verify);

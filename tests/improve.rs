@@ -224,6 +224,66 @@ fn a_change_that_breaks_the_project_never_reaches_the_branch() {
     assert_eq!(fs::read_to_string(tree.join("code_.py")).unwrap(), CODE);
 }
 
+const LONG: &str = "def mean(rows):\n    total = 0\n    for row in rows:\n        total += row\n    return total / len(rows)\n";
+
+/// A factory about to ask for less code, whose worker answers with this.
+fn simplifies(code: &str) -> Factory {
+    let f = Factory::new();
+    f.program(json!({"attempts":1}));
+    fs::write(f.root().join("app/code_.py"), LONG).unwrap();
+    f.commit("The long way");
+    let answer =
+        json!({"brief":"Sum in one expression. The result is the same.","edits":{"code_.py":code}});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let said =
+        json!({"verdict":"land","reason":REASON,"quote":"def mean(rows):","next":""}).to_string();
+    let answer = json!({"brief":"Judged.","edits":{"verdict.json":said}});
+    fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+    let dir = f.root().join(".spool/improve/main");
+    fs::create_dir_all(&dir).unwrap();
+    let last = json!({"serial":0,"granted":0,"log":[],
+        "areas":{"mean":{"source":"","next":6,"tried":0,"asked_at":0}}});
+    fs::write(dir.join("progress.json"), last.to_string()).unwrap();
+    f
+}
+
+#[test]
+fn less_code_lands_without_a_new_test_and_its_lines_are_counted() {
+    let f = simplifies(CODE);
+    let done = f.round();
+    assert_eq!((&done["landed"], &done["lines"]), (&json!(1), &json!(-3)));
+    assert_eq!(done["recent"][0]["angle"], "simplify");
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+    let asked = f.asked(false).remove(0);
+    let goal = asked["goal"].as_str().unwrap();
+    assert!(goal.contains("less code") && !goal.contains("Add a test"));
+    // It can read the test, but only the code is its to change.
+    assert_eq!(asked["writable"], json!(["code_.py"]));
+    assert_eq!(asked["files"]["check.py"], TEST);
+    let judged = f.asked(true).remove(0);
+    assert!(judged["goal"].as_str().unwrap().contains("not just denser"));
+}
+
+#[test]
+fn a_change_that_only_looks_simpler_is_not_even_judged() {
+    for code in [
+        // Fewer lines but more code, only a note more, and less code but wrong.
+        "def mean(rows):\n    total = 0; answer = None; again = None\n    for row in rows: total += row\n    return total / len(rows)\n",
+        &format!("# The mean.\n{LONG}"),
+        "def mean(rows):\n    return sum(rows)\n",
+    ] {
+        let f = simplifies(code);
+        let done = f.round();
+        let first = done["recent"].as_array().unwrap().last().unwrap();
+        assert_eq!(first["angle"], "simplify");
+        assert_eq!(
+            (&first["state"], &done["landed"]),
+            (&json!("nothing"), &json!(0))
+        );
+        assert!(f.asked(true).is_empty(), "{code}");
+    }
+}
+
 #[test]
 fn nobody_is_asked_while_the_project_fails_its_own_checks() {
     let f = Factory::new();

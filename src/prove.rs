@@ -1,5 +1,6 @@
 //! Evidence for open-ended work. "Use this new feature" has no failing check
 //! to start from, so the change must bring one: a test that fails without it.
+//! "Say this in less code" is measured instead.
 use crate::{checks, spec::Map};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -17,8 +18,11 @@ pub struct Options {
     #[arg(long)]
     original: PathBuf,
     /// A test file the change must extend. Repeat for each one.
-    #[arg(long, required = true)]
+    #[arg(long, required_unless_present = "shorter")]
     test_file: Vec<String>,
+    /// Ask for less code than before instead of a new test.
+    #[arg(long, conflicts_with = "test_file")]
+    shorter: bool,
     /// The Git repository these files belong to. They are placed over a clean
     /// copy of one commit, so a small task is tested inside the whole project.
     #[arg(long, requires_all = ["at", "memory"])]
@@ -51,9 +55,34 @@ pub fn hints() -> Map<String> {
             "test-proves-nothing",
             "The new test also passes without your change. Make it exercise the new behavior.",
         ),
+        (
+            "not-shorter",
+            "Your change must leave fewer lines and fewer characters of code. Comments, blank lines and spaces do not count.",
+        ),
     ]
     .map(|(id, text)| (id.into(), text.into()))
     .into()
+}
+
+/// How much code there is, in lines and in characters. Dropping comments or
+/// squeezing lines together makes no difference to at least one of them.
+pub(crate) fn size<T: AsRef<[u8]>>(files: &BTreeMap<String, T>) -> (usize, usize) {
+    let note = |l: &str| {
+        ["//", "#", "/*", "*", "--"]
+            .iter()
+            .any(|c| l.starts_with(c))
+    };
+    let mut size = (0, 0);
+    for text in files.values() {
+        for line in String::from_utf8_lossy(text.as_ref()).lines() {
+            let line = line.trim();
+            if !line.is_empty() && !note(line) {
+                size.0 += 1;
+                size.1 += line.split_whitespace().map(str::len).sum::<usize>();
+            }
+        }
+    }
+    size
 }
 
 /// Written afresh rather than copied. A copy can keep an older modification
@@ -146,13 +175,19 @@ fn passes(command: &[String], dir: &Path, seconds: Option<u64>) -> Result<bool> 
 }
 
 /// Every file below a folder, by its path from there.
-fn gather(top: &Path, at: &Path, into: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
+fn gather(top: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut files = BTreeMap::new();
+    descend(top, Path::new(""), &mut files)?;
+    Ok(files)
+}
+
+fn descend(top: &Path, at: &Path, into: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
     for item in fs::read_dir(top.join(at))? {
         let item = item?;
         let path = at.join(item.file_name());
         let kind = item.file_type()?;
         if kind.is_dir() {
-            gather(top, &path, into)?;
+            descend(top, &path, into)?;
         } else {
             ensure!(kind.is_file(), "links are not supported in the original");
             let name = path.to_str().context("expected a UTF-8 path")?;
@@ -172,14 +207,15 @@ fn within(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
     let files = source.files(&format!("{commit}^{{tree}}"))?;
     let keep = checks::kept(&source, &files)?;
     let mut kept = checks::Kept::take(memory, "proof", &keep)?;
-    let mut own = BTreeMap::new();
-    gather(here, Path::new(""), &mut own)?;
+    let own = gather(here)?;
     kept.lay(&source, &files, &own)?;
     if !passes(&opts.command, &kept.dir, opts.seconds)? {
         return Ok(Some("tests-fail"));
     }
-    let mut without = BTreeMap::new();
-    gather(&opts.original, Path::new(""), &mut without)?;
+    if opts.shorter {
+        return Ok(None);
+    }
+    let mut without = gather(&opts.original)?;
     for name in &opts.test_file {
         without.insert(name.clone(), own[name].clone());
     }
@@ -199,7 +235,12 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
         let new = fs::read(here.join(path)).context("missing test file")?;
         changed |= fs::read(opts.original.join(path)).ok().as_ref() != Some(&new);
     }
-    if !changed {
+    if opts.shorter {
+        let (was, is) = (size(&gather(&opts.original)?), size(&gather(&here)?));
+        if is.0 >= was.0 || is.1 >= was.1 {
+            return Ok(Some("not-shorter"));
+        }
+    } else if !changed {
         return Ok(Some("no-new-test"));
     }
     if opts.project.is_some() {
@@ -207,6 +248,9 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     }
     if !passes(&opts.command, &here, opts.seconds)? {
         return Ok(Some("tests-fail"));
+    }
+    if opts.shorter {
+        return Ok(None);
     }
     // Everything as it was, except the tests.
     let without = tempfile::tempdir()?;

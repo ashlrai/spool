@@ -7,6 +7,12 @@ passes after it. A worker **on another account** reads the change and says land
 or refuse, and why. What is accepted runs through every check of the project,
 together with everything accepted so far, and becomes one commit.
 
+One question is different: say the same in less code. It needs no new test and
+may not touch the ones there are. The change has to leave fewer lines and fewer
+characters of code, not counting comments, and the second worker looks for any
+input that would now end differently. `lines` in `spool improve status` is what
+all landed changes added or removed.
+
 Refusals and their reasons shape the next request, so the same idea does not
 come back. A part rests once no question finds anything new, and wakes up when
 its files change.

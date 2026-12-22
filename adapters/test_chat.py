@@ -308,7 +308,11 @@ class ChatTests(unittest.TestCase):
     def test_mail_replies_keep_their_thread_and_never_answer_themselves(self):
         box = chat.Email(EMAIL)
         box.parse(self.letter(box, Subject="Fix\tauth"))
-        reply = box.letter("me@gmail.com", "Two jobs left.", "<a1@mail>")
+        with patch("socket.getfqdn", side_effect=AssertionError):
+            reply = box.letter("me@gmail.com", "Two jobs left.", "<a1@mail>")
+            with patch("smtplib.SMTP_SSL.connect", return_value=(220, b"")), patch("smtplib.SMTP_SSL.login"):
+                box.outgoing().close()
+        self.assertRegex(reply["Message-ID"], r"^<[^@]+@gmail\.com>$")
         self.assertEqual(reply["In-Reply-To"], "<a1@mail>")
         self.assertTrue(reply["Subject"].startswith("Re: "))
         self.assertIn(box.tagged, reply["Reply-To"])

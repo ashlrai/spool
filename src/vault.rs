@@ -611,50 +611,63 @@ mod terminal {
         }
     }
 
+    /// The terminal as it was, without some of what it does for a person.
+    fn without(flags: libc::tcflag_t) {
+        if let Some(mut now) = BEFORE.get().copied() {
+            now.c_lflag &= !flags;
+            // SAFETY: async-signal-safe, with a pointer to a live value.
+            unsafe { libc::tcsetattr(0, libc::TCSANOW, &now) };
+        }
+    }
+
     pub fn hide() {
-        // SAFETY: termios is plain data, and both pointers are to live values.
+        // SAFETY: termios is plain data, and the pointer is to a live value.
         unsafe {
             let mut now: libc::termios = std::mem::zeroed();
             if libc::tcgetattr(0, &mut now) == 0 {
                 let _ = BEFORE.set(now);
                 let leave = leave as extern "C" fn(libc::c_int) as libc::sighandler_t;
                 libc::signal(libc::SIGINT, leave);
-                now.c_lflag &= !libc::ECHO;
-                libc::tcsetattr(0, libc::TCSANOW, &now);
+                without(libc::ECHO);
             }
         }
     }
 
     pub fn show() {
-        if let Some(before) = BEFORE.get() {
-            // SAFETY: async-signal-safe, with a pointer to a static value.
-            unsafe { libc::tcsetattr(0, libc::TCSANOW, before) };
-        }
+        without(0);
     }
 
     /// Throw away what was pasted after the first line. The shell would show
-    /// it, run it and remember it.
+    /// it, run it and remember it. Over a slow connection a paste comes in
+    /// parts, so once there is more, wait longer for the rest.
     pub fn more() -> bool {
-        let mut input = libc::pollfd {
-            fd: 0,
-            events: libc::POLLIN,
-            revents: 0,
-        };
+        // Otherwise a last line without an end would not count as waiting.
+        without(libc::ECHO | libc::ICANON);
         let mut more = false;
-        // SAFETY: the pointer is to one live pollfd.
-        while unsafe { libc::poll(&mut input, 1, 100) } > 0 {
+        while waiting(if more { 1000 } else { 300 }) {
             more = true;
             // SAFETY: descriptor 0 is this terminal.
             if unsafe { libc::tcflush(0, libc::TCIFLUSH) } != 0 {
                 break;
             }
         }
-        if more {
-            // The last line has no end yet, so it does not count as waiting.
-            // SAFETY: as above.
-            unsafe { libc::tcflush(0, libc::TCIFLUSH) };
-        }
         more
+    }
+
+    /// Whether anything arrives in time. `poll` cannot watch /dev/tty on a Mac.
+    fn waiting(milliseconds: libc::suseconds_t) -> bool {
+        // SAFETY: a set of descriptors is plain data, and every pointer is to
+        // a live value.
+        unsafe {
+            let mut input: libc::fd_set = std::mem::zeroed();
+            libc::FD_SET(0, &mut input);
+            let mut time = libc::timeval {
+                tv_sec: 0,
+                tv_usec: milliseconds * 1000 - 1,
+            };
+            let none = std::ptr::null_mut();
+            libc::select(1, &mut input, none, none, &mut time) > 0
+        }
     }
 }
 
