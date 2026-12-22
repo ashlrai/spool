@@ -1,6 +1,6 @@
 //! The local delivery ledger owns the only claim. This entry point launches
 //! one isolated adapter and never interprets a hold as permission to retry.
-use super::{delivery, key};
+use super::{Pool, delivery, key};
 use crate::transport;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ const TOKEN: &str = "SPOOL_SLACK_TOKEN";
 
 #[derive(clap::Args)]
 #[command(
-    after_help = "Pin the pool before selecting Slack, for example\n  spool --pool PATH bus --expect-pool SHA slack --id LOCAL_ID check\nOnly SPOOL_SLACK_TOKEN authorizes Slack access. A held post needs a receipt check before any further action."
+    after_help = "Pin the pool before selecting Slack, for example\n  spool --pool PATH bus --expect-pool SHA slack --id LOCAL_ID check\nOnly SPOOL_SLACK_TOKEN authorizes Slack access. For a submitted message use check --pending and reconcile with the exact timestamp. Never post a held message again."
 )]
 pub struct Options {
     /// Local operator message ID. The route and body come from its pinned record.
@@ -28,7 +28,14 @@ pub struct Options {
 #[derive(clap::Subcommand)]
 enum Action {
     /// Verify the account and channel for a message before any submission.
-    Check,
+    Check {
+        /// Check the original sender for a submitted attempt. Does not post.
+        #[arg(long)]
+        pending: bool,
+        /// Also include private, human-readable Slack names when available.
+        #[arg(long)]
+        labels: bool,
+    },
     /// Claim and submit the exact reviewed message once.
     Post(Review),
     /// Confirm an unresolved post by reading its precise service timestamp.
@@ -66,7 +73,16 @@ fn timestamp(s: &str) -> bool {
 impl Action {
     fn args(&self) -> Result<Vec<&str>> {
         let (mut argv, review) = match self {
-            Self::Check => return Ok(vec!["check"]),
+            Self::Check { pending, labels } => {
+                let mut args = vec!["check"];
+                if *pending {
+                    args.push("--pending");
+                }
+                if *labels {
+                    args.push("--labels");
+                }
+                return Ok(args);
+            }
             Self::Replies { after, replay } => {
                 let mut args = vec!["replies"];
                 if *replay {
@@ -92,11 +108,7 @@ impl Action {
             "invalid Slack sender"
         );
         ensure!(
-            review.expect.len() == 64
-                && review
-                    .expect
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            delivery::digest_ok(&review.expect),
             "invalid Slack preview digest"
         );
         argv.extend(["--sender", &review.sender, "--expect", &review.expect]);
@@ -113,6 +125,7 @@ fn hold(name: &str) -> Value {
 struct Hold {
     state: String,
     check_local_receipt: bool,
+    id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -120,6 +133,12 @@ struct Hold {
 enum Receipt {
     Connected {
         sender: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workspace_name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sender_name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        channel_name: Option<String>,
     },
     Checked {
         matched: u8,
@@ -136,10 +155,33 @@ enum Receipt {
 }
 
 // Never pass through interpreter output, service errors or local message text.
-fn accepted(opts: &Options, scope: &str, result: transport::Output) -> Option<Value> {
+fn accepted(
+    pool: &Pool,
+    state: &Path,
+    opts: &Options,
+    scope: &str,
+    result: transport::Output,
+) -> Option<Value> {
     if result.code == Some(2) {
         let err = transport::object::<Hold>(&result.stdout)?;
+        if err.state == "reconcile_required" {
+            // Only a real unresolved local reply to this exact root may
+            // appear in an error. Never echo arbitrary interpreter strings.
+            let id = err.id?;
+            if !err.check_local_receipt
+                || !matches!(opts.action, Action::Replies { .. })
+                || !key(&id)
+            {
+                return None;
+            }
+            let pending = delivery::pending(pool, state, &id).ok()?;
+            if pending["pool_sha256"] != scope || pending["thread_root"] != opts.id {
+                return None;
+            }
+            return Some(json!({"state":"reconcile_required","check_local_receipt":true,"id":id}));
+        }
         return (err.check_local_receipt
+            && err.id.is_none()
             && matches!(
                 err.state.as_str(),
                 "missing_oauth"
@@ -154,6 +196,7 @@ fn accepted(opts: &Options, scope: &str, result: transport::Output) -> Option<Va
                     | "service_declined"
                     | "different_workspace"
                     | "unknown_sender"
+                    | "sender_unbound"
                     | "channel_not_approved"
                     | "pool_changed"
                     | "invalid_paths"
@@ -165,6 +208,7 @@ fn accepted(opts: &Options, scope: &str, result: transport::Output) -> Option<Va
                     | "message_too_long"
                     | "different_sender"
                     | "different_sender_or_time"
+                    | "clock_mismatch"
                     | "invalid_receipt"
                     | "unavailable"
             ))
@@ -175,7 +219,27 @@ fn accepted(opts: &Options, scope: &str, result: transport::Output) -> Option<Va
     }
     let receipt = transport::object::<Receipt>(&result.stdout)?;
     let valid = match (&opts.action, &receipt) {
-        (Action::Check, Receipt::Connected { sender }) => delivery::slack(sender, b"UW"),
+        (
+            Action::Check { labels, .. },
+            Receipt::Connected {
+                sender,
+                workspace_name,
+                sender_name,
+                channel_name,
+            },
+        ) => {
+            delivery::slack(sender, b"UW")
+                && [workspace_name, sender_name, channel_name]
+                    .into_iter()
+                    .flatten()
+                    .all(|s| {
+                        *labels
+                            && s.trim() == s
+                            && s.chars().count() <= 80
+                            && s.chars().any(char::is_alphanumeric)
+                            && s.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c))
+                    })
+        }
         (
             Action::Post(_) | Action::Reconcile { .. },
             Receipt::Delivered {
@@ -245,7 +309,7 @@ fn invoke(
     transport::run(cmd, &[], 90_000, 4096).ok()
 }
 
-pub(super) fn run(path: &Path, scope: Option<&str>, opts: Options) -> Result<Value> {
+pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) -> Result<Value> {
     let scope = scope.context("bus --expect-pool is required for Slack")?;
     ensure!(key(&opts.id), "invalid local message ID");
     let args = opts.action.args()?;
@@ -268,6 +332,6 @@ pub(super) fn run(path: &Path, scope: Option<&str>, opts: Options) -> Result<Val
         return Ok(hold("local_hold"));
     };
     Ok(invoke(path, scope, &opts.id, &args, &token)
-        .and_then(|out| accepted(&opts, scope, out))
+        .and_then(|out| accepted(pool, &state, &opts, scope, out))
         .unwrap_or_else(|| hold("unavailable")))
 }

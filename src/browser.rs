@@ -11,6 +11,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod access;
+mod grok;
+
 #[cfg(unix)]
 const NAME: &str = "ai.ashlr.spool";
 const ARTIFACTS: [(&str, &str); 5] = [
@@ -29,6 +32,10 @@ const ARTIFACTS: [(&str, &str); 5] = [
 
 #[derive(clap::Subcommand)]
 pub enum Command {
+    /// Check Mac usage reader access without loading any tabs or balances.
+    Access(access::Options),
+    /// Inspect a private Grok mapping. Refresh a dedicated Chrome window on macOS.
+    Grok(grok::Options),
     /// Inspect the local Spool native registration and mapped meter activity.
     Status {
         #[arg(long,default_value="chrome",value_parser=["chrome","chromium"])]
@@ -120,18 +127,12 @@ fn python(zone: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-impl Binding {
-    fn files(&self) -> Result<Map<Vec<u8>>> {
-        self.files_for(&read(&self.pool)?)
-    }
-
-    fn files_for(&self, pool: &Pool) -> Result<Map<Vec<u8>>> {
-        let p = &self.profile;
+impl Profile {
+    // The extension and the native reader must reject the same ambiguous
+    // mappings, including a window already claimed by a CLI collector.
+    fn checked(&self, pool: &Pool) -> Result<(Vec<String>, Vec<Value>)> {
+        let p = self;
         pool.validate()?;
-        ensure!(
-            hash(pool)? == self.pool_sha256,
-            "pool changed, prepare a fresh reader"
-        );
         ensure!(
             p.version == 1 && (1..=60).contains(&p.interval) && !p.sources.is_empty(),
             "expected browser profile v1 with sources and a 1–60 minute interval"
@@ -204,6 +205,21 @@ impl Binding {
             }
             profiles.push(mapped);
         }
+        Ok((origins, profiles))
+    }
+}
+
+impl Binding {
+    fn files(&self) -> Result<Map<Vec<u8>>> {
+        self.files_for(&read(&self.pool)?)
+    }
+
+    fn files_for(&self, pool: &Pool) -> Result<Map<Vec<u8>>> {
+        ensure!(
+            hash(pool)? == self.pool_sha256,
+            "pool changed, prepare a fresh reader"
+        );
+        let (origins, profiles) = self.profile.checked(pool)?;
         let manifest = json!({
             "manifest_version":3,"name":"Spool Usage","version":env!("CARGO_PKG_VERSION"),"minimum_chrome_version":"120",
             "description":"Read selected usage dashboards into a local Spool ledger. Click to start or stop.",
@@ -211,7 +227,7 @@ impl Binding {
             "permissions":["alarms","nativeMessaging","scripting","storage"],"host_permissions":origins,
             "incognito":"not_allowed"
         });
-        let js = json!({"interval":p.interval,"profiles":profiles});
+        let js = json!({"interval":self.profile.interval,"profiles":profiles});
         let mut files: Map<Vec<u8>> = ARTIFACTS
             .into_iter()
             .map(|(name, data)| (name.to_string(), data.as_bytes().to_vec()))
@@ -533,6 +549,8 @@ fn status(browser: &str, pool: &Path) -> Value {
 
 pub fn run(cmd: Command, pool: &Path) -> Result<Value> {
     match cmd {
+        Command::Access(opts) => access::run(opts, pool),
+        Command::Grok(opts) => grok::run(opts, pool),
         Command::Status { browser } => Ok(status(&browser, pool)),
         Command::Prepare { profile, out } => prepare(&profile, &out, pool),
         Command::Register(opts) => link(opts, true),

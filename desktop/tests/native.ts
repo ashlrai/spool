@@ -17,7 +17,10 @@ type Frame = {token:string;request:Operation}
 type Ticket = {resolve:(data:unknown)=>void; reject:(error:Error)=>void}
 
 export function nativeBridge(root:string) {
-  const child=spawn(bridge,[],{cwd:root,env:{...process.env,SPOOL_TEST_ENGINE:engine},stdio:['pipe','pipe','inherit']})
+  // Even if Spool is connected on the developer's machine, synthetic Slack
+  // threads must never reach a workspace. Windows env names ignore case.
+  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toUpperCase()!=='SPOOL_SLACK_TOKEN'))
+  const child=spawn(bridge,[],{cwd:root,env:{...env,SPOOL_TEST_ENGINE:engine},stdio:['pipe','pipe','inherit']})
   const pending=new Map<number,Ticket>()
   let seq=0
   function rejectAll(err:Error){
@@ -62,8 +65,8 @@ export function nativeBridge(root:string) {
   }
   return {
     root,load,invoke,trust,
-    cli:(...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,encoding:'utf8'})),
-    input:(body:unknown,...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,input:JSON.stringify(body),encoding:'utf8'})),
+    cli:(...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,env,encoding:'utf8'})),
+    input:(body:unknown,...args:string[])=>JSON.parse(execFileSync(engine,args,{cwd:root,env,input:JSON.stringify(body),encoding:'utf8'})),
     async close(){child.stdin.end();await closed},
   }
 }

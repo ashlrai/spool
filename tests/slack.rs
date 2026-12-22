@@ -80,6 +80,9 @@ impl Fixture {
         cmd
     }
     fn write(&self, args: &str, data: Value) {
+        self.input(args, data, true);
+    }
+    fn input(&self, args: &str, data: Value, succeeds: bool) {
         let mut child = self
             .command(args)
             .stdin(Stdio::piped())
@@ -94,7 +97,7 @@ impl Fixture {
             .write_all(data.to_string().as_bytes())
             .unwrap();
         let out = child.wait_with_output().unwrap();
-        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.status.success(), succeeds, "{out:?}");
     }
     fn get(&self, args: &str) -> Value {
         receipt(self.command(args), 0)
@@ -138,6 +141,10 @@ fn receipt(mut cmd: Command, code: i32) -> Value {
 fn hold(state: &str) -> Value {
     json!({"state":state,"check_local_receipt":true})
 }
+#[cfg(unix)]
+fn reconcile_required(id: &str) -> Value {
+    json!({"state":"reconcile_required","id":id,"check_local_receipt":true})
+}
 
 #[test]
 fn command_and_review_must_be_exact_even_before_a_token_is_present() {
@@ -152,6 +159,7 @@ fn command_and_review_must_be_exact_even_before_a_token_is_present() {
         "replies --replay --after 1800000000.000000",
         "replies --after 1800000000.1000000",
         "check --sender U0000000000",
+        "replies --pending",
         "replies --after 0000000000.000000",
         "post --sender U0000000000 --expect ABC",
     ] {
@@ -193,6 +201,7 @@ fn no_dedicated_authorization_never_starts_python_or_claims_a_message() {
     let f = Fixture::setup();
     for action in [
         "check",
+        "check --pending",
         &f.post(),
         "replies",
         &format!(
@@ -278,6 +287,9 @@ if mode == 'malformed':
 if mode == 'unknown':
     print(json.dumps(dict(state=token, check_local_receipt=True)))
     sys.exit(2)
+if mode == 'fabricated':
+    print(json.dumps(dict(state='reconcile_required',id=token,check_local_receipt=True)))
+    sys.exit(2)
 if mode == 'large':
     print(token*1024)
     sys.exit()
@@ -290,6 +302,7 @@ def local(argv, **kw):
     assert argv[6] in ('preview','claim','pending','thread','deliver','receive-page')
     assert 'SPOOL_SLACK_TOKEN' not in kw['env']
     assert token not in str(argv) and token.encode() not in kw['input']
+    assert 'U0000000000' not in str(argv) and b'U0000000000' not in kw['input']
     return old_run(argv, **kw)
 subprocess.run = local
 fixture = {'__name__':'offline_fixture'}
@@ -298,17 +311,18 @@ def api(auth, method, params):
     assert token == auth
     with (base/'methods').open('a') as log:
         log.write(method+'\n')
-    user, channel = 'U0000000000', 'C0000000000'
+    user, channel = ('U1111111111' if mode=='switched' else 'U0000000000'), 'C0000000000'
     if method == 'auth.test':
-        return dict(team_id='T0000000000', user_id=user)
+        return dict(team_id='T0000000000', user_id=user, team='Example Team', user='qa.bot')
     assert params['channel'] == channel
     if method == 'conversations.info':
-        return dict(channel=dict(id=channel,is_member=True,is_archived=False,is_ext_shared=False))
+        return dict(channel=dict(id=channel,is_member=True,is_archived=False,is_ext_shared=False,name='agent-room'),
+                    _service_time=int(time.time()))
     if method == 'chat.postMessage':
         if sys.argv[8] == 'next':
             assert params['text']=='FOLLOWUP_BODY' and params['thread_ts']==(base/'submitted').read_text()
             assert params['reply_broadcast'] is False
-            stamp=f'{int(time.time())}.100002'
+            stamp=f'{int(time.time())}.100004'
             with (base/'outgoing').open('x') as f:
                 f.write(stamp)
             if mode=='lost':
@@ -316,7 +330,7 @@ def api(auth, method, params):
             return dict(channel=channel,ts=stamp,message=dict(user=user,text=params['text'],
                         ts=stamp,thread_ts=params['thread_ts']))
         assert params['text']=='HANDOFF_BODY'
-        stamp=f'{int(time.time())}.100000'
+        stamp=f'{int(time.time())}.099999'
         with (base/'submitted').open('x') as f:
             f.write(stamp)
         if mode=='lost':
@@ -330,10 +344,23 @@ def api(auth, method, params):
     reply = stamp[:-6]+'100001'
     if (base/'outgoing').exists():
         sent = dict(ts=(base/'outgoing').read_text(), thread_ts=stamp, text='FOLLOWUP_BODY', user=user)
+        if mode=='changed_author':
+            sent['user']='U1111111111'
         if 'latest' in params:
             assert params['latest']==params['oldest']==sent['ts'] and params['inclusive']=='true'
-            return dict(messages=[sent])
-        assert params['oldest']==reply
+            return dict(messages=[dict(ts=stamp),sent])
+        older = dict(sent,ts=stamp[:-6]+'100000')
+        other = dict(sent,ts=stamp[:-6]+'100002',user='U1111111111')
+        if mode=='older':
+            assert 'oldest' not in params
+            return dict(messages=[older],has_more=True)
+        if mode=='batch':
+            return dict(messages=[other,sent])
+        if mode=='other':
+            return dict(messages=[other],has_more=True)
+        if mode=='author_missing':
+            del sent['user']
+        assert params['oldest'] in (reply,other['ts'])
         return dict(messages=[sent])
     if 'oldest' in params:
         assert params['oldest']==reply and params['inclusive']=='false'
@@ -380,6 +407,20 @@ sys.exit(fixture['main']())
                 .filter(|s| *s == "chat.postMessage")
                 .count()
         }
+        fn followup(&self) -> String {
+            self.call(&self.post(), "ok", 0);
+            self.call("replies", "ok", 0);
+            let mail = self.get("team inbox --agent operator");
+            let incoming = mail["messages"][0]["id"].as_str().unwrap();
+            self.write(
+                &format!("team send --from operator --to room --id next --reply-to {incoming}"),
+                json!({"text":"FOLLOWUP_BODY"}),
+            );
+            self.get("bus preview --id next")["expect"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
     }
 
     #[test]
@@ -389,6 +430,10 @@ sys.exit(fixture['main']())
             f.call("check", "ok", 0),
             json!({"state":"connected","sender":SENDER})
         );
+        let labels = json!({"state":"connected","sender":SENDER,"workspace_name":"Example Team",
+            "sender_name":"qa.bot","channel_name":"agent-room"});
+        assert_eq!(f.call("check --labels", "ok", 0), labels);
+        assert!(!f.get("bus status").to_string().contains("Example Team"));
         assert_eq!(
             f.call(&f.post().replace(&f.digest, &"0".repeat(64)), "ok", 1),
             hold("preview_changed")
@@ -437,9 +482,201 @@ sys.exit(fixture['main']())
             "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
             f.digest
         );
+        let pending = f.get("bus pending --id handoff");
+        assert_eq!(pending["sender_sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(
+            f.call("check --pending", "ok", 0),
+            json!({"state":"connected","sender":SENDER})
+        );
+        assert_eq!(
+            f.call("check --pending --labels", "ok", 0)["channel_name"],
+            "agent-room"
+        );
+        assert_eq!(
+            f.call("check --pending", "switched", 1),
+            hold("different_sender")
+        );
+        assert_eq!(
+            f.call(&reconcile.replace(SENDER, "U1111111111"), "switched", 1),
+            hold("different_sender")
+        );
+        let mut proof = json!({"transport":"slack","workspace":"T0000000000","target":"C0000000000",
+            "external_id":stamp,"text":"HANDOFF_BODY"});
+        let deliver = format!("bus deliver --id handoff --expect {}", f.digest);
+        f.input(&deliver, proof.clone(), false);
+        proof["sender_sha256"] = json!("0".repeat(64));
+        f.input(&deliver, proof, false);
+        assert_eq!(f.get("bus pending --id handoff"), pending);
+        let stored = fs::read_to_string(
+            f.root
+                .path()
+                .join(".spool/team")
+                .join(&f.pool)
+                .join("state.json"),
+        )
+        .unwrap();
+        assert!(!stored.contains(SENDER) && !stored.contains("U1111111111"));
+        for output in [
+            f.get("bus status"),
+            f.get("bus events"),
+            f.get("team status"),
+        ] {
+            let text = output.to_string();
+            assert!(
+                !text.contains(SENDER)
+                    && !text.contains("sender_sha256")
+                    && !text.contains(pending["sender_sha256"].as_str().unwrap())
+            );
+        }
         assert_eq!(f.call(&reconcile, "ok", 0)["state"], "delivered");
         assert_eq!(f.get("bus status")["deliveries"][0]["state"], "delivered");
         assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
+    fn an_unbound_manual_claim_cannot_adopt_the_current_slack_sender() {
+        let f = Fixture::simulated();
+        let claim = format!("claim --id handoff --expect {}", f.digest);
+        receipt(
+            f.command(&format!("bus {claim} --sender-sha256 {}", "a".repeat(64))),
+            2,
+        );
+        receipt(
+            f.command(&format!(
+                "bus --expect-pool {} {claim} --sender-sha256 {SENDER}",
+                f.pool
+            )),
+            2,
+        );
+        f.unclaimed();
+        f.get(&format!("bus {claim}"));
+        let pending = f.get("bus pending --id handoff");
+        assert!(pending.get("sender_sha256").is_none());
+        let ts = format!("{}.001234", pending["submitted"]);
+        assert_eq!(f.call("check --pending", "ok", 1), hold("sender_unbound"));
+        assert_eq!(
+            f.call(
+                &format!(
+                    "reconcile --sender {SENDER} --expect {} --timestamp {ts}",
+                    f.digest
+                ),
+                "ok",
+                1
+            ),
+            hold("sender_unbound")
+        );
+        assert!(!f.root.path().join("runtime/methods").exists());
+        assert_eq!(f.get("bus pending --id handoff"), pending);
+    }
+
+    #[test]
+    fn two_competing_approvals_still_make_only_one_external_attempt() {
+        let f = Fixture::simulated();
+        fs::write(f.root.path().join("runtime/mode"), "ok").unwrap();
+        let launch = || {
+            f.slack(&f.post())
+                .env(TOKEN, FAKE)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let children = [launch(), launch()];
+        let mut states = children.map(|child| {
+            let output = child.wait_with_output().unwrap();
+            assert!(output.stderr.is_empty());
+            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+            result["state"].as_str().unwrap().to_owned()
+        });
+        states.sort();
+        assert_eq!(states, ["delivered", "local_hold"]);
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
+    fn held_echo_rolls_back_the_page_but_distinct_senders_and_prior_replay_are_safe() {
+        let f = Fixture::simulated();
+        let digest = f.followup();
+        let post = format!("post --sender {SENDER} --expect {digest}");
+        assert_eq!(f.call_for("next", &post, "lost", 1), hold("unavailable"));
+        let initial = f.get("bus thread --id handoff");
+        let before = f.get("team inbox --agent operator");
+        for mode in ["batch", "author_missing"] {
+            assert_eq!(f.call("replies", mode, 1), reconcile_required("next"));
+            assert_eq!(f.get("bus thread --id handoff"), initial);
+            assert_eq!(f.get("team inbox --agent operator"), before);
+        }
+        // Same sender and text but a Slack timestamp before the specific
+        // inbound question. A replay may safely fill this historical gap.
+        assert_eq!(f.call("replies --replay", "older", 0)["imported"], 1);
+        assert_eq!(f.get("bus thread --id handoff"), initial);
+        let other = f.call("replies", "other", 0);
+        assert_eq!(other["imported"], 1);
+        assert_eq!(f.call("replies", "ok", 1), reconcile_required("next"));
+        assert_eq!(f.get("bus thread --id handoff")["after"], other["after"]);
+        let stamp = fs::read_to_string(f.root.path().join("runtime/outgoing")).unwrap();
+        let reconcile =
+            format!("reconcile --sender {SENDER} --expect {digest} --timestamp {stamp}");
+        assert_eq!(
+            f.call_for(
+                "next",
+                &reconcile.replace(SENDER, "U1111111111"),
+                "switched",
+                1
+            ),
+            hold("different_sender")
+        );
+        assert_eq!(
+            f.call_for("next", &reconcile, "changed_author", 1),
+            hold("invalid_receipt")
+        );
+        assert_eq!(
+            f.call_for("next", &reconcile, "ok", 0)["state"],
+            "delivered"
+        );
+        assert_eq!(f.call("replies", "changed_author", 1), hold("local_hold"));
+        let done = f.call("replies", "ok", 0);
+        assert_eq!(done["imported"], 0);
+        assert_eq!(done["after"], stamp);
+        assert_eq!(f.get("team inbox --agent operator")["total"], 3);
+        assert_eq!(f.attempts(), 2);
+    }
+
+    #[test]
+    fn unresolved_manual_sender_does_not_hide_a_confirmed_echo_on_replay() {
+        let f = Fixture::simulated();
+        let digest = f.followup();
+        let post = format!("post --sender {SENDER} --expect {digest}");
+        f.call_for("next", &post, "ok", 0);
+        let prior = f.get("bus thread --id handoff");
+        let mail = f.get("team inbox --agent operator");
+        let incoming = mail["messages"][0]["id"].as_str().unwrap();
+        // The unbound claim sorts before the confirmed reply. Its matching
+        // text cannot override the latter's exact service ID.
+        f.write(
+            &format!("team send --from operator --to room --id another --reply-to {incoming}"),
+            json!({"text":"FOLLOWUP_BODY"}),
+        );
+        let review = f.get("bus preview --id another");
+        f.get(&format!(
+            "bus claim --id another --expect {}",
+            review["expect"].as_str().unwrap()
+        ));
+        assert_eq!(f.call("replies", "ok", 0)["imported"], 0);
+        let saved = f.get("bus thread --id handoff");
+        assert_ne!(prior["after"], saved["after"]);
+        let replay = format!("replies --after {}", prior["after"].as_str().unwrap());
+        assert_eq!(f.call(&replay, "ok", 0)["imported"], 0);
+        // We cannot infer the author of the unbound attempt. A new service
+        // ID with the same body remains ambiguous even with a known author.
+        assert_eq!(f.call(&replay, "other", 1), reconcile_required("another"));
+        assert_eq!(f.get("bus thread --id handoff"), saved);
+        assert_eq!(
+            f.get("team inbox --agent operator")["messages"],
+            mail["messages"]
+        );
+        assert_eq!(f.attempts(), 2);
     }
 
     #[test]
@@ -469,7 +706,7 @@ sys.exit(fixture['main']())
             let delivered = if interrupted {
                 assert_eq!(f.call_for("next", &action, "lost", 1), hold("unavailable"));
                 assert_eq!(f.call_for("next", &action, "ok", 1), hold("local_hold"));
-                assert_eq!(f.call("replies", "ok", 1), hold("local_hold"));
+                assert_eq!(f.call("replies", "ok", 1), reconcile_required("next"));
                 assert_eq!(
                     f.get("team inbox --agent operator")["messages"],
                     inbound["messages"]
@@ -506,6 +743,7 @@ sys.exit(fixture['main']())
         for m in ["unknown", "malformed", "large"] {
             assert_eq!(f.call("check", m, 1), hold("unavailable"));
         }
+        assert_eq!(f.call("replies", "fabricated", 1), hold("unavailable"));
         assert_eq!(
             f.call("replies --after 1800000000.000003", "stale", 1),
             hold("unavailable")

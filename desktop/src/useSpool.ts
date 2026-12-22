@@ -168,6 +168,13 @@ export function useSpool(){
     select(ws,false)
     tell(policy?'Automatic maintenance authorized for this factory.':'Automatic maintenance disabled.')
   })
+  const monitorGrok=(poolSha256:string,bindingSha256:string|null)=>perform(async()=>{
+    if(!requireTrust())return
+    const ws=await call<Workspace>({op:'grokMonitor',poolSha256,bindingSha256})
+    if(active.current!==token||ws.token!==token)return
+    setSession(ws)
+    tell(bindingSha256?'Watching the reviewed Grok meter on this Mac.':'Grok monitoring stopped.')
+  })
   const preview=(op:Extract<Operation,{op:'prepare'|'chooseTeamMission'}>|{op:'firstMission'|'chooseMission'},onReady?:()=>void)=>perform(async()=>{
     if(!requireTrust())return
     const draft=await call<Draft|null>(op)
@@ -223,6 +230,6 @@ export function useSpool(){
   }
   return {session,loading,catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,refreshAt,leaders,pending,sending,query,setQuery,navigate,
-    call,report,tell,pull,pullHistory,perform,requireTrust,choose,practice,create,settings,configureMaintenance,preview,submit,control,work,saveRouting,ask,copy}
+    call,report,tell,pull,pullHistory,perform,requireTrust,choose,practice,create,settings,configureMaintenance,monitorGrok,preview,submit,control,work,saveRouting,ask,copy}
 }
 export type App=ReturnType<typeof useSpool>

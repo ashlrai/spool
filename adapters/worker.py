@@ -1082,7 +1082,17 @@ def options():
     if args.devin_home_workspace:
         require(args.provider == "devin" and args.devin_workspace is None, "choose one Devin workspace")
         args.devin_workspace = Path(key("HOME")) / "spool-home" / "devin"
-    if args.provider == "devin" and args.devin_included and not WINDOWS:
+    if not WINDOWS and args.provider in CLI and os.environ.get("SSH_CONNECTION"):
+        # Match the coordinator's SSH inventory order (src/fleet.rs) before
+        # falling back to extra CLI locations configured on this host. Only
+        # this worker changes PATH. No SSH details reach the provider.
+        home = Path(key("HOME"))
+        search = (
+            str(home / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin",
+            str(home / ".lmstudio/bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+        )
+        os.environ["PATH"] = os.pathsep.join(dict.fromkeys((*search, *key("PATH").split(os.pathsep))))
+    elif args.provider == "devin" and args.devin_included and not WINDOWS:
         os.environ["PATH"] = os.pathsep.join((
             str(Path(key("HOME")) / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", key("PATH"),
         ))

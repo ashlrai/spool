@@ -124,7 +124,10 @@ active internal channel. It rejects DMs, group DMs and Slack Connect.
 spool bus --expect-pool "$POOL_SHA" slack --id qa-1 check
 ```
 
-A successful check returns the sender ID. It sends no message and claims
+A successful check returns the sender ID for private review. Add `--labels`
+for optional workspace, channel and sender names from the same two responses.
+The IDs remain authoritative. Keep these details out of shared logs and
+agent prompts. Checking sends no message and claims
 no attempt. Use Slack's method pages to choose the minimum scopes for
 your channel and token type. Read-only access and posting are separate.
 
@@ -139,16 +142,78 @@ preview. Leave this step out when you only need local handoffs.
 spool bus --expect-pool "$POOL_SHA" slack --id qa-1 post --sender "$SENDER" --expect "$DIGEST"
 ```
 
-A claim is written before the request. A timeout, interrupted client or
+A claim is written before the request. It binds a fingerprint of the
+authenticated sender to this pool, workspace, channel and local thread.
+The ledger stores no Slack member ID. A timeout, interrupted client or
 changed service response can leave it submitted. Do not post it a second
-time or assign another local ID to retry. If the service accepted it,
-identify the exact Slack timestamp and [read it back](https://docs.slack.dev/reference/methods/conversations.history/)
-with the same sender, channel, body and digest.
+time or assign another local ID to retry.
+
+To tolerate small clock differences, the Slack bridge records the HTTP
+`Date` from its final channel check as the earliest possible service
+timestamp. If the date is missing or differs from the computer's clock by
+more than five seconds, the bridge stops before claiming or posting.
+Check automatic time sync and review the draft again. Earlier claims and
+manual bridges still require a receipt at or after local submission time.
+
+### Recover a submitted post
+
+After a restart, inspect `pending` privately for the original body,
+destination and `expect` digest. Use `check --pending` to verify that
+the current Slack account matches the original sender. Neither command
+can submit a message.
+
+```sh
+spool bus --expect-pool "$POOL_SHA" pending --id qa-1
+spool bus --expect-pool "$POOL_SHA" slack --id qa-1 check --pending
+```
+
+If Slack accepted the post, identify the exact service timestamp and
+[read it back](https://docs.slack.dev/reference/methods/conversations.history/)
+with the same sender, channel, body and digest. For a thread reply,
+use its local ID and its own timestamp. Spool checks the original thread.
 
 ```sh
 spool bus --expect-pool "$POOL_SHA" slack --id qa-1 reconcile \
   --sender "$SENDER" --expect "$DIGEST" --timestamp "$SLACK_TS"
 ```
+
+`different_sender` means the original account is required. Older attempts
+and manual bridge claims without a recorded sender fingerprint remain
+readable. The Slack adapter returns `sender_unbound` for those attempts.
+Leave the attempt held unless the original bridge can independently
+verify a matching service receipt. Never resolve it by posting again.
+
+### Review Slack drafts on desktop
+
+Open **Agents → Network → Deliveries**. The outbox lists operator drafts
+that have a bound route and are eligible for a preview. Each route shows
+its own count. A draft stays visible after the original queue event leaves
+the activity feed. Turning off shared context hides the drafts and blocks
+new submissions. The leader receives counts only.
+
+If an MCP teammate answered a forwarded Slack message, open that answer
+in **Shared memory → Local mailbox**. Choose **Draft reply to original
+thread**, edit the text and select **Save local draft**. The draft is
+addressed to the original room through the verified incoming message.
+It excludes the rest of the thread. **View deliveries** opens the next
+review. Saving alone cannot contact Slack.
+
+1. Choose **Review Slack draft** to see the private message and check
+   the connected account. Confirm the sender, workspace and channel.
+   For a reply, verify the original thread too. A missing connection
+   still lets you inspect the local text.
+2. Choose **Continue to confirmation** to review one post in the native
+   app. Cancelling sends nothing. A change to the account, destination
+   or message requires a fresh review.
+3. If a post is **Submitted**, check Slack and choose **Review Slack
+   receipt**. Enter the exact service timestamp to verify an existing
+   message. This operation cannot send a second copy. If a reply check
+   pauses on a possible match, choose **Review held receipt** from
+   the original thread.
+
+The CLI exposes the same metadata through `bus status`. Its `outbox`
+lists unsent drafts separately from `deliveries`. Each route includes
+`awaiting_review`. Read an individual message privately with `bus preview`.
 
 ### Check replies
 
@@ -157,9 +222,9 @@ Slack root. If another page is available, choose **Check next page**.
 **Open thread** shows local replies for that delivery, including earlier
 acknowledgements. Use **All replies for me** to return to the complete
 operator inbox. Opening a thread reads local metadata. Select one reply
-to see its body. Only the explicit check contacts Slack.
+to see its body. Checking for new replies contacts Slack.
 Launch the trusted app with the dedicated authorization in its environment.
-The UI offers no send action on a delivery.
+Checking a delivered message cannot post a reply.
 
 ```sh
 spool bus --expect-pool "$POOL_SHA" slack --id qa-1 replies
@@ -193,6 +258,13 @@ root. A `mailbox_full` hold leaves every row in that page uncommitted.
 The `mailbox` section reports remaining message slots. The separate
 [team storage limit](team.md#storage-and-limits) also applies.
 Acknowledging a message preserves its record and uses the same slot.
+
+If a reply might be an unresolved outgoing post, `replies` returns
+`reconcile_required` with the held post's local `id` and exits with code 1.
+The entire page and cursor stay unchanged. [Recover that post](#recover-a-submitted-post)
+and check the original thread again. A proven different author can send
+the same text without blocking the page. A missing author cannot establish
+that distinction.
 
 Edited messages, files, ambiguous ordering, a changed body or a different
 destination stop import. Inspect the service privately when an item

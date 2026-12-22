@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
+import type { BusReport } from '../src/Bus'
 import type { TeamReport } from '../src/Team'
 import type { Operation, Snapshot } from '../src/types'
 
-async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{billing:string; allIn?:boolean; peer?:string; followUp?:boolean}){
+async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{billing:string; allIn?:boolean; peer?:string; followUp?:boolean; target?:'checked'|'offline'}){
   const token='a'.repeat(64)
   const hash='b'.repeat(64)
   const now=Math.floor(Date.now()/1000)
@@ -36,6 +37,13 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
     snapshot.workers.devin={billing:worker.billing,remote:!!worker.peer,group:'test',windows:[],state:'ready',
       peer:worker.peer??null,blocked:null,probe:true,model:null,channel:null,capabilities:[],units:3,
       context_bytes:16_384,slot_limit:1,observation:null,funding}
+    if(worker.target){
+      const w=snapshot.workers.devin
+      w.target={kind:'vm',provider:'devin'}
+      snapshot.live=worker.target==='checked'
+      if(snapshot.live)w.observation={state:'available',evidence:'worker_ready',checked_at:now-1}
+      else {w.state='blocked';w.blocked='execution target requires --live: devin'}
+    }
     if(worker.followUp)report.messages[1].from='devin'
     report.messages.push({id:'request',from:'operator',to:'devin',at:now,...(worker.followUp?{reply_to:'incoming'}:{})})
   }
@@ -46,6 +54,7 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
   const sender={loseResponse:false,outcome:'verified',snapshots:0}
   const batch:{respond?:(op:Extract<Operation,{op:'teamWork'}>)=>unknown}={}
   const read={body:'Private draft',hash,sha256:'1'.repeat(64)}
+  const network:{data?:BusReport}={}
   page.on('pageerror',e=>errors.push(e.message))
   await page.exposeFunction('copyFixture',(value:string)=>copies.push(value))
   await page.exposeFunction('teamFixture',(frame:{token:string;request:Operation})=>{
@@ -56,8 +65,10 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
     if(r.op==='history')return {turns,unreadable:0}
     if(r.op==='snapshot'){sender.snapshots++;return snapshot}
     if(r.op==='team')return report
+    if(r.op==='bus'&&network.data)return network.data
     calls.push(r)
     switch(r.op){
+      case 'slackReview':return {state:'local_hold'}
       case 'lead':{
         const source=report.messages.find(m=>m.id===r.focus?.id)
         if(r.focus&&(!source||r.focus.revision!==report.revision))throw Error('Team changed')
@@ -125,7 +136,7 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
   expect(calls).toEqual([])
   const button=(name:string)=>team.getByRole('button',{name,exact:true})
   const dialog=team.getByRole('dialog')
-  return {team,button,dialog,report,calls,errors,read,copies,sender,batch,snapshot}
+  return {team,button,dialog,report,calls,errors,read,copies,sender,batch,snapshot,network}
 }
 
 test('initialize local-only, bind sharing to a current revision, and check a local roster explicitly',async({page})=>{
@@ -364,6 +375,87 @@ for(const worker of [{billing:'local',peer:'remote'},{billing:'subscription'},{b
     expect(errors).toEqual([])
   })
 }
+
+test('a hosted reply stays selected through an offline poll but loses eligibility when funding runs out',async({page})=>{
+  await page.clock.install()
+  const {snapshot,dialog,button,calls,errors}=await workspace(page,'team',{billing:'subscription',allIn:true,target:'checked'})
+  await button('Local mailbox 3').click()
+  await button('Review worker replies').click()
+  await dialog.getByRole('checkbox').check()
+  await button('Review selected').click()
+  await expect(dialog).toContainText('VM · Devin · Will recheck before dispatch')
+  await expect(button('Run 1 reply')).toBeEnabled()
+  const w=snapshot.workers.devin
+  snapshot.live=false
+  w.state='blocked'
+  w.blocked='execution target requires --live: devin'
+  w.observation=null
+  await page.clock.fastForward(4000)
+  await expect(dialog).toContainText('VM · Devin · Live check required')
+  await expect(button('Run 1 reply')).toBeEnabled()
+  w.funding.funded=0
+  await page.clock.fastForward(4000)
+  await expect(dialog.getByRole('alert')).toContainText('The team or worker availability changed')
+  await expect(button('Run 1 reply')).toHaveCount(0)
+  expect(calls).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('a hosted worker can be reviewed offline and requires an explicit check and run',async({page})=>{
+  const {dialog,button,calls,errors}=await workspace(page,'team',{billing:'subscription',allIn:true,target:'offline'})
+  await button('Members 3').click()
+  await button('Write to devin').click()
+  await expect(dialog.getByRole('option',{name:'devin · Live check required'})).toHaveCount(1)
+  await button('Cancel').click()
+  await button('Local mailbox 3').click()
+  await button('Read message request').click()
+  await expect(dialog).toContainText('VM · Devin · Live check required')
+  expect(calls).toEqual([{op:'teamRead',kind:'message',id:'request'}])
+  await button('Check and run with Devin').click()
+  await expect(dialog).toContainText('Verified reply · Devin')
+  expect(calls.filter(r=>r.op==='teamRespond')).toEqual([{op:'teamRespond',id:'request'}])
+  expect(errors).toEqual([])
+})
+
+test('hosted review rejects unsupported, busy, mismatched, unknown and stale targets',async({page})=>{
+  await page.clock.install()
+  const {snapshot,dialog,button,calls,errors,sender}=await workspace(page,'team',{billing:'subscription',allIn:true,target:'offline'})
+  await button('Local mailbox 3').click()
+  await button('Read message request').click()
+  await expect(button('Check and run with Devin')).toBeEnabled()
+  const w=snapshot.workers.devin
+  async function blocked(reason:string){
+    const before=sender.snapshots
+    snapshot.as_of=await page.evaluate(()=>Math.floor(Date.now()/1000))
+    await page.clock.fastForward(4000)
+    await expect.poll(()=>sender.snapshots).toBeGreaterThan(before)
+    await expect(dialog).toContainText(reason)
+    await expect(button('Check and run with Devin')).toHaveCount(0)
+  }
+  w.probe=false
+  await blocked('A solo route with a readiness check is required')
+  w.probe=true
+  w.funding.free_slots=0
+  await blocked('Waiting for worker capacity')
+  w.funding.free_slots=1
+  w.blocked='execution target requires --live: someone-else'
+  await blocked('Target unavailable or unconfirmed')
+  snapshot.live=true
+  w.blocked='probe unknown: devin (target_unconfirmed)'
+  w.observation={state:'unknown',evidence:'target_unconfirmed',checked_at:snapshot.as_of}
+  await blocked('Target status unknown')
+  snapshot.live=false
+  w.blocked='execution target requires --live: devin'
+  w.observation=null
+  await blocked('Target status unknown')
+  snapshot.live=true
+  w.state='ready'
+  w.blocked=null
+  w.observation={state:'available',evidence:'worker_ready',checked_at:snapshot.as_of-30}
+  await blocked('The target check is stale')
+  expect(calls).toEqual([{op:'teamRead',kind:'message',id:'request'}])
+  expect(errors).toEqual([])
+})
 
 for(const outcome of ['uncertain','interrupted']){
   test('an '+outcome+' handoff is held across tab changes',async({page})=>{
@@ -750,5 +842,66 @@ test('a lost leader confirmation links to the completed turn and never replays t
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole('complementary',{name:'Leader'})).toContainText('With a message from you')
   expect(calls.filter(r=>r.op==='lead')).toHaveLength(1)
+  expect(errors).toEqual([])
+})
+
+test('a teammate answer can become a reviewed local draft only for its confirmed Slack thread',async({page})=>{
+  const {report,read,dialog,button,calls,errors,network}=await workspace(page,'team',{billing:'local'})
+  const at=report.messages[0].at,source='inbound-'+'c'.repeat(48),copy='relay-'+'d'.repeat(48)
+  report.agents.push({id:'helper',role:'agent',provider:'custom',channel:'mcp',pending:0},
+    {id:'room',role:'agent',provider:'slack',channel:'slack',pending:1})
+  report.messages.push(
+    {id:'root',from:'operator',to:'room',at},
+    {id:source,from:'room',to:'operator',reply_to:'root',transport:'slack',at},
+    {id:copy,from:'operator',to:'helper',relay:{transport:'slack',source,root:'root',untrusted:true},at},
+    {id:'assessment',from:'helper',to:'operator',reply_to:copy,at},
+  )
+  read.body='We checked the test suite.'
+  await button('Refresh team metadata').click()
+  await button('Local mailbox 7').click()
+  await button('Read message assessment').click()
+  await button('Draft reply to original thread').click()
+  await expect(dialog).toHaveAccessibleName('Draft a Slack reply')
+  const body=dialog.getByLabel('Message text')
+  await expect(body).toHaveValue(read.body)
+  await body.fill('x'.repeat(4001))
+  await expect(dialog).toContainText('Shorten the message for Slack')
+  await expect(button('Save local draft')).toBeDisabled()
+  for(const text of ['x'.repeat(3999)+'🥝','🥝'.repeat(1024)]){
+    await body.fill(text)
+    await expect(button('Save local draft')).toBeEnabled()
+  }
+  await body.fill('🥝'.repeat(1025))
+  await expect(button('Save local draft')).toBeDisabled()
+  await body.fill('The Linux tests passed.')
+  await button('Save local draft').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(button('View deliveries')).toBeVisible()
+  expect(calls.map(r=>r.op)).toEqual(['teamRead','teamSend'])
+  expect(calls.at(-1)).toEqual({op:'teamSend',id:expect.stringMatching(/^mail-[a-f0-9-]+$/),
+    to:'room',replyTo:source,text:'The Linux tests passed.'})
+  const saved=calls.at(-1)
+  if(saved?.op!=='teamSend')throw Error('Missing saved draft')
+  const draft={id:saved.id,agent:'room',transport:'slack',state:'awaiting_review' as const,at,thread_root:'root'}
+  const others=Array.from({length:22},(_,i)=>({...draft,id:'other-'+i,at:at+i}))
+  network.data={version:1,pool_sha256:report.pool_sha256,as_of:at+1,head:1,oldest:1,enabled:true,
+    share_all:true,agents:report.agents,devices:[],routes:[],events:[],outbox:[...others,draft],
+    deliveries:[{id:'root',agent:'room',transport:'slack',state:'delivered',at:at-10}]}
+  await button('View deliveries').click()
+  const receipts=page.getByRole('region',{name:'Delivery receipts'})
+  const selected=receipts.getByRole('group',{name:/Your saved reply/})
+  await expect(receipts.getByRole('group').first()).toHaveAttribute('aria-current','true')
+  await expect(selected).toHaveCount(1)
+  await expect(receipts).not.toContainText(saved.id)
+  await expect(receipts).not.toContainText(saved.text)
+  expect(calls.map(r=>r.op)).toEqual(['teamRead','teamSend'])
+  await selected.getByRole('button',{name:'Review Slack draft'}).click()
+  await expect(page.getByRole('dialog',{name:'Review Slack reply'}).getByRole('alert')).toBeVisible()
+  expect(calls.at(-1)).toEqual({op:'slackReview',poolSha256:report.pool_sha256,id:saved.id})
+  await page.keyboard.press('Escape')
+  draft.thread_root='unrelated'
+  await page.getByRole('button',{name:'Refresh network'}).click()
+  await expect(selected).toHaveCount(0)
+  expect(calls.map(r=>r.op)).toEqual(['teamRead','teamSend','slackReview'])
   expect(errors).toEqual([])
 })

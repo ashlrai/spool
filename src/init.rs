@@ -154,13 +154,11 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
         } else {
             (alias, None)
         };
+        crate::spec::ssh_alias(host)?;
         ensure!(
             host.bytes()
                 .next()
-                .is_some_and(|b| b.is_ascii_alphanumeric())
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+                .is_some_and(|b| b.is_ascii_alphanumeric()),
             "expected an SSH alias starting with a letter or digit"
         );
         ensure!(

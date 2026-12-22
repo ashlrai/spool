@@ -42,7 +42,8 @@ in a fresh directory. Without a model, all templates start disabled.
 
 Use existing aliases in the coordinator's `~/.ssh/config`. Confirm each
 machine's host key independently and establish noninteractive SSH access
-before continuing. Check that each remote account starts in its home
+before continuing. Spool reserves `local` in any letter case for the coordinator.
+Check that each remote account starts in its home
 directory and can run `python3`. Confirm local inference on every server.
 A loopback endpoint can still forward requests elsewhere.
 

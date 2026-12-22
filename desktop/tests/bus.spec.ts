@@ -58,7 +58,7 @@ async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active'){
   const polls:Operation[]=[]
   const reads:Operation[]=[]
   const deviceOps:Extract<Operation,{op:'busDevice'}>[]=[]
-  const service:{check?:()=>unknown; record?:()=>unknown}={}
+  const service:{check?:()=>unknown; record?:()=>unknown; review?:()=>unknown; confirm?:()=>unknown}={}
   const errors:string[]=[]
   page.on('pageerror',e=>errors.push(e.message))
   const block:{pending?:Promise<void>}={}
@@ -75,6 +75,12 @@ async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active'){
       deviceOps.push(r)
       if(!service.record)throw Error('Unexpected computer link')
       return service.record()
+    }
+    if(r.op==='slackReview'||r.op==='slackConfirm'){
+      reads.push(r)
+      const action=r.op==='slackReview'?service.review:service.confirm
+      if(!action)throw Error('Unexpected Slack review or confirmation')
+      return action()
     }
     if(r.op==='slackReplies'){
       reads.push(r)
@@ -567,5 +573,179 @@ test('private page position survives revisiting a thread and a failed page never
   await expect(view).toContainText('0 new · 1 matched')
   await expect(button('Check replies')).toBeEnabled()
   expect(reads).toEqual(Array(4).fill({op:'slackReplies',poolSha256:report.pool_sha256,id:'three'}))
+  expect(errors).toEqual([])
+})
+
+function slackAttempt(report:BusReport,submitted=false) {
+  const item={id:'reply-draft',agent:'devin',transport:'slack',state:'awaiting_review' as const,
+    thread_root:'three',at:report.as_of}
+  if(submitted)report.deliveries.push({...item,state:'submitted'})
+  else {
+    report.outbox=[item]
+    report.routes[0].awaiting_review=1
+  }
+  return {state:'review',agent:item.agent,id:item.id,thread:'1700000000.000003',thread_root:'three',
+    channel_name:'agent-reviews',workspace_name:'Workshop',sender_name:'Spool QA',
+    target:'C0000000001',workspace:'T0000000001',expect:'e'.repeat(64),sender:'U0000000001',submitted,
+    text:'The test suite is green. Can you verify the Linux build in this thread?'}
+}
+
+test('drafts outlive queue events and one explicit private Slack review cannot replay a lost post',async({page})=>{
+  await page.clock.install()
+  const {report,button,view,reads,service,errors}=await mailbox(page)
+  const packet=slackAttempt(report)
+  await button('Refresh network').click()
+  await button('1 awaiting review').click()
+  await expect(button('Deliveries 2')).toBeVisible()
+  await expect(view).toContainText('Local draft. Nothing has been sent')
+  await page.clock.fastForward(5300)
+  expect(reads).toEqual([])
+  for(const value of [packet.id,packet.text,packet.target,packet.expect])await expect(view).not.toContainText(value)
+  service.review=()=>({...packet,private_token:'unrelated-secret'})
+  await button('Review Slack draft').click()
+  const dialog=page.getByRole('dialog',{name:'Review Slack reply'})
+  await expect(dialog).toContainText(packet.text)
+  await expect(dialog).toContainText(packet.target)
+  await expect(dialog).toContainText('#agent-reviews')
+  await expect(dialog).toContainText('Spool QA')
+  await expect(dialog).toContainText(packet.thread)
+  await expect(dialog).not.toContainText('unrelated-secret')
+  await expect(dialog).not.toContainText(packet.expect)
+  await page.clock.fastForward(5300)
+  expect(reads).toEqual([{op:'slackReview',poolSha256:report.pool_sha256,id:packet.id}])
+  if(process.env.SPOOL_TEST_SHOTS)await page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,'slack-reply-review.png')})
+  service.confirm=()=>{
+    report.deliveries.push({...report.outbox![0],state:'submitted'})
+    report.outbox=[]
+    report.routes[0].awaiting_review=0
+    throw Error('unrelated-secret')
+  }
+  await button('Continue to confirmation').click()
+  await expect(dialog.getByRole('alert')).toContainText('Spool will not resend')
+  await expect(dialog).not.toContainText('unrelated-secret')
+  await expect(button('Continue to confirmation')).toHaveCount(0)
+  await button('Done').click()
+  await expect(view).not.toContainText(packet.text)
+  await expect(button('Review Slack receipt')).toBeVisible()
+  await page.clock.fastForward(6000)
+  expect(reads.slice(1)).toEqual([{op:'slackConfirm',poolSha256:report.pool_sha256,id:packet.id,
+    expect:packet.expect,sender:packet.sender}])
+  expect(errors).toEqual([])
+})
+
+test('a held Slack page directs the operator to timestamp-only recovery of the same message',async({page})=>{
+  const {button,view,report,service,reads,errors}=await mailbox(page)
+  const packet=slackAttempt(report,true)
+  await button('Refresh network').click()
+  await button('Deliveries 4').click()
+  service.check=()=>({state:'reconcile_required',id:packet.id,check_local_receipt:true})
+  await button('Check replies').click()
+  await expect(view).toContainText('Verify that receipt')
+  service.review=()=>packet
+  await button('Review held receipt').click()
+  const dialog=page.getByRole('dialog',{name:'Verify a Slack receipt'})
+  await expect(dialog).toContainText('never posts')
+  await expect(button('Continue to confirmation')).toHaveCount(0)
+  const submit=button('Verify existing message')
+  await expect(submit).toBeDisabled()
+  const input=dialog.getByRole('textbox')
+  await input.fill('invalid-time')
+  await expect(submit).toBeDisabled()
+  await input.fill('1711111111.000234')
+  service.confirm=()=>{
+    report.deliveries.find(row=>row.id===packet.id)!.state='delivered'
+    return {state:'delivered',more:'unrelated-secret'}
+  }
+  await submit.click()
+  await expect(dialog).toContainText('Slack delivery verified')
+  await expect(dialog).not.toContainText('unrelated-secret')
+  await button('Done').click()
+  await expect(view).toContainText('Receipt verified. Check replies to continue.')
+  await expect(view).not.toContainText('Verify that receipt')
+  await expect(button('Review held receipt')).toHaveCount(0)
+  expect(reads.map(r=>r.op)).toEqual(['slackReplies','slackReview','slackConfirm'])
+  expect(reads[2]).toEqual({op:'slackConfirm',poolSha256:report.pool_sha256,id:packet.id,
+    expect:packet.expect,sender:packet.sender,timestamp:'1711111111.000234'})
+  service.check=()=>({state:'checked',matched:1,imported:0,more:false})
+  await button('Check replies').click()
+  await expect(view).toContainText('0 new · 1 matched')
+  await expect(view).not.toContainText('Receipt verified. Check replies to continue.')
+  expect(reads.map(r=>r.op)).toEqual(['slackReplies','slackReview','slackConfirm','slackReplies'])
+  expect(errors).toEqual([])
+})
+
+test('only the original held reply can clear a warning after another client verifies it',async({page})=>{
+  const {button,view,report,service,reads,errors}=await mailbox(page)
+  const packet=slackAttempt(report,true)
+  const attempt=report.deliveries.find(d=>d.id===packet.id)!
+  await button('Refresh network').click()
+  await button('Deliveries 4').click()
+  service.check=()=>({state:'reconcile_required',id:packet.id,check_local_receipt:true})
+  await button('Check replies').click()
+  await expect(button('Review held receipt')).toBeEnabled()
+  Object.assign(attempt,{state:'delivered',agent:'claude'})
+  await button('Refresh network').click()
+  await expect(button('Review held receipt')).toHaveCount(0)
+  await expect(view).toContainText('Verify that receipt')
+  Object.assign(attempt,{state:'acknowledged',agent:packet.agent})
+  await button('Refresh network').click()
+  await expect(view).not.toContainText('Verify that receipt')
+  await expect(view).toContainText('Receipt verified. Check replies to continue.')
+  expect(reads.map(r=>r.op)).toEqual(['slackReplies'])
+  expect(errors).toEqual([])
+})
+
+test('oversized Slack drafts remain readable without offering confirmation',async({page})=>{
+  const {button,report,service,reads,errors}=await mailbox(page)
+  const packet=slackAttempt(report)
+  await button('Refresh network').click()
+  await button('Deliveries 4').click()
+  const dialog=page.getByRole('dialog',{name:'Review Slack reply'})
+  const text='x'.repeat(4001)
+  for(const answer of [{...packet,text,issue:'message_too_long',sender:undefined},{...packet,text},
+    {...packet,text:'🥝'.repeat(1025)}]){
+    service.review=()=>answer
+    await button('Review Slack draft').click()
+    await expect(dialog.getByRole('alert')).toContainText('4,000 characters')
+    await expect(dialog.locator('pre')).toHaveText(answer.text)
+    await expect(button('Continue to confirmation')).toHaveCount(0)
+    await button('Close').click()
+  }
+  service.review=()=>({...packet,text:'x'.repeat(3999)+'🥝'})
+  await button('Review Slack draft').click()
+  await expect(button('Continue to confirmation')).toBeEnabled()
+  expect(reads.map(r=>r.op)).toEqual(Array(4).fill('slackReview'))
+  expect(errors).toEqual([])
+})
+
+test('Slack access loss and stale or redirected reviews keep approval unavailable',async({page})=>{
+  await page.clock.install()
+  const {button,report,service,reads,errors}=await mailbox(page)
+  const packet=slackAttempt(report)
+  const dialog=page.getByRole('dialog',{name:'Review Slack reply'})
+  await button('Refresh network').click()
+  await button('Deliveries 4').click()
+  for(const fake of [{sender:null,issue:'missing_oauth'},{sender:null,issue:'different_sender'},
+    {thread_root:'unrelated'},{submitted:true},{id:'another'}]){
+    service.review=()=>({...packet,...fake})
+    await button('Review Slack draft').click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await expect(button('Continue to confirmation')).toHaveCount(0)
+    if('sender' in fake)await expect(dialog).toContainText(packet.text)
+    else await expect(dialog).not.toContainText(packet.text)
+    await dialog.getByRole('button',{name:'Close',exact:true}).click()
+  }
+  service.review=()=>packet
+  await button('Review Slack draft').click()
+  await expect(button('Continue to confirmation')).toBeEnabled()
+  report.share_all=false
+  await page.clock.fastForward(5500)
+  await expect(dialog.getByRole('alert')).toContainText('out of date')
+  await expect(dialog).not.toContainText(packet.text)
+  await expect(button('Continue to confirmation')).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(button('Review Slack draft')).toHaveCount(0)
+  expect(reads.every(r=>r.op==='slackReview')).toBe(true)
   expect(errors).toEqual([])
 })

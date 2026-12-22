@@ -167,6 +167,10 @@ fn pool_maps_resource_references_and_actions_preserve_their_types() {
     }
     optional(resource, "host", "string");
     assert_eq!(r["host"]["pattern"], "^[A-Za-z0-9._][A-Za-z0-9._-]*$");
+    assert_eq!(
+        r["host"]["not"],
+        json!({"type":"string","pattern":"^[Ll][Oo][Cc][Aa][Ll]$"})
+    );
     assert_eq!(a["readers"]["uniqueItems"], true);
     optional(action, "max_attempts", "integer");
     assert_eq!(a["max_attempts"]["minimum"], 1);

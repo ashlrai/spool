@@ -5,14 +5,14 @@ import {
   Play, Send, Trash2, UserRound, Users, X,
 } from 'lucide-react'
 import { Brand, identityMark } from './brands'
-import { absolute, elapsed, formatNum, pretty, soloWriters, workerName } from './model'
+import { absolute, elapsed, formatNum, pretty, soloWriters, targetLabel, targetReady, workerName } from './model'
 import { Dot, Empty, IconButton, Spin } from './ui'
 import type { App } from './useSpool'
 import { useReport } from './useReport'
 import { TeamFocus } from './TeamFocus'
 import { TeamRelay } from './TeamRelay'
 import { TeamClient } from './TeamClient'
-import type { InboxThread, Operation } from './types'
+import type { ExecutionTarget, InboxThread, Operation } from './types'
 import './team.css'
 
 type ReplyReceipt={run:string; writer:string; units:number; handoffs:number}
@@ -31,7 +31,7 @@ type Mail=TeamReport['messages'][number]
 type Body={pool_sha256:string; id:string; text:string; sha256:string}
 type Page='memory'|'mail'|'members'
 type Panel={kind:'memory'; item?:MemoryItem; text?:string; forget?:boolean}|
-  {kind:'message'; item?:Mail; text?:string; to?:string; reply?:string; proof?:{sha256:string; revision:number}}
+  {kind:'message'; item?:Mail; text?:string; to?:string; reply?:string; threadRoot?:string; proof?:{sha256:string; revision:number}}
 type Change=Extract<Operation,{op:'teamInit'|'teamSharing'|'teamRemember'|'teamForget'|'teamSend'}>|{op:'teamSync'}|{op:'teamAck'; id:string}
 const encoder=new TextEncoder()
 const validId=(id:string)=>/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id)
@@ -63,7 +63,7 @@ async function readEntry(app:App,pool:string,kind:'message'|'memory',id:string,l
   return value
 }
 
-type TeamProps={app:App; thread?:InboxThread; back:()=>void}
+type TeamProps={app:App; thread?:InboxThread; back:(target?:InboxThread)=>void}
 export function Team({app,thread,back}:TeamProps){
   if(!app.session?.access.trusted)return <Empty title="Inspect a trusted pool" body="Review this factory to manage local team memory."/>
   return <TeamView key={JSON.stringify([app.session.token,app.snapshot?.pool_sha256])} app={app} thread={thread} back={back}/>
@@ -86,6 +86,7 @@ function TeamView({app,thread,back}:TeamProps){
   const [review,setReview]=useState(false)
   const [issue,setIssue]=useState('')
   const [notice,setNotice]=useState('')
+  const [savedThread,setSavedThread]=useState<InboxThread>()
   const [working,setWorking]=useState(false)
   const lock=useRef(false)
 
@@ -110,7 +111,7 @@ function TeamView({app,thread,back}:TeamProps){
   function change(view:Page,folder='all'){
     setPage(view);setQuery('');setFilter(folder);setLimit(40);setIssue('');setNotice('')
   }
-  function show(next:Panel|null){setPanel(next);setIssue('');setNotice('')}
+  function show(next:Panel|null){setPanel(next);setIssue('');setNotice('');setSavedThread(undefined)}
 
   // Bodies never enter the polling report or browser storage. Reveal a
   // single version on demand and discard it when the dialog closes.
@@ -137,7 +138,13 @@ function TeamView({app,thread,back}:TeamProps){
       if(result.pool_sha256!==data.pool_sha256||!result.enabled)throw Error()
       setReceipt(result);setScope(null)
       show(null)
-      if(request.op==='teamSend')change('mail','sent')
+      if(request.op==='teamSend'){
+        change('mail','sent')
+        const source=result.messages.find(m=>m.id===request.replyTo&&m.transport==='slack'&&m.from===request.to&&m.to===operator)
+        const queued=result.messages.find(m=>m.id===request.id&&m.from===operator&&m.to===request.to&&m.reply_to===source?.id)
+        if(source?.reply_to&&queued&&app.session)setSavedThread({agent:source.from,root:source.reply_to,
+          draftId:queued.id,pool:result.pool_sha256,session:app.session.token})
+      }
       if(request.op==='teamRemember'||request.op==='teamForget')change('memory')
       setNotice(message)
       await load({op:'team'})
@@ -194,7 +201,8 @@ function TeamView({app,thread,back}:TeamProps){
         <button onClick={()=>change('mail')} aria-pressed={page==='mail'}><Mail size={15}/>Local mailbox <span>{report.messages.length}</span></button>
         <button onClick={()=>change('members')} aria-pressed={page==='members'}><Users size={15}/>Members <span>{members.size}</span></button>
       </div>
-      {notice&&<p className="tmNotice" role="status"><CheckCheck size={16}/>{notice}</p>}
+      {notice&&<p className="tmNotice" role="status"><CheckCheck size={16}/>{notice}
+        {savedThread&&report.share_all&&<button className="link" onClick={()=>back(savedThread)}>View deliveries <ArrowRight size={13}/></button>}</p>}
       <div className="tmControls">
         <div className="search"><Search size={15}/>
           <input value={query} aria-label="Search team metadata" placeholder="Search metadata" onChange={e=>{setQuery(e.target.value);setLimit(40)}}/>
@@ -225,7 +233,7 @@ function TeamView({app,thread,back}:TeamProps){
           <span>{mac?'Read the visible Grok Bot sidebar on this Mac. Only opaque member IDs are recorded.':'The Grok Bot sidebar reader requires macOS.'}</span>}
       </div>}
       {page==='mail'&&thread&&filter==='thread'&&<div className="tmControls tmThread">
-        <button className="link" onClick={back}><ArrowLeft size={14}/>Deliveries</button>
+        <button className="link" onClick={()=>back()}><ArrowLeft size={14}/>Deliveries</button>
         <Brand id="slack" size={16}/><b>{alias(thread.agent)}</b>
         <span className="caption">{formatNum(mail.length)} {mail.length===1?'reply':'replies'} · {thread.root}</span>
         <div className="push"/><button className="link" onClick={()=>change('mail','inbox')}>All replies for me</button>
@@ -310,21 +318,35 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
   const entry=memory?panel.item:undefined
   const mail=memory?undefined:panel.item
   const reply=memory?undefined:panel.reply
+  const threadRoot=memory?undefined:panel.threadRoot
+  const slackDraft=!!threadRoot&&!!reply
   const bytes=encoder.encode(text).length
   const recipients=team.agents.filter(a=>a.id!==operator)
   const known=recipients.some(a=>a.id===to)
-  const title=focusRoute?'Ask leader':draft?'Review handoff draft':forget?'Forget memory':edit?memory?entry?'Edit memory':'New memory':reply?'Reply locally':'New local message':
+  const slackMessage=edit&&!memory&&(slackDraft||recipients.some(a=>a.id===to&&a.channel==='slack')||
+    !!reply&&team.messages.some(m=>m.id===reply&&m.from===to&&m.transport==='slack'))
+  // Slack counts Unicode code points, while the local mailbox limits UTF-8 bytes.
+  const characters=slackMessage?Array.from(text).length:0
+  const tooLong=characters>4000
+  const title=focusRoute?'Ask leader':draft?'Review handoff draft':forget?'Forget memory':slackDraft?'Draft a Slack reply':edit?memory?entry?'Edit memory':'New memory':reply?'Reply locally':'New local message':
     memory?'Project memory':'Local message'
   const same=entry?team.memories.some(m=>m.id===entry.id&&m.sha256===entry.sha256&&m.revision===entry.revision&&(forget||!isExpired(m,now))):true
   const seen=mail?team.messages.find(m=>m.id===mail.id&&m.to===mail.to&&m.from===mail.from):null
-  const stale=shared!==team.share_all||!same||!!mail&&!seen
+  const stale=shared!==team.share_all||!same||!!mail&&!seen||slackDraft&&!team.messages.some(m=>
+    m.id===reply&&m.from===to&&m.to===operator&&m.reply_to===threadRoot&&m.transport==='slack')
   const duplicate=!entry&&memory&&team.memories.some(m=>m.id===id)
   const recorded=!memory&&!mail&&team.messages.some(m=>m.id===id)
-  const ready=!stale&&!recorded&&validId(id)&&!duplicate&&validText(text)&&(memory||team.share_all&&known)&&(!entry||text!==panel.text)
+  const ready=!stale&&!recorded&&validId(id)&&!duplicate&&!tooLong&&validText(text)&&(memory||team.share_all&&known)&&(!entry||text!==panel.text)
   const mine=seen?.to===operator
   const service=seen?.relay?.transport??seen?.transport
   const parent=seen?.reply_to?team.messages.find(m=>m.id===seen.reply_to):undefined
   const replyOrigin=parent?.relay?.transport
+  // A teammate's answer belongs to its local relay. Only the original
+  // service-confirmed inbound ID can select the external thread.
+  const forwarded=parent?.relay
+  const source=mine&&team.share_all&&forwarded?.transport==='slack'&&parent?.from===operator&&parent.to===seen.from?
+    team.messages.find(m=>m.id===forwarded.source&&m.transport==='slack'&&m.to===operator&&m.reply_to===forwarded.root&&
+      team.messages.some(root=>root.id===forwarded.root&&root.from===operator&&root.to===m.from&&!root.reply_to)):undefined
   const waiting=!!focusRoute&&app.sending
   const close=()=>{if(!working&&!waiting)show(null)}
   useEffect(()=>{
@@ -336,7 +358,8 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
   function submit(){
     if(!ready||working||!edit||forget)return
     if(memory)save({op:'teamRemember',id,text,shareAll:shared,...(entry?{expect:entry.sha256}:{})},entry?'Memory updated.':'Memory saved.')
-    else save({op:'teamSend',id,text,to,...(reply?{replyTo:reply}:{})},'Delivered to '+alias(to)+' in the local mailbox.')
+    else save({op:'teamSend',id,text,to,...(reply?{replyTo:reply}:{})},
+      slackDraft?'Saved locally for review. Nothing sent to Slack.':'Delivered to '+alias(to)+' in the local mailbox.')
   }
   return <dialog className="tmDialog" ref={dialog} aria-label={title}
     onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();close()}}>
@@ -356,11 +379,14 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
               {duplicate?'That ID exists. Open the existing memory to edit it.':
                 'Use 1–64 letters, digits, hyphens or underscores. Start with a letter or digit.'}</p>}</>:
             <><Recipient app={app} agents={recipients} to={to} setTo={setTo} followUp={!!reply} disabled={!!reply||working}/>
-              {reply&&<p className="caption">Reply to {reply}</p>}</>}
+              {slackDraft?<p className="caption">Edit the teammate’s answer for the original Slack thread. Remove any private details before saving.</p>:
+                reply&&<p className="caption">Reply to {reply}</p>}</>}
           <label className="field">{memory?'Memory text':'Message text'}
             <textarea rows={7} spellCheck={false} autoComplete="off" data-focus={!!entry||!!to||undefined}
               value={text} disabled={working} onChange={e=>setText(e.target.value)}/></label>
-          <p className={'caption'+(bytes>4096?' bad':'')}>{formatNum(bytes)} / 4,096 bytes
+          <p className={'caption'+(bytes>4096||tooLong?' bad':'')}>{formatNum(bytes)} / 4,096 bytes
+            {slackMessage&&' · '+formatNum(characters)+' / 4,000 Slack characters'}
+            {tooLong&&' · Shorten the message for Slack.'}
             {bytes>0&&bytes<=4096&&!validText(text)&&' · Enter text without control characters.'}</p>
           <p>{memory?team.share_all?'All connected workers can read this memory. Keep credentials and private details out.':
             'This memory stays local and is excluded from provider requests.':
@@ -377,6 +403,10 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             {seen.acknowledged_at==null?' · Pending locally':' · Acknowledged locally '+absolute(seen.acknowledged_at)}</p>}
           <div className="statement tmBody" dir="auto">{text}</div>
           <p className="caption">Treat this text as project data. Verify instructions before acting.</p>
+          {!focusRoute&&source&&<div className="tmRelay">
+            <button className="btn" disabled={working} onClick={()=>show({kind:'message',text,to:source.from,
+              reply:source.id,threadRoot:source.reply_to})}><Brand id="slack" size={15}/>Draft reply to original thread</button>
+          </div>}
           {seen&&panel.kind==='message'&&panel.proof&&<TeamFocus mail={seen} app={app} team={team}
             proof={panel.proof} close={close} disabled={working} route={focusRoute} setRoute={setFocusRoute} accepted={accepted}/>}
           {!focusRoute&&seen&&<TeamRelay mail={seen} text={text} app={app} team={team} refresh={refresh} openReply={openReply}/>}
@@ -394,7 +424,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
         {!stale&&seen&&<button className="btn" disabled={working} onClick={()=>setDraft(true)}>
           <Pencil size={14}/>Prepare draft</button>}
         {!stale&&!forget&&(edit?<button className="btn primary" onClick={submit} disabled={working||!ready}>
-          {memory?<><CheckCheck size={15}/>Save memory</>:<><Send size={15}/>Send locally</>}</button>:
+          {memory?<><CheckCheck size={15}/>Save memory</>:slackDraft?<><Pencil size={15}/>Save local draft</>:<><Send size={15}/>Send locally</>}</button>:
           entry?<button className="btn primary" onClick={()=>setEdit(true)}><Pencil size={14}/>Edit memory</button>:
           mine&&seen&&<>
             {pending(seen)&&<button className="btn" disabled={working}
@@ -479,11 +509,28 @@ function responseKey(app:App,id:string){
 function workerBlock(app:App,worker:string,solo:Set<string>){
   const s=app.snapshot!
   const w=s.workers[worker]
-  return w.billing==='api'?'API workers are unavailable for local replies.':
-    (w.remote||w.peer||w.billing!=='local')&&(!app.session?.access.allIn||!s.all_in)?'This worker needs all-in access.':
-    !solo.has(worker)?'A solo route with a readiness check is required.':
-    w.state==='blocked'||w.blocked||w.funding.paused||w.funding.funded<1||w.funding.free_slots<1?
-      'Waiting for worker capacity. Refresh usage and probes to check again.':''
+  if(w.billing==='api')return 'API workers are unavailable for local replies.'
+  if((w.remote||w.peer||w.billing!=='local')&&(!app.session?.access.allIn||!s.all_in))return 'This worker needs all-in access.'
+  if(!solo.has(worker))return 'A solo route with a readiness check is required.'
+  const capacity='Waiting for worker capacity. Refresh usage and probes to check again.'
+  if(w.funding.paused||!(w.funding.funded>=1&&w.funding.free_slots>=1))return capacity
+  if(!w.target)return w.state==='blocked'||w.blocked?capacity:''
+
+  // Offline status stops at health::authorize before it can check a declared
+  // target. Allow review only. Both reply commands still require --live.
+  const o=w.observation
+  const checked=o?.checked_at??s.as_of
+  const now=Math.floor(Date.now()/1000)
+  if(app.readError||!(checked<=s.as_of&&s.as_of<=now&&now-checked<30))
+    return 'The target check is stale. Refresh usage and probes to check again.'
+  if(o?.state==='unknown')return 'Target status unknown. Refresh usage and probes to check again.'
+  const offline=s.live===false&&w.state==='blocked'&&w.blocked==='execution target requires --live: '+worker
+  if(offline&&(!o||o.state==='available'&&o.evidence==='worker_ready'))return ''
+  return targetReady(s,w)?'':'Target unavailable or unconfirmed. Refresh usage and probes to check again.'
+}
+
+function targetReview(target:ExecutionTarget,live:boolean){
+  return targetLabel(target)+(live?' · Will recheck before dispatch':' · Live check required')
 }
 
 function Recipient({app,agents,to,setTo,disabled,followUp}:{
@@ -501,7 +548,8 @@ function Recipient({app,agents,to,setTo,disabled,followUp}:{
     if(blocked)return ['Mailbox only',blocked]
     const w=s.workers[id]
     const cost=formatNum(w.units)+(w.units===1?' unit':' units')
-    return ['Worker reply','After sending, open the message in Sent by me to review one '+(w.remote||w.peer?'remote ':w.billing==='local'?'local ':'')+'call with '+alias(id)+' for '+cost+'.']
+    const hint='After sending, open the message in Sent by me to review one '+(w.remote||w.peer?'remote ':w.billing==='local'?'local ':'')+'call with '+alias(id)+' for '+cost+'.'
+    return w.target?['Live check required',hint+' '+targetReview(w.target,s.live)+'.']:['Worker reply',hint]
   }
   const choices=agents.map(agent=>({agent,info:route(agent)}))
   const current=choices.find(c=>c.agent.id===to)
@@ -574,15 +622,16 @@ function ReplyAction({mail,app,team,refresh,openReply}:ReplyProps&{mail:Mail}){
   return <div className="tmRun">
     {blocked?<small>{blocked}</small>:<>
       <b>1 funded call · {formatNum(w.units)} {w.units===1?'unit':'units'}</b>
+      {w.target&&<small>{targetReview(w.target,s.live)}</small>}
       <p className="caption">The worker receives this message, relevant shared memories and a pool and queue summary. Reply only. No tool actions or purchases.</p>
       <button className="btn primary" onClick={()=>void run()}>
         <span className="tmRunMark"><Brand id={identityMark(recipient.provider,worker)??''} size={15}/></span>
-        Run with {alias(worker)}</button>
+        {w.target?'Check and run with':'Run with'} {alias(worker)}</button>
     </>}
   </div>
 }
 
-type WorkItem={id:string; agent:string; worker:string; units:number; billing:string; remote:boolean; at:number}
+type WorkItem={id:string; agent:string; worker:string; units:number; billing:string; remote:boolean; at:number; target?:ExecutionTarget|null}
 type Outcome={message_id:string; agent:string; status:string; reason?:string; reply_id?:string}
 type WorkResult={
   pool_sha256:string; revision:number; eligible:number; omitted:number; attempted:number; verified:number
@@ -601,7 +650,7 @@ function workOptions(app:App,team:TeamReport,members:Map<string,Agent>){
     const worker=members.get(m.to)?.worker
     if(!worker||!Object.hasOwn(s.workers,worker)||workerBlock(app,worker,solo))continue
     const w=s.workers[worker]
-    options.push({id:m.id,agent:m.to,worker,units:w.units,billing:w.billing,remote:!!(w.remote||w.peer),at:m.at})
+    options.push({id:m.id,agent:m.to,worker,units:w.units,billing:w.billing,remote:!!(w.remote||w.peer),at:m.at,target:w.target})
   }
   return options.sort((a,b)=>a.at-b.at||a.id.localeCompare(b.id))
 }
@@ -739,7 +788,8 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
                     onChange={()=>setIds(old=>old.includes(r.id)?old.filter(id=>id!==r.id):old.length<8?[...old,r.id]:old)}/>}
                   <span><b>{r.id}</b><span className="tmRoute"><Identity id={r.agent} members={members}/>
                     {alias(r.agent).toLowerCase()!==r.agent.toLowerCase()&&<small>{r.agent}</small>}
-                    {r.agent!==r.worker&&<small>via {r.worker}</small>}</span></span>
+                    {r.agent!==r.worker&&<small>via {r.worker}</small>}
+                    {reviewing&&r.target&&<small>{targetReview(r.target,app.snapshot?.live===true)}</small>}</span></span>
                 </label>
                 <span className="tmCost">{r.remote?'SSH · ':''}{pretty(r.billing)} · {formatNum(r.units)} {r.units===1?'unit':'units'}</span>
                 {reviewing&&<IconButton icon={body?.id===r.id?X:Eye} text={(body?.id===r.id?'Hide':'Inspect')+' message '+r.id}

@@ -5,6 +5,8 @@ import type { ComputeReport } from './Compute'
 import type { ConnectionReport } from './Connections'
 import type { ProviderReport } from './Providers'
 import { Usage } from './Overview'
+import { GrokUsage } from './GrokUsage'
+import { MacAccess } from './MacAccess'
 import { absolute, duration, elapsed, views } from './model'
 import { ResourceName, Spin } from './ui'
 import type { Operation } from './types'
@@ -105,25 +107,31 @@ function Offers({app}:Props){
   </>
 }
 
-function ResourceCatalog({app}:Props){
+function ResourceCatalog({app,onGrok}:Props&{onGrok?:()=>void}){
   const {data,error,busy,load}=useReport<ProviderReport>(app,{op:'providers',refresh:false})
   return <Suspense fallback={<Spin text="Opening resources…"/>}>
     <Failure error={error}/>
     <Providers data={data} snapshot={app.snapshot!} busy={busy} allIn={!!app.session?.access.allIn}
       onRefresh={cloud=>void load({op:'providers',refresh:true,cloud})}
-      onWorker={id=>app.open({type:'agent',id})} onSettings={()=>app.open({type:'access'})} onCopy={app.copy}/>
+      onWorker={id=>app.open({type:'agent',id})} onSettings={()=>app.open({type:'access'})} onGrok={onGrok} onCopy={app.copy}/>
   </Suspense>
 }
 export function UsageView({app}:Props){
   const [tab,setTab]=useState('Allowances')
   const canRead=app.session?.access.trusted
   const week=app.snapshot!.windows['claude-week']
-  const choices=week?['Allowances','Resources','Offers']:['Allowances','Resources']
-  return <Usage app={app} show={tab==='Allowances'}>
+  // Custom profiles can map Grok to any observed window.
+  const mac=navigator.platform.toLowerCase().includes('mac')
+  const grok=mac&&
+    (!!app.session?.grokBinding||Object.values(app.snapshot!.windows).some(r=>r.kind==='observed'))
+  const choices=['Allowances','Resources',...(week?['Offers']:[]),...(grok?['Grok']:[])]
+  return <Usage app={app} show={tab==='Allowances'} showRefresh={tab!=='Grok'}>
     <div className="usageTabs" role="group" aria-label="Usage views">
       {choices.map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}
     </div>
-    {tab!=='Allowances'&&!canRead?<NeedAccess app={app}/>:tab==='Resources'?<ResourceCatalog app={app}/>:
-      tab==='Offers'?<Offers app={app}/>:null}
+    {tab!=='Allowances'&&!canRead?<NeedAccess app={app}/>:tab==='Resources'?
+      <ResourceCatalog app={app} onGrok={grok?()=>setTab('Grok'):undefined}/>:
+      tab==='Offers'?<Offers app={app}/>:tab==='Grok'&&grok?<GrokUsage app={app}/>:null}
+    {mac&&canRead&&(tab==='Offers'||tab==='Grok')&&<MacAccess app={app}/>}
   </Usage>
 }

@@ -67,6 +67,9 @@ def macos(bundle, temp, config):
     require(plist["CFBundleIdentifier"] == config["identifier"], "unexpected app identifier")
     require(plist["CFBundleShortVersionString"] == config["version"], "wrong macOS version")
     require(plist["CFBundleExecutable"] == "spool-desktop", "wrong macOS launch target")
+    description = plist.get("NSAppleEventsUsageDescription")
+    require(isinstance(description, str) and "Google Chrome" in description and "usage" in description,
+            "missing macOS usage reader consent description")
     return package, contents / "MacOS"
 
 

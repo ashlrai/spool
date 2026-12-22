@@ -20,6 +20,8 @@ use tauri::Manager;
 enum Monitor {
     Compute,
     Offers,
+    #[cfg(target_os = "macos")]
+    Grok,
     Maintenance,
 }
 fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
@@ -27,6 +29,8 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
     let (name, delay) = match monitor {
         Monitor::Compute => ("spool-compute", 20),
         Monitor::Offers => ("spool-offers", 120),
+        #[cfg(target_os = "macos")]
+        Monitor::Grok => ("spool-grok", 60),
         Monitor::Maintenance => ("spool-upkeep", 60),
     };
     std::thread::Builder::new()
@@ -48,6 +52,8 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
                             refresh: true,
                             open_usage: false,
                         }),
+                        #[cfg(target_os = "macos")]
+                        Monitor::Grok if ws.grok_binding.is_some() => Some(Request::GrokDue {}),
                         _ => None,
                     };
                     if let Some(op) = op {
@@ -116,6 +122,8 @@ fn main() {
             observe(&bridge, Monitor::Compute)?;
             observe(&bridge, Monitor::Maintenance)?;
             observe(&bridge, Monitor::Offers)?;
+            #[cfg(target_os = "macos")]
+            observe(&bridge, Monitor::Grok)?;
             app.manage(bridge);
             Ok(())
         })

@@ -1050,6 +1050,29 @@ sys.exit({code})
             dict(version=1, state=state, evidence=evidence, billing_class=billing),
         )
 
+    @unittest.skipIf(worker.WINDOWS, "OpenSSH workers use POSIX hosts")
+    def test_ssh_cli_probe_and_dispatch_use_inventory_search_order(self):
+        (self.home / ".local/bin").mkdir(parents=True)
+        self.fake_cli(".local/bin/codex", FAKE_CLI + """
+assert "SSH_CONNECTION" not in os.environ
+assert os.environ["PATH"].split(":") == [
+    os.environ["HOME"] + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin",
+    os.environ["HOME"] + "/.lmstudio/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+    os.environ["HOME"],
+]
+""")
+        args = ("codex", "--allow-remote")
+        self.observe("subscription", "unavailable", "cli_missing", *args)
+        self.env["SSH_CONNECTION"] = "synthetic"
+        self.observe("subscription", "available", "cli_present", *args)
+        self.assertFalse((self.home / "called").exists())
+        # A second installation on the shell PATH must not override the one
+        # checked by inventory. A local worker still honors its original PATH.
+        self.fake_cli("codex", FAKE_CLI + 'assert os.environ["PATH"] == os.environ["HOME"]\n')
+        self.expect_ok(self.invoke(*args))
+        del self.env["SSH_CONNECTION"]
+        self.expect_ok(self.invoke(*args))
+
     def test_probe_cli_never_launches_or_reads_account(self):
         self.observe("subscription", "unavailable", "cli_missing", "codex", "--allow-remote")
         for name in ("codex", "claude", "grok", "devin"):

@@ -37,6 +37,7 @@ export function Settings({app}:{app:App}){
       </>}
       <CheckRow title="Keep readings current" checked={trusted&&autoRefresh} disabled={!trusted} onChange={setAuto}
         detail="Run configured read-only probes and collectors every minute while the desktop is visible."/>
+      {ws.grokBinding&&<p>{trusted?'Manage the separate Grok monitor in Usage → Grok.':'Saving will also stop Grok monitoring.'}</p>}
       {trusted&&allIn&&supported.length>0&&<section className="formSection">
         <div className="between"><h3>Early resets</h3><button className="link" onClick={()=>setRolling(rolling.length===supported.length?[]:supported)}>
           {rolling.length===supported.length?'Clear':'Select all'}</button></div>

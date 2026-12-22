@@ -79,6 +79,22 @@ pub fn identifier(id: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn ssh_alias(host: &str) -> Result<()> {
+    ensure!(
+        !host.eq_ignore_ascii_case(crate::fleet::LOCAL),
+        "'local' is reserved for the coordinator. Choose a different SSH alias for the peer"
+    );
+    ensure!(
+        !host.starts_with('-')
+            && !host.is_empty()
+            && host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
+        "use an SSH config alias"
+    );
+    Ok(())
+}
+
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Pool {
@@ -160,6 +176,7 @@ pub struct Resource {
     pub context_bytes: usize,
     #[serde(default)]
     #[schemars(regex(pattern = "^[A-Za-z0-9._][A-Za-z0-9._-]*$"))]
+    #[schemars(extend("not" = {"type":"string","pattern":"^[Ll][Oo][Cc][Aa][Ll]$"}))]
     pub host: Option<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
@@ -338,14 +355,7 @@ impl Pool {
             }
             if let Some(host) = &r.host {
                 // OpenSSH joins remote argv with spaces. Only fixed shell-safe words can cross.
-                ensure!(
-                    !host.starts_with('-')
-                        && !host.is_empty()
-                        && host
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
-                    "use an SSH config alias"
-                );
+                ssh_alias(host)?;
                 ensure!(
                     r.env.is_empty()
                         && r.command.iter().all(|s| !s.is_empty()

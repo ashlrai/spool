@@ -20,6 +20,32 @@ BIN = Path(os.getenv("SPOOL_BIN", "target/debug/spool")).absolute()
 
 
 class SlackTests(unittest.TestCase):
+    def test_channel_time_comes_from_one_https_date_and_not_the_json_body(self):
+        header = "Sun, 06 Nov 1994 08:49:37 GMT"
+        self.assertEqual(bus.service_time(header), 784111777)
+        for value in [None, 123, header + ", " + header, "?" * 29, header.replace("GMT", "UTC")]:
+            self.assertIsNone(bus.service_time(value))
+        # Use the real transport code with an isolated HTTP fixture.
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true,"_service_time":123}'
+            response.getheader.return_value = header
+            self.assertEqual(bus.api(TOKEN, "conversations.info", {})["_service_time"], 784111777)
+            response.getheader.assert_called_once_with("Date")
+            response.getheader.return_value = None
+            self.assertIsNone(bus.api(TOKEN, "conversations.info", {})["_service_time"])
+
+    def test_private_display_names_are_optional_and_never_allow_links_or_controls(self):
+        labels = {}
+        for value in ("", " ", " #unexpected", "<@U0000001>", "a\nb", "https://example.org/",
+                      "x" * 81, "team\u202eops", "qa\u200b", 0, {}, None):
+            bus._label(labels, "channel_name", value)
+        self.assertEqual(labels, {})
+        bus._label(labels, "channel_name", "développement_42")
+        self.assertEqual(labels, {"channel_name": "développement_42"})
+
+
     def test_identity_and_external_shares_are_checked_before_release(self):
         with patch.object(bus, "api", return_value={"team_id": "T1111111111"}) as api:
             with self.assertRaisesRegex(bus.Hold, "different_workspace"):
@@ -96,7 +122,8 @@ class BridgeTests(unittest.TestCase):
             return dict(team_id=ROUTE["workspace"], user_id=USER)
         self.assertEqual(args.get("channel"), ROUTE["target"])
         if method == "conversations.info":
-            return {"channel": dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)}
+            return {"channel": dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False),
+                    "_service_time": getattr(self, "clock", int(time.time()))}
         if method == "chat.postMessage":
             self.assertFalse(args.get("mrkdwn"))
             self.assertFalse(args.get("unfurl_links"))
@@ -137,6 +164,33 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.run_spool("bus status")["deliveries"][0]["state"], "submitted")
         state = bus.reconcile(self.local, TOKEN, "issue", self.digest, self.sent["ts"], USER)
         self.assertEqual(state["state"], "delivered")
+        self.assertEqual(self.posts, [BODY])
+
+    def test_unconfirmed_clock_never_consumes_a_claim(self):
+        now = int(time.time())
+        for clock in [None, True, str(now), now - 30, now + 30]:
+            self.clock = clock
+            with self.assertRaisesRegex(bus.Hold, "clock_mismatch"):
+                bus.publish(self.local, TOKEN, "issue", self.digest, USER)
+        self.assertFalse(self.posts)
+        self.assertEqual(self.run_spool("bus status")["deliveries"], [])
+
+    def test_clock_skew_uses_the_exact_preflight_floor_even_after_interruption(self):
+        self.clock = int(time.time()) - 2
+        self.mode = "lost"
+        with self.assertRaises(TimeoutError):
+            bus.publish(self.local, TOKEN, "issue", self.digest, USER)
+        held = self.local.call("pending", "issue")
+        self.assertLess(self.clock, held["submitted"])
+        self.assertEqual(held["service_time"], self.clock)
+        self.sent["ts"] = f"{self.clock-1}.999999"
+        with self.assertRaisesRegex(bus.Hold, "different_sender_or_time"):
+            bus.reconcile(self.local, TOKEN, "issue", self.digest, self.sent["ts"], USER)
+        with self.assertRaises(bus.Hold):
+            self.local.call("deliver", "issue", self.digest, bus.proof(held, self.sent))
+        self.sent["ts"] = f"{self.clock}.000001"
+        receipt = bus.reconcile(self.local, TOKEN, "issue", self.digest, self.sent["ts"], USER)
+        self.assertEqual(receipt["state"], "delivered")
         self.assertEqual(self.posts, [BODY])
 
     def test_page_boundary_uses_exact_ts_and_only_the_original_thread(self):

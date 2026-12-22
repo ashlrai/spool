@@ -7,7 +7,7 @@ export type TopologyReport = {version:1; as_of:number; pool_sha256:string; nodes
 
 export type Page = 'overview'|'queue'|'agents'|'usage'|'changes'|'analytics'|'compute'|'models'|'integrations'|'updates'|'community'
 export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean; rolling:string[]}
-export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null}
+export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null; grokBinding?:string|null}
 export type Maintenance = {fleet:boolean; tools:string[]; models:boolean; qualify:boolean; integrations:boolean; cleanup?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
 export type Grant = {free_slots:number; funded:number; paused:boolean; spend_by:number|null; next_hour:number|null;limiting_windows:string[]; limiting_groups:string[]}
 export type Reading = {kind:string; limit:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null}
@@ -60,7 +60,7 @@ export type DeviceLink =
   | {kind:'hosted';owner:string;platform:'linux'|'macos'|'windows'|'unknown'}
   | {kind:'share';owner:string;agents:string[]}
 /** Only local identifiers travel from a delivery receipt to its inbox view. */
-export type InboxThread = {root:string; agent:string; pool:string; session:string}
+export type InboxThread = {root:string; agent:string; pool:string; session:string; draftId?:string}
 
 export type Operation =
   | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'}
@@ -70,6 +70,8 @@ export type Operation =
   | {op:'team'|'teamSync'|'bus'}
   | {op:'busDevice';poolSha256:string;head:number;link:DeviceLink}
   | {op:'slackReplies';poolSha256:string;id:string}
+  | {op:'slackReview';poolSha256:string;id:string}
+  | {op:'slackConfirm';poolSha256:string;id:string;expect:string;sender:string;timestamp?:string}
   | {op:'busRelay';poolSha256:string;source:string;agent:string;expect?:string}
   | {op:'addClient';poolSha256:string;revision:number;agent:string;provider:string}
   | {op:'clientConfig';poolSha256:string;agent:string;contribute:boolean}
@@ -83,6 +85,9 @@ export type Operation =
   | {op:'teamWork';poolSha256:string;revision:number;agents:string[];messages:string[]}
   | {op:'providers';refresh:boolean;cloud?:boolean}
   | {op:'offers';refresh:boolean;openUsage?:boolean}
+  | {op:'usageAccess';poolSha256:string;request?:'accessibility'|'automation'}
+  | {op:'grokUsage';poolSha256:string;bindingSha256?:string;openUsage?:boolean}
+  | {op:'grokMonitor';poolSha256:string;bindingSha256:string|null}
   | {op:'storage';host?:string;expectPlan?:string}
   | {op:'models';refresh:boolean;qualify:boolean;resource?:string;expectModel?:string}
   | {op:'maintenance';policy:Maintenance|null}

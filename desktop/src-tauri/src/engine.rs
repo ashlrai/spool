@@ -12,25 +12,82 @@ use std::{
 #[derive(Clone)]
 pub struct Engine(pub PathBuf);
 
-fn command(executable: &Path, args: &[&str]) -> Command {
+pub(crate) fn digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+pub(crate) mod slack {
+    use super::digest;
+
+    pub fn local(s: &str) -> bool {
+        s.len() <= 64
+            && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    }
+
+    pub fn service(s: &str, prefixes: &[u8]) -> bool {
+        (8..=24).contains(&s.len())
+            && prefixes.contains(&s.as_bytes()[0])
+            && s.bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    }
+
+    pub fn timestamp(s: &str) -> bool {
+        s.split_once('.').is_some_and(|(seconds, micros)| {
+            (10..=12).contains(&seconds.len())
+                && !seconds.starts_with('0')
+                && micros.len() == 6
+                && seconds
+                    .bytes()
+                    .chain(micros.bytes())
+                    .all(|b| b.is_ascii_digit())
+        })
+    }
+
+    pub(super) fn authorized(args: &[&str]) -> bool {
+        let [
+            "bus",
+            "--expect-pool",
+            pool,
+            "slack",
+            "--id",
+            id,
+            action @ ..,
+        ] = args
+        else {
+            return false;
+        };
+        if !digest(pool) || !local(id) {
+            return false;
+        }
+        match action {
+            ["check", "--labels"] | ["check", "--pending", "--labels"] | ["replies"] => true,
+            ["replies", "--after", ts] => timestamp(ts),
+            ["post", "--sender", sender, "--expect", expect] => {
+                service(sender, b"UW") && digest(expect)
+            }
+            [
+                "reconcile",
+                "--sender",
+                sender,
+                "--expect",
+                expect,
+                "--timestamp",
+                ts,
+            ] => service(sender, b"UW") && digest(expect) && timestamp(ts),
+            _ => false,
+        }
+    }
+}
+
+fn command(executable: &Path, args: &[&str], pinned: bool) -> Command {
     let mut cmd = Command::new(executable);
-    // Only the pinned read command may inherit the dedicated Slack grant.
-    // Queue workers, other providers and offline status checks never need it.
-    if !matches!(
-        args,
-        ["bus", "--expect-pool", _, "slack", "--id", _, "replies"]
-            | [
-                "bus",
-                "--expect-pool",
-                _,
-                "slack",
-                "--id",
-                _,
-                "replies",
-                "--after",
-                _
-            ]
-    ) {
+    // Offline status, private preview and every unrelated operation must
+    // stay outside the dedicated grant, even for a trusted workspace.
+    if !pinned || !slack::authorized(args) {
         cmd.env_remove("SPOOL_SLACK_TOKEN");
     }
     cmd
@@ -81,7 +138,11 @@ impl Engine {
         args: &[&str],
         input: Option<Value>,
     ) -> Result<Vec<u8>> {
-        let mut cmd = command(&self.0, args);
+        let mut cmd = command(
+            &self.0,
+            args,
+            pool.is_some_and(Path::is_absolute) && input.is_none(),
+        );
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -193,30 +254,49 @@ mod tests {
     fn slack_grant_is_removed_from_other_engine_commands() {
         // Inspect command construction only, without accessing the process
         // environment or starting the placeholder binary.
-        let removed = |args: &[&str]| {
-            command(Path::new("fixture"), args)
+        let removed = |args: &[&str], pinned| {
+            command(Path::new("fixture"), args, pinned)
                 .get_envs()
                 .any(|(k, v)| k == "SPOOL_SLACK_TOKEN" && v.is_none())
         };
-        assert!(removed(&["bus", "status"]));
-        assert!(removed(&["queue", "work", "--live"]));
-        let mut args = vec![
-            "bus",
-            "--expect-pool",
-            "pool",
-            "slack",
-            "--id",
-            "one",
-            "replies",
-        ];
-        assert!(!removed(&args));
-        args.extend(["--after", "1800000000.000001"]);
-        assert!(!removed(&args));
-        args[6] = "post";
-        assert!(removed(&args));
-        args[6] = "replies";
-        args.push("--extra");
-        assert!(removed(&args));
+        let hash = "a".repeat(64);
+        for args in [
+            vec!["bus", "status"],
+            vec!["queue", "work", "--live"],
+            vec!["bus", "--expect-pool", &hash, "preview", "--id", "one"],
+            vec!["bus", "--expect-pool", &hash, "pending", "--id", "one"],
+        ] {
+            assert!(removed(&args, true));
+        }
+        let base = ["bus", "--expect-pool", &hash, "slack", "--id", "one"];
+        for op in [
+            vec!["replies"],
+            vec!["check", "--labels"],
+            vec!["check", "--pending", "--labels"],
+            vec!["replies", "--after", "1800000000.000001"],
+            vec!["post", "--sender", "U12345678", "--expect", &hash],
+            vec![
+                "reconcile",
+                "--sender",
+                "W12345678",
+                "--expect",
+                &hash,
+                "--timestamp",
+                "1800000000.000001",
+            ],
+        ] {
+            let args = [base.as_slice(), op.as_slice()].concat();
+            assert!(!removed(&args, true));
+            assert!(removed(&args, false));
+            let mut extra = args.clone();
+            extra.push("--extra");
+            assert!(removed(&extra, true));
+            for i in 0..args.len() {
+                let mut invalid = args.clone();
+                invalid[i] = "--bad";
+                assert!(removed(&invalid, true));
+            }
+        }
     }
 
     #[test]

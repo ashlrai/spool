@@ -688,3 +688,31 @@ fn reset_needs_fresh_grok_evidence_and_grant_before_automatic_placement() {
     assert_eq!(f.cli(&["usage"], 0)["spent"], json!({}));
     assert!(!f.root.join(".spool/runs").exists());
 }
+
+#[test]
+fn grok_review_is_offline_and_pins_a_private_mapping_and_the_pool() {
+    let r = Reader::new();
+    let path = r.root.join("profile.json");
+    let review = ["browser", "grok", "--profile", "profile.json"];
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    r.cli(&review, 2);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let plan = r.cli(&review, 0);
+    assert_eq!(plan["status"], "ready");
+    assert_eq!(plan["window"], "g-week");
+    assert_eq!(plan["interval_seconds"], 120);
+    assert_eq!(plan["native"], cfg!(target_os = "macos"));
+    assert!(!plan["available"].as_bool().unwrap());
+    assert!(plan["remaining_bps"].is_null());
+    let pin = plan["binding_sha256"].as_str().unwrap();
+    assert_eq!(pin.len(), 64);
+    let mut profile = read(&path);
+    profile["sources"]["grok"]["account"] = json!("PRIVATE_DIFFERENT");
+    save(&path, profile);
+    let pinned = [&review[..], &["--refresh", "--expect", pin]].concat();
+    r.cli(&pinned, 2);
+    assert_ne!(r.cli(&review, 0)["binding_sha256"], pin);
+    std::os::unix::fs::symlink(&path, r.root.join("browser.json")).unwrap();
+    r.cli(&["browser", "grok"], 2);
+    assert!(!r.root.join(".spool").exists());
+}

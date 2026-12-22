@@ -5,6 +5,8 @@ The local engine owns the claim and receipt. This adapter neither polls an
 entire workspace nor turns service replies into model or command requests.
 """
 import argparse
+from email.utils import format_datetime, parsedate_to_datetime
+import hashlib
 import http.client
 import json
 import os
@@ -12,6 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from urllib.parse import urlencode
 
 ORIGIN = "slack.com"
@@ -23,6 +26,12 @@ NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 
 class Hold(Exception):
     """An operator-facing state from a closed vocabulary."""
+
+
+class ReconcileRequired(Hold):
+    def __init__(self, pending):
+        super().__init__("reconcile_required")
+        self.pending = pending
 
 
 def check(ok, why="invalid_receipt"):
@@ -39,6 +48,18 @@ def decode(body):
     result = json.loads(body.decode("utf-8"), object_pairs_hook=unique)
     check(isinstance(result, dict))
     return result
+
+
+def service_time(header):
+    """One canonical HTTP Date from the fixed HTTPS origin. Never use a body field."""
+    if isinstance(header, str) and len(header) == 29:
+        try:
+            stamp = parsedate_to_datetime(header)
+            if format_datetime(stamp, usegmt=True) == header:
+                return int(stamp.timestamp())
+        except (ValueError, OverflowError, OSError):
+            pass
+    return None
 
 
 def api(token, method, params):
@@ -63,25 +84,63 @@ def api(token, method, params):
             code = data.get("error")
             raise Hold(code if code in ("not_in_channel", "channel_not_found", "missing_scope",
                                         "invalid_auth", "token_revoked", "ratelimited") else "service_declined")
+        if method == "conversations.info":
+            data["_service_time"] = service_time(response.getheader("Date"))
         return data
     finally:
         conn.close()
 
 
-def identity(token, workspace):
+def _label(labels, key, value):
+    # Names are private display hints from the two checks we already make.
+    # Keep arbitrary formatting, links and service error text out of reviews.
+    if (labels is not None and isinstance(value, str) and 0 < len(value) <= 80
+            and value == value.strip() and any(c.isalnum() for c in value)
+            and all(c.isalnum() or c in " ._-" for c in value)):
+        labels[key] = value
+
+
+def identity(token, workspace, labels=None):
     auth = api(token, "auth.test", {})
     check(auth.get("team_id") == workspace, "different_workspace")
     user = auth.get("user_id")
     check(isinstance(user, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", user), "unknown_sender")
+    _label(labels, "workspace_name", auth.get("team"))
+    _label(labels, "sender_name", auth.get("user"))
     return user
 
 
-def connected(token, workspace, target):
-    user = identity(token, workspace)
-    info = api(token, "conversations.info", {"channel": target}).get("channel")
+def connected(token, workspace, target, labels=None, *, posting=False):
+    user = identity(token, workspace, labels)
+    response = api(token, "conversations.info", {"channel": target})
+    info = response.get("channel")
     check(isinstance(info, dict) and info.get("id") == target and info.get("is_member") is True
           and info.get("is_archived") is False and info.get("is_ext_shared") is False
           and not info.get("is_im") and not info.get("is_mpim"), "channel_not_approved")
+    _label(labels, "channel_name", info.get("name"))
+    if posting:
+        # Bind the sender and a recent lower bound from Slack's clock in
+        # one local transaction. A missing Date never blocks read-only sync.
+        stamp = response.get("_service_time")
+        check(type(stamp) is int and abs(stamp - int(time.time())) <= 5, "clock_mismatch")
+        return user, stamp
+    return user
+
+
+def sender_key(packet, user):
+    # Scope author comparisons to a single local thread. No Slack member ID
+    # needs to travel with a receipt, inbox entry or page transaction.
+    check(isinstance(user, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", user), "unknown_sender")
+    parts = ["spool-slack-sender-v1", packet["pool_sha256"], packet["workspace"],
+             packet["target"], packet.get("thread_root", packet["id"]), user]
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode("utf8")).hexdigest()
+
+
+def pending_sender(packet, token, labels=None):
+    key = packet.get("sender_sha256")
+    check(isinstance(key, str) and re.fullmatch(SCOPE, key), "sender_unbound")
+    user = connected(token, packet["workspace"], packet["target"], labels)
+    check(sender_key(packet, user) == key, "different_sender")
     return user
 
 
@@ -95,12 +154,18 @@ class Local:
         self.environment = {name: os.environ[name] for name in ("SystemRoot", "TMP", "TEMP", "TMPDIR")
                             if name in os.environ}
 
-    def call(self, action, msg, digest=None, data=None):
+    def call(self, action, msg, digest=None, data=None, *, sender_sha256=None, service_time=None):
         check(re.fullmatch(NAME, msg))
         argv = [*self.argv, action, "--id", msg]
         if digest:
             check(re.fullmatch(SCOPE, digest))
             argv.extend(["--expect", digest])
+        if sender_sha256 is not None:
+            check(action == "claim" and re.fullmatch(SCOPE, sender_sha256))
+            argv.extend(["--sender-sha256", sender_sha256])
+        if service_time is not None:
+            check(sender_sha256 and type(service_time) is int)
+            argv.extend(["--service-time", str(service_time)])
         body = json.dumps(data).encode("utf-8") if data else b""
         completed = subprocess.run(argv, input=body, env=self.environment, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, timeout=10, check=False)
@@ -108,7 +173,11 @@ class Local:
             item = decode(completed.stdout)
             check(item.get("version") == 1 and item.get("pool_sha256") == self.scope
                   and item.get("id") == msg and item.get("check_local_receipt") is True
-                  and item.get("state") in ("mailbox_full", "page_changed"))
+                  and item.get("state") in ("mailbox_full", "page_changed", "reconcile_required"))
+            if item["state"] == "reconcile_required":
+                pending = item.get("pending_id")
+                check(isinstance(pending, str) and re.fullmatch(NAME, pending) and pending != msg)
+                raise ReconcileRequired(pending)
             raise Hold(item["state"])
         check(completed.returncode == 0, "local_hold")
         item = decode(completed.stdout)
@@ -142,18 +211,21 @@ def proof(packet, row, reply=False):
             check(row.get("thread_ts") in (None, stamp))
         else:
             check(re.fullmatch(STAMP, thread) and row.get("thread_ts") == thread and thread != stamp)
-    return {"transport": "slack", "workspace": packet["workspace"], "target": packet["target"],
+    item = {"transport": "slack", "workspace": packet["workspace"], "target": packet["target"],
             "external_id": stamp, "thread": thread, "text": message}
+    if row.get("user") is not None:
+        item["sender_sha256"] = sender_key(packet, row["user"])
+    return item
 
 
 def publish(local, token, msg, digest, sender):
     preview = local.call("preview", msg)
     check(preview["expect"] == digest, "preview_changed")
     check(len(preview["text"]) <= 4000, "message_too_long")
-    user = connected(token, preview["workspace"], preview["target"])
+    user, floor = connected(token, preview["workspace"], preview["target"], posting=True)
     check(user == sender, "different_sender")
     # From here on no error permits a second post. Recovery uses a readback.
-    packet = local.call("claim", msg, digest)
+    packet = local.call("claim", msg, digest, sender_sha256=sender_key(preview, user), service_time=floor)
     check(packet == preview, "preview_changed")
     body = {
         "channel": packet["target"], "text": packet["text"], "mrkdwn": False,
@@ -173,8 +245,9 @@ def reconcile(local, token, msg, digest, stamp, sender):
     check(re.fullmatch(STAMP, stamp))
     packet = local.call("pending", msg)
     check(packet["expect"] == digest, "preview_changed")
-    user = connected(token, packet["workspace"], packet["target"])
-    check(user == sender and int(stamp.split(".")[0]) >= packet["submitted"], "different_sender_or_time")
+    user = pending_sender(packet, token)
+    check(user == sender, "different_sender")
+    check(int(stamp.split(".")[0]) >= packet.get("service_time", packet["submitted"]), "different_sender_or_time")
     fields = {"channel": packet["target"], "latest": stamp,
               "oldest": stamp, "inclusive": "true", "limit": 1}
     root = packet.get("thread")
@@ -257,7 +330,9 @@ def main():
     p.add_argument("--expect-pool", required=True)
     p.add_argument("--id", required=True)
     actions = p.add_subparsers(dest="action", required=True)
-    actions.add_parser("check")
+    inspect = actions.add_parser("check")
+    inspect.add_argument("--pending", action="store_true")
+    inspect.add_argument("--labels", action="store_true")
     for action in ("post", "reconcile"):
         cmd = actions.add_parser(action)
         cmd.add_argument("--expect", required=True)
@@ -272,8 +347,11 @@ def main():
         local = Local(args)
         token = os.getenv("SPOOL_SLACK_TOKEN")
         if args.action == "check":
-            packet = local.call("preview", args.id)
-            result = {"state": "connected", "sender": connected(token, packet["workspace"], packet["target"])}
+            packet = local.call("pending" if args.pending else "preview", args.id)
+            labels = {} if args.labels else None
+            user = (pending_sender(packet, token, labels) if args.pending else
+                    connected(token, packet["workspace"], packet["target"], labels))
+            result = {"state": "connected", "sender": user, **(labels or {})}
         elif args.action == "post":
             result = publish(local, token, args.id, args.expect, args.sender)
         elif args.action == "reconcile":
@@ -282,6 +360,9 @@ def main():
             result = receive(local, token, args.id, args.after, args.replay)
         print(json.dumps(result))
         return 0
+    except ReconcileRequired as err:
+        print(json.dumps({"state": str(err), "id": err.pending, "check_local_receipt": True}))
+        return 2
     except Hold as err:
         state = str(err)
     except Exception:

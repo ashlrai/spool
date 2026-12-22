@@ -1,7 +1,7 @@
 //! The webview never supplies a file path or arbitrary command. Native choices
 //! become pool-scoped handles. The engine owns all locks and job state.
 use crate::{
-    engine::{Engine, read_limited},
+    engine::{Engine, digest, read_limited},
     requests::{Artifact, Control, Factory, Request},
     session::{Access, Draft, Workspace, identifier, names},
 };
@@ -21,19 +21,16 @@ mod client;
 mod contribution;
 #[path = "bridge/device.rs"]
 mod device;
+#[path = "bridge/grok.rs"]
+mod grok;
 #[path = "bridge/mission.rs"]
 mod mission;
 #[path = "bridge/relay.rs"]
 mod relay;
 #[path = "bridge/slack.rs"]
 mod slack;
-
-fn digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
+#[path = "bridge/usage_access.rs"]
+mod usage_access;
 
 struct Current {
     pool: Option<Workspace>,
@@ -49,9 +46,11 @@ pub struct Bridge {
     worker: Mutex<()>,
     leader: Mutex<()>,
     refresh: Mutex<()>,
+    grok_reader: Mutex<()>,
+    usage_access: Mutex<()>,
     maintenance: Mutex<()>,
     compute: Mutex<()>,
-    slack_reader: Mutex<()>,
+    slack: slack::Gate,
     #[cfg(test)]
     case_save_dir: Option<PathBuf>,
 }
@@ -78,9 +77,11 @@ impl Bridge {
             worker: Mutex::new(()),
             leader: Mutex::new(()),
             refresh: Mutex::new(()),
+            grok_reader: Mutex::new(()),
+            usage_access: Mutex::new(()),
             maintenance: Mutex::new(()),
             compute: Mutex::new(()),
-            slack_reader: Mutex::default(),
+            slack: Mutex::default(),
             #[cfg(test)]
             case_save_dir: None,
         }
@@ -112,6 +113,10 @@ impl Bridge {
             }
         }
         let mut state = self.current()?;
+        *self
+            .slack
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Finish the current Slack operation first"))? = None;
         ws.save(&self.data)?;
         state.draft = None;
         state.checked_case = None;
@@ -138,6 +143,9 @@ impl Bridge {
             if fresh.token == prior.token {
                 fresh.configure(prior.access)?;
                 if fresh.access.trusted {
+                    fresh.grok_binding = prior
+                        .grok_binding
+                        .filter(|pin| cfg!(target_os = "macos") && digest(pin));
                     fresh.maintenance = prior
                         .maintenance
                         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -315,6 +323,7 @@ impl Bridge {
             | Request::Create { .. }
             | Request::Practice { .. }
             | Request::Maintenance { .. }
+            | Request::GrokMonitor { .. }
             | Request::Settings { .. } => {
                 let _change = self.session.try_write().map_err(|_| {
                     anyhow::anyhow!(
@@ -405,6 +414,11 @@ impl Bridge {
         let mut ws = self.workspace(token)?;
         let pool = Some(ws.file.as_path());
         let call = |args: &[&str]| self.engine.json(pool, args, None);
+        let slack_call = |args: &[&str]| {
+            // Validate again after a native dialog or a slow service call.
+            ws.validate(token)?;
+            call(args)
+        };
         match op {
             Request::Bus {} => {
                 ws.trusted()?;
@@ -420,7 +434,31 @@ impl Bridge {
             }
             Request::SlackReplies { pool_sha256, id } => {
                 ws.trusted()?;
-                slack::replies(&self.slack_reader, &pool_sha256, &id, call)
+                slack::replies(&self.slack, &pool_sha256, &id, slack_call)
+            }
+            Request::SlackReview { pool_sha256, id } => {
+                ws.trusted()?;
+                slack::review(&self.slack, &pool_sha256, &id, slack_call)
+            }
+            Request::SlackConfirm {
+                pool_sha256,
+                id,
+                expect,
+                sender,
+                timestamp,
+            } => {
+                ws.trusted()?;
+                slack::confirm(
+                    &self.slack,
+                    &pool_sha256,
+                    &id,
+                    slack::Approval {
+                        expect: &expect,
+                        sender: &sender,
+                        timestamp: timestamp.as_deref(),
+                    },
+                    slack_call,
+                )
             }
             Request::BusRelay {
                 pool_sha256,
@@ -700,6 +738,60 @@ impl Bridge {
                     args.push("--cloud")
                 }
                 call(&args)
+            }
+            Request::GrokUsage {
+                pool_sha256,
+                binding_sha256,
+                open_usage,
+            } => {
+                grok::require_host(&ws)?;
+                let pin = binding_sha256.as_deref();
+                ensure!(pin.is_some() || !open_usage, "Review the Grok meter first");
+                let reviewed = grok::inspect(&pool_sha256, pin, call)?;
+                if let Some(pin) = pin {
+                    let mode = grok::Mode::Manual {
+                        pool: &pool_sha256,
+                        open_usage,
+                    };
+                    grok::refresh(&self.grok_reader, pin, mode, call)
+                } else {
+                    Ok(reviewed)
+                }
+            }
+            Request::GrokMonitor {
+                pool_sha256,
+                binding_sha256,
+            } => {
+                grok::require_host(&ws)?;
+                if let Some(pin) = &binding_sha256 {
+                    grok::inspect(&pool_sha256, Some(pin), call)?;
+                }
+                ws.grok_binding = binding_sha256;
+                self.select(ws)
+            }
+            Request::GrokDue {} => {
+                grok::require_host(&ws)?;
+                let pin = ws
+                    .grok_binding
+                    .as_deref()
+                    .context("Grok monitoring is off")?;
+                grok::refresh(&self.grok_reader, pin, grok::Mode::Due, call)
+            }
+            Request::UsageAccess {
+                pool_sha256,
+                request,
+            } => {
+                ws.trusted()?;
+                ensure!(
+                    cfg!(target_os = "macos"),
+                    "Usage access checks require macOS"
+                );
+                let _guard = self
+                    .usage_access
+                    .try_lock()
+                    .ok()
+                    .context("Already checking usage access")?;
+                usage_access::check(&pool_sha256, request.as_deref(), call)
             }
             Request::Offers {
                 refresh,

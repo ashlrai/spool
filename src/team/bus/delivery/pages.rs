@@ -146,6 +146,10 @@ pub(in crate::team::bus) fn receive_page(
     });
     match commit {
         Err(e) if e.is::<state::MailboxFull>() => result["state"] = json!("mailbox_full"),
+        Err(e) if e.is::<ReconcileRequired>() => {
+            result["state"] = json!("reconcile_required");
+            result["pending_id"] = json!(e.downcast::<ReconcileRequired>()?.0);
+        }
         Err(e) => return Err(e),
         Ok(_) if stale => result["state"] = json!("page_changed"),
         Ok(_) => {

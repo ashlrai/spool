@@ -21,6 +21,14 @@ pub(super) struct Delivery {
     pub transport: String,
     digest: String,
     pub submitted: u64,
+    // Only the built-in Slack bridge supplies the sender at claim time.
+    // Older and manual receipts remain readable without asserting an identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sender_sha256: Option<String>,
+    // Service time and local submission time use different clocks. Older
+    // claims keep the original, strict local submission bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    service_time: Option<u64>,
     pub delivered: Option<u64>,
     external_id: Option<String>,
     #[serde(default, deserialize_with = "unique_map")]
@@ -46,6 +54,22 @@ pub(super) struct Observation {
     external_id: String,
     thread: Option<String>,
     text: String,
+    sender_sha256: Option<String>,
+}
+
+pub(super) fn digest_ok(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn valid_sender(transport: &str, sender: Option<&str>) -> bool {
+    sender.is_none_or(|s| transport == "slack" && digest_ok(s))
+}
+
+fn valid_time(service: Option<u64>, submitted: u64, sender_bound: bool) -> bool {
+    service.is_none_or(|time| sender_bound && time.abs_diff(submitted) <= 5)
 }
 
 pub(super) fn slack(id: &str, accepted: &[u8]) -> bool {
@@ -122,6 +146,9 @@ impl Route {
 pub(super) struct Parent<'a> {
     pub local: &'a str,
     pub(super) remote: &'a str,
+    // The originating inbound Slack message was observed before any response
+    // to it. Compare service timestamps, never a remote clock to a local one.
+    inbound: &'a str,
 }
 
 pub(super) fn thread_parent<'a>(team: &'a Team, msg: &Message) -> Result<Option<Parent<'a>>> {
@@ -157,18 +184,21 @@ pub(super) fn confirmed_inbound<'a>(
             && team
                 .messages
                 .get(root)
-                .is_some_and(|m| m.reply_to.is_none())
-            && original
-                .received
-                .iter()
-                .any(|(remote, local)| local == parent
-                    && inbound_id(&original.digest, remote).is_ok_and(|id| id == parent)),
+                .is_some_and(|m| m.reply_to.is_none()),
         "only a received Slack reply can select a thread"
     );
+    let (observed, _) = original
+        .received
+        .iter()
+        .find(|(remote, local)| {
+            *local == parent && inbound_id(&original.digest, remote).is_ok_and(|id| id == parent)
+        })
+        .context("only a received Slack reply can select a thread")?;
     Ok((
         inbound,
         Parent {
             local: root,
+            inbound: observed,
             remote: original
                 .external_id
                 .as_deref()
@@ -219,6 +249,12 @@ impl Delivery {
             m.from == OPERATOR
                 && m.to == self.agent
                 && self.submitted >= m.at
+                && valid_sender(&self.transport, self.sender_sha256.as_deref())
+                && valid_time(
+                    self.service_time,
+                    self.submitted,
+                    self.sender_sha256.is_some(),
+                )
                 && t.bus.routes.get(&self.agent).is_some_and(|r| {
                     r.transport == self.transport
                         && r.binding(t, id, m).is_ok_and(|v| v == self.digest)
@@ -289,6 +325,25 @@ fn reviewed<'a>(team: &'a Team, id: &str) -> Result<(&'a Message, &'a Route, Str
     );
     Ok((m, route, route.binding(team, id, m)?))
 }
+
+/// A queue event can age out long before an operator opens the outbox.
+/// Derive the projection from the same selection as preview. It grants
+/// no approval, and includes neither the approval digest nor the text.
+pub(super) fn outbox(team: &Team) -> impl Iterator<Item = (&str, &Message, &Route)> {
+    team.messages.iter().filter_map(|(id, m)| {
+        if !team.share_all
+            || m.from != OPERATOR
+            || m.acknowledged_at.is_some()
+            || team.bus.outgoing(id)
+            || !team.bus.routes.contains_key(&m.to)
+        {
+            return None;
+        }
+        let (message, route, _) = reviewed(team, id).ok()?;
+        Some((id.as_str(), message, route))
+    })
+}
+
 fn packet(team: &Team, id: &str, m: &Message, r: &Route, sha: &str) -> Result<Value> {
     // The body and raw destination appear only on this explicit local bridge.
     let mut row = json!({"version":1,"pool_sha256":team.pool_sha256,"id":id,"agent":m.to,"transport":r.transport,
@@ -305,17 +360,35 @@ pub(super) fn preview(pool: &Pool, state: &Path, id: String) -> Result<Value> {
     let (m, r, sha) = reviewed(&team, &id)?;
     packet(&team, &id, m, r, &sha)
 }
-pub(super) fn claim(pool: &Pool, state: &Path, id: String, expect: String) -> Result<Value> {
+pub(super) fn claim(
+    pool: &Pool,
+    state: &Path,
+    id: String,
+    expect: String,
+    sender_sha256: Option<String>,
+    service_time: Option<u64>,
+) -> Result<Value> {
     let mut out = Value::Null;
     edit(pool, state, None, |team| {
         let (m, r, sha) = reviewed(team, &id)?;
         ensure!(sha == expect, "body or destination changed");
+        ensure!(
+            valid_sender(&r.transport, sender_sha256.as_deref()),
+            "invalid sender binding"
+        );
+        let submitted = now();
+        ensure!(
+            valid_time(service_time, submitted, sender_sha256.is_some()),
+            "Slack preflight expired or clock mismatch"
+        );
         out = packet(team, &id, m, r, &sha)?;
         let row = Delivery {
             agent: m.to.clone(),
             transport: r.transport.clone(),
             digest: sha,
-            submitted: now(),
+            submitted,
+            service_time,
+            sender_sha256,
             delivered: None,
             external_id: None,
             received: Map::new(),
@@ -359,6 +432,19 @@ struct Applied {
     changed: bool,
 }
 
+#[derive(Debug)]
+struct ReconcileRequired(String);
+impl std::fmt::Display for ReconcileRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "reconcile pending Slack reply {} before continuing",
+            self.0
+        )
+    }
+}
+impl std::error::Error for ReconcileRequired {}
+
 // A single bridge observation and each row in a page use exactly the same
 // route checks, duplicate rules and outgoing-echo recognition.
 fn apply(
@@ -369,8 +455,14 @@ fn apply(
     inbound: bool,
     at: u64,
 ) -> Result<Applied> {
+    ensure!(
+        valid_sender(&data.transport, data.sender_sha256.as_deref()),
+        "invalid sender proof"
+    );
     let m = t.messages.get(id).context("unknown message")?;
-    let target_thread = thread_parent(t, m)?.map(|r| r.remote.to_owned());
+    let parent = thread_parent(t, m)?;
+    let target_thread = parent.as_ref().map(|r| r.remote.to_owned());
+    let reply_to = parent.map(|r| stamp(r.inbound)).transpose()?;
     if inbound {
         ensure!(
             target_thread.is_none(),
@@ -415,7 +507,7 @@ fn apply(
     if d.transport == "slack" {
         let sent = stamp(&data.external_id)?;
         ensure!(
-            sent.0 >= d.submitted && sent.0 <= at.saturating_add(30),
+            sent.0 >= d.service_time.unwrap_or(d.submitted) && sent.0 <= at.saturating_add(30),
             "service receipt outside this submission"
         );
         if inbound {
@@ -423,8 +515,8 @@ fn apply(
                 sent > stamp(d.external_id.as_deref().context("waiting for delivery")?)?,
                 "reply must follow the root"
             );
-        } else if let Some(root) = &target_thread {
-            ensure!(sent > stamp(root)?, "thread response precedes its root");
+        } else if let Some(source) = reply_to {
+            ensure!(sent > source, "thread response precedes its source");
         }
     }
     let local_id;
@@ -464,7 +556,9 @@ fn apply(
         t.messages.insert(local_id.clone(), msg);
     } else {
         ensure!(
-            data.thread == target_thread && data.text == m.text,
+            data.thread == target_thread
+                && data.text == m.text
+                && data.sender_sha256 == d.sender_sha256,
             "published message did not match"
         );
         if let Some(known) = &d.external_id {
@@ -503,19 +597,42 @@ fn own_response(t: &Team, root: &str, expect: &str, data: &Observation) -> Resul
             && data.thread == delivery.external_id,
         "unverified reply route"
     );
+    // An earlier imported reply or confirmed echo wins over any ambiguous
+    // pending reply with the same text, regardless of local ID sort order.
+    if delivery.received.contains_key(&data.external_id) {
+        return Ok(None);
+    }
+    let mut pending = None;
     for (id, sent) in &t.bus.deliveries {
         if sent.agent != delivery.agent || id == root {
             continue;
         }
         let known = sent.external_id.as_ref() == Some(&data.external_id);
         let msg = &t.messages[id];
-        if (known || (sent.external_id.is_none() && msg.text == data.text))
-            && thread_parent(t, msg)?.is_some_and(|p| p.local == root)
-        {
-            ensure!(known, "reconcile the pending thread response first");
+        if !known && (sent.external_id.is_some() || msg.text != data.text) {
+            continue;
+        }
+        let Some(parent) = thread_parent(t, msg)?.filter(|p| p.local == root) else {
+            continue;
+        };
+        if known {
             ensure!(msg.text == data.text, "thread response changed");
+            ensure!(
+                sent.sender_sha256.is_none() || sent.sender_sha256 == data.sender_sha256,
+                "thread response sender changed"
+            );
             return Ok(Some(id.clone()));
         }
+        // A missing author is not proof that a matching row is someone
+        // else's. Bound and historical claims both retain this protection.
+        let other = matches!((&sent.sender_sha256, &data.sender_sha256),
+            (Some(claim), Some(author)) if claim != author);
+        if !other && stamp(&data.external_id)? > stamp(parent.inbound)? {
+            pending.get_or_insert(id);
+        }
+    }
+    if let Some(id) = pending {
+        anyhow::bail!(ReconcileRequired(id.clone()));
     }
     Ok(None)
 }
@@ -555,5 +672,11 @@ pub(super) fn pending(pool: &Pool, state: &Path, id: &str) -> Result<Value> {
         &d.digest,
     )?;
     row["submitted"] = json!(d.submitted);
+    if let Some(service_time) = d.service_time {
+        row["service_time"] = json!(service_time);
+    }
+    if let Some(sender) = &d.sender_sha256 {
+        row["sender_sha256"] = json!(sender);
+    }
     Ok(row)
 }

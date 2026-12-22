@@ -152,14 +152,14 @@ function Meters({app,compact=false}:{app:App;compact?:boolean}){
     })}</tbody></table></div>
 }
 
-export function Usage({app,children,show=true}:{app:App;children?:React.ReactNode;show?:boolean}){
+export function Usage({app,children,show=true,showRefresh=true}:{app:App;children?:React.ReactNode;show?:boolean;showRefresh?:boolean}){
   const s=app.snapshot!
   const mix=Object.entries(s.mix.calls)
   const workers=Object.entries(s.workers)
   return <div className="view">
     <div className="intro"><div><h1>Usage</h1>
       <p>{app.refreshAt?'Last live check '+elapsed(app.refreshAt,app.now):'Local snapshot · '+elapsed(s.as_of,app.now)}</p></div>
-      <button className="btn" disabled={app.refreshing} onClick={()=>app.pull(true)}><RefreshCw size={15} className={app.refreshing?'spin':''}/>{app.refreshing?'Checking…':'Check usage'}</button></div>
+      {showRefresh&&<button className="btn" disabled={app.refreshing} onClick={()=>app.pull(true)}><RefreshCw size={15} className={app.refreshing?'spin':''}/>{app.refreshing?'Checking…':'Check usage'}</button>}</div>
     {children}
     {show&&<>
     <section><div className="sectionHead"><h2>Allowances</h2><button className="link" onClick={()=>app.open({type:'access'})}>Meter settings <ArrowRight size={14}/></button></div>
@@ -210,8 +210,8 @@ export function Agents({app}:{app:App}){
     </div>{tab!=='network'&&tab!=='topology'&&tab!=='team'&&<SearchBox app={app} what="agents"/>}</div>
     {tab==='topology'&&<Graph app={app}/>}
     {tab==='network'&&<Suspense fallback={<p role="status">Loading network…</p>}>
-      <Bus app={app} openInbox={target=>{setInbox(target);setTab('team')}} initialReceipts={!!thread}/></Suspense>}
-    {tab==='team'&&<Suspense fallback={<p role="status">Loading shared memory…</p>}><Team app={app} thread={thread} back={()=>setTab('network')}/></Suspense>}
+      <Bus app={app} openInbox={target=>{setInbox(target);setTab('team')}} initialThread={thread}/></Suspense>}
+    {tab==='team'&&<Suspense fallback={<p role="status">Loading shared memory…</p>}><Team app={app} thread={thread} back={target=>{if(target)setInbox(target);setTab('network')}}/></Suspense>}
     {tab==='workers'&&<div className="workerList">{enabled.map(([id,w])=>{
       const routes=Object.values(s.actions)
       const roles=[routes.some(a=>a.readers.includes(id))?'Reader':'',routes.some(a=>a.writer===id)?'Writer':''].filter(Boolean)

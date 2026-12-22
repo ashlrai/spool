@@ -1,6 +1,6 @@
-// The standard macOS Accessibility interface to the signed-in Chrome
-// usage dialog. Never change permissions, enumerate chat text or read an
-// input. Reload, open and redemption are separate operations.
+// Read the signed-in Claude or Grok usage page in Chrome with macOS
+// Accessibility. Do not change permissions, enumerate chats or read input
+// fields. Only Claude has a separate, explicit redemption operation.
 import AppKit
 import ApplicationServices
 import Carbon
@@ -31,12 +31,22 @@ func children(_ n: AXUIElement) throws -> [AXUIElement] {
     try check(nodes.count <= 512)
     return nodes
 }
-let pages = ["https://claude.ai/settings/usage", "https://claude.ai/new#settings/usage", "https://claude.ai/new"]
-func permitted(_ n: AXUIElement) -> Bool {
-    guard let url = attr(n, "AXURL") as? URL else { return false }
-    return pages.contains(url.absoluteString)
+// URLs in AppleScript come exclusively from this closed set. The Claude
+// /new route permits reading an existing dialog, never a page reload.
+enum UsageSite {
+    case claude, grok
+    var urls: [String] {
+        switch self {
+        case .claude: return ["https://claude.ai/settings/usage", "https://claude.ai/new#settings/usage"]
+        case .grok: return ["https://grok.com/dashboard/usage"]
+        }
+    }
 }
-func areas() throws -> [AXUIElement] {
+func permitted(_ n: AXUIElement, site: UsageSite = .claude) -> Bool {
+    guard let url = attr(n, "AXURL") as? URL else { return false }
+    return site.urls.contains(url.absoluteString) || (site == .claude && url.absoluteString == "https://claude.ai/new")
+}
+func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
     try check(AXIsProcessTrusted())
     let app = try only(NSRunningApplication.runningApplications(withBundleIdentifier:"com.google.Chrome"))
     let root = AXUIElementCreateApplication(app.processIdentifier)
@@ -48,7 +58,7 @@ func areas() throws -> [AXUIElement] {
         guard let n = todo.popLast() else { return matches }
         switch role(n) {
         case "AXWebArea":
-            if permitted(n) { matches.append(n) }
+            if permitted(n,site:site) { matches.append(n) }
         case "AXWindow", "AXGroup", "AXSplitGroup", "AXScrollArea", "AXTabGroup":
             todo.append(contentsOf: try children(n))
         default: break
@@ -182,6 +192,103 @@ struct View {
     }
 }
 
+// The expected account is a local comparison only. Accept one string field,
+// rejecting duplicate JSON keys before Foundation can collapse them.
+func grokAccount(_ data: Data) throws -> String {
+    guard data.count <= 2048, let raw = String(data:data,encoding:.utf8),
+          raw.range(of:#"\A\s*\{\s*"account"\s*:\s*"(?:[^"\\]|\\.)*"\s*\}\s*\z"#,options:.regularExpression) != nil,
+          let label = try JSONDecoder().decode([String:String].self, from:data)["account"],
+          (1...128).contains(label.utf8.count),
+          label.rangeOfCharacter(from:.controlCharacters) == nil,
+          label.split(whereSeparator: { $0.isWhitespace }).joined(separator:" ") == label
+    else { throw PanelError.unavailable }
+    return label
+}
+
+func readGrokAccount() throws -> String {
+    var data = Data()
+    while data.count <= 2048 {
+        let bytes = FileHandle.standardInput.readData(ofLength:2049 - data.count)
+        if bytes.isEmpty { break }
+        data.append(bytes)
+    }
+    return try grokAccount(data)
+}
+
+private enum GrokScope { case document, page, navigation, weekly }
+
+// Only read button names in navigation, then meter values and reset text
+// inside the named weekly region. Do not inspect inputs or API credit tables.
+func grokRows<Element>(
+    _ area: Element, account: String,
+    field: (Element, String) -> String?, descend: (Element) throws -> [Element]
+) throws -> (panel: Element, rows: [[String]]) {
+    let label = "Weekly included usage"
+    func hasName(_ node: Element, _ wanted: String) -> Bool {
+        field(node,"AXDescription") == wanted || field(node,"AXTitle") == wanted
+    }
+    var accounts = 0, panels = [Element](), bars = [Element](), resets = [String]()
+    var pending = [(area, GrokScope.document)]
+    var budget = 1800
+    while let (node, scope) = pending.popLast() {
+        budget -= 1
+        try check(budget >= 0)
+        let role = try field(node,"AXRole").unwrap()
+        // The only web area we traverse is the selected top-level document.
+        try check((role == "AXWebArea") == (scope == .document))
+        let kind = role == "AXGroup" ? field(node,"AXSubrole") ?? role : role
+        var next = scope
+        switch kind {
+        case "AXApplicationDialog", "AXApplicationAlertDialog", "AXDialog", "AXSheet":
+            throw PanelError.unavailable
+        case "AXLandmarkNavigation":
+            try check(scope == .page)
+            next = .navigation
+        case "AXLandmarkRegion":
+            try check(scope != .weekly)
+            if hasName(node,label) {
+                try check(scope == .page)
+                panels.append(node)
+                next = .weekly
+            }
+        case "AXButton", "AXPopUpButton":
+            if scope == .navigation && hasName(node,account) { accounts += 1 }
+            continue
+        case "AXLevelIndicator", "AXProgressIndicator":
+            if scope == .weekly { bars.append(node) }
+            continue
+        case "AXStaticText":
+            if scope == .weekly, let line = field(node,"AXValue"), line.hasPrefix("Resets") {
+                resets.append(line)
+            }
+            continue
+        case "AXWebArea":
+            next = .page
+        case "AXLandmarkForm", "AXTextField", "AXTextArea", "AXTable":
+            try check(scope != .weekly)
+            continue
+        default:
+            guard ["AXGroup","AXScrollArea","AXList","AXSplitGroup"].contains(role)
+                || ["AXLandmarkMain","AXLandmarkBanner"].contains(kind) else { continue }
+        }
+        let items = try descend(node)
+        try check(items.count <= 512 && items.count + pending.count <= budget)
+        pending.append(contentsOf:items.map { ($0,next) })
+    }
+    try check(accounts == 1)
+    let bar = try only(bars), panel = try only(panels), reset = try only(resets)
+    // Chrome reports a zero numeric range on a text-valued meter. Require
+    // both strings to match. Never derive capacity from min/max alone.
+    guard field(bar,"AXRole") == "AXLevelIndicator", field(bar,"AXSubrole") == "AXMeter",
+          hasName(bar,label), let used = field(bar,"AXValue"),
+          used == field(bar,"AXValueDescription"),
+          used.range(of:#"\A(?:0|[1-9][0-9]?|100)% used\z"#,options:.regularExpression) != nil,
+          reset.range(of:#"\AResets (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4} \(UTC\)\z"#,options:.regularExpression) != nil
+    else { throw PanelError.unavailable }
+    // dashboard.normalize validates the UTC calendar date and seven-day horizon.
+    return (panel,[["weekly",used,reset]])
+}
+
 // A tab ID is stable across reordering. Never target the front window, send
 // a keyboard shortcut or reload an arbitrary /new or /chat document. The
 // URL predicate travels with the reload command as well as the preflight.
@@ -190,16 +297,18 @@ struct UsageTab: Equatable {
     let tab: Int32
     let url: String
     let loading: Bool
+    let site: UsageSite
 
-    init(window: String, tab: String, url: String, loading: Bool) throws {
+    init(window: String, tab: String, url: String, loading: Bool, site: UsageSite = .claude) throws {
         guard let w = Int32(window), w > 0, String(w) == window,
               let t = Int32(tab), t > 0, String(t) == tab,
-              url == "https://claude.ai/settings/usage" || url == "https://claude.ai/new#settings/usage"
+              site.urls.contains(url)
         else { throw PanelError.unavailable }
         self.window = w
         self.tab = t
         self.url = url
         self.loading = loading
+        self.site = site
     }
 
     func matches(_ next: UsageTab) -> Bool {
@@ -215,7 +324,7 @@ struct UsageTab: Equatable {
                 considering case, diacriticals, hyphens, punctuation and white space
                     set w to window id \(window)
                     if mode of w is not "normal" or not visible of w or minimized of w then return false
-                    \(dedicated ? "if (count of tabs of w) is not 1 then return false" : "")
+                    \(dedicated || site == .grok ? "if (count of tabs of w) is not 1 then return false" : "")
                     if (id of active tab of w as text) is not "\(tab)" then return false
                     reload (first tab of window id \(window) whose id is "\(tab)" and URL is "\(url)" and loading is false)
                     return true
@@ -246,59 +355,64 @@ struct UsageTab: Equatable {
     }
 }
 
-let findUsageTab = """
-tell application id "com.google.Chrome"
-    if not running then return {}
-    with timeout of 2 seconds
-        if (count of windows) > 32 then return {}
-        set found to {}
-        considering case, diacriticals, hyphens, punctuation and white space
-            repeat with w in windows
-                if mode of w is "normal" then
-                    set t to active tab of w
-                    set address to URL of t
-                    if address is "https://claude.ai/settings/usage" or address is "https://claude.ai/new#settings/usage" then
-                        if not visible of w or minimized of w then return {}
-                        if (count of found) is not 0 then return {}
-                        set found to {(id of w as text), (id of t as text), address, loading of t, (count of tabs of w)}
-                    end if
-                end if
-            end repeat
-        end considering
-        if (count of found) is 0 then return {"absent"}
-        return found
-    end timeout
-end tell
-"""
+extension UsageSite {
+    var findUsageTab: String { """
+        tell application id "com.google.Chrome"
+            if not running then return {}
+            with timeout of 2 seconds
+                if (count of windows) > 32 then return {}
+                set found to {}
+                considering case, diacriticals, hyphens, punctuation and white space
+                    repeat with w in windows
+                        if mode of w is "normal" then
+                            set t to active tab of w
+                            set address to URL of t
+                            if \(urls.map { "address is \"\($0)\"" }.joined(separator:" or ")) then
+                                if not visible of w or minimized of w then return {}
+                                if (count of found) is not 0 then return {}
+                                set found to {(id of w as text), (id of t as text), address, loading of t, (count of tabs of w)}
+                            end if
+                        end if
+                    end repeat
+                end considering
+                if (count of found) is 0 then return {"absent"}
+                return found
+            end timeout
+        end tell
+        """ }
 
-// Only --open --reload can request this, after a successful empty lookup.
-// Navigate the one blank tab returned by Chrome, never a user's front tab.
-let createUsageWindow = """
-tell application id "com.google.Chrome"
-    if not running then return {}
-    with timeout of 3 seconds
-        considering case, diacriticals, hyphens, punctuation and white space
-            if (count of windows) >= 32 then return {}
-            set existing to id of every window
-            set w to make new window with properties {mode:"normal"}
-            if (id of w) is in existing then return {}
-            if mode of w is not "normal" or (count of tabs of w) is not 1 then return {}
-            set t to active tab of w
-            if URL of t is not in {"chrome://newtab/", "chrome://new-tab-page/", "about:blank", ""} then return {}
-            set newID to id of t
-            set URL of tab id newID of w to "https://claude.ai/settings/usage"
-            return {(id of w as text), (newID as text)}
-        end considering
-    end timeout
-end tell
-"""
+    // Only --open --reload can request this, after a successful empty lookup.
+    // Navigate the one blank tab returned by Chrome, never a user's front tab.
+    var createUsageWindow: String { """
+        tell application id "com.google.Chrome"
+            if not running then return {}
+            with timeout of 3 seconds
+                considering case, diacriticals, hyphens, punctuation and white space
+                    if (count of windows) >= 32 then return {}
+                    set existing to id of every window
+                    set w to make new window with properties {mode:"normal"}
+                    if (id of w) is in existing then return {}
+                    if mode of w is not "normal" or (count of tabs of w) is not 1 then return {}
+                    set t to active tab of w
+                    if URL of t is not in {"chrome://newtab/", "chrome://new-tab-page/", "about:blank", ""} then return {}
+                    set newID to id of t
+                    set URL of tab id newID of w to "\(urls[0])"
+                    return {(id of w as text), (newID as text)}
+                end considering
+            end timeout
+        end tell
+        """ }
+}
 
 struct ChromeUsage {
     let app: NSRunningApplication
-    let dedicated: Bool
+    let site: UsageSite
+    let allowOpen: Bool
+    var dedicated: Bool { allowOpen || site == .grok }
 
-    init(dedicated: Bool = false) throws {
-        self.dedicated = dedicated
+    init(site: UsageSite, allowOpen: Bool) throws {
+        self.site = site
+        self.allowOpen = allowOpen
         try check(AXIsProcessTrusted())
         app = try only(NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome"))
         let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
@@ -316,37 +430,32 @@ struct ChromeUsage {
     }
 
     func lookup() throws -> UsageTab? {
-        let result = try execute(findUsageTab)
+        let result = try execute(site.findUsageTab)
         if result.numberOfItems == 1, result.atIndex(1)?.stringValue == "absent" { return nil }
         guard result.numberOfItems == 5, let window = result.atIndex(1)?.stringValue,
               let tab = result.atIndex(2)?.stringValue, let url = result.atIndex(3)?.stringValue,
               let loading = result.atIndex(4)?.booleanValue else { throw PanelError.unavailable }
         try check(!dedicated || result.atIndex(5)?.int32Value == 1)
-        return try UsageTab(window:window, tab:tab, url:url, loading:loading)
+        return try UsageTab(window:window, tab:tab, url:url, loading:loading, site:site)
     }
 
     func selected() throws -> UsageTab { try lookup().unwrap() }
 
-    func openMissing() throws -> View {
-        try check(dedicated)
-        try check(try !areas().contains {
+    func openMissing() throws -> UsageTab {
+        try check(allowOpen)
+        try check(try !areas(site).contains {
             guard let url = attr($0,"AXURL") as? URL else { return false }
-            return pages.prefix(2).contains(url.absoluteString)
+            return site.urls.contains(url.absoluteString)
         })
         try check(try lookup() == nil)
-        let created = try execute(createUsageWindow)
+        let created = try execute(site.createUsageWindow)
         guard created.numberOfItems == 2, let window = created.atIndex(1)?.stringValue,
               let tab = created.atIndex(2)?.stringValue else { throw PanelError.unavailable }
-        let target = try UsageTab(window:window,tab:tab,url:pages[0],loading:true)
-        // The first navigation is fresh. Chrome may normalize /settings/usage
-        // to /new#settings/usage. Both IDs must survive that navigation.
-        return try opened(target:target, lookup:lookup, read:{ try? View(at:$0) }, pause:{
-            RunLoop.current.run(until:Date(timeIntervalSinceNow:0.3))
-        })
+        return try UsageTab(window:window,tab:tab,url:site.urls[0],loading:true,site:site)
     }
 
     func bringForward(_ tab: UsageTab) throws {
-        try check(dedicated && !tab.loading)
+        try check(allowOpen && !tab.loading && tab.site == site)
         try check(try selected() == tab)
         if !app.isActive {
             try check(app.activate(options:[]))
@@ -359,7 +468,9 @@ struct ChromeUsage {
             RunLoop.current.run(until:Date(timeIntervalSinceNow:0.25))
             try check(app.isActive)
             try check(try selected() == tab)
-            if (try? usage(at:tab.url)) != nil { return }
+            if site == .grok {
+                if try areas(.grok).count == 1 { return }
+            } else if (try? usage(at:tab.url)) != nil { return }
         }
         throw PanelError.unavailable
     }
@@ -372,7 +483,7 @@ func opened<Reading>(
     for _ in 0..<40 {
         pause()
         guard let current = try lookup() else { continue }
-        try check(current.window == target.window && current.tab == target.tab)
+        try check(current.window == target.window && current.tab == target.tab && current.site == target.site)
         if !current.loading, let result = read(current.url) {
             try check(try lookup() == current)
             return result
@@ -383,7 +494,7 @@ func opened<Reading>(
 
 // Old controls can remain readable for a short time after reload. Reopening
 // a dialog in the old document is insufficient evidence of a page refresh.
-struct RenderedUsage<Element: Equatable> {
+struct RenderedUsage<Element: Equatable>: Equatable {
     let area: Element
     let panel: Element
 
@@ -416,8 +527,40 @@ func refreshed<Element: Equatable, Reading>(
     throw PanelError.unavailable
 }
 
-func reloadUsage(focusIfNeeded: Bool = false) throws -> View {
-    let chrome = try ChromeUsage(dedicated:focusIfNeeded)
+// A fresh document can still be hydrating. Require two complete matching
+// Grok readings from the same document, region, account and browser tab.
+func confirmedGrok<Element: Equatable>(
+    tab: UsageTab, first: (RenderedUsage<Element>, Data),
+    selected: () throws -> UsageTab, read: () throws -> (RenderedUsage<Element>, Data),
+    pause: () -> Void
+) throws -> Data {
+    try check(tab.site == .grok && !tab.loading)
+    try check(try selected() == tab)
+    pause()
+    try check(try selected() == tab)
+    let second = try read()
+    try check(try selected() == tab)
+    try check(first.0 == second.0 && first.1 == second.1)
+    return first.1
+}
+
+typealias Render = RenderedUsage<AXUIElement>
+private func grokReading(_ account: String) throws -> (Render, Data) {
+    let area = try only(areas(.grok))
+    try check(permitted(area,site:.grok))
+    let view = try grokRows(area, account:account,
+        field:{ attr($0,$1) as? String }, descend:{ node in
+            try check(attr(node,"AXBusy") as? Bool != true)
+            return try children(node)
+        })
+    try check(permitted(area,site:.grok))
+    try check(try only(areas(.grok)) == area)
+    return (Render(area:area,panel:view.panel),try JSONSerialization.data(withJSONObject:view.rows))
+}
+
+func reloadUsage(focusIfNeeded: Bool = false, grok: String? = nil) throws -> Data {
+    let site: UsageSite = grok == nil ? .claude : .grok
+    let chrome = try ChromeUsage(site:site,allowOpen:focusIfNeeded)
     var restore: NSRunningApplication?
     defer {
         // Respect a user switching apps while the refresh is in progress.
@@ -434,37 +577,59 @@ func reloadUsage(focusIfNeeded: Bool = false) throws -> View {
         let prior = try NSWorkspace.shared.frontmostApplication.unwrap()
         if prior.processIdentifier != chrome.app.processIdentifier { restore = prior }
     }
-    let found = try chrome.lookup()
-    if focusIfNeeded, found == nil {
-        try rememberApp()
-        return try chrome.openMissing()
+    func capture(_ url: String) throws -> (Render,Data) {
+        try check(site.urls.contains(url))
+        if let grok { return try grokReading(grok) }
+        let view = try View(at:url)
+        return (Render(area:view.area,panel:view.panel),try JSONSerialization.data(withJSONObject:view.payload()))
     }
-    let target = try found.unwrap()
-    try check(!target.loading)
-    if focusIfNeeded, try !areas().contains(where: {
-        (attr($0,"AXURL") as? URL)?.absoluteString == target.url
-    }) {
+    let target: UsageTab
+    let first: (Render,Data)
+    if let found = try chrome.lookup() {
+        target = found
+        try check(!target.loading)
+        if focusIfNeeded, try !areas(site).contains(where: {
+            (attr($0,"AXURL") as? URL)?.absoluteString == target.url
+        }) {
+            try rememberApp()
+            try chrome.bringForward(target)
+        }
+        let end = ProcessInfo.processInfo.systemUptime + 16
+        first = try refreshed(selected:{
+            let selected = try chrome.selected()
+            try check(target.matches(selected))
+            return selected
+        }, prior:{ url in
+            if let grok { return try grokReading(grok).0 }
+            let old = try usage(at:url)
+            return Render(area:old.area,panel:old.panel)
+        }, reload:{ tab in
+            try chrome.execute(tab.reloadScript(dedicated:chrome.dedicated)).booleanValue
+        }, read:{ url in
+            guard let sample = try? capture(url) else { return nil }
+            return (sample.0,sample)
+        }, pause:{
+            guard ProcessInfo.processInfo.systemUptime < end else { return false }
+            Thread.sleep(forTimeInterval:0.25)
+            return true
+        })
+    } else {
+        try check(focusIfNeeded)
         try rememberApp()
-        try chrome.bringForward(target)
+        target = try chrome.openMissing()
+        // The new tab navigated from a blank document. Claude may normalize
+        // its URL. Both tab and window IDs must survive the first navigation.
+        first = try opened(target:target,lookup:chrome.lookup,read:{ try? capture($0) },pause:{
+            RunLoop.current.run(until:Date(timeIntervalSinceNow:0.3))
+        })
     }
-    let end = ProcessInfo.processInfo.systemUptime + 16
-    return try refreshed(selected:{
-        let selected = try chrome.selected()
-        try check(target.matches(selected))
-        return selected
-    }, prior:{ url in
-        let old = try usage(at:url)
-        return RenderedUsage(area:old.area, panel:old.panel)
-    }, reload:{ tab in
-        try chrome.execute(tab.reloadScript(dedicated:focusIfNeeded)).booleanValue
-    }, read:{ url in
-        guard let view = try? View(at:url) else { return nil }
-        return (RenderedUsage(area:view.area, panel:view.panel),view)
-    }, pause:{
-        guard ProcessInfo.processInfo.systemUptime < end else { return false }
-        Thread.sleep(forTimeInterval:0.25)
-        return true
-    })
+    if site == .grok {
+        let tab = try chrome.selected()
+        try check(target.matches(tab))
+        return try confirmedGrok(tab:tab,first:first,selected:chrome.selected,
+            read:{ try capture(tab.url) }, pause:{ Thread.sleep(forTimeInterval:0.35) })
+    }
+    return first.1
 }
 
 func openUsage() throws {
@@ -544,13 +709,15 @@ func parentArea(_ n: AXUIElement) throws -> AXUIElement {
 }
 
 enum PanelAction: Equatable {
-    case read, open, reload, focusAndReload, redeemFree(deadline: Int, remaining: Int)
+    case read, open, reload, focusAndReload, grok(open: Bool), redeemFree(deadline: Int, remaining: Int)
 
     init(_ arguments: [String]) throws {
         if arguments.isEmpty { self = .read }
         else if arguments == ["--open"] { self = .open }
         else if arguments == ["--reload"] { self = .reload }
         else if arguments == ["--open","--reload"] { self = .focusAndReload }
+        else if arguments == ["--grok","--reload"] { self = .grok(open:false) }
+        else if arguments == ["--grok","--open","--reload"] { self = .grok(open:true) }
         else if arguments.count == 3, arguments[0] == "--redeem-free",
                 let deadline = Int(arguments[1]), let remaining = Int(arguments[2]) {
             self = .redeemFree(deadline:deadline, remaining:remaining)
@@ -570,11 +737,14 @@ do {
         let view = try View()
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:view.payload()))
     case .reload, .focusAndReload:
-        let view = try reloadUsage(focusIfNeeded:action == .focusAndReload)
-        FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:view.payload()))
+        FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:action == .focusAndReload))
+    case let .grok(open):
+        let account = try readGrokAccount()
+        FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:open,grok:account))
     }
 } catch {
-    FileHandle.standardError.write(Data("No unique Claude Usage panel.\n".utf8))
+    let site = CommandLine.arguments.dropFirst().first == "--grok" ? "Grok" : "Claude"
+    FileHandle.standardError.write(Data("No unique \(site) Usage panel.\n".utf8))
     exit(1)
 }
 #endif

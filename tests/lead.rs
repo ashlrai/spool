@@ -1350,6 +1350,20 @@ fn leader_can_explain_shared_computers_without_exposing_destinations_or_host_ali
         "",
         0,
     );
+    f.cli(
+        &[
+            "team",
+            "send",
+            "--from",
+            "operator",
+            "--to",
+            "qa",
+            "--id",
+            "private-outbox-id",
+        ],
+        r#"{"text":"PRIVATE_OUTBOX_BODY"}"#,
+        0,
+    );
     f.cli(LEAD, TURN, 0);
     let request = f.read("primary.input");
     let fleet: Value =
@@ -1364,8 +1378,18 @@ fn leader_can_explain_shared_computers_without_exposing_destinations_or_host_ali
     );
     assert_eq!(context["routes"][0]["channel"], "slack");
     assert_eq!(context["routes"][0]["state"], "configured");
+    assert_eq!(context["routes"][0]["awaiting_review"], 1);
+    assert_eq!(context["awaiting_review"], 1);
+    assert_eq!(context["unconfirmed_deliveries"], 0);
     let raw = context.to_string();
-    for token in ["node.invalid", "T0000000000", "C1111111111", "cpu_threads"] {
+    for token in [
+        "node.invalid",
+        "T0000000000",
+        "C1111111111",
+        "cpu_threads",
+        "PRIVATE_OUTBOX_BODY",
+        "private-outbox-id",
+    ] {
         assert!(!raw.contains(token));
     }
     f.cli(

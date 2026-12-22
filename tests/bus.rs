@@ -241,6 +241,7 @@ fn relay_keeps_provenance_once_without_acknowledging_or_dispatching_the_source()
     let mut second = route();
     second["target"] = json!("C1111111111");
     s.input("bus bind --agent qa", second, true);
+    assert_eq!(s.ok("bus status")["outbox"], json!([]));
     s.deny(&format!("bus preview --id {id}"));
     s.deny(&format!(
         "bus claim --id {id} --expect {}",
@@ -657,6 +658,7 @@ fn a_thread_answer_requires_an_inbound_receipt_separate_approval_and_exact_readb
         true,
     );
     s.deny("bus preview --id answer-local");
+    assert_eq!(s.ok("bus status")["outbox"], json!([]));
 
     msg["thread"] = json!(root_ts);
     msg["external_id"] = json!(format!("{}.000002", root_info["submitted"]));
@@ -667,6 +669,14 @@ fn a_thread_answer_requires_an_inbound_receipt_separate_approval_and_exact_readb
         inbound["id"].as_str().unwrap()
     );
     s.input(&send, json!({"text":"PRIVATE_RESPONSE"}), true);
+    let status = s.ok("bus status");
+    assert_eq!(status["routes"][0]["awaiting_review"], 1);
+    assert_eq!(
+        status["outbox"],
+        json!([{"id":"answer","agent":"room","transport":"slack",
+        "at":status["outbox"][0]["at"],"state":"awaiting_review","thread_root":"root"}])
+    );
+    assert!(status["outbox"][0]["at"].is_u64());
     let preview = s.ok("bus preview --id answer");
     assert_eq!(preview["thread"], root_ts);
     assert_eq!(preview["thread_root"], "root");
@@ -680,6 +690,9 @@ fn a_thread_answer_requires_an_inbound_receipt_separate_approval_and_exact_readb
     );
     assert_eq!(s.ok(&format!("bus claim {args}")), preview);
     let pending = s.ok("bus pending --id answer");
+    let submitted = s.ok("bus status");
+    assert_eq!(submitted["routes"][0]["awaiting_review"], 0);
+    assert_eq!(submitted["outbox"], json!([]));
     assert_eq!(pending["thread"], root_ts);
     msg["external_id"] = json!(format!("{}.000003", pending["submitted"]));
     msg["text"] = json!("PRIVATE_RESPONSE");
@@ -711,4 +724,47 @@ fn a_thread_answer_requires_an_inbound_receipt_separate_approval_and_exact_readb
     s.deny("bus thread --id answer");
     s.input(&format!("bus receive {args}"), msg, false);
     assert_eq!(s.ok("team inbox --agent operator")["total"], 2);
+}
+
+#[test]
+fn the_outbox_recomputes_reviewable_drafts_on_each_load_without_claims() {
+    let s = Workspace::new();
+    let paired = json!({"transport":"grok-bot","workspace":"shared","target":"agent"});
+    s.input("bus bind --agent assistant", paired, true);
+    for (agent, id) in [
+        ("assistant", "other"),
+        ("room", "first"),
+        ("room", "second"),
+    ] {
+        s.input(
+            &format!("team send --from operator --to {agent} --id {id}"),
+            json!({"text":"PRIVATE_MESSAGE"}),
+            true,
+        );
+    }
+    let first = s.ok("bus status");
+    assert_eq!(first["outbox"].as_array().unwrap().len(), 3);
+    assert_eq!(first["routes"][0]["awaiting_review"], 1);
+    assert_eq!(first["routes"][1]["awaiting_review"], 2);
+    assert_eq!(first["outbox"], s.ok("bus status")["outbox"]);
+    assert!(!first["outbox"].to_string().contains("expect"));
+    let rev = s.ok("team status")["revision"].clone();
+    s.ok(&format!("team sharing local --revision {rev}"));
+    let hidden = s.ok("bus status");
+    assert_eq!(hidden["outbox"], json!([]));
+    assert!(
+        hidden["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["awaiting_review"] == 0)
+    );
+    let rev = s.ok("team status")["revision"].clone();
+    s.ok(&format!("team sharing all --revision {rev}"));
+    s.ok("team ack --agent room --id first");
+    let state = s.ok("bus status");
+    assert_eq!(state["outbox"].as_array().unwrap().len(), 2);
+    assert_eq!(state["routes"][1]["awaiting_review"], 1);
+    assert_eq!(state["deliveries"], json!([]));
+    assert!(!s.0.path().join(".spool/capacity.json").exists());
 }

@@ -490,6 +490,36 @@ fn compute_rejects_impossible_uncapped_and_unfresh_machine_samples() {
 }
 
 #[test]
+fn local_is_reserved_for_the_coordinator_before_peer_setup_or_inventory() {
+    let mut p = Pool::new();
+    for alias in ["local", "LOCAL", "LoCaL"] {
+        let reason = "reserved for the coordinator";
+        // Even resolving the nonexistent parent would mask this setup error.
+        p.reject(
+            &[
+                "init",
+                "missing/kit",
+                "--model",
+                "writer",
+                "--peer",
+                &format!("{alias}@8000=reader"),
+            ],
+            reason,
+        );
+        assert!(!p.root().join("missing").exists());
+        p.config["resources"]["remote"]["host"] = json!(alias);
+        p.save();
+        p.reject(&["access", "--fleet"], reason);
+        assert!(!p.state().exists());
+    }
+    p.config["resources"]["remote"]["host"] = json!("local-2");
+    p.save();
+    let inventory = p.ok(&["access", "--fleet"]);
+    assert!(inventory["machines"]["local"].is_object());
+    assert!(inventory["machines"]["local-2"].is_object());
+}
+
+#[test]
 fn only_enabled_peers_are_selectable_and_fleet_stays_bounded() {
     let mut p = Pool::new();
     for command in [
@@ -1035,12 +1065,9 @@ fn topology_is_an_offline_scoped_projection_not_an_authorization() {
     assert!(node(&invalid, "tool:local:codex").is_null());
 }
 
-#[test]
-fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
-    let p = Pool::new();
-    let path = p.cache("access", "local");
-    let mut data = json!({
-        "version":1,"observed_at":p.now,"platform":"linux",
+fn sign_ins(at: u64) -> Value {
+    json!({
+        "version":1,"observed_at":at,"platform":"linux",
         "providers":{
             "devin":{"state":"signed_in","evidence":"status"},
             "claude":{"state":"signed_out","evidence":"status"},
@@ -1049,7 +1076,53 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
             "gemini":{"state":"unknown","evidence":"unsupported"},
             "agy":{"state":"unknown","evidence":"unsupported"}
         }
-    });
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_peer_sign_in_scan_stays_failed_until_a_current_replacement() {
+    let p = Pool::new();
+    let data = sign_ins(p.now);
+    write(&p.cache("access", "local"), data.to_string());
+    p.stub("ssh", &data);
+    let refresh = ["access", "--host", PEER, "--refresh"];
+    assert_eq!(p.ok(&refresh)["machines"][PEER]["fresh"], true);
+    for bad in [json!({"unexpected":"output"}), sign_ins(p.now - 1)] {
+        p.stub("ssh", &bad);
+        let failure = p.ok(&refresh);
+        let cached = p.ok(&["access", "--fleet"]);
+        for result in [&failure, &cached] {
+            let peer = &result["machines"][PEER];
+            assert_eq!(peer["scan_failed"], true);
+            assert_eq!(peer["fresh"], false);
+            assert_eq!(peer["observed_at"], p.now);
+            assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
+        }
+        assert_eq!(cached["machines"]["local"]["fresh"], true);
+    }
+    let mut valid = data;
+    valid["providers"]["devin"]["state"] = json!("signed_out");
+    p.stub("ssh", &valid);
+    assert_eq!(p.ok(&refresh)["machines"][PEER]["fresh"], true);
+    let after = p.ok(&["access", "--fleet"]);
+    let peer = &after["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert_eq!(peer["fresh"], true);
+    assert_eq!(peer["providers"]["devin"]["state"], "signed_out");
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 4);
+    // Match the executable order exercised by the SSH worker fixture.
+    assert!(calls.lines().all(|line| line.contains(
+        r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin"; exec python3 -I -S -"#
+    )));
+}
+
+#[test]
+fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let mut data = sign_ins(p.now);
     let before = p.ok(&["access", "--fleet"]);
     assert_eq!(before["machines"]["local"]["fresh"], false);
     assert_eq!(

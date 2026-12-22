@@ -8,6 +8,7 @@ import { Brand, brandKey, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty, workerName } from './model'
 import { bytes } from './Storage'
 import { DeviceEditor } from './DeviceEditor'
+import { SlackReview, type OpenReview } from './SlackReview'
 import type { ComputeSample } from './Compute'
 import { Dot, Empty, IconButton, Spin } from './ui'
 import type { App } from './useSpool'
@@ -19,7 +20,8 @@ export type BusReport={
   version:1; enabled:boolean; share_all:boolean; pool_sha256:string; as_of:number; head:number; oldest:number
   events:{seq:number; at:number; kind:string; from?:string; to?:string; id?:string}[]
   agents:{id:string; provider:string; channel:string; role:string; parent?:string; worker?:string; pending:number}[]
-  routes:{agent:string; transport:string; state:string; checked_at?:number}[]
+  routes:{agent:string; transport:string; state:string; checked_at?:number; awaiting_review?:number}[]
+  outbox?:{id:string; agent:string; transport:string; state:'awaiting_review'; at:number; thread_root?:string}[]
   devices:Device[]
   mailbox?:{messages:number; limit:number; remaining:number}
   deliveries:{id:string; agent:string; transport:string; state:string; at:number; replies?:number; thread_root?:string; more?:boolean; checked_at?:number}[]
@@ -37,6 +39,7 @@ type Kind={label:string; icon:LucideIcon; tone:string; detail?:string}
 
 const kinds=new Map<string,Kind>([
   ['queued',{label:'Queued',icon:Inbox,tone:'dim',detail:'Waiting in the local mailbox.'}],
+  ['awaiting_review',{label:'Awaiting review',icon:Mail,tone:'blue',detail:'Local draft. Nothing has been sent to this service.'}],
   ['submitted',{label:'Submitted',icon:Send,tone:'warn',detail:'Released to the bridge. Service acceptance is unconfirmed and retry is held.'}],
   ['delivered',{label:'Delivered',icon:Check,tone:'teal',detail:'A matching service receipt was verified. The recipient may not have read it.'}],
   ['acknowledged',{label:'Acknowledged',icon:CheckCheck,tone:'good',detail:'The named recipient acknowledged the message locally.'}],
@@ -115,12 +118,13 @@ function EventRow({event,people,delivery}:{event:Entry; people:People; delivery?
   </div>
 }
 
-type CheckResult={state:string; matched?:number; imported?:number; more?:boolean}
+type CheckResult={state:string; matched?:number; imported?:number; more?:boolean; id?:string}
 type PageCheck={at:number; matched:number; imported:number; more:boolean}
-type ReplyState={last?:PageCheck; error?:string}
+type ReplyState={last?:PageCheck; error?:string; held?:string}
 type ReplyControls={
   shared:boolean; stale:boolean; now:number; active:string; results:Map<string,ReplyState>
-  read:(id:string)=>void; openInbox:(row:Receipt)=>void
+  read:(id:string)=>void; openInbox:(row:Receipt)=>void; review:(row:Receipt)=>void
+  attempt:(root:Receipt,id:string)=>Receipt|undefined
 }
 const slackThread=(d:Receipt)=>d.transport==='slack'&&d.thread_root==null&&(d.state==='delivered'||d.state==='acknowledged')
 function failureMessage(code:string){
@@ -133,6 +137,7 @@ function failureMessage(code:string){
     case 'unknown_sender':return 'Slack could not confirm access to the pinned destination.'
     case 'invalid_receipt':return 'The response could not be verified. Some replies may be missing.'
     case 'page_changed':return 'Another reader updated this thread. Refresh Network to see the latest replies.'
+    case 'reconcile_required':return 'A reply may match an earlier submission. Verify that receipt before checking the thread again.'
     case 'mailbox_full':return 'This page would exceed the local mailbox limit. No part of the page was imported.'
     case 'pool_changed':case 'local_hold':return 'Refresh the network and confirm sharing and delivery are still active.'
     case 'busy':return 'Another reply check is in progress.'
@@ -146,6 +151,8 @@ function SlackReplies({row,controls:c}:{row:Receipt;controls:ReplyControls}){
   const loading=c.active===row.id
   const next=last?.more??row.more??false
   const at=last?.at??row.checked_at
+  const attempt=result?.held?c.attempt(row,result.held):undefined
+  const recovered=attempt?.state==='delivered'||attempt?.state==='acknowledged'
   return <div className="bsReplies">
     <div className="bsLine">
       <span>{row.replies==null?'Local replies unknown':formatNum(row.replies)+' local '+(row.replies===1?'reply':'replies')}</span>
@@ -162,22 +169,33 @@ function SlackReplies({row,controls:c}:{row:Receipt;controls:ReplyControls}){
       {last?<>{last.imported} new · {last.matched} matched · </>:'Last checked '}<time title={absolute(at)}>{elapsed(at,c.now)}</time>
       {next&&<b className="warn"> · More replies available</b>}
     </p>}
-    {c.shared&&result?.error&&!loading&&<p role="alert" className="caption warn">{result.error}</p>}
+    {c.shared&&result?.error&&!loading&&(recovered?
+      <p role="status" className="caption good">Receipt verified. Check replies to continue.</p>:
+      <p role="alert" className="caption warn">{result.error}</p>)}
+    {c.shared&&attempt?.state==='submitted'&&!loading&&<button className="btn" disabled={c.stale||!!c.active}
+      onClick={()=>c.review(attempt)}>Review held receipt</button>}
   </div>
 }
 
-function Delivery({row,people,controls}:{row:Receipt; people:People; controls:ReplyControls}){
+function Delivery({row,people,controls,saved}:{row:Receipt; people:People; controls:ReplyControls; saved:boolean}){
   const kind=kinds.get(row.state)
   const agent=people.agents.has(row.agent)?name(row.agent):'unknown member'
-  return <div className="bsDelivery" role="group" aria-label={'Delivery for '+agent+' · '+absolute(row.at)}>
+  return <div className="bsDelivery" role="group" aria-current={saved||undefined}
+    aria-label={(saved?'Your saved reply · ':'')+'Delivery for '+agent+' · '+absolute(row.at)}>
     <div className="bsMain">
+      {saved&&<strong className="bsSaved">Your saved reply</strong>}
       <span className={'status '+(kind?.tone??'dim')}><Dot tone={kind?.tone??'dim'}/>{kind?.label??'Unknown'}</span>
       <Transport id={row.transport}/><span className="push"/><time title={absolute(row.at)}>{time(row.at)}</time>
     </div>
     <Person id={row.agent} people={people}/>
     <p className="caption">{kind?.detail}</p>
     {slackThread(row)&&<SlackReplies row={row} controls={controls}/>}
-    {row.transport==='slack'&&row.thread_root!=null&&
+    {row.transport==='slack'&&controls.shared&&['awaiting_review','submitted'].includes(row.state)&&
+      <button className="btn" disabled={controls.stale||!!controls.active} onClick={()=>controls.review(row)}
+        title="Open the private message and check the connected Slack account. Sends nothing.">
+        <Brand id="slack" size={14}/>{row.state==='submitted'?'Review Slack receipt':'Review Slack draft'}
+      </button>}
+    {row.transport==='slack'&&row.thread_root!=null&&row.state!=='awaiting_review'&&
       <p className="caption">Reply in an existing Slack thread. Check replies on the original delivery.</p>}
   </div>
 }
@@ -276,18 +294,19 @@ function Slice<T>({rows,step,render,empty}:{rows:T[]; step:number; render:(row:T
   </>
 }
 
-type NetworkProps={app:App; openInbox:(target:InboxThread)=>void; initialReceipts?:boolean}
-export function Bus({app,openInbox,initialReceipts}:NetworkProps){
+type NetworkProps={app:App; openInbox:(target:InboxThread)=>void; initialThread?:InboxThread}
+export function Bus({app,openInbox,initialThread}:NetworkProps){
   if(!app.session?.access.trusted)return <Empty title="Inspect a trusted pool" body="Review this factory to inspect its agent network."/>
-  return <NetworkView key={JSON.stringify([app.session.token,app.snapshot?.pool_sha256])} app={app} openInbox={openInbox} initialReceipts={initialReceipts}/>
+  return <NetworkView key={JSON.stringify([app.session.token,app.snapshot?.pool_sha256])} app={app} openInbox={openInbox} initialThread={initialThread}/>
 }
 
-function NetworkView({app,openInbox,initialReceipts=false}:NetworkProps){
+function NetworkView({app,openInbox,initialThread}:NetworkProps){
   const {data,busy,error,load}=useReport<BusReport>(app,{op:'bus'},5000)
   const [paused,setPaused]=useState<BusReport|null>(null)
   const [person,setPerson]=useState('')
   const [kind,setKind]=useState('')
-  const [receipts,setReceipts]=useState(initialReceipts)
+  const [receipts,setReceipts]=useState(!!initialThread)
+  const [review,setReview]=useState<OpenReview|null>(null)
   const [editor,setEditor]=useState<{initial:BusReport; owner?:string}|null>(null)
   const [checks,setChecks]=useState(()=>new Map<string,ReplyState>())
   const [checking,setChecking]=useState('')
@@ -317,7 +336,20 @@ function NetworkView({app,openInbox,initialReceipts=false}:NetworkProps){
   const counts=new Map<string,number>()
   for(const entry of entries)counts.set(entry.kind,(counts.get(entry.kind)??0)+1)
   const events=entries.filter(e=>!kind||kind===e.kind).reverse()
-  const deliveries=report.deliveries.filter(visible).sort((a,b)=>b.at-a.at)
+  const outbox=report.share_all&&data.share_all?report.outbox??[]:[]
+  const drafts=outbox.filter(visible).sort((a,b)=>b.at-a.at)
+  const deliveries=[...drafts,...report.deliveries.filter(visible).sort((a,b)=>b.at-a.at)]
+  // Highlight only the exact local reply. Opening this list never requests a
+  // private preview or a Slack account check, even when several drafts match.
+  const target=initialThread
+  const root=target?.draftId?ledger.get(target.root):undefined
+  const saved=target?.draftId&&target.session===app.session?.token&&target.pool===report.pool_sha256&&
+    report.share_all&&data.share_all&&root&&slackThread(root)&&root.agent===target.agent?
+    deliveries.find(d=>d.id===target.draftId&&d.agent===target.agent&&d.thread_root===target.root&&d.transport==='slack'):undefined
+  if(saved&&deliveries[0]!==saved){
+    deliveries.splice(deliveries.indexOf(saved),1)
+    deliveries.unshift(saved)
+  }
   const routes=report.routes.filter(visible)
   const devices=report.devices.filter(d=>visible(d)||d.shared_by?.includes(selected))
   const delta=Math.max(0,data.head-report.head)
@@ -343,7 +375,8 @@ function NetworkView({app,openInbox,initialReceipts=false}:NetworkProps){
         typeof value.more==='boolean'&&(!value.more||matched>0)){
         result={last:{matched,imported,more:value.more,at:Math.floor(Date.now()/1000)}}
       }else{
-        result={last:value.state==='pool_changed'?undefined:last,error:failureMessage(value.state)}
+        result={last:value.state==='pool_changed'?undefined:last,error:failureMessage(value.state),
+          held:value.state==='reconcile_required'?value.id:undefined}
       }
     }catch{result={last,error:failureMessage('unavailable')}}
     setChecks(prev=>new Map(prev).set(id,result))
@@ -351,7 +384,22 @@ function NetworkView({app,openInbox,initialReceipts=false}:NetworkProps){
     try{await load({op:'bus'})}finally{lock.current=false;setChecking('')}
   }
   const controls:ReplyControls={shared,stale,now:app.now,active:checking,results:checks,read,
+    attempt:(root,id)=>{
+      const d=ledger.get(id)
+      return d?.transport==='slack'&&d.agent===root.agent&&d.thread_root===root.id?d:undefined
+    },
+    review:item=>{
+      if(review||lock.current||stale||!shared||!app.session?.access.trusted||item.transport!=='slack')return
+      const pool=report.pool_sha256
+      const result=app.call<Awaited<OpenReview['result']>>({op:'slackReview',poolSha256:pool,id:item.id})
+        .catch(()=>({state:'unavailable'}))
+      setReview({pool,item,result})
+    },
     openInbox:row=>openInbox({root:row.id,agent:row.agent,pool:report.pool_sha256,session:app.session!.token})}
+  const reviewing=review&&deliveries.find(d=>d.id===review.item.id)
+  const changed=!!review&&(stale||!shared||review.pool!==report.pool_sha256||!reviewing||
+    reviewing.transport!=='slack'||reviewing.agent!==review.item.agent||reviewing.at!==review.item.at||
+    reviewing.state!==review.item.state||reviewing.thread_root!==review.item.thread_root)
   return <section className="bs" aria-label="Agent network">
     <div className="bsHeader">
       <div className="bsHeading">
@@ -400,13 +448,13 @@ function NetworkView({app,openInbox,initialReceipts=false}:NetworkProps){
         {receipts&&<p className="caption bsExplanation">Queued items wait in the local mailbox. A submission holds retries until a service receipt is checked.</p>}
         <div className="bsRows" role="region" aria-label={title} tabIndex={0} key={JSON.stringify([receipts,selected,kind])}>
           {receipts?<Slice rows={deliveries} step={18} empty="No external delivery receipts."
-            render={d=><Delivery row={d} people={people} controls={controls} key={d.id}/>}/>:
+            render={d=><Delivery row={d} people={people} controls={controls} saved={d===saved} key={d.id}/>}/>:
             <Slice rows={events} step={24} empty="No matching events in this snapshot."
               render={e=><EventRow key={e.seq} event={e} people={people} delivery={e.id?ledger.get(e.id):undefined}/>}/>}
         </div>
         <div className="bsStreamFoot">
           <span>Metadata only</span>
-          <span>{receipts?deliveries.filter(d=>d.state==='submitted').length+' awaiting a service receipt':
+          <span>{receipts?(drafts.length?drafts.length+' awaiting review · ':'')+deliveries.filter(d=>d.state==='submitted').length+' awaiting a service receipt':
             report.events.length?'Latest events #'+report.events[0].seq+'–'+report.head:'No events recorded'}</span>
         </div>
       </div>
@@ -418,6 +466,8 @@ function NetworkView({app,openInbox,initialReceipts=false}:NetworkProps){
               <div className="bsLine"><Person people={people} id={r.agent}/><State state={r.state}/></div>
               <div className="bsLine"><Transport id={r.transport}/>{r.checked_at!=null&&
                 <small title={absolute(r.checked_at)}>Checked {elapsed(r.checked_at,now).toLowerCase()}</small>}</div>
+              {shared&&!!r.awaiting_review&&<button className="link bsAwaiting"
+                onClick={()=>{setPerson(r.agent);setReceipts(true)}}>{formatNum(r.awaiting_review)} awaiting review <ArrowRight size={13}/></button>}
             </div>}/>
         </section>
         <section>
@@ -433,5 +483,6 @@ function NetworkView({app,openInbox,initialReceipts=false}:NetworkProps){
     </div>
     {editor&&<DeviceEditor {...editor} app={app} label={name} stale={stale||data.head!==editor.initial.head}
       close={()=>setEditor(null)} refresh={check}/>}
+    {review&&<SlackReview initial={review} app={app} stale={changed} close={()=>setReview(null)} refresh={check}/>}
   </section>
 }

@@ -16,6 +16,7 @@ relying on browser access to those protected folders.
 ```sh
 spool init my-pool --track grok
 cd my-pool
+umask 077
 cat > browser.json <<'JSON'
 {
   "version": 1,
@@ -26,6 +27,7 @@ cat > browser.json <<'JSON'
   }
 }
 JSON
+chmod 600 browser.json
 ```
 
 1. Sign in manually. On the [Grok usage page](https://grok.com/dashboard/usage)
@@ -156,6 +158,70 @@ means at least one source failed. Check the tooltip for details. A rejected
 reading can immediately block those windows. When the host cannot be reached
 the last reading lasts at most until its freshness deadline or reset. Stopping
 the extension also leaves prior readings subject to that deadline.
+
+## Check Mac access for Claude and Grok
+
+In a trusted factory, open **Usage → Offers** or **Usage → Grok** and choose
+**Check Mac access**. The check runs through the same bundled engine and
+Swift process as the native readers. It does not inspect a tab, reload a
+page, request permission or use a reset. If a permission is missing,
+choose **Request Accessibility** or **Request Chrome automation** and
+review the system prompt. Only macOS can grant access. Check again after
+responding. If Chrome is closed, start it first.
+
+Check each launcher separately. A terminal and a packaged desktop app can
+have different permissions. A local rebuild may need a fresh review.
+For the CLI, inspect the report first and copy its `pool_sha256` into
+`POOL_SHA`. Run only the request you need.
+
+```sh
+spool browser access
+spool browser access --expect-pool "$POOL_SHA" --request accessibility
+spool browser access --expect-pool "$POOL_SHA" --request automation
+```
+
+Monitoring never requests permissions. The Chrome extension remains an
+alternative when you prefer a browser-managed connection.
+
+## Refresh Grok usage on macOS
+
+With Chrome already signed in, you can use the same private `browser.json`
+beside the pool without installing the extension. This reader uses Swift,
+Python 3.9 or later and existing macOS Accessibility and Apple Events access.
+Choose one reader for the weekly meter. Leave the Grok dashboard in a single
+tab in its own normal, unminimized window.
+
+```sh
+spool browser grok
+spool browser grok --refresh --open-usage
+spool usage --table
+```
+
+The first command inspects the mapping offline. The optional
+`--profile PATH` selects another private profile. Add `--refresh` to
+reload the dedicated tab in place. Only `--open-usage` can open or raise a
+window. Spool checks the exact account menu, new document, weekly meter
+and UTC reset twice. The reader leaves additional usage and billing alone.
+
+For repeated checks, save `binding_sha256` from your review. The pin
+covers the selected pool, Grok account, mapped window and sampling interval.
+
+```sh
+spool browser grok --refresh --expect "$BINDING" --if-due
+```
+
+This returns `not_due` during the configured interval. An ambiguous or
+failed read marks only that source unavailable. If another reader updated
+the ledger during capture, its result takes precedence. A changed mapping
+requires another review. An observed zero means the allowance is exhausted.
+A null `remaining_bps` means there is no current reading. The weekly
+balance alone cannot start a worker or authorize a cloud session.
+
+In a trusted Mac workspace, open **Usage → Grok**. **Check now** leaves
+the window in place. **Open and check** can bring it forward. Choose
+**Review monitoring** to inspect the mapping and interval before enabling
+background checks while the app is open. Stop monitoring there even if
+the profile has moved. Removing trust also clears the saved approval.
 
 ## Refresh Claude Usage on macOS
 

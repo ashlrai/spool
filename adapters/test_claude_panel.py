@@ -1,8 +1,9 @@
-"""Exercise the native Usage refresh with synthetic tab, page and dialog IDs."""
+"""Synthetic Chrome tabs and Accessibility roles for Claude and Grok usage."""
 
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -13,6 +14,8 @@ FIXTURE = r"""
 #error("Native entry point must stay disabled")
 #endif
 
+let findUsageTab = UsageSite.claude.findUsageTab
+let createUsageWindow = UsageSite.claude.createUsageWindow
 let route = "https://claude.ai/new#settings/usage"
 let direct = "https://claude.ai/settings/usage"
 func fixture(_ window: String = "21", _ tab: String = "31", _ url: String = route,
@@ -125,13 +128,203 @@ print("ok")
 """
 
 
+GROK_FIXTURE = r"""
+#if !SPOOL_RELOAD_TEST
+#error("Native entry point must stay disabled")
+#endif
+
+let action = try PanelAction(Array(CommandLine.arguments.dropFirst()))
+precondition(action == .grok(open:false))
+let label = try readGrokAccount()
+precondition(label == "Example Plan")
+func account(_ text: String) -> String? { try? grokAccount(Data(text.utf8)) }
+precondition(account(#"{"account":"Example Plan"}"#) == label)
+precondition(account(#" { "account" : "Demo \"α\"" } "#) == "Demo \"α\"")
+for invalid in [
+    "", "{}", #"{"account":""}"#, #"{"account":"  "}"#, #"{"account":"bad  label"}"#,
+    #"{"account":"bad\tlabel"}"#, #"{"account":"Example Plan","account":"Other"}"#,
+    #"{"account":"Example Plan","other":1}"#, #"{"account":"Example Plan"} {}"#,
+    #"{"account":"Example Plan",}"#, #"{"account":true}"#, #"["Example Plan"]"#,
+    #"{"account":""# + String(repeating:"a",count:129) + #""}"#,
+    String(repeating:" ",count:2048) + #"{"account":"Example Plan"}"#
+] { precondition(account(invalid) == nil) }
+precondition((try? grokAccount(Data([0xff]))) == nil)
+
+precondition((try? PanelAction(["--grok","--reload"])) == .grok(open:false))
+precondition((try? PanelAction(["--grok","--open","--reload"])) == .grok(open:true))
+for bad in [["--grok"],["--grok","--open"],["--grok","--reload","--open"],["--open","--grok","--reload"],
+            ["--grok","--reload",label],["--grok","--redeem-free","100","0"],["--grok","--reload","--reload"]] {
+    precondition((try? PanelAction(bad)) == nil)
+}
+let url = "https://grok.com/dashboard/usage"
+func makeTab(_ url: String, tab: String = "37", loading: Bool = false) throws -> UsageTab {
+    try UsageTab(window:"22",tab:tab,url:url,loading:loading,site:.grok)
+}
+let target = try makeTab(url)
+let busy = try makeTab(url,loading:true)
+let other = try makeTab(url,tab:"38")
+let claude = try UsageTab(window:"22",tab:"37",url:UsageSite.claude.urls[0],loading:false)
+precondition((try? UsageTab(window:"22",tab:"37",url:url,loading:false)) == nil)
+for wrong in UsageSite.claude.urls + [url+"/",url+"#a",url+"?x",url+"\n","https://grok.com/",
+                                       "https://grok.com.example/dashboard/usage","http://grok.com/dashboard/usage"] {
+    precondition((try? makeTab(wrong)) == nil)
+}
+let find = UsageSite.grok.findUsageTab
+let create = UsageSite.grok.createUsageWindow
+let reload = try target.reloadScript()
+precondition(find.contains("if address is \"\(url)\" then"))
+precondition(find.contains("if not visible of w or minimized of w then return {}"))
+precondition(create.contains("set URL of tab id newID of w to \"\(url)\""))
+precondition(reload.contains("if (count of tabs of w) is not 1 then return false"))
+precondition(reload.contains("id is \"37\" and URL is \"\(url)\" and loading is false"))
+for script in [find,create,reload,try target.raiseScript()] {
+    for phrase in ["claude.ai",label,"javascript","keystroke","click","press","redeem","/chat"] {
+        precondition(!script.contains(phrase))
+    }
+}
+for script in [find,reload] {
+    for phrase in ["set index","set URL","make new","activate"] { precondition(!script.contains(phrase)) }
+}
+let wrongOpen: Bool? = try? opened(target:target,lookup:{ claude },read:{ _ in true },pause:{})
+precondition(wrongOpen == nil)
+
+final class Node {
+    var fields: [String:String]
+    var items: [Node]
+    init(_ role: String, _ kind: String = "", _ items: [Node] = []) {
+        self.fields = ["AXRole":role,"AXSubrole":kind]
+        self.items = items
+    }
+    func field(_ key: String) -> String? {
+        if fields[key] == "PRIVATE" { fatalError("Inspected an unrelated field") }
+        return fields[key]
+    }
+}
+let week = "Weekly included usage"
+let button = Node("AXPopUpButton")
+button.fields["AXTitle"] = label
+let nav = Node("AXGroup","AXLandmarkNavigation",[button])
+let bar = Node("AXLevelIndicator","AXMeter")
+bar.fields["AXDescription"] = week
+bar.fields["AXValue"] = "1% used"
+bar.fields["AXValueDescription"] = "1% used"
+let reset = Node("AXStaticText")
+let line = "Resets Dec 28, 2026 (UTC)"
+reset.fields["AXValue"] = line
+let panel = Node("AXGroup","AXLandmarkRegion",[bar,reset])
+panel.fields["AXDescription"] = week
+let main = Node("AXGroup","AXLandmarkMain",[panel])
+let editor = Node("AXTextField","",[nav,panel])
+editor.fields["AXValue"] = "PRIVATE"
+let credits = Node("AXGroup","AXLandmarkRegion",[Node("AXLevelIndicator","AXMeter"), Node("AXStaticText")])
+credits.fields["AXTitle"] = "API credits"
+credits.items.forEach { $0.fields["AXValue"] = "PRIVATE" }
+let unrelated = Node("AXButton")
+unrelated.fields["AXTitle"] = "PRIVATE"
+let area = Node("AXWebArea","",[nav,main,credits,editor,unrelated])
+func result(_ expected: String = label) -> [[String]]? {
+    try? grokRows(area,account:expected,field:{ $0.field($1) },descend:{
+        precondition($0 !== editor)
+        return $0.items
+    }).rows
+}
+let captured = try result().unwrap()
+let expected = [["weekly","1% used",line]]
+precondition(captured == expected)
+precondition(result() == expected && result("Other") == nil)
+button.fields["AXRole"] = "AXButton"
+nav.fields["AXRole"] = "AXLandmarkNavigation"
+panel.fields["AXRole"] = "AXLandmarkRegion"
+precondition(result() == expected)
+
+func invalid(_ node: Node, _ field: String, _ values: [String?]) {
+    let old = node.fields[field]
+    for value in values {
+        node.fields[field] = value
+        precondition(result() == nil)
+    }
+    node.fields[field] = old
+}
+invalid(button,"AXRole",["AXLink","AXTextField"])
+invalid(button,"AXTitle",[nil,"example plan","Example Plan extra"])
+invalid(nav,"AXRole",["AXScrollArea"])
+invalid(panel,"AXRole",["AXScrollArea"])
+invalid(panel,"AXDescription",["API usage",nil])
+invalid(bar,"AXRole",["AXProgressIndicator","AXSlider"])
+invalid(bar,"AXSubrole",["AXProgressIndicator",nil])
+invalid(bar,"AXDescription",["Used",nil])
+invalid(bar,"AXValue",["1","2% used",nil])
+invalid(bar,"AXValueDescription",["1","2% used",nil])
+invalid(reset,"AXValue",["Resets today",line+" extra","Resets Dec 28, 2026 (PT)",
+                         "Resets Dec 0, 2026 (UTC)","Resets Xxx 2, 2026 (UTC)",nil])
+for (parent,node) in [(nav,button),(main,panel),(panel,bar),(panel,reset),(panel,credits),
+                      (area,Node("AXGroup","AXApplicationDialog")),(area,Node("AXWebArea"))] {
+    parent.items.append(node)
+    precondition(result() == nil)
+    parent.items.removeLast()
+}
+for value in ["01% used","1.0% used","-1% used","101% used","100% left","10% used\n"," 1% used"] {
+    bar.fields["AXValue"] = value
+    bar.fields["AXValueDescription"] = value
+    precondition(result() == nil)
+}
+for value in ["0% used","29% used","100% used"] {
+    bar.fields["AXValue"] = value
+    bar.fields["AXValueDescription"] = value
+    precondition(result() == [["weekly",value,line]])
+}
+area.items.append(Node("AXGroup","",Array(repeating:unrelated,count:513)))
+precondition(result() == nil)
+
+typealias Screen = RenderedUsage<Int>
+let fresh = Screen(area:1,panel:2)
+let data = try JSONSerialization.data(withJSONObject:captured)
+func confirmation(_ timeline: [UsageTab], screen: Screen = fresh, rows: Data = data) -> Data? {
+    var offset = 0
+    return try? confirmedGrok(tab:target,first:(fresh,data),selected:{
+        defer { offset += 1 }
+        return timeline[offset]
+    },read:{ (screen,rows) },pause:{})
+}
+let stable = [target,target,target]
+precondition(confirmation(stable) == data)
+precondition(confirmation(stable,rows:Data()) == nil)
+precondition(confirmation(stable,screen:Screen(area:3,panel:2)) == nil)
+precondition(confirmation(stable,screen:Screen(area:1,panel:3)) == nil)
+for changed in [other,busy,claude] {
+    for i in stable.indices {
+        var race = stable
+        race[i] = changed
+        precondition(confirmation(race) == nil)
+    }
+}
+FileHandle.standardOutput.write(data)
+"""
+
+
+@unittest.skipUnless(sys.platform == "darwin", "macOS Swift fixture")
 class ClaudePanel(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == "darwin", "macOS Swift fixture")
-    def test_exact_reload_and_racing_tabs_without_chrome(self):
+    def run_fixture(self, code, *flags, data=b""):
         options = dict(cwd="/", env={"PATH": "/usr/bin:/bin"}, capture_output=True)
         if subprocess.run(["/usr/bin/xcode-select", "--print-path"], timeout=2, **options).returncode:
             self.skipTest("No selected Apple developer tools")
-        result = subprocess.run(["/usr/bin/swift", "-D", "SPOOL_RELOAD_TEST", "-"],
-                                input=(SOURCE + "\n" + FIXTURE).encode(), timeout=45, **options)
+        swift = ["/usr/bin/swift", "-D", "SPOOL_RELOAD_TEST"]
+        source = SOURCE + "\n" + code
+        if flags:
+            with tempfile.TemporaryDirectory() as tmp:
+                script = Path(tmp) / "panel.swift"
+                script.write_text(source, encoding="utf-8")
+                result = subprocess.run([*swift, script, *flags], input=data, timeout=45, **options)
+        else:
+            result = subprocess.run([*swift, "-"], input=source.encode(), timeout=45, **options)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, b"ok\n")
+        self.assertEqual(result.stderr, b"")
+        return result.stdout
+
+    def test_exact_reload_and_racing_tabs_without_chrome(self):
+        self.assertEqual(self.run_fixture(FIXTURE), b"ok\n")
+
+    def test_grok_only_matches_verified_weekly_usage_in_a_stable_tab(self):
+        output = self.run_fixture(GROK_FIXTURE, "--grok", "--reload",
+                                  data=b'{"account":"Example Plan"}')
+        self.assertEqual(output, b'[["weekly","1% used","Resets Dec 28, 2026 (UTC)"]]')

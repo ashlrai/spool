@@ -39,6 +39,7 @@ class SourceBuild:
         "desktop/scripts/engine.mjs", "desktop/tsconfig.json", "desktop/vite.config.ts",
         "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock",
         "desktop/src-tauri/tauri.conf.json", "desktop/src-tauri/build.rs",
+        "desktop/src-tauri/Info.plist", "desktop/src-tauri/Entitlements.plist",
         "desktop/src-tauri/src/main.rs", "desktop/src-tauri/icons/32x32.png",
         "desktop/src-tauri/icons/128x128.png", "desktop/src-tauri/icons/128x128@2x.png",
         "desktop/src-tauri/icons/icon.icns", "desktop/src-tauri/icons/icon.ico",

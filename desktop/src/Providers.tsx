@@ -41,6 +41,7 @@ type Props = {
   data:ProviderReport|null; snapshot:Snapshot; busy:boolean; allIn:boolean
   onRefresh:(cloud:boolean)=>void; onWorker:(id:string)=>void; onSettings:()=>void
   onCopy?:(text:string)=>Promise<boolean>
+  onGrok?:()=>void
 }
 type Model = {uid:string; family:string; tier:Tier}
 type Scope = Pick<Props,'snapshot'|'onWorker'> & {report:ProviderReport; host:string}
@@ -264,7 +265,7 @@ const cloudStatus:Record<Cloud['state'],string> = {
   forbidden:'Access denied', rate_limited:'Rate limited', failed:'Check failed',
 }
 
-function GrokAccess({scope,grok,cloud,now,allIn,busy,onRefresh,onSettings}:Pick<Props,'allIn'|'busy'|'onRefresh'|'onSettings'>&{
+function GrokAccess({scope,grok,cloud,now,allIn,busy,onRefresh,onSettings,onGrok}:Pick<Props,'allIn'|'busy'|'onRefresh'|'onSettings'|'onGrok'>&{
   scope:Scope;grok?:Grok|null;cloud?:Cloud|null;now:number
 }) {
   const here=scope.host===local
@@ -280,7 +281,8 @@ function GrokAccess({scope,grok,cloud,now,allIn,busy,onRefresh,onSettings}:Pick<
           <small>{cli}{grok?.cli_version?' · '+grok.cli_version:''}</small></div></div>
         <div className="pvMeta">
           <b>Usage command · {grok?pretty(grok.usage):'Unknown'}</b>
-          <p>Weekly usage comes from the account meter.</p>
+          {here&&onGrok?<button className="link" onClick={onGrok}>Review weekly usage</button>:
+            <p>Weekly usage comes from the account meter.</p>}
         </div>
         {grok&&<Seen at={grok.observed_at} now={now}/>}
       </div>
@@ -331,7 +333,7 @@ function Coordinator({scope,now}:{scope:Scope;now:number}) {
   </section>
 }
 
-export function Providers({data,snapshot,busy,onRefresh,onWorker,onCopy,allIn,onSettings}:Props) {
+export function Providers({data,snapshot,busy,onRefresh,onWorker,onCopy,allIn,onSettings,onGrok}:Props) {
   const report=data?.pool_sha256===snapshot.pool_sha256?data:null
   const [selected,setSelected]=useState(local)
   const hosts=Object.keys(report?.machines??{}).sort((a,b)=>a===local?-1:b===local?1:a.localeCompare(b))
@@ -370,7 +372,7 @@ export function Providers({data,snapshot,busy,onRefresh,onWorker,onCopy,allIn,on
           </div>
         </div>}
       <GrokAccess scope={scope} grok={machine?.grok} cloud={machine?.cloud} now={now}
-        busy={busy} onRefresh={onRefresh} allIn={allIn} onSettings={onSettings}/>
+        busy={busy} onRefresh={onRefresh} allIn={allIn} onSettings={onSettings} onGrok={onGrok}/>
       {host===local&&<Coordinator scope={scope} now={now}/>}
     </>}
   </div>

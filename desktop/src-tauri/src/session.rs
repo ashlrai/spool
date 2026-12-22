@@ -61,6 +61,9 @@ pub struct Workspace {
     /// webview's settings payload cannot supply this value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maintenance: Option<String>,
+    /// A reviewed local weekly meter. Generic access changes cannot enable it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grok_binding: Option<String>,
 }
 
 impl Workspace {
@@ -84,6 +87,7 @@ impl Workspace {
             token,
             access: Access::default(),
             maintenance: None,
+            grok_binding: None,
         })
     }
 
@@ -158,6 +162,9 @@ impl Workspace {
         }
         if !access.trusted || (self.access.all_in && !access.all_in) {
             self.maintenance = None;
+        }
+        if !access.trusted {
+            self.grok_binding = None;
         }
         self.access = access;
         Ok(())

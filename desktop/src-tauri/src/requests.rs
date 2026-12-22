@@ -1,6 +1,14 @@
 use crate::session::Access;
 use serde::Deserialize;
 
+// Only omission selects a new post. An explicit null must not turn a
+// malformed readback request into a publish request.
+fn timestamp_if_present<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Factory {
@@ -132,6 +140,18 @@ pub enum Request {
         pool_sha256: String,
         id: String,
     },
+    SlackReview {
+        pool_sha256: String,
+        id: String,
+    },
+    SlackConfirm {
+        pool_sha256: String,
+        id: String,
+        expect: String,
+        sender: String,
+        #[serde(default, deserialize_with = "timestamp_if_present")]
+        timestamp: Option<String>,
+    },
     BusRelay {
         pool_sha256: String,
         source: String,
@@ -209,6 +229,24 @@ pub enum Request {
         #[serde(default)]
         open_usage: bool,
     },
+    UsageAccess {
+        pool_sha256: String,
+        request: Option<String>,
+    },
+    GrokUsage {
+        pool_sha256: String,
+        binding_sha256: Option<String>,
+        #[serde(default)]
+        open_usage: bool,
+    },
+    GrokMonitor {
+        pool_sha256: String,
+        binding_sha256: Option<String>,
+    },
+    // Only the native supervisor can request a background read.
+    #[serde(skip)]
+    #[allow(dead_code)] // The desktop_test harness has no supervisor.
+    GrokDue {},
     Compute {
         refresh: bool,
     },

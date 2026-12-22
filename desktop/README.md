@@ -57,6 +57,9 @@ copy of the engine. React edits reload in the running dev window.
    choose **Open thread** to see saved replies to one Slack message.
    **Check replies** imports one page with the [dedicated Slack grant](../docs/bus.md#check-replies).
    Progress survives a restart. Opening a receipt never retries a send.
+   Select [Review Slack draft](../docs/bus.md#review-slack-drafts-on-desktop)
+   to inspect the message and sending account before confirming one post.
+   Use **Review Slack receipt** to verify a held submission by timestamp.
    Select one reply to [share a local copy](../docs/bus.md#share-one-reply-with-an-mcp-teammate)
    with an MCP teammate and follow the answer.
    Under **Devices**, choose **Link computer** to connect members to

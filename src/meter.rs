@@ -412,6 +412,47 @@ pub(crate) fn claude(pool: &Pool, state: &Path, rolling: bool) -> Result<bool> {
     Ok(poll(pool, state, c, &policy)?.is_some())
 }
 
+/// Apply one window read through a native dashboard. A tab can take seconds
+/// to reload. Never replace a conflicting read or failure from another
+/// source that finished in that time. Preserve all outstanding reservations.
+pub(crate) fn dashboard(
+    pool: &Pool,
+    state: &Path,
+    id: &str,
+    before: &Ledger,
+    start: u64,
+    bytes: Option<&[u8]>,
+) -> Result<bool> {
+    ensure!(
+        matches!(pool.windows.get(id), Some(Window::Observed { .. })) && !collected(pool, id),
+        "expected a dedicated browser window"
+    );
+    let sample = bytes
+        .and_then(|b| Sample::parse(b).ok())
+        .filter(|s| s.observed_at >= start && s.windows.len() == 1 && s.windows.contains_key(id));
+    let mut accepted = false;
+    change(state, |ledger| {
+        ensure!(
+            before.usage.revision(id) == ledger.usage.revision(id)
+                && before.failures.get(id) == ledger.failures.get(id),
+            "meter changed during refresh"
+        );
+        let at = now();
+        if sample.is_some_and(|s| s.apply(pool, ledger, at, Some(before)).is_ok()) {
+            accepted = true;
+        } else {
+            Unavailable {
+                version: 1,
+                observed_at: at,
+                windows: vec![id.to_owned()],
+            }
+            .apply(ledger, at)?;
+        }
+        Ok(())
+    })?;
+    Ok(accepted)
+}
+
 pub(crate) fn duet(
     pool: &Pool,
     ledger: &mut Ledger,

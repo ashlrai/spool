@@ -1,23 +1,56 @@
-//! One explicit read of an already delivered thread. Neither the webview nor
-//! durable desktop preferences receive a service ID or pagination cursor.
+//! One explicit Slack operation at a time. Read cursors stay in the CLI.
+//! Only an interactive review can expose a private destination or sender.
 use super::*;
-fn timestamp(s: &str) -> Option<(u64, u32)> {
-    let (seconds, micros) = s.split_once('.')?;
-    if !(10..=12).contains(&seconds.len())
-        || seconds.starts_with('0')
-        || micros.len() != 6
-        || !seconds
-            .bytes()
-            .chain(micros.bytes())
-            .all(|b| b.is_ascii_digit())
+use crate::engine::slack as wire;
+#[path = "slack_review.rs"]
+mod send;
+pub(super) use send::{Approval, confirm, review};
+
+// A single-use fingerprint of the private review, cleared on workspace or
+// access changes. No body, service identity or permanent approval is saved.
+pub(super) type Gate = Mutex<Option<[u8; 32]>>;
+
+fn validate(pool: &str, id: &str) -> Result<()> {
+    ensure!(digest(pool), "Invalid team pool");
+    ensure!(wire::local(id), "Invalid delivery ID");
+    Ok(())
+}
+
+fn status(
+    pool: &str,
+    call: &mut (impl FnMut(&[&str]) -> Result<Value> + ?Sized),
+) -> Result<Value, &'static str> {
+    let row = call(&["bus", "--expect-pool", pool, "status"]).map_err(|_| "local_hold")?;
+    if row["version"] != 1
+        || row["pool_sha256"] != pool
+        || row["enabled"] != true
+        || row["share_all"] != true
     {
-        return None;
+        return Err("pool_changed");
     }
-    Some((seconds.parse().ok()?, micros.parse().ok()?))
+    Ok(row)
 }
 
 fn failure(state: &str) -> Value {
     json!({"state":state})
+}
+
+fn root_agent<'a>(current: &'a Value, id: &str) -> Option<&'a str> {
+    let mut matches = current["deliveries"]
+        .as_array()?
+        .iter()
+        .filter(|d| d["id"] == id);
+    let row = matches.next()?;
+    if matches.next().is_some()
+        || row["transport"] != "slack"
+        || !row["thread_root"].is_null()
+        || !matches!(row["state"].as_str(), Some("delivered" | "acknowledged"))
+    {
+        return None;
+    }
+    row["agent"]
+        .as_str()
+        .filter(|a| wire::local(a) && !matches!(*a, "leader" | "operator"))
 }
 
 fn hold(row: &Value) -> Value {
@@ -38,6 +71,7 @@ fn hold(row: &Value) -> Value {
                 | "service_declined"
                 | "different_workspace"
                 | "unknown_sender"
+                | "sender_unbound"
                 | "channel_not_approved"
                 | "pool_changed"
                 | "invalid_paths"
@@ -49,6 +83,7 @@ fn hold(row: &Value) -> Value {
                 | "message_too_long"
                 | "different_sender"
                 | "different_sender_or_time"
+                | "clock_mismatch"
                 | "unavailable"
         )
     {
@@ -59,46 +94,24 @@ fn hold(row: &Value) -> Value {
 }
 
 pub(super) fn replies(
-    gate: &Mutex<()>,
+    gate: &Gate,
     pool: &str,
     id: &str,
     mut call: impl FnMut(&[&str]) -> Result<Value>,
 ) -> Result<Value> {
-    ensure!(
-        pool.len() == 64
-            && pool
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-        "Invalid team pool"
-    );
-    ensure!(
-        id.len() <= 64
-            && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-            && identifier(id).is_ok(),
-        "Invalid delivery ID"
-    );
+    validate(pool, id)?;
     // The CLI stores the position with its verified receipt. Only one local
     // check may be in flight. Other processes race through the CLI's CAS.
     let Ok(_reader) = gate.try_lock() else {
         return Ok(failure("busy"));
     };
-    let Ok(status) = call(&["bus", "--expect-pool", pool, "status"]) else {
+    let current = match status(pool, &mut call) {
+        Ok(s) => s,
+        Err(code) => return Ok(failure(code)),
+    };
+    let Some(agent) = root_agent(&current, id) else {
         return Ok(failure("local_hold"));
     };
-    if status["pool_sha256"] != pool || status["enabled"] != true || status["share_all"] != true {
-        return Ok(failure("pool_changed"));
-    }
-    let delivered = status["deliveries"].as_array().is_some_and(|ds| {
-        ds.iter().any(|d| {
-            d["id"] == id
-                && d["transport"] == "slack"
-                && d["thread_root"].is_null()
-                && matches!(d["state"].as_str(), Some("delivered" | "acknowledged"))
-        })
-    });
-    if !delivered {
-        return Ok(failure("local_hold"));
-    }
 
     let args = ["bus", "--expect-pool", pool, "slack", "--id", id, "replies"];
     // The renderer cannot select or rewind a service cursor. It sees only
@@ -106,6 +119,24 @@ pub(super) fn replies(
     let Ok(row) = call(&args) else {
         return Ok(failure("unavailable"));
     };
+    if row["state"] == "reconcile_required" && row["check_local_receipt"] == true {
+        if let Some(held) = row["id"].as_str().filter(|s| wire::local(s) && *s != id)
+            && let Ok(fresh) = status(pool, &mut call)
+            && root_agent(&fresh, id) == Some(agent)
+            && fresh["deliveries"].as_array().is_some_and(|ds| {
+                ds.iter().any(|d| {
+                    d["id"] == held
+                        && d["agent"] == agent
+                        && d["transport"] == "slack"
+                        && d["thread_root"] == id
+                        && d["state"] == "submitted"
+                })
+            })
+        {
+            return Ok(json!({"state":"reconcile_required","id":held,"check_local_receipt":true}));
+        }
+        return Ok(failure("local_hold"));
+    }
     if row["state"] != "checked" {
         return Ok(hold(&row));
     }
@@ -118,7 +149,7 @@ pub(super) fn replies(
     };
     let valid_position = match row.get("after") {
         Some(Value::Null) => matched == 0,
-        Some(Value::String(s)) => timestamp(s).is_some(),
+        Some(Value::String(s)) => wire::timestamp(s),
         _ => false,
     };
     if !valid_position || imported > matched || (more && matched == 0) || row["replay"] != false {
@@ -132,12 +163,13 @@ mod tests {
     use super::*;
 
     fn status(hash: &str) -> Value {
-        json!({"pool_sha256":hash,"enabled":true,"share_all":true,"deliveries":[
-            {"id":"one","transport":"slack","state":"delivered","replies":0},
-            {"id":"two","transport":"slack","state":"acknowledged"},
-            {"id":"three","transport":"slack","state":"submitted"},
+        json!({"version":1,"pool_sha256":hash,"enabled":true,"share_all":true,"deliveries":[
+            {"id":"one","agent":"room","transport":"slack","state":"delivered","replies":0},
+            {"id":"two","agent":"room","transport":"slack","state":"acknowledged"},
+            {"id":"three","agent":"room","transport":"slack","state":"submitted"},
             {"id":"four","transport":"imessage","state":"delivered"},
-            {"id":"child","transport":"slack","state":"delivered","thread_root":"one"}
+            {"id":"child","agent":"room","transport":"slack","state":"delivered","thread_root":"one"},
+            {"id":"other","agent":"stranger","transport":"slack","state":"submitted","thread_root":"one"}
         ]})
     }
 
@@ -170,9 +202,38 @@ mod tests {
             path,
         );
         app.current()?.pool = Some(ws.clone());
+        for op in [
+            request,
+            json!({"op":"slackReview","poolSha256":hash,"id":"one"}),
+            json!({"op":"slackConfirm","poolSha256":hash,"id":"one","expect":hash,"sender":"U12345678"}),
+        ] {
+            assert!(
+                app.handle(&ws.token, serde_json::from_value(op.clone())?)
+                    .is_err()
+            );
+            for key in [
+                "body",
+                "title",
+                "agent",
+                "text",
+                "target",
+                "workspace",
+                "auto",
+                "approved",
+                "token",
+                "action",
+                "command",
+                "thread",
+            ] {
+                let mut spoof = op.clone();
+                spoof[key] = json!("private");
+                assert!(serde_json::from_value::<Request>(spoof).is_err());
+            }
+        }
         assert!(
-            app.handle(&ws.token, serde_json::from_value(request)?)
-                .is_err()
+            serde_json::from_value::<Request>(json!({"op":"slackConfirm","poolSha256":hash,
+            "id":"one","expect":hash,"sender":"U12345678","timestamp":null}))
+            .is_err()
         );
         let pages = Mutex::default();
         for id in ["-flag", "_", "abc,def", "../foo", &"z".repeat(65)] {
@@ -215,7 +276,7 @@ mod tests {
         let hash = "b".repeat(64);
         let read = |result: Value| {
             // A fresh bridge must also continue from the saved position.
-            replies(&Mutex::new(()), &hash, "one", |args| {
+            replies(&Mutex::new(None), &hash, "one", |args| {
                 if args.last() == Some(&"status") {
                     return Ok(status(&hash));
                 }
@@ -266,6 +327,44 @@ mod tests {
                 read(empty)?,
                 json!({"state":"checked","matched":0,"imported":0,"more":false})
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_ambiguous_echo_points_only_to_a_current_local_thread_reply() -> Result<()> {
+        let hash = "c".repeat(64);
+        let read = |held: &str, root: &str, state: &str, share: bool| {
+            let mut reads = 0;
+            replies(&Gate::default(), &hash, "one", |args| {
+                if args.last() == Some(&"status") {
+                    let mut current = status(&hash);
+                    if reads > 0 {
+                        current["share_all"] = json!(share);
+                        current["deliveries"][2]["thread_root"] = json!(root);
+                        current["deliveries"][2]["state"] = json!(state);
+                    }
+                    reads += 1;
+                    return Ok(current);
+                }
+                Ok(
+                    json!({"state":"reconcile_required","check_local_receipt":true,"id":held,
+                    "body":"private","sender":"U12345678","after":"private"}),
+                )
+            })
+        };
+        assert_eq!(
+            read("three", "one", "submitted", true)?,
+            json!({"state":"reconcile_required","id":"three","check_local_receipt":true})
+        );
+        for result in [
+            read("spoof", "one", "submitted", true)?,
+            read("other", "one", "submitted", true)?,
+            read("three", "two", "submitted", true)?,
+            read("three", "one", "delivered", true)?,
+            read("three", "one", "submitted", false)?,
+        ] {
+            assert_eq!(result, failure("local_hold"));
         }
         Ok(())
     }

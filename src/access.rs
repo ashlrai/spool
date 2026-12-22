@@ -4,12 +4,12 @@ use crate::{
     fleet::{self, LOCAL, Scope, Snapshot},
     integrations,
     spec::{Map, Pool, hash, unique_map},
-    store::now,
+    store::{lock, now, save},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{fs, path::Path};
 
 const PROVIDERS: [&str; 6] = ["codex", "claude", "devin", "grok", "agy", "gemini"];
 const FRESH_FOR: u64 = 900;
@@ -65,16 +65,43 @@ impl Snapshot for Access {
     }
 }
 
+// Keep the last successful report for inspection, but invalidate its sign-in
+// evidence before the scan. A failed or interrupted refresh cannot become a
+// fresh route on the next cached read. Only a validated replacement clears it.
+fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<Access> {
+    let path = Access::path(state, pool, host)?;
+    fs::create_dir_all(path.parent().unwrap())?;
+    let _scan = lock(&path.with_extension("scan.lock"))?;
+    let failed = path.with_extension("failed");
+    save(&failed, &true)?;
+    let row = fleet::invoke_script::<Access>(pool, host, SCRIPT, &[], 25_000)?;
+    row.store(state, pool, host)?;
+    // Snapshot::store ignores an out-of-order result. Never use that result
+    // to clear a failure for a newer observation.
+    ensure!(
+        Access::cached(state, pool, host)?
+            .is_some_and(|stored| stored.observed_at == row.observed_at),
+        "sign-in check superseded"
+    );
+    fs::remove_file(failed)?;
+    Ok(row)
+}
+
 pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Map<Value> {
     fleet::parallel(hosts, |host| {
         let cached = || Access::cached(state, pool, host);
         let result = if refresh {
-            fleet::invoke_script::<Access>(pool, host, SCRIPT, &[], 25_000).and_then(|r| {
-                r.store(state, pool, host)?;
-                Ok(Some(r))
-            })
+            refresh_host(pool, state, host).map(Some)
         } else {
-            cached()
+            // Read the marker first so a successful replacement cannot
+            // accidentally clear a failure for an older row already in hand.
+            Access::path(state, pool, host).and_then(|path| {
+                ensure!(
+                    !path.with_extension("failed").try_exists()?,
+                    "sign-in check incomplete"
+                );
+                cached()
+            })
         };
         let failed = result.is_err();
         let view = result.unwrap_or_else(|_| cached().ok().flatten());

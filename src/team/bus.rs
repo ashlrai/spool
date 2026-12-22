@@ -130,6 +130,12 @@ enum Action {
         id: String,
         #[arg(long)]
         expect: String,
+        /// The private Slack bridge binds the authenticated sender before sending.
+        #[arg(long)]
+        sender_sha256: Option<String>,
+        /// Slack's HTTP Date on the final channel check before this attempt.
+        #[arg(long, requires = "sender_sha256")]
+        service_time: Option<u64>,
     },
     /// Read the original private request for a held attempt. Cannot submit it again.
     Pending {
@@ -176,7 +182,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
     }
     match opts.command {
         Action::Status => status(pool, state),
-        Action::Slack(options) => slack::run(path, opts.expect_pool.as_deref(), options),
+        Action::Slack(options) => slack::run(pool, path, opts.expect_pool.as_deref(), options),
         Action::Relay {
             source,
             agent,
@@ -195,7 +201,18 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         Action::Device(opts) => devices::register(pool, state, opts),
         Action::Share(opts) => devices::share(pool, state, opts),
         Action::Preview { id } => delivery::preview(pool, state, id),
-        Action::Claim { id, expect } => delivery::claim(pool, state, id, expect),
+        Action::Claim {
+            id,
+            expect,
+            sender_sha256,
+            service_time,
+        } => {
+            ensure!(
+                sender_sha256.is_none() || opts.expect_pool.is_some(),
+                "a Slack sender binding requires --expect-pool"
+            );
+            delivery::claim(pool, state, id, expect, sender_sha256, service_time)
+        }
         Action::Pending { id } => delivery::pending(pool, state, &id),
         Action::Thread { id } => delivery::thread(pool, state, &id),
         Action::Deliver { id, expect } => {
@@ -218,15 +235,27 @@ fn status(pool: &Pool, state: &Path) -> Result<Value> {
     let Some(t) = load(pool, state)? else {
         return Ok(
             json!({"version":1,"enabled":false,"share_all":false,"as_of":at,"pool_sha256":hash(pool)?,
-            "agents":[],"head":0,"oldest":0,"routes":[],"deliveries":[],"devices":[],"events":[]}),
+            "agents":[],"head":0,"oldest":0,"routes":[],"outbox":[],"deliveries":[],"devices":[],"events":[]}),
         );
     };
     let b = &t.bus;
+    let mut awaiting = Map::<usize>::new();
+    let mut outbox = vec![];
+    for (id, message, route) in delivery::outbox(&t) {
+        *awaiting.entry(message.to.clone()).or_default() += 1;
+        let mut draft = json!({"id":id,"agent":message.to,"transport":route.transport,
+            "at":message.at,"state":"awaiting_review"});
+        if let Some(parent) = delivery::thread_parent(&t, message)? {
+            draft["thread_root"] = json!(parent.local);
+        }
+        outbox.push(draft);
+    }
     let routes: Vec<_> = b
         .routes
         .iter()
         .map(|(agent, r)| {
             let mut v = json!({"agent":agent,"transport":r.transport,"state":r.status(at)});
+            v["awaiting_review"] = json!(awaiting.get(agent).copied().unwrap_or_default());
             if let Some(time) = r.checked_at {
                 v["checked_at"] = json!(time)
             }
@@ -263,7 +292,7 @@ fn status(pool: &Pool, state: &Path) -> Result<Value> {
         json!({"version":1,"enabled":true,"share_all":t.share_all,"pool_sha256":t.pool_sha256,"as_of":at,"head":b.head,
         "oldest":if b.head==0{0}else{b.head-b.events.len() as u64+1},"agents":t.profiles(),
         "mailbox":{"messages":t.messages.len(),"limit":state::MAX_MESSAGES,"remaining":state::MAX_MESSAGES.saturating_sub(t.messages.len())},
-        "events":events,"routes":routes,"deliveries":deliveries,"devices":devices}),
+        "events":events,"routes":routes,"outbox":outbox,"deliveries":deliveries,"devices":devices}),
     )
 }
 
@@ -277,10 +306,15 @@ pub(super) fn briefing(t: &Team, query: &str, at: u64) -> Result<Option<Value>> 
     }
     let mut computers = devices::inventory(t, at);
     let hosted = computers.iter().filter(|r| r["kind"] == "hosted").count();
+    let mut awaiting = Map::<usize>::new();
+    for (_, message, _) in delivery::outbox(t) {
+        *awaiting.entry(message.to.clone()).or_default() += 1;
+    }
     let mut summary = json!({
         "unique_hosted_computers":hosted,
         "distinct_connected_hosts":computers.len()-hosted,
         "route_count":b.routes.len(),
+        "awaiting_review":awaiting.values().sum::<usize>(),
         "unconfirmed_deliveries":b.deliveries.values().filter(|d|d.delivered.is_none()).count(),
         "reported_access_is_not_dispatch_capacity":true,
         "routes":[],"computers":[]
@@ -317,6 +351,7 @@ pub(super) fn briefing(t: &Team, query: &str, at: u64) -> Result<Option<Value>> 
     }
     for (agent, r) in routes.into_iter().take(8) {
         let mut route = json!({"agent":agent,"channel":r.transport,"state":r.status(at)});
+        route["awaiting_review"] = json!(awaiting.get(agent).copied().unwrap_or_default());
         if let Some((sent, latest, replies)) = activity.get(agent) {
             route["deliveries"] = json!(sent);
             route["last_delivery_at"] = json!(latest);
