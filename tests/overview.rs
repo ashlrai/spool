@@ -893,6 +893,30 @@ fn doctor_never_probes_workers_whose_group_has_expired() {
 }
 
 #[test]
+fn doctor_never_probes_workers_that_cost_more_than_their_group_has_left() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["cash"]["billing"] = json!("local");
+    f.pool["resources"]["api"]["units"] = json!(2);
+    fs::create_dir(f.root().join(".spool")).unwrap();
+    let spend = |units: u64| {
+        let ledger = json!({"spent":{"cash":units},"pending":{}});
+        f.write(".spool/capacity.json", &ledger.to_string());
+    };
+    spend(2);
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(f.root().join("cpu.probe").exists());
+    assert!(!f.root().join("api.probe").exists());
+    let worker = &report["resources"]["api"];
+    assert_eq!(worker["remaining_units"], 1);
+    assert!(worker["blocked"].is_string());
+    assert!(worker["observation"].is_null());
+    // Exactly enough units for one call make the answer useful again.
+    spend(1);
+    f.cli(&["doctor", "--live"]);
+    assert!(f.root().join("api.probe").exists());
+}
+
+#[test]
 fn live_status_never_probes_workers_whose_group_has_spent_its_limit() {
     let mut f = Fleet::new();
     f.pool["groups"]["shared"]["billing"] = json!("local");
