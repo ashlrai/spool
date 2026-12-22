@@ -72,6 +72,9 @@ def observe():
             return empty("failed")
         tools = subprocess.run(["/usr/bin/xcode-select", "--print-path"], **options,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=2, check=False)
+        if tools.returncode < 0:
+            # A check killed by a signal says nothing about the host.
+            return empty("failed")
         if tools.returncode:
             return empty("unsupported")
         with SWIFT.open("rb") as helper:
