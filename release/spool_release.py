@@ -131,9 +131,13 @@ def check_ci(sha):
     require(latest["name"] == "Verify" and latest["event"] == "push"
             and latest["path"] in paths
             and latest["head_repository"]["id"] == REPO_ID and latest["head_branch"] == "main"
-            and latest["head_sha"] == sha and latest["status"] == "completed"
-            and latest["conclusion"] == "success",
-            f"Wait for the latest Verify main push run to pass on {sha}.")
+            and latest["head_sha"] == sha,
+            f"No matching Verify main push run found for {sha}.")
+    require(latest["status"] == "completed",
+            f"Wait for the latest Verify main push run to finish on {sha}.")
+    require(latest["conclusion"] == "success",
+            f"The latest Verify main push run on {sha} ended with {latest['conclusion']}. "
+            "Fix or rerun it before retrying.")
     jobs = api(f"/actions/runs/{int(latest['id'])}/jobs?filter=latest&per_page=100")
     job_names = [j["name"] for j in jobs["jobs"]]
     require(jobs.get("total_count", len(job_names)) == len(job_names)

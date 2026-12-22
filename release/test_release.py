@@ -472,6 +472,14 @@ exit "$RESULT"
             release.gate(TAG, SHA)
         self.assertIsNone(self.uploaded)
 
+    def test_a_failed_verify_run_says_to_fix_or_rerun_instead_of_waiting(self):
+        with patch.dict(self.workflow, {"conclusion": "failure"}):
+            with self.assertRaisesRegex(release.ReleaseError, "ended with failure.*Fix or rerun"):
+                release.gate(TAG, SHA)
+        with patch.dict(self.workflow, {"status": "in_progress", "conclusion": None}):
+            with self.assertRaisesRegex(release.ReleaseError, "Wait for the latest Verify"):
+                release.gate(TAG, SHA)
+
     def test_tag_moving_after_build_stops_before_create(self):
         self.tag_object["sha"] = MOVED
         with self.assertRaisesRegex(release.ReleaseError, "does not point"):
