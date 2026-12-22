@@ -12,11 +12,12 @@ use crate::{
     spec::{Pool, digest, hash, read},
     store::{Ledger, lock, now, save, share},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
+    io::IsTerminal,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -297,37 +298,48 @@ fn admin(state: &Path) -> Result<File> {
     lock(&state.join("upkeep.lock")).context("another maintenance operation is running")
 }
 
-// Workers and collectors take a shared lease. Never hold a ledger lock
-// across a command, a network request, an update or a local source build.
+// Workers and collectors take a shared lease, so that nobody replaces their
+// programs meanwhile. Never hold a ledger lock across a command, a network
+// request, an update or a local source build.
+fn lease(f: File) -> Result<File> {
+    if share(&f).is_err() {
+        // Putting an update in place takes minutes at most, so wait for it.
+        if std::io::stderr().is_terminal() {
+            eprintln!("An update is being put in place. This goes on when it is done.");
+        }
+        f.lock_shared()?;
+    }
+    Ok(f)
+}
+
 pub fn existing_lease(state: &Path) -> Result<Option<File>> {
-    let f = match File::open(state.join("software.lock")) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    share(&f).context("maintenance is updating software")?;
-    Ok(Some(f))
+    match File::open(state.join("software.lock")) {
+        Ok(f) => lease(f).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub fn using_tools(state: &Path) -> Result<File> {
     fs::create_dir_all(state)?;
-    let f = File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(state.join("software.lock"))?;
-    share(&f).context("maintenance is updating software")?;
-    Ok(f)
+    lease(
+        File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(state.join("software.lock"))?,
+    )
 }
 
 pub(crate) fn idle(state: &Path) -> Result<File> {
-    let guard = lock(&state.join("software.lock")).context("fleet is busy")?;
-    ensure!(
-        Ledger::load(state)?.pending.is_empty() && !Queue::new(state).consumer_active()?,
-        "updates wait until the queue has stopped and every agent call has ended"
-    );
-    Ok(guard)
+    if let Ok(guard) = lock(&state.join("software.lock"))
+        && Ledger::load(state)?.pending.is_empty()
+        && !Queue::new(state).consumer_active()?
+    {
+        return Ok(guard);
+    }
+    bail!("updates wait until the queue has stopped and every agent call has ended")
 }
 
 fn maintain(
@@ -355,9 +367,11 @@ fn maintain(
         !policy.qualify || (permissions.live && permissions.all_in),
         "qualification needs --live --all-in"
     );
-    let Ok(_idle) = idle(state) else {
+    // Work may begin again while this looks around. Only what replaces a
+    // program needs everybody at rest, and asks for it again.
+    if idle(state).is_err() {
         return Ok(json!({"version":1,"status":"deferred","reason":"busy"}));
-    };
+    }
     let mut updates = json!({});
     let mut retry = false;
     let reading = permissions.clone();
@@ -367,30 +381,49 @@ fn maintain(
         Value::Null
     };
     if !policy.tools.is_empty() {
+        let found = fleet::parallel(&policy.hosts, |host| {
+            let report = tools::check(state, pool, host, &policy.tools).ok()?;
+            let newer = |(id, row): (String, tools::Tool)| {
+                (row.state == "available").then_some((id, row.current?, row.available?))
+            };
+            Some(
+                report
+                    .tools
+                    .into_iter()
+                    .filter_map(newer)
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let rest = found
+            .values()
+            .flatten()
+            .any(|rows| !rows.is_empty())
+            .then(|| idle(state));
+        let busy = matches!(rest, Some(Err(_)));
         let machines = fleet::parallel(&policy.hosts, |host| {
-            let Ok(report) = tools::check(state, pool, host, &policy.tools) else {
+            let Some(rows) = &found[host] else {
                 return json!({"status":"unavailable"});
             };
             let mut actions = Vec::new();
-            for (id, row) in report.tools {
-                if let ("available", Some(from), Some(to)) =
-                    (row.state.as_str(), row.current, row.available)
-                {
-                    let result = tools::apply(state, pool, host, &id, &from, &to)
-                        .unwrap_or_else(|_| json!({"status":"held","tool":id,"host":host}));
-                    let stop = matches!(
-                        result["status"].as_str(),
-                        Some("held" | "failed" | "unknown")
-                    );
-                    actions.push(result);
-                    if stop {
-                        break;
-                    }
+            for (id, from, to) in rows {
+                let left = |status: &str| json!({"status":status,"tool":id,"host":host});
+                let result = if busy {
+                    left("deferred")
+                } else {
+                    tools::apply(state, pool, host, id, from, to).unwrap_or_else(|_| left("held"))
+                };
+                let stop = matches!(
+                    result["status"].as_str(),
+                    Some("held" | "failed" | "unknown")
+                );
+                actions.push(result);
+                if stop {
+                    break;
                 }
             }
             json!({"status":"checked","actions":actions})
         });
-        retry = machines.values().any(|m| m["status"] == "unavailable");
+        retry = busy || machines.values().any(|m| m["status"] == "unavailable");
         updates = json!(machines);
     }
     let mut models = Value::Null;
@@ -438,12 +471,14 @@ fn maintain(
         retry |= failed + missing + cloud + access > 0;
         integrations = json!({"machines":policy.hosts.len(),"failed":failed,"catalog_errors":missing,"topology_errors":cloud,"access_errors":access});
     }
-    let releases = if policy.spool_cli && Ledger::load(state)?.pending.is_empty() {
-        self_update::maintain(true, policy.spool_desktop, policy.source, false)
+    let releases = if policy.spool_cli {
+        self_update::maintain(policy.spool_desktop, policy.source, false, || idle(state))
     } else {
         Value::Null
     };
-    retry |= releases["cli"]["status"] == "error" || releases["desktop"]["status"] == "error";
+    retry |= releases["cli"]["status"] == "error"
+        || releases["desktop"]["status"] == "error"
+        || releases["deferred"] == "busy";
     let last = Last {
         at: now(),
         retry,
@@ -464,10 +499,9 @@ fn finish(pool: &Pool, state: &Path) -> Result<Value> {
         policy.spool_cli && policy.spool_desktop,
         "desktop updates disabled"
     );
-    let _guard = idle(state)?;
     let mut result = Value::Null;
     for _ in 0..6 {
-        result = self_update::maintain(true, true, policy.source, true);
+        result = self_update::maintain(true, policy.source, true, || idle(state));
         if result["desktop"]["reason"] != "desktop_running" {
             break;
         }

@@ -158,6 +158,15 @@ fn updates_require_verification_and_use_the_same_ledger_and_pool_fingerprint() {
 }
 
 #[test]
+fn maintenance_checks_a_new_model() {
+    let f = Setup::new();
+    f.run("upkeep configure --models --qualify");
+    let pass = f.run("upkeep maintain --live --all-in");
+    assert_eq!(pass["models"]["checks"]["worker"]["status"], "verified");
+    assert_eq!(f.run("models")["tracks"]["worker"]["model"], "example-1");
+}
+
+#[test]
 fn a_model_is_not_tried_when_checks_have_no_working_sandbox() {
     let mut f = Setup::new();
     let python = if cfg!(windows) { "python" } else { "python3" };

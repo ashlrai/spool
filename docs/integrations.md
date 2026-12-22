@@ -85,8 +85,9 @@ spool upkeep maintain --if-due --all-in --live
 The first command saves what you allow every six hours (`--interval-hours`), or sooner
 after a pass that failed in part. It covers this computer unless you add `--host` or
 `--fleet`. The second does one pass if it is time and no agent works, so put it in a timer.
-The app does the same while it is open, once you allow it there. A change of `pool.json`
-ends the permission, and so does `spool upkeep disable`.
+Work may begin again while a pass looks around. Only while it puts an update in place does
+other work wait. The app does the same while it is open, once you allow it there. A change
+of `pool.json` ends the permission, and so does `spool upkeep disable`.
 
 A pass can do more. Each `configure` replaces the one before, so name everything you want
 in one command:

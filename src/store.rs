@@ -1,7 +1,7 @@
 //! One authority per pool directory. Hold the ledger lock only while reserving
 //! or releasing slots. Leave ambiguous reservations charged across crashes.
 use crate::spec::*;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -129,8 +129,11 @@ pub fn lock(path: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(path)?;
-    patiently(|| f.try_lock()).context("busy, another coordinator holds the lock")?;
-    Ok(f)
+    match patiently(|| f.try_lock()) {
+        Ok(()) => Ok(f),
+        Err(fs::TryLockError::WouldBlock) => bail!("busy, another coordinator holds the lock"),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Hold a lock file together with other readers.

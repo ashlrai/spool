@@ -369,13 +369,14 @@ fn disabled_updates_stop_only_the_automatic_update_of_spool() {
         );
         return;
     }
+    let rest = || -> anyhow::Result<fs::File> { panic!("nothing may be replaced") };
     for finish in [false, true] {
-        let both = self_update::maintain(true, true, false, finish);
+        let both = self_update::maintain(true, false, finish, rest);
         for kind in ["cli", "desktop"] {
             assert_eq!(both[kind]["reason"], "updates_disabled", "{both}");
             assert_eq!(both[kind]["status"], "ready");
         }
-        let cli = self_update::maintain(true, false, false, finish);
+        let cli = self_update::maintain(false, false, finish, rest);
         assert_eq!(cli["cli"]["reason"], "updates_disabled", "{cli}");
         assert_eq!(cli["desktop"], Value::Null);
     }
@@ -386,6 +387,17 @@ fn disabled_updates_stop_only_the_automatic_update_of_spool() {
     let done = self_update::run(manual.options).unwrap();
     assert_eq!(done["status"], "installed");
     assert!(done.get("reason").is_none());
+}
+
+#[test]
+fn spool_replaces_itself_only_while_nobody_works() {
+    for finish in [false, true] {
+        let busy = self_update::maintain(false, false, finish, || anyhow::bail!("busy"));
+        assert_eq!(busy["deferred"], "busy", "{busy}");
+        assert_eq!(busy["cli"]["status"], "ready");
+        let done = self_update::maintain(false, false, finish, || Ok(tempfile::tempfile()?));
+        assert_eq!(done["cli"]["status"], "installed", "{done}");
+    }
 }
 
 #[cfg(unix)]

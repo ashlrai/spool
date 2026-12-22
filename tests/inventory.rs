@@ -771,6 +771,64 @@ fn cleanup_only_policy_defers_while_busy_and_then_records_what_it_freed() {
 
 #[cfg(unix)]
 #[test]
+fn work_begins_while_maintenance_looks_for_updates_and_puts_them_off() {
+    let p = Pool::new();
+    p.ok(&[
+        "upkeep",
+        "configure",
+        "--tool",
+        "codex",
+        "--host",
+        PEER,
+        "--interval-hours",
+        "3",
+    ]);
+    p.stub("ssh", &software(p.now));
+    let bin = p.root().join("bin/ssh");
+    let slow =
+        fs::read_to_string(&bin).unwrap() + "until [ -e \"$HOME/go\" ]; do /bin/sleep 0.01; done\n";
+    write(&bin, slow);
+    private(&bin, 0o700);
+    let calls = || fs::read_to_string(p.root().join("calls")).unwrap_or_default();
+    let receipt = std::thread::scope(|s| {
+        let pass = s.spawn(|| p.ok(&["upkeep", "maintain"]));
+        while calls().is_empty() && !pass.is_finished() {
+            std::thread::yield_now();
+        }
+        assert_eq!(p.ok(&["queue", "work", "--jobs", "1"])["finished"], 0);
+        // A shift that goes on holds the lock together with others.
+        let shift = File::open(p.state().join("software.lock")).unwrap();
+        shift.lock_shared().unwrap();
+        fs::write(p.root().join("go"), "").unwrap();
+        pass.join().unwrap()
+    });
+    let last = &receipt["last"];
+    assert_eq!(
+        last["updates"][PEER]["actions"],
+        json!([{"status":"deferred","tool":"codex","host":PEER}])
+    );
+    assert_eq!(calls().lines().count(), 1, "the update was tried");
+    // It looks again soon.
+    assert_eq!(receipt["next_at"], last["at"].as_u64().unwrap() + 900);
+}
+
+#[test]
+fn work_waits_until_an_update_is_in_place() {
+    let p = Pool::new();
+    fs::create_dir(p.state()).unwrap();
+    let install = File::create(p.state().join("software.lock")).unwrap();
+    install.lock().unwrap();
+    std::thread::scope(|s| {
+        let shift = s.spawn(|| p.ok(&["queue", "work", "--jobs", "1"]));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!shift.is_finished());
+        drop(install);
+        assert_eq!(shift.join().unwrap()["finished"], 0);
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn ambiguous_tool_update_holds_until_observed_and_is_never_replayed() {
     let p = Pool::new();
     let attempt = [
