@@ -765,3 +765,17 @@ fn reverting_an_edit_does_not_make_a_read_entry_unread() {
         news["entries"]
     );
 }
+
+#[test]
+fn a_reading_with_an_uppercase_web_link_is_refused() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v0.40", "A flag.")]);
+    f.answer(json!([{"change":0,"kind":"fix","summary":"See WWW.evil.example","advice":"Go.","spool":false}]));
+    let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
+    assert!(!out.status.success());
+    let status = f.json(&["news", "status"]);
+    assert_eq!(
+        (&status["unread"], &status["findings"]),
+        (&json!(1), &json!([]))
+    );
+}

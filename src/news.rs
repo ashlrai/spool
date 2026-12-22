@@ -465,10 +465,10 @@ fn hidden(c: char) -> bool {
 /// use here, and is how a page would try to reach the person reading this.
 fn picks(raw: &[u8], changes: usize) -> Option<Vec<Pick>> {
     let line = |s: &str, max: usize| {
-        !s.trim().is_empty()
-            && s.chars().count() <= max
-            && !s.chars().any(hidden)
-            && !["://", "www.", "]("].iter().any(|bad| s.contains(bad))
+        !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(hidden) && {
+            let lower = s.to_ascii_lowercase();
+            !["://", "www.", "]("].iter().any(|bad| lower.contains(bad))
+        }
     };
     let picked = transport::object::<Picked>(raw)?.findings;
     (picked.len() <= 12
