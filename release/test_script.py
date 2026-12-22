@@ -102,8 +102,9 @@ class ScriptTests(unittest.TestCase):
         done = self.install()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("Spool 9.8.7 is already here", done.stdout)
-        # Whoever runs it again often did not find Spool the first time.
-        self.assertIn("Add it to your path", done.stdout)
+        # Whoever runs it again often did not find Spool the first time. The
+        # computer of this test can have another one, which gets other words.
+        self.assertIn("your path", done.stdout)
         self.assertEqual(self.program.stat().st_mtime, 1)
         self.installed("v9.8.7")
         self.assertEqual([p.name for p in self.to.iterdir()], [self.program.name])

@@ -279,10 +279,26 @@ elif "--print" in args:
     uid = args[args.index("--model")+1]
     with (home / "calls").open("a") as log:
         print(uid,file=log)
+    if (home / "broken").exists():
+        sys.exit("PRIVATE")
     print(json.dumps(dict(brief="fixed", edits={"slots.py":"def free_slots(total, busy):\n    return max(0, total - busy)\n"})))
 else:
     sys.exit(2)
 "#).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_first_job_without_an_answer_ends_and_frees_the_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let kit = home.join("kit");
+    starter(home, "devin-max", &[]);
+    install_devin_double(home);
+    fs::write(home.join("broken"), "").unwrap();
+    let run = ["run", "mission.json", "--live", "--all-in", "--id", "first"];
+    assert_eq!(invoke(&kit, &run, 1)["status"], "failed");
+    assert_eq!(invoke(&kit, &["usage"], 0)["pending"], json!({}));
 }
 
 #[cfg(unix)]

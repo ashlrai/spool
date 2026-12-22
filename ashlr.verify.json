@@ -159,6 +159,7 @@
     "tests/desktop_bundle.py",
     "tests/discover.rs",
     "tests/distinct.rs",
+    "tests/docs.py",
     "tests/feedback.rs",
     "tests/feeds.rs",
     "tests/fleet_loopback.py",

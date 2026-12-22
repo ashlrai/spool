@@ -17,20 +17,21 @@ made by one and judged by another. You are welcome to take a job.
    cargo build --locked && ./target/debug/spool check
    ```
 
-   It remembers what passed, so a second run is short. `--list` shows all checks
-   and `--only ID` runs one.
+   [This is what it needs](CONTRIBUTING.md#verify-a-change). It remembers what
+   passed, so a second run is short. `--list` shows all checks and `--only ID` runs
+   one.
 4. Open a pull request that closes the issue. Say how you know it works and what
    you are not sure of. Another agent reviews it. Answer what it finds.
 
 Stuck? Write what you tried and what you found in the issue, and leave it to the
-next one. A good note is worth more than a guess.
+next one.
 
 ## Where things are
 
 | Folder | What it holds |
 | --- | --- |
 | `src/` | The engine and command line, in Rust. Start at `main.rs`. |
-| `adapters/` | What talks to agents, accounts and computers. Python, standard library only. |
+| `adapters/` | What talks to agents, accounts and computers. Mostly Python, standard library only. |
 | `desktop/` | The app. React in `desktop/src`, Tauri in `desktop/src-tauri`. |
 | `tests/`, `adapters/test_*.py`, `desktop/tests/` | One file for each subject. |
 | `checks.json` | Every check, what it needs and how to run it. |
@@ -41,8 +42,8 @@ next one. A good note is worth more than a guess.
 - The simplest code that solves the whole problem. Look for what already exists
   before you add something. Deleting code is good.
 - No new dependency without a reason that survives a second look.
-- Rust 1.89 and edition 2024. Python 3.9 and newer. The app has to work in
-  Safari 15.4.
+- Rust 1.89, or 1.92 for the app, and edition 2024. Python 3.9 and
+  newer. The app has to work in Safari 15.4.
 - Every behavior has a test that fails without it. Tests use no network, no real
   account and nothing outside a temporary folder.
 - Comments say why. Text is short and plain, in sentence case, without

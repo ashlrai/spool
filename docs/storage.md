@@ -11,26 +11,26 @@ spool storage --free
 
 The first command removes nothing. It tells how much room there is, how fast the
 disk fills, what takes the space and what grew since an earlier look. It reads
-every folder it counts, so it can take minutes. `--free` removes at once what the
-first one says can go. Add `--host NAME` for one of your computers or `--fleet`
-for all of them. In the app, choose **Compute** and **Measure storage**.
+every folder it counts, so it can take minutes. `--free` removes at once what may
+go. Add `--host NAME` for one of your computers or `--fleet` for all. In the app,
+open **Resources → Compute** and choose **Measure storage**.
 
 ## What goes, and when
 
-| Kind | What it is | When it goes |
+| In the report | What it is | When it goes |
 | --- | --- | --- |
-| `work` | A folder that Spool made for one program and could not remove, because Spool was stopped | When nothing changed in it for 10 minutes |
-| `checks` | What `spool check` keeps | The whole cache when its repository is deleted and nobody used it for 10 minutes. Else single builds, when space is short and no check uses them |
-| `caches` | A folder with a [`CACHEDIR.TAG`](https://bford.info/cachedir/) below a root you listed, such as Cargo's `target`, or in Spool's own `build-cache` on a Mac | When space is short and nobody used it for 3 hours |
-| `leftovers` | A file or folder of 100 MB or more that others left in your temp folder | Only if you allow it, when space is short and nothing changed in it for 12 hours |
+| **Work folders of programs** | A folder that Spool made for one program and could not remove, because Spool was stopped | When nothing changed in it for 10 minutes |
+| **Builds kept by spool check** | What `spool check` keeps | The whole cache when its repository is deleted and nobody used it for 10 minutes. Else single builds, when space is short and no check uses them |
+| **Folders tagged as a cache** | A folder with a [`CACHEDIR.TAG`](https://bford.info/cachedir/) below a root you listed, such as Cargo's `target`, or in Spool's own `build-cache` on a Mac | When space is short and nobody used it for 3 hours |
+| **What others left in the temp folder** | A file or folder of 100 MB or more in your temp folder that is not Spool's | Only if you allow it, when space is short and nothing changed in it for 12 hours |
 
 What was used longest ago goes first, until there is enough room. Space is short
 when less than 20 GiB is available, or a tenth of a small disk.
 
 These always stay:
 
-- Everything that is neither Spool's own nor tagged as a cache, apart from
-  leftovers. That includes your code, your logs and your results.
+- Everything else that is neither Spool's own nor tagged as a cache. That includes
+  your code, your logs and your results.
 - What a program has open, what is locked, and what changed since it was read.
 - A Python environment, and a tagged folder with a Git checkout in it.
 - What a link points to, what belongs to another user, and the roots themselves.
@@ -64,20 +64,24 @@ A shift looks at each of its computers every minute. It cleans when it starts,
 then every five minutes, or less often where that takes more than half a minute,
 and at once when less than 5 GiB is available. If that does not help, jobs wait
 for this computer with the reason `disk_full`. Running jobs finish, and other
-computers and cloud agents carry on. `spool queue status`, the app, your phone
-and your linked chats say what takes the space. Work goes on by itself when
-10 GiB is available.
+computers and cloud agents carry on. Work goes on by itself when 10 GiB is
+available.
+
+`spool queue status` names the computer under **Storage**, with `cleaning` while
+Spool makes room and `full` when that did not help enough. There, in the app, on
+your phone and in your linked chats you read what takes the space.
 
 A Mac keeps deleted files in its snapshots until it needs the room. Spool counts
 that room as available. It takes a moment to come back, so Spool also waits when
 less than 2 GiB is free right now.
 
-An idle factory cleans too after `spool upkeep configure --cleanup`. A factory
-inside the temp folder is a trial and never cleans by itself.
+An idle factory cleans too after `spool upkeep configure --cleanup`, every six hours
+while the app is open. A factory inside the temp folder is a trial, and its shifts
+never clean.
 
 ## What no longer piles up
 
 Every worker, check and verifier that Spool starts gets a temp folder of its own,
 which goes when it ends. On a Mac, `mktemp` ignores `TMPDIR`. So Spool puts one
-first in `PATH` that does not. It does that only on the computer that runs the
-shift. What an agent makes with `mktemp` on another Mac stays there as a leftover.
+first in `PATH` that does not. On another Mac, what an agent makes with `mktemp`
+stays as a leftover.

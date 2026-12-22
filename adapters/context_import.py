@@ -2,7 +2,7 @@
 """Convert one explicitly selected project note to a private team import packet.
 
 No accounts, network requests, directory traversal, model calls or team edits.
-See docs/context-import.md for the supported export subset and review steps.
+See docs/team.md for the supported export subset and review steps.
 """
 
 import argparse
