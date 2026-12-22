@@ -755,8 +755,7 @@ impl Round<'_> {
         Ok(Some(job))
     }
 
-    /// Whether a job is over, and whether it succeeded. Nobody is coming back
-    /// to an uncertain call, so it counts as over. Its charge stays reserved.
+    /// Whether a job is over, and whether it succeeded.
     fn over(&self, job: &str) -> Result<Option<Option<Entry>>> {
         if !self.q.has_job(job)? {
             return Ok(Some(None));
@@ -764,14 +763,18 @@ impl Round<'_> {
         let entry = self.q.get(job)?;
         Ok(match entry.status {
             Status::Verified => Some(Some(entry)),
-            Status::Failed
-            | Status::Abandoned
-            | Status::Cancelled
-            | Status::AlreadyPassing
-            | Status::Uncertain => Some(None),
+            Status::Failed | Status::Abandoned | Status::Cancelled | Status::AlreadyPassing => {
+                Some(None)
+            }
             Status::Running => None,
-            // The queue never goes on with a job from before the pool changed.
-            _ => (entry.identity.pool_sha256 != hash(self.pool)?).then_some(None),
+            // The queue never goes on with a job from before the pool changed, and
+            // this shift not with one that began with other options.
+            _ if entry.identity.pool_sha256 != hash(self.pool)?
+                || entry.reason.as_deref() == Some("requires_original_mode") =>
+            {
+                self.q.control(job, false).is_ok().then_some(None)
+            }
+            _ => None,
         })
     }
 

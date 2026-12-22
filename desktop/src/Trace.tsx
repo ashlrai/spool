@@ -118,7 +118,7 @@ function Call({c,total,first,alone}:{c:TraceCall;total:number;first:boolean;alon
   const steps=c.steps??[]
   return <details className="traceCall" id={callKey(c)} open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary><ChevronRight size={13}/><WorkerLabel id={c.worker}/><span>{c.role==='reader'?'Reviewing':'Writing'}{c.notes>0&&(c.notes===1?' with your note':' with '+c.notes+' notes')}</span>
-      {outcomes[c.outcome]&&<span className={c.outcome==='working'?'blue':'warn'}>{outcomes[c.outcome]}</span>}
+      {outcomes[c.outcome]&&<span className={c.outcome==='working'?'blue':'warn'}>{outcomes[c.outcome]}{c.why&&': '+c.why}</span>}
       <span className="push"/>{!alone&&<Split time={split(steps,total)} total={total}/>}<time>{ms(total)}</time></summary>
     {open&&(steps.length?<Steps steps={steps} total={total}/>:<p className="caption">{c.outcome==='working'?'No steps yet.':'This worker did not tell its steps, so only the whole call was timed.'}</p>)}
     {open&&c.truncated&&<p className="caption">This call had more steps than Spool keeps.</p>}

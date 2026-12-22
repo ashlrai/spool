@@ -4,17 +4,18 @@ use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
 const TERMINAL: &str = r#"
-import fcntl, os, pty, struct, sys, termios
-pid, fd = pty.fork()
-if pid == 0:
-    fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("4H", 40, 90, 0, 0))
-    os.execv(sys.argv[1], sys.argv[1:])
-out = b""
-try:
-    while got := os.read(fd, 4096): out += got
-except OSError: pass
+import fcntl, os, select, struct, subprocess, sys, termios
+# Both ends stay open here. A Mac can drop what the last program wrote when it
+# closes the terminal.
+ours, theirs = os.openpty()
+fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("4H", 40, 90, 0, 0))
+run = subprocess.Popen(sys.argv[1:], stdin=theirs, stdout=theirs, stderr=theirs)
+out, over = b"", False
+while not over:
+    over = run.poll() is not None
+    while select.select([ours], [], [], 0.01)[0]: out += os.read(ours, 4096)
 print(out.decode().replace("\r\n", "\n"), end="")
-raise SystemExit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+raise SystemExit(run.returncode)
 "#;
 
 fn run(dir: &Path, terminal: bool, args: &[&str]) -> (i32, String) {

@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { join } from 'node:path'
 import { createServer, type AddressInfo } from 'node:net'
 import { soon } from './app'
-import { createFleet, engine, nativeBridge, test } from './native'
+import { createFleet, dieDuringCall, engine, nativeBridge, test } from './native'
 
 // The page a phone loads is served by the engine itself, so these run against
 // the real server with no desktop app involved.
@@ -194,6 +194,29 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   native.cli('remote','revoke','--all')
   await soon(page,expect=>expect(page.getByRole('heading',{name:'Pair with Spool'})).toBeVisible())
   await expect(page.getByRole('alert')).toContainText('no longer paired')
+  await close();await server.stop()
+})
+
+test('a job whose call broke off is among those that wait, and a waiting one can be cancelled',async({browser,native})=>{
+  createFleet(native.root)
+  for(const id of ['broken-off','waiting-job'])native.cli('queue','add','mission.json','--id',id)
+  await dieDuringCall(native.root)
+  const server=await serve(native.root)
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  await tab(page,'Jobs')
+  const waiting=page.locator('main section',{has:page.getByRole('heading',{name:/^Waiting/})})
+  await expect(waiting.locator('li')).toHaveCount(2)
+  await expect(page.getByRole('heading',{name:/^Needs you/})).toHaveCount(0)
+  await waiting.getByRole('button',{name:/broken-off/}).click()
+  const broken=page.getByRole('dialog',{name:'broken-off'})
+  await expect(broken).toContainText(/the agent may still work. Start work to go on with this job in (1m|\d+s) at the latest./)
+  await expect(broken.getByRole('button',{name:'Cancel job'})).toHaveCount(0)
+  await broken.getByRole('button',{name:'Close'}).click()
+  await waiting.getByRole('button',{name:/waiting-job/}).click()
+  await page.getByRole('button',{name:'Cancel job'}).click()
+  await page.getByRole('button',{name:'Tap again to cancel this job'}).click()
+  await soon(page,expect=>expect(waiting.locator('li')).toHaveCount(1))
   await close();await server.stop()
 })
 
@@ -388,6 +411,7 @@ test('every page fits a small and a large phone in light and dark, whatever it h
       await page.getByRole('button',{name:'Close'}).click()
       await tab(page,'Usage')
       await expect(page.locator('main')).toContainText('Your computers')
+      await expect(page.locator('main')).toContainText('Devin, Air')
       await fits(page,'usage',scheme)
       await tab(page,'Leader')
       await page.getByLabel('Message the leader').fill('What should run next, and what is in its way?')

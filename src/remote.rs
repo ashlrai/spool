@@ -915,6 +915,8 @@ impl Server {
                         "notes",
                         "units",
                         "handoffs",
+                        "pending",
+                        "until",
                         "updated_at",
                     ],
                 )

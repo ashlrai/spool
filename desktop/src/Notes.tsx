@@ -7,7 +7,7 @@ import type { App } from './useSpool'
 import type { Job, Note, Notes } from './types'
 
 // A finished job can still have notes to read, but only these can take one.
-const OPEN=['queued','blocked','running','paused','interrupted','held']
+const OPEN=['queued','blocked','running','paused','uncertain','interrupted','held']
 const MAX=2000
 export const takesNotes=(j:Job)=>OPEN.includes(j.status)&&!j.id.startsWith('community-')
 

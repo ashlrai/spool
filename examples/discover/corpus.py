@@ -111,7 +111,9 @@ class Contract:
 
 # These jobs may require operator attention. They have no path to an
 # automatically funded retry, even if a sibling needs another writer.
-ISOLATED = {"uncertain", "held", "abandoned", "cancelled", "already_passing"}
+ISOLATED = {"held", "abandoned", "cancelled", "already_passing"}
+# These go on by themselves.
+OPEN = {"queued", "running", "blocked", "paused", "uncertain"}
 
 
 def layout(contract, resources, cases, units=3, backlog=3, *, exclude=()):
@@ -349,10 +351,10 @@ def drive(root, contract, invoke, args):
         if not args.submit and (stage != root or not bound or not (root / "recovery").exists()):
             return finish("preview")
         terminal = {"verified", "failed"} | ISOLATED
-        require(states <= terminal | {"unsubmitted", "queued", "running", "blocked", "paused"})
+        require(states <= terminal | OPEN | {"unsubmitted"})
         if states <= terminal:
             # Only a failed job with no pending claim can get another grant.
-            # Isolate uncertain siblings, including their entire writable paths.
+            # Isolate the others, including their entire writable paths.
             report, cases = collect(stage, contract, queue, settled=True, isolate=True)
             unchanged()
             rows = report["receipts"]
@@ -413,9 +415,9 @@ def drive(root, contract, invoke, args):
             if status["paused"] or status["stopping"]:
                 return finish("paused")
             current, occupied = progress(status)
-            # A job can finish between the plan and the first status read.
-            # Only a fresh plan can distinguish a durable uncertain result
-            # from a projection of a lost consumer's running receipt.
+            # A job can finish between the plan and the first status read. The
+            # status of one whose shift died always differs from its receipt.
+            # A fresh plan tells which it is, and one is enough.
             mismatch = {job: state for job, (state, _) in current.items() if state != planned[job]}
             if current != previous or busy - occupied or (mismatch and mismatch != last_mismatch):
                 last_mismatch = mismatch

@@ -216,10 +216,23 @@ impl Resource {
         self.context_bytes.min(MAX)
     }
 
-    /// The computer it works on. None when that is a service in the cloud.
+    /// The computer it works on. None when that is a service in the cloud, or one
+    /// that only an `ssh` in its command names.
     pub fn computer(&self) -> Option<&str> {
         let host = self.host.as_deref().unwrap_or(crate::fleet::LOCAL);
-        self.target.is_none().then_some(host)
+        let program = self.command.first().map(Path::new);
+        let ssh = program
+            .and_then(Path::file_stem)
+            .is_some_and(|name| name == "ssh");
+        (self.target.is_none() && !ssh).then_some(host)
+    }
+
+    /// What follows a part of its command, such as the model it names. All after
+    /// `--` belongs to another program.
+    pub fn argument(&self, after: impl Fn(&str) -> bool) -> Option<&str> {
+        let own = self.command.split(|a| a == "--").next()?;
+        let at = own.iter().position(|a| after(a))?;
+        own.get(at + 1).map(String::as_str)
     }
 }
 

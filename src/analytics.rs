@@ -316,7 +316,7 @@ impl Receipt {
                     ensure!(d.step == dispatch.step && d.role == dispatch.role);
                     let one = calls.len() == start + 1;
                     for call in &mut calls[start..] {
-                        ensure!(call.outcome.is_some() && call.outcome != Some(Outcome::Unknown));
+                        ensure!(call.outcome.is_some());
                         if call.outcome == Some(Outcome::Reply) && one {
                             call.elapsed = call.elapsed.or(d.elapsed_ms);
                             if call.writer {

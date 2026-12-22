@@ -1,7 +1,7 @@
 //! A verifier can select from explanations fixed before the run. It never
 //! gets an arbitrary text channel to a worker, even across a resume.
 use crate::{
-    spec::{Map, Mission, compact},
+    spec::{Map, Mission, Reply, compact},
     store::Record,
 };
 use anyhow::{Context, Result, ensure};
@@ -44,19 +44,10 @@ pub struct Feedback {
 }
 
 impl Feedback {
-    pub fn for_attempt(m: &Mission, rec: &Record, writer: &str, step: u8) -> Result<Self> {
-        let prior = step - 1;
+    /// `last` is the latest proposal that was checked, and its attempt.
+    pub fn for_attempt(m: &Mission, rec: &Record, last: Option<(u8, &Reply)>) -> Result<Self> {
+        let (prior, previous) = last.map_or((0, None), |(n, reply)| (n, Some(&reply.edits)));
         let ids = rec.hint_ids.get(&prior).map_or(&[][..], Vec::as_slice);
-        let previous = if prior == 0 {
-            None
-        } else {
-            Some(
-                &rec.replies
-                    .get(&format!("{prior}-writer-{writer}"))
-                    .context("missing writer checkpoint")?
-                    .edits,
-            )
-        };
         if m.verify_hints.is_empty() {
             // Keep v1 writer feedback and old input digests compatible.
             // A reader has no need for another worker's full proposed files.

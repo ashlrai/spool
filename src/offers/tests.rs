@@ -159,6 +159,7 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
             role: "writer".into(),
             groups: vec!["claude".into()],
             total_units: 3,
+            until: None,
             step: 1,
         },
     );

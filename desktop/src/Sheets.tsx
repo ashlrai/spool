@@ -3,7 +3,7 @@ import { ArrowRight, Check, Clipboard, Copy, Download, FileDiff, GitFork, ListTo
 import { Brand } from './brands'
 import { inventory, kinds, linksOf, nodeStates, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, named, otherCapabilities, percent, plain, pretty, recent, runName, shortId, targetLabel, targetReady, tones, until, usedPercent, views, workerName, workerState } from './model'
+import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, named, otherCapabilities, percent, plain, pretty, recent, runName, shortId, targetLabel, targetReady, tones, until, usedPercent, views, waits, workerName, workerState } from './model'
 import { hostIn, hostName, services } from './names'
 import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
@@ -127,6 +127,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
     if(out){app.close();app.tell('Saved '+out.file)}
   })
   const community=details?.family==='community-pace'||j.id.startsWith('community-')
+  const leftOff=j.status==='interrupted'?'The queue stopped in the middle. ':j.status==='uncertain'&&
+    'An agent call broke off'+(j.pending?', and the agent may still work. ':'. ')
   return <Modal app={app} title={jobName(j.id)} wide>
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/>
@@ -139,8 +141,11 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         <button disabled={!j.binding} aria-pressed={tab==='trace'} onClick={()=>setTab('trace')}>Trace</button>
         {j.status==='verified'&&<button aria-pressed={tab==='diff'} onClick={()=>setTab('diff')}><FileDiff size={14}/>Patch</button>}
       </div>
-      {j.pending&&j.status!=='running'&&<div className="hint">This job has an outstanding reservation. Confirm that the worker stopped before manual settlement.</div>}
-      {j.reason&&<p className="hint">{pretty(j.reason)}</p>}
+      {leftOff?<p className="hint">{leftOff}{j.pending&&!j.until?
+        <>Once the agent has stopped, run <code>spool settle {j.run} --workers-stopped</code>.</>:
+        (app.snapshot!.queue.consumer_active?'The queue goes on':'Start the queue to go on')+' with this job'
+          +((j.until??0)>app.now?' in '+until(j.until!,app.now)+' at the latest.':'.')}</p>:
+        j.reason&&<p className="hint">{pretty(j.reason)}</p>}
       {j.why&&<p className="hint">{named(j.why,app.snapshot!)}</p>}
       {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading receipt…"/>:
       tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
@@ -164,8 +169,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         const item=await call<Case>({op:'export',id:j.id});app.open({type:'case',item,job:j.id})
       })}><GitFork size={15}/>Public case</button>}
       {j.status==='verified'&&<button className="btn primary" disabled={app.pendingOp} onClick={save}><Download size={15}/>Save patch</button>}
-      {j.status==='held'&&<button className="btn" onClick={()=>app.control('retry',j.id)}>Reconsider held job</button>}
-      {['queued','blocked'].includes(j.status)&&!j.binding&&<button className="btn" onClick={()=>app.control('cancel',j.id)}>Cancel unclaimed job</button>}
+      {j.status==='held'&&!j.pending&&<button className="btn" onClick={()=>app.control('retry',j.id)}>Reconsider held job</button>}
+      {[...waits,'held'].includes(j.status)&&!j.pending&&<button className="btn" onClick={()=>app.control('cancel',j.id)}>Cancel job</button>}
       {j.status!=='verified'&&<button className="btn" onClick={app.close}>Close</button>}
     </div>
   </Modal>

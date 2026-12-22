@@ -101,6 +101,24 @@ test('a worker that tells nothing is timed as a whole, and says so',async({page,
   await expect(dialog.getByRole('listbox')).toHaveCount(0)
 })
 
+test('a call that ended without an answer says why',async({page,native})=>{
+  createFleet(native.root)
+  writeFileSync(join(native.root,'crash'),'')
+  native.cli('queue','add','mission.json','--id','crashed-job')
+  const {token}=await native.trust()
+  await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+  await native.load(page)
+  await visit(page,'Queue')
+  await page.locator('table.jobs button',{hasText:'crashed-job'}).click()
+  const dialog=page.getByRole('dialog')
+  await dialog.getByRole('button',{name:'Trace'}).click()
+  const calls=dialog.locator('.traceCall summary')
+  await expect(calls.first()).toContainText('Ended without an answer: exit code 3')
+  // The next attempt did the job.
+  await expect(calls).toHaveCount(2)
+  await expect(calls.last()).not.toContainText('Ended without an answer')
+})
+
 test('Analytics shows where the time went and what was done again, down to the run',async({page,native})=>{
   createFleet(native.root)
   flag(native.root,'story','wrong-first')

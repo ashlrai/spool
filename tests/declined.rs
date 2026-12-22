@@ -119,13 +119,16 @@ impl Fixture {
             .replace("\r\n", "\n")
     }
 
-    fn held(&self, expected: &str) {
-        self.run("run", 2);
-        let report = self.invoke(&["status", "repair"], 1);
-        assert_eq!(report["status"], "uncertain");
-        assert_eq!(report["pending"], true);
-        self.run("resume", 2);
+    /// The call ended without a usable answer. It does not count as declined.
+    fn stopped(&self, exit: i32, expected: &str) {
+        self.run("run", exit);
         assert_eq!(self.calls(), expected);
+        let record = fs::read_to_string(self.dir.path().join(".spool/runs/repair/record.json"));
+        let record: Value = serde_json::from_str(&record.unwrap()).unwrap();
+        let events = record["events"].as_array().unwrap();
+        let has = |kind: &str| events.iter().any(|e| e["event"] == kind);
+        assert!(has("worker_stopped") || has("proposal_rejected"));
+        assert!(!has("dispatch_declined"));
     }
 }
 
@@ -150,7 +153,7 @@ fn declined_writer_reuses_review_with_no_pause_or_replay() {
 }
 
 #[test]
-fn code_text_and_invalid_receipts_cannot_authorize_handoff() {
+fn code_text_and_invalid_receipts_are_no_decline() {
     for (code, body) in [
         (0, DECLINED),
         (66, DECLINED),
@@ -169,7 +172,7 @@ fn code_text_and_invalid_receipts_cannot_authorize_handoff() {
         (67, r#"{"version":1,"status":"proposal_rejected"}"#),
         (67, &format!("{DECLINED}{}", " ".repeat(257))),
     ] {
-        Fixture::new(code, body).held("review\ndevin\n");
+        Fixture::new(code, body).stopped(0, "review\ndevin\nbackup\n");
     }
 }
 
@@ -181,17 +184,17 @@ fn a_reader_or_unenrolled_command_cannot_use_a_decline_receipt() {
             .as_array_mut()
             .unwrap()
             .retain(|v| v != omit);
-        f.held("review\ndevin\n");
+        f.stopped(0, "review\ndevin\nbackup\n");
     }
     let mut f = Fixture::new(67, DECLINED);
     f.pool["resources"]["devin"]["command"][4] = json!("unrelated");
-    f.held("review\nunrelated\n");
+    f.stopped(0, "review\nunrelated\nbackup\n");
     let mut f = Fixture::new(67, DECLINED);
     f.pool["groups"]["first"]["billing"] = json!("credit");
-    f.held("review\ndevin\n");
+    f.stopped(0, "review\ndevin\nbackup\n");
     let mut f = Fixture::new(67, DECLINED);
     f.pool["actions"] = json!({"primary":{"readers":["devin"],"writer":"backup"}});
-    f.held("devin\n");
+    f.stopped(1, "devin\n");
 }
 
 #[test]

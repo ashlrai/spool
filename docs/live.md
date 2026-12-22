@@ -53,11 +53,11 @@ This lists every call that is still open, and the last 20 that ended in that tim
 | `declined`, `stopped` | The worker turned the task down, or ended without a change |
 | `lost` | Spool lost contact, so the end is not known |
 
-A program gets JSON, with an entry for each call: worker, role, start, end and
-`outcome`. `marks` says whether the check `passed` or `failed`. There are never goals,
-code or replies in it, so a dashboard or another agent may read it. `hands` names the
-last Mac app that a run used, and `hands_stopped` is true while you allow none. The steps
-of a job's calls are in its log:
+A program gets JSON, with an entry for each call: worker, role, start, end, `outcome`
+and, where Spool knows it, `why` there was no answer. `marks` says whether the check
+`passed` or `failed`. There are never goals, code or replies in it, so a dashboard or
+another agent may read it. `hands` names the last Mac app that a run used, and
+`hands_stopped` is true while you allow none. The steps of a job's calls are in its log:
 
 ```sh
 spool trace q-JOB | jq -c 'select(.event == "dispatch") | .calls[]'

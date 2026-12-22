@@ -325,7 +325,7 @@ pub(crate) fn idle(state: &Path) -> Result<File> {
     let guard = lock(&state.join("software.lock")).context("fleet is busy")?;
     ensure!(
         Ledger::load(state)?.pending.is_empty() && !Queue::new(state).consumer_active()?,
-        "finish active or uncertain work before updates"
+        "updates wait until the queue has stopped and every agent call has ended"
     );
     Ok(guard)
 }

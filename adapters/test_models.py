@@ -222,6 +222,7 @@ class ModelTests(unittest.TestCase):
                 with (
                     patch.object(sys, "argv", argv),
                     patch.dict(os.environ, env, clear=True),
+                    patch("worker.devin_options", return_value=[]),  # Asks its program first.
                     patch("worker.cli_argv", side_effect=Captured) as capture,
                     patch("worker.subprocess.run") as launch,
                     patch("worker.subprocess.Popen") as spawn,

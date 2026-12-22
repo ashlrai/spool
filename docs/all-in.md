@@ -62,8 +62,11 @@ experiment. Those are for when you decide.
 
 ## What a handoff preserves
 
-A job moves to another writer when its agent reports that the plan is used up, that
-its answer cannot be used, or that it was stopped. The call that ended stays paid.
+A job moves to another writer when its agent has used up its plan, ends without an
+answer or gives one that cannot be used. The call that ended stays paid. In one attempt
+each worker is asked once. When nobody is left, the next attempt begins and may ask all
+of them again. A worker that is busy is waited for. One that rests, is off or cannot be
+reached is waited for only in the last attempt.
 
 - **It keeps** the findings of the readers, the last change that was tried and the
   hints of the failed check, as far as they fit into the next agent's input. A job
@@ -76,10 +79,9 @@ its answer cannot be used, or that it was stopped. The call that ended stays pai
 - In a job without readers, once an agent has failed twice with the same result, a fresh
   writer goes first, if one is as cheap.
 
-Nothing is handed over while a call may still be running. It stays `uncertain`
-until [you settle it](protocol.md#settle-an-uncertain-call). The job says how much time
-an agent has, and the pool whether [it reports that it
-stopped](providers.md#give-a-worker-more-room).
+Nothing is handed over while an agent may still be working. The job is `uncertain`
+until [that agent has ended](protocol.md#settle-an-uncertain-call). If the connection to
+it broke, another one is then asked first.
 
 To see beforehand who could take over, and what it would cost:
 

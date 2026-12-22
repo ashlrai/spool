@@ -413,6 +413,16 @@ fn the_next_agent_on_the_same_files_hears_what_it_cost_last_time() {
     f.project("other", "a\nb\nc\nd\n");
     f.work("other", "three");
     assert_eq!(f.goals()[2], "Fix it.");
+
+    // A job whose call broke off goes on later, so it has not ended.
+    for id in ["one", "two"] {
+        let path = f.root().join(format!(".spool/runs/q-{id}/record.json"));
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["status"] = json!("uncertain");
+        fs::write(path, record.to_string()).unwrap();
+    }
+    f.work("app", "four");
+    assert_eq!(f.goals()[3], "Fix it.");
 }
 
 #[cfg(unix)]

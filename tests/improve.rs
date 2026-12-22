@@ -694,21 +694,39 @@ fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
 }
 
 #[test]
-fn a_job_from_before_the_pool_changed_is_not_waited_for() {
-    let f = Factory::new();
-    f.pass();
-    let jobs = || {
-        let jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
-        jobs.count()
-    };
-    f.pass();
-    assert_eq!(jobs(), 1, "one change to an area at a time");
-    let pool = f.root().join("pool.json");
-    let mut changed: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
-    changed["groups"]["ann"]["limit"] = json!(80);
-    fs::write(&pool, changed.to_string()).unwrap();
-    assert_eq!(f.round()["landed"], 1);
-    assert_eq!(jobs(), 3, "the old job, a new one and its review");
+fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
+    for why in ["pool", "options"] {
+        let f = Factory::new();
+        f.pass();
+        let jobs = || -> Vec<_> {
+            let jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
+            jobs.map(|job| job.unwrap().path()).collect()
+        };
+        f.pass();
+        let [old] = &jobs()[..] else {
+            panic!("one change to an area at a time")
+        };
+        let edit = |path: &Path, change: &dyn Fn(&mut Value)| {
+            let mut data: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            change(&mut data);
+            fs::write(path, data.to_string()).unwrap();
+        };
+        let receipt = old.join("receipt.json");
+        if why == "pool" {
+            let pool = f.root().join("pool.json");
+            edit(&pool, &|pool| pool["groups"]["ann"]["limit"] = json!(80));
+        } else {
+            // So the queue leaves what a shift with other options began.
+            edit(&receipt, &|job| {
+                job["status"] = json!("paused");
+                job["reason"] = json!("requires_original_mode");
+            });
+        }
+        assert_eq!(f.round()["landed"], 1, "{why}");
+        assert_eq!(jobs().len(), 3, "the old job, a new one and its review");
+        let old: Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
+        assert_eq!(old["status"], "cancelled");
+    }
 }
 
 #[test]

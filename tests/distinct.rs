@@ -129,7 +129,7 @@ fn distinct_mission_hints() {
 }
 
 #[test]
-fn ambiguous_edits_hold_the_dispatch_even_if_the_last_edit_would_verify() {
+fn ambiguous_edits_are_not_used_even_if_the_last_edit_would_verify() {
     let reply = r#"{"brief":"PRIVATE_REPLY","edits":{"x":"fixed"}}"#;
     for escaped in [false, true] {
         let dir = project();
@@ -143,14 +143,12 @@ fn ambiguous_edits_hold_the_dispatch_even_if_the_last_edit_would_verify() {
             rewrite(reply, "edits", escaped, Some(&json!("PRIVATE_WRONG"))),
         )
         .unwrap();
-        cli(root, &["run", "job.json", "--id", "bad"], 2);
-        let held = cli(root, &["status", "bad"], 1);
-        assert_eq!(held["status"], "uncertain");
-        assert_eq!(held["pending"], true);
-        cli(root, &["resume", "job.json", "--id", "bad"], 2);
+        let bad = cli(root, &["run", "job.json", "--id", "bad"], 1);
+        assert_eq!(bad["status"], "failed");
+        assert_eq!(cli(root, &["resume", "job.json", "--id", "bad"], 1), bad);
         let usage = cli(root, &["usage"], 0);
         assert_eq!(usage["spent"], json!({"x":2}));
-        assert_eq!(usage["pending"]["bad"]["total_units"], 1);
+        assert_eq!(usage["pending"], json!({}));
         assert!(!root.join(".spool/runs/bad/candidate").exists());
         assert_eq!(fs::read_to_string(root.join("x")).unwrap(), "broken");
     }

@@ -6,11 +6,11 @@ const {workers:providers,meters:labels}: Record<string,Record<string,string>> = 
 // Characters that turn the text direction can make a line read as something else.
 export function plain(text:string){return text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,'\ufffd')}
 export function pretty(id:string){return id.replace(/[_-]/g,' ').replace(/^./,s=>s.toUpperCase())}
+/** Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
 export function workerName(id:string){
   if(Object.hasOwn(providers,id))return providers[id]
-  if(id.startsWith('devin-')&&id.length>6)return 'Devin · '+pretty(id.slice(6))
-  if(id.endsWith('-qwen')&&id.length>5)return 'Qwen · '+pretty(id.slice(0,-5))
-  return id
+  const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' · '+pretty(own.join('-'))
+  return of(words[0],words.slice(1))||of(words[words.length-1],words.slice(0,-1))||id
 }
 /** A sentence from Spool, with each agent called by the name the app shows. */
 export function named(text:string,s:Snapshot){
@@ -78,6 +78,8 @@ export function currentJobs(s:Snapshot){
   return s.queue.jobs.filter(j=>j.pool_sha256===s.pool_sha256)
 }
 export function recent(rows:Job[]){return [...rows].sort((a,b)=>b.updated_at-a.updated_at||b.submitted_ns-a.submitted_ns)}
+/** Jobs in these states go on by themselves while the queue runs. */
+export const waits=['queued','blocked','paused','uncertain','interrupted']
 export function jobState(state:string){
   if(state==='verified')return 'good'
   if(['paused','held','uncertain','blocked','interrupted'].includes(state))return 'warn'
@@ -132,10 +134,11 @@ export const tones:Record<Mode,string>={working:'blue',ready:'good',busy:'dim',l
 const states:Record<string,Mode>={Working:'working',Busy:'busy',Ready:'ready',Limited:'limited','Needs sign-in':'signin',Configured:'idle','Needs All-in':'off',Disabled:'off',Off:'off'}
 export const modeOf=(state:string):Mode=>states[state]??'look'
 export const agentColor=(state:string)=>tones[modeOf(state)]
-/** What only a person can settle: jobs to review and tools to sign in to. */
+/** What only a person can settle: jobs to review and tools to sign in to. A job
+ * whose call broke off is not among them, as it goes on by itself. */
 export function needsYou(s:Snapshot){
   const {counts:c,unreadable,other_pool_pending}=s.queue
-  return {jobs:(c.held??0)+(c.uncertain??0)+(c.interrupted??0)+unreadable+other_pool_pending,
+  return {jobs:(c.held??0)+unreadable+other_pool_pending,
     signIn:Object.keys(s.workers).filter(id=>workerState(s,id,s.workers[id])==='Needs sign-in')}
 }
 export function soloWriters(s:Snapshot){

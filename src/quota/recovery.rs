@@ -759,6 +759,7 @@ mod tests {
                             step: 1,
                             role: "writer".into(),
                             total_units: 3,
+                            until: None,
                         },
                     );
                 }
@@ -853,6 +854,7 @@ mod tests {
                             step: 1,
                             role: "writer".into(),
                             total_units: 3,
+                            until: None,
                         },
                     );
                 }

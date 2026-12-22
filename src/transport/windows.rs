@@ -5,6 +5,7 @@ use anyhow::{Context, Result, ensure};
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command};
 use std::ptr;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -149,6 +150,12 @@ impl Drop for Group {
     }
 }
 
+/// A job object ends with the Spool that made it, so whatever was noted there
+/// has ended if that Spool has.
+pub(crate) fn ended(note: &Path) -> bool {
+    note.exists()
+}
+
 fn read_output(mut stdout: impl Read, limit: usize) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     let mut buf = [0; 16384];
@@ -188,13 +195,20 @@ pub(crate) fn wait_stdio(command: Command) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
+pub(super) fn run(
+    command: Command,
+    input: &[u8],
+    timeout_ms: u64,
+    limit: usize,
+    started: impl FnOnce(u32),
+) -> Result<Output> {
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms);
     thread::scope(|scope| {
         // Own the job INSIDE the scope. On every early return, closing its
         // handle tears down the pipe peers before scope joins blocked I/O.
         let mut group = Group::spawn(command)?;
+        started(group.child.id());
         let stdin = group.child.stdin.take().context("missing stdin pipe")?;
         // None when it goes to a file.
         let stdout = group.child.stdout.take();

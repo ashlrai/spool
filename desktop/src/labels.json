@@ -1,8 +1,9 @@
 {
   "workers": {
-    "codex": "Codex", "claude": "Claude", "opus": "Claude Opus", "fable": "Claude Fable",
-    "agy": "Antigravity", "grok": "Grok", "glm": "GLM", "openai": "OpenAI", "anthropic": "Anthropic",
-    "devin": "Devin", "local": "Local model", "ollama": "Ollama", "search": "Search worker"
+    "codex": "Codex", "claude": "Claude", "opus": "Claude Opus", "sonnet": "Claude Sonnet",
+    "haiku": "Claude Haiku", "fable": "Claude Fable", "agy": "Antigravity", "gemini": "Gemini",
+    "grok": "Grok", "glm": "GLM", "openai": "OpenAI", "anthropic": "Anthropic", "devin": "Devin",
+    "cursor": "Cursor", "qwen": "Qwen", "local": "Local model", "ollama": "Ollama", "search": "Search worker"
   },
   "meters": {
     "google-week": "Google · weekly", "google-short": "Google · short window",

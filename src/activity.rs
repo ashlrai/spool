@@ -40,6 +40,9 @@ pub(crate) struct Call {
     pub(crate) end: Option<u64>,
     pub(crate) elapsed_ms: Option<u64>,
     pub(crate) outcome: &'static str,
+    /// Why it ended without an answer, in Spool's own words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
     /// How many of the operator's notes this call carried.
     notes: usize,
     #[serde(skip)]
@@ -99,6 +102,21 @@ fn outcome(kind: &str) -> Option<&'static str> {
     })
 }
 
+fn why(kind: &str, detail: &Value) -> Option<String> {
+    let words = match (detail["stage"].as_str(), kind) {
+        (None, _) => detail["why"].as_str()?,
+        // Its agent may still work.
+        (Some("deadline"), "unknown") => "it did not answer in time",
+        (Some("transport"), "unknown") => "the connection to it broke",
+        (Some(_), "unknown") => "its answer could not be read",
+        (Some("deadline"), _) => "it ran out of time",
+        (Some("setup"), _) => "its setup command failed",
+        (Some("transport"), _) => "it stopped before it was done",
+        (Some(_), _) => "its answer broke off or contradicts itself",
+    };
+    Some(words.to_owned())
+}
+
 pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
     let mut calls: Vec<Call> = Vec::new();
     let mut marks = Vec::new();
@@ -125,11 +143,14 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
                 .find(|c| c.end.is_none() && detail["worker"] == c.worker)
             {
                 call.outcome = outcome;
+                call.why = why(kind, detail);
                 call.tokens = detail["tokens"].as_u64();
                 call.elapsed_ms = detail["elapsed_ms"].as_u64();
                 call.end = Some(match call.elapsed_ms {
                     // Parallel results are recorded together, after the last.
                     Some(ms) => (call.start + ms.div_ceil(1000)).min(at.max(call.start)),
+                    // Whoever went on after a crash gave it up, maybe days later.
+                    None if kind == "unknown" => call.start,
                     None => at,
                 });
             }
@@ -149,6 +170,7 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
                         end: None,
                         elapsed_ms: None,
                         outcome: "working",
+                        why: None,
                         notes: detail["notes"].as_array().map_or(0, Vec::len),
                     });
                 }
@@ -362,6 +384,30 @@ mod tests {
         // Without a live process, nobody is working on that last call.
         let (calls, _) = trace(&record(events), false);
         assert_eq!((calls[3].outcome, calls[3].end), ("lost", Some(22)));
+    }
+
+    #[test]
+    fn a_lost_call_says_what_is_known_and_no_time_that_nobody_measured() {
+        let mut events = json!([
+            {"event":"dispatch","at":10,"detail":{"step":1,"role":"writer","workers":["a"]}},
+            {"event":"unknown","at":7210,"detail":{"step":1,"worker":"a"}},
+            {"event":"joined","at":7210,"detail":{"step":1}},
+        ]);
+        let told = |events: &Value| {
+            let (calls, _) = trace(&record(events.clone()), true);
+            (calls[0].end, calls[0].why.clone())
+        };
+        // Spool crashed, and somebody went on hours later.
+        assert_eq!(told(&events), (Some(10), None));
+        for (stage, words) in [
+            ("transport", "the connection to it broke"),
+            ("deadline", "it did not answer in time"),
+            ("proposal_json", "its answer could not be read"),
+        ] {
+            let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage});
+            events[1] = json!({"event":"unknown","at":20,"detail":detail});
+            assert_eq!(told(&events), (Some(20), Some(words.into())));
+        }
     }
 
     #[test]

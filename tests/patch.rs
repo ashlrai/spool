@@ -191,7 +191,7 @@ fn changed_inputs_say_how_to_continue() {
 }
 
 #[test]
-fn refuses_pending_or_unverified_runs_and_mismatched_receipts() {
+fn refuses_unverified_runs_and_mismatched_receipts() {
     let tmp = project();
     let root = tmp.path();
     for (file, pointer, value) in [
@@ -205,13 +205,6 @@ fn refuses_pending_or_unverified_runs_and_mismatched_receipts() {
             json!({"pinned.txt":"not allowed"}),
         ),
         ("mission.json", "/goal", json!("different")),
-        (
-            ".spool/capacity.json",
-            "/pending",
-            json!({
-                "repair":{"groups":["shared"],"step":1,"role":"writer","total_units":1}
-            }),
-        ),
     ] {
         let path = root.join(file);
         let original = fs::read(&path).unwrap();

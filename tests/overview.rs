@@ -459,7 +459,7 @@ fn uncertain_charges_survive_pool_changes_until_explicit_settlement() {
     f.cli(&["queue", "work"]);
     let view = f.cli(&["status", "--jobs"]);
     let q = &view["queue"];
-    assert_eq!(view["next"], "review");
+    assert_eq!(view["next"], "reservations");
     assert_eq!(view["pending_reservations"], 1);
     assert_eq!(q["counts"], json!({"uncertain":1}));
     assert_eq!(q["units"], 1);
@@ -493,18 +493,20 @@ fn uncertain_charges_survive_pool_changes_until_explicit_settlement() {
 }
 
 #[test]
-fn damaged_and_interrupted_jobs_request_review_without_disclosing_errors() {
+fn a_damaged_job_needs_a_review_and_an_interrupted_one_goes_on_by_itself() {
     let f = Fleet::new();
-    f.add("broken", 0);
     f.add("interrupted", 1);
-    f.write(
-        ".spool/queue/jobs/broken/receipt.json",
-        r#"{"status":"PRIVATE_MALFORMED"}"#,
-    );
     let path = ".spool/queue/jobs/interrupted/receipt.json";
     let mut receipt = f.read(path);
     receipt["status"] = json!("running");
     f.write(path, &receipt.to_string());
+    assert_eq!(f.cli(&["status"])["next"], "start_consumer");
+
+    f.add("broken", 0);
+    f.write(
+        ".spool/queue/jobs/broken/receipt.json",
+        r#"{"status":"PRIVATE_MALFORMED"}"#,
+    );
     let view = f.cli(&["status", "--jobs"]);
     assert_eq!(view["next"], "review");
     assert_eq!(view["queue"]["unreadable"], 1);
@@ -512,7 +514,8 @@ fn damaged_and_interrupted_jobs_request_review_without_disclosing_errors() {
     assert_eq!(view["queue"]["jobs"].as_array().unwrap().len(), 1);
     assert_eq!(view["queue"]["jobs"][0]["id"], "interrupted");
     assert!(!view.to_string().contains("broken"));
-    assert!(f.raw(&["status", "--table"], 0).contains("2 to inspect"));
+    let table = f.raw(&["status", "--table"], 0);
+    assert!(table.contains("1 waiting   1 to inspect"), "{table}");
     f.untouched();
 }
 
@@ -536,9 +539,15 @@ fn large_snapshots_preserve_order_and_distinguish_settled_from_pending_claims() 
             row["status"] = json!("running");
             row["action"] = json!("cpu");
             row["binding"] = json!(binding);
-            let record = json!({"id":run,"action":"cpu","batch_sha256":binding,
+            let mut record = json!({"id":run,"action":"cpu","batch_sha256":binding,
                 "input_sha256":seed["input_sha256"],"pool_sha256":seed["pool_sha256"],
                 "policy_sha256":"p","status":"abandoned","units":2,"events":[],"replies":{}});
+            if i == 1 {
+                record["status"] = json!("running");
+                record["units"] = json!(1);
+                record["events"] = json!([{"seq":0,"run":run,"at":1,"event":"dispatch",
+                    "detail":{"step":1,"role":"writer","workers":["cpu"],"units":1}}]);
+            }
             fs::create_dir_all(f.root().join(format!(".spool/runs/{run}"))).unwrap();
             f.write(
                 &format!(".spool/runs/{run}/record.json"),
@@ -555,7 +564,7 @@ fn large_snapshots_preserve_order_and_distinguish_settled_from_pending_claims() 
     f.write(
         ".spool/capacity.json",
         &json!({"spent":{},"pending":{"q-item-001":{
-            "groups":["desktop"],"step":1,"role":"writer","total_units":1}}})
+            "groups":["desktop"],"step":1,"role":"writer","total_units":1,"until":4102444800u64}}})
         .to_string(),
     );
     let view = f.cli(&["status", "--jobs"]);
@@ -869,13 +878,17 @@ fn a_paused_queue_does_not_hide_an_outstanding_reservation() {
 }
 
 #[test]
-fn uncertain_runs_point_the_operator_to_settle() {
+fn a_call_that_broke_off_waits_for_its_agent_and_then_for_the_queue() {
     let f = Fleet::new();
     f.write("lost", "");
     f.add("missing", 1);
     f.cli(&["queue", "work"]);
     let view = f.cli(&["status"]);
-    assert_eq!(view["next"], "review");
-    let message = view["message"].as_str().unwrap();
-    assert!(message.contains("uncertain") && message.contains("spool settle"));
+    assert_eq!(view["next"], "reservations");
+    let mut ledger = f.read(".spool/capacity.json");
+    ledger["pending"]["q-missing"]["until"] = json!(1);
+    f.write(".spool/capacity.json", &ledger.to_string());
+    let view = f.cli(&["status"]);
+    assert_eq!(view["next"], "start_consumer");
+    assert_eq!(view["queue"]["counts"], json!({"uncertain":1}));
 }

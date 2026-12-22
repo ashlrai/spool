@@ -118,6 +118,28 @@ if '--probe' not in sys.argv:
         d
     }
 
+    /// A plan whose worker cannot tell what became of its agent, until it is found.
+    fn losing() -> Self {
+        let d = Self::new(&["fix"]);
+        // One unit more than the two repairs need.
+        d.edit("fix/plan.json", |p| p["budget"] = json!(3));
+        let worker = d.root().join("fix/worker.py");
+        let source = fs::read_to_string(&worker).unwrap();
+        let lost = r#"if not (Path(__file__).parent / "found").exists():
+        print('{"version":1,"status":"uncertain","stage":"transport"}')
+        sys.exit(70)
+    req = json.load(sys.stdin)"#;
+        let edited = source.replace("req = json.load(sys.stdin)", lost);
+        fs::write(worker, edited).unwrap();
+        d.enqueue("fix", false);
+        d
+    }
+
+    fn time_is_up(&self) {
+        let ledger = |l: &mut Value| l["pending"]["q-seq-fix-1"]["until"] = json!(1);
+        self.edit(".spool/capacity.json", ledger);
+    }
+
     fn remains_cancelled(&self, plan_status: &str) {
         for _ in 0..2 {
             let report = self.run(&["work", "--allow", "subscription"]);
@@ -423,20 +445,12 @@ fn a_plan_cannot_replenish_its_spent_budget_by_reregistering() {
 }
 
 #[test]
-fn an_uncertain_child_remains_charged_and_stops_its_plan_across_drains() {
-    let d = Shift::new(&["fix"]);
-    let worker = d.root().join("fix/worker.py");
-    let source = fs::read_to_string(&worker).unwrap();
-    fs::write(
-        worker,
-        source.replace("req = json.load(sys.stdin)", "sys.exit(3)"),
-    )
-    .unwrap();
-    d.enqueue("fix", false);
+fn a_plan_waits_for_an_uncertain_child_and_then_goes_on() {
+    let d = Shift::losing();
     for _ in 0..2 {
         let report = d.run(&["work", "--all-in"]);
         let plan = &report["plans"]["fix"];
-        assert_eq!(plan["status"], "stopped");
+        assert_eq!(plan["status"], "waiting");
         assert_eq!(plan["promotions"], json!([]));
         assert_eq!(plan["job_status"], "uncertain");
         assert_eq!(plan["units"], 1);
@@ -444,6 +458,62 @@ fn an_uncertain_child_remains_charged_and_stops_its_plan_across_drains() {
         assert_eq!(report["jobs"][0]["pending"], true);
         assert_eq!(d.calls(), 1);
     }
+    // The agent must have ended by now, so the plan goes on by itself.
+    d.time_is_up();
+    fs::write(d.root().join("fix/found"), "").unwrap();
+    let plan = &d.run(&["work", "--all-in"])["plans"]["fix"];
+    assert_eq!(
+        (&plan["status"], &plan["units"]),
+        (&json!("verified"), &json!(3))
+    );
+    assert_eq!(d.calls(), 3);
+}
+
+#[test]
+fn nobody_is_asked_again_for_the_uncertain_child_of_a_closed_plan() {
+    for closed in ["cancelled", "invalid"] {
+        let d = Shift::losing();
+        d.run(&["work", "--all-in"]);
+        if closed == "cancelled" {
+            d.run(&["cancel-plan", "fix"]);
+        } else {
+            let ticket = |t: &mut Value| t["progress"]["status"] = json!("invalid");
+            d.edit(".spool/queue/registered/fix.json", ticket);
+        }
+        // Its agent may still work, and the account stays taken.
+        let report = d.run(&["work", "--all-in"]);
+        assert_eq!(report["plans"]["fix"]["status"], closed);
+        assert_eq!(report["counts"], json!({"uncertain":1}));
+        d.time_is_up();
+        let report = d.run(&["work", "--all-in"]);
+        assert_eq!(report["counts"], json!({"cancelled":1}));
+        let job = &report["jobs"][0];
+        assert_eq!(
+            (&job["reason"], &job["units"]),
+            (&json!("plan_closed"), &json!(1))
+        );
+        assert_eq!(d.calls(), 1);
+    }
+}
+
+#[test]
+fn the_paused_child_of_a_cancelled_plan_does_not_go_on_with_new_capacity() {
+    let d = Shift::losing();
+    let worker = d.root().join("fix/worker.py");
+    let source = fs::read_to_string(&worker).unwrap();
+    let paused = source
+        .replace(r#""uncertain","stage":"transport""#, r#""quota_paused""#)
+        .replace("sys.exit(70)", "sys.exit(75)");
+    fs::write(worker, paused).unwrap();
+    let report = d.run(&["work", "--all-in"]);
+    assert_eq!(report["counts"], json!({"paused":1}));
+    d.run(&["cancel-plan", "fix"]);
+    let job = d.run(&["status", "seq-fix-1"]);
+    assert_eq!(
+        (&job["status"], &job["reason"]),
+        (&json!("cancelled"), &json!("plan_closed"))
+    );
+    assert_eq!(d.calls(), 1);
 }
 
 #[test]

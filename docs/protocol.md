@@ -35,9 +35,9 @@ files change. All of this needs no account.
 - An option you can repeat also takes a list, as in `check --only unit,lint`. Only
   options for files and `--hint` do not, because a comma can be part of those.
 - 0 means the command did its work. Read `status` for the result, because the
-  queue answers 0 even when a job failed. 1 means failed, blocked, paused, given
-  up or uncertain. 2 means an error. `run` and `resume` also end with 2 when a
-  call broke off and its end is unknown.
+  queue answers 0 even when a job failed. 1 means failed, blocked, paused,
+  interrupted, given up or uncertain. 2 means an error. `run` and `resume` also
+  end with 2 when a call broke off and its agent may still work.
 
 ## The mission
 
@@ -68,7 +68,7 @@ One job, with everything needed to do it and to judge it:
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
 | `timeout_ms` | The most one agent call or one check may take, up to an hour. A bundled worker stops its agent a little earlier, to say how it went |
 | `budget` | Units this job may spend in all. A call costs one unless the pool says more |
-| `attempts` | How often to try, 1 to 8. One without it |
+| `attempts` | How often to try, 1 to 8. One without it. An attempt in which nobody gave a usable answer counts too |
 | `allow_resources` | Only these workers may do it |
 | `requires` | Only workers with these `capabilities` may do it |
 | `guards` | Up to 32 more checks. All have to pass, and no agent sees their output |
@@ -126,23 +126,29 @@ then the default, then the cheapest. A choice you made is never replaced.
 
 ## Settle an uncertain call
 
-When a connection breaks or an agent runs out of time, nobody knows whether it is
-still working. Spool then keeps the call reserved and repeats nothing. It takes up
-one of the account's `slots`, and most accounts have only one.
+When the connection to another computer breaks, or Spool itself is killed in the
+middle of a call, the agent may still be working. The job is then `uncertain`. Spool
+keeps the call reserved, which takes up one of the account's `slots`, and asks nobody
+else to do the same work.
 
-1. Look at the computer and at the provider. End the agent if it still runs.
-2. Tell Spool that nothing runs any more:
+That ends by itself: on this computer when the agent has ended, and elsewhere a minute
+after the time that the call had. This is `timeout_ms`, or the `--timeout` of the worker
+if that is longer. `until` in `spool status RUN` is that moment, in seconds since 1970.
+The units of the call stay spent.
+
+To free the account sooner, look at the computer and at the provider and end the
+agent if it still runs. Then tell Spool:
 
 ```sh
 spool settle RUN --workers-stopped
 ```
 
-For a job in the queue, `RUN` is `q-` and its ID. The run is given up, its units
-stay spent and the account is free again. Never delete `.spool` to get there.
+For a job in the queue, `RUN` is `q-` and its ID. This gives the run up for good.
+Never delete `.spool` to get there.
 
 A run that is paused or was cut off goes on with `spool resume MISSION --id RUN`
-and the same permissions, a job in the queue with the next `spool queue work`. Both
-use the answers they already have.
+and the same permissions, a job in the queue while `spool queue work` runs. Both use
+the answers they already have.
 
 ## Write a worker
 
@@ -167,27 +173,35 @@ It prints one reply and exits with 0:
 A writer returns whole files. A reader returns a brief and `"edits": {}`. Spool
 cuts a brief at 4,096 bytes and refuses fields it does not know. `tokens` is
 optional. The request has to fit in the worker's `context_bytes`, and both sides
-in 2 MiB. After `timeout_ms` Spool ends the call, and nobody knows how it went. Stop
-before that and say so.
+in 2 MiB. After `timeout_ms` Spool ends the worker. Stop before that, end your agent
+and say so.
 
 ### When there is no answer
 
-With `--all-in`, another worker takes over after these exit codes, except 70. A
-reader can only use 75 and 70. Each needs the matching object on standard output,
-with nothing else in it:
+With `--all-in`, another worker takes over after these exit codes, except 70. Each
+needs the matching object on standard output, with nothing else in it:
 
 | Code | Output | Say it only when |
 | --- | --- | --- |
 | 75 | `{"version":1,"status":"quota_paused"}` | The provider refused the call because the plan is used up. The account rests |
 | 65 | `{"version":1,"status":"edit_rejected"}` | The answer is complete, but its edits do not fit the files |
 | 66 | `{"version":1,"status":"proposal_rejected"}` | The answer is complete, but it is not a proposal |
-| 68 | `{"version":1,"status":"worker_stopped"}` | The worker ended its agent and every helper, and there is no answer |
+| 68 | `{"version":1,"status":"worker_stopped","stage":"deadline"}` | The worker ended its agent and every helper, and there is no answer |
 | 67 | `{"version":1,"status":"dispatch_declined"}` | Only for the bundled Devin worker: it stopped before it asked |
-| 70 | `{"version":1,"status":"uncertain","stage":"deadline"}` | Something may still run. The call stays reserved, with this note |
+| 70 | `{"version":1,"status":"uncertain","stage":"transport"}` | The agent may still run, and ends within `timeout_ms`. The call [stays reserved](#settle-an-uncertain-call) until then |
 
-Without `--all-in`, 75 pauses the job and 65, 66 and 68 fail it. The units of the call
-stay spent. Any other end is uncertain, even a writer's reply with no edits or edits
-outside `writable`. An error text of a model is no proof, so never turn one into 75.
+Without `--all-in`, 75 pauses the job. After 65, 66 and 68 its next attempt begins, or
+the job fails if that was the last one. Without `attempts` there is only one. The units
+of the call stay spent.
+
+- `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
+  `transport`, `session`, `usage` or `reply_size`.
+- Any other end counts like 68, and a reply that cannot be used, such as one without
+  edits, like 66. `why` in the trace names the exit code or what was wrong.
+- A worker that starts its agent on another computer has to say 70 whenever it cannot
+  tell whether that agent has ended. For a worker with a `host`, Spool does this itself:
+  1 and codes above 127 can come from a broken connection, so there they count like 70.
+- An error text of a model is no proof that a plan is used up. Never turn one into 75.
 
 ### Tell what a call is doing
 

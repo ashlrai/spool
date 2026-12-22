@@ -279,65 +279,51 @@ fn an_impossible_time_in_a_saved_run_does_not_stop_the_queue() {
 }
 
 #[test]
-fn a_lost_reply_stays_reserved_while_a_sibling_gets_a_backup() {
+fn a_lost_call_is_waited_for_before_a_backup_gets_what_failed() {
     let dir = fixture();
     let root = dir.path();
     let path = root.join("propose.py");
-    let script = fs::read_to_string(&path).unwrap().replace(
-        "print(json.dumps(",
-        "if key == 'case-even.json': sys.exit(3)\nprint(json.dumps(",
-    );
-    fs::write(path, script).unwrap();
-    let run = |verb: &str, args: &[&str], code| corpus(root, verb, args, code);
-    run(
-        "prepare",
-        &["jobs", "--resource", "first", "--units", "1"],
-        0,
-    );
-    let tick = || {
-        run(
-            "drive",
-            &[
-                "jobs", "--id", "one", "--backup", "next", "--submit", "--budget", "4",
-            ],
-            1,
-        )
-    };
+    let lost = r#"if key == "case-even.json" and not Path(__file__).with_name("found").exists():
+    print('{"version":1,"status":"uncertain","stage":"transport"}')
+    sys.exit(70)
+print(json.dumps("#;
+    let script = fs::read_to_string(&path).unwrap();
+    fs::write(path, script.replace("print(json.dumps(", lost)).unwrap();
+    let prepare = ["jobs", "--resource", "first", "--units", "2"];
+    corpus(root, "prepare", &prepare, 0);
+    let args = [
+        "jobs", "--id", "one", "--backup", "next", "--submit", "--budget", "6",
+    ];
+    let tick = |code| corpus(root, "drive", &args, code);
     let work = || {
         let mut cmd = Command::new(BIN);
         cmd.args(["queue", "work", "--all-in", "--jobs", "1"]);
         read(cmd, root, 0)
     };
-    assert_eq!(tick()["status"], "waiting");
-    let first = work();
-    assert_eq!(first["counts"], json!({"uncertain":1,"failed":1}));
-    let held = first["jobs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|j| j["pending"] == true)
-        .unwrap();
-    let next = tick();
-    assert_eq!(next["isolated"], json!({"even":"uncertain"}));
-    assert_eq!(next["receipts"], json!({"odd":"queued"}));
-    assert!(!root.join("jobs/recovery/mission-even.json").exists());
-    let result = work();
-    assert_eq!(
-        result["counts"],
-        json!({"uncertain":1,"failed":1,"verified":1})
-    );
-    assert_eq!(result["units"], 3);
-    assert!(result["jobs"].as_array().unwrap().contains(held));
+    assert_eq!(tick(1)["status"], "waiting");
+    assert_eq!(work()["counts"], json!({"uncertain":1,"failed":1}));
     for _ in 0..2 {
-        let outcome = tick();
-        assert_eq!(outcome["status"], "held");
-        assert_eq!(outcome["covered"], json!(["odd"]));
-        assert_eq!(outcome["missing"], json!(["even"]));
-        assert_eq!(outcome["isolated"], json!({"even":"uncertain"}));
+        let next = tick(1);
+        assert_eq!(next["status"], "waiting");
+        assert_eq!(next["isolated"], json!({}));
+        assert_eq!(next["receipts"], json!({"even":"uncertain","odd":"failed"}));
+        assert_eq!(work()["finished"], 0);
     }
-    assert!(!root.join("jobs/verified.json").exists());
-    assert_eq!(work()["finished"], 0);
+    assert!(!root.join("jobs/recovery").exists());
+
+    // Its agent has surely ended by now.
+    let path = root.join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for call in ledger["pending"].as_object_mut().unwrap().values_mut() {
+        call["until"] = json!(1);
+    }
+    fs::write(path, ledger.to_string()).unwrap();
+    fs::write(root.join("found"), "").unwrap();
+    assert_eq!(work()["counts"], json!({"verified":1,"failed":1}));
+    assert_eq!(tick(1)["receipts"], json!({"odd":"queued"}));
+    assert_eq!(work()["finished"], 1);
+    assert_eq!(tick(0)["status"], "complete");
     let calls = fs::read_to_string(root.join("calls")).unwrap();
-    assert_eq!(calls.matches("case-even.json").count(), 1);
-    assert_eq!(calls.matches("case-odd.json").count(), 2);
+    assert_eq!(calls.matches("case-even.json").count(), 2);
+    assert_eq!(calls.matches("case-odd.json").count(), 3);
 }

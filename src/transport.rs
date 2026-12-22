@@ -10,8 +10,10 @@ use std::process::{Command, Stdio};
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(unix)]
+pub(crate) use unix::ended;
 #[cfg(windows)]
-pub(crate) use windows::wait_stdio;
+pub(crate) use windows::{ended, wait_stdio};
 
 // Use the standard local installer name when generating commands. Literal
 // commands supplied by operators, including SSH argv, are never rewritten.
@@ -106,7 +108,8 @@ pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
 
 /// A probe shares the exact route with dispatch. No mission bytes are
 /// accessible through this variant and its output limit is independent. A call
-/// can keep the worker's steps in a file and give it hands.
+/// can keep the worker's steps in a file, and beside it who works on it here. It
+/// can also give the worker hands.
 pub fn worker(
     r: &crate::spec::Resource,
     request: Option<(&[u8], u64)>,
@@ -139,15 +142,20 @@ pub fn worker(
         command.env("SPOOL_APPS", hands);
     }
     let Some(steps) = steps else {
-        return watch(command, input, timeout_ms, limit);
+        return watch(command, input, timeout_ms, limit, None);
     };
     let (told, tells) = {
         let _turn = turn();
         std::io::pipe()?
     };
     command.env(crate::trace::ASK, "1").stderr(tells);
+    let here = r.computer() == Some(crate::fleet::LOCAL);
+    let note = here.then(|| steps.with_extension("group"));
+    if let Some(folder) = note.as_ref().and_then(|note| note.parent()) {
+        std::fs::create_dir_all(folder)?;
+    }
     let all_read = crate::trace::record(told, steps, crate::trace::secrets(r));
-    let out = watch(command, input, timeout_ms, limit);
+    let out = watch(command, input, timeout_ms, limit, note.as_deref());
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.
     let _ = all_read.recv_timeout(std::time::Duration::from_secs(1));
@@ -307,18 +315,31 @@ fn supervise(mut command: Command, input: &[u8], timeout_ms: u64, limit: usize) 
     if let Some(folder) = &folder {
         folder.lend(&mut command)?;
     }
-    watch(command, input, timeout_ms, limit)
+    watch(command, input, timeout_ms, limit, None)
 }
 
-/// The caller has already lent the command a folder.
-fn watch(command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
+/// The caller has already lent the command a folder. `note` is the file that
+/// says who works on it.
+fn watch(
+    command: Command,
+    input: &[u8],
+    timeout_ms: u64,
+    limit: usize,
+    note: Option<&Path>,
+) -> Result<Output> {
+    let started = |id: u32| {
+        // Without this note, whoever goes on after a crash only waits longer.
+        if let Some(note) = note {
+            let _ = std::fs::write(note, id.to_string());
+        }
+    };
     #[cfg(unix)]
     {
-        unix::run(command, input, timeout_ms, limit)
+        unix::run(command, input, timeout_ms, limit, started)
     }
     #[cfg(windows)]
     {
-        windows::run(command, input, timeout_ms, limit)
+        windows::run(command, input, timeout_ms, limit, started)
     }
 }
 

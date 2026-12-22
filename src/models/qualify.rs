@@ -10,7 +10,7 @@ use crate::{
     init,
     meter::QueueMeters,
     spec::{Map, Mission, Pool, digest},
-    store::{Ledger, now},
+    store::{LONGEST, Ledger, now},
     transport::PYTHON,
 };
 use anyhow::{Result, ensure};
@@ -66,8 +66,8 @@ pub(super) fn run(
                 {
                     Some("already_checked")
                 }
-                "failed" if !opts.retry_failed => Some("failed"),
-                "started" | "uncertain" => Some("held"),
+                "started" | "uncertain" if fresh(a.at, LONGEST) => Some("held"),
+                "failed" | "started" | "uncertain" if !opts.retry_failed => Some("failed"),
                 "paused" if opts.if_due && fresh(a.at, RETRY) => Some("paused"),
                 _ => None,
             };

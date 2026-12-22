@@ -87,13 +87,12 @@ fn pretty(id: &str) -> String {
     first.into_iter().chain(words.chars().skip(1)).collect()
 }
 fn worker_name(id: &str) -> String {
-    let model = |maker: &str, id: &str| Some(format!("{maker} · {}", pretty(id)));
-    NAMES["workers"]
-        .get(id)
-        .cloned()
-        .or_else(|| model("Devin", id.strip_prefix("devin-")?))
-        .or_else(|| model("Qwen", id.strip_suffix("-qwen")?))
-        .unwrap_or_else(|| id.into())
+    let known = &NAMES["workers"];
+    let of = |kind: &str, own: &str| Some(format!("{} · {}", known.get(kind)?, pretty(own)));
+    let first = id.split_once('-').and_then(|(kind, own)| of(kind, own));
+    let last = id.rsplit_once('-').and_then(|(own, kind)| of(kind, own));
+    let name = known.get(id).cloned().or(first).or(last);
+    name.unwrap_or_else(|| id.into())
 }
 fn job_name(id: &str) -> String {
     if let Some(finding) = id.strip_prefix("find-") {
@@ -219,7 +218,7 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         let words = text(&disk["words"]).split(". ").next();
         waits.push(page("compute", words.unwrap_or_default()));
     }
-    for job in jobs(&["held", "uncertain", "interrupted"]) {
+    for job in jobs(&["held"]) {
         let (id, status) = (text(&job["id"]), pretty(text(&job["status"])));
         waits.push(sheet("job", id, format!("{} · {status}", job_name(id))));
     }
@@ -253,7 +252,10 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         plans.push(page("usage", format!("No current reading for {plan}")));
     }
 
-    let waiting = count("queued") + count("blocked") + count("paused");
+    let waiting: u64 = ["queued", "blocked", "paused", "uncertain", "interrupted"]
+        .map(count)
+        .iter()
+        .sum();
     let paused = queue["paused"] == true;
     let mut line = match count("running") {
         0 => "Nothing is running".into(),
@@ -393,7 +395,7 @@ mod tests {
         routed["action"] = json!("team");
         let report = json!({
             "as_of":100_000, "pool_sha256":"now", "actions":{"team":{"writer":"agy"}},
-            "queue":{"counts":{"running":6,"queued":1,"blocked":2,"paused":4}, "unreadable":1, "jobs":[
+            "queue":{"counts":{"running":6,"queued":1,"blocked":2,"paused":3,"uncertain":1,"interrupted":1}, "unreadable":1, "jobs":[
                 called, job("sixth", 1, Value::Null), routed, old,
                 job(&format!("find-{digest}"), 90_000, json!("devin-swe-1")),
                 job(&format!("fix-{digest}"), 3_720, json!("studio-qwen")),
@@ -412,7 +414,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                "6 running, 7 waiting",
+                "6 running, 8 waiting",
                 "",
                 "Running · 5 of 6",
                 "Repair 01234567 · Devin · Swe 1 · 1d 1h",

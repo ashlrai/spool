@@ -163,7 +163,7 @@ fix what breaks and try again. `--project` lets them:
 
 ```json
 "command": ["python3", "-I", "/absolute/path/to/worker.py", "claude", "--allow-remote",
-            "--model", "sonnet", "--stop-events",
+            "--model", "sonnet",
             "--project", "/absolute/path/to/repository", "--at", "main"]
 ```
 
@@ -216,7 +216,7 @@ one with real keys.
   scripts of packages. With `--ignore-scripts`, npm leaves those out. It gets the agent's
   variables, and in `SPOOL_PROJECT` the path of your project.
 - If one of the two fails, takes too long or changes a file of the job, the agent does not
-  start. With `--stop-events` and `--all-in`
+  start. With `--all-in`
   [another writer takes over](all-in.md#what-a-handoff-preserves).
   The [trace](live.md#follow-a-call-step-by-step) then has a failed step `setup`, without
   its output, which can hold keys. To see that, run the command in a fresh clone.
@@ -236,7 +236,7 @@ give jobs to any of them. For Cursor on its own plan, add these three parts to `
     "cursor": {
       "group": "cursor", "units": 1, "context_bytes": 65536, "probe": true, "env": ["HOME"],
       "command": ["python3", "-I", "/absolute/path/to/worker.py", "acp", "--allow-remote",
-                  "--stop-events", "--project", "/absolute/path/to/repository",
+                  "--project", "/absolute/path/to/repository",
                   "--keep", "~/.cursor", "--", "cursor-agent", "--trust", "acp"]
     }
   },
@@ -293,15 +293,14 @@ was signed in to. These should work and are untested:
 
 A new worker takes 32 KB of input. For larger files, raise its `context_bytes` in
 `pool.json`. How long an answer may take is up to the job, in its
-[`timeout_ms`](protocol.md#the-mission). These go into the worker's `command`.
-Only with `--all-in` is a job passed on to another worker:
+[`timeout_ms`](protocol.md#the-mission). An agent that fails or takes longer is ended.
+With `--all-in` the job passes on to another worker, and otherwise its next attempt
+begins, or the job fails if that was its last one. These go into the worker's `command`:
 
 | Option | For | What it does |
 | --- | --- | --- |
-| `--stop-events` | Codex, Grok, Devin, Antigravity, and any with `--project` | Ends an agent that failed or ran out of time and passes the job on. Without it the job waits as `uncertain` until you [settle it](protocol.md#settle-an-uncertain-call). `spool init` adds it |
-| `--quota-events` | Claude Code, Z.ai | Passes the job on when the plan refuses a call. `spool init --all-in` adds it |
+| `--quota-events` | Claude Code, Z.ai | Notices when the plan refuses a call. The account then rests, and with `--all-in` the job passes on. `spool init --all-in` adds it |
 | `--timeout 300` | all | Gives an answer at most 300 seconds, also when the job allows more |
-| `--terminal-events` | with `--quota-events` | Passes the job on when an answer is complete but unusable |
 | `--replace` | all | Asks for exact replacements instead of whole files. Saves output on long files |
 | `--max-tokens 8000` | API and local servers | Limits an answer. 4096 without it |
 

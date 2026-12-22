@@ -238,16 +238,11 @@ pub(super) fn dispatch(
         resources.len() <= 16 && resources.iter().collect::<BTreeSet<_>>().len() == resources.len(),
         "select up to 16 distinct workers"
     );
-    let mut budget = 0u32;
     for id in &resources {
         ensure!(
             team.agents.values().any(|a| a.worker.as_ref() == Some(id)),
             "worker outside project team"
         );
-        let r = &pool.resources[id];
-        budget = budget
-            .checked_add(r.units)
-            .context("reply budget overflow")?;
     }
     ensure!(
         opts.resume == turn_exists(&checkpoint)?,
@@ -273,7 +268,6 @@ pub(super) fn dispatch(
         lead::Assignment {
             id: run.clone(),
             resources,
-            budget,
             resume: opts.resume,
             message: msg.text.clone(),
             permissions: opts.permissions,

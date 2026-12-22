@@ -63,7 +63,7 @@ class HandsTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, text=True).stdout
 
-    def start(self, do, agent="grok", role="writer", options=(), stops=("--stop-events",), env={}, apps=None, **more):
+    def start(self, do, agent="grok", role="writer", options=(), env={}, apps=None, **more):
         request = dict(version=1, role=role, goal=f"Fix it. DO:{do}END", files={"sum.py": "a - b\n", "new.py": ""},
                        briefs=[], writable=["sum.py", "new.py"], feedback="", **more)
         env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g", **env)
@@ -72,7 +72,7 @@ class HandsTests(unittest.TestCase):
         seen = self.home / "seen.json"
         seen.unlink(missing_ok=True)
         done = subprocess.run(
-            [sys.executable, "-I", WORKER, agent, "--allow-remote", *stops, "--project", self.repo, *options],
+            [sys.executable, "-I", WORKER, agent, "--allow-remote", "--project", self.repo, *options],
             input=json.dumps(request), env=env, capture_output=True, text=True, timeout=60)
         self.seen = json.loads(seen.read_text()) if seen.exists() else None
         return done
@@ -84,15 +84,14 @@ class HandsTests(unittest.TestCase):
     def refused(self, reason, *options):
         """The agent never starts, and nobody takes that for a wrong answer."""
         done = self.start("pass", options=options, env={"LC_SPOOL_TRACE": "1"})
-        self.assertEqual((done.returncode, done.stdout), (68, '{"version":1,"status":"worker_stopped"}'))
+        self.assertEqual((done.returncode, done.stdout), (68, '{"version":1,"status":"worker_stopped","stage":"setup"}'))
         self.assertIsNone(self.seen)
-        steps = {step["n"]: step for step in map(json.loads, done.stderr.splitlines())}
+        # Someone who starts the worker by hand reads why.
+        *steps, why = done.stderr.splitlines()
+        self.assertEqual(why, reason)
+        steps = {step["n"]: step for step in map(json.loads, steps)}
         last = steps[max(steps)]
         self.assertEqual((last["kind"], last["target"], last["failed"]), ("command", "setup", True))
-        # Someone who starts the worker by hand reads why.
-        done = self.start("pass", options=options, stops=())
-        self.assertEqual((done.returncode, done.stdout, done.stderr), (1, "", reason + "\n"))
-        self.assertIsNone(self.seen)
         return last
 
     def gone(self, name):
@@ -135,6 +134,8 @@ class HandsTests(unittest.TestCase):
             for part in parts:
                 self.assertIn(part, " ".join(self.seen["argv"]))
             self.assertNotIn("apps", " ".join(self.seen["argv"]) + self.seen["said"])
+            # Grok's windows can share a background service, which goes on after the call.
+            self.assertEqual(self.seen["env"].get("GROK_SHARED_DAEMON"), "0" if agent == "grok" else None)
 
     def test_an_agent_with_apps_gets_that_one_server_and_no_other(self):
         spool = ["/opt/my spool", "--pool", '/a "b"/pool.json', "hands", "--worker", "w"]

@@ -584,8 +584,8 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
         .collect();
     let mut note = String::new();
     let _ = scan(state, since(30), 100, |dir, record, alive| {
-        let open = matches!(record.status.as_str(), "running" | "paused");
-        if !note.is_empty() || open || record.id == run || !same_work(state, &record.id, &files) {
+        let skip = record.open() || record.id == run;
+        if !note.is_empty() || skip || !same_work(state, &record.id, &files) {
             return;
         }
         let mut sum = Sum::default();

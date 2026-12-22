@@ -273,14 +273,12 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     if let Some(rec) = bound {
         e.update_route(rec);
     }
-    if let Some(r) = pending {
-        // The ledger remains authoritative even when the checkpoint is
-        // missing, displaced or stops just after a handoff.
-        e.units = r.total_units;
-        if !bound.is_some_and(|rec| r.confirmed(rec)) {
-            e.set(Status::Uncertain, Some("unconfirmed_dispatch"));
-            return Ok(());
-        }
+    if let Some(call) = pending {
+        // Its agent may still work, also when the checkpoint is missing or
+        // displaced.
+        e.units = call.total_units;
+        e.set(Status::Uncertain, Some("unconfirmed_dispatch"));
+        return Ok(());
     }
     let rec = bound.context("checkpoint mismatch")?;
     e.units = rec.units;
@@ -369,12 +367,19 @@ impl Queue<'_> {
         Ok(true)
     }
 
-    fn defer(&self, old: &Entry, status: Status, why: &str) -> Result<()> {
+    fn defer(&self, old: &Entry, status: Status, why: &str) -> Result<Entry> {
         let mut next = old.clone();
+        if next.status == status && next.reason.as_deref() == Some(why) && next.why.is_none() {
+            return Ok(next);
+        }
+        if let Some(rec) = self.record(old) {
+            next.update_route(&rec);
+            next.units = rec.units;
+        }
         next.set(status, Some(why));
         next.why = None;
         self.replace(old, &next, None, None)?;
-        Ok(())
+        Ok(next)
     }
 }
 
@@ -454,6 +459,7 @@ fn reserve_projection(queue: &Queue, ledger: &mut Ledger, pool: &Pool, e: &Entry
             step: 0,
             role: "projection".into(),
             total_units: 0,
+            until: None,
         },
     );
 }
@@ -896,17 +902,17 @@ fn consume(
                             paused.remove(&id);
                         }
                     }
-                    if receipt.status != Status::Paused {
-                        finished += 1;
-                    } else {
+                    match receipt.status {
                         // Retain the pre-dispatch ledger fingerprint. A fresh
                         // reading may have arrived after admission was denied.
-                        if timed || !peer_finished {
+                        Status::Paused if timed || !peer_finished => {
                             paused.insert(receipt.id.clone());
                             if !timed && !active.is_empty() {
                                 waiting_for_peer.insert(receipt.id);
                             }
                         }
+                        Status::Paused | Status::Uncertain => {}
+                        _ => finished += 1,
                     }
                     // Preserve only paused handoffs here. Unclaimed jobs
                     // compare their own projected capacity on the next scan.
@@ -979,7 +985,8 @@ fn consume(
                 }
                 // Skip incompatible work before any provider account is polled.
                 let mut jobs = Vec::new();
-                for e in queue.entries(&terminal)?.0 {
+                let calls = Ledger::load(queue.state)?;
+                for mut e in queue.entries(&terminal)?.0 {
                     if !e.resumable() {
                         meter_keys.remove(&e.id);
                         cache.blocked.remove(&e.id);
@@ -999,14 +1006,27 @@ fn consume(
                     {
                         continue;
                     }
-                    if e.identity.pool_sha256 != digest {
-                        skipped.insert(e.id, "pool_changed".into());
+                    let other = if e.identity.pool_sha256 != digest {
+                        Some("pool_changed")
                     } else if let Some(binding) = &e.binding
                         && *binding != job_binding(&e, &opts.permissions, opts.learn)?
                     {
-                        skipped.insert(e.id, "requires_original_mode".into());
+                        Some("requires_original_mode")
                     } else {
-                        jobs.push(e);
+                        None
+                    };
+                    // Nobody works on this job now, but a shift that died can have
+                    // left it at running.
+                    if e.binding.is_some() && calls.pending.contains_key(&e.run) {
+                        queue.defer(&e, Status::Uncertain, "unconfirmed_dispatch")?;
+                        continue;
+                    }
+                    if e.binding.is_some() && (other.is_some() || e.status == Status::Running) {
+                        e = queue.defer(&e, Status::Paused, other.unwrap_or("interrupted"))?;
+                    }
+                    match other {
+                        Some(why) => drop(skipped.insert(e.id, why.into())),
+                        None => jobs.push(e),
                     }
                 }
                 left = !jobs.is_empty();

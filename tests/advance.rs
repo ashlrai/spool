@@ -206,25 +206,67 @@ fn publication_recovery_declarations_and_infrastructure_fail_closed() {
 }
 
 #[test]
-fn an_uncertain_call_stops_the_plan_across_restarts() {
+fn a_plan_waits_for_an_uncertain_call_across_restarts() {
     let d = Example::new();
     d.advance();
     let path = d.root().join("worker.py");
     let src = fs::read_to_string(&path).unwrap();
     fs::write(
         path,
-        src.replace("req = json.load(sys.stdin)", "sys.exit(3)"),
+        src.replace(
+            "req = json.load(sys.stdin)",
+            r#"print('{"version":1,"status":"uncertain","stage":"transport"}'); sys.exit(70)"#,
+        ),
     )
     .unwrap();
     assert_eq!(d.drain()["counts"], json!({"uncertain":1}));
     for _ in 0..2 {
         let result = d.advance();
-        assert_eq!(result["status"], "stopped");
+        assert_eq!(result["status"], "waiting");
         assert_eq!(result["job_status"], "uncertain");
         assert_eq!(result["units"], 1);
         assert_eq!(d.drain()["finished"], 0);
     }
     d.error(true);
+}
+
+#[test]
+fn waiting_for_a_job_that_a_dead_shift_left_does_not_repeat_the_checks() {
+    let d = Example::new();
+    let mut mission = d.get("boundary.json");
+    let check = mission["verify"][4].as_str().unwrap();
+    let log = d.root().join("checks");
+    mission["verify"][4] = json!(format!("open({log:?}, 'a').write('.'); {check}"));
+    d.set("boundary.json", mission);
+    let checks = || fs::read_to_string(&log).unwrap().len();
+    let worker = d.root().join("worker.py");
+    let source = fs::read_to_string(&worker).unwrap();
+    // Its agent works until this folder is gone.
+    let works = r#"import pathlib, time
+    work = pathlib.Path(__file__).with_name("works")
+    work.touch()
+    while work.exists():
+        time.sleep(.05)
+    req = json.load(sys.stdin)"#;
+    let edited = source.replace("req = json.load(sys.stdin)", works);
+    fs::write(worker, edited).unwrap();
+    d.advance();
+    let mut shift = d.cmd(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    while !d.root().join("works").exists() {
+        assert!(shift.try_wait().unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    shift.kill().unwrap();
+    shift.wait().unwrap();
+    let before = checks();
+    let wait = ["advance", "plan.json", "--id", "fix", "--wait-seconds", "2"];
+    let result = d.run(&wait);
+    assert_eq!(
+        (&result["status"], &result["job_status"]),
+        (&json!("waiting"), &json!("uncertain"))
+    );
+    // Once at the start and once at the end.
+    assert!(checks() - before <= 2, "{} checks", checks() - before);
 }
 
 #[test]

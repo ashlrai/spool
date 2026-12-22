@@ -4,6 +4,7 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     process::{Command, Output},
+    time::UNIX_EPOCH,
 };
 
 struct Project {
@@ -146,12 +147,19 @@ fn model_cannot_grant_credit_or_bypass_expiry_or_budget() {
 #[test]
 fn uncertain_work_stays_charged_without_replay() {
     let mut p = Project::new();
-    p.pool["resources"]["a"]["command"] =
-        json!(["printf", "%s", r#"{"brief":"x","edits":{"other":"new"}}"#]);
-    p.run(2);
+    p.pool["resources"]["a"]["command"] = json!(["sh", "-c", "exit 70"]);
+    let run = p.run(2);
     let held = parse(&p.out(&["status", "test"], 1).stdout);
     assert_eq!(held["status"], "uncertain");
-    p.out(&["resume", "m.json", "--id", "test"], 2);
+    let resumed = parse(&p.out(&["resume", "m.json", "--id", "test"], 2).stderr);
+    for error in [&run["error"], &resumed["error"]] {
+        let error = error.as_str().unwrap();
+        assert!(error.contains("in 2 minutes at the latest"), "{error}");
+        assert!(
+            error.contains("spool settle test --workers-stopped"),
+            "{error}"
+        );
+    }
     p.out(&["run", "m.json", "--id", "competing"], 2);
     p.out(&["settle", "test"], 2);
     p.out(&["settle", "test", "--workers-stopped"], 0);
@@ -159,31 +167,6 @@ fn uncertain_work_stays_charged_without_replay() {
     let ledger = p.read(".spool/capacity.json");
     assert_eq!(ledger["spent"]["shared"], 1);
     assert_eq!(ledger["pending"], json!({}));
-}
-
-#[test]
-fn uncertain_dispatch_says_how_to_settle() {
-    let mut p = Project::new();
-    p.pool["resources"]["a"]["command"] =
-        json!(["printf", "%s", r#"{"brief":"x","edits":{"other":"new"}}"#]);
-    let failed = p.run(2);
-    let error = failed["error"].as_str().unwrap();
-    assert!(error.contains("dispatch outcome uncertain"), "{error}");
-    assert!(
-        error.contains("spool settle test --workers-stopped"),
-        "{error}"
-    );
-    let resume = parse(&p.out(&["resume", "m.json", "--id", "test"], 2).stderr);
-    let resume_error = resume["error"].as_str().unwrap();
-    assert!(
-        resume_error.contains("unresolved dispatch"),
-        "{resume_error}"
-    );
-    assert!(
-        resume_error.contains("spool settle test --workers-stopped"),
-        "{resume_error}"
-    );
-    assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
 }
 
 #[test]
@@ -261,6 +244,114 @@ print(json.dumps(dict(brief='fix',edits=dict(code='new'))))
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{:?}", output);
     assert_eq!(parse(&output.stdout)["status"], "verified");
+}
+
+/// Let a program answer in the place of ssh. Returns the PATH that finds it.
+fn ssh(p: &Project, script: &str) -> String {
+    let path = p.root().join("ssh");
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    format!("{}:{}", p.root().display(), std::env::var("PATH").unwrap())
+}
+
+#[test]
+fn a_call_elsewhere_is_over_only_when_its_worker_said_so() {
+    // 255 comes from ssh itself, 137 from a shell whose program was killed, and
+    // 1 from any script that crashed.
+    let codes = [
+        (4, true),
+        (68, true),
+        (1, false),
+        (137, false),
+        (255, false),
+    ];
+    for (code, over) in codes {
+        for literal in [false, true] {
+            let mut p = Project::new();
+            let worker = ["python3", "-I", "spool-home/worker.py", "local"];
+            let r = &mut p.pool["resources"]["a"];
+            if literal {
+                r["command"] = json!([&["ssh", "-T", "--", "spool-mini"][..], &worker].concat());
+            } else {
+                r["host"] = json!("spool-mini");
+                r["command"] = json!(worker);
+            }
+            let path = ssh(&p, &format!("#!/bin/sh\ncat > /dev/null\nexit {code}\n"));
+            let run = ["run", "m.json", "--id", "far", "--allow", "ssh"];
+            let out = p.command(&run).env("PATH", path).output().unwrap();
+            assert_eq!(out.status.code(), Some(if over { 1 } else { 2 }), "{out:?}");
+            let state = parse(&p.out(&["status", "far"], 1).stdout);
+            let expected = if over { "failed" } else { "uncertain" };
+            assert_eq!(state["status"], expected, "{code} {literal}");
+        }
+    }
+}
+
+#[test]
+fn a_lost_call_elsewhere_lasts_as_long_as_an_older_worker_there_may_take() {
+    for (limit, seconds) in [(&["--timeout", "1200"][..], 1260), (&[], 150)] {
+        let mut p = Project::new();
+        let r = &mut p.pool["resources"]["a"];
+        r["host"] = json!("spool-mini");
+        r["command"] = json!([&["python3", "-I", "spool-home/worker.py", "local"], limit].concat());
+        let path = ssh(&p, "#!/bin/sh\ncat > /dev/null\nexit 255\n");
+        let time = || UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let before = time();
+        let run = ["run", "m.json", "--id", "far", "--allow", "ssh"];
+        p.command(&run).env("PATH", path).output().unwrap();
+        let call = &p.read(".spool/capacity.json")["pending"]["far"];
+        let until = call["until"].as_u64().unwrap();
+        let expected = before + seconds..=time() + seconds;
+        assert!(expected.contains(&until), "{until} {expected:?}");
+    }
+}
+
+#[test]
+fn a_run_can_be_given_up_at_any_time_and_nobody_is_asked_again() {
+    let mut p = Project::new();
+    p.mission["budget"] = json!(3);
+    let calls = p.root().join("calls");
+    let script = r#"cat > /dev/null; echo called >> "$0"; exit 70"#;
+    p.pool["resources"]["a"]["command"] = json!(["sh", "-c", script, calls]);
+    p.run(2);
+    // Its agent has surely ended, so the run could go on.
+    let mut ledger = p.read(".spool/capacity.json");
+    ledger["pending"]["test"]["until"] = json!(1);
+    p.write(".spool/capacity.json", &ledger);
+    let settle = ["settle", "test", "--workers-stopped"];
+    p.out(&settle, 0);
+    let out = p.out(&["resume", "m.json", "--id", "test"], 1);
+    assert_eq!(parse(&out.stdout)["status"], "abandoned");
+    assert_eq!(fs::read_to_string(&calls).unwrap(), "called\n");
+    let again = parse(&p.out(&settle, 2).stderr);
+    assert_eq!(again["error"], "test is over");
+}
+
+#[test]
+fn a_run_whose_spool_died_between_two_calls_is_interrupted() {
+    let mut p = Project::new();
+    p.mission["timeout_ms"] = json!(20_000);
+    // The check of the change says that it began, and waits.
+    let check = r#"grep -qx new code || exit 1; touch "$0.began"; sleep 20"#;
+    fs::write(p.root().join("check"), check).unwrap();
+    let mut spool = p.command(&["run", "m.json", "--id", "test"]);
+    let mut spool = spool.spawn().unwrap();
+    while !p.root().join("check.began").exists() {
+        assert!(spool.try_wait().unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        parse(&p.out(&["status", "test"], 0).stdout)["status"],
+        "running"
+    );
+    spool.kill().unwrap();
+    spool.wait().unwrap();
+    let state = parse(&p.out(&["status", "test"], 1).stdout);
+    assert_eq!(state["status"], "interrupted");
+    assert_eq!(
+        (&state["pending"], &state["units"]),
+        (&json!(false), &json!(1))
+    );
 }
 
 #[test]
@@ -588,7 +679,7 @@ fn changed_health_is_checked_after_baseline_and_preserved_on_resume() {
         OFF
     ]);
     p.out(&["run", "m.json", "--id", "live", "--live"], 2);
-    let before = parse(&p.out(&["status", "live"], 0).stdout);
+    let before = parse(&p.out(&["status", "live"], 1).stdout);
     assert_eq!(before["pending"], false);
     assert_eq!(before["units"], 0);
     assert!(!p.root().join(".spool/capacity.json").exists());
@@ -748,15 +839,49 @@ fn positional_probe_cannot_report_readiness() {
 }
 
 #[test]
-fn positional_worker_reply_stays_charged_and_held() {
-    let mut p = Project::new();
-    p.pool["resources"]["a"]["command"] =
-        json!(["printf", "%s", r#" ["candidate",{"code":"new"},null]"#]);
-    p.run(2);
-    let held = parse(&p.out(&["status", "test"], 1).stdout);
-    assert_eq!(held["status"], "uncertain");
-    p.out(&["resume", "m.json", "--id", "test"], 2);
-    assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
+fn a_reply_that_cannot_be_used_stays_charged_and_says_why() {
+    let format = "it is not in the format of a reply";
+    let change = "it changes nothing, or a file it may not change";
+    for (reply, why) in [
+        (r#" ["candidate",{"code":"new"},null]"#, format),
+        (r#"{"brief":"x","edits":{"code":"new"},"more":1}"#, format),
+        (r#"{"brief":"x","edits":{"other":"new"}}"#, change),
+        (r#"{"brief":"x","edits":{}}"#, change),
+    ] {
+        let mut p = Project::new();
+        p.pool["resources"]["a"]["command"] = json!(["printf", "%s", reply]);
+        let out = p.run(1);
+        assert_eq!(
+            (&out["status"], &out["units"]),
+            (&json!("failed"), &json!(1))
+        );
+        let resume = ["resume", "m.json", "--id", "test"];
+        assert_eq!(parse(&p.out(&resume, 1).stdout), out);
+        let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
+        assert!(trace.contains(&format!(r#""why":"{why}""#)), "{trace}");
+        let ledger = p.read(".spool/capacity.json");
+        assert_eq!(
+            (&ledger["spent"]["shared"], &ledger["pending"]),
+            (&json!(1), &json!({}))
+        );
+    }
+}
+
+#[test]
+fn a_worker_that_runs_out_of_time_or_is_killed_ends_its_call() {
+    for (command, why) in [
+        (json!(["sleep", "30"]), "command timed out"),
+        (json!(["sh", "-c", "kill -9 $$"]), "it was killed"),
+        (json!(["no-such-program"]), "could not start command"),
+    ] {
+        let mut p = Project::new();
+        p.mission["timeout_ms"] = json!(500);
+        p.pool["resources"]["a"]["command"] = command;
+        assert_eq!(p.run(1)["status"], "failed");
+        let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
+        assert!(trace.contains(&format!(r#""why":"{why}"#)), "{trace}");
+        assert_eq!(p.read(".spool/capacity.json")["pending"], json!({}));
+    }
 }
 
 #[test]

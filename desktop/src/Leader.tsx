@@ -33,7 +33,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
       <b>{turn.writer?workerName(turn.writer):'Leader'}</b><small>{time(turn.at)}</small></div>
     {turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(turn.writer?workerName(turn.writer):'the leader')}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
-        <p>{turn.status==='uncertain'?'The worker may have spent this call. Its reservation is being held.':'There is no checked reply for this turn.'}</p>
+        <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':'There is no checked reply for this turn.'}</p>
         {['paused','interrupted'].includes(turn.status)&&(turn.resume?.live&&turn.resume.allIn===app.session?.access.allIn?
           <button className="link" onClick={()=>app.ask(turn.message,false,turn.id)} disabled={app.sending}>Resume turn</button>:
           <p>Review the original access and resume with <code>spool lead --id {turn.id} --resume</code> using the original flags.</p>)}</div>

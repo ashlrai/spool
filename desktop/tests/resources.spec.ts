@@ -50,6 +50,17 @@ test('each account shows by provider with its kind, computer, model, allowance a
   }finally{await desk.close()}
 })
 
+test('several agents of one kind are told apart by their names',async({page,native})=>{
+  createFleet(native.root)
+  const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8'))
+  for(const id of ['sonnet','devin-air','studio-qwen','helper-one'])pool.resources[id]={...pool.resources.local}
+  writeFileSync(file,JSON.stringify(pool))
+  await native.trust()
+  await native.load(page)
+  await visit(page,'Everything')
+  for(const name of ['Claude Sonnet','Devin · Air','Qwen · Studio','helper-one'])await expect(row(page,name)).toBeVisible()
+})
+
 test('an agent is turned off, asked first and opened in place',async({page,native})=>{
   createFleet(native.root)
   await native.trust(true)

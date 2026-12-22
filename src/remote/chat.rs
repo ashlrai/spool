@@ -639,6 +639,12 @@ fn count(state: &Value, name: &str) -> usize {
     state["queue"]["counts"][name].as_u64().unwrap_or(0) as usize
 }
 
+/// The jobs that go on by themselves while the queue runs.
+fn waiting(state: &Value) -> usize {
+    let states = ["queued", "blocked", "paused", "uncertain", "interrupted"];
+    states.iter().map(|name| count(state, name)).sum()
+}
+
 /// Results in the order a person wants them.
 fn totals(verified: usize, trouble: usize, waiting: usize) -> String {
     let mut parts = vec![plural(verified, "verified change")];
@@ -706,13 +712,10 @@ fn status_text(state: &Value) -> String {
         text += "\n";
         text += words;
     }
-    let trouble = ["held", "failed", "uncertain"]
-        .iter()
-        .map(|s| count(state, s))
-        .sum();
+    let trouble = count(state, "held") + count(state, "failed");
     format!(
         "{text}\n\n{}",
-        totals(count(state, "verified"), trouble, count(state, "queued"))
+        totals(count(state, "verified"), trouble, waiting(state))
     )
 }
 
@@ -1112,12 +1115,9 @@ fn herald(server: &Weak<Server>, lines: &Lines) {
                 .flatten()
                 .filter_map(|j| Some((j["id"].as_str()?.into(), j["status"].as_str()?.into())))
                 .collect();
-            let bad = |s: &str| matches!(s, "held" | "failed" | "uncertain");
-            let failed = ["held", "failed", "uncertain"]
-                .iter()
-                .map(|s| count(&state, s))
-                .sum::<usize>();
-            let (verified, waiting) = (count(&state, "verified"), count(&state, "queued"));
+            let bad = |s: &str| matches!(s, "held" | "failed");
+            let failed = count(&state, "held") + count(&state, "failed");
+            let verified = count(&state, "verified");
             if let Some((worked, old)) = &last {
                 for (id, status) in &jobs {
                     if bad(status) && old.get(id).is_some_and(|s| !bad(s)) {
@@ -1154,7 +1154,7 @@ fn herald(server: &Weak<Server>, lines: &Lines) {
                         totals(
                             verified.saturating_sub(idle.0),
                             failed.saturating_sub(idle.1),
-                            waiting,
+                            waiting(&state),
                         )
                     ));
                 }
@@ -1255,6 +1255,15 @@ mod tests {
             usage_text(&state),
             "claude: 28% left, resets in 2h 0m\nlocal: 75% left\nold: no current reading"
         );
+    }
+
+    #[test]
+    fn every_job_that_goes_on_by_itself_counts_as_waiting() {
+        let counts = json!({"verified":1,"queued":1,"blocked":1,"paused":1,"uncertain":1,
+            "interrupted":1,"held":1,"failed":1,"cancelled":1});
+        let text = status_text(&json!({"queue":{"counts":counts}}));
+        let expected = "1 verified change, 2 need a look, 5 waiting";
+        assert_eq!(text.lines().last(), Some(expected));
     }
 
     fn spawn_adapter(script: &str) -> Arc<Line> {

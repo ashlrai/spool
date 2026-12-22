@@ -96,11 +96,11 @@ impl Task<'_> {
             "batch checkpoint mismatch"
         );
         let mut value = record.summary(&dir)?;
-        if let Some(p) = Ledger::load(self.engine.state)?.pending.get(&self.run) {
-            value["units"] = json!(p.total_units);
-            if !p.confirmed(&record) {
-                value["status"] = json!("uncertain");
-            }
+        if record.unclear() {
+            let pending = Ledger::load(self.engine.state)?.pending;
+            // Once its agent has surely ended, the job can go on.
+            let works = pending.contains_key(&self.run);
+            value["status"] = json!(if works { "uncertain" } else { "paused" });
         }
         Ok(value)
     }
@@ -135,6 +135,7 @@ impl Task<'_> {
                 step: 0,
                 role: "projection".into(),
                 total_units: units,
+                until: None,
             },
         );
         Ok(units)
@@ -414,8 +415,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             crate::meter::refresh(pool, state)?;
             refreshed = Some(Instant::now());
         }
-        // A receipt with an unconfirmed reservation is uncertain and never
-        // enters this set. Only an explicit resume may recover running work.
+        // A job whose agent may still work is uncertain and never enters this
+        // set. Only an explicit resume may recover running work.
         if !resuming.is_empty() {
             attempted_at = now();
         }

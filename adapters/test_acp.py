@@ -128,8 +128,8 @@ class AnyAgentTests(unittest.TestCase):
             timeout=60, start_new_session=True)
 
     def work(self, do, **more):
-        done = self.worker("--stop-events", do=do, **more)
-        self.steps = [json.loads(line) for line in done.stderr.splitlines()]
+        done = self.worker(do=do, **more)
+        self.steps = [json.loads(line) for line in done.stderr.splitlines() if line.startswith("{")]
         seen = self.kept / "seen.json"
         self.seen = json.loads(seen.read_text()) if seen.exists() else None
         return done.returncode, json.loads(done.stdout)
@@ -234,23 +234,21 @@ update("tool_call", toolCallId="6", title="PRIVATE", kind="think", rawInput="PRI
             "died": ("os._exit(1)", "the agent ended without an answer"),
             "a broken line": ("print('PRIVATE', flush=True)", "worker failed or returned invalid data"),
             "silent": ("talk = str", "the agent said nothing"),
-            "no answer": ("time.sleep(60)", "worker deadline exceeded, provider outcome unknown"),
+            "no answer": ("time.sleep(60)", "worker deadline exceeded"),
         }
         jobs = []
         for name, (do, reason) in cases.items():
             def one(copy, name=name, do=do, reason=reason):
-                for stop in ((), ("--stop-events",)):
-                    started = time.monotonic()
-                    done = copy.worker(*stop, "--timeout", "4" if name == "no answer" else "50", do="leave()\n" + do, program=("agent", name))
-                    said = "".join(line for line in done.stderr.splitlines() if not line.startswith("{"))
-                    if stop:
-                        copy.assertEqual((done.returncode, done.stdout, said), (68, '{"version":1,"status":"worker_stopped"}', ""))
-                    else:
-                        copy.assertEqual((done.returncode, done.stdout, said), (1, "", reason))
-                    copy.assertLess(time.monotonic() - started, 40)
-                    if FENCE and name != "newer":
-                        with copy.assertRaises(ConnectionRefusedError):
-                            socket.create_connection(("127.0.0.1", int((copy.kept / "port").read_text())), 5)
+                started = time.monotonic()
+                done = copy.worker("--timeout", "4" if name == "no answer" else "50", do="leave()\n" + do, program=("agent", name))
+                said = "".join(line for line in done.stderr.splitlines() if not line.startswith("{"))
+                stage = "deadline" if name == "no answer" else "transport"
+                copy.assertEqual((done.returncode, json.loads(done.stdout), said),
+                                 (68, {"version": 1, "status": "worker_stopped", "stage": stage}, reason))
+                copy.assertLess(time.monotonic() - started, 40)
+                if FENCE and name != "newer":
+                    with copy.assertRaises(ConnectionRefusedError):
+                        socket.create_connection(("127.0.0.1", int((copy.kept / "port").read_text())), 5)
             jobs.append(({"ending": name}, one))
         together.cases(self, jobs)
 
@@ -322,7 +320,7 @@ update("tool_call", toolCallId="6", title="PRIVATE", kind="think", rawInput="PRI
                 done = subprocess.run(
                     [sys.executable, "-I", WORKER, words[0], "--allow-remote", "--project", self.repo, *words[1:]], input=json.dumps(dict(BASE, goal="x")),
                     env=dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}"), capture_output=True, text=True, timeout=60)
-                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertIn(done.returncode, (1, 68))
                 self.assertIn(reason, done.stderr)
         self.assertFalse((self.kept / "started").exists())
 

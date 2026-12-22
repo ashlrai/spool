@@ -1,7 +1,7 @@
 //! Export a verified result for review. All Git operations use disposable files.
 use crate::{
     spec::{MAX, Map, Mission, hash, materialize, read, source_path},
-    store::{Ledger, Record, past_run, share, tree_hash},
+    store::{Record, past_run, share, tree_hash},
     transport::{Output, invoke_git},
 };
 use anyhow::{Context, Result, ensure};
@@ -157,11 +157,6 @@ fn with_verified<T>(
     ensure!(
         rec.id == id && rec.status == "verified",
         "expected a verified run with matching ID"
-    );
-    regular(&state.join("capacity.json"))?;
-    ensure!(
-        !Ledger::load(state)?.pending.contains_key(id),
-        "run has an unresolved dispatch"
     );
 
     let (mission, before) = inputs(mission_path, &rec.input_sha256)?;

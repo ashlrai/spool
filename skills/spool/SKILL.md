@@ -88,8 +88,9 @@ interruptions. Use `trace RUN` for metadata and each call's steps, and
 `trace --summary` for where recent time went. A queue
 job's run is `q-JOB`. Resume a confirmed paused direct run with
 `resume MISSION --id RUN` and its original permissions. Resume queued work
-through its consumer. Preserve pending or uncertain reservations. Avoid
-resubmitting under another ID or settling without independent confirmation.
+through its consumer. An uncertain job goes on by itself once its agent has
+ended or its time is up. Avoid resubmitting it under another ID, and settling
+it without independent confirmation.
 Report the ID, status, units, handoffs, verification and outstanding work.
 
 If asked to consult the leader, use

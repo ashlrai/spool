@@ -478,9 +478,7 @@ impl Producer<'_> {
         }
         let e = queue.get(&id)?;
         let view = queue.view(&e, &Ledger::load(queue.state)?, queue.consumer_active()?)?;
-        result["status"] = json!(if (e.resumable() && view["status"] != "uncertain")
-            || e.status == Status::Verified
-        {
+        result["status"] = json!(if e.resumable() || e.status == Status::Verified {
             "waiting"
         } else {
             "stopped"
@@ -538,7 +536,9 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
                 return Ok(result);
             }
             let e = queue.get(id)?;
-            if !e.resumable() || (e.status == Status::Running && !queue.consumer_active()?) {
+            // Without its shift only an open call is worth waiting for.
+            let left = e.status == Status::Running && !queue.consumer_active()?;
+            if !e.resumable() || left && !queue.record(&e).is_some_and(|rec| rec.unclear()) {
                 break;
             }
             thread::sleep(

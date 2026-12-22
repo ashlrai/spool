@@ -111,8 +111,7 @@ impl Kit {
                 "agy",
                 "--allow-remote",
                 "--model",
-                "gemini-4-neon-low",
-                "--stop-events"
+                "gemini-4-neon-low"
             ])
         );
         kit
@@ -324,7 +323,7 @@ fn refresh_only_on_an_all_in_retry_after_new_spend() {
 
 #[test]
 fn shared_meter_is_rechecked_on_a_join_before_paying_another_writer() {
-    for mode in ["reader", "rejected", "quota", "unshared", "held"] {
+    for mode in ["reader", "rejected", "crashed", "quota", "unshared", "held"] {
         let kit = Kit::new(json!({"5h":1,"weekly":0.01}));
         let home = kit.0.path();
         let path = home.join("kit/pool.json");
@@ -341,8 +340,11 @@ if mode != "unshared":
 if mode in ("reader", "unshared"):
     assert req["role"] == "reader"
     print(json.dumps(dict(brief="check the sign", edits={})))
-elif mode == "held":
+elif mode == "crashed":
     sys.exit(1)
+elif mode == "held":
+    print(json.dumps(dict(version=1, status="uncertain", stage="transport")))
+    sys.exit(70)
 else:
     assert req["role"] == "writer"
     status = "quota_paused" if mode == "quota" else "proposal_rejected"

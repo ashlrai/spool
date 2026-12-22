@@ -16,19 +16,14 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use std::{borrow::Cow, fs, path::Path, thread, time::Instant};
 
+/// What a worker says when it has no answer, and where it got stuck.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Terminal {
+struct Receipt {
     version: u8,
     status: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Diagnostic {
-    version: u8,
-    status: String,
-    stage: String,
+    #[serde(default)]
+    stage: Option<String>,
 }
 
 enum Dispatch<'a> {
@@ -161,12 +156,14 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 enum Outcome {
     Reply(Reply),
     QuotaPaused,
-    Rejected(&'static str),
-    Uncertain(String),
+    /// It ended without an answer, and how. Another agent can go on.
+    Rejected(&'static str, Option<(&'static str, String)>),
+    /// Its agent may still work, and where it got stuck.
+    Unknown(anyhow::Error, Option<String>),
 }
 
 fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> bool {
-    code == Some(75) && terminal(raw, "quota_paused")
+    code == Some(75) && receipt(raw, "quota_paused").is_some()
 }
 
 fn accepts_decline(worker: &Resource, account: &Group) -> bool {
@@ -183,23 +180,10 @@ fn accepts_decline(worker: &Resource, account: &Group) -> bool {
             .all(|flag| worker.command.iter().any(|arg| arg == flag))
 }
 
-fn receipt<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Option<T> {
-    if raw.len() > 256 {
-        return None;
-    }
-    crate::transport::object(raw)
-}
-
-fn terminal(raw: &[u8], status: &str) -> bool {
-    receipt::<Terminal>(raw).is_some_and(|p| p.version == 1 && p.status == status)
-}
-
-fn diagnostic(code: Option<i32>, raw: &[u8]) -> Option<String> {
-    if code != Some(70) {
-        return None;
-    }
-    let p = receipt::<Diagnostic>(raw)?;
-    (p.version == 1 && p.status == "uncertain" && valid_stage(&p.stage)).then_some(p.stage)
+fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
+    let said: Receipt = crate::transport::object(raw).filter(|_| raw.len() <= 256)?;
+    let known = said.stage.as_deref().is_none_or(valid_stage);
+    (said.version == 1 && said.status == status && known).then_some(said)
 }
 
 pub struct Engine<'a> {
@@ -812,60 +796,86 @@ impl Engine<'_> {
         input: &[u8],
         role: &str,
         steps: crate::PathBuf,
-    ) -> Result<Outcome> {
+    ) -> Outcome {
         let r = &self.pool.resources[id];
-        let hands = hands::offer(self.pool, id, run)?;
-        let out = worker(
-            r,
-            Some((input, self.mission.timeout_ms)),
-            Some(steps),
-            hands,
-        )?;
-        // Only an explicit protocol receipt from a stopped adapter may
-        // trigger a handoff. A model string, exit code or timeout alone
-        // cannot prove that the previous worker stopped.
+        let request = Some((input, self.mission.timeout_ms));
+        let out = hands::offer(self.pool, id, run)
+            .and_then(|hands| worker(r, request, Some(steps), hands));
+        // A worker here has ended by now, and all it started with it. One
+        // elsewhere has if its own exit code arrived. ssh says 255 when the
+        // connection broke, a shell more than 128 when somebody killed the worker,
+        // and 1 is what every script says that crashed, maybe before its agent.
+        let own = |code: i32| matches!(code, 0 | 2..=127);
+        let over = r.computer() == Some(crate::fleet::LOCAL)
+            || matches!(&out, Ok(out) if out.code.is_some_and(own));
+        match out.and_then(|out| self.outcome(id, role, &out)) {
+            Ok(outcome) => outcome,
+            Err(why) if over => Outcome::Rejected("worker_stopped", Some(("why", why.to_string()))),
+            Err(why) => Outcome::Unknown(why, None),
+        }
+    }
+
+    fn outcome(&self, id: &str, role: &str, out: &crate::transport::Output) -> Result<Outcome> {
+        let r = &self.pool.resources[id];
         if confirmed_pause(out.code, &out.stdout) {
             return Ok(Outcome::QuotaPaused);
         }
-        if role == "writer" {
-            let rejection = match out.code {
-                Some(65) => Some("edit_rejected"),
-                Some(66) => Some("proposal_rejected"),
-                Some(68) => Some("worker_stopped"),
-                Some(67) if accepts_decline(r, &self.pool.groups[&r.group]) => {
-                    Some("dispatch_declined")
-                }
-                _ => None,
-            };
-            if let Some(kind) = rejection
-                && terminal(&out.stdout, kind)
-            {
-                return Ok(Outcome::Rejected(kind));
+        let rejection = match out.code {
+            Some(65) => Some("edit_rejected"),
+            Some(66) => Some("proposal_rejected"),
+            Some(67) if role == "writer" && accepts_decline(r, &self.pool.groups[&r.group]) => {
+                Some("dispatch_declined")
             }
+            Some(68) => Some("worker_stopped"),
+            _ => None,
+        };
+        if let Some(kind) = rejection
+            && let Some(said) = receipt(&out.stdout, kind)
+        {
+            let stage = said.stage.map(|stage| ("stage", stage));
+            return Ok(Outcome::Rejected(kind, stage));
         }
-        if let Some(stage) = diagnostic(out.code, &out.stdout) {
-            return Ok(Outcome::Uncertain(stage));
+        if out.code == Some(70) {
+            let stage = receipt(&out.stdout, "uncertain").and_then(|said| said.stage);
+            let why = anyhow::anyhow!("worker {id} cannot tell whether its agent still works");
+            return Ok(Outcome::Unknown(why, stage));
         }
-        ensure!(out.success, "worker {id} exited with {:?}", out.code);
-        let mut reply: Reply = crate::transport::object(&out.stdout)
-            .ok_or_else(|| anyhow::anyhow!("invalid worker reply from {id}"))?;
+        match out.code {
+            _ if out.success => {}
+            Some(code) => bail!("exit code {code}"),
+            None => bail!("it was killed"),
+        }
+        let unusable = |why: &str| {
+            let why = Some(("why", why.to_owned()));
+            Ok(Outcome::Rejected("proposal_rejected", why))
+        };
+        let Some(mut reply) = crate::transport::object::<Reply>(&out.stdout) else {
+            return unusable("it is not in the format of a reply");
+        };
         reply.brief = compact(reply.brief);
+        let allowed = |path: &String| self.mission.writable.contains(path);
         if role == "reader" {
-            ensure!(
-                reply.edits.is_empty() && !reply.brief.is_empty(),
-                "reader must return only a brief"
-            );
-        } else {
-            ensure!(
-                !reply.edits.is_empty()
-                    && reply
-                        .edits
-                        .keys()
-                        .all(|p| self.mission.writable.contains(p)),
-                "writer returned empty or out-of-scope edits"
-            );
+            if reply.brief.is_empty() || !reply.edits.is_empty() {
+                return unusable("a reader sends a brief and no change");
+            }
+        } else if reply.edits.is_empty() || !reply.edits.keys().all(allowed) {
+            return unusable("it changes nothing, or a file it may not change");
         }
         Ok(Outcome::Reply(reply))
+    }
+
+    /// How many seconds these workers may take. One elsewhere can still be of
+    /// version 0.1.8 or older. That knows only the limit in its own command, and
+    /// goes on when the connection breaks.
+    fn longest(&self, keys: &[String]) -> u64 {
+        let own = |key| {
+            let r: &Resource = &self.pool.resources[key];
+            let limit = r.argument(|a| a == "--timeout").map(str::parse);
+            let elsewhere = r.computer() != Some(crate::fleet::LOCAL);
+            elsewhere.then(|| limit.and_then(Result::ok).unwrap_or(90).min(3600))
+        };
+        let asked = self.mission.timeout_ms.div_ceil(1000);
+        keys.iter().filter_map(own).fold(asked, u64::max)
     }
 
     // None means the whole job paused. An empty reply list still lets the
@@ -972,6 +982,7 @@ impl Engine<'_> {
                     step,
                     role: role.to_string(),
                     total_units: rec.units + units,
+                    until: Some(now() + self.longest(keys) + 60),
                 },
             );
             Ok(())
@@ -988,12 +999,12 @@ impl Engine<'_> {
             )?;
             return Ok(Some(vec![]));
         }
-        rec.units += units;
         // Only a reservation transfers work. A failed probe or a slot lost
         // to a concurrent claim leaves this attempt with its current owner.
         if let Some(detail) = transfer {
-            rec.event(dir, "handoff", detail)?;
+            rec.note("handoff", detail);
         }
+        rec.units += units;
         let mut detail = json!({"step":step,"role":role,"workers":keys,"units":units,"input_bytes":input.len(),"request_sha256":digest(input)});
         // Keep attribution intact when a later pool changes a worker's account or cost.
         detail["family"] = json!(self.mission.family);
@@ -1041,16 +1052,19 @@ impl Engine<'_> {
                 .map(|h| h.join().expect("worker thread"))
                 .collect::<Vec<_>>()
         });
-        let mut failed = None;
+        let mut lost = None;
         for ((id, key), (result, elapsed_ms)) in ids.iter().zip(keys).zip(results) {
-            let (err, stage) = match result {
-                Ok(Outcome::Rejected(kind)) => {
+            match result {
+                Outcome::Rejected(kind, how) => {
                     // No usable proposal, including a confirmed preflight stop.
                     // Keep the local attempt charge without pausing an account.
-                    rec.event(dir, kind, json!({"worker":key,"step":step,"role":role}))?;
-                    continue;
+                    let mut detail = json!({"worker":key,"step":step,"role":role});
+                    if let Some((name, text)) = how {
+                        detail[name] = json!(text);
+                    }
+                    rec.event(dir, kind, detail)?;
                 }
-                Ok(Outcome::QuotaPaused) => {
+                Outcome::QuotaPaused => {
                     // Keep the reservation charged. Record the group pause
                     // before joining so a crash can only leave a held call.
                     change(self.state, |l| {
@@ -1062,36 +1076,29 @@ impl Engine<'_> {
                         "quota_paused",
                         json!({"worker":key,"step":step,"role":role}),
                     )?;
-                    continue;
                 }
-                Ok(Outcome::Reply(reply)) => {
+                Outcome::Reply(reply) => {
                     let detail = json!({"worker":key,"step":step,"role":role,"tokens":reply.tokens,"elapsed_ms":elapsed_ms,"brief_bytes":reply.brief.len(),"reply_sha256":hash(&reply)?});
                     rec.replies.insert(id.clone(), reply);
                     rec.event(dir, "reply", detail)?;
-                    continue;
                 }
-                Ok(Outcome::Uncertain(stage)) => (
-                    anyhow::anyhow!("worker {key} reported uncertainty"),
-                    Some(stage),
-                ),
-                Err(err) => (err, None),
-            };
-            // A diagnostic is never a stop receipt. Keep the entire reservation
-            // held even when the adapter can identify the failure stage.
-            failed = Some(err);
-            let mut detail = json!({"worker":key,"step":step,"elapsed_ms":elapsed_ms});
-            if let Some(stage) = stage {
-                detail["stage"] = json!(stage);
+                Outcome::Unknown(why, stage) => {
+                    // Hold the whole reservation until its agent has surely stopped.
+                    lost = Some(why);
+                    let mut detail =
+                        json!({"worker":key,"step":step,"role":role,"elapsed_ms":elapsed_ms});
+                    if let Some(stage) = stage {
+                        detail["stage"] = json!(stage);
+                    }
+                    rec.event(dir, "unknown", detail)?;
+                }
             }
-            rec.event(dir, "unknown", detail)?;
         }
-        if let Some(err) = failed {
+        if let Some(why) = lost {
             rec.status = "uncertain".into();
             rec.event(dir, "held", json!({"step":step}))?;
-            return Err(err.context(format!(
-                "dispatch outcome uncertain, inspect remote before settling: spool settle {} --workers-stopped",
-                rec.id
-            )));
+            let call = Ledger::load(self.state)?.pending.remove(&rec.id);
+            return Err(why.context(call.context("lost reservation")?.wait(rec)));
         }
         rec.event(
             dir,
@@ -1340,7 +1347,7 @@ impl Engine<'_> {
         let mut rec = if let Some(c) = choice {
             self.write_plan(dir, id, c, batch)?
         } else {
-            let previous: Record = read(&dir.join("record.json"))?;
+            let previous = reopen(self.state, dir, id)?;
             let mut changed = vec![];
             if previous.pool_sha256 != hash(self.pool)? {
                 changed.push("the pool");
@@ -1364,16 +1371,6 @@ impl Engine<'_> {
                 previous.id == id && previous.batch_sha256.as_deref() == batch,
                 "checkpoint inputs changed"
             );
-            if let Some(reservation) = Ledger::load(self.state)?.pending.get(id) {
-                ensure!(
-                    reservation.confirmed(&previous),
-                    "unresolved dispatch, inspect before settling: spool settle {id} --workers-stopped"
-                );
-                change(self.state, |l| {
-                    l.pending.remove(id);
-                    Ok(())
-                })?;
-            }
             ensure!(
                 previous.all_in() == self.permissions.all_in,
                 "resume requires the original --all-in mode"
@@ -1415,13 +1412,16 @@ impl Engine<'_> {
         }
         let action = &self.pool.actions[&rec.action];
         let attempts = action.attempts(self.mission);
+        // A committed rejection and its selected hints are one checkpoint. An
+        // attempt without any usable answer is over as well.
+        let over = |rec: &Record, step| {
+            rec.events.iter().any(|e| {
+                matches!(e["event"].as_str(), Some("check" | "no_valid_edit"))
+                    && e["detail"]["step"] == step
+            })
+        };
         for step in 1..=attempts {
-            // A committed rejection and its selected hints are one checkpoint.
-            if rec
-                .events
-                .iter()
-                .any(|e| e["event"] == "check" && e["detail"]["step"] == step)
-            {
+            if over(&rec, step) {
                 continue;
             }
             self.verify_inputs()?;
@@ -1433,6 +1433,9 @@ impl Engine<'_> {
                 authorize,
             };
             let Some(reply) = self.attempt(attempt, &mut rec)? else {
+                if over(&rec, step) {
+                    continue;
+                }
                 break;
             };
             let mut files = self.files.clone();
@@ -1522,8 +1525,8 @@ mod tests {
     }
 
     #[test]
-    fn uncertain_diagnostics_require_exact_code_shape_and_stage() {
-        let code = Some(70);
+    fn a_stage_is_taken_only_from_a_short_exact_receipt() {
+        let told = |raw: &[u8]| receipt(raw, "uncertain").and_then(|said| said.stage);
         for stage in [
             "deadline",
             "transport",
@@ -1540,11 +1543,9 @@ mod tests {
         ] {
             let raw = serde_json::to_vec(&json!({"version":1,"status":"uncertain","stage":stage}))
                 .unwrap();
-            assert_eq!(diagnostic(code, &raw).as_deref(), Some(stage));
-            for other in [None, Some(0), Some(65), Some(66), Some(75)] {
-                assert!(diagnostic(other, &raw).is_none());
-            }
-            assert!(diagnostic(code, &[&[b' '; 256][..], &raw].concat()).is_none());
+            assert_eq!(told(&raw).as_deref(), Some(stage));
+            assert!(receipt(&raw, "worker_stopped").is_none());
+            assert!(told(&[&[b' '; 256][..], &raw].concat()).is_none());
         }
         for bad in [
             r#"[1,"uncertain","deadline"]"#,
@@ -1557,7 +1558,7 @@ mod tests {
             r#"{"version":2,"status":"uncertain","stage":"deadline"}"#,
             r#"{"version":1,"status":"success","stage":"deadline"}"#,
         ] {
-            assert!(diagnostic(code, bad.as_bytes()).is_none());
+            assert!(told(bad.as_bytes()).is_none());
         }
     }
 

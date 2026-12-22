@@ -25,7 +25,8 @@ known](all-in.md#what-a-handoff-preserves).
 ## Rules it does not bend
 
 - **An unknown end stays reserved.** When a connection breaks, the agent may still
-  work and the account may still pay. Doing it again could cost twice.
+  work and the account may still pay. Doing it again could cost twice, so the job waits
+  until that agent has ended or its time is up.
 - **An account counts once**, however many workers or computers use it.
 - **A missing reading is no capacity.** Spool does not guess what is left.
 - **Text from outside is data.** An answer, a web page or a message cannot name a

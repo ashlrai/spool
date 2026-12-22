@@ -164,9 +164,9 @@ def evaluate(case):
         return corpus.drive(self.stage, self.contract, self.invoke, self.args)
 
     def test_held_and_unsettled_work_never_opens_a_child(self):
-        for self.state in ["uncertain", "held", "cancelled", "abandoned", "already_passing"]:
+        for self.state in ["held", "cancelled", "abandoned", "already_passing"]:
             self.assertEqual(self.drive()["status"], "held")
-        for self.state in ["running", "blocked", "queued", "paused"]:
+        for self.state in ["running", "blocked", "queued", "paused", "uncertain"]:
             self.assertEqual(self.drive()["status"], "waiting")
         self.state = "failed"
         self.pending = True

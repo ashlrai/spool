@@ -222,23 +222,66 @@ pub struct Reservation {
     pub step: u8,
     pub role: String,
     pub total_units: u64,
+    /// By then its agents have stopped, even if nobody hears from them again.
+    /// Up to version 0.1.8 this was not written down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
 }
 
+/// No call takes longer, and this leaves a minute for its last words.
+pub(crate) const LONGEST: u64 = 3660;
+
 impl Reservation {
-    pub fn confirmed(&self, rec: &Record) -> bool {
-        // Multiple writers may run at one step after a confirmed quota
-        // stop. An older join must never clear a later uncertain dispatch.
-        rec.units == self.total_units
-            && rec
-                .events
-                .iter()
-                .rev()
-                .find(|e| e["event"] == "dispatch" || e["event"] == "joined")
-                .is_some_and(|e| {
-                    e["event"] == "joined"
-                        && e["detail"]["step"] == self.step
-                        && e["detail"]["role"] == self.role
+    /// When its agents have stopped, whatever happened to them.
+    pub(crate) fn end(&self, rec: &Record) -> u64 {
+        let told = rec.events.last().and_then(|e| e["at"].as_u64());
+        self.until.unwrap_or(told.unwrap_or(0) + LONGEST)
+    }
+
+    /// Whether an agent may still work on this call of a run.
+    fn holds(&self, state: &Path, run: &str) -> bool {
+        let Ok(dir) = run_dir(state, run) else {
+            return true;
+        };
+        let works = crate::activity::alive(&dir);
+        let late = self.until.is_some_and(|end| end <= now());
+        if works && !late {
+            return true;
+        }
+        match read::<Record>(&dir.join("record.json")) {
+            // While a computer sleeps its calls stand still, so the Spool that
+            // waits for one knows better than the clock.
+            Ok(rec) if works => rec.unclear(),
+            Ok(rec) => !self.over(&rec, &dir),
+            Err(_) => !late,
+        }
+    }
+
+    /// Whether the agents of a call have stopped. Ask only about a run that no
+    /// other Spool works on.
+    fn over(&self, rec: &Record, dir: &Path) -> bool {
+        let Some(call) = rec.open_end() else {
+            // It has joined, or nothing was sent.
+            return true;
+        };
+        // An agent on this computer can be looked for, unless somebody waited
+        // for its answer and still could not tell how it went.
+        let mut since = rec.events[call..].iter();
+        self.end(rec) <= now()
+            || since.all(|e| e["event"] != "unknown")
+                && workers(&rec.events[call]).all(|id| {
+                    let steps = crate::trace::path(dir, call, id);
+                    crate::transport::ended(&steps.with_extension("group"))
                 })
+    }
+
+    pub(crate) fn wait(&self, rec: &Record) -> String {
+        let left = self.end(rec).saturating_sub(now()).div_ceil(60);
+        format!(
+            "a call broke off and its agent may still work. This run can go on in {} at the latest. If you know that it stopped, spool settle {} --workers-stopped gives the run up now",
+            crate::trace::many(left, "minute"),
+            rec.id
+        )
     }
 }
 
@@ -249,6 +292,11 @@ fn observed(pool: &Pool, id: &str) -> bool {
         pool.windows.get(id),
         Some(crate::quota::Window::Observed { .. })
     )
+}
+
+fn workers(call: &Value) -> impl Iterator<Item = &str> {
+    let ids = call["detail"]["workers"].as_array().into_iter().flatten();
+    ids.filter_map(Value::as_str)
 }
 
 impl Ledger {
@@ -348,11 +396,14 @@ impl Ledger {
     }
     pub fn load(state: &Path) -> Result<Self> {
         let path = state.join("capacity.json");
-        if path.try_exists()? {
-            read(&path)
-        } else {
-            Ok(Self::default())
+        if !path.try_exists()? {
+            return Ok(Self::default());
         }
+        let mut ledger: Self = read(&path)?;
+        // An agent that nobody hears from again gives its place back once it has
+        // ended.
+        ledger.pending.retain(|run, call| call.holds(state, run));
+        Ok(ledger)
     }
 
     /// Check only permanent limits on an unfinished route. Renewable meters,
@@ -500,6 +551,7 @@ pub fn valid_stage(stage: &str) -> bool {
     matches!(
         stage,
         "deadline"
+            | "setup"
             | "transport"
             | "stream_decode"
             | "session"
@@ -540,6 +592,47 @@ impl Record {
         }))
     }
 
+    /// Which event sent the last call, if nobody knows how it ended.
+    fn open_end(&self) -> Option<usize> {
+        let kind = |e: &Value| e["event"] == "dispatch" || e["event"] == "joined";
+        let last = self.events.iter().rposition(kind)?;
+        let open = self.status != "abandoned" && self.events[last]["event"] == "dispatch";
+        open.then_some(last)
+    }
+
+    /// Whether nobody knows how its last call ended.
+    pub(crate) fn unclear(&self) -> bool {
+        self.open_end().is_some()
+    }
+
+    /// Nobody will hear how the last call went. What it cost stays spent, and
+    /// the run goes on with what is left.
+    fn give_up_call(&mut self, dir: &Path) -> Result<()> {
+        let Some(call) = self.open_end() else {
+            return Ok(());
+        };
+        self.status = "running".into();
+        let sent = self.events[call]["detail"].clone();
+        let told = |id: &str| {
+            self.events[call..]
+                .iter()
+                .any(|e| e["detail"]["worker"] == id)
+        };
+        let silent: Vec<_> = workers(&self.events[call])
+            .filter(|id| !told(id))
+            .map(str::to_owned)
+            .collect();
+        for id in silent {
+            let detail = json!({"worker":id,"step":sent["step"],"role":sent["role"]});
+            self.event(dir, "unknown", detail)?;
+        }
+        self.event(
+            dir,
+            "joined",
+            json!({"step":sent["step"],"role":sent["role"]}),
+        )
+    }
+
     pub fn uncertain_stage(&self) -> Option<&str> {
         if !matches!(self.status.as_str(), "running" | "uncertain") {
             return None;
@@ -559,10 +652,39 @@ impl Record {
     }
 
     pub fn event(&mut self, dir: &Path, kind: &str, detail: Value) -> Result<()> {
+        self.note(kind, detail);
+        save(&dir.join("record.json"), self)
+    }
+
+    /// An event that is saved together with the next one.
+    pub(crate) fn note(&mut self, kind: &str, detail: Value) {
         self.events.push(
             json!({"seq":self.events.len(),"run":self.id,"at":now(),"event":kind,"detail":detail}),
         );
-        save(&dir.join("record.json"), self)
+    }
+
+    /// Whether something can still become of it.
+    pub(crate) fn open(&self) -> bool {
+        matches!(self.status.as_str(), "running" | "paused" | "uncertain")
+    }
+
+    /// What became of it, given whether a Spool works on it.
+    pub(crate) fn state(&self, alive: bool) -> &str {
+        match self.status.as_str() {
+            "running" if !alive && self.unclear() => "uncertain",
+            "running" if !alive => "interrupted",
+            status => status,
+        }
+    }
+
+    /// Give up a run whose lock the caller holds. What it cost stays spent.
+    pub(crate) fn abandon(&mut self, state: &Path, dir: &Path) -> Result<()> {
+        self.status = "abandoned".into();
+        self.event(dir, "abandoned", json!({"refunded":false}))?;
+        change(state, |ledger| {
+            ledger.pending.remove(&self.id);
+            Ok(())
+        })
     }
 
     pub(crate) fn check_candidate(&self, dir: &Path) -> Result<()> {
@@ -641,6 +763,24 @@ pub fn tree_hash(dir: &Path) -> Result<String> {
     hash(&files)
 }
 
+/// The record of a run to go on with, whose lock the caller holds. If nobody
+/// heard how its last call went, that has to be over first.
+pub(crate) fn reopen(state: &Path, dir: &Path, id: &str) -> Result<Record> {
+    let mut rec: Record = read(&dir.join("record.json"))?;
+    let call = Ledger::load(state)?.pending.remove(id);
+    if let Some(call) = &call {
+        ensure!(call.over(&rec, dir), call.wait(&rec));
+    }
+    rec.give_up_call(dir)?;
+    if call.is_some() {
+        change(state, |ledger| {
+            ledger.pending.remove(id);
+            Ok(())
+        })?;
+    }
+    Ok(rec)
+}
+
 pub fn settle(state: &Path, id: &str) -> Result<()> {
     // Somebody deleted the folder or part of it, so no record is left to mark.
     // The units stay spent, but the reservation must not hold its slot forever.
@@ -655,19 +795,8 @@ pub fn settle(state: &Path, id: &str) -> Result<()> {
     }
     ensure!(guard.is_some(), "there is no run called {id}");
     let mut record: Record = read(&dir.join("record.json"))?;
-    let ledger = Ledger::load(state)?;
-    let reservation = ledger.pending.get(id).context("no pending dispatch")?;
-    ensure!(
-        !reservation.confirmed(&record),
-        "confirmed checkpoint, use resume"
-    );
-    record.units = reservation.total_units;
-    record.status = "abandoned".into();
-    record.event(&dir, "abandoned", json!({"refunded":false}))?;
-    change(state, |ledger| {
-        ledger.pending.remove(id);
-        Ok(())
-    })
+    ensure!(record.open(), "{id} is over");
+    record.abandon(state, &dir)
 }
 
 #[cfg(test)]
@@ -779,6 +908,46 @@ mod tests {
             assert!(!path.join("capacity.json").exists());
             Ok(())
         })
+    }
+
+    /// A run in a call that somebody elsewhere works on, or did.
+    fn called(state: &Path, at: u64, until: Option<u64>) -> PathBuf {
+        let dir = state.join("runs/job");
+        fs::create_dir_all(&dir).unwrap();
+        let sent = json!({"event":"dispatch","at":at,
+            "detail":{"step":1,"role":"writer","workers":["far"]}});
+        let record = json!({"id":"job","input_sha256":"","pool_sha256":"","policy_sha256":"",
+            "action":"","status":"running","units":1,"events":[sent],"candidate_sha256":null,
+            "replies":{}});
+        fs::write(dir.join("record.json"), record.to_string()).unwrap();
+        let call = json!({"groups":["account"],"step":1,"role":"writer","total_units":1,
+            "until":until});
+        let ledger = json!({"spent":{"account":1},"pending":{"job":call}});
+        fs::write(state.join("capacity.json"), ledger.to_string()).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_call_keeps_its_place_as_long_as_its_agent_may_work() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let state = state.path();
+        let held = || Ledger::load(state).map(|l| l.pending.contains_key("job"));
+        called(state, now(), Some(now() + 60));
+        assert!(held()?);
+        let dir = called(state, now(), Some(1));
+        assert!(!held()?);
+        // Whoever still waits for the answer knows better. The computer slept, and
+        // its call did so too.
+        let waits = lock(&dir.join("lock"))?;
+        assert!(held()?);
+        waits.unlock()?;
+        assert!(!held()?);
+        // Versions up to 0.1.8 did not write down when a call ends.
+        called(state, now() + 60 - LONGEST, None);
+        assert!(held()?);
+        called(state, now() - LONGEST, None);
+        assert!(!held()?);
+        Ok(())
     }
 
     fn pool() -> Pool {

@@ -75,9 +75,6 @@ pub struct Options {
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
     replace: bool,
-    /// Validate completed Claude Code turns and hand rejected proposals to another writer.
-    #[arg(long, requires = "all_in")]
-    terminal_events: bool,
 }
 
 const CLAUDE_INSTALL: [&str; 8] = [
@@ -217,13 +214,9 @@ fn starter_pool(
             worker
         };
         let python = if host.is_some() { "python3" } else { PYTHON };
-        // These can tell that a call is over without an answer. Another worker
-        // then takes the job, and nobody has to look whether one still runs.
-        let stops = matches!(args[0], "codex" | "grok" | "devin" | "agy");
         let command = [python, "-I", path]
             .into_iter()
             .chain(args.iter().copied())
-            .chain(stops.then_some("--stop-events"))
             .map(String::from)
             .collect();
         resources.insert(
@@ -659,7 +652,6 @@ pub fn init(options: Options) -> Result<Value> {
         devin_model,
         devin_preview,
         replace,
-        terminal_events,
     } = options;
     ensure!(
         connect.iter().any(|id| id == "devin") == devin_workspace.is_some()
@@ -804,9 +796,6 @@ pub fn init(options: Options) -> Result<Value> {
         for key in ["claude", "opus", "glm", "fable"] {
             if let Some(worker) = pool.resources.get_mut(key) {
                 worker.command.push("--quota-events".into());
-                if terminal_events {
-                    worker.command.push("--terminal-events".into());
-                }
             }
         }
         for group in pool.groups.values_mut().filter(|g| !g.windows.is_empty()) {
@@ -1107,13 +1096,7 @@ mod tests {
         assert_eq!(r.env, ["HOME"]);
         assert_eq!(
             &r.command[3..],
-            [
-                "agy",
-                "--allow-remote",
-                "--model",
-                "gemini-4-neon-low",
-                "--stop-events"
-            ]
+            ["agy", "--allow-remote", "--model", "gemini-4-neon-low"]
         );
         assert!(r.probe && !r.disabled && r.host.is_none());
         assert_eq!(pool.actions["agy"].writer, "agy");
@@ -1420,18 +1403,15 @@ mod tests {
     }
 
     #[test]
-    fn terminal_events_only_reach_workers_with_the_stream_protocol() -> Result<()> {
+    fn quota_events_only_reach_workers_with_the_stream_protocol() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = temp.path().join("kit");
-        assert!(cli_init(&dir, &["--track", "claude-cli", "--terminal-events"]).is_err());
-        assert!(!dir.exists());
         let kit = cli_init(
             &dir,
             &[
                 "--track",
                 "codex,claude-cli,fable,glm",
                 "--all-in",
-                "--terminal-events",
                 "--replace",
             ],
         )?;
@@ -1439,10 +1419,6 @@ mod tests {
         let pool: Pool = read(&dir.join("pool.json"))?;
         for (id, worker) in &pool.resources {
             let enabled = matches!(id.as_str(), "claude" | "fable" | "glm");
-            assert_eq!(
-                worker.command.iter().any(|a| a == "--terminal-events"),
-                enabled
-            );
             assert_eq!(
                 worker.command.iter().any(|a| a == "--quota-events"),
                 enabled
@@ -1452,7 +1428,7 @@ mod tests {
         assert!(
             !json!(pool.collectors)
                 .to_string()
-                .contains("--terminal-events")
+                .contains("--quota-events")
         );
         Ok(())
     }
@@ -1818,14 +1794,6 @@ mod tests {
                 .args(&resource.command[3..])
                 .status()?;
             assert!(status.success(), "bad arguments for {id}");
-            assert_eq!(
-                resource.command.iter().any(|a| a == "--stop-events"),
-                matches!(
-                    resource.command[3].as_str(),
-                    "codex" | "grok" | "devin" | "agy"
-                ),
-                "{id}"
-            );
         }
         for (peer, local) in [("mini-codex", "codex"), ("studio-claude", "claude")] {
             assert_eq!(pool.resources[peer].group, pool.resources[local].group);
