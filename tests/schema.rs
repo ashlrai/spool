@@ -328,6 +328,9 @@ fn rust_admits_maximum_names_host_and_text_but_rejects_overflow() {
         cli(root, &["queue", "inspect", "mission.json"], code);
     };
     inspect(&m, 0);
+    // The schema counts characters, not bytes.
+    m["goal"] = json!(format!("é{}", "a".repeat(65535)));
+    inspect(&m, 0);
     for (field, invalid) in [
         ("family", json!(format!("{key}x"))),
         ("goal", json!("x".repeat(65537))),
