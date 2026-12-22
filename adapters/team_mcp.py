@@ -76,6 +76,10 @@ def require(ok):
         raise ValueError()
 
 
+class Slow(ValueError):
+    pass
+
+
 def encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf8")
 
@@ -339,8 +343,9 @@ class Native:
         end = time.monotonic() + TIMEOUT
         try:
             thread.start()
-            while thread.is_alive():
-                require(not cancelled.is_set() and time.monotonic() < end)
+            while thread.is_alive() and not cancelled.is_set():
+                if time.monotonic() >= end:
+                    raise Slow()
                 thread.join(timeout=0.05)
             require(output and not cancelled.is_set())
             row = decode(output[0])
@@ -413,14 +418,15 @@ class Server:
                     value = dict(isError=False, content=[dict(type="text", text=encode(view).decode("utf8"))])
                     if self.structured:
                         value["structuredContent"] = view
-            except Exception:
+            except Exception as problem:
                 # A killed process could have committed its local edit. Never
                 # auto-retry it or project a private panic/CLI diagnostic.
                 message = ("Proposal unconfirmed. Check the assigned request and its local receipt."
                            if self.proposal is not None else
                            "Team operation unconfirmed. Check access, pool revision and the local record.")
                 if self.catalog[name]["annotations"]["readOnlyHint"]:
-                    message = "Nothing read or changed. Check access and pool."
+                    message = "Nothing read or changed. " + (
+                        "Spool timed out. Try again." if isinstance(problem, Slow) else "Check access and pool.")
                 if "revision" in fields:
                     # Only the inbox pins a revision. A stale one cannot succeed.
                     message += " If the inbox moved on, start again without offset or revision."

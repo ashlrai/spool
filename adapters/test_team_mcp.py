@@ -382,6 +382,26 @@ print(json.dumps(packet))
             self.assertTrue(packet["result"]["isError"])
             self.assertIn("unconfirmed", packet["result"]["content"][0]["text"])
 
+    def test_slow_reads_say_to_try_again_and_slow_writes_stay_unconfirmed(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        texts = []
+        for command in (call(1, "inbox"), call(2, "send", id="x", to="bob", text="hi")):
+            held = threading.Event()
+            with patch.object(subprocess, "Popen") as run, patch.object(m, "TIMEOUT", 0.1):
+                child = run.return_value
+                child.stdout.read.side_effect = lambda _, held=held: held.wait(timeout=5) and b""
+                child.poll.return_value = None
+                child.kill.side_effect = held.set
+                [packet] = self.exchange(command)
+            child.kill.assert_called_once()
+            self.assertTrue(packet["result"]["isError"])
+            texts.append(packet["result"]["content"][0]["text"])
+        read, write = texts
+        self.assertEqual(read, "Nothing read or changed. Spool timed out. Try again.")
+        self.assertIn("unconfirmed", write)
+        self.assertNotIn("Try again", write)
+
     def test_bound_native_response_projection(self):
         envelope = dict(version=1, pool_sha256=SCOPE, revision=7, agent="alice", total=1, extra="PRIVATE")
         agent = dict(id="alice", role="agent", channel="local", provider="custom", pending=1,
