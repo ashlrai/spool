@@ -54,7 +54,9 @@ def date_time(value, zone):
     # Credit pages may display only the date. Stop at the start of that
     # date rather than assuming the grant can be used throughout it.
     if re.fullmatch(r"[A-Z][a-z]{2} \d{1,2}, \d{4}", value):
-        return timestamp(datetime.strptime(value, "%b %d, %Y"), zone)
+        # If midnight is skipped or repeated, fold=0 is the date's first instant.
+        day = datetime.strptime(value, "%b %d, %Y")
+        return int(day.replace(tzinfo=zone, fold=0).timestamp())
     clock, abbreviation = value.rsplit(" ", 1)
     local = datetime.strptime(clock, "%b %d, %Y, %I:%M %p")
     require(local.replace(tzinfo=zone).tzname() == abbreviation)

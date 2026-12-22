@@ -239,6 +239,18 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 D["dollars"](value)
 
+    def test_date_only_grants_stop_at_the_first_instant_of_a_dst_date(self):
+        # Havana skips midnight in March and repeats it in November.
+        havana = ZoneInfo("America/Havana")
+        for label, month, day, hour in (("Mar 10, 2030", 3, 10, 5), ("Nov 3, 2030", 11, 3, 4)):
+            first = int(datetime.datetime(2030, month, day, hour, tzinfo=ZoneInfo("UTC")).timestamp())
+            self.assertEqual(D["date_time"](label, havana), first)
+            row = ["Dec 1, 2029", "Active", "$40 / $40", label]
+            self.assertEqual(D["grants"]("openai", [row], havana, NOW, None), (10000, first))
+        for value in ("Mar 10, 2030, 12:30 AM CST", "Nov 3, 2030, 12:30 AM CDT"):
+            with self.assertRaises(ValueError):
+                D["date_time"](value, havana)
+
     def test_expired_grants_must_expire_by_observation_time(self):
         active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]
         for expires in ("Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST"):
