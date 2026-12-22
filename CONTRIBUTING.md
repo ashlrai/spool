@@ -39,7 +39,8 @@ credentials, transcripts and generated checkpoints.
 
 You need Git, Python 3.11, Node.js 22.13 and Rust 1.92 with rustfmt and Clippy,
 or newer. For the tests of the app, run `npm ci` and
-`npx playwright install chromium` once in `desktop/`.
+`npx playwright install --with-deps chromium` once in `desktop/`. If something is
+missing, the check says how to get it.
 
 ```sh
 cargo build --locked

@@ -161,7 +161,7 @@ The last one tests a single part.
 
 ```sh
 npm ci
-npx playwright install chromium
+npx playwright install --with-deps chromium
 npm test
 npx playwright test tests/team.spec.ts --trace on
 ```

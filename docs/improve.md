@@ -123,6 +123,11 @@ already passed on the same files. Use the same command by hand and in CI.
 }
 ```
 
+Before anything runs, `spool check` names every program that is missing and, for
+common ones, how to install it. List commands such as `["ruff", "--version"]` under
+`tools` to have them tried too. When one of them answers something new, every check
+runs again.
+
 Tests that share a build name it once: `first` builds, `keep` lists the folders
 to hold on to, and `on` limits a group to some systems. A build that grows to
 three times its first size starts again from nothing, and one that nobody used
