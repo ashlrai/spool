@@ -89,6 +89,23 @@ fn odd_text_has_up_to_three_changes() {
 }
 
 #[test]
+fn a_huge_odd_text_does_not_flood_the_log() {
+    let named = |example: String| {
+        let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| false));
+        failed
+            .unwrap_err()
+            .downcast_ref::<String>()
+            .unwrap()
+            .clone()
+    };
+    let short = named("[1]".to_string());
+    assert!(short.contains("no answer to [1]"), "{short}");
+    let long = named("\0".repeat(100_000));
+    assert!(long.len() < 20_000, "{} bytes in the log", long.len());
+    assert!(long.contains("of 100000 bytes"));
+}
+
+#[test]
 fn odd_text_that_comes_up_again_is_not_read_again() {
     use std::{
         collections::HashSet,
