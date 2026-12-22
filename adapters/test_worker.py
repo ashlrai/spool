@@ -1176,15 +1176,17 @@ child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
 pathlib.Path(os.environ["HOME"], "helper").write_text(str(child.pid))
 time.sleep(30)
 """)
-        result = subprocess.run(
-            [sys.executable, worker.__file__, "codex", "--allow-remote", "--stop-events", "--timeout", "1"],
-            env=self.env, input=json.dumps(REQUEST).encode(), capture_output=True, timeout=10,
-            start_new_session=True,
-        )
-        self.assertEqual((result.returncode, result.stdout), (68, stopped))
-        helper = int((self.home / "helper").read_text())
-        state = subprocess.run(["ps", "-o", "stat=", "-p", str(helper)], capture_output=True, text=True)
-        self.assertIn(state.stdout.strip()[:1], ("", "Z"))
+        # Its own limit counts, or the one of the job.
+        for option, request in ((("--timeout", "1"), REQUEST), ((), dict(REQUEST, timeout_ms=2000))):
+            result = subprocess.run(
+                [sys.executable, worker.__file__, "codex", "--allow-remote", "--stop-events", *option],
+                env=self.env, input=json.dumps(request).encode(), capture_output=True, timeout=10,
+                start_new_session=True,
+            )
+            self.assertEqual((result.returncode, result.stdout), (68, stopped))
+            helper = int((self.home / "helper").read_text())
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(helper)], capture_output=True, text=True)
+            self.assertIn(state.stdout.strip()[:1], ("", "Z"))
         for provider in ("claude", "openai"):
             self.expect_failure(self.invoke(provider, "--allow-remote", "--stop-events", "--model", "m"))
 
@@ -1352,7 +1354,7 @@ print("You are not authenticated.")
                 self.assertEqual(body["format"], "json")
 
     def test_ollama_generation_flags_are_provider_specific(self):
-        for name in ("local", *worker.API, *worker.CLI):
+        for name in {"local", *worker.API, *worker.CLI} - {*worker.ANY}:
             argv = ["worker", name, "--allow-remote", "--model", "gemini-fixture"]
             if name == "devin":
                 argv.extend(["--devin-workspace", str(self.home)])

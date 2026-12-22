@@ -3,7 +3,8 @@ use crate::{report::countdown, store::now};
 use serde_json::{Map, Value};
 use std::fmt::Write;
 
-/// Rows of a table before the rest is only counted, and letters of a cell.
+/// Rows of a table before the rest is only counted, and letters of a cell. A
+/// longer text goes below its row.
 const ROWS: usize = 40;
 const CELL: usize = 48;
 
@@ -65,9 +66,10 @@ fn wrapped(text: &str, width: usize) -> String {
     for line in text.lines().map(str::trim_end) {
         let start = line.len() - line.trim_start().len();
         let column = match line[start..].rfind("  ") {
-            Some(gap) => seen(&line[..start + gap + 2]),
-            // This is a command to copy.
+            // These two are commands to copy.
+            _ if line[start..].starts_with("Next  ") => usize::MAX,
             None if start == 2 => usize::MAX,
+            Some(gap) => seen(&line[..start + gap + 2]),
             None => start,
         };
         let mut used = 0;
@@ -107,7 +109,7 @@ fn page(result: &Value, width: usize) -> String {
 type Unit = fn(u64) -> String;
 
 /// A unit in a field's name goes to its value, where people look for it.
-const UNITS: [(&str, Unit); 5] = [
+const UNITS: [(&str, Unit); 6] = [
     (" at", when),
     (" bps", |n| format!("{:.2}%", n as f64 / 100.)),
     (" bytes", size),
@@ -118,8 +120,17 @@ const UNITS: [(&str, Unit); 5] = [
             countdown(n / 1000)
         }
     }),
-    (" seconds", countdown),
+    (" ns", |n| when(n / 1_000_000_000)),
+    (" seconds", span),
 ];
+
+/// `countdown` calls a time that is up "due".
+fn span(seconds: u64) -> String {
+    match seconds {
+        0 => "0s".into(),
+        _ => countdown(seconds),
+    }
+}
 
 fn when(at: u64) -> String {
     match (at, now()) {
@@ -143,7 +154,17 @@ pub(crate) fn size(bytes: u64) -> String {
 }
 
 fn label(key: &str) -> (String, Option<Unit>) {
-    let words = key.replace(['_', '-'], " ");
+    // The name of a worker or a file is no word of ours.
+    if key.contains(['-', '.']) {
+        return (key.into(), None);
+    }
+    let words = match key {
+        "ms" => "took ms".into(),
+        "time" => "time ms".into(),
+        // A rate has its unit in the middle, such as `bytes_per_hour`.
+        _ if key.contains("bytes_per_") => key.replace("bytes_", "").replace('_', " ") + " bytes",
+        _ => key.replace('_', " "),
+    };
     let (words, unit) = UNITS
         .iter()
         .find_map(|(end, unit)| Some((words.strip_suffix(end)?, Some(*unit))))
@@ -152,24 +173,55 @@ fn label(key: &str) -> (String, Option<Unit>) {
     let name = letters
         .next()
         .map(|first| first.to_uppercase().chain(letters).collect());
-    let time = matches!(key, "at" | "as_of" | "since" | "until");
+    let time = matches!(
+        key,
+        "at" | "as_of" | "since" | "day_start" | "next_reset" | "recheck_by" | "spend_by"
+    ) || key.ends_with("until");
     (
         name.unwrap_or_default(),
         if time { Some(when) } else { unit },
     )
 }
 
-/// Bookkeeping that programs compare and nobody reads, and what is not there.
-fn hidden(key: &str, value: &Value) -> bool {
-    key == "version"
-        || key.ends_with("sha256")
-        || match value {
-            Value::Null => true,
-            Value::String(s) => s.is_empty(),
-            Value::Array(list) => list.is_empty(),
-            Value::Object(map) => map.is_empty(),
-            _ => false,
+/// Bookkeeping that programs compare and nobody reads.
+fn hidden(map: &Map<String, Value>, key: &str) -> bool {
+    match key {
+        "version" | "binding" | "funding" | "ledger" => true,
+        // What a computer was doing before the last look.
+        "trend" => map.contains_key("sample"),
+        // The next command asks for these, so a person has to see them.
+        "binding_sha256" | "close_sha256" | "installed_sha256" | "offer_sha256" | "plan_sha256"
+        | "preview_sha256" | "review_sha256" => false,
+        // The one of the pool is on its own page, that of a note beside its text.
+        "pool_sha256" if map.contains_key("default") => false,
+        "sha256" if map.contains_key("text") => false,
+        // `queue inspect` tells nothing else.
+        _ => {
+            let print = |key: &str| key.ends_with("sha256");
+            print(key) && !map.keys().all(|key| key == "version" || print(key))
         }
+    }
+}
+
+/// Fields worth showing, what says which thing this is first.
+fn fields(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
+    let there = |value: &Value| match value {
+        Value::Null => false,
+        Value::String(s) => !s.is_empty(),
+        Value::Array(list) => !list.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        _ => true,
+    };
+    let fields = map.iter().filter(|(k, v)| there(v) && !hidden(map, k));
+    let mut fields: Vec<_> = fields.collect();
+    fields.sort_by_key(|(k, _)| rank(k));
+    fields
+}
+
+fn rank(key: &str) -> usize {
+    let first = "id name label title run status state blocked verified writer_runs units";
+    let mut first = first.split(' ');
+    first.position(|k| k == key).unwrap_or(usize::MAX)
 }
 
 /// A value that fits on one line.
@@ -178,10 +230,15 @@ fn short(value: &Value, unit: Option<Unit>) -> Option<String> {
         Value::Null => String::new(),
         Value::Bool(yes) => if *yes { "yes" } else { "no" }.into(),
         Value::String(s) if s.contains('\n') => return None,
+        // Git knows a commit by its first letters too.
+        Value::String(s) if s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            s[..12].into()
+        }
         Value::String(s) => s.clone(),
-        Value::Number(n) => match (n.as_u64(), unit) {
-            (Some(n), _) if n == u64::from(u32::MAX) => "no limit".into(),
-            (Some(n), Some(unit)) => unit(n),
+        Value::Number(n) => match (n.as_u64(), n.as_i64(), unit) {
+            (Some(n), ..) if n == u64::from(u32::MAX) => "no limit".into(),
+            (Some(n), _, Some(unit)) => unit(n),
+            (None, Some(n), Some(unit)) => format!("-{}", unit(n.unsigned_abs())),
             _ => n.to_string(),
         },
         Value::Array(list) if list.iter().all(|v| !v.is_object() && !v.is_array()) => list
@@ -189,20 +246,16 @@ fn short(value: &Value, unit: Option<Unit>) -> Option<String> {
             .map(|v| short(v, unit))
             .collect::<Option<Vec<_>>>()?
             .join(", "),
+        // Where the time went, most of it first.
+        Value::Object(map) if unit.is_some() => {
+            let mut parts: Vec<_> = map.iter().collect();
+            parts.sort_by_key(|(_, v)| std::cmp::Reverse(v.as_u64()));
+            let part = |(k, v): (&String, &Value)| Some(format!("{k} {}", short(v, unit)?));
+            let parts = parts.into_iter().map(part).collect::<Option<Vec<_>>>()?;
+            parts.join(", ")
+        }
         _ => return None,
     })
-}
-
-/// Fields worth showing, what says which thing this is first.
-fn fields(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
-    let mut fields: Vec<_> = map.iter().filter(|(k, v)| !hidden(k, v)).collect();
-    fields.sort_by_key(|(k, _)| rank(k));
-    fields
-}
-
-fn rank(key: &str) -> usize {
-    let first = ["id", "name", "label", "run", "status", "state", "blocked"];
-    first.iter().position(|k| *k == key).unwrap_or(first.len())
 }
 
 #[derive(Default)]
@@ -215,7 +268,7 @@ struct Page {
 impl Page {
     fn line(&mut self, depth: usize, text: &str) {
         let indent = "  ".repeat(depth);
-        for text in text.lines() {
+        for text in wrapped(text, self.width.saturating_sub(indent.len())).lines() {
             write!(self.out, "\n{}", format!("{indent}{text}").trim_end()).unwrap();
         }
     }
@@ -235,7 +288,7 @@ impl Page {
         let (mut facts, mut parts) = (vec![], vec![]);
         for (key, value) in fields(map) {
             let (name, unit) = label(key);
-            match short(value, unit).filter(|v| v.chars().count() < 2 * self.width) {
+            match short(value, unit) {
                 Some(value) => facts.push((name, value)),
                 None => parts.push((name, value)),
             }
@@ -245,54 +298,73 @@ impl Page {
             self.line(depth, &format!("{name:0$}  {value}", wide.unwrap_or(0)));
         }
         for (name, value) in parts {
+            let before = self.out.len();
             self.out.push('\n');
             self.line(depth, &name);
+            let empty = self.out.len();
             match rows(value) {
                 Some(rows) => self.table(&rows, depth + 1),
                 None => self.lay(value, depth + 1),
             }
+            if self.out.len() == empty {
+                self.out.truncate(before);
+            }
         }
     }
 
-    /// As many columns as fit, in the order of their names.
+    /// As many columns as fit, in the order of their names. What a cell cannot
+    /// hold goes below its row.
     fn table(&mut self, rows: &[(&str, &Map<String, Value>)], depth: usize) {
         let shown = &rows[..rows.len().min(ROWS)];
-        let mut keys: Vec<&String> = vec![];
-        for (_, row) in shown {
-            keys.extend(fields(row).iter().map(|f| f.0));
-        }
-        keys.sort_by_key(|key| (rank(key), *key));
-        keys.dedup();
-        let ids = shown.iter().map(|(id, _)| Some((*id).into()));
-        let mut columns = vec![column("", ids)];
-        if rows.iter().all(|(id, _)| id.is_empty()) {
-            columns.clear();
-        }
-        columns.extend(keys.iter().map(|key| {
+        let mut keys: Vec<_> = shown.iter().flat_map(|row| fields(row.1)).collect();
+        keys.sort_by_key(|(key, _)| (rank(key), *key));
+        keys.dedup_by_key(|(key, _)| *key);
+        let mut below = vec![Map::new(); shown.len()];
+        let names = shown.iter().map(|row| row.0);
+        let mut columns: Vec<Vec<String>> =
+            vec![[""].into_iter().chain(names).map(String::from).collect()];
+        for (key, _) in keys {
             let (name, unit) = label(key);
-            let cell = |row: &Map<String, Value>| {
-                row.get(*key)
-                    .map_or(Some(String::new()), |v| short(v, unit))
-            };
-            column(&name, shown.iter().map(|(_, row)| cell(row)))
-        }));
+            let mut column = vec![name];
+            for ((_, row), below) in shown.iter().zip(&mut below) {
+                let value = fields(row).into_iter().find(|(k, _)| *k == key);
+                let cell = value.map_or(Some(String::new()), |(_, v)| short(v, unit));
+                let cell = cell.filter(|cell| cell.chars().count() <= CELL);
+                if cell.is_none() {
+                    below.insert(key.clone(), row[key].clone());
+                }
+                column.push(cell.unwrap_or_default());
+            }
+            columns.push(column);
+        }
+        columns.retain(|column| column[1..].iter().any(|cell| !cell.is_empty()));
         let mut room = self.width.saturating_sub(2 * depth);
         let all = columns.len();
         let columns: Vec<_> = columns
             .into_iter()
-            .flatten()
-            .filter(|(wide, _)| {
-                let fits = wide + 2 <= room;
-                room -= if fits { wide + 2 } else { 0 };
-                fits
+            .filter_map(|column| {
+                let wide = column.iter().map(|cell| cell.chars().count()).max()?;
+                room = room.checked_sub(wide + 2)?;
+                Some((wide, column))
             })
             .collect();
         self.left_out += all - columns.len();
-        for line in 0..=shown.len() {
+        let line = |n: usize| {
             let cells = columns
                 .iter()
-                .map(|(wide, cells)| format!("{:wide$}", cells[line]));
-            self.line(depth, cells.collect::<Vec<_>>().join("  ").trim_end());
+                .map(|(wide, column)| format!("{:wide$}", column[n]));
+            cells.collect::<Vec<_>>().join("  ").trim_end().to_owned()
+        };
+        self.line(depth, &line(0));
+        let mut gap = false;
+        for (n, below) in below.into_iter().enumerate() {
+            if gap {
+                self.out.push('\n');
+            }
+            self.line(depth, &line(n + 1));
+            let start = self.out.len();
+            self.lay(&Value::Object(below), depth + 1);
+            gap = self.out[start..].contains("\n\n");
         }
         if rows.len() > shown.len() {
             self.line(depth, &format!("and {} more", rows.len() - shown.len()));
@@ -312,20 +384,6 @@ fn rows(value: &Value) -> Option<Vec<(&str, &Map<String, Value>)>> {
     }
 }
 
-/// A column and its width, or nothing when a cell does not fit on a line.
-fn column(name: &str, cells: impl Iterator<Item = Option<String>>) -> Option<(usize, Vec<String>)> {
-    let cut = |cell: String| match cell.char_indices().nth(CELL) {
-        Some((end, _)) => cell[..end].to_owned() + "…",
-        None => cell,
-    };
-    let cells: Vec<_> = [Some(name.into())]
-        .into_iter()
-        .chain(cells.map(|c| c.map(cut)))
-        .collect::<Option<_>>()?;
-    let wide = cells.iter().map(|c: &String| c.chars().count()).max()?;
-    Some((wide, cells))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,20 +396,33 @@ mod tests {
             "observed_at": ago, "checked_at": 0, "elapsed_ms": 102_000, "wait_ms": 640,
             "used_bps": 944, "free_bytes": 26_500_000_000_u64, "small_bytes": 12,
             "max_age_seconds": 300, "limit": u32::MAX, "all_in": true, "tools": ["a", "b"],
+            "changed_ns": ago * 1_000_000_000, "idle_seconds": 0, "next_reset": 0,
+            "recheck_by": ago,
         });
         let lines: Vec<_> = page(&result, 80).lines().map(str::to_owned).collect();
+        assert_eq!(
+            page(
+                &json!({"ms": 640, "time": {"editing": 90, "thinking": 65_000}}),
+                80
+            ),
+            "Took  640 ms\nTime  thinking 1m 5s, editing 90 ms"
+        );
         let expected = [
-            "All in    yes",
-            "Checked   never",
-            "Elapsed   1m 42s",
-            "Free      26.5 GB",
-            "Limit     no limit",
-            "Max age   5m 0s",
-            "Observed  1m 30s ago",
-            "Small     12 bytes",
-            "Tools     a, b",
-            "Used      9.44%",
-            "Wait      640 ms",
+            "All in      yes",
+            "Changed     1m 30s ago",
+            "Checked     never",
+            "Elapsed     1m 42s",
+            "Free        26.5 GB",
+            "Idle        0s",
+            "Limit       no limit",
+            "Max age     5m 0s",
+            "Next reset  never",
+            "Observed    1m 30s ago",
+            "Recheck by  1m 30s ago",
+            "Small       12 bytes",
+            "Tools       a, b",
+            "Used        9.44%",
+            "Wait        640 ms",
         ];
         assert_eq!(lines, expected);
     }
@@ -360,12 +431,12 @@ mod tests {
     fn things_of_one_kind_become_a_table_as_wide_as_the_terminal() {
         let result = json!({
             "agents": {
-                "one": {"state": "ready", "calls": 7, "about": "x".repeat(60), "steps": [{"n": 1}]},
+                "one": {"state": "ready", "calls": 7},
                 "two": {"state": "busy", "calls": 12, "about": null},
             },
             "jobs": [{"job": "fix", "id": "a"}, {"job": "test", "id": "b"}],
         });
-        let narrow = "
+        let shown = "
 Agents
        State  Calls
   one  ready  7
@@ -374,18 +445,61 @@ Agents
 Jobs
   Id  Job
   a   fix
-  b   test
-
-2 more with --json";
-        assert_eq!(page(&result, 60), narrow.trim_start());
-        let wide = page(&result, 100);
-        assert!(
-            wide.contains(&format!("{}…  7", "x".repeat(CELL))),
-            "{wide}"
-        );
-        assert!(wide.ends_with("1 more with --json"), "{wide}");
+  b   test";
+        assert_eq!(page(&result, 60), shown.trim_start());
+        let narrow = page(&result, 16);
+        assert!(narrow.starts_with("Agents\n       State\n  one  ready\n"));
+        assert!(narrow.ends_with("1 more with --json"), "{narrow}");
         let many = json!({"jobs": vec![json!({"id": "a"}); ROWS + 2]});
         assert!(page(&many, 80).ends_with("  a\n  and 2 more"));
+    }
+
+    #[test]
+    fn a_commit_goes_by_its_first_letters() {
+        let result = json!({"commit": "0123456789abcdef".repeat(3)[..40]});
+        assert_eq!(page(&result, 80), "Commit  0123456789ab");
+    }
+
+    #[test]
+    fn a_rate_has_its_unit_and_its_sign() {
+        let rates = json!({"bytes_per_hour": -40_466_074_883_i64, "swap_in_bytes_per_sec": 2048});
+        let shown = "Per hour         -40.5 GB\nSwap in per sec  2.0 kB";
+        assert_eq!(page(&rates, 80), shown);
+    }
+
+    #[test]
+    fn what_a_cell_cannot_hold_goes_below_its_row() {
+        let long = "word ".repeat(12);
+        let result = json!({"jobs": [
+            {"id": "a", "goal": "Repair the clock.\nKeep its hands."},
+            {"id": "b", "accounts": {"claude": {"signed_in": "one@example.com"}}},
+            {"id": "c", "reason": long.trim()},
+        ]});
+        let shown = "
+Jobs
+  Id
+  a
+
+    Goal
+      Repair the clock.
+      Keep its hands.
+
+  b
+
+    Accounts
+              Signed in
+      claude  one@example.com
+
+  c
+    Reason  word word word word word word word
+            word word word word word";
+        assert_eq!(page(&result, 48), shown.trim_start());
+    }
+
+    #[test]
+    fn a_name_with_a_dash_or_a_dot_stays_as_it_is() {
+        let result = json!({"notes.md": 3, "studio-codex": "ready"});
+        assert_eq!(page(&result, 80), "notes.md      3\nstudio-codex  ready");
     }
 
     #[test]
@@ -420,12 +534,45 @@ sentence that is long
     }
 
     #[test]
+    fn the_next_command_stays_on_one_line() {
+        let result = json!({"branch": "spool/ready", "next": "git log -p HEAD..spool/ready"});
+        let shown = "Branch  spool/ready\nNext    git log -p HEAD..spool/ready";
+        assert_eq!(page(&result, 20), shown);
+    }
+
+    #[test]
     fn what_only_programs_read_is_left_out() {
         let result = json!({"version": 1, "pool_sha256": "ab", "jobs": [], "error": null});
         assert_eq!(page(&result, 80), "Nothing yet.");
+        let result = json!({"id": "it", "input_sha256": "ab"});
+        assert_eq!(page(&result, 80), "Id  it");
         assert_eq!(
             text(&json!({"summary": "All done.\n", "id": 1})),
             "All done."
         );
+    }
+
+    #[test]
+    fn a_fingerprint_that_the_next_command_asks_for_is_shown() {
+        for (result, shown) in [
+            (
+                json!({"id": "it", "plan_sha256": "ab"}),
+                "Id           it\nPlan sha256  ab",
+            ),
+            (
+                json!({"default": "solo", "pool_sha256": "ab"}),
+                "Default      solo\nPool sha256  ab",
+            ),
+            (
+                json!({"text": "Tabs.", "sha256": "ab"}),
+                "Sha256  ab\nText    Tabs.",
+            ),
+            (
+                json!({"version": 1, "input_sha256": "ab"}),
+                "Input sha256  ab",
+            ),
+        ] {
+            assert_eq!(page(&result, 80), shown);
+        }
     }
 }

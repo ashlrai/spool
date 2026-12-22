@@ -1,0 +1,258 @@
+"""Do what the README tells a new person to do, on every system, and say in one
+issue where it fails. `.github/workflows/install.yml` runs `try` on each system
+and `report` at the end.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unicodedata
+
+REPO = "ashlrai/spool"
+BOT = "github-actions[bot]"
+# One step may take this long. It is well beyond what any of them needs.
+SECONDS = 180
+
+# Each system, with the shell a person has there. An image means a fresh container.
+SYSTEMS = {
+    "macOS on Apple silicon": ("sh", None),
+    "macOS on Intel": ("sh", None),
+    "Ubuntu 24.04 on x64": ("sh", None),
+    "Ubuntu 24.04 on Arm": ("sh", None),
+    "Ubuntu 22.04 on x64": ("sh", "ubuntu:22.04"),
+    "Ubuntu 22.04 on Arm": ("sh", "ubuntu:22.04"),
+    "Debian 12 on x64": ("sh", "debian:12"),
+    "Debian 12 on Arm": ("sh", "debian:12"),
+    "Fedora on x64": ("sh", "fedora:latest"),
+    "Fedora on Arm": ("sh", "fedora:latest"),
+    "AlmaLinux 9 on x64": ("sh", "almalinux:9"),
+    "AlmaLinux 9 on Arm": ("sh", "almalinux:9"),
+    "Windows PowerShell 5.1 on x64": ("powershell", None),
+    "Windows PowerShell 5.1 on Arm": ("powershell", None),
+    "PowerShell 7 on x64": ("pwsh", None),
+    "PowerShell 7 on Arm": ("pwsh", None),
+}
+
+# The line from the README, how to put Spool in the path as the installer says,
+# and where the installer puts it.
+UNIX = ("curl -fsSL https://spool.ashlr.ai/install.sh | sh",
+        'export PATH="$HOME/.local/bin:$PATH"', "~/.local/bin/spool")
+WINDOWS = ("irm https://spool.ashlr.ai/install.ps1 | iex",
+           r'$env:Path = "$env:LOCALAPPDATA\Programs\Spool;$env:Path"', r"%LOCALAPPDATA%\Programs\Spool\spool.exe")
+
+# A bare image lacks what the README asks for, Git and Python, and some lack what
+# the line itself needs, curl and certificates. The images with dnf have those two.
+PREPARE = ("if command -v dnf; then dnf -y install git python3; else apt-get update && "
+           "apt-get install -y --no-install-recommends ca-certificates curl git python3; fi")
+
+LOOK = """
+import hashlib, json, os, sys
+path = os.path.expandvars(os.path.expanduser(sys.argv[1]))
+if os.path.exists(path):
+    with open(path, "rb") as file:
+        print(json.dumps([path, os.stat(path).st_mtime_ns, hashlib.sha256(file.read()).hexdigest()]))
+"""
+
+STEPS = {
+    "install": "The line that installs it fails.",
+    "version": "`spool --version` is not the newest release.",
+    "origin": "`gh attestation verify` does not accept the file.",
+    "again": "The same line, run again, changes the file.",
+    "demo": "`spool up spool-demo` does not end with a proven change.",
+    "result": "It ended without a result. The run may say why.",
+}
+TITLE = "What people install does not work on every system"
+# What an issue or a comment said last, for the next run to compare with. Nothing
+# in a log can look like it, because every line of a log is indented.
+STATE = re.compile(r"^<!-- newcomer (.*) -->$", re.M)
+ESCAPES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b.")
+
+
+def start(*argv, **options):
+    """Run it and show what it says. Return its exit code, its answer and its log."""
+    try:
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=SECONDS, **options)
+        code, out, err = done.returncode, done.stdout, done.stderr
+    except subprocess.TimeoutExpired as late:
+        code, out, err = 1, late.stdout or b"", (late.stderr or b"") + b"\nIt took more than %d seconds." % SECONDS
+    out, err = (text.decode("utf-8", "replace") for text in (out, err))
+    log = f"$ {' '.join(argv)}\n{out}{err}\n"
+    print(log, flush=True)
+    return code, out, log
+
+
+def need(*argv, **options):
+    code, out, log = start(*argv, **options)
+    if code:
+        raise RuntimeError(f"Cannot get ready: {log}")
+    return out.strip()
+
+
+class Person:
+    """Someone at a computer that never had Spool."""
+
+    def __init__(self, shell, image):
+        self.line, self.path, self.program = UNIX if shell == "sh" else WINDOWS
+        self.shell = [shell, "-c"] if shell == "sh" else [shell, "-NoProfile", "-Command"]
+        self.python = sys.executable
+        self.inside = []
+        # They have no account, so the token stays with `gh`. PowerShell 7 starts
+        # this program and would lead an older one to the wrong modules.
+        env = {k: v for k, v in os.environ.items() if k.upper() not in ("GH_TOKEN", "PSMODULEPATH")}
+        self.at = {"cwd": tempfile.mkdtemp(), "env": env}
+        if image:
+            # Nothing stops it. GitHub throws the whole computer away.
+            need("docker", "run", "--detach", "--name", "fresh", "--workdir", "/root", image, "sleep", "infinity")
+            self.inside, self.python = ["docker", "exec", "fresh"], "python3"
+            need(*self.inside, *self.shell, PREPARE)
+
+    def install(self):
+        return start(*self.inside, *self.shell, self.line, **self.at)
+
+    def spool(self, words):
+        return start(*self.inside, *self.shell, f"{self.path}; spool {words}", **self.at)
+
+    def look(self):
+        """The path of the program, its time stamp and its checksum, or None."""
+        told = need(*self.inside, self.python, "-I", "-c", LOOK, self.program, **self.at)
+        return json.loads(told) if told else None
+
+    def verify(self, path):
+        if self.inside:
+            copy = os.path.join(self.at["cwd"], "spool")
+            need("docker", "cp", f"fresh:{path}", copy)
+            path = copy
+        return start("gh", "attestation", "verify", path, "--repo", REPO, "--source-ref", "refs/heads/main",
+                     "--signer-workflow", f"{REPO}/.github/workflows/release.yml", "--deny-self-hosted-runners")
+
+
+def proven(out):
+    try:
+        told = json.loads(out)
+        return told["status"] == "verified" and told["promoted"] is True
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def attempt(person, newest):
+    """Each step that fails, with its log."""
+    failed = {}
+    code, _, log = person.install()
+    first = person.look()
+    # A shell calls it a success when curl gave it nothing to run.
+    if code or not first:
+        return {"install": log}
+    code, out, log = person.spool("--version")
+    if code or out.split() != ["spool", newest.lstrip("v")]:
+        failed["version"] = f"{log}The newest release is {newest}."
+    code, _, log = person.verify(first[0])
+    if code:
+        failed["origin"] = log
+    code, _, log = person.install()
+    second = person.look()
+    if code or second != first:
+        failed["again"] = f"{log}Before: {first}\nAfter:  {second}"
+    code, out, log = person.spool("up spool-demo")
+    if code or not proven(out):
+        failed["demo"] = log
+    return failed
+
+
+def trouble(results):
+    """What fails on each system. One that sent no result counts, or nobody would hear of it."""
+    told = {row["system"]: row["failed"] for row in results}
+    found = {system: told.get(system, {"result": ""}) for system in SYSTEMS}
+    return {system: failed for system, failed in found.items() if failed}
+
+
+def tail(log, most):
+    """The end of a log as text that GitHub shows and does not act on."""
+    log = ESCAPES.sub("", log).replace("\r\n", "\n").replace("\r", "\n")
+    log = "".join(c for c in log if c in "\n\t" or unicodedata.category(c)[0] != "C")
+    # Indented, a line stays code whatever it holds. A fence could be closed.
+    # Code notifies nobody, and the invisible space makes sure of it.
+    return "\n".join("    " + line.replace("@", "@\u200b") for line in log.strip()[-most:].splitlines()[-20:])
+
+
+def state(failing):
+    return json.dumps({system: sorted(failed) for system, failed in failing.items()}, sort_keys=True)
+
+
+def describe(failing, link):
+    # GitHub takes 65,536 characters. This leaves room if everything fails everywhere.
+    most = min(2000, 24000 // sum(map(len, failing.values())))
+    parts = [f"<!-- newcomer {state(failing)} -->\nWe did what the README says on {len(SYSTEMS)} systems. "
+             f"It fails on {len(failing)}. [The run]({link}) has the whole log of each."]
+    for system, failed in failing.items():
+        parts.append(f"### {system}")
+        for step, log in failed.items():
+            parts += [STEPS[step], tail(log, most)]
+    return "\n\n".join(part for part in parts if part)
+
+
+def decide(failing, issues, link):
+    """The calls to GitHub that are due. `issues` holds the number of each open issue and what we said there."""
+    ours = []
+    for number, said in issues:
+        told = STATE.findall("\n".join(said))
+        if told:
+            ours.append((number, told[-1]))
+    if not failing:
+        done = f"Everything works again. [This run]({link}) tried all {len(SYSTEMS)} systems."
+        return [call for number, _ in ours for call in (
+            ("POST", f"issues/{number}/comments", {"body": done}),
+            ("PATCH", f"issues/{number}", {"state": "closed", "state_reason": "completed"}))]
+    if not ours:
+        return [("POST", "issues", {"title": TITLE, "body": describe(failing, link)})]
+    number, last = ours[0]
+    if last == state(failing):
+        return []
+    return [("POST", f"issues/{number}/comments", {"body": describe(failing, link)})]
+
+
+def github(route, *options, **more):
+    done = subprocess.run(["gh", "api", f"repos/{REPO}/{route}", *options], check=True, stdout=subprocess.PIPE,
+                          encoding="utf-8", timeout=60, **more)
+    return done.stdout
+
+
+def written(route):
+    """What this workflow wrote there, oldest first. Anyone can copy its words, nobody its name."""
+    rows = github(f"{route}per_page=100", "--paginate", "--jq",
+                  f'.[] | select(.user.login == "{BOT}") | {{number, body: (.body // "")}}')
+    return [json.loads(row) for row in rows.splitlines()]
+
+
+def report(folder):
+    failing = trouble(json.loads(path.read_text(encoding="utf-8")) for path in Path(folder).rglob("*.json"))
+    issues = [(row["number"], [row["body"], *(c["body"] for c in written(f"issues/{row['number']}/comments?"))])
+              for row in written("issues?state=open&direction=asc&")]
+    link = f"https://github.com/{REPO}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    for method, route, fields in decide(failing, issues, link):
+        print(method, route)
+        github(route, "--method", method, "--input", "-", input=json.dumps(fields))
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("try", help="Install Spool here and write result.json").add_argument("system", choices=SYSTEMS)
+    commands.add_parser("report", help="Open, extend or close the issue").add_argument("folder")
+    options = parser.parse_args(argv)
+    if options.command == "report":
+        return report(options.folder)
+    newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
+    failed = attempt(Person(*SYSTEMS[options.system]), newest)
+    Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
+    return "It fails: " + ", ".join(failed) if failed else None
+
+
+if __name__ == "__main__":
+    # Windows would refuse to print what its old alphabets lack.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(main(sys.argv[1:]))

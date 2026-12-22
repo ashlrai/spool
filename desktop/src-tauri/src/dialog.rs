@@ -1,6 +1,6 @@
 //! The system's own windows for choosing a file and confirming an action.
-//! Without the `window` feature nobody can answer, so every answer is no.
-//! Interface tests build that way, and need no window system.
+//! Without the `window` feature nobody can answer, so every answer is no unless
+//! a test gives one. Interface tests build that way, and need no window system.
 use std::path::PathBuf;
 
 #[cfg(feature = "window")]
@@ -13,6 +13,14 @@ mod native {
         FileDialog::new()
             .set_title(title)
             .add_filter(kind, &["json"])
+            .pick_file()
+    }
+
+    /// Any file, also one whose name starts with a dot.
+    pub fn any_file(title: &str) -> Option<PathBuf> {
+        FileDialog::new()
+            .set_title(title)
+            .set_show_hidden_files(true)
             .pick_file()
     }
 
@@ -40,11 +48,16 @@ mod native {
     }
 }
 #[cfg(feature = "window")]
-pub use native::{confirm, file, folder, save};
+pub use native::{any_file, confirm, file, folder, save};
 
 #[cfg(not(feature = "window"))]
 pub fn file(_: &str, _: &str) -> Option<PathBuf> {
     None
+}
+/// A test names the file that a person would choose.
+#[cfg(not(feature = "window"))]
+pub fn any_file(_: &str) -> Option<PathBuf> {
+    std::env::var_os("SPOOL_TEST_FILE").map(PathBuf::from)
 }
 #[cfg(not(feature = "window"))]
 pub fn folder(_: &str) -> Option<PathBuf> {

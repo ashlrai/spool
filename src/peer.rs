@@ -18,6 +18,10 @@ const PATH: &str = "spool-home/worker.py";
 // Add the previous public file's digest when changing adapters/worker.py.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "02e439492c027dff176875d91c2c256331448040e16b9b442186dd1527a6afb9", // ea766dd
+    "d49a07a2544070e43a288344e5ce80e7d72990cb1e215507eb06c46169438848", // 9a9cd9a
+    "b8e11caedd611f131003d2da7e70dc707d0a04bcb23020d8d175a303968aa6fd", // 3da5769
+    "173413dc62fe29b30be9d417d3e0b3b647d0864c358997bfb81696fd646cbf3f", // f8257d3
     "34b9f03f7a0ef70d2219ba367e5678a42f8fc2627a4a17289edf3ec635862d08", // 2650730
     "c01fb1a94c6be2a8addc63ac1f3b3a3236759d85f17aaad25b6c992afb851fdc", // 12ce0bc
     "92a0f7be0e4d23d144cf6257190ef28e300c4d0b92319927a8f975a7b981d7a6", // 87122ce
@@ -114,6 +118,8 @@ fn standard(args: &[String]) -> bool {
                 | "openai"
                 | "anthropic"
                 | "xai"
+                | "acp"
+                | "command"
         )
 }
 

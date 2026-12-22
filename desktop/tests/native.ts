@@ -20,7 +20,7 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
   // threads must never reach a workspace, and the developer's own keys are not
   // part of a test. Windows env names ignore case. What a test builds goes with it.
   const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^SPOOL_SLACK_TOKEN$|_API_KEY$/i.test(key))),
-    XDG_CACHE_HOME:join(root,'..','cache')}
+    XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config')}
   const child=spawn(bridge,[],{cwd:root,env:{...env,SPOOL_TEST_ENGINE:engine,...extra},stdio:['pipe','pipe','inherit']})
   const pending=new Map<number,Ticket>()
   let seq=0

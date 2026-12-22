@@ -485,6 +485,11 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
             "choose a local Ollama model"
         );
     }
+    ensure!(
+        !dir.exists(),
+        "{} is already there. Delete it or name another folder.",
+        dir.display()
+    );
     fs::create_dir(dir).context("choose a new demo directory")?;
     let root = dir.canonicalize()?;
     let state = root.join(".spool");

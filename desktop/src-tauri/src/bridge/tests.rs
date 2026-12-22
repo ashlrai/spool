@@ -17,6 +17,8 @@ fn requests_do_not_accept_paths_or_commands() {
         json!({"op":"saveCheckedCase","caseSha256":"a".repeat(64),"format":"--out"}),
         json!({"op":"submit","id":"abc","priority":1,"draft":"abc","mission":"other"}),
         json!({"op":"control","action":"settle","id":"test"}),
+        json!({"op":"keyImport","clean":true,"file":"/untrusted/.env"}),
+        json!({"op":"accountAdd","name":"work","owners":["acme"],"email":"","sshKey":"/untrusted"}),
         json!({"op":"settings","access":{"trusted":true,"autoRefresh":true,"allIn":true,"rolling":[],"allow":["api"]}}),
     ] {
         assert!(
@@ -145,6 +147,98 @@ fn new_factory_reports_only_enabled_workers_and_leaves_the_previous_team_untouch
         app.engine
             .json(Some(&original.file), &["team", "status"], None)?
     );
+    Ok(())
+}
+
+#[test]
+fn a_key_goes_in_and_no_operation_brings_it_back() -> Result<()> {
+    const VALUE: &str = "sk-made-up-0123456789";
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let ask = |data: Value| match app.handle(&ws.token, request(data)) {
+        Ok(reply) => reply.to_string(),
+        Err(error) => format!("refused: {error:#}"),
+    };
+    let add = |name: &str, hosts: &[&str], open: bool| {
+        ask(json!({"op":"keyAdd","name":name,"hosts":hosts,"open":open,"secret":VALUE}))
+    };
+    let account = |name: &str, owner: &str, email: &str| {
+        ask(json!({"op":"accountAdd","name":name,"owners":[owner],"email":email,"sshKey":null}))
+    };
+    let mut good = vec![
+        add("MY_KEY", &["a.dev", "b.dev"], false),
+        add("work/OPEN_KEY", &[], true),
+        account("work", "acme", "a@acme.dev"),
+    ];
+    // Without a window nobody can choose a file, so nothing changes.
+    if !cfg!(feature = "window") {
+        good.extend([
+            ask(json!({"op":"keyImport","clean":true})),
+            ask(json!({"op":"accountAdd","name":"work","owners":["b"],"email":"","sshKey":true})),
+        ]);
+    }
+    good.push(ask(json!({"op":"keys"})));
+    assert!(good.iter().all(|r| !r.starts_with("refused")), "{good:?}");
+    let all: Value = serde_json::from_str(&good[good.len() - 1])?;
+    assert_eq!(all["keys"][0]["hosts"], json!(["a.dev", "b.dev"]));
+    assert_eq!(all["keys"][1]["given"], "itself");
+    assert_eq!(all["accounts"][0]["owners"], json!(["acme"]));
+    // What looks like an option stays a name, and no name begins like one.
+    let spaced = format!("{VALUE} b");
+    let bad = [
+        add("MY_KEY", &["no host"], false),
+        add("--open", &["a.dev"], false),
+        add("MY_KEY", &["a.dev"], true),
+        ask(json!({"op":"keyAdd","name":"MY_KEY","hosts":["a.dev"],"open":false,"secret":spaced})),
+        account("--help", "acme", ""),
+        account("work", "--email=x", ""),
+        ask(json!({"op":"keyForget","name":"NO_KEY"})),
+    ];
+    assert!(bad.iter().all(|r| r.starts_with("refused")), "{bad:?}");
+    let gone = [
+        ask(json!({"op":"keyForget","name":"MY_KEY"})),
+        ask(json!({"op":"accountForget","name":"work"})),
+        ask(json!({"op":"keys"})),
+    ];
+    assert!(!gone[2].contains("MY_KEY") && !gone[2].contains("acme"));
+    let said = [&good[..], &bad, &gone].concat().join("\n");
+    assert!(!said.contains(VALUE), "{said}");
+    // These are all operations about keys, and every one was asked above.
+    let named = |line: &&str| {
+        line.starts_with(|c: char| c.is_ascii_uppercase())
+            && ["Key", "Secret", "Vault"]
+                .iter()
+                .any(|word| line.contains(word))
+    };
+    let lines = include_str!("../requests.rs").lines();
+    let all: Vec<_> = lines
+        .filter_map(|l| l.strip_prefix("    "))
+        .filter(named)
+        .collect();
+    assert_eq!(all, ["Keys {},", "KeyAdd {", "KeyImport {", "KeyForget {"]);
+    Ok(())
+}
+
+#[test]
+fn keys_and_accounts_stay_closed_until_the_pool_is_reviewed() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let mut ws = local_workspace(root.path(), &app)?;
+    ws.access.trusted = false;
+    app.select(ws.clone())?;
+    for data in [
+        json!({"op":"keys"}),
+        json!({"op":"keyAdd","name":"MY_KEY","hosts":["a.dev"],"open":false,"secret":"made-up-value"}),
+        json!({"op":"keyImport","clean":false}),
+        json!({"op":"keyForget","name":"MY_KEY"}),
+        json!({"op":"accountAdd","name":"work","owners":["acme"],"email":"","sshKey":null}),
+        json!({"op":"accountForget","name":"work"}),
+    ] {
+        let refused = app.handle(&ws.token, request(data.clone())).unwrap_err();
+        assert!(refused.to_string().contains("Review this pool"), "{data}");
+    }
+    assert!(!root.path().join("config").exists());
     Ok(())
 }
 

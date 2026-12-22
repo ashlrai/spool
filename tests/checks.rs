@@ -330,6 +330,59 @@ fn a_second_try_finds_the_build_it_shares() {
 }
 
 #[test]
+fn a_second_try_builds_again_in_a_folder_without_the_build() {
+    // Another run can have taken the folder that holds it.
+    let repo = Repo::new(
+        json!([{"id":"b","run":["sh","x.test"],"needs":["*.test"],"keep":["out"],
+            "first":["sh","-c","mkdir -p out; echo yes > out/built"]}]),
+        &[],
+    );
+    let seen = repo.0.path().join("seen");
+    let text = "cat out/built || exit 1; test -e SEEN && exit 0; touch SEEN; rm -r out; exit 1\n";
+    repo.write("x.test", &text.replace("SEEN", seen.to_str().unwrap()));
+    let (ok, said) = repo.check(&[]);
+    assert!(ok, "{said}");
+    assert_eq!(said["unsteady"][0]["id"], "b");
+}
+
+#[test]
+fn what_a_group_can_repair_is_repaired_first_when_asked() {
+    let tidy =
+        "echo $0 >> ../ran; for f in *.txt; do sed 's/ *$//' $f > new; cat new > $f; done; rm new";
+    let repo = Repo::new(
+        json!([
+            {"id":"tidy","run":["sh","-c","! grep -q ' $' *.txt"],"needs":["*.txt"],"fix":["sh","-c",tidy,"tidy"]},
+            {"id":"other","run":["true"],"needs":["*.sh"],"fix":["sh","-c",tidy,"other"]},
+            {"id":"elsewhere","run":["true"],"needs":["*.txt"],"on":["windows"],"fix":["sh","-c",tidy,"elsewhere"]},
+        ]),
+        FILES,
+    );
+    let ran = || fs::read_to_string(repo.0.path().join("ran")).unwrap_or_default();
+    let text = || fs::read_to_string(repo.root().join("a.txt")).unwrap();
+    repo.write("a.txt", "one  \ntwo\n");
+    assert!(!repo.check(&[]).0);
+    assert_eq!((ran().as_str(), text().as_str()), ("", "one  \ntwo\n"));
+
+    let (ok, said) = repo.check(&["--fix"]);
+    assert!(ok, "{said}");
+    assert!(said["told"].as_str().unwrap().contains("✓ tidy: fix 0."));
+    // The other one passed already, so there was nothing to repair.
+    assert_eq!((ran().as_str(), text().as_str()), ("tidy\n", "one\ntwo\n"));
+
+    // Only what is looked at is repaired.
+    repo.write("a.txt", "one  \n");
+    assert!(repo.check(&["--fix", "--only", "other"]).0);
+    assert_eq!((ran().as_str(), text().as_str()), ("tidy\n", "one  \n"));
+
+    // A repair that fails is no reason to stop. The check tells the rest.
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    repo.write("checks.json", &plan.replace("; rm new", "; exit 3"));
+    let (ok, said) = repo.check(&["--fix"]);
+    assert!(ok, "{said}");
+    assert!(said["told"].as_str().unwrap().contains("✗ tidy: fix 0."));
+}
+
+#[test]
 fn a_new_computer_hears_what_is_missing_before_anything_runs() {
     let groups = json!([
         {"id":"made","run":["sh","-c","touch ../../ran"],"needs":["a"]},

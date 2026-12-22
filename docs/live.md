@@ -1,58 +1,64 @@
-# See what every agent is doing
+# Watch your agents work
 
-Open **Live** in the desktop app. It shows who is working now and on what,
-how the last hour went for each agent, and what each finished call led to.
-You can watch a fully autonomous shift here without touching it, or press
-**Steer** to send a note to the job an agent is working on.
+**Live** in the [app](../desktop/README.md) shows who is working now and on what, what
+each agent did in the last hour, and how it ended.
 
-* **Working now** has one card for each open call, with a running timer.
-* **The timeline** has one row for each agent. A solid bar is a call that
-  passed, a hatched bar is one that did not. Idle time stays empty.
-* **What happened** lists results, newest first. Select one to open its job.
-* Select a bar, a finished call or the steps button on a card to [follow that
-  call](#follow-a-call-step-by-step).
-* The cup icon counts the computers that Spool is [keeping
+- At the top, each open call has a card with a timer. **Steer** opens the job, where you
+  can send it a [note](queue.md#steer-a-job-with-a-note). Home shows the same cards.
+- **The timeline** has a row for each agent and reaches back up to a day. A solid bar
+  passed its check, a hatched one failed it, a pale one ended without a change. A line
+  between two bars means that another agent took over.
+- **What happened** lists the results, newest first.
+- The cup counts the computers that Spool [keeps
   awake](queue.md#keep-computers-awake).
 
-Home shows the same cards while agents work. Change the time range to
-look back as far as a week.
+Select a bar, a result or the steps button on a card to follow that call.
 
 ## Follow a call step by step
 
-A trace shows what an agent did in the order it happened: thinking, reading,
-searching, editing, running a command, running its own tests, waiting for the
-provider and replying. Each row has the file or program and its exact time. The
-bar on top shows how all of it splits. A trace grows while the agent works. You
-also find it in every job, under **Trace**.
+You see what the agent did, in order: thinking, reading, searching, editing, running a
+command, running tests, waiting for the provider and replying. Each step has its exact
+time and the file or program. The bar on top shows how the time splits. All of it grows
+while the agent works. A job has it under **Trace**.
 
-```sh
-spool trace q-JOB | jq -c 'select(.event == "dispatch") | .calls[]'
-```
+Claude Code, Codex, Grok, Antigravity and [agents that speak the Agent Client
+Protocol](providers.md#use-any-other-agent) tell their steps, on Windows only Antigravity.
+Devin, model servers and programs that print only text say nothing until they answer, so
+you see one step, waiting. A worker of your own can [tell its steps
+too](protocol.md#tell-what-a-call-is-doing).
 
-Each call has its `worker`, `role`, `outcome`, `elapsed_ms`, reported `tokens`
-and `steps`. The `at` and `end` of a step are milliseconds from the start of the
-call. `steps` is null for calls from before Spool recorded them and for a worker
-that does not tell.
+Spool keeps the kind of a step, its times and the name of a file or program. After some
+programs, such as `git` and `cargo`, it also keeps up to two plain words, as in `cargo
+test`. It never keeps other arguments, what was said or what is in a file.
 
-Claude Code, Codex, Grok and Antigravity tell their steps as they go. On Windows
-only Antigravity does. Devin, model servers and command line tools that print
-only text say nothing until they answer, so their time is one step called
-waiting. Spool keeps a kind, times and
-the name of a file or program. It never keeps what was said, the arguments of a
-command or the content of a file. A [worker of your
-own](protocol.md#tell-what-a-call-is-doing) can tell its steps too.
+What it adds up to is under [Where the time goes](analytics.md#see-where-the-time-goes).
 
-[Where the time goes](analytics.md#see-where-the-time-goes) adds this up.
-
-## Read it from an agent
+## From the command line
 
 ```sh
 spool activity --minutes 60
 ```
 
-The reply is JSON with one entry for each run and one line for each call:
-who made it, in which role, when it started and ended and how it ended. It
-holds IDs, times and outcomes. It never holds goals, code, prompts or
-replies, so it is safe to pass to a leader or a dashboard. `unreadable`
-counts runs whose records could not be read, and `truncated` is true when
-older calls were left out.
+This lists every call that is still open, and the last 20 that ended in that time.
+`--minutes 10080` reaches back a week.
+
+| Outcome | What happened |
+| --- | --- |
+| `working` | The call is still open |
+| `replied` | It answered. The check comes after that |
+| `rejected` | It answered with something that is no usable change |
+| `quota` | The account had nothing left |
+| `declined`, `stopped` | The worker turned the task down, or ended without a change |
+| `lost` | Spool lost contact, so the end is not known |
+
+A program gets JSON, with an entry for each call: worker, role, start, end and
+`outcome`. `marks` says whether the check `passed` or `failed`. There are never goals,
+code or replies in it, so a dashboard or another agent may read it. The steps of a job's
+calls are in its log:
+
+```sh
+spool trace q-JOB | jq -c 'select(.event == "dispatch") | .calls[]'
+```
+
+`at` and `end` of a step are milliseconds from the start of its call. `steps` is null
+where a worker tells nothing.

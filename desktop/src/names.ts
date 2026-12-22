@@ -17,6 +17,7 @@ const names = new Map(Object.entries({
   'typescript-lsp':'TypeScript LSP', 'coderabbit':'CodeRabbit', 'postgres':'PostgreSQL',
   openrouter:'OpenRouter', deepseek:'DeepSeek', groq:'Groq', imessage:'iMessage', nvidia:'NVIDIA',
   'phantom-secrets':'Phantom Secrets', 'phantom-review':'Phantom Review', 'linkedin':'LinkedIn',
+  opencode:'OpenCode', copilot:'GitHub Copilot', qwen:'Qwen Code', 'kiro-cli':'Kiro',
   'ashlr-ao':'Ashlr AO', 'ashlr-stack':'Ashlr Stack', 'mongodb':'MongoDB', 'vscode':'VS Code',
 }))
 export const nameOf = (id:string) => names.get(id) ?? pretty(id)

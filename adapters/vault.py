@@ -3,7 +3,8 @@
 The program calls http://127.0.0.1:PORT/api.example.com/... with a stand-in
 where the key belongs. This swaps the stand-in for the key, only in headers
 and only on the way to a host the key is meant for. If an answer quotes the
-key, the name goes back instead. Nothing here is logged or written down.
+key, the name goes back instead. Nothing here is logged or written down but
+the time each key was last used.
 
 Reads one line of JSON, prints its port, and ends when its input closes.
 """
@@ -13,6 +14,7 @@ import binascii
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
+from pathlib import Path
 import re
 import socket
 import socketserver
@@ -109,6 +111,11 @@ def unlock(keys, host, headers):
         out.append((name, value))
     if not used:
         raise Refused(401, "send the stand-in from the environment where the key belongs")
+    for key in used:
+        try:
+            Path(key["mark"]).touch()
+        except OSError:
+            pass
     return out, pairs
 
 

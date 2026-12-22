@@ -1,80 +1,98 @@
-# Discover local integrations
+# See what is installed and keep it up to date
 
-Run `spool integrations` to read the coordinator's cached inventory and
-configured routes. Use `--host NAME` for an enabled SSH peer or `--fleet` for
-the coordinator and all enabled peers. Add `--refresh` to collect new metadata
-on the selected machines. Review their CLI installations and MCP configuration
-first. A refresh can start configured server processes, connect to remote
-services and refresh provider caches.
+Spool can show which tools, connectors and computers your agents have, and update the
+agents' own programs while nothing runs.
 
 ```sh
+spool topology --refresh
 spool integrations --refresh
-spool integrations --fleet
+spool upkeep check
 ```
 
-Each machine's `connectors` snapshot has its own `observed_at` timestamp. A
-machine with `scan_failed` may still show an earlier cached snapshot. Check
-individual source states even when the overall scan succeeded.
+Add `--host NAME` for one of your [other computers](three-macs.md), or `--fleet` for all of
+them. The first two show what was found last time if you leave out `--refresh`, and start
+nothing then. None of the three runs a model.
 
-The standalone adapter uses Python's standard library and skips CLI startup
-unless you request a refresh. From a checkout, run
+## The map
+
+`spool topology` connects each agent with its account, limits, computer, models and tools.
+In the app it is all of **Resources**. Every node has an ID, and `--focus ID` shows one with
+its neighbors.
+
+**Surface** says what a tool is: `cli`, `app`, `local`, `sdk`, `mcp`, `plugin`, `api` or
+`agent`. A `key` node stands for a provider's key in the environment or in [the
+vault](vault.md). You see its name, never its value.
+
+For Codex, Claude Code, Devin and Grok Build it also reads the version and the help of the
+installed program, to see whether that can run without a window and start a session in the
+maker's cloud. This shows what the program offers. It does not show that your plan
+includes it. For Claude Code it counts the sessions that are open. A reading older than a
+day is marked `stale`.
+
+## Plugins, MCP servers and SDKs
+
+`spool integrations --refresh` asks Codex for its apps, plugins and MCP servers and Claude
+Code for its plugins, and looks for the SDKs of the makers Spool knows. **It can start the
+MCP servers you have set up**, because Codex starts them to answer, and they may connect to
+their own services.
+
+| State | Meaning |
+| --- | --- |
+| `ok` | The list is complete. It may be empty. |
+| `missing` | The program is not installed. |
+| `unsupported` | This version of the program cannot list them. |
+| `failed` | The answer was not complete. Run the program yourself, then try again. |
+
+A connector that Spool does not know is only counted, under `other`. Descriptions,
+addresses and paths are dropped. The answer also names your workers, models and
+computers, so look at it before you share it.
+
+## Keep tools up to date
+
+`spool upkeep check` compares what is installed with the newest release and changes
+nothing. To update one program, name both versions from the answer:
 
 ```sh
-python3 -I -S adapters/integrations.py
-python3 -I -S adapters/integrations.py --refresh
+spool upkeep check --tool codex
+spool upkeep apply --tool codex --expect-current 0.172.0 --expect-available 0.179.0
 ```
 
-## Read the result
+Spool only updates a program that was installed in a way it knows: with npm, with Homebrew,
+with the maker's own updater, or, on a Mac, as an app whose signature it can check. It
+never installs a new program, asks for an administrator or closes an app. With
+`DISABLE_UPDATES=1` in its environment it updates none of them.
 
-Each adapter response contains a version, Unix timestamp, refresh flag and six
-sources. `ok` includes successful empty inventories. `offline` means a CLI was
-detected and left idle. `missing` means its executable was absent. `unsupported`
-means a command or method was unavailable. `failed` means Spool could not
-verify a complete response. Retry after checking the CLI locally.
-
-| Source | What Spool checks |
+| State | What to do |
 | --- | --- |
-| `python_sdks` | Distribution directories in the selected Python's standard and user package locations |
-| `node_sdks` | Known global package paths relative to the Node executable and its resolved prefix |
-| `codex_apps` | [Installed app snapshot](https://learn.chatgpt.com/docs/app-server) with effective enabled and callable states |
-| `codex_mcp` | [MCP server status](https://learn.chatgpt.com/docs/app-server) with tool metadata and authentication status, omitting resources |
-| `codex_plugins` | [Installed plugin summaries](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md) including each effective enabled flag |
-| `claude_plugins` | Installed entries from [`claude plugin list`](https://code.claude.com/docs/en/plugins/create-marketplace) with `--json` when available |
+| `current` | Nothing. |
+| `available` | Apply it. |
+| `running` | Finish what you do in that program, then try again. |
+| `manual` | Update it the way you installed it. |
+| `blocked`, `unknown` | **Detail** says what stopped the check. |
+| `failed` | Start the program once and look at its version. Spool holds back further updates of it until the version it tried is there and the newest. |
 
-Treat each field independently. An app can be enabled while policy prevents
-all its tools from being callable. A reported MCP connection can fail while
-a cached tool count remains available. A count of zero means the provider
-returned an empty catalog. A failed listing has a null count.
-[Codex's MCP status schema](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/json/v2/ListMcpServerStatusResponse.json)
-distinguishes an explicit missing login from an authentication mechanism.
-Spool maps `notLoggedIn` to `signed_out`. OAuth or bearer-token presence alone
-leaves `auth` unknown. These sources provide no explicit `signed_in` guarantee.
+If **Detail** is `recovery_required`, an update on a Mac was cut off. The other version is in
+a folder `.spool-recovery-NAME` next to the program. Delete it once the program works again.
+Until then Spool leaves that program alone.
 
-SDK matches cover OpenAI and Agents, Anthropic and the Claude Agent SDK,
-Gemini, MCP, Ollama, xAI for Python, and Codex and Vercel AI for Node.
-Spool checks package markers without importing packages or running npm.
-Project dependencies, other interpreters, custom prefixes and project-scoped
-plugins may be absent. A package marker establishes neither working credentials
-nor permission to use a provider. Inventory alone never dispatches a task.
+## Let it happen by itself
 
-## Privacy and limits
+```sh
+spool upkeep configure --all-tools --integrations
+spool upkeep maintain --if-due --all-in --live
+```
 
-- Only fixed public labels and typed fields appear in the report. Unknown
-  names contribute to `other` as a count. Conflicting fields for one label
-  become unknown. A label does not establish the publisher's identity.
-- Spool starts CLIs in an empty temporary directory with a minimal environment.
-  It skips caller-provided provider keys and custom config overrides. CLIs can
-  use their ordinary home-directory settings and existing native sign-ins.
-  The adapter never reads credential stores, chat history or project files.
-- The app-server client requests `app/installed`, `plugin/installed` and `mcpServerStatus/list`
-  without a thread. It starts no model turns and invokes no MCP tools. It
-  discards descriptions, tool schemas, paths, URLs and provider diagnostics.
-  Windows probes require native executables.
-- Each source emits up to 128 known labels. MCP discovery uses at most 16
-  pages of 16 servers. Repeated cursors, oversized output and malformed replies
-  fail that source. A completed app snapshot survives a subsequent MCP failure.
-  The adapter budgets 18 seconds offline and 72 seconds for a refresh, plus
-  cleanup.
+The first command saves what you allow every six hours (`--interval-hours`), or sooner
+after a pass that failed in part. It covers this computer unless you add `--host` or
+`--fleet`. The second does one pass if it is time and no agent works, so put it in a timer.
+The app does the same while it is open, once you allow it there. A change of `pool.json`
+ends the permission, and so does `spool upkeep disable`.
 
-Run the synthetic tests without a provider account using
-`python3 -m unittest discover -s adapters -p test_integrations.py`.
+A pass can do more. Each `configure` replaces the one before, so name everything you want
+in one command:
+
+- `--models` reads which models your accounts offer. With it, `--qualify` gives each new
+  one a small job with a known answer, which [uses your plan](providers.md#follow-new-models).
+- `--news` follows the [change logs](news.md).
+- `--cleanup` [frees disk space](storage.md), as a shift does.
+- `--spool-cli` [updates Spool](releases.md), and `--spool-desktop` with it the app.

@@ -38,6 +38,9 @@ pub struct Options {
     /// Run everything again, whatever is remembered.
     #[arg(long)]
     all: bool,
+    /// First repair what can be repaired, in your files. A group's `fix` says how.
+    #[arg(long, conflicts_with_all = ["commit", "list"])]
+    fix: bool,
     /// Only these groups, or checks such as `engine/vault`.
     #[arg(
         long,
@@ -69,7 +72,7 @@ fn share(text: &str) -> Result<(usize, usize), String> {
 }
 
 /// Which checks to look at. The default is all of them.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Choice<'a> {
     again: bool,
     list: bool,
@@ -98,6 +101,10 @@ struct Group {
     id: String,
     /// The command. `{name}` stands for the part of `each` that varies.
     run: Vec<String>,
+    /// Repairs what these checks find, such as a formatter. It runs in the
+    /// project itself, with `--fix` and on each change that Spool lands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fix: Vec<String>,
     /// One check for every file like this one, such as `tests/test_{name}.py`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     each: Option<String>,
@@ -176,6 +183,9 @@ fn varying<'a>(each: &str, path: &'a str) -> Option<&'a str> {
 }
 
 impl Group {
+    fn here(&self) -> bool {
+        self.on.is_empty() || self.on.iter().any(|os| os == std::env::consts::OS)
+    }
     /// Its checks share one folder that outlives them.
     fn built(&self) -> bool {
         !self.first.is_empty() || !self.keep.is_empty()
@@ -203,7 +213,9 @@ impl Plan {
             crate::spec::identifier(&g.id)?;
             ensure!(
                 command_ok(&g.run)
-                    && (g.first.is_empty() || command_ok(&g.first))
+                    && [&g.first, &g.fix]
+                        .iter()
+                        .all(|c| c.is_empty() || command_ok(c))
                     && !g.needs.is_empty()
                     && (1..=7200).contains(&g.seconds)
                     && (1..=64).contains(&g.cores)
@@ -433,6 +445,11 @@ struct Outcome {
     log: PathBuf,
 }
 
+/// What a group's build is called where checks are listed.
+fn first(group: &Group) -> String {
+    format!("{}: first", group.id)
+}
+
 /// The end of a log, where the reason is.
 fn tail(log: &Path) -> String {
     let text = fs::read(log).unwrap_or_default();
@@ -491,6 +508,12 @@ impl Room<'_> {
             writeln!(file, "\nspool: {error}")?;
         }
         Ok(out.unwrap_or(false))
+    }
+
+    /// What the group builds before its checks run.
+    fn first(&self, group: &Group, dir: &Path) -> Result<bool> {
+        let (argv, env) = (&group.first, &group.env);
+        Ok(argv.is_empty() || self.command(&first(group), argv, env, 3600, dir)?)
     }
 
     fn check(&self, check: &Check, dir: &Path) -> Result<bool> {
@@ -832,9 +855,7 @@ pub(crate) fn run_all(
         ensure!(plan.groups.iter().any(|g| of(id, g)), "no group {id}");
     }
     plan.groups.retain(|g| {
-        (g.on.is_empty() || g.on.iter().any(|os| os == std::env::consts::OS))
-            && (only.is_empty() || only.iter().any(|id| of(id, g)))
-            && !except.contains(&g.id)
+        g.here() && (only.is_empty() || only.iter().any(|id| of(id, g))) && !except.contains(&g.id)
     });
     let (mut tools, mut missing) = (vec![], BTreeSet::new());
     for tool in &plan.tools {
@@ -990,9 +1011,7 @@ pub(crate) fn run_all(
                             }
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
                             kept.lay(&room.source, &files, &BTreeMap::new())?;
-                            let id = format!("{}: first", group.id);
-                            let (first, env) = (&group.first, &group.env);
-                            if first.is_empty() || room.command(&id, first, env, 3600, &kept.dir)? {
+                            if room.first(group, &kept.dir)? {
                                 let seconds = began.elapsed().as_secs();
                                 let row = json!({"id":group.id,"seconds":seconds});
                                 builds.lock().expect("builds").push(row);
@@ -1001,6 +1020,7 @@ pub(crate) fn run_all(
                                 return Ok((vec![], next.collect()));
                             }
                             let seconds = began.elapsed().as_secs_f64();
+                            let id = first(group);
                             Ok((
                                 vec![Outcome {
                                     log: room.log(&id),
@@ -1042,16 +1062,17 @@ pub(crate) fn run_all(
             if let Some(check) = todo.iter().find(|c| c.id == outcome.id) {
                 let all = check.all.as_ref().unwrap_or(&check.files);
                 let said = tail(&outcome.log);
-                // A group's build is found in its kept folder, not repeated.
                 outcome.passed = if !check.group.built() {
                     room.alone(check, all)?
                 } else {
                     // It has the name of the first group that uses it.
                     let same = plan.groups.iter().find(|g| g.shares(check.group));
-                    let first = same.expect("the group itself");
-                    let mut kept = Kept::take(memory, &first.id, &first.keep)?;
+                    let same = same.expect("the group itself");
+                    let mut kept = Kept::take(memory, &same.id, &same.keep)?;
                     kept.lay(&room.source, all, &BTreeMap::new())?;
-                    room.check(check, &kept.dir)?
+                    // Another run can have the folder with the build by now. In
+                    // the same one there is nothing left to do.
+                    room.first(same, &kept.dir)? && room.check(check, &kept.dir)?
                 };
                 outcome.first = Some(said);
             }
@@ -1109,6 +1130,35 @@ pub(crate) fn run_all(
     out["failed"] = json!(failed);
     out["at"] = json!(now());
     Ok(out)
+}
+
+/// Run the repairs of some groups in the project itself. One that fails has
+/// repaired nothing, and the check will tell.
+fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result<()> {
+    let plan = Plan::parse(&fs::read(repo.join(FILE)).context("this project has no checks.json")?)?;
+    fs::create_dir_all(memory.join("logs"))?;
+    let room = Room {
+        source: source(repo, memory)?,
+        memory,
+        tools: vec![],
+    };
+    let can = plan.groups.iter().filter(|g| !g.fix.is_empty() && g.here());
+    for g in can.filter(|g| wanted(g)) {
+        let id = format!("{}: fix", g.id);
+        room.command(&id, &g.fix, &g.env, g.seconds, repo)?;
+    }
+    Ok(())
+}
+
+/// Put these files in order before anything is checked. A project without
+/// checks has no say in it.
+pub(crate) fn tidy(repo: &Path, changed: &Files) -> Result<()> {
+    if changed.is_empty() || !repo.join(FILE).is_file() {
+        return Ok(());
+    }
+    repair(repo, &home(repo)?, |g| {
+        !select(changed, &g.needs).is_empty()
+    })
 }
 
 /// Cores this computer has been using over the last minute.
@@ -1184,20 +1234,27 @@ pub fn run(opts: Options) -> Result<Value> {
         None => home(&repo)?,
     };
     let jobs = opts.jobs.map_or_else(jobs, usize::from);
-    let out = run_all(
-        &repo,
-        opts.commit.as_deref(),
-        None,
-        &memory,
-        jobs,
-        Choice {
-            again: opts.all,
-            list: opts.list,
-            only: &opts.only,
-            except: &opts.except,
-            part: opts.part,
-        },
-    )?;
+    let choice = Choice {
+        again: opts.all,
+        list: opts.list,
+        only: &opts.only,
+        except: &opts.except,
+        part: opts.part,
+    };
+    if opts.fix {
+        // What passed on these very files needs no repair.
+        let list = Choice {
+            list: true,
+            ..choice
+        };
+        let open = run_all(&repo, None, None, &memory, jobs, list)?;
+        let ids = open["run"].as_array().context("missing list")?.iter();
+        let ids: BTreeSet<_> = ids
+            .filter_map(|c| c["id"].as_str()?.split('/').next())
+            .collect();
+        repair(&repo, &memory, |g| ids.contains(g.id.as_str()))?;
+    }
+    let out = run_all(&repo, opts.commit.as_deref(), None, &memory, jobs, choice)?;
     if out["status"] == "failed" {
         println!("{}", serde_json::to_string_pretty(&out)?);
         std::process::exit(1);

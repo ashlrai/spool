@@ -149,7 +149,7 @@ impl Suite {
         files: &Map<String>,
     ) -> Result<Snapshot> {
         let mut mission = self.missions[target].clone();
-        mission.root = "source".into();
+        let root = std::mem::replace(&mut mission.root, "source".into());
         mission.budget = mission.budget.min(remaining.try_into()?);
         mission.verify_files = self.verifier.keys().map(PathBuf::from).collect();
         for i in passing {
@@ -177,6 +177,7 @@ impl Suite {
             mission,
             files: files.clone(),
             identity,
+            root,
         })
     }
 }

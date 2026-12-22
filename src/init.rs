@@ -217,9 +217,13 @@ fn starter_pool(
             worker
         };
         let python = if host.is_some() { "python3" } else { PYTHON };
+        // These can tell that a call is over without an answer. Another worker
+        // then takes the job, and nobody has to look whether one still runs.
+        let stops = matches!(args[0], "codex" | "grok" | "devin" | "agy");
         let command = [python, "-I", path]
             .into_iter()
             .chain(args.iter().copied())
+            .chain(stops.then_some("--stop-events"))
             .map(String::from)
             .collect();
         resources.insert(
@@ -861,9 +865,14 @@ pub fn init(options: Options) -> Result<Value> {
         "version": 1, "family": "capacity", "root": ".",
         "goal": "Fix free_slots in slots.py. Change total + busy to total - busy. Preserve all other text.",
         "files": ["slots.py"], "writable": ["slots.py"], "budget": budget,
-        "timeout_ms": 120000, "verify": [PYTHON, "-I", "-S", root.join("check.py")],
+        "timeout_ms": 1_200_000, "verify": [PYTHON, "-I", "-S", root.join("check.py")],
         "verify_files": [root.join("check.py")]
     }))?;
+    ensure!(
+        !dir.exists(),
+        "{} is already there. Delete it or name another folder.",
+        dir.display()
+    );
     create_private(&root).context("choose a new directory under an existing parent")?;
     fs::write(&script, WORKER)?;
     if follow_models {
@@ -893,6 +902,7 @@ pub fn init(options: Options) -> Result<Value> {
             "devin_inventory.py",
             include_str!("../adapters/devin_inventory.py"),
         ),
+        ("fence.py", include_str!("../adapters/fence.py")),
         ("glm_usage.py", include_str!("../adapters/glm_usage.py")),
         ("grok.py", include_str!("../adapters/grok.py")),
         ("desktop.py", include_str!("../adapters/desktop.py")),
@@ -1068,7 +1078,13 @@ mod tests {
         assert_eq!(r.env, ["HOME"]);
         assert_eq!(
             &r.command[3..],
-            ["agy", "--allow-remote", "--model", "gemini-4-neon-low"]
+            [
+                "agy",
+                "--allow-remote",
+                "--model",
+                "gemini-4-neon-low",
+                "--stop-events"
+            ]
         );
         assert!(r.probe && !r.disabled && r.host.is_none());
         assert_eq!(pool.actions["agy"].writer, "agy");
@@ -1774,6 +1790,14 @@ mod tests {
                 .args(&resource.command[3..])
                 .status()?;
             assert!(status.success(), "bad arguments for {id}");
+            assert_eq!(
+                resource.command.iter().any(|a| a == "--stop-events"),
+                matches!(
+                    resource.command[3].as_str(),
+                    "codex" | "grok" | "devin" | "agy"
+                ),
+                "{id}"
+            );
         }
         for (peer, local) in [("mini-codex", "codex"), ("studio-claude", "claude")] {
             assert_eq!(pool.resources[peer].group, pool.resources[local].group);

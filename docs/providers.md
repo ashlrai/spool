@@ -1,510 +1,365 @@
-# Connect a model or coding CLI
+# Connect what you have
 
-Each machine runs [the worker adapter](../adapters/worker.py) with Python 3.9+
-on macOS, Linux or Windows. The worker receives a Spool request on stdin and returns a
-brief and proposed edits on stdout. Spool checks the edits separately. The
-provider receives the goal, selected files, writable names, previous briefs and
-feedback. Choose files that the provider is allowed to see.
-
-## Inspect a factory
-
-From the directory containing `pool.json`, inspect the saved provider
-catalog, then refresh metadata on the coordinator and its enabled SSH peers.
+Spool works with the coding agents, plans, API credits and models you already
+have. Each one becomes a **worker** in your **pool**, the file `pool.json`. It
+says how to start the worker, which account pays and how much may be used.
 
 ```sh
-spool providers
-spool providers --refresh --fleet
-spool integrations --fleet
+spool init my-pool --all-in --track claude-cli,codex --connect claude,codex
 ```
 
-Use `--host NAME` instead of `--fleet` to inspect one enabled machine.
-`providers --refresh` asks the installed Devin and Grok CLIs for account
-capabilities. It starts no model turn. Read each machine's own timestamp.
-Missing data can mean that a CLI is absent, signed out or unsupported.
+This writes the files and contacts nobody. Then follow the steps it prints.
+[Start](start.md) shows the whole way with real output.
 
-| Field | What to check |
-| --- | --- |
-| `machines` | Devin model IDs grouped by cost tier, Grok CLI usage capability and optional Build Cloud metadata |
-| `accounts` | Enabled and disabled workers, machine assignments, account groups, windows, local reservations and limits |
-| `settings` | Presence of relevant coordinator environment variables, with values omitted |
+## Choose the accounts
 
-Presence alone cannot establish authentication, included usage or remaining
-credit. `providers` displays existing usage observations. Use
-`spool usage --refresh --table` to update configured meters. See
-[integrations](integrations.md) for installed apps, plugins and tools.
+`--track` names the limits Spool should read. `--connect` switches workers on.
+Leave out `--connect` to see what is left of your plans and start nothing.
 
-## Try a local model
+| You have | `--track` | `--connect` | It also needs |
+| --- | --- | --- | --- |
+| Claude plan with a weekly limit | `claude-cli` | `claude`, `opus` | Node.js 22 and the `npm` step |
+| The same with a limit for a few hours | `claude-cli-dual` | `claude`, `opus` | Node.js 22 and the `npm` step |
+| A Claude plan that counts Fable apart | add `fable` | add `fable` | |
+| ChatGPT plan with one Codex limit | `codex` | `codex` | |
+| ChatGPT plan with two Codex limits | `codex-dual` | `codex` | |
+| Google plan with Antigravity | `agy` | `agy` | |
+| Grok plan | `grok` | `grok` | [A reader for the usage page](browser.md) |
+| Devin Pro or Max | `devin-pro`, `devin-max` | `devin` | `--devin-workspace`, see [Devin](#devin) |
+| Z.ai coding plan | `glm` | `glm` | `--glm-model`, `ZAI_CODING_PLAN_KEY` |
+| OpenAI credits | `openai` | `openai` | `--openai-model`, a key, [a reader](browser.md) |
+| Anthropic credits | `anthropic` | `anthropic` | `--anthropic-model`, a key, [a reader](browser.md) |
+| Ollama on this computer | | | `--model NAME` |
+| Another local server, such as LM Studio | | | `--model NAME --port 8000` |
+| More computers | | | `--model NAME --peer ALIAS=MODEL`, see [several computers](three-macs.md) |
 
-With a trusted OpenAI-compatible server already listening on loopback, replace
-`MODEL_ID` with a model it serves. This sends a small reader task to that server.
+A worker whose limits cannot be read gets no work. If a row stays `unavailable`
+in `spool usage --refresh`, the tool is missing or signed out, or your plan has other
+limits than you named.
+
+`--connect` needs `--all-in`. The pool then lets Spool use a plan to its end, so
+read [what all-in may spend](all-in.md) first. Without both, workers for plans and
+keys stay off, and each account is limited to five calls until you edit the pool.
+
+To give one worker no new calls for a while, run `spool pool --off codex`, and later
+`spool pool --on codex`. A call that already runs finishes.
+
+## See who is signed in
 
 ```sh
-python3 -I adapters/worker.py local --port 8000 --model MODEL_ID <<'JSON'
-{"version":1,"role":"reader","goal":"Find the bug in double","files":{"x.py":"def double(x): return x + 2\n"},"writable":[],"briefs":[],"feedback":""}
-JSON
+spool access --refresh
 ```
 
-A valid response looks like `{"brief":"Use x * 2 for double.","edits":{}}`.
-If the server supplies token usage, the worker adds `tokens`. For an
-[Ollama](https://docs.ollama.com/api/chat) server, substitute
-`ollama --model MODEL_ID` to use port 11434. Both commands connect directly
-to `127.0.0.1`. They send no authorization header and follow no redirects.
-Check the server's own routing before sending private files. A loopback server
-can forward work elsewhere. Use a local model with cloud features disabled.
+Run it in the folder with your `pool.json`. Spool asks each tool's own status
+command and never starts a sign-in. Antigravity's asks Google. Add `--fleet`
+for your other computers.
 
-### Constrain an Ollama review
-
-On a small local model, try the reader example with
-`ollama --model qwen3:4b --response-schema --no-think`.
-The flags are independent and specific to Ollama.
-
-* `--response-schema` sends a [JSON schema](https://docs.ollama.com/capabilities/structured-outputs)
-  in the chat request. A reader returns a brief with empty edits. Writer
-  schemas list the mission's writable paths, including the file choices for
-  `--replace`. Spool still validates the reply and runs the verifier.
-* `--no-think` requests [`think: false`](https://docs.ollama.com/capabilities/thinking).
-  The effect depends on the model. Only final answer text is parsed.
-
-For an SSH peer, install the matching worker on that Mac and append the
-flags to its resource command on the coordinator. The default leaves
-thinking to the model and requests JSON mode. A failed request never
-initiates an automatic retry with weaker output settings.
-
-## Choose the command on each host
-
-In a Unix pool, start each command array with `"python3", "-I", "/absolute/path/to/worker.py"`.
-Append the arguments below as individual strings. Replace the uppercase
-placeholders. Worker commands run outside your project, so use absolute
-paths on the machine that runs the worker.
-
-### Windows
-
-Install Python on `PATH` as `python.exe`. Run these offline checks from
-PowerShell in the checkout. The second command checks for a Codex executable
-without starting it or contacting a provider.
-
-```powershell
-python --version
-python -I adapters/worker.py codex --allow-remote --probe
-```
-
-On Windows, `spool init` generates local commands starting with `"python"`.
-It keeps `python3` for SSH peers running macOS or Linux. If writing JSON by
-hand, use forward slashes for paths such as `"C:/Users/Pat/spool/worker.py"`.
-Use native `.exe` tools on `PATH`. The Windows worker and the Codex and
-Antigravity collectors skip shell launchers such as `.cmd` and `.bat`.
-An account offered only through a shell launcher needs a native installation
-or a supported peer.
-
-Choose a private parent folder for the starter kit. The directory inherits
-its Windows permissions. Spool passes `SystemRoot` and `PATH` to child
-commands. For a requested `HOME` it falls back to `USERPROFILE`, and the
-worker sets both to that directory for subscription CLIs. Commands run
-in a Windows job that stops local descendants when the command ends.
-If job assignment fails, the worker stays stopped. A timeout can still leave
-remote activity unconfirmed.
-
-### Arguments by provider
-
-| Provider | Arguments after the script | Environment names on that host |
+| Tool | Sign in with | Spool can see |
 | --- | --- | --- |
-| OpenAI-compatible loopback | `local --model MODEL_ID --port 8000` | None |
-| Ollama | `ollama --model MODEL_ID` | None |
-| [Google Antigravity CLI](#google-antigravity-cli) | `agy --allow-remote --model gemini-4-neon-low` | `HOME` |
-| [Codex CLI](https://developers.openai.com/codex/cli/reference) | `codex --allow-remote` | `HOME` |
-| [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude --allow-remote` | `HOME` |
-| [Grok Build](https://docs.grok.com/build/cli/reference) | `grok --allow-remote` | `HOME` |
-| [Devin CLI](devin.md) | `devin --allow-remote --devin-workspace /absolute/trusted-empty-dir --devin-included --decline-events --model swe-2-1-high` | `HOME` |
-| [GLM Coding Plan through Claude Code](https://docs.z.ai/devpack/tool/claude) | `glm --allow-remote --model MODEL_ID` | `HOME`, `ZAI_CODING_PLAN_KEY` |
-| [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | `openai --allow-remote --model MODEL_ID` | `OPENAI_API_KEY` |
-| [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | `anthropic --allow-remote --model MODEL_ID` | `ANTHROPIC_API_KEY` |
-| [xAI Chat Completions](https://docs.grok.com/developers/rest-api-reference/inference/chat-completions) | `xai --allow-remote --model MODEL_ID` | `XAI_API_KEY` |
+| Claude Code | `claude auth login` | `signed_in` or `signed_out` |
+| Codex | `codex login` | `signed_in` or `signed_out` |
+| Devin CLI | `devin auth login` | `signed_in` or `signed_out` |
+| Antigravity | `agy login` | `signed_in` or `signed_out` |
+| Grok Build | `grok login` | `unknown` once it is installed. The [check of a worker](#check-one-worker) tells more |
+| Gemini CLI | `gemini`, then `/auth` | `unknown` once it is installed |
+| Cursor, OpenCode, GitHub Copilot, Goose, Qwen Code, Kimi, Kiro, Cline, Droid, Pi, Aider | its own way | `unknown` once it is installed |
 
-For a local worker, list just the necessary names in the resource's `env`.
-Spool provides `PATH`. For an SSH worker, leave `env` empty. Install the
-adapter and sign in or provision the environment on the target Mac. Check that
-its non-interactive `PATH` includes the selected CLI. Keep keys out of pool
-files, shell arguments and requests. Give workers using the same account a
-common pool group so their reservations count against the same limit.
+Gemini CLI and those in the last row need [a worker added by hand](#use-any-other-agent).
 
-**Every command with `--allow-remote` may send source off-host and incur
-charges.** For a subscription, credit or API group the controller also needs
-the matching `--allow` grant. SSH needs its own grant.
-[All-in mode](all-in.md) grants subscription, credit and SSH access together. Choose the group and
-command together. The runtime trusts the operator's billing and routing
-configuration and cannot inspect what an arbitrary command does.
+`missing` means the tool is not on the path. `unknown` means it gave no clear
+answer. A sign-in says nothing about the plan, its limits or its models.
 
-### Devin CLI
+People sign in themselves, on the computer that does the work. Spool copies no
+sign-in, opens no credential store and prints no account names.
 
-Use the [Devin setup guide](devin.md) to choose a CLI model and a dedicated,
-empty directory you already trust. Put `devin_inventory.py` beside `worker.py`
-on each included-only worker. Immediately before a task, `--devin-included`
-checks the active plan and the **exact** UID's current `Free` tier.
-The check runs on that worker's machine. A cached catalog cannot authorize it.
-Use [a pinned preview](devin.md#pin-a-temporary-free-variant) to qualify
-one non-SWE UID while it appears as free on that machine.
+## What is special about each
 
-For a different model, use [metered Devin tracking](usage.md#track-devin-included-usage).
-Review [on-demand billing](https://docs.devin.ai/admin/billing/self-serve)
-before enabling that route. A local Spool budget cannot prevent an in-flight
-call from consuming additional credits.
+### Claude Code
 
-### Grok Build and Grok Bot
+One of the steps installs a small reader with Anthropic's Agent SDK. It asks
+Claude Code for its own `/usage` report and runs no model. It gives no reading
+while paid extra usage is switched on.
 
-The Grok worker uses the installed terminal CLI. To check Build Cloud model
-availability on the coordinator, set `GROK_BUILD_API_KEY` privately and run
-`spool providers --refresh --cloud`. Only the coordinator queries the model
-list. This is separate from xAI inference access and starts no agent.
+`claude` runs Sonnet, `opus` runs Opus and `fable` runs Fable. They share one
+account, so one works at a time. Fable uses up both limits. Name the ones a
+mission may use in `allow_resources` if that matters.
 
-For an explicitly approved public analysis, use the [Grok Build guide](grok.md).
-The standalone adapter previews a fixed request and requires both
-`--launch` and the reviewed `--expect-plan` digest. It never attaches a
-repository. An uncertain dispatch is reconciled by status using the existing
-receipt. The same guide covers a direct public handoff to Grok Bot.
+### Codex
+
+To find out how many limits your plan has, ask in the folder of the pool. The
+answer has `recommended_track`:
+
+```sh
+python3 -I usage.py codex --inventory --limit-id codex --fetch
+```
+
+A plan that is used up still gets one, and you see which limit has nothing left and
+when it comes back. An account that is blocked for another reason gets none.
+
+### Antigravity
+
+Spool reads the five-hour and the weekly limit of the **Gemini Models** group and
+starts with `gemini-4-neon-low`. You can name another Gemini model of that group
+in `pool.json`. `python3 -I usage.py agy --inventory --fetch` lists all groups.
+The worker switches off paid credits, commands, files and links for its session.
+
+### Devin
+
+Devin needs an empty folder it already trusts. Make one outside your projects,
+start `devin` in it once and accept. Then name it:
+
+```sh
+spool init my-devin --all-in --track devin-max --connect devin \
+  --devin-workspace /absolute/path/to/empty-folder
+```
+
+This uses SWE High, which is free on some plans. Before every prompt the worker
+asks the signed-in CLI whether that exact model is still free, and declines the
+job if not. Two other ways:
+
+- `--devin-model UID` uses a model that counts against your plan. Spool then needs
+  [readings of its limits](usage.md#devin). On-demand credits can still be charged
+  when a plan runs out, so check that setting with Devin.
+- `--devin-preview UID` with `--follow-models` tries another model for as long as
+  it is free.
+
+`spool providers --refresh` lists the models of your plan by price. Spool never
+starts Devin Cloud.
+
+### Grok Build
+
+The worker uses the installed CLI. What is left of the week comes from
+[the usage page](browser.md), so Grok gets work only while that reader runs.
+
+### Z.ai coding plan
+
+The worker is Claude Code, pointed at Z.ai for that one call. Your own Claude
+settings stay as they are. Use the key of the coding plan, not one of the paid API.
+`python3 -I glm_usage.py --fetch --summary` shows both limits.
+
+### API credits
+
+Keys come from the environment or [the vault](vault.md), and on
+[another computer](three-macs.md#use-a-coding-agent-there) from its own environment.
+OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
+`OPENAI_PROJECT_ID`. Anthropic needs `ANTHROPIC_API_KEY` and `ANTHROPIC_WORKSPACE_ID`.
+A key for xAI, `XAI_API_KEY`, works with the worker `xai`, which you add
+[by hand](protocol.md#the-pool).
+
+A provider may go on charging after credits run out. Set a hard limit there.
+
+### Local models
+
+Spool asks the server on this computer only, without a password. That server can
+still pass requests on, so switch its cloud features off. If answers of an Ollama
+model cannot be used, add `"--response-schema"` to the worker's `command`, which asks
+for a fixed form of answer, or `"--no-think"`, which asks for a direct one.
 
 ## Let an agent use its own tools
 
-By default an agent sees only the files a request names and answers with text.
-Coding agents are better at their own way of working: searching the project,
-running its tests, fixing what breaks and trying again. `--project` lets them.
+By default an agent sees only the files a job names and answers with text. Coding
+agents are better at their own way of working: search the project, run its tests,
+fix what breaks and try again. `--project` lets them:
 
 ```json
 "command": ["python3", "-I", "/absolute/path/to/worker.py", "claude", "--allow-remote",
-            "--stop-events", "--timeout", "1500", "--project", "/absolute/path/to/repository", "--at", "main"]
+            "--model", "sonnet", "--stop-events",
+            "--project", "/absolute/path/to/repository", "--at", "main"]
 ```
 
-It works with `claude`, `codex` and `grok` on macOS and Linux. For each request
-the worker makes a private copy of that commit, puts the request's files on
-top and starts the agent inside it. When the agent is done, whatever it left in
-the writable files comes back as an ordinary proposal. Spool then checks,
-judges and accounts for it exactly as before, so nothing else in a pool or
-mission changes. If it also changed other files, the brief names them.
+It works with `claude`, `codex`, `grok` and [any other agent](#use-any-other-agent) on
+macOS and Linux. For each job the worker makes a private copy of that commit, puts the
+job's files on top and starts the agent inside it. What the agent leaves in the writable
+files comes back as an ordinary proposal, which Spool checks and judges as always. If the
+agent changed other files too, its summary names them.
 
-* The copy shares the original's history, cannot change it and has no remote
-  to push to. It is deleted afterwards.
-* Each agent's own sandbox keeps its writes inside the copy: `workspace` for
-  Grok, `workspace-write` for Codex and Claude Code's sandboxed shell. It can
-  still **read** files the account can read, and its model provider sees what
-  it reads. Use an account or a machine that holds only what it may see.
-* Connectors act on the outside world, so MCP servers stay off.
-* Variables ending in `KEY`, `TOKEN`, `SECRET` or `PASSWORD` are not passed on.
-  An agent signed in to a plan therefore stays on the plan.
-* Agents work longer this way. Give `--timeout` ten minutes or more, and leave
-  out `--replace` and `--quota-events`, which belong to text answers.
+- The copy shares the original's history but cannot change it, has no remote and
+  is deleted afterwards.
+- The agent's own sandbox keeps its writes inside the copy and `/tmp`. It can still
+  **read** what your account can read, and its provider sees what it reads. Use an
+  account or a computer that holds only what it may see.
+- MCP servers of Claude Code, Codex and Grok stay off, because they act outside
+  the copy.
+- Variables that end in `KEY`, `TOKEN`, `SECRET` or `PASSWORD` are not passed on,
+  so an agent on a plan stays on the plan.
+- Give its jobs at least ten minutes in [`timeout_ms`](protocol.md#the-mission).
+- `--replace` and `--quota-events` do not go with it.
 
 ### Prepare its copy
 
-The copy holds only what is in Git. Installed packages and ignored files such as
-`.env` are missing, so an agent often cannot run the tests. `--setup` is one
-command that runs in the copy before the agent starts. `--carry` copies one
-file or folder from the original. For a Node project:
+The copy holds only what is in Git. Installed packages and ignored files such as `.env`
+are missing, so an agent often cannot run the tests. `--setup` runs a command in the copy
+before the agent starts, and `--carry` copies a file or folder from your project. For
+Node, add this to the command of the worker:
 
 ```json
-"command": ["python3", "-I", "/absolute/path/to/worker.py", "claude", "--allow-remote",
-            "--stop-events", "--timeout", "1500", "--project", "/absolute/path/to/repository",
-            "--setup", "npm ci --prefer-offline --no-audit --no-fund", "--carry", ".env"]
+"--setup", "npm ci --prefer-offline --no-audit --no-fund", "--carry", ".env"
 ```
 
-For a Python project:
+For Python, let it make a new environment:
 
 ```json
-"command": ["python3", "-I", "/absolute/path/to/worker.py", "codex", "--allow-remote",
-            "--stop-events", "--timeout", "1500", "--project", "/absolute/path/to/repository",
-            "--setup", "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt",
-            "--setup-timeout", "600"]
+"--setup", "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt", "--setup-timeout", "600"
 ```
 
-| Option | Meaning |
-| --- | --- |
-| `--setup COMMAND` | A command for `/bin/sh`. It runs after the request's files are in place. |
-| `--setup-timeout SECONDS` | How long it may take, 1 to 3600 and 300 by default. It is part of `--timeout`. |
-| `--carry NAME` | A file or folder that is not in Git, by its path inside the project. Repeat it for each one. |
+**The agent and its provider can read what you carry.** Take an `.env` with test values, not
+one with real keys.
 
-* **The agent and its provider can read what you carry.** Nothing is carried
-  unless you name it. Prefer an `.env` with test values to one with real keys.
-* A carried name cannot be absolute, contain `..` or be in Git or in the
-  request. Links are copied as links and may not lead out of the project. A
-  Python environment has such links, so let setup make a new one.
-* Setup gets the agent's variables, without names that end in `KEY`, `TOKEN`,
-  `SECRET` or `PASSWORD` in any case. `SPOOL_PROJECT` is the path of the original.
-* Setup is outside the agent's sandbox. It can do what your account can, and so
-  can install scripts of packages or of a `package.json` in the request.
-  `--ignore-scripts` makes npm leave those out.
-* If carrying or setup fails, takes too long or changes a file of the request,
-  the agent does not start. With `--stop-events` [another writer takes
-  over](all-in.md#implement-a-quota-aware-worker) and no failed check is counted.
-* Both are one step named `setup` in the [trace](live.md#follow-a-call-step-by-step),
-  marked `failed` when one fails. Setup's output is not kept, since it can hold
-  keys. To read the reason, start the worker by hand without `--stop-events`.
-* What both add belongs to the copy the agent starts with. It is never in a
-  proposal, and the brief names such a file only if the agent changes it later
-  and Git does not ignore it.
-* What setup leaves running in its process group is ended before the agent starts.
-* For a worker with a `host`, the command has to be a single word without quotes
-  or spaces. Give it the path of a script on that computer.
+- `--carry` takes a path inside the project that is not in Git. Repeat it for each one. No
+  link in it may lead out of the project.
+- `--setup` is run by `/bin/sh` once the files of the job are in place. It may take 300
+  seconds, or what `--setup-timeout` says, up to an hour. This is part of the time of the
+  call. What it leaves running is ended.
+- It is outside the agent's sandbox and has all your rights, and so have the install
+  scripts of packages. With `--ignore-scripts`, npm leaves those out. It gets the agent's
+  variables, and in `SPOOL_PROJECT` the path of your project.
+- If one of the two fails, takes too long or changes a file of the job, the agent does not
+  start. With `--stop-events` and `--all-in`
+  [another writer takes over](all-in.md#what-a-handoff-preserves).
+  The [trace](live.md#follow-a-call-step-by-step) then has a failed step `setup`, without
+  its output, which can hold keys. To see that, run the command in a fresh clone.
+- Nothing that the two add becomes part of the answer.
+- For a worker with a `host`, the command has to be one word without spaces or quotes. Give
+  it the path of a script on that computer.
 
-## Check one worker without sending a task
+## Use any other agent
 
-Append `--probe` to the same worker arguments you plan to use, including
-`--allow-remote` for off-host routes. A probe reads no stdin, runs no CLI
-and makes no inference request. Run it in the worker's intended environment.
-
-```sh
-python3 -I adapters/worker.py local --port 8000 --model MODEL_ID --probe
-python3 -I adapters/worker.py codex --allow-remote --probe
-```
-
-Replace `MODEL_ID` first. A completed check exits zero and prints one
-observation, even when a prerequisite is missing. For example, an installed
-Codex CLI can return this result.
+Many agents speak the [Agent Client Protocol](https://agentclientprotocol.com), and Spool can
+give jobs to any of them. For Cursor on its own plan, add these three parts to `pool.json`:
 
 ```json
-{"version":1,"state":"available","evidence":"cli_present","billing_class":"subscription"}
+{
+  "groups": {"cursor": {"billing": "subscription", "slots": 1, "limit": 20}},
+  "resources": {
+    "cursor": {
+      "group": "cursor", "units": 1, "context_bytes": 65536, "probe": true, "env": ["HOME"],
+      "command": ["python3", "-I", "/absolute/path/to/worker.py", "acp", "--allow-remote",
+                  "--stop-events", "--project", "/absolute/path/to/repository",
+                  "--keep", "~/.cursor", "--", "cursor-agent", "--trust", "acp"]
+    }
+  },
+  "actions": {"cursor": {"writer": "cursor"}}
+}
 ```
 
-| Worker | What `available` establishes |
-| --- | --- |
-| `local`, `ollama` | The configured model appeared in one unauthenticated GET to `127.0.0.1` on the configured port. The paths are `/v1/models` and `/api/tags`, respectively. Only Ollama treats an omitted tag as `:latest`. |
-| Coding CLI or GLM | The expected executable is on the worker's path and required environment variables are present. GLM uses Claude Code. Devin additionally requires an empty absolute workspace. |
-| Organization API | The corresponding API key variable is set. The probe sends no request to the provider. |
+What follows `--` is the agent with its own arguments, such as a model. Spool cannot read
+what is left of its plan, so set a limit yourself. This one allows 20 calls in all.
+[Others](usage.md#limits-of-your-own) start over each week or month.
 
-A refused connection, timeout, missing model on a complete list, absent
-executable or setting, invalid workspace, or starter placeholder yields
-`unavailable`. An unsupported, redirected, malformed or inconclusive
-inventory yields `unknown`. This includes an unlisted MLX `default_model`
-alias. The inventory deadline is at most two seconds and the body limit is
-2 MiB. Only the state, evidence code, version and route class leave the
-worker. Keys, paths and model lists stay on that host.
+An agent without the protocol works too, if it takes a task and does it in the current
+folder. Write `command` in place of `acp`. It gets the task on standard input, or where one
+of its arguments says `{prompt}`. For Cursor, this goes after the `--`:
+`cursor-agent -p --trust --force --output-format stream-json`.
 
-`billing_class` describes the configured adapter. It maps loopback routes
-to `local`, CLIs to `subscription` and provider APIs to `api`, including
-APIs you intend to fund with credits. A successful check leaves sign-in,
-model compatibility, provider permissions, workspace trust, actual charges
-and available credit unverified. Invalid command arguments exit nonzero.
+Both work in [a copy of your project](#let-an-agent-use-its-own-tools), on macOS and Linux.
+Spool puts [a fence](../adapters/fence.py) of its own around them:
 
-## Claude Code with a weekly plan
+- The agent writes only in the copy, in a scratch folder and in what `--keep` names. Name
+  the folders with its sign-in and sessions, and no more. They have to exist. A setting that
+  it changes there also counts when you start it yourself.
+- It can still **read** what your account can read, ask its keychain and use the network.
+  That includes servers on this computer, and every computer that lets you in over SSH
+  without a question.
+- The fence needs `sandbox-exec`, which every Mac has, or
+  [bubblewrap](https://github.com/containers/bubblewrap) on Linux. Without it the agent does
+  not start, and [`--probe`](#check-one-worker) says `unavailable`.
+- On Linux, `/tmp` and `/run/user` are empty for it, because other programs keep their
+  sockets there.
+- macOS starts no sandbox inside another. If the agent uses one, turn it off, such as with
+  `cursor-agent --sandbox disabled`.
+- Spool gives it no connectors and says no when it asks to use one. What you set up in the
+  agent itself is still there, and it may not ask.
+- A key in the agent's own settings is still spent. Let the `billing` of its group say who
+  pays.
+- On [another computer](three-macs.md#use-a-coding-agent-there), put `fence.py` beside
+  `worker.py`, write `--keep .cursor` without the `~/`, and leave out `env` and `{prompt}`.
 
-Use a signed-in Claude Code installation and Node.js 22 or newer. This
-optional collector uses Anthropic's [Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport)
-to run the built-in [`/usage` command](https://code.claude.com/docs/en/commands).
-Start with a new pool. The SDK is installed only in its reader directory.
-These commands collect usage and preview a job.
+`spool init` writes both files. If your pool is from an older version, make a new one in
+another folder and copy `worker.py` and `fence.py` from there.
+
+Cursor 2026.12.15 worked both ways. Gemini CLI 0.74.1 starts with `gemini --acp` and
+`--keep ~/.gemini`, but did no work here, because Google turned down the personal account it
+was signed in to. These should work and are untested:
+
+- With `acp`: `goose acp`, `opencode acp`, `copilot --acp`, `qwen --acp`, `kimi acp`,
+  `kiro-cli acp`, `cline --acp`, `droid exec --output-format acp-daemon`, `auggie --acp`,
+  `kilo acp`, `vibe-acp`, `openhands acp`, `hermes acp`, `junie --acp=true`, and the adapters
+  `pi-acp` and `amp-acp`.
+- With `command`: `aider --yes-always --message {prompt}`.
+
+## Give a worker more room
+
+A new worker takes 32 KB of input. For larger files, raise its `context_bytes` in
+`pool.json`. How long an answer may take is up to the job, in its
+[`timeout_ms`](protocol.md#the-mission). These go into the worker's `command`.
+Only with `--all-in` is a job passed on to another worker:
+
+| Option | For | What it does |
+| --- | --- | --- |
+| `--stop-events` | Codex, Grok, Devin, Antigravity, and any with `--project` | Ends an agent that failed or ran out of time and passes the job on. Without it the job waits as `uncertain` until you [settle it](protocol.md#settle-an-uncertain-call). `spool init` adds it |
+| `--quota-events` | Claude Code, Z.ai | Passes the job on when the plan refuses a call. `spool init --all-in` adds it |
+| `--timeout 300` | all | Gives an answer at most 300 seconds, also when the job allows more |
+| `--terminal-events` | with `--quota-events` | Passes the job on when an answer is complete but unusable |
+| `--replace` | all | Asks for exact replacements instead of whole files. Saves output on long files |
+| `--max-tokens 8000` | API and local servers | Limits an answer. 4096 without it |
+
+Every worker that leaves the computer needs `--allow-remote`. After an edit of the
+pool, start a running `spool queue work` again. It skips jobs that you added before
+the edit, so [add those again](queue.md#when-a-job-does-not-get-done).
+
+## Follow new models
+
+The pool names no version for Claude, Codex and Grok, so the installed tool decides.
+With `--follow-models` beside `--connect`, Spool picks it for Claude, Codex, Antigravity and
+the included Devin model, and moves to a newer one of the same kind once that has
+proved itself:
 
 ```sh
-spool init claude-pool --all-in --track claude-cli,fable --connect claude,fable
-cd claude-pool
-npm ci --prefix ./claude-usage --omit=optional --ignore-scripts --no-audit --no-fund
-spool usage --table --refresh
-spool plan mission.json --live --all-in
+spool models --refresh
+spool models --qualify --all-in --live
 ```
 
-Omit `fable` in both lists if your plan has no separate Fable row.
-Use `claude-cli-dual` instead of `claude-cli` when the report also
-includes an unscoped session limit. The weekly worker pins the
-[Sonnet alias](https://code.claude.com/docs/en/model-config). The Fable
-worker uses the Fable alias and shares the same account slot. Each Fable
-call consumes both the general and the Fable allowances. A Sonnet call
-uses the general allowance. If both are enabled, set `allow_resources`
-on each mission to control which models can see it.
+The first command reads which models your sign-ins offer. The second gives each
+new one a tiny repair, which costs one call. A worker that follows gets no work
+until its first model has passed, and none when the last good list is older than a
+day. Add `--retry-failed --resource ID` to the second command to try one again.
 
-The reader asks the SDK for the command list before sending input. It
-requires exactly one built-in `usage` command. It accepts a single
-session with no tools or MCP servers, structured limits, a local
-`usage` result, zero model turns and zero API cost. CLI text is discarded.
-Missing required rows, unexpected limit types, enabled extra usage and
-unsupported CLI versions block the reader. Use a trusted installation.
-The report format is experimental. Model and surface labels can change.
-Spool uses the decimal representation of the SDK's reported number and
-rounds remaining capacity down to whole basis points. For example,
-99.9901% used leaves less than one basis point and permits zero units.
-Invalid clock times such as `24:00` cannot extend a reset window.
+`spool models --releases` reads the public model pages of five vendors and
+changes no worker.
 
-On macOS, the subscription worker derives `USER` from the executing OS
-account for CLI sign-in. It passes no ambient API keys or auth tokens.
-A worker probe checks prerequisites only. Use `claude auth status` in
-the same OS account to check sign-in. A working meter does not prove
-that any particular model can return a valid edit.
+## Check one worker
 
-## Google Antigravity CLI
-
-Use a dedicated, trusted CLI profile signed into your subscription. Check
-the [Google credit settings](https://antigravity.google/docs/cli/credits/)
-and review [installed hooks](https://antigravity.google/docs/hooks/?tab=cli).
-Run `agy models` to check the model slug and `agy usage --json` to verify
-the **Gemini Models** bucket. The starter pins `gemini-4-neon-low`. If needed,
-edit its command in the generated pool to select a Gemini model charged to
-that same bucket. Spool cannot infer the funding account from a model name.
+Add `--probe` to a worker's own command. It sends no job:
 
 ```sh
-spool init google-pool --all-in --track agy --connect agy
-cd google-pool
-spool usage --refresh --table
-spool plan mission.json --all-in --live
+python3 -I worker.py codex --allow-remote --probe
 ```
-
-These commands collect usage and preview placement without a model task.
-Both the weekly and five-hour windows must have fresh capacity. Omit
-`--connect agy` to collect readings with the worker disabled.
-
-### Inspect all Google model groups
-
-From the checkout, run `python3 -I adapters/usage.py agy --inventory --fetch`
-for one [quota query](https://antigravity.google/docs/cli/commands/usage/).
-Omit `--fetch` to pipe in fresh `agy usage --json` output. The report lists
-each group by name with `5h` and `weekly` readings. A `reported` reading has
-`remaining_bps` rounded down (100 basis points equal 1%) and a `reset_at`
-in Unix seconds. Only an explicit zero is `exhausted`. A missing reset
-can produce `reset_unknown`. Disabled limits show `disabled`, and missing
-or unusable readings show `unknown`. This display cannot feed `spool observe`
-or enable additional models.
-
-### Google worker safeguards
-
-The worker uses [one JSON stream](https://antigravity.google/docs/cli/headless/)
-and [per-session settings](https://antigravity.google/schemas/v1/settings.json).
-It requests strict permissions, disables credit fallback for the session
-and denies command, file, URL and MCP actions. It waits for the CLI to
-confirm the model, working directory and strict mode before sending any
-source. The response must be a successful single turn in the same
-conversation with no tool or subagent steps. CLI hooks, account settings
-and billing remain under the operator's control. Run only on a trusted host.
-
-An error or a string resembling a quota refusal cannot certify that no
-work ran. Spool keeps ambiguous calls reserved. A depleted usage reading
-excludes that account during placement, letting another eligible worker
-handle new jobs.
-
-## Select the right account
-
-* Sign in on each host with the vendor's own CLI. For subscription routes the
-  adapter passes a small environment and drops ambient API keys. Codex uses
-  [ChatGPT login and disabled shell tools](https://developers.openai.com/codex/config-reference).
-  Claude Code disables built-in tools and denies MCP. Grok requests an empty
-  tool list, adds [deny rules](https://docs.grok.com/build/features/permissions),
-  and disables web search and subagents. Devin uses its local CLI with a
-  [deny configuration](https://docs.devin.ai/cli/reference/configuration/config-file)
-  in an **empty directory you have already trusted**. It never starts Devin
-  Cloud. The model behind a local CLI can still be remote.
-* For GLM Lite, use a dedicated Coding Plan key in `ZAI_CODING_PLAN_KEY`
-  and a model your plan supports. [Z.ai limits the subscription to supported
-  tools and scenarios](https://docs.z.ai/devpack/faq). The adapter configures
-  Claude Code for Z.ai per invocation, without changing your usual settings.
-  Check your entitlement for unattended use. There is no fallback to a
-  standard Z.ai API key.
-* For organization credits, use a key scoped to the intended account. When
-  required, pass [OpenAI organization and project IDs](https://developers.openai.com/api/reference/overview/)
-  in `OPENAI_ORGANIZATION_ID` and `OPENAI_PROJECT_ID`, or the
-  [Anthropic workspace ID](https://platform.claude.com/docs/en/api/overview)
-  in `ANTHROPIC_WORKSPACE_ID`. API requests go to fixed HTTPS origins, including [api.grok.com for xAI](https://docs.grok.com/developers/quickstart).
-  Select a model that supports the indicated endpoint and its token limit.
-
-A CLI sign-in or credit group cannot guarantee zero spend. Providers may
-enable paid overage, retries, extra usage or billing after credits expire.
-Set provider-side limits first and verify the funding source. Spool units
-measure dispatch allowances. They do not track dollars or live balances.
-
-## Connect a GLM Coding Plan
-
-Set `ZAI_CODING_PLAN_KEY` in your private environment. Set `PLAN_MODEL` to
-the exact GLM model covered by the account. This example tracks both
-the short and weekly allowances and enables one Claude Code adapter.
-
-```sh
-spool init glm-pool --all-in --track glm --connect glm --glm-model "$PLAN_MODEL"
-spool --pool glm-pool/pool.json usage --refresh --table
-```
-
-For measurement alone use `spool init glm-pool --track glm`.
-On [Lite](https://docs.z.ai/devpack/overview), check the currently supported
-model in the plan before setting `PLAN_MODEL`. Use the coding subscription's
-limits even though the command runs through Claude Code. The Claude account
-and any standard Z.ai API balance are separate resources.
-
-## Confirm writer completion
-
-With Claude Code, Fable or GLM, enable structured worker receipts when
-creating an all-in pool. Set up the [Claude usage reader](#claude-code-with-a-weekly-plan)
-before running a job.
-
-```sh
-spool init team --track claude-cli,fable --connect claude,fable --all-in --terminal-events
-```
-
-For an existing compatible worker, use `--quota-events --terminal-events`
-with the updated adapter. The adapter checks a successful one-turn
-stream with a single session, no tools, matching assistant and result
-text, and valid reported usage. A completed unusable writer proposal can
-hand off under [all-in rules](all-in.md#implement-a-quota-aware-worker).
-Uncertain replies retain a reservation and may expose a fixed failure
-stage. No diagnostic contains raw model text. The default behavior is
-unchanged for existing pools.
-
-The adapter accepts well-formed
-[thinking progress events](https://code.claude.com/docs/en/agent-sdk/typescript#sdkthinkingtokensmessage)
-only with a complete, validated reply. It discards the estimates.
-A quota error after progress leaves the dispatch uncertain. Check the
-worker before settling it. Unknown system events remain unsupported.
-
-## Send small edits
-
-Add `--replace` to `spool init` to ask bundled writers for literal text
-changes. For a single worker add that flag to its `worker.py` command.
-This can reduce output for long files. Input context still has to fit.
-Readers keep their usual protocol. A writer's model response looks like this.
 
 ```json
-{"brief":"Fix the sign","replacements":[{"file":"x.py","before":"return x - 1","after":"return x + 1"}]}
+{"version": 1, "state": "available", "evidence": "cli_present", "billing_class": "subscription"}
 ```
 
-The adapter accepts 1–32 changes with nonempty fields. Each `before`
-must match exactly once in the original writable file. All ranges must be
-disjoint. It reconstructs full files locally for the ordinary Spool reply.
-An unusable completed edit can trigger [handoff](all-in.md#what-a-handoff-preserves).
-Without evidence of completion, malformed or ambiguous replies leave the
-reservation held.
+`available` means that a local server lists the model, that a CLI is installed, or
+that a key is set. For Grok it also means that the CLI does not say you are signed
+out. It does not prove that a plan covers the model or that an answer will be good.
+Commands with `--live` ask this of a worker before they give it a job.
 
-## Operating limits
+Over SSH, a worker on macOS or Linux also looks for its tool in `~/.local/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin` and `~/.lmstudio/bin`.
 
-* Use a dedicated worker account or sandbox for CLI adapters. The adapter
-  requests text-only answers. CLI versions, managed hooks, stored settings,
-  MCP servers and provider policies can change actual behavior. Check these
-  before enrolling a machine. Temporary working directories and tool flags
-  provide no OS isolation. CLIs and providers may retain prompts.
-* The worker deadline defaults to 90 seconds. Set `--timeout` to 1–3600 seconds
-  and give the controller enough time for startup and transport. The worker
-  makes one provider invocation. A failure or timeout can leave the remote
-  outcome unknown. Inspect provider activity before repeating a request.
-* HTTP providers accept `--max-tokens` from 1 to 65,536, default 4,096. Model
-  limits still apply. The worker caps its JSON input, provider response and
-  wire reply at 2 MiB each. Briefs are truncated to 4,096 UTF-8 bytes.
-  Generated token counts are rejected. Antigravity can report total tokens
-  in its terminal envelope. Other CLI token counts remain unknown. API usage
-  comes from the response and can omit cached tokens or other billing details.
-* The worker rejects malformed JSON, incomplete HTTP responses, reader edits
-  and writes outside the supplied list. It suppresses CLI diagnostics and
-  raw error bodies. Diagnose failures using a synthetic input on the worker
-  host before retrying real work.
+## On Windows
 
-## Check the adapters offline
+Python must be on the path as `python.exe`, and each tool as a real `.exe`. Spool
+skips `.cmd` and `.bat` launchers. Write paths in `pool.json` with forward slashes.
+`--project` does not work there yet.
 
-With Rust dependencies already cached, run the full suite from the repo root
-on macOS or Linux.
+## What a provider sees
 
-```sh
-cargo build --locked --offline
-SPOOL_BIN=target/debug/spool python3 -m unittest discover -s adapters -v
-```
-
-The end-to-end test runs two simultaneous readers against a loopback HTTP
-fixture and checks the handoff, verified candidate and trace. Without
-`SPOOL_BIN`, the suite runs the Python tests only. These use fake CLI
-executables, real loopback HTTP and mocked HTTPS. Sign-in, live model
-compatibility and provider billing require separate qualification on each host.
-
-On Windows, test the command supervisor and the adapters from PowerShell.
-The adapter suite below uses simulated CLI and HTTP responses.
-
-```powershell
-cargo test --locked --bin spool --test community --test lead --test overview --test schema
-python -m unittest discover -s adapters -p test_windows.py -v
-```
+- The goal, the files a job names, earlier findings and the failed check. Choose
+  files that provider may see. Providers may keep prompts.
+- Without `--project`, Claude Code, Codex, Grok and Devin are asked for text only, with
+  their tools and MCP servers off. Their own settings and hooks, or a rule of your
+  organization, can change that. A temporary folder is no sandbox.
+- Spool counts calls and reads limits. It cannot see a bill or stop a charge.
+- When Spool cannot tell whether a call is over, it keeps it reserved instead of
+  trying again. A job that is passed on can cost two calls.

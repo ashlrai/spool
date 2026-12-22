@@ -137,9 +137,13 @@ s = socketserver.TCPServer(("127.0.0.1", 0), S); print(s.server_address[1], flus
         KEY,
     );
     assert!(!text(added).contains(KEY));
-    let list = good(spool(home, &["vault", "list"]).output().unwrap());
-    assert_eq!(list["keys"][0]["hosts"], json!([host]));
-    assert_eq!(list["keys"][0]["given"], "stand_in");
+    let list = || good(spool(home, &["vault", "list"]).output().unwrap())["keys"][0].take();
+    assert_eq!(list()["hosts"], json!([host]));
+    assert_eq!(list()["given"], "stand_in");
+    // A program that only could have used it did not.
+    let run = ["vault", "run", "--", "true"];
+    assert!(spool(home, &run).status().unwrap().success());
+    assert_eq!(list()["used_at"], Value::Null);
     assert_eq!(holding(&home.join("config"), KEY), ["MY_KEY"]);
 
     let ask = r#"
@@ -156,6 +160,8 @@ raise SystemExit(7)
     server.wait().unwrap();
     assert_eq!(out.status.code(), Some(7));
     assert_eq!(text(out), "[]\nwelcome [MY_KEY]\n");
+    let (since, used) = (list()["since"].as_u64(), list()["used_at"].as_u64());
+    assert!(since.is_some() && used >= since, "{used:?}");
 
     good(
         spool(home, &["vault", "remove", "MY_KEY"])
@@ -167,6 +173,9 @@ raise SystemExit(7)
         .output()
         .unwrap();
     assert!(text(gone).contains("there is no key called MY_KEY"));
+    // A new key under the old name was not used yet.
+    keep(home, &["MY_KEY", "--for", "a.dev"], KEY);
+    assert_eq!(list()["used_at"], Value::Null);
 }
 
 #[test]
@@ -197,12 +206,41 @@ fn a_key_handed_over_as_it_is_never_comes_back() {
         };
         text(command.output().unwrap())
     };
+    let used = || {
+        let list = good(spool(home, &["vault", "list"]).output().unwrap());
+        list["keys"][0]["used_at"].is_u64()
+    };
     // Only by name, because a program can do anything with it.
     assert_eq!(run(&[]), "0027\na b\n\n");
+    assert!(!used());
     assert_eq!(
         run(&["--with", "DEPLOY_KEY"]),
         "0027\na [DEPLOY_KEY] b\n[DEPLOY_KEY]\n"
     );
+    assert!(used());
+}
+
+#[test]
+fn a_worker_gets_the_key_its_pool_names_and_that_is_a_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    keep(home, &["MY_KEY", "--for", "a.dev"], KEY);
+    let probe = format!(
+        "import json, os\nassert os.environ['MY_KEY'] == '{KEY}'\n\
+         print(json.dumps(dict(version=1, state='available', evidence='worker_ready')))"
+    );
+    let worker = json!({"group": "a", "units": 1, "context_bytes": 8192, "probe": true,
+        "env": ["MY_KEY"], "command": ["python3", "-c", probe]});
+    let pool = json!({"version": 1, "default": "a", "resources": {"a": worker},
+        "groups": {"a": {"billing": "local", "slots": 1, "limit": 9}}, "actions": {"a": {"writer": "a"}}});
+    fs::write(home.join("pool.json"), pool.to_string()).unwrap();
+    let mut status = spool(home, &["status", "--refresh", "--live"]);
+    status.env("XDG_CACHE_HOME", home.join("cache"));
+    let seen = good(status.output().unwrap());
+    let seen = &seen["workers"]["a"]["observation"]["state"];
+    assert_eq!(seen, "available");
+    let list = good(spool(home, &["vault", "list"]).output().unwrap());
+    assert!(list["keys"][0]["used_at"].is_u64(), "{list}");
 }
 
 #[test]
@@ -653,6 +691,66 @@ fn nobody_elses_sign_in_gets_through() {
 }
 
 #[test]
+fn an_account_says_which_tools_have_a_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    good(
+        spool(home, &["account", "add", "work", "--owner", "acme"])
+            .output()
+            .unwrap(),
+    );
+    let signed_in = || {
+        let list = good(spool(home, &["account", "list"]).output().unwrap());
+        list["accounts"][0]["signed_in"].clone()
+    };
+    assert_eq!(signed_in(), json!([]));
+    // What is there before anybody signs in, or after they signed out.
+    let run = ["as", "work", "--", "true"];
+    assert!(spool(home, &run).status().unwrap().success());
+    let state = home.join("config/spool/accounts/work");
+    let write = |file: &str, text: &str| {
+        let file = state.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    let gcloud = "gcloud/configurations/config_default";
+    write("gh/hosts.yml", "{}\n");
+    write("aws/config", "[default]\nregion = eu-west-1\n");
+    write("azure/azureProfile.json", r#"{"subscriptions": []}"#);
+    write(gcloud, "[auth]\nimpersonate_service_account = a@b.dev\n");
+    write("kube/config", "contexts: null\ncurrent-context: \"\"\n");
+    write("npm/npmrc", "registry=https://npm.acme.dev/\n");
+    assert_eq!(signed_in(), json!([]));
+    write(
+        "gh/hosts.yml",
+        "github.com:\n    users:\n        a:\n    user: a\n",
+    );
+    write(
+        "aws/config",
+        "[default]\nlogin_session = arn:aws:iam::1:user/a\n",
+    );
+    write("aws/credentials", "[default]\naws_access_key_id = AKIA\n");
+    write(
+        "azure/azureProfile.json",
+        r#"{"subscriptions": [{"tenantId": "1"}]}"#,
+    );
+    write(
+        "docker/config.json",
+        r#"{"auths": {"ghcr.io": {"auth": "YTpi"}}}"#,
+    );
+    write(gcloud, "[core]\naccount = a@b.dev\n");
+    write(
+        "kube/config",
+        "contexts:\n- context:\n    cluster: a\n  name: a\n",
+    );
+    write("npm/npmrc", "//registry.npmjs.org/:_authToken=npm_a\n");
+    assert_eq!(
+        signed_in(),
+        json!(["gh", "aws", "az", "docker", "gcloud", "kubectl", "npm"])
+    );
+}
+
+#[test]
 fn a_repository_that_is_unclear_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
@@ -702,6 +800,23 @@ fn an_ssh_key_that_is_gone_is_not_replaced_by_another() {
     let run = || text(spool(home, &run).output().unwrap());
     // A connection that is still open belongs to whoever opened it.
     assert!(run().contains("ControlPath=none"));
+    let account = || {
+        let list = good(spool(home, &["account", "list"]).output().unwrap());
+        list["accounts"][0].clone()
+    };
+    assert_eq!(account()["problem"], Value::Null);
     fs::remove_file(&key).unwrap();
     assert!(run().contains("cannot find"));
+    let problem = account()["problem"].as_str().unwrap().to_owned();
+    assert!(problem.starts_with("cannot find ") && problem.ends_with("work key"));
+    // A change to one thing leaves the others alone. An empty one goes away.
+    let change = |more: &[&str]| {
+        let add = [&["account", "add", "work", "--owner", "acme"], more].concat();
+        good(spool(home, &add).output().unwrap());
+        (account()["email"].clone(), account()["ssh_key"].is_null())
+    };
+    assert_eq!(change(&["--email", "a@b.dev"]), (json!("a@b.dev"), false));
+    assert_eq!(change(&["--ssh-key", ""]), (json!("a@b.dev"), true));
+    assert_eq!(change(&["--email", ""]), (Value::Null, true));
+    assert_eq!(account()["problem"], Value::Null);
 }

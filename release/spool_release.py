@@ -61,7 +61,9 @@ def run(*argv, timeout=60, cwd=ROOT, env=None):
         ).stdout.strip()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         # Avoid printing arbitrary API bodies, command lines or workflow environment.
-        raise ReleaseError(f"{Path(argv[0]).name} {argv[1]} did not complete successfully") from error
+        late = isinstance(error, subprocess.TimeoutExpired)
+        end = f"took more than {timeout} seconds" if late else "did not complete successfully"
+        raise ReleaseError(f"{Path(argv[0]).name} {argv[1]} {end}") from error
 
 
 def api(route=""):

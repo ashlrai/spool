@@ -148,6 +148,11 @@ impl Engine {
         // One case that can be published, also when all of them are solved.
         #[cfg(test)]
         cmd.env("SPOOL_REOPEN_CASE", "alias-3");
+        // Nor may a test find the keys of the person who runs it.
+        #[cfg(test)]
+        if let Some(dir) = pool.and_then(Path::parent) {
+            cmd.env("XDG_CONFIG_HOME", dir.join("config"));
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

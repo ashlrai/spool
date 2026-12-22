@@ -842,7 +842,7 @@ fn topology_is_an_offline_scoped_projection_not_an_authorization() {
 }
 
 fn sign_ins(at: u64) -> Value {
-    json!({
+    let mut report = json!({
         "version":1,"observed_at":at,"platform":"linux",
         "providers":{
             "devin":{"state":"signed_in","evidence":"status"},
@@ -852,7 +852,12 @@ fn sign_ins(at: u64) -> Value {
             "gemini":{"state":"unknown","evidence":"unsupported"},
             "agy":{"state":"unknown","evidence":"unsupported"}
         }
-    })
+    });
+    let others = "cursor-cli opencode copilot goose qwen kimi kiro-cli cline droid pi aider";
+    for tool in others.split(' ') {
+        report["providers"][tool] = json!({"state":"missing","evidence":"missing"});
+    }
+    report
 }
 
 #[test]

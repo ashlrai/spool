@@ -5,6 +5,8 @@ mod attribution;
 mod discover;
 mod forecast;
 pub(crate) mod improve;
+mod land;
+mod tree;
 pub(crate) use forecast::forecast;
 pub(crate) mod notes;
 pub(crate) mod revise;
@@ -90,6 +92,8 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Put verified changes on one branch, checked one after another.
+    Land(land::Options),
 }
 
 #[derive(clap::Args)]
@@ -255,6 +259,8 @@ pub(crate) struct Snapshot {
     pub(crate) mission: Mission,
     pub(crate) files: Map<String>,
     pub(crate) identity: Identity,
+    /// The folder the files came from. A verified change lands there.
+    root: PathBuf,
 }
 
 impl Snapshot {
@@ -270,7 +276,7 @@ impl Snapshot {
 
     fn frozen(mut mission: Mission, parent: &Path, pool: &Pool) -> Result<Self> {
         let root = parent.join(&mission.root).canonicalize()?;
-        mission.root = root;
+        mission.root = root.clone();
         let files = mission.snapshot(parent)?;
         let verifier = mission.verifier(parent)?;
         let definition_sha256 = hash(&(&mission, &verifier))?;
@@ -292,6 +298,7 @@ impl Snapshot {
             mission,
             files,
             identity,
+            root,
         })
     }
 }
@@ -745,10 +752,14 @@ impl Queue<'_> {
             "invalid frozen source"
         );
         let files = mission.snapshot(&base)?;
+        // Older jobs did not keep it, and a worktree can be gone by now.
+        let root = read(&base.join("root.json")).ok();
+        let root = root.filter(|root: &PathBuf| root.is_dir());
         Ok(Snapshot {
             mission,
             files,
             identity: entry.identity.clone(),
+            root: root.unwrap_or_else(|| ".".into()),
         })
     }
 
@@ -850,6 +861,7 @@ impl Queue<'_> {
             sync_file(&File::open(dir)?)?;
         }
         sync_directory(&root)?;
+        save(&stage.path().join("root.json"), &snapshot.root)?;
         save(&stage.path().join("mission.json"), &snapshot.mission)?;
         if let Some(revision) = &snapshot.mission.revision {
             save(&stage.path().join("revision.json"), revision)?;
@@ -905,7 +917,7 @@ impl Queue<'_> {
         Ok(Some(result))
     }
     fn check_verified(&self, e: &Entry) -> Result<()> {
-        ensure!(e.status == Status::Verified, "expected verified job");
+        ensure!(e.status == Status::Verified, "the job is not verified");
         let rec: Record = read(&run_dir(self.state, &e.run)?.join("record.json"))?;
         ensure!(
             rec.id == e.run
@@ -1101,6 +1113,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     Snapshot::capture(&mission, &pool)?.identity,
                 )?),
                 Command::Work(opts) => work::run(&queue, &pool, pool_path, &opts),
+                Command::Land(options) => land::run(&queue, &pool, options),
                 _ => unreachable!(),
             }
         }

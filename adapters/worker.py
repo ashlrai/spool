@@ -27,7 +27,8 @@ LIMIT = 2 * 1024 * 1024
 MAX_REPLACEMENTS = 32
 LOCAL = {"local": 8000, "ollama": 11434}
 API = {"openai": "api.openai.com", "anthropic": "api.anthropic.com", "xai": "api.grok.com"}
-CLI = ("agy", "codex", "claude", "glm", "grok", "devin")
+ANY = ("acp", "command")
+CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 STOPS = ("agy", "codex", "grok", "devin")
 WINDOWS = os.name == "nt"
 KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$")
@@ -214,7 +215,7 @@ class Steps:
     def __init__(self):
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.start, self.room = time.monotonic(), os.sep
-        self.count, self.open, self.changed, self.edits = 0, {}, [], set()
+        self.count, self.open, self.changed, self.edits, self.calls = 0, {}, [], set(), {}
         self.begin("model", "waiting")
         self.flush()
 
@@ -287,9 +288,11 @@ class Steps:
             self.begin("model", "waiting")
 
     def feed(self, event):
-        """One event from Claude Code, Codex, Grok or Antigravity."""
+        """One event from Claude Code, Codex, Grok, Antigravity or `acp`."""
         kind, part = event.get("type"), event.get("subtype")
-        if event.get("event") == "step_update":
+        if "jsonrpc" in event:
+            acp_step(self, event)
+        elif event.get("event") == "step_update":
             step = event["step_update"]
             if step["step_type"] == "agent_response":
                 (self.doing if step["state"] == "ACTIVE" else self.did)("replying")
@@ -1332,6 +1335,8 @@ def stream_reply(provider, output):
 
 
 def run_cli(args, argv, prompt, cwd, env, tmp, *, terminal=None):
+    if args.provider in ANY:
+        return run_any(args, prompt.decode(), cwd, env, tmp)
     # Stay in Spool's process group so the supervisor can terminate descendants.
     with tempfile.TemporaryFile(dir=tmp) as output:
         # Transfer the remaining deadline to communicate(). A SIGALRM
@@ -1508,6 +1513,8 @@ def hands_command(args, room, prompt):
             "--always-approve", "--deny", "MCPTool(*)", "--no-memory", "--max-turns", "200",
             "--output-format", "stream-json", *model,
         ], b""
+    if args.provider in ANY:
+        return args.program, prompt.read_bytes()
     if args.provider == "claude":
         sandbox = {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}
         return [
@@ -1530,7 +1537,7 @@ def hands_request(args, request, tmp):
     # a call on the plan into a paid one.
     env = {k: v for k, v in os.environ.items() if not KEYS.search(k)}
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch))
-    if args.provider == "claude" and sys.platform == "darwin":
+    if args.provider in ("claude", *ANY) and sys.platform == "darwin":
         import pwd
 
         env["USER"] = pwd.getpwuid(os.geteuid()).pw_name
@@ -1557,6 +1564,197 @@ def hands_request(args, request, tmp):
     if others and edits:
         brief += "\n\nAlso changed, but not kept: " + ", ".join(others[:20])
     return json.dumps({"brief": brief, "edits": edits}, ensure_ascii=False), tokens
+
+
+# Any other agent. `acp` is a program that speaks the Agent Client Protocol,
+# version 1: https://agentclientprotocol.com. `command` is one that takes a task
+# and works in the current folder. Spool knows no sandbox of theirs, so fence.py
+# keeps their writes inside the copy and the settings folders the pool names.
+
+
+def split_program(words):
+    """The worker's own words, and the program after `--`. Spool adds its
+    `--probe` at the very end."""
+    at = words.index("--") if "--" in words else len(words)
+    words, program = words[:at], words[at + 1:]
+    if program[-1:] == ["--probe"]:
+        words.append(program.pop())
+    return words, program
+
+
+def fenced(args, *folders):
+    """The start of a command that writes only in these folders and the kept ones."""
+    home = Path(key("HOME")).resolve()
+    kept = [(home / Path(name).expanduser()).resolve() for name in args.keep]
+    require(not {home, *home.parents} & {*kept}, "--keep takes a settings folder, not the home folder or one above it")
+    fence = [sys.executable, "-I", str(Path(__file__).resolve().with_name("fence.py"))]
+    fence += [word for folder in (*folders, *kept) for word in ("--write", str(folder))]
+    # Only a program that ran gives this code.
+    done = subprocess.run([*fence, "--", "sh", "-c", "exit 7"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    require(done.returncode == 7, "the fence does not start. It needs fence.py beside this file, bubblewrap on Linux, and every --keep folder")
+    return [*fence, "--"]
+
+
+def any_state(args):
+    if not shutil.which(args.program[0]):
+        return "unavailable", "cli_missing"
+    try:
+        fenced(args)
+    except Refusal:
+        return "unavailable", "settings_missing"
+    return "available", "cli_present"
+
+
+def run_any(args, task, room, env, tmp):
+    """Like run_cli. All that the agent started has ended when this returns."""
+    scratch, speaks = Path(env["TMPDIR"]), args.provider == "acp"
+    argv = args.program if speaks else [word.replace("{prompt}", task) for word in args.program]
+    fence = fenced(args, room, scratch)
+    with tempfile.TemporaryFile(dir=tmp) as given, tempfile.TemporaryFile(dir=tmp) as output, args.steps.follow(output, room):
+        if argv == args.program:
+            given.write(task.encode())
+            given.seek(0)
+        agent = subprocess.Popen(
+            [*fence, *argv], cwd=room, env=env,
+            stdin=subprocess.PIPE if speaks else given, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+        def lines():
+            for line in iter(lambda: agent.stdout.readline(16 * LIMIT), b""):
+                output.write(line)
+                output.flush()  # Its steps are read from here, beside the call.
+                yield line
+
+        done = False
+        try:
+            if speaks:
+                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch), None
+            else:
+                for _ in lines():
+                    pass
+                require(agent.wait() == 0, "the agent failed")
+                output.seek(0)
+                text, tokens = stream_reply(args.provider, output) or (None, None)
+                if text is None:  # Not events but text. Its answer comes last.
+                    output.seek(max(0, output.seek(0, os.SEEK_END) - 3000))
+                    text = output.read().decode(errors="ignore")
+            done = True
+        finally:
+            # The deadline must not cut this short.
+            left = signal.setitimer(signal.ITIMER_REAL, 10)[0]
+            if speaks:
+                with suppress(OSError):
+                    agent.stdin.close()
+            if done:
+                with suppress(subprocess.TimeoutExpired):  # It may be saving a renewed sign-in.
+                    agent.wait(min(3, left))
+            agent.kill()
+            while agent.stdout.read(LIMIT):
+                pass  # The fence keeps this open until all is gone.
+            agent.wait()
+            signal.setitimer(signal.ITIMER_REAL, left if done else 0)
+    return text, 0, tokens
+
+
+def acp_call(calls, change):
+    """All that the agent has told about a tool call so far."""
+    call = calls.setdefault(change["toolCallId"], {})
+    call.update({k: v for k, v in change.items() if v is not None})
+    return call
+
+
+def acp_step(steps, message):
+    """What the agent does, as Spool's steps. The title of a tool call can quote
+    anything, so only its kind, a file and what command_step keeps are told."""
+    if message.get("method") != "session/update":
+        return
+    change = message["params"]["update"]
+    kind = change["sessionUpdate"]
+    if kind in ("agent_thought_chunk", "agent_message_chunk"):
+        steps.doing("thinking" if kind == "agent_thought_chunk" else "replying")
+    if kind not in ("tool_call", "tool_call_update"):
+        return
+    name, ends = change["toolCallId"], ("completed", "failed")
+    ended, call = steps.calls.get(name, {}).get("status") in ends, acp_call(steps.calls, change)
+    if ended:
+        return
+    old = steps.open.get(name)
+    if old is None or change.keys() & {"kind", "name", "title", "locations", "rawInput"}:
+        kind, raw = call.get("kind", "other"), call.get("rawInput")
+        raw = raw if isinstance(raw, dict) else {}
+        given = {k: v for k, v in raw.items() if isinstance(v, str) and k != "command"}
+        if kind == "execute":
+            given = {"command": raw.get("command") or call.get("title", "").strip("`")}
+        given.update({"path": place["path"] for place in call.get("locations", [])[:1]})
+        steps.open.pop(name, None)
+        steps.tool(name, {"move": "edit", "other": call.get("name", "tool")}.get(kind, kind), given)
+        if old:  # The same call, only better known, so it stays one step.
+            old.update(steps.changed.pop(), at=old["at"])
+            steps.changed.append(old)
+            steps.open[name] = old
+    if call.get("status") in ends:
+        steps.back(name, call["status"] == "failed")
+
+
+def acp_allows(call, *folders):
+    """What names a file has to stay in the copy, also behind a link. What names
+    none can be a connector, which acts outside. The fence holds the rest."""
+    places = [place["path"] for part in ("locations", "content") for place in call.get(part, []) if "path" in place]
+    paths = [Path(os.path.realpath(folders[0] / place)) for place in places]
+    return all({*folders} & {path, *path.parents} for path in paths) and (paths or call.get("kind", "other") != "other")
+
+
+def acp_reply(stdin, lines, task, room, scratch):
+    """One turn. The agent gets no servers, and no methods for files or
+    terminals: it has tools of its own, and those run inside the fence."""
+    said, before, calls = "", "", {}
+
+    def send(**message):
+        with suppress(BrokenPipeError):  # The missing answer tells.
+            stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+            stdin.flush()
+
+    def update(change):
+        nonlocal said, before
+        kind = change["sessionUpdate"]
+        if kind == "agent_message_chunk":
+            said += change["content"].get("text", "")
+        elif kind == "tool_call":
+            said, before = "", said or before
+        if kind in ("tool_call", "tool_call_update"):
+            acp_call(calls, change)
+
+    def permit(asked):
+        """Once, and never for good."""
+        ways = {way["kind"]: way["optionId"] for way in reversed(asked["options"])}
+        allowed = acp_allows(acp_call(calls, asked["toolCall"]), room, scratch)
+        way = allowed and ways.get("allow_once") or ways.get("reject_once")
+        return {"outcome": "selected", "optionId": way} if way else {"outcome": "cancelled"}
+
+    def ask(number, method, **params):
+        send(id=number, method=method, params=params)
+        while True:
+            line = next(lines, b"")
+            require(line.endswith(b"\n"), "the agent ended without an answer")
+            message = decode(line)
+            method = message.get("method")
+            if method == "session/update":
+                update(message["params"]["update"])
+            elif method == "session/request_permission":
+                send(id=message["id"], result={"outcome": permit(message["params"])})
+            elif method and "id" in message:
+                send(id=message["id"], error={"code": -32601, "message": "Method not found"})
+            elif not method and message["id"] == number:
+                error = message.get("error")
+                require(not error, "the agent is not signed in" if error and error["code"] == -32000 else "the agent reported an error")
+                return message["result"]
+
+    offers = {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}
+    about = ask(0, "initialize", protocolVersion=1, clientCapabilities=offers, clientInfo={"name": "spool", "version": "1"})
+    require(about["protocolVersion"] == 1, "the agent speaks another version of the protocol")
+    session = ask(1, "session/new", cwd=str(room), mcpServers=[])
+    end = ask(2, "session/prompt", sessionId=session["sessionId"], prompt=[{"type": "text", "text": task}])
+    require(end["stopReason"] == "end_turn", "the agent did not finish")
+    return said if said.strip() else before
 
 
 class WorkerParser(argparse.ArgumentParser):
@@ -1621,9 +1819,15 @@ def options():
         "--carry", action="append", default=[], metavar="NAME",
         help="with --project, a file or folder outside Git to copy from the original, once for each name",
     )
-    parser.add_argument("--timeout", type=int, default=90, help="seconds, 1 to 3600")
+    parser.add_argument("--timeout", type=int, default=3600, help="seconds, 1 to 3600, never longer than the job allows")
     parser.add_argument("--max-tokens", type=int, help="HTTP output token cap, default 4096")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--keep", action="append", default=[], metavar="FOLDER",
+        help="with acp or command, a settings folder the agent may change, such as ~/.gemini. The agent itself follows --",
+    )
+    words, program = split_program(sys.argv[1:])
+    args = parser.parse_args(words)
+    args.program = program
     if args.devin_home_workspace:
         require(args.provider == "devin" and args.devin_workspace is None, "choose one Devin workspace")
         args.devin_workspace = Path(key("HOME")) / "spool-home" / "devin"
@@ -1661,8 +1865,11 @@ def options():
         "only devin requires --devin-workspace",
     )
     require(args.model or args.provider in CLI, "HTTP workers need --model")
+    require((args.provider in ANY) == bool(args.program), "acp and command need the agent after --, others take none")
+    require(args.provider not in ANY or args.project and not args.model, "acp and command need --project, and the model among the agent's own words")
+    require(args.provider in ANY or not args.keep, "--keep needs acp or command")
     if args.project:
-        require(args.provider in ("claude", "codex", "grok") and not WINDOWS, "--project needs Claude Code, Codex or Grok on macOS or Linux")
+        require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")
         require(not (args.replace or args.quota_events), "--project returns whole files")
         require(args.project.is_absolute() and not args.at.startswith("-"), "--project needs an absolute path")
     require(args.project or not (args.setup or args.carry), "--setup and --carry need --project")
@@ -1813,6 +2020,8 @@ def prerequisites(args):
             require(empty_workspace(args.devin_workspace))
         except (Refusal, OSError):
             return "unavailable", "workspace_invalid"
+    if args.provider in ANY:
+        return any_state(args)
     if not cli_binary("claude" if args.provider == "glm" else args.provider):
         return "unavailable", "cli_missing"
     if args.provider == "devin" and args.devin_included and not devin_companion():
@@ -1844,7 +2053,10 @@ def probe(args):
     billing = (
         "local" if args.provider in LOCAL else "api" if args.provider in API else "subscription"
     )
-    print(json.dumps(dict(version=1, state=state, evidence=evidence, billing_class=billing)))
+    about = dict(version=1, state=state, evidence=evidence, billing_class=billing)
+    if args.provider in ANY:  # Only its own settings know who pays.
+        del about["billing_class"]
+    print(json.dumps(about))
 
 
 def deadline(*_):
@@ -1888,6 +2100,9 @@ def dispatch(args, terminal):
     require(len(raw) <= LIMIT, "request too large")
     request = decode(raw.decode())
     task = task_text(request)
+    # Stop before the job's own limit, or Spool has to and nobody knows how the call went.
+    args.timeout = min(args.timeout, max(1, request.get("timeout_ms", 4_000_000) * 9 // 10_000))
+    alarm(args.timeout)
     if WINDOWS:
         args.timeout -= time.monotonic() - started
         if args.timeout <= 0:

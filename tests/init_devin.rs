@@ -54,6 +54,10 @@ fn starter(home: &Path, plan: &str, extra: &[&str]) -> Value {
             == include_bytes!("../adapters/devin_inventory.py"),
         "the generated inventory helper must match the current adapter"
     );
+    assert!(
+        fs::read(home.join("kit/fence.py")).unwrap() == include_bytes!("../adapters/fence.py"),
+        "the worker looks for its fence beside itself"
+    );
     let pool: Value =
         serde_json::from_slice(&fs::read(home.join("kit/pool.json")).unwrap()).unwrap();
     let r = &pool["resources"]["devin"];
@@ -275,10 +279,26 @@ elif "--print" in args:
     uid = args[args.index("--model")+1]
     with (home / "calls").open("a") as log:
         print(uid,file=log)
+    if (home / "broken").exists():
+        sys.exit("PRIVATE")
     print(json.dumps(dict(brief="fixed", edits={"slots.py":"def free_slots(total, busy):\n    return max(0, total - busy)\n"})))
 else:
     sys.exit(2)
 "#).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_first_job_without_an_answer_ends_and_frees_the_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let kit = home.join("kit");
+    starter(home, "devin-max", &[]);
+    install_devin_double(home);
+    fs::write(home.join("broken"), "").unwrap();
+    let run = ["run", "mission.json", "--live", "--all-in", "--id", "first"];
+    assert_eq!(invoke(&kit, &run, 1)["status"], "failed");
+    assert_eq!(invoke(&kit, &["usage"], 0)["pending"], json!({}));
 }
 
 #[cfg(unix)]
