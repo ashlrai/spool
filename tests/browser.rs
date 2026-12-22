@@ -477,6 +477,31 @@ fn deleted_reader_unregisters_through_a_linked_parent() {
 }
 
 #[test]
+fn status_accepts_registration_under_a_symlinked_home() {
+    let f = Reader::new();
+    let alias = f.root.join("home-link");
+    std::os::unix::fs::symlink(f.root.join("home"), &alias).unwrap();
+    let cli = |args: &[&str]| {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .env("HOME", &alias)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?} {out:?}");
+        assert!(out.stderr.is_empty());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    cli(PREPARE);
+    cli(&["browser", "register", READER, "--extension-id", ID]);
+    let report = cli(&["browser", "status"]);
+    assert_eq!(report["state"], "registered");
+    assert_eq!(report["registered"], true);
+    cli(&["browser", "unregister", READER, "--extension-id", ID]);
+    assert!(!f.registry("chrome").exists());
+}
+
+#[test]
 fn unregister_reports_when_no_host_is_registered() {
     let f = Reader::new();
     let out = f

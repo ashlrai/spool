@@ -286,6 +286,7 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
 fn registry(browser: &str) -> Result<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME").context("no home directory")?);
     ensure!(home.is_absolute(), "expected absolute home directory");
+    let home = home.canonicalize().unwrap_or(home);
     let base = match (std::env::consts::OS, browser) {
         ("macos", "chrome") => "Library/Application Support/Google/Chrome",
         ("macos", "chromium") => "Library/Application Support/Chromium",
