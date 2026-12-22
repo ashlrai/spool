@@ -500,6 +500,19 @@ fn create_private(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
+struct KitCleanup {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for KitCleanup {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
 fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<'a>> {
     let mut steps = vec![];
     // The directory is the only user input in a shell command. Keep every
@@ -877,6 +890,10 @@ pub fn init(options: Options) -> Result<Value> {
         dir.display()
     );
     create_private(&root).context("choose a new directory under an existing parent")?;
+    let mut cleanup = KitCleanup {
+        path: root.clone(),
+        armed: true,
+    };
     fs::write(&script, WORKER)?;
     if follow_models {
         fs::write(
@@ -924,6 +941,7 @@ pub fn init(options: Options) -> Result<Value> {
     mission.verifier(&root)?;
     save(&root.join("mission.json"), &mission)?;
     save(&root.join("pool.json"), &pool)?;
+    cleanup.armed = false;
     let peer_info: Vec<_> = team
         .iter()
         .flat_map(|a| &a.readers)

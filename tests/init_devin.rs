@@ -232,6 +232,35 @@ fn invalid_flags_and_unusable_workspaces_leave_no_kit() {
 
 #[cfg(unix)]
 #[test]
+fn a_write_that_cannot_finish_leaves_no_partial_kit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let limited = concat!(
+        "import os,resource,signal,sys;",
+        "signal.signal(signal.SIGXFSZ,signal.SIG_IGN);",
+        "resource.setrlimit(resource.RLIMIT_FSIZE,(1024,1024));",
+        "os.execv(sys.argv[1],sys.argv[1:])"
+    );
+    let out = Command::new("python3")
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            limited,
+            env!("CARGO_BIN_EXE_spool"),
+            "init",
+            "kit",
+        ])
+        .current_dir(home)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(!home.join("kit").exists());
+    assert_eq!(invoke(home, &["init", "kit"], 0)["contacted"], false);
+}
+
+#[cfg(unix)]
+#[test]
 fn printed_cd_enters_a_kit_whose_name_starts_with_a_dash() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap();
