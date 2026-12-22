@@ -493,7 +493,9 @@ fn devices(state: &Path) -> Result<Value> {
                 "paired_at":d.paired_at, "seen_at":d.seen_at})
         })
         .collect();
-    let pairing = book.pairing.filter(|p| p.expires_at > now());
+    let pairing = book
+        .pairing
+        .filter(|p| p.expires_at > now() && p.attempts > 0);
     Ok(json!({
         "version":1, "serving":serving(state), "devices":rows,
         "address":book.host.map(|h| format!("https://{h}")),
@@ -788,6 +790,9 @@ impl Server {
             if digest(&tidy(code)) != open.code_sha256 {
                 // Saved before the reply, so guesses cannot be raced.
                 open.attempts -= 1;
+                if open.attempts == 0 {
+                    book.pairing = None;
+                }
                 return Ok(false);
             }
             ensure!(

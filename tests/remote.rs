@@ -251,6 +251,10 @@ fn a_code_works_once_and_dies_after_five_guesses() {
     for _ in 0..5 {
         assert_eq!(join("2222-2222"), 403);
     }
+    assert_eq!(
+        factory.json(&["remote", "devices"])["pairing_expires_at"],
+        Value::Null
+    );
     assert_eq!(join(&code), 403);
 
     let code = factory.pair_code();
