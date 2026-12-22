@@ -521,6 +521,30 @@ fn a_comment_after_an_empty_value_is_not_a_key() {
 }
 
 #[test]
+fn a_key_in_a_comment_is_not_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let file = home.join(".env");
+    let before = format!(
+        "# OPENAI_API_KEY=sk-old-old-old\n  #ACME_OLD_KEY=abcdefgh1\nOPENAI_API_KEY={KEY}\n"
+    );
+    fs::write(&file, &before).unwrap();
+    let out = good(
+        spool(home, &["vault", "import", ".env", "--clean"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        out,
+        json!({"kept": ["OPENAI_API_KEY"], "already_different": [], "needs_a_host": [], "cleaned": true})
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        before.replace(KEY, "kept-in-spool-vault")
+    );
+}
+
+#[test]
 fn the_repository_decides_whose_sign_ins_a_program_gets() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

@@ -788,6 +788,9 @@ fn set(options: &Set) -> Result<Value> {
 /// A value from one line of a .env file, without quotes or a trailing comment.
 fn dotenv(line: &str) -> Option<(&str, &str)> {
     let line = line.trim();
+    if line.starts_with('#') {
+        return None;
+    }
     let line = line.strip_prefix("export ").unwrap_or(line);
     let (name, value) = line.split_once('=')?;
     let quoted = ['"', '\'']
