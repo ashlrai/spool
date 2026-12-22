@@ -567,7 +567,10 @@ class Email:
                 server = smtplib.SMTP_SSL(self.smtp, 465, HERE, timeout=20, context=context)
             server.login(self.me, self.secret)
             return server
-        except smtplib.SMTPAuthenticationError:
+        except smtplib.SMTPAuthenticationError as e:
+            # A 4xx answer means later. It says nothing about the password.
+            if e.smtp_code < 500:
+                raise Trouble("slow_down", 30) from None
             raise Trouble("bad_secret", 300) from None
         except (smtplib.SMTPException, OSError):
             raise Trouble("offline") from None

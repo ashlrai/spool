@@ -417,6 +417,23 @@ class ChatTests(unittest.TestCase):
                 self.trouble(state, box.inbox)
             self.assertEqual(mail.left, 1)
 
+    def test_a_temporary_smtp_sign_in_refusal_is_retried(self):
+        class Never:
+            def wait(self, _):
+                pass
+
+        box = chat.Email(EMAIL)
+        busy = chat.smtplib.SMTPAuthenticationError(454, b"try later")
+        wrong = chat.smtplib.SMTPAuthenticationError(535, b"bad password")
+        with patch("smtplib.SMTP_SSL.connect", return_value=(220, b"")):
+            for error, state in [(busy, "slow_down"), (wrong, "bad_secret")]:
+                with patch("smtplib.SMTP_SSL.login", side_effect=error):
+                    self.trouble(state, box.outgoing)
+            with patch("smtplib.SMTP_SSL.login", side_effect=[busy, None]), \
+                 patch("smtplib.SMTP_SSL.send_message") as sent:
+                chat.deliver(box, dict(chat="me@gmail.com", text="hi"), Never())
+        self.assertEqual(sent.call_count, 1)
+
     def test_a_rate_limited_reply_stops_retrying_on_shutdown(self):
         class Fake:
             tries = 0
