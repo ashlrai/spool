@@ -294,6 +294,18 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual(row["available"], "2.1.354")
             apply.assert_not_called()
 
+    def test_either_cursor_launcher_blocks_an_update(self):
+        install = u.Install("cursor-cli", "2026.11.05-86047df", "native", self.bin / "cursor-agent")
+        for running in ("cursor-agent", "agent", self.bin / "cursor-agent", self.bin / "agent"):
+            with (
+                self.subTest(running=running),
+                patch.object(u, "process_images", return_value=[str(running)]),
+                self.assertRaisesRegex(u.Refusal, "process_running"),
+            ):
+                u.ensure_stopped(install, self.root)
+        with patch.object(u, "process_images", return_value=[str(self.root / "other/agent")]):
+            u.ensure_stopped(install, self.root)
+
     def test_desktop_helpers_do_not_block_independent_cli_updates(self):
         helpers = [
             str(u.MAC_APPS / "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),

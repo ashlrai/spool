@@ -534,6 +534,10 @@ def process_images(cwd):
 def ensure_stopped(install, cwd):
     paths = [install.path, install.path.resolve()]
     aliases = {install.path.name.removesuffix(".cmd")}
+    if install.tool == "cursor-cli":
+        # An update replaces both launchers, so a session under either name counts.
+        paths.append(install.path.with_name("agent"))
+        aliases.add("agent")
     roots = []
     if install.app:
         roots.append(install.path)
