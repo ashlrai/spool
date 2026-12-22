@@ -285,7 +285,13 @@ impl News {
                 .position(|row| self.entries.contains_key(&row.id))
                 .unwrap_or(2);
             for (n, row) in page.entries.into_iter().enumerate() {
-                if self.entries.contains_key(&row.id) {
+                if let Some(e) = self.entries.get_mut(&row.id) {
+                    // Without dates the page's order counts. An edit further
+                    // down must not pass for the newest entry.
+                    if e.at.is_none() {
+                        e.found_at = at;
+                        e.rank = n;
+                    }
                     continue;
                 }
                 // A first look starts from the last two weeks, not from years

@@ -845,6 +845,32 @@ fn reverting_an_edit_does_not_make_a_read_entry_unread() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_edit_further_down_an_undated_page_is_not_its_newest_entry() {
+    let f = Factory::new();
+    let latest = |rows: &[(&str, &str)]| {
+        let mut page: Value = serde_json::from_str(&changelog(rows)).unwrap();
+        for entry in page["sources"]["ollama"]["entries"].as_array_mut().unwrap() {
+            entry["at"] = Value::Null;
+        }
+        serve_changelog(f.root(), &page.to_string());
+        let view = check_news(&f);
+        let rows = view["sources"].as_array().unwrap();
+        let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
+        ollama["latest"]["title"].clone()
+    };
+    assert_eq!(latest(&[("c", "2.3"), ("b", "2.2"), ("a", "2.1")]), "2.3");
+    // The first check was long ago.
+    let mut news = saved_news(&f);
+    for id in ["a", "b", "c"] {
+        news["entries"][id]["found_at"] = json!(1);
+    }
+    fs::write(f.root().join(".spool/news.json"), news.to_string()).unwrap();
+    // Somebody corrected the second entry, which gives it a new id.
+    assert_eq!(latest(&[("c", "2.3"), ("d", "2.2"), ("a", "2.1")]), "2.3");
+}
+
 #[test]
 fn an_unknown_finding_is_named_before_the_first_check() {
     let improve = [
