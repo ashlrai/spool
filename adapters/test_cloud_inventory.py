@@ -270,6 +270,20 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(cloud.report()["computer_use"],
                                  {"freefall": False, "noca": False, "chatgpt_desktop": True})
 
+    def test_failed_folder_cleanup_does_not_lose_the_result(self):
+        real = tempfile.TemporaryDirectory.cleanup
+
+        def cleanup(folder):
+            real(folder)
+            raise PermissionError(13, "Permission denied")
+
+        with patch.object(tempfile.TemporaryDirectory, "cleanup", cleanup):
+            row = self.inspect("claude", "  -p, --print")
+            other = self.inspect("claude", "", version="PRIVATE_vendor 1.0.0")
+        self.assertEqual(row, {"state": "ok", "cli_version": "2.1.354", "local": True, "cloud": False,
+                               "evidence": ["claude_print"], "active_local": None})
+        self.assertEqual(other, cloud.empty("unrecognized"))
+
     def test_crlf_help_output_is_parsed(self):
         flags, commands = cloud.help_fields(
             "Usage: claude agents\r\nCommands:\r\n  list  List agents\r\nOptions:\r\n  --json\r\n",

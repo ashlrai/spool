@@ -293,8 +293,14 @@ def probe(tool, deadline):
         exe = executable(tool)
         if exe is None:
             return empty("missing")
-        with tempfile.TemporaryDirectory(prefix="spool-cloud-") as tmp:
-            return inspect(tool, exe, Path(tmp).resolve(), deadline)
+        tmp = tempfile.TemporaryDirectory(prefix="spool-cloud-")
+        try:
+            return inspect(tool, exe, Path(tmp.name).resolve(), deadline)
+        finally:
+            try:
+                tmp.cleanup()
+            except OSError:
+                pass  # A CLI's leftover child must not lose the result.
     except (Invalid, UnicodeError):
         return empty("unrecognized")
     except (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.SubprocessError):
