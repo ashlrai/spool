@@ -1253,7 +1253,16 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let mut notes: Vec<_> = fs::read_dir(item.path())?.filter_map(|e| e.ok()).collect();
             notes.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
             for note in notes {
-                let (area, text): (String, String) = read(&note.path())?;
+                let (area, text): (String, String) = match read(&note.path()) {
+                    Ok(idea) => idea,
+                    Err(err) => {
+                        eprintln!(
+                            "skipping an unreadable idea in {}; fix or delete it: {err}",
+                            note.path().display()
+                        );
+                        continue;
+                    }
+                };
                 if p.program.area(&area).is_some() {
                     let ideas = &mut p.progress.areas.entry(area).or_default().ideas;
                     ideas.insert(0, Idea { text, judge: false });
