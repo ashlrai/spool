@@ -354,6 +354,24 @@ class ChatTests(unittest.TestCase):
             chat.deliver(fake, row, Never())
             self.assertEqual(fake.tries, tries, states)
 
+    def test_mail_open_recovers_when_smtp_closes_on_quit(self):
+        class FakeSMTP:
+            closed = False
+
+            def quit(self):
+                raise chat.smtplib.SMTPServerDisconnected("gone")
+
+            def close(self):
+                self.closed = True
+
+        box, smtp = chat.Email(EMAIL), FakeSMTP()
+        with patch.object(box, "inbox", return_value=None), \
+             patch.object(box, "leave"), \
+             patch.object(box, "outgoing", return_value=smtp):
+            about = box.open()
+        self.assertEqual(about["chat"], "me@gmail.com")
+        self.assertTrue(smtp.closed)
+
 
 if __name__ == "__main__":
     unittest.main()
