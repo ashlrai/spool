@@ -116,6 +116,11 @@ pub fn validate(pool: &Pool) -> Result<()> {
     Ok(())
 }
 
+fn window_unchanged(before: &Ledger, ledger: &Ledger, id: &str) -> bool {
+    before.usage.revision(id) == ledger.usage.revision(id)
+        && before.failures.get(id) == ledger.failures.get(id)
+}
+
 impl Sample {
     fn parse(bytes: &[u8]) -> Result<Self> {
         let sample: Self = parse(bytes)?;
@@ -144,20 +149,14 @@ impl Sample {
                 // ordering within one second. Passive input has no such proof.
                 let retry = !failure.passive
                     && self.observed_at == failure.at
-                    && poll.is_some_and(|before| {
-                        before.failures.get(id) == Some(failure)
-                            && before.usage.revision(id) == ledger.usage.revision(id)
-                    });
+                    && poll.is_some_and(|before| window_unchanged(before, ledger, id));
                 ensure!(
                     self.observed_at > failure.at || retry,
                     "observation predates window failure"
                 );
             }
-            let unchanged = settled
-                && poll.is_none_or(|before| {
-                    before.usage.revision(id) == ledger.usage.revision(id)
-                        && before.failures.get(id) == ledger.failures.get(id)
-                });
+            let unchanged =
+                settled && poll.is_none_or(|before| window_unchanged(before, ledger, id));
             usage.apply_reading(pool, id, value, self.observed_at, at, unchanged)?;
         }
         ledger.usage = usage;
@@ -310,8 +309,7 @@ impl Collected {
     fn apply(self, pool: &Pool, ledger: &mut Ledger, at: u64, before: &Ledger) -> Result<()> {
         for id in &self.disabled_windows {
             ensure!(
-                before.usage.revision(id) == ledger.usage.revision(id)
-                    && before.failures.get(id) == ledger.failures.get(id)
+                window_unchanged(before, ledger, id)
                     && ledger
                         .usage
                         .observed_at(id)
@@ -367,10 +365,10 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Re
         let complete = sample
             .as_ref()
             .is_some_and(|s| s.disabled_windows.is_empty())
-            && collector.windows.iter().all(|id| {
-                before.usage.revision(id) == ledger.usage.revision(id)
-                    && before.failures.get(id) == ledger.failures.get(id)
-            });
+            && collector
+                .windows
+                .iter()
+                .all(|id| window_unchanged(&before, ledger, id));
         if sample.is_some_and(|s| s.apply(pool, ledger, at, &before).is_ok()) {
             if complete {
                 for id in &collector.windows {
@@ -382,8 +380,7 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Re
             for key in &collector.windows {
                 // Preserve any result committed while this poll was running.
                 // Worker reservations do not advance the observation revision.
-                if before.usage.revision(key) == ledger.usage.revision(key)
-                    && before.failures.get(key) == ledger.failures.get(key)
+                if window_unchanged(&before, ledger, key)
                     && ledger.failures.get(key).is_none_or(|f| f.at < at)
                 {
                     ledger.block_window(
@@ -458,8 +455,7 @@ pub(crate) fn dashboard(
     let mut accepted = false;
     change(state, |ledger| {
         ensure!(
-            before.usage.revision(id) == ledger.usage.revision(id)
-                && before.failures.get(id) == ledger.failures.get(id),
+            window_unchanged(before, ledger, id),
             "meter changed during refresh"
         );
         let at = now();
