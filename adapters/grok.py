@@ -517,7 +517,9 @@ def launch(approved, root, expected):
         known = run_record(root, key, agent_id)
         return dict(meta, state="already_submitted" if known else "uncertain", run_id=known)
     available = cloud()
-    require(available["state"] == "ok", "cloud_unavailable")
+    # Name a missing key, refusal or rate limit, so it is not retried as an outage.
+    reason = available["state"]
+    require(reason == "ok", "cloud_unavailable" if reason == "failed" else reason)
     require(approved["mission"]["model"] in available["models"], "model_unavailable")
     public_reference(approved["mission"])
     # Atomic creation decides which process may issue the only POST. A
