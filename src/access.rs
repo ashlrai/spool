@@ -85,8 +85,9 @@ impl Snapshot for Access {
 }
 
 // Record the last report's observation time before the scan. Failure leaves
-// that marker behind, so the same report cannot become fresh again. A newer
-// saved report still counts when clearing the marker was interrupted.
+// that marker behind, so the same report cannot become fresh again. An
+// unreadable report records the top of the range. A file written after that
+// marker still counts when clearing it was interrupted.
 fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option<String>)> {
     let path = Access::path(state, pool, host)?;
     fs::create_dir_all(path.parent().unwrap())?;
@@ -124,6 +125,16 @@ fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option
     Ok((row, cache_error))
 }
 
+// The unreadable sentinel is above every observation time. The replacement
+// is the cache file written after that marker.
+fn modified_after(file: &Path, marker: &Path) -> bool {
+    let stamped = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    matches!(
+        (stamped(file), stamped(marker)),
+        (Some(written), Some(marked)) if written > marked
+    )
+}
+
 pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Map<Value> {
     fleet::parallel(hosts, |host| {
         let cached = || Access::cached(state, pool, host);
@@ -145,9 +156,13 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                         .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
                     let row = cached()?;
                     ensure!(
-                        row.as_ref().is_some_and(|saved| {
-                            started.is_some_and(|prior| saved.observed_at > prior)
-                        }),
+                        match (&row, started) {
+                            (Some(saved), Some(prior)) if prior < u64::MAX => {
+                                saved.observed_at > prior
+                            }
+                            (Some(_), Some(_)) => modified_after(&path, &failed),
+                            _ => false,
+                        },
                         "sign-in check incomplete"
                     );
                     Ok(row)

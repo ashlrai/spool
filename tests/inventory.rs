@@ -1246,6 +1246,38 @@ fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
 }
 
 #[test]
+fn an_unreadable_sign_in_predecessor_keeps_only_its_replacement() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let marker = path.with_extension("failed");
+    let stamp = |file: &Path, secs: u64| {
+        File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    };
+    // The same bytes became readable again after the scan had already failed.
+    write(&path, sign_ins(p.now).to_string());
+    write(&marker, json!(u64::MAX).to_string());
+    stamp(&path, 1_700_000_000);
+    stamp(&marker, 1_700_000_010);
+    let same = &p.ok(&["access"])["machines"]["local"];
+    assert_eq!(same["scan_failed"], true);
+    assert_eq!(same["fresh"], false);
+    assert_eq!(same["providers"]["devin"]["state"], "signed_in");
+    // Removal of the marker was interrupted after the replacement was saved.
+    stamp(&path, 1_700_000_020);
+    let home = &p.ok(&["access"])["machines"]["local"];
+    assert!(marker.is_file());
+    assert_eq!(home["scan_failed"], false);
+    assert_eq!(home["fresh"], true);
+    assert_eq!(home["observed_at"], p.now);
+    assert_eq!(home["providers"]["devin"]["state"], "signed_in");
+}
+
+#[test]
 fn a_windows_program_suffix_does_not_hide_the_provider() {
     let mut p = Pool::new();
     for (program, provider) in [
