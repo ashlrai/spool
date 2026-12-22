@@ -744,6 +744,27 @@ fn duplicate_and_unfixed_executable_refusals_name_the_mission() {
 }
 
 #[test]
+fn a_missing_mission_file_is_named_and_restoring_it_recovers() {
+    let d = suite(&[(&["a"], 1), (&["b"], 1)], 2, 2);
+    let original = d.read("job-1.json");
+    fs::remove_file(d.root().join("job-1.json")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.root())
+        .arg("queue")
+        .args(SUITE)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    for expected in ["cannot find discovery mission", "job-1.json"] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    assert!(!d.root().join("checks").exists());
+    d.write("job-1.json", &original);
+    assert_eq!(d.run(SUITE)["counts"], json!({"queued":2}));
+}
+
+#[test]
 fn a_file_name_with_a_leading_dash_cannot_become_a_verifier_option() {
     let d = Example::new();
     d.write("-quota.py", &d.read(FIRST));

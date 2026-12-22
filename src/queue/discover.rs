@@ -244,7 +244,10 @@ impl Campaign {
         let mut targets = Vec::new();
         let mut seen = BTreeSet::new();
         for (index, path) in paths.iter().enumerate() {
-            let source = base.join(path).canonicalize()?;
+            let source = base.join(path);
+            let source = source
+                .canonicalize()
+                .with_context(|| format!("cannot find discovery mission {}", source.display()))?;
             ensure!(
                 seen.insert(source.clone()),
                 "duplicate discovery mission {}",
