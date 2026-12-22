@@ -79,4 +79,34 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
     // Totals still cover every job.
     assert_eq!(before[0].1["queue"]["units"], 40);
     assert_eq!(before[1].1["jobs"].as_array().unwrap().len(), 40);
+
+    // Only a list of jobs says how many notes each has. A pipe holds up whoever
+    // reads it, so without the list `status` would never end.
+    #[cfg(unix)]
+    {
+        let notes = factory.join(".spool/queue/jobs/job-00030/notes.json");
+        assert!(
+            Command::new("mkfifo")
+                .arg(notes)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut status = Command::new(SPOOL)
+            .arg("status")
+            .current_dir(&factory)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let ended = (0..3000).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            status.try_wait().unwrap()
+        });
+        let _ = status.kill();
+        status.wait().unwrap();
+        assert!(
+            ended.is_some_and(|code| code.success()),
+            "it read the notes"
+        );
+    }
 }

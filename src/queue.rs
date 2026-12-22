@@ -179,6 +179,12 @@ impl Entry {
         )
     }
 
+    /// The run and the ledger can know more than the receipt of such a job. Any
+    /// other is what its receipt says.
+    fn in_hand(&self, ledger: &Ledger) -> bool {
+        self.status == Status::Running || ledger.pending.contains_key(&self.run)
+    }
+
     fn set(&mut self, status: Status, reason: Option<&str>) {
         self.status = status;
         self.reason = reason.map(str::to_string);
@@ -512,7 +518,7 @@ impl Queue<'_> {
         }
         let pending = ledger.pending.get(&e.run);
         view["pending"] = json!(pending.is_some());
-        if e.status == Status::Running || pending.is_some() {
+        if e.in_hand(ledger) {
             let dir = run_dir(self.state, &e.run)?;
             let record = read::<Record>(&dir.join("record.json"))
                 .ok()
@@ -927,7 +933,11 @@ pub(crate) fn activity(
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
     for e in entries {
-        let row = q.view(&e, ledger, active)?;
+        let row = if include_jobs || e.in_hand(ledger) {
+            q.view(&e, ledger, active)?
+        } else {
+            json!({"status":e.status,"units":e.units})
+        };
         let status = row["status"].as_str().context("invalid receipt status")?;
         *all_counts.entry(status.into()).or_default() += 1;
         if e.identity.pool_sha256 == pool_hash {
