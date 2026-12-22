@@ -490,6 +490,30 @@ fn a_binding_cannot_be_reassigned_and_a_second_bridge_cannot_replay_a_claim() {
 }
 
 #[test]
+fn events_report_a_missing_network_state_file_clearly() {
+    let s = Workspace::new();
+    let scope = s.ok("bus status")["pool_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(&scope)
+            .join("state.json");
+    fs::remove_file(&state).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(s.0.path())
+        .args(["bus", "events"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("network state file is missing"), "{stderr}");
+}
+
+#[test]
 fn network_pages_are_contiguous_and_do_not_implicitly_acknowledge_mail() {
     let s = Workspace::new();
     s.message("activity");

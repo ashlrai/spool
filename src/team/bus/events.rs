@@ -235,6 +235,20 @@ pub(super) fn validate(events: &VecDeque<Event>, head: u64) -> bool {
         })
 }
 
+fn state_modified(path: &Path) -> Result<std::time::SystemTime> {
+    match path.metadata().and_then(|m| m.modified()) {
+        Ok(at) => Ok(at),
+        Err(error) => {
+            let message = if error.kind() == std::io::ErrorKind::NotFound {
+                "network state file is missing"
+            } else {
+                "network state file is unreadable"
+            };
+            Err(error).context(message)
+        }
+    }
+}
+
 pub(super) fn page(
     pool: &Pool,
     state: &Path,
@@ -244,13 +258,13 @@ pub(super) fn page(
 ) -> Result<Value> {
     let end = Instant::now() + Duration::from_secs(wait);
     let path = state::directory(state, pool, false)?.join("state.json");
-    let mut stamp = path.metadata()?.modified()?;
+    let mut stamp = state_modified(&path)?;
     let mut team = get(pool, state)?;
     while team.bus.head == after && Instant::now() < end {
         std::thread::sleep(
             Duration::from_millis(50).min(end.saturating_duration_since(Instant::now())),
         );
-        let updated = path.metadata()?.modified()?;
+        let updated = state_modified(&path)?;
         if updated != stamp || Instant::now() >= end {
             team = get(pool, state)?;
             stamp = updated;
