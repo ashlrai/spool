@@ -310,6 +310,27 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(self.once(code=2)[0]["event"], "refused")
         self.assertFalse(self.calls.exists())
 
+    def test_root_and_verify_files_cannot_escape_mission_directory(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "a b").write_text("PRIVATE")
+        nested = self.root / "nested"
+        nested.mkdir()
+        (nested / "a b").write_text("ok")
+        (nested / "link").symlink_to(outside)
+        spec = json.loads(self.mission.read_text())
+        self.mission = nested / "mission.json"
+        for patch_spec in (
+            dict(root="../outside", verify_files=[]),
+            dict(root=str(outside), verify_files=[]),
+            dict(root="link", verify_files=[]),
+            dict(root=".", verify_files=["../guard.py"]),
+            dict(root=".", verify_files=[str(self.guard)]),
+        ):
+            self.mission.write_text(json.dumps(dict(spec, **patch_spec)))
+            self.assertEqual(self.once(code=2)[0]["event"], "refused")
+        self.assertFalse(self.calls.exists())
+
     @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for queue integration")
     def test_real_queue_freezes_without_dispatch(self):
         self.controller = Path(os.environ["SPOOL_BIN"]).resolve(strict=True)

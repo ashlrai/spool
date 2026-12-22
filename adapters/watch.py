@@ -103,9 +103,12 @@ class Mission:
         spec = decode(self.path.read_bytes())
         root = self.path.parent / spec["root"]
         self.root = pins.roots[root] = root.resolve(strict=True)
+        require(self.root.is_relative_to(self.path.parent))
         checks = spec.get("verify_files", [])
         require(isinstance(checks, list))
         for check in checks:
+            target = (self.path.parent / check).resolve(strict=True)
+            require(target.is_relative_to(self.path.parent))
             pins.pin(self.path.parent / check, "verify_file")
         files = spec["files"]
         require(isinstance(files, list) and 1 <= len(files) <= 512)
