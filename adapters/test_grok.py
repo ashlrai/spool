@@ -439,6 +439,20 @@ print(commands[tuple(sys.argv[2:])])
         self.assertTrue(result["untrusted"])
         self.assertEqual(result["commit"], SHA)
 
+    def test_incomplete_public_reference_is_reported_as_unavailable(self):
+        _, launch, _ = self.params(PUBLIC)
+        public = dict(private=False, visibility="public", full_name="AshlrAI/Spool")
+        models = {"items": [{"id": MODEL}]}
+        for replies in [
+            [dict(public, full_name=None)],
+            [public, {}],
+        ]:
+            with patch("grok.exchange", side_effect=[models, *replies]) as network:
+                report = self.invoke(launch, 1)
+                self.assertEqual(report["state"], "public_reference_unavailable")
+                self.assertEqual(network.call_count, 1 + len(replies))
+        self.assertFalse(list(self.state.iterdir()))
+
     def test_private_moved_repository_and_unlisted_model_are_rejected(self):
         _, launch, _ = self.params(PUBLIC)
         public = dict(private=False, visibility="public", full_name="ashlrai/spool")
