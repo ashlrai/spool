@@ -321,6 +321,12 @@ class ChatTests(unittest.TestCase):
 
     def test_only_new_words_count_in_a_reply(self):
         fresh = chat.Email.fresh
+        for mark in ("-----Original Message-----", "-------- Original message --------"):
+            self.assertEqual(fresh(f"pause\r\n\r\n{mark}\r\nFrom: Other\r\n\r\nstop"), "pause")
+            box = chat.Email(EMAIL)
+            page = f"<p>pause</p><div>{mark}</div><p>stop</p>"
+            self.assertEqual(box.parse(self.html(box, page))["text"], "pause")
+        self.assertEqual(fresh("Resend the original message\nnow"), "Resend the original message\nnow")
         self.assertEqual(fresh("run 4h\n\nOn Mon, Dec 21, 2026 at 9:00 PM Spool\n<me@x> wrote:\n> stop"), "run 4h")
         self.assertEqual(fresh("pause\n--\nMe"), "pause")
         self.assertEqual(fresh("stop\r\n\r\nSent from my iPhone"), "stop")

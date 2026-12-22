@@ -560,7 +560,9 @@ class Email:
             # Mail apps wrap a long "On ... wrote:" onto a second line.
             intro = line.startswith("On ") and any(
                 part.rstrip().endswith("wrote:") for part in lines[n:n + 2])
-            if line.startswith((">", "Sent from my ")) or line.rstrip() == "--" or intro:
+            # Outlook and some phones copy the thread unmarked below this line.
+            copied = re.fullmatch(r"-{2,} ?original message ?-{2,}", line.strip().lower())
+            if line.startswith((">", "Sent from my ")) or line.rstrip() == "--" or intro or copied:
                 break
             kept.append(line)
         return "\n".join(kept).strip()
