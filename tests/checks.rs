@@ -211,3 +211,24 @@ fn a_shared_build_runs_once_and_sees_only_real_changes() {
     assert_eq!(fs::read_dir(&old).unwrap().count(), 0);
     assert!(memory.join("built/b/0/out/built").exists());
 }
+
+#[test]
+fn groups_can_be_picked_and_kept_to_one_system() {
+    let group = |id, on: &str| json!({"id":id,"run":["true"],"needs":["a"],"on":[on]});
+    let here = std::env::consts::OS;
+    let plan = json!([
+        group("one", here),
+        group("two", here),
+        group("other", "nowhere")
+    ]);
+    let repo = Repo::new(plan, &[("a", "")]);
+    let ran = |args: &[&str]| {
+        let (ok, out) = repo.check(&[args, &["--list"]].concat());
+        assert!(ok, "{out}");
+        let rows = out["run"].as_array().unwrap();
+        rows.iter().map(|r| r["id"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(ran(&[]), ["one", "two"]);
+    assert_eq!(ran(&["--only", "two"]), ["two"]);
+    assert_eq!(ran(&["--except", "two"]), ["one"]);
+}

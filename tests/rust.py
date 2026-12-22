@@ -14,9 +14,9 @@ import sys
 LIST = Path("target/tests.json")
 
 
-def build():
+def build(only):
     out = subprocess.run(
-        ["cargo", "test", "--locked", "--no-run", "--message-format", "json-render-diagnostics"],
+        ["cargo", "test", "--locked", "--no-run", *only, "--message-format", "json-render-diagnostics"],
         stdout=subprocess.PIPE)
     if out.returncode:
         return out.returncode
@@ -36,4 +36,4 @@ def run(name, args):
 
 if __name__ == "__main__":
     what, *rest = sys.argv[1:]
-    sys.exit(build() if what == "build" else run(rest[0], rest[1:]))
+    sys.exit(build(rest) if what == "build" else run(rest[0], rest[1:]))

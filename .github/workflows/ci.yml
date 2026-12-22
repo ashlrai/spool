@@ -8,19 +8,25 @@ permissions:
 concurrency:
   group: verify-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
 
-# Nothing runs twice on the same files. `spool check` remembers each check on
-# its own, and the jobs below remember themselves by everything they read.
+# `checks.json` lists every check, here and on your own computer. Spool runs
+# those a change needs, side by side, and remembers each pass. Packages are
+# built once, when there is something to release.
 jobs:
   check:
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-    timeout-minutes: 15
-    env:
-      CARGO_INCREMENTAL: '0'
+        include:
+          - {name: Linux, os: ubuntu-latest, groups: --except ui --except types --except bridge}
+          - {name: macOS, os: macos-latest, groups: --except ui --except types --except bridge}
+          - {name: Interface, os: ubuntu-latest, groups: --only ui --only types --only bridge}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,30 +36,38 @@ jobs:
           python-version: '3.13'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22.22.3'
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: rustup default stable
-      # Compiled dependencies, new only when the lock file is.
+          node-version: '22'
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      # Compiled dependencies, new only when a lock file is.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-            target
+            ~/.npm
             ${{ runner.temp }}/checks/built
-          key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          key: built-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}
       # What has passed so far, a few kilobytes, new with every commit.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/checks/passed
             ${{ runner.temp }}/checks/habits.json
-          key: passed-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}-${{ github.run_attempt }}
+          key: passed-${{ matrix.name }}-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: |
-            passed-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}-
-            passed-${{ runner.os }}-${{ runner.arch }}-
-      - run: cargo build --locked
-      - run: target/debug/spool check --memory "$RUNNER_TEMP/checks"
+            passed-${{ matrix.name }}-${{ github.sha }}-
+            passed-${{ matrix.name }}-
+      # Spool checks Spool. Its own build is kept until the checker changes.
+      - id: checker
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/spool
+          key: checker-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'src/checks.rs', 'src/spec.rs', 'src/store.rs', 'src/transport.rs') }}
+      - if: steps.checker.outputs.cache-hit != 'true'
+        run: cargo build --locked
+      - run: target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" ${{ matrix.groups }}
+        env:
+          SPOOL_TEST_CHROME: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '' }}
       # After a failure too, so the next try runs only what failed.
       - if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -61,108 +75,38 @@ jobs:
           path: |
             ${{ runner.temp }}/checks/passed
             ${{ runner.temp }}/checks/habits.json
-          key: passed-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}-${{ github.run_attempt }}
+          key: passed-${{ matrix.name }}-${{ github.sha }}-${{ github.run_attempt }}
 
   windows:
-    name: Windows CLI
+    name: Windows
     runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      CARGO_BUILD_JOBS: '2'
-      RUST_TEST_THREADS: '2'
-      # Keep the lint and runtime selections identical. Other integration
-      # suites still depend on Unix signals, shell programs or file modes.
-      WINDOWS_TARGETS: >-
-        --bin spool
-        --test analytics --test bus --test community --test declined
-        --test grants --test init_devin --test inventory --test lead
-        --test mcp --test models --test overview --test peer --test proposal --test repair
-        --test schema --test slack --test team_cases --test team_work
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Have these exact files passed here before?
         id: seen
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .passed
-          key: windows-cli-${{ hashFiles('.github/**', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'examples/**', 'release/**', 'skills/**', 'src/**', 'tests/**') }}
-          lookup-only: true
+          key: windows-${{ hashFiles('.github/**', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'examples/**', 'release/**', 'skills/**', 'src/**', 'tests/**') }}
       - if: steps.seen.outputs.cache-hit != 'true'
-        uses: ./.github/actions/windows
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
       - if: steps.seen.outputs.cache-hit != 'true'
+        run: rustup default stable
+      - if: steps.seen.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+          key: built-Windows-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - if: steps.seen.outputs.cache-hit != 'true'
+        run: python -B tests/windows.py
+      - if: steps.seen.outputs.cache-hit != 'true'
+        shell: bash
         run: echo yes > .passed
-      - if: steps.seen.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .passed
-          key: ${{ steps.seen.outputs.cache-primary-key }}
-
-  desktop:
-    name: Desktop / ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            arch: x64
-            bundle: deb
-            standalone: ../target/desktop-engine/release/spool
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            arch: arm64
-            bundle: deb
-            standalone: ../target/desktop-engine/release/spool
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            arch: arm64
-            bundle: app
-            standalone: ../target/desktop-engine/release/spool
-          - os: macos-26-intel
-            target: x86_64-apple-darwin
-            arch: x64
-            bundle: app
-            standalone: ../target/desktop-engine/release/spool
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            arch: x64
-            bundle: nsis
-            standalone: ../target/desktop-engine/release/spool.exe
-          - os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            arch: arm64
-            bundle: nsis
-            standalone: ../target/desktop-engine/release/spool.exe
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Have these exact files passed here before?
-        id: seen
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .passed
-          key: desktop-${{ matrix.target }}-${{ hashFiles('.github/**', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'examples/**', 'release/**', 'skills/**', 'src/**', 'tests/**', 'desktop/**') }}
-          lookup-only: true
-      - if: steps.seen.outputs.cache-hit != 'true'
-        uses: ./.github/actions/desktop
-        with:
-          target: ${{ matrix.target }}
-          arch: ${{ matrix.arch }}
-          bundle: ${{ matrix.bundle }}
-          standalone: ${{ matrix.standalone }}
-      - if: steps.seen.outputs.cache-hit != 'true'
-        run: echo yes > .passed
-      - if: steps.seen.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .passed
-          key: ${{ steps.seen.outputs.cache-primary-key }}

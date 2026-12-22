@@ -70,7 +70,7 @@
       "id": "installer",
       "each": "release/test_{name}.py",
       "run": ["python3", "-I", "-S", "-O", "-m", "unittest", "discover", "-s", "release", "-p", "test_{name}.py"],
-      "needs": ["LICENSE", "release/**", "adapters/**", "src/**", "tests/*.py", "Cargo.*", ".github/**", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
+      "needs": ["LICENSE", "release/**", "docs/releases.md", "adapters/**", "src/**", "tests/*.py", "Cargo.*", ".github/**", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
     },
     {
       "id": "bundle",
@@ -107,6 +107,40 @@
       "id": "examples",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "examples/discover"],
       "needs": ["examples/**", "adapters/**", "!adapters/test_*", "src/**"]
+    },
+    {
+      "id": "ui",
+      "each": "desktop/tests/{name}.spec.ts",
+      "run": ["sh", "-c", "cd desktop && npx playwright test tests/{name}.spec.ts --workers 3"],
+      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
+      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
+      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
+      "env": ["SPOOL_TEST_CHROME"],
+      "cores": 2
+    },
+    {
+      "id": "types",
+      "run": ["sh", "-c", "cd desktop && npx tsc --noEmit"],
+      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
+      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
+      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"]
+    },
+    {
+      "id": "bridge",
+      "run": ["sh", "-c", "cd desktop/src-tauri && cargo fmt --all -- --check && cargo clippy --locked --no-default-features --all-targets -- -D warnings && cargo test --locked --no-default-features --all-targets"],
+      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
+      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
+      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
+      "cores": 2
+    },
+    {
+      "id": "app",
+      "on": ["macos"],
+      "run": ["sh", "-c", "cd desktop/src-tauri && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets"],
+      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
+      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
+      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
+      "cores": 4
     }
   ]
 }

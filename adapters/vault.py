@@ -14,13 +14,14 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
+import socket
 import ssl
 import sys
 import threading
 
 CHUNK = 64 * 1024
-# These describe one connection, not the message (RFC 9110, 7.6.1). Without
-# Accept-Encoding the answer arrives as plain bytes, where a key can be seen.
+# These describe one connection, not the message (RFC 9110, 7.6.1). The answer
+# is asked for as plain bytes instead, where a key can be seen.
 HOP = {
     "accept-encoding", "connection", "content-length", "expect", "host", "keep-alive",
     "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer",
@@ -78,8 +79,8 @@ class Scrub:
 
 
 def unlock(keys, host, headers):
-    """The headers with every stand-in replaced, and the keys that were used."""
-    used, out = [], []
+    """The headers with every stand-in replaced, and the pairs that hold a key."""
+    used, pairs, out = [], [], []
 
     def swap(text):
         for k in keys:
@@ -98,13 +99,16 @@ def unlock(keys, host, headers):
                 pair = base64.b64decode(rest.strip(), validate=True).decode()
             except (binascii.Error, UnicodeDecodeError):
                 raise Refused(400, "the Authorization header is not valid") from None
-            value = f"{scheme} {base64.b64encode(swap(pair).encode()).decode()}"
+            pair = base64.b64encode(swap(pair).encode()).decode()
+            if used:
+                pairs.append({**used[-1], "secret": pair})
+            value = f"{scheme} {pair}"
         else:
             value = swap(value)
         out.append((name, value))
     if not used:
         raise Refused(401, "send the stand-in from the environment where the key belongs")
-    return out, used
+    return out, pairs
 
 
 class Door(BaseHTTPRequestHandler):
@@ -142,9 +146,17 @@ class Door(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Connection", "close")
+        if status == 401:
+            # Git asks without a password first, and sends it only after this.
+            self.send_header("WWW-Authenticate", 'Basic realm="Spool vault"')
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
+        # A client that is still sending would see a broken connection, not this.
+        self.connection.shutdown(socket.SHUT_WR)
+        self.connection.settimeout(2)
+        while self.rfile.read1(CHUNK):
+            pass
 
     def forward(self):
         self.started = False
@@ -163,7 +175,7 @@ class Door(BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             raise Refused(400, "unexpected Host header")
-        if self.headers.get("Upgrade"):
+        if "websocket" in self.headers.get("Upgrade", "").lower():
             raise Refused(501, "WebSockets are not supported")
         host, slash, rest = self.path[1:].partition("/")
         host = host.lower()
@@ -171,13 +183,14 @@ class Door(BaseHTTPRequestHandler):
             raise Refused(404, "start the path with a host that one of these keys may go to")
         drop = HOP | {n.strip().lower() for n in self.headers.get("Connection", "").split(",")}
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
-        headers, used = unlock(self.keys, host, kept)
+        headers, pairs = unlock(self.keys, host, kept)
+        # Some clients send letters outside ASCII as they are.
+        path = re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", slash + rest) or "/"
         chunked = "chunked" in self.headers.get("Transfer-Encoding", "").lower()
         length = self.headers.get("Content-Length")
         upstream = connect(host)
         try:
-            upstream.putrequest(
-                self.command, slash + rest or "/", skip_host=True, skip_accept_encoding=True)
+            upstream.putrequest(self.command, path, skip_host=True)
             upstream.putheader("Host", host)
             for name, value in headers:
                 upstream.putheader(name, value)
@@ -190,12 +203,13 @@ class Door(BaseHTTPRequestHandler):
                 upstream.send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
             if chunked:
                 upstream.send(b"0\r\n\r\n")
-            self.back(upstream.getresponse(), host, used)
+            # A service may quote any key it knows, not only the one it was sent.
+            self.back(upstream.getresponse(), host, [*self.keys, *pairs])
         finally:
             upstream.close()
 
-    def back(self, answer, host, used):
-        clean = lambda text: Scrub(used).feed(text.encode("latin-1", "replace"), True).decode("latin-1")
+    def back(self, answer, host, secret):
+        clean = lambda text: Scrub(secret).feed(text.encode("latin-1", "replace"), True).decode("latin-1")
         empty = self.command == "HEAD" or answer.status in (204, 304)
         stream = not empty and self.request_version != "HTTP/1.0"
         self.started = True
@@ -203,10 +217,11 @@ class Door(BaseHTTPRequestHandler):
         for name, value in answer.getheaders():
             if name.lower() in HOP:
                 continue
-            if name.lower() == "location":
-                # Stay on this path while the service only moves the page.
+            if name.lower() in ("link", "location"):
+                # Stay on this path while the service moves or continues a page.
                 here = f"http://127.0.0.1:{self.server.server_address[1]}/{host}"
-                value = re.sub(rf"^https?://{re.escape(host)}(?=/|$)", here, value, flags=re.I)
+                there = rf"(^|<)(?:(?:https?:)?//{re.escape(host)}(?=[/?#>]|$)|(?=/(?!/)))"
+                value = re.sub(there, rf"\g<1>{here}", value, flags=re.I)
             self.send_header(name, clean(value))
         if stream:
             self.send_header("Transfer-Encoding", "chunked")
@@ -217,9 +232,11 @@ class Door(BaseHTTPRequestHandler):
         self.end_headers()
         if empty:
             return
-        scrub = Scrub(used)
+        scrub = Scrub(secret)
         while True:
             data = answer.read1(CHUNK)
+            if not data and answer.length:
+                raise http.client.IncompleteRead(b"")
             out = scrub.feed(data, not data)
             if out:
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(out), out) if stream else out)
@@ -236,6 +253,8 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     # Someone else on this computer must not be able to take the port over.
     allow_reuse_address = False
+    # Agents ask many things at once. The usual five in line turns some away.
+    request_queue_size = 512
 
     def handle_error(self, *_):
         pass

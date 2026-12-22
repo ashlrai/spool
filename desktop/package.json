@@ -15,8 +15,8 @@
     "desktop": "tauri dev",
     "package": "tauri build",
     "test": "playwright test",
-    "preview": "vite preview --host 127.0.0.1 --port 1421 --strictPort",
-    "pretest": "cargo build --manifest-path src-tauri/Cargo.toml --locked --example desktop_test"
+    "pretest": "npm run prepare:engine -- --debug && vite build && npm run prepare:bridge",
+    "prepare:bridge": "cargo build --manifest-path src-tauri/Cargo.toml --locked --no-default-features --example desktop_test"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",

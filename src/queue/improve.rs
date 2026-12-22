@@ -488,7 +488,15 @@ impl Tree {
     fn failing(&self, commit: &str) -> Result<Vec<String>> {
         let memory = checks::home(&self.dir)?;
         let jobs = checks::jobs();
-        let out = checks::run_all(&self.dir, Some(commit), None, &memory, jobs, (false, false))?;
+        let out = checks::run_all(
+            &self.dir,
+            Some(commit),
+            None,
+            &memory,
+            jobs,
+            (false, false),
+            (&[], &[]),
+        )?;
         let rows = out["failed"].as_array().context("missing result")?;
         Ok(rows
             .iter()

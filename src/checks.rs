@@ -38,6 +38,12 @@ pub struct Options {
     /// Run everything again, whatever is remembered.
     #[arg(long)]
     all: bool,
+    /// Only these groups.
+    #[arg(long, value_name = "GROUP", conflicts_with = "except")]
+    only: Vec<String>,
+    /// Every group but these.
+    #[arg(long, value_name = "GROUP")]
+    except: Vec<String>,
     /// Processor cores to use. The default is whatever other work leaves free.
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
     jobs: Option<u16>,
@@ -72,6 +78,10 @@ struct Group {
     /// Files the check can use. `*` matches inside a folder, `**` through
     /// folders, and a leading `!` leaves files out again.
     needs: Vec<String>,
+    /// Systems the group is for: `linux`, `macos` or `windows`. The default is
+    /// all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    on: Vec<String>,
     /// A build the whole group shares. It runs once, before the checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first: Vec<String>,
@@ -657,6 +667,7 @@ pub(crate) fn run_all(
     memory: &Path,
     jobs: usize,
     (again, list): (bool, bool),
+    (only, except): (&[String], &[String]),
 ) -> Result<Value> {
     let start = Instant::now();
     let jobs = jobs.max(1);
@@ -671,7 +682,7 @@ pub(crate) fn run_all(
     let tree = source.tree(commit)?;
     let files = source.files(&tree)?;
     let own;
-    let plan = Plan::parse(match plan {
+    let mut plan = Plan::parse(match plan {
         Some(plan) => plan,
         None => {
             let id = &files
@@ -682,6 +693,14 @@ pub(crate) fn run_all(
             &own[id]
         }
     })?;
+    for id in only.iter().chain(except) {
+        ensure!(plan.groups.iter().any(|g| g.id == *id), "no group {id}");
+    }
+    plan.groups.retain(|g| {
+        (g.on.is_empty() || g.on.iter().any(|os| os == std::env::consts::OS))
+            && (only.is_empty() || only.contains(&g.id))
+            && !except.contains(&g.id)
+    });
     let mut tools = vec![];
     for tool in &plan.tools {
         let out = transport::invoke(tool, &source.repo, &[], 30_000, 1 << 16, &[])?;
@@ -999,6 +1018,7 @@ pub fn run(opts: Options) -> Result<Value> {
         &memory,
         jobs,
         (opts.all, opts.list),
+        (&opts.only, &opts.except),
     )?;
     if out["status"] == "failed" {
         println!("{}", serde_json::to_string_pretty(&out)?);

@@ -4,6 +4,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import threading
@@ -35,10 +36,18 @@ class Service(BaseHTTPRequestHandler):
                     self.server.heard.wait(5)
             self.wfile.write(b"0\r\n\r\n")
             return
-        if self.path == "/moved":
+        if self.path == "/short":
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"half")
+            self.close_connection = True
+            return
+        if self.path in ("/moved", "/renamed"):
             self.send_response(302)
             host = self.headers["Host"]
-            self.send_header("Location", f"http://{host}/next?k={SECRET}")
+            self.send_header("Location", "/next" if self.path == "/renamed" else f"http://{host}/next?k={SECRET}")
+            self.send_header("Link", f'<http://{host}/x?page=2>; rel="next", </x?page=9>; rel="last", <//cdn.dev/a>')
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -62,9 +71,13 @@ class Service(BaseHTTPRequestHandler):
     do_GET = do_POST = do_HEAD = answer
 
 
+class Busy(ThreadingHTTPServer):
+    request_queue_size = 512
+
+
 class VaultTests(unittest.TestCase):
     def setUp(self):
-        self.service = ThreadingHTTPServer(("127.0.0.1", 0), Service)
+        self.service = Busy(("127.0.0.1", 0), Service)
         self.service.heard = threading.Event()
         self.host = f"127.0.0.1:{self.service.server_port}"
         other = {"name": "OTHER", "secret": "other-secret", "ticket": "spool-other", "hosts": ["api.other.dev"]}
@@ -92,6 +105,17 @@ class VaultTests(unittest.TestCase):
         # A body is stored and shown by services, so a key never goes there.
         self.assertEqual(json.loads(text)["body"], f"text {TICKET}")
         self.assertEqual(json.loads(text)["path"], "/v1/x?q=1")
+        # In a compressed answer a key could not be seen.
+        self.assertEqual(self.service.seen["accept-encoding"], "identity")
+
+    def test_an_answer_that_quotes_a_key_in_another_way_is_clean_too(self):
+        # Some services store the keys of others and show them.
+        reply = self.ask(method="POST", body="other-secret", Authorization=TICKET)
+        self.assertEqual(json.loads(reply.read())["body"], "[OTHER]")
+        pair = lambda key: base64.b64encode(f"git:{key}".encode()).decode()
+        reply = self.ask(Authorization=f"Basic {pair(TICKET)}")
+        self.assertEqual(reply.headers["X-Echo"], "Basic [KEY]")
+        self.assertNotIn(pair(SECRET), reply.read().decode())
 
     def test_other_headers_and_name_and_password_pairs_work_too(self):
         self.ask(x_api_key=TICKET).read()
@@ -116,6 +140,53 @@ class VaultTests(unittest.TestCase):
     def test_a_moved_page_stays_behind_the_door(self):
         moved = self.ask(f"/{self.host}/moved", Authorization=TICKET).headers["Location"]
         self.assertEqual(moved, f"http://127.0.0.1:{self.door.server_port}/{self.host}/next?k=[KEY]")
+
+    def test_a_renamed_page_and_the_next_page_stay_behind_the_door_too(self):
+        reply = self.ask(f"/{self.host}/renamed", Authorization=TICKET)
+        here = f"http://127.0.0.1:{self.door.server_port}/{self.host}"
+        self.assertEqual(reply.headers["Location"], f"{here}/next")
+        self.assertEqual(
+            reply.headers["Link"], f'<{here}/x?page=2>; rel="next", <{here}/x?page=9>; rel="last", <//cdn.dev/a>')
+
+    def test_an_answer_that_was_cut_short_does_not_look_whole(self):
+        reply = self.ask(f"/{self.host}/short", Authorization=TICKET)
+        with self.assertRaises(http.client.IncompleteRead):
+            reply.read()
+
+    def test_programs_that_offer_http_2_or_plain_letters_are_served(self):
+        # Java offers to change to HTTP/2, and an offer may be ignored.
+        reply = self.ask(Upgrade="h2c", Connection="Upgrade, HTTP2-Settings", HTTP2_Settings="AA", Authorization=TICKET)
+        self.assertEqual(reply.status, 200)
+        self.assertNotIn("http2-settings", self.service.seen)
+        # curl sends the letters of an address as they were typed.
+        with socket.create_connection(("127.0.0.1", self.door.server_port), 10) as conn:
+            head = f"GET /{self.host}/caf\u00e9 HTTP/1.1\r\nHost: 127.0.0.1:{self.door.server_port}\r\nX-Key: {TICKET}\r\n\r\n"
+            conn.sendall(head.encode())
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual(json.loads(reply.read())["path"], "/caf%C3%A9")
+
+    def test_many_requests_at_once_are_all_answered(self):
+        seen = []
+
+        def one():
+            try:
+                seen.append(self.ask(Authorization=TICKET).status)
+            except OSError as error:
+                seen.append(error)
+
+        threads = [threading.Thread(target=one) for _ in range(100)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(seen, [200] * 100)
+
+    def test_a_refusal_is_heard_and_git_learns_to_send_its_password(self):
+        reply = self.ask(method="POST", body=b"x" * 5_000_000, Authorization="wrong")
+        self.assertEqual((reply.status, b"stand-in" in reply.read()), (401, True))
+        # Git first asks without one, and sends it only when told how.
+        self.assertTrue(reply.headers["WWW-Authenticate"].startswith("Basic "))
 
     def test_everything_else_is_refused(self):
         cases = [

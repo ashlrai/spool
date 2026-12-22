@@ -121,13 +121,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("id-token: write", config.split("\n  draft:", 1)[1])
         for action in re.findall(r"uses: (\S+)", config):
             self.assertRegex(action, r"^actions/[\w-]+@[0-9a-f]{40}$")
-        for path in (release.ROOT / ".github/actions").glob("*/action.yml"):
-            for action in re.findall(r"uses: (\S+)", path.read_text(encoding="utf-8")):
-                self.assertRegex(action, r"^actions/[\w-]+(/\w+)?@[0-9a-f]{40}$")
         for target in release.PLATFORMS:
             self.assertIn(f"target: {target}", config)
 
-    def test_native_jobs_match_the_updater_and_identical_six_target_matrices(self):
+    def test_native_jobs_match_the_updater_and_the_six_target_matrix(self):
         runners = {
             "ubuntu-24.04": ("x86_64-unknown-linux-gnu", "x64", "deb"),
             "ubuntu-24.04-arm": ("aarch64-unknown-linux-gnu", "arm64", "deb"),
@@ -136,33 +133,30 @@ class ReleaseTests(unittest.TestCase):
             "windows-latest": ("x86_64-pc-windows-msvc", "x64", "nsis"),
             "windows-11-arm": ("aarch64-pc-windows-msvc", "arm64", "nsis"),
         }
-        expected = {"check (ubuntu-latest)", "check (macos-latest)", "Windows CLI"}
-        self.assertEqual(release.REQUIRED_CI, expected | {f"Desktop / {name}" for name in runners})
         self.assertEqual(set(release.PLATFORMS), set(updater.DESKTOP))
         self.assertEqual(set(release.PLATFORMS), {row[0] for row in runners.values()})
-        for workflow in ("ci", "release"):
-            text = (release.ROOT / f".github/workflows/{workflow}.yml").read_text(encoding="utf-8")
-            rows = re.findall(r"- os: (\S+)\s+target: (\S+)\s+arch: (\S+)\s+bundle: (\S+)"
-                              r"\s+standalone: (\S+)", text)
-            self.assertEqual(len(rows), 6)
-            self.assertEqual({os: tuple(row[:-1]) for os, *row in rows}, runners)
-            for _, target, _, kind, engine in rows:
-                exe = ".exe" if kind == "nsis" else ""
-                self.assertEqual(engine, "../target/desktop-engine/release/spool" + exe)
-                self.assertEqual(release.PLATFORMS[target], (kind, updater.DESKTOP[target]))
-                self.assertEqual(release.names(TAG, target), tuple(
-                    updater.names(role, target, TAG)[0] for role in ("cli", "desktop")))
-            if workflow == "ci":
-                self.assertIn("name: Desktop / ${{ matrix.os }}", text)
-                self.assertIn("uses: ./.github/actions/desktop", text)
-                for name in ("target", "bundle", "standalone"):
-                    self.assertIn(f"{name}: ${{{{ matrix.{name} }}}}", text)
-                steps = (release.ROOT / ".github/actions/desktop/action.yml").read_text(encoding="utf-8")
-                self.assertIn("../tests/desktop_launch.py ${{ inputs.bundle }} --hosted-runner", steps)
-                self.assertIn("--target ${{ inputs.target }} --standalone ${{ inputs.standalone }}", steps)
-            else:
-                self.assertIn("working-directory: target/release-checkout/desktop", text)
-                self.assertIn("release/spool_release.py stage ${{ matrix.target }}", text)
+        text = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        rows = re.findall(r"- os: (\S+)\s+target: (\S+)\s+arch: (\S+)\s+bundle: (\S+)"
+                          r"\s+standalone: (\S+)", text)
+        self.assertEqual(len(rows), 6)
+        self.assertEqual({os: tuple(row[:-1]) for os, *row in rows}, runners)
+        for _, target, _, kind, engine in rows:
+            exe = ".exe" if kind == "nsis" else ""
+            self.assertEqual(engine, "../target/desktop-engine/release/spool" + exe)
+            self.assertEqual(release.PLATFORMS[target], (kind, updater.DESKTOP[target]))
+            self.assertEqual(release.names(TAG, target), tuple(
+                updater.names(role, target, TAG)[0] for role in ("cli", "desktop")))
+        self.assertIn("working-directory: target/release-checkout/desktop", text)
+        self.assertIn("release/spool_release.py stage ${{ matrix.target }}", text)
+        # Every package has to open on a clean computer before it is published.
+        self.assertIn("../tests/desktop_launch.py ${{ matrix.bundle }} --hosted-runner", text)
+
+    def test_the_gate_waits_for_every_job_that_checks_a_change(self):
+        text = (release.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        names = re.findall(r"- \{name: (\w+),", text) + re.findall(r"^    name: (\w+)$", text, re.M)
+        self.assertEqual(release.REQUIRED_CI, set(names))
+        for action in re.findall(r"uses: (\S+)", text):
+            self.assertRegex(action, r"^actions/[\w-]+(/\w+)?@[0-9a-f]{40}$")
 
     def test_stage_selects_only_builds_under_the_extracted_checkout(self):
         target = self.root / "target"

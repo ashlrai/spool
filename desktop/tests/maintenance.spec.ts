@@ -1,4 +1,5 @@
-import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import { type Locator, type Page } from '@playwright/test'
+import { test as base, expect } from './app'
 import type { Maintenance, News, Operation, Snapshot, Workspace } from '../src/types'
 import type { ComputeSample } from '../src/Compute'
 
@@ -120,7 +121,7 @@ const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
     page.on('pageerror',err=>violations.push(err.message))
     await page.route(/^https?:\/\//,route=>{
       const origin=new URL(route.request().url()).origin
-      if(origin===new URL(baseURL!).origin)return route.continue()
+      if(origin===new URL(baseURL!).origin)return route.fallback()
       violations.push(origin)
       return route.abort()
     })

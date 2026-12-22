@@ -37,7 +37,7 @@ pub struct Add {
     /// Commit with this address.
     #[arg(long)]
     email: Option<String>,
-    /// Reach Git with this SSH key only.
+    /// Reach Git with this SSH key.
     #[arg(long)]
     ssh_key: Option<PathBuf>,
 }
@@ -75,29 +75,41 @@ const TOOLS: &[(&str, &str)] = &[
     ("DOCKER_CONFIG", "docker"),
     ("GH_CONFIG_DIR", "gh"),
     ("GLAB_CONFIG_DIR", "glab"),
+    // Not every Google library follows CLOUDSDK_CONFIG to this file.
+    (
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "gcloud/application_default_credentials.json",
+    ),
     ("KUBECONFIG", "kube/config"),
     ("NPM_CONFIG_USERCONFIG", "npm/npmrc"),
 ];
 
+/// Variables a tool takes a sign-in from, ahead of the account's own.
+pub(crate) fn signs_in(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    [
+        "AWS_",
+        "AZURE_",
+        "CLOUDSDK_",
+        "GH_",
+        "GITHUB_",
+        "GITLAB_",
+        "GOOGLE_",
+        "SUPABASE_",
+        "VERCEL_",
+    ]
+    .iter()
+    .any(|start| name.starts_with(start))
+        // npm reads its variables in any case, and `npm run` sets them.
+        || TOOLS.iter().any(|(variable, _)| name == *variable)
+        || name.starts_with("NPM_CONFIG_") && name.contains("_AUTH")
+        // DOCKER_HOST stays. It says where docker runs, not who asks.
+        || ["DOCKER_AUTH_CONFIG", "DOCKER_CONTEXT"].contains(&name.as_str())
+}
+
 /// Variables that would quietly sign a tool in as somebody else.
 fn ambient(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    vault::secretive(&name)
-        || [
-            "AWS_",
-            "AZURE_",
-            "CLOUDSDK_",
-            "DOCKER_",
-            "GH_",
-            "GITHUB_",
-            "GITLAB_",
-            "GOOGLE_",
-            "SUPABASE_",
-            "VERCEL_",
-        ]
-        .iter()
-        .any(|start| name.starts_with(start))
-        || name == "KUBECONFIG"
+    vault::secretive(name) || signs_in(name)
 }
 
 /// The host and owner in a Git address, such as github.com and ashlrai.
@@ -154,20 +166,47 @@ fn edit<T>(change: impl FnOnce(&mut Accounts, &Path) -> Result<T>) -> Result<T> 
     Ok(done)
 }
 
-/// The owner of this repository's origin, if there is one.
-fn here() -> Option<(String, String)> {
-    at(&std::env::current_dir().ok()?)
+fn here() -> Result<Option<(String, String)>> {
+    at(&std::env::current_dir()?)
 }
-fn at(dir: &Path) -> Option<(String, String)> {
-    let command = transport::project_command(dir, &["remote", "get-url", "origin"]).ok()?;
-    let out = transport::run(command, &[], 10_000, 1 << 14).ok()?;
-    owner(std::str::from_utf8(&out.stdout).ok()?)
+
+/// The owner of this repository's origin, or of its only remote.
+fn at(dir: &Path) -> Result<Option<(String, String)>> {
+    let git = |args: &[&str]| {
+        let out = transport::project_command(dir, args)
+            .and_then(|command| transport::run(command, &[], 10_000, 1 << 14));
+        let out = out.ok().filter(|o| o.success)?;
+        String::from_utf8(out.stdout).ok()
+    };
+    let Some(remotes) = git(&["remote"]) else {
+        // Git may refuse a folder of another user, or a damaged one.
+        ensure!(
+            !dir.ancestors().any(|d| d.join(".git").exists()),
+            "Git cannot read this repository, so it is not clear whose it is. Try: git remote"
+        );
+        return Ok(None);
+    };
+    let remotes: Vec<&str> = remotes.lines().collect();
+    let name = match remotes.as_slice() {
+        [] => return Ok(None),
+        [only] => only,
+        many => {
+            ensure!(
+                many.contains(&"origin"),
+                "this repository has several Git remotes and none is called origin, so it is not clear whose it is"
+            );
+            "origin"
+        }
+    };
+    let url = git(&["remote", "get-url", name]);
+    Ok(owner(
+        &url.context("cannot read this repository's Git remote")?,
+    ))
 }
 
 /// Whether an account was added for the owner of this repository.
 pub(crate) fn covers(dir: &Path) -> bool {
-    let owner = at(dir);
-    load().is_ok_and(|a| choose(&a, None, owner.as_ref()).is_ok())
+    load().is_ok_and(|a| at(dir).is_ok_and(|owner| choose(&a, None, owner.as_ref()).is_ok()))
 }
 
 /// The account to use. Anything unclear is refused, never guessed.
@@ -220,7 +259,7 @@ fn choose<'a>(
 
 pub fn act(options: As) -> Result<Value> {
     let accounts = load()?;
-    let repo = here();
+    let repo = here()?;
     let name = choose(&accounts, options.name.as_deref(), repo.as_ref())?;
     let account = &accounts.accounts[name];
     let Some(program) = options.command.first() else {
@@ -241,6 +280,7 @@ pub fn act(options: As) -> Result<Value> {
         let dir = if path
             .file_name()
             .is_some_and(|n| n != "config" && n != "credentials" && n != "npmrc")
+            && path.extension().is_none()
         {
             &path
         } else {
@@ -249,27 +289,52 @@ pub fn act(options: As) -> Result<Value> {
         fs::create_dir_all(dir)?;
         command.env(variable, path);
     }
+    // While its configuration names no sign-in, docker uses the one of the whole
+    // computer. This entry keeps it here. Docker Desktop puts compose in HOME.
+    let docker = base.join("docker/config.json");
+    if !docker.exists() {
+        let plugins = std::env::home_dir().map(|h| h.join(".docker/cli-plugins"));
+        save(
+            &docker,
+            &json!({"auths": {"spool.invalid": {}}, "cliPluginsExtraDirs": plugins.as_slice()}),
+        )?;
+    }
     // Git asks this account's gh for a password, not the computer's keychain.
+    // Before it is signed in, gh answers for whoever signed in last elsewhere,
+    // so ask who that is first. `gh auth login` knows its own by the first word.
     let mut git = vec![
         ("credential.helper", String::new()),
         (
             "credential.https://github.com.helper",
-            "!gh auth git-credential".to_owned(),
+            "!gh config get -h github.com user >/dev/null 2>&1 || \
+             test -n \"$GH_TOKEN$GITHUB_TOKEN\" && gh auth git-credential"
+                .to_owned(),
         ),
     ];
     if let Some(email) = &account.email {
         git.push(("user.email", email.clone()));
+        // These come before the setting.
+        command.env_remove("GIT_AUTHOR_EMAIL");
+        command.env_remove("GIT_COMMITTER_EMAIL");
     }
+    // An editor's terminal answers here with the editor's own GitHub sign-in.
+    command.env("GIT_ASKPASS", "");
+    command.env_remove("GIT_CONFIG_PARAMETERS");
     command.env("GIT_CONFIG_COUNT", git.len().to_string());
     for (i, (key, value)) in git.iter().enumerate() {
         command.env(format!("GIT_CONFIG_KEY_{i}"), key);
         command.env(format!("GIT_CONFIG_VALUE_{i}"), value);
     }
     if let Some(key) = &account.ssh_key {
+        // Without it ssh would go on and offer another key.
+        ensure!(key.is_file(), "cannot find {}", key.display());
         let key = key.to_str().context("expected a UTF-8 path")?;
+        // An open connection to share was made with another key.
         command.env(
             "GIT_SSH_COMMAND",
-            format!("ssh -o IdentitiesOnly=yes -o IdentityAgent=none -i '{key}'"),
+            format!(
+                "ssh -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none -i '{key}'"
+            ),
         );
     }
     command.env("SPOOL_ACCOUNT", name);
@@ -306,18 +371,25 @@ pub fn run(action: Action) -> Result<Value> {
                     .is_none_or(|k| k.to_str().is_some_and(|k| !k.contains('\''))),
                 "move the SSH key to a path without quotes"
             );
-            let account = Account {
-                owners,
-                email: add.email,
-                ssh_key,
-            };
-            let shown = json!({"account": add.name, "owners": account.owners, "email": account.email,
-                "next": format!("sign in with: spool as {} -- gh auth login", add.name)});
             edit(|all, _| {
+                // Their folders would be one and the same on most Macs.
+                let same = |n: &&String| **n != add.name && n.eq_ignore_ascii_case(&add.name);
+                if let Some(other) = all.accounts.keys().find(same) {
+                    bail!("there is an account called {other} already");
+                }
+                // A change of owner must not quietly bring back another address.
+                let old = all.accounts.remove(&add.name);
+                let (email, key) = old.map(|a| (a.email, a.ssh_key)).unwrap_or_default();
+                let account = Account {
+                    owners,
+                    email: add.email.or(email),
+                    ssh_key: ssh_key.or(key),
+                };
+                let shown = json!({"account": add.name, "owners": account.owners, "email": account.email,
+                    "next": format!("sign in with: spool as {} -- gh auth login", add.name)});
                 all.accounts.insert(add.name, account);
-                Ok(())
-            })?;
-            Ok(shown)
+                Ok(shown)
+            })
         }
         Action::List => {
             let all = load()?;
@@ -421,10 +493,21 @@ mod tests {
             "OPENAI_API_KEY",
             "KUBECONFIG",
             "DB_PASSWORD",
+            "npm_config_userconfig",
+            "npm_config_//registry.npmjs.org/:_authToken",
         ] {
             assert!(ambient(name), "{name}");
         }
-        for name in ["PATH", "HOME", "LANG", "TERM", "SSH_AUTH_SOCK", "EDITOR"] {
+        for name in [
+            "PATH",
+            "HOME",
+            "LANG",
+            "TERM",
+            "SSH_AUTH_SOCK",
+            "EDITOR",
+            "DOCKER_HOST",
+            "npm_config_registry",
+        ] {
             assert!(!ambient(name), "{name}");
         }
     }

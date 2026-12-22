@@ -1,14 +1,21 @@
 """Exercise the public filter as a pipe with synthetic provider data only."""
 
+import contextlib
 from datetime import datetime, timezone
+import io
 import json
 from pathlib import Path
 import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import together
 import unittest
+from unittest.mock import patch
+
+import usage
 
 FILTER = Path(__file__).with_name("usage.py")
 RESET = int(time.time()) + 7200
@@ -20,6 +27,10 @@ CODEX_INVENTORY = ("codex", "--inventory", "--limit-id", "codex")
 GOOGLE = ("antigravity", "--map", "bucket=short")
 AGY = ("agy", "--group", "Gemini Models", "--map", "5h=short")
 INVENTORY = ("agy", "--inventory")
+# usage.py prints this and exits when main() raises. Kept here so a direct call
+# still produces the same stderr the process would.
+OBSERVATION = "No observation. Check the snapshot, mappings and reset times with --help."
+_DIRECT = threading.Lock()
 
 
 def agy():
@@ -54,13 +65,36 @@ class UsageTests(unittest.TestCase):
         self.env = {}
 
     def invoke(self, data, *args):
-        return subprocess.run(
-            [sys.executable, "-I", "-B", "-S", FILTER, *args],
-            input=data if isinstance(data, bytes) else json.dumps(data).encode(),
-            env=self.env,
-            capture_output=True,
-            timeout=5,
-        )
+        raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+        # A fetch arms a deadline and launches a CLI, so it has to be a process.
+        if "--fetch" in args:
+            return subprocess.run(
+                [sys.executable, "-I", "-B", "-S", FILTER, *args],
+                input=raw,
+                env=self.env,
+                capture_output=True,
+                timeout=5,
+            )
+        out = io.BytesIO()
+        err = io.StringIO()
+        stdout = io.TextIOWrapper(out, encoding="utf-8", write_through=True)
+        code = 0
+        with _DIRECT:
+            with (
+                patch.object(sys, "argv", [str(FILTER), *args]),
+                patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")),
+                contextlib.redirect_stdout(stdout),
+                contextlib.redirect_stderr(err),
+            ):
+                try:
+                    usage.main()
+                except Exception:
+                    print(OBSERVATION, file=sys.stderr)
+                    code = 1
+            stdout.flush()
+            payload, message = out.getvalue(), err.getvalue().encode()
+        stdout.detach()
+        return subprocess.CompletedProcess([str(FILTER), *args], code, payload, message)
 
     def check(self, data, *args, **bps):
         before = int(time.time())
@@ -715,6 +749,10 @@ print(json.dumps(%r))
             b" " * (2 * 1024 * 1024) + json.dumps(data).encode(),
         ):
             self.reject(bad, *CLAUDE)
+
+
+def load_tests(loader, tests, pattern):
+    return together.suite(tests)
 
 
 if __name__ == "__main__":

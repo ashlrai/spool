@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
+import { type Page } from '@playwright/test'
+import { expect, test } from './app'
 import type { Factory, Operation } from '../src/types'
 
 // Stop at the typed bridge. Folder pickers and all account operations belong

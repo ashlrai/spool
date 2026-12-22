@@ -1,7 +1,6 @@
 //! Only the engine supplies a destination and body. A review permits
 //! one matching native confirmation in the current workspace.
 use super::*;
-use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use sha2::{Digest, Sha256};
 
 #[cfg(test)]
@@ -177,14 +176,7 @@ pub(in crate::bridge) fn review(
 }
 
 fn prompt(detail: &str) -> bool {
-    const SEND: &str = "Send to Slack";
-    let choice = MessageDialog::new()
-        .set_title("Send this message to Slack?")
-        .set_description(detail)
-        .set_level(MessageLevel::Warning)
-        .set_buttons(MessageButtons::OkCancelCustom(SEND.into(), "Cancel".into()))
-        .show();
-    choice == MessageDialogResult::Custom(SEND.into())
+    dialog::confirm("Send this message to Slack?", detail, "Send to Slack")
 }
 
 pub(in crate::bridge) fn confirm(

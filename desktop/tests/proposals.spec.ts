@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { expect, test, type Page } from '@playwright/test'
+import { type Page } from '@playwright/test'
+import { expect, test } from './app'
 import type { Operation, Snapshot } from '../src/types'
 import type { TeamReport } from '../src/Team'
 import type { Packet, Review, Row } from '../src/ProposalReview'

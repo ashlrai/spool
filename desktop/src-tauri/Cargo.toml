@@ -11,18 +11,30 @@ publish = false
 [[bin]]
 name = "spool-desktop"
 path = "src/main.rs"
+required-features = ["window"]
+
+# Without it, the bridge builds alone in seconds on any system. The interface
+# tests use it that way.
+[features]
+default = ["window"]
+window = ["dep:rfd", "dep:tauri", "dep:tauri-build"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
 anyhow = "1"
-rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-controls-v6"] }
+rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-controls-v6"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = [], optional = true }
 tempfile = "3"
+
+# A change should be tried in seconds. For a debugger, set
+# CARGO_PROFILE_DEV_DEBUG=2.
+[profile.dev]
+debug = false
 
 [profile.release]
 codegen-units = 1

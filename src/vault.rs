@@ -4,7 +4,7 @@
 //! The list beside it holds names and the hosts each key may go to, never a
 //! value. `run` gives a program stand-ins, and a small local proxy
 //! (adapters/vault.py) swaps each one for its key on the way to those hosts.
-use crate::{spec::*, store::*, transport};
+use crate::{accounts, spec::*, store::*, transport};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -112,7 +112,6 @@ const KNOWN: &[(&str, &str, Base)] = &[
     ("SLACK_BOT_TOKEN", "slack.com", None),
     ("STRIPE_SECRET_KEY", "api.stripe.com", None),
     ("SUPABASE_ACCESS_TOKEN", "api.supabase.com", None),
-    ("TELEGRAM_BOT_TOKEN", "api.telegram.org", None),
     ("VERCEL_TOKEN", "api.vercel.com", None),
     ("XAI_API_KEY", "api.x.ai", None),
 ];
@@ -166,7 +165,7 @@ mod keychain {
     // Tests must never touch a person's keychain, and run in debug builds.
     pub const HERE: bool = cfg!(target_os = "macos") && !cfg!(debug_assertions);
 
-    fn security(args: &[&str], input: &str) -> Option<String> {
+    fn security(args: &[&str], input: &str) -> Option<transport::Output> {
         let argv: Vec<_> = ["/usr/bin/security"]
             .iter()
             .chain(args)
@@ -174,26 +173,26 @@ mod keychain {
             .collect();
         // A locked keychain would ask a person who may not be there.
         let env = ["HOME".to_owned()];
-        let out = transport::invoke(
+        transport::invoke(
             &argv,
             &std::env::temp_dir(),
             input.as_bytes(),
             20_000,
             1 << 16,
             &env,
-        );
-        let out = out.ok().filter(|o| o.success)?;
-        String::from_utf8(out.stdout).ok()
+        )
+        .ok()
     }
 
     pub fn get(name: &str) -> Option<String> {
         let hex = security(
             &["find-generic-password", "-s", "Spool", "-a", name, "-w"],
             "",
-        )?;
+        )
+        .filter(|o| o.success)?;
         let bytes: Option<Vec<u8>> = hex
-            .trim()
-            .as_bytes()
+            .stdout
+            .trim_ascii()
             .chunks(2)
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
             .collect();
@@ -210,12 +209,14 @@ mod keychain {
                 &["-i"],
                 &format!("add-generic-password -U -s Spool -a {name} -w {hex}\n"),
             )
-            .is_some()
+            .is_some_and(|o| o.success)
             && get(name).as_deref() == Some(value)
     }
 
-    pub fn remove(name: &str) {
-        security(&["delete-generic-password", "-s", "Spool", "-a", name], "");
+    /// Whether it is gone. `security` ends with 44 when there was none.
+    pub fn remove(name: &str) -> bool {
+        HERE && security(&["delete-generic-password", "-s", "Spool", "-a", name], "")
+            .is_some_and(|o| o.success || o.code == Some(44))
     }
 }
 
@@ -250,8 +251,12 @@ impl Vault {
         let _held = lock(&home.join("vault.lock"))?;
         let mut vault = Self::open()?;
         let done = change(&mut vault)?;
-        save(&home.join("vault.json"), &vault.list)?;
+        vault.save()?;
         Ok(done)
+    }
+
+    fn save(&self) -> Result<()> {
+        save(&self.home.join("vault.json"), &self.list)
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -269,6 +274,11 @@ impl Vault {
     }
 
     fn put(&mut self, name: &str, value: &str, hosts: Vec<String>) -> Result<()> {
+        // Cut short after the value, the list must not send it to the old hosts.
+        if self.list.keys.get(name).is_some_and(|k| k.hosts != hosts) {
+            self.list.keys.remove(name);
+            self.save()?;
+        }
         let kept = if keychain::put(name, value) {
             let _ = fs::remove_file(self.file(name));
             Place::Keychain
@@ -284,11 +294,18 @@ impl Vault {
 
     fn forget(&mut self, name: &str) -> Result<()> {
         let key = self.list.keys.remove(name).with_context(|| missing(name))?;
-        if key.kept == Place::Keychain {
-            keychain::remove(name);
+        // Also when it is in a file now, since an older value may be left there.
+        let gone = keychain::remove(name);
+        ensure!(
+            gone || key.kept == Place::File,
+            "{name} is still in the keychain. Unlock it and try again"
+        );
+        match fs::remove_file(self.file(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(e).with_context(|| format!("{name} is still there"))
+            }
+            _ => Ok(()),
         }
-        let _ = fs::remove_file(self.file(name));
-        Ok(())
     }
 
     /// The key's full name. An account's own key comes before a shared one,
@@ -346,9 +363,11 @@ impl Loan {
             for own in [false, true] {
                 for (name, key) in &vault.list.keys {
                     let (owner, bare) = split(name)?;
+                    // To gh or aws a shared key is somebody else's sign-in.
+                    let foreign = account.is_some() && accounts::signs_in(bare);
                     if owner.is_some() == own
                         && (!own || owner == account)
-                        && (own || !key.hosts.is_empty())
+                        && (own || !key.hosts.is_empty() && !foreign)
                     {
                         names.insert(bare.to_owned(), name.clone());
                     }
@@ -396,8 +415,12 @@ impl Loan {
     }
 
     fn serve(&mut self, setup: &Value) -> Result<u16> {
-        let mut child = transport::isolated_python(include_str!("../adapters/vault.py"))
-            .context("Python 3 is needed to lend a key")?
+        let mut proxy = transport::isolated_python(include_str!("../adapters/vault.py"))
+            .context("Python 3 is needed to lend a key")?;
+        // Ctrl-C is for the program, which may go on and still need its keys.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut proxy, 0);
+        let mut child = proxy
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -451,24 +474,32 @@ impl Loan {
             if let Some(from) = stderr {
                 scope.spawn(|| scrub(from, std::io::stderr(), &self.bare));
             }
-            child.wait()
+            let status = child.wait();
+            // What the program left running may hold its output for much longer.
+            #[cfg(unix)]
+            signals::stop();
+            end(self.proxy.take());
+            status
         })?;
-        drop(self);
         #[cfg(unix)]
-        let stopped = std::os::unix::process::ExitStatusExt::signal(&status).map(|s| 128 + s);
+        let signal = std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(1);
         #[cfg(windows)]
-        let stopped = None;
-        std::process::exit(status.code().or(stopped).unwrap_or(1))
+        let signal = 1;
+        std::process::exit(status.code().unwrap_or(128 + signal))
     }
 }
 
 impl Drop for Loan {
     fn drop(&mut self) {
-        if let Some(mut proxy) = self.proxy.take() {
-            drop(proxy.stdin.take());
-            let _ = proxy.kill();
-            let _ = proxy.wait();
-        }
+        end(self.proxy.take());
+    }
+}
+
+fn end(proxy: Option<Child>) {
+    if let Some(mut proxy) = proxy {
+        drop(proxy.stdin.take());
+        let _ = proxy.kill();
+        let _ = proxy.wait();
     }
 }
 
@@ -483,16 +514,39 @@ mod signals {
         unsafe { libc::kill(CHILD.load(Ordering::Relaxed), signal) };
     }
 
+    /// A terminal sends these to everything in front of it, so there the
+    /// program has it already.
+    extern "C" fn pass_unless_typed(signal: libc::c_int) {
+        // SAFETY: each call is async-signal-safe, and the path ends in a zero.
+        let typed = unsafe {
+            let terminal = libc::open(c"/dev/tty".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
+            let front = terminal >= 0 && libc::tcgetpgrp(terminal) == libc::getpgrp();
+            libc::close(terminal);
+            front
+        };
+        if !typed {
+            pass(signal);
+        }
+    }
+
     pub fn pass_to(child: u32) {
         CHILD.store(child as i32, Ordering::Relaxed);
         let pass = pass as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        // SAFETY: the handler makes one async-signal-safe call.
+        let unless_typed = pass_unless_typed as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        // SAFETY: the handlers make only async-signal-safe calls.
         unsafe {
             libc::signal(libc::SIGTERM, pass);
             libc::signal(libc::SIGHUP, pass);
-            // The terminal already sends these to both.
-            libc::signal(libc::SIGINT, libc::SIG_IGN);
-            libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+            libc::signal(libc::SIGINT, unless_typed);
+            libc::signal(libc::SIGQUIT, unless_typed);
+        }
+    }
+
+    /// The program has ended, so from here on a signal is for Spool.
+    pub fn stop() {
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
+            // SAFETY: this installs no handler.
+            unsafe { libc::signal(signal, libc::SIG_DFL) };
         }
     }
 }
@@ -506,9 +560,13 @@ fn scrub(mut from: impl Read, mut to: impl Write, keys: &[(String, String)]) {
         let n = from.read(&mut chunk).unwrap_or(0);
         held.extend(&chunk[..n]);
         for (name, key) in keys {
-            let key = key.as_bytes();
-            while let Some(at) = held.windows(key.len()).position(|w| w == key) {
-                held.splice(at..at + key.len(), format!("[{name}]").into_bytes());
+            let (key, name) = (key.as_bytes(), format!("[{name}]").into_bytes());
+            let mut from = 0;
+            while let Some(at) = held[from..].windows(key.len()).position(|w| w == key) {
+                let at = from + at;
+                held.splice(at..at + key.len(), name.iter().copied());
+                // The name may hold the key's own text.
+                from = at + name.len();
             }
         }
         let wait = |key: &[u8]| {
@@ -536,23 +594,109 @@ fn ticket() -> Result<String> {
     Ok(format!("spool-{hex}"))
 }
 
+/// What a person types or pastes is not shown, and echo comes back even after
+/// Ctrl-C.
+#[cfg(unix)]
+mod terminal {
+    use std::sync::OnceLock;
+    static BEFORE: OnceLock<libc::termios> = OnceLock::new();
+
+    extern "C" fn leave(signal: libc::c_int) {
+        show();
+        // SAFETY: both calls are async-signal-safe. The signal arrives again
+        // once this returns, and ends Spool.
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
+        }
+    }
+
+    pub fn hide() {
+        // SAFETY: termios is plain data, and both pointers are to live values.
+        unsafe {
+            let mut now: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut now) == 0 {
+                let _ = BEFORE.set(now);
+                let leave = leave as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                libc::signal(libc::SIGINT, leave);
+                now.c_lflag &= !libc::ECHO;
+                libc::tcsetattr(0, libc::TCSANOW, &now);
+            }
+        }
+    }
+
+    pub fn show() {
+        if let Some(before) = BEFORE.get() {
+            // SAFETY: async-signal-safe, with a pointer to a static value.
+            unsafe { libc::tcsetattr(0, libc::TCSANOW, before) };
+        }
+    }
+
+    /// Throw away what was pasted after the first line. The shell would show
+    /// it, run it and remember it.
+    pub fn more() -> bool {
+        let mut input = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut more = false;
+        // SAFETY: the pointer is to one live pollfd.
+        while unsafe { libc::poll(&mut input, 1, 100) } > 0 {
+            more = true;
+            // SAFETY: descriptor 0 is this terminal.
+            if unsafe { libc::tcflush(0, libc::TCIFLUSH) } != 0 {
+                break;
+            }
+        }
+        if more {
+            // The last line has no end yet, so it does not count as waiting.
+            // SAFETY: as above.
+            unsafe { libc::tcflush(0, libc::TCIFLUSH) };
+        }
+        more
+    }
+}
+
+#[cfg(windows)]
+mod terminal {
+    pub fn hide() {
+        let _ = std::process::Command::new("stty").arg("-echo").status();
+    }
+
+    pub fn show() {
+        let _ = std::process::Command::new("stty").arg("echo").status();
+    }
+
+    pub fn more() -> bool {
+        false
+    }
+}
+
 /// One secret from stdin. Echo is off while it is typed or pasted.
 pub(crate) fn hidden(what: &str) -> Result<String> {
+    const MOST: u64 = 16 * 1024;
     let mut secret = String::new();
     if std::io::stdin().is_terminal() {
+        terminal::hide();
         eprint!("Paste the {what}, then press Return: ");
-        let echo = |on: &str| {
-            let _ = Command::new("stty").arg(on).status();
-        };
-        echo("-echo");
         let read = std::io::stdin().read_line(&mut secret);
-        echo("echo");
+        let more = terminal::more();
+        terminal::show();
         eprintln!();
         read?;
+        ensure!(
+            !more,
+            "that was more than one line, so nothing was kept. Put it in a file and add < FILE to the command"
+        );
     } else {
         std::io::stdin()
-            .take(16 * 1024)
+            .take(MOST + 1)
             .read_to_string(&mut secret)?;
+        ensure!(
+            secret.len() as u64 <= MOST,
+            "expected at most 16 KB on stdin"
+        );
     }
     // The desktop app sends a JSON string. A person pastes the key itself.
     Ok(serde_json::from_str(&secret).unwrap_or_else(|_| secret.trim().to_owned()))
@@ -608,21 +752,36 @@ fn dotenv(line: &str) -> Option<(&str, &str)> {
     let value = value.trim();
     let quoted = ['"', '\'']
         .iter()
-        .find_map(|q| value.strip_prefix(*q)?.split(*q).next());
+        .find_map(|q| Some(value.strip_prefix(*q)?.split_once(*q)?.0));
     let value = quoted.unwrap_or_else(|| value.split(" #").next().unwrap_or_default().trim());
     Some((name.trim(), value))
 }
 
+/// Put the new text in place in one step, so that a write cut short loses
+/// nothing. A link stays a link, and the file keeps its permissions.
+fn rewrite(file: &Path, text: &str) -> Result<()> {
+    let file = file.canonicalize()?;
+    let mut new = tempfile::NamedTempFile::new_in(file.parent().unwrap())?;
+    new.write_all(text.as_bytes())?;
+    fs::set_permissions(new.path(), fs::metadata(&file)?.permissions())?;
+    sync_file(new.as_file())?;
+    new.persist(&file)?;
+    Ok(())
+}
+
 fn import(file: &Path, clean: bool) -> Result<Value> {
-    let mut text =
-        fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
-    let (mut kept, mut different, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
+    let text =
+        || fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()));
+    let (mut different, mut unknown) = (Vec::new(), Vec::new());
     let mut found = Vec::new();
-    for (name, value) in text.lines().filter_map(dotenv) {
+    for (name, value) in text()?.lines().filter_map(dotenv) {
         if value.is_empty() || value == CLEANED {
             continue;
         }
         match KNOWN.iter().find(|k| k.0 == name) {
+            // No key has these. They are in a reference such as ${KEY} or
+            // op://vault/key, and in the first line of a longer value.
+            Some(_) if value.contains(['$', ':', '"', '\'']) => {}
             Some((_, host, _)) if usable(value, &[host.to_string()]).is_ok() => {
                 found.push((name.to_owned(), value.to_owned(), host.to_string()));
             }
@@ -630,36 +789,49 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
             _ => {}
         }
     }
-    Vault::edit(|vault| {
-        for (name, value, host) in &found {
-            // A person may keep another key under this name on purpose.
-            if vault.list.keys.contains_key(name) && vault.value(name)? != *value {
+    let kept = Vault::edit(|vault| {
+        let mut kept = BTreeMap::new();
+        // When a name is there twice, programs use the last one.
+        for (name, value, host) in found.iter().rev() {
+            let other = match kept.get(name) {
+                Some((last, _)) => *last != value,
+                // A person may keep another key under this name on purpose.
+                None => vault.list.keys.contains_key(name) && vault.value(name)? != *value,
+            };
+            if !other {
+                kept.insert(name, (value, host));
+            } else if !different.contains(name) {
                 different.push(name.clone());
-                continue;
             }
-            vault.put(name, value, vec![host.clone()])?;
-            kept.push(name.clone());
         }
-        Ok(())
+        // Only now, so that a failure above leaves no key that is not listed.
+        for (name, (value, host)) in &kept {
+            if !vault.list.keys.contains_key(*name) {
+                vault.put(name, value, vec![host.to_string()])?;
+            }
+        }
+        Ok(kept)
     })?;
-    if clean && !kept.is_empty() {
-        for (name, value, _) in found.iter().filter(|f| kept.contains(&f.0)) {
-            text = text
-                .split_inclusive('\n')
-                .map(|line| match dotenv(line) {
-                    Some((n, v)) if n == name && v == value => {
-                        line.replacen(value.as_str(), CLEANED, 1)
-                    }
-                    _ => line.to_owned(),
-                })
-                .collect();
-        }
-        // In place, so the file keeps its own permissions.
-        fs::write(file, &text)?;
+    let cleaned = clean && !kept.is_empty();
+    if cleaned {
+        // Read again, because the keychain may have taken a while.
+        let text: String = text()?
+            .split_inclusive('\n')
+            .map(|line| match (dotenv(line), line.split_once('=')) {
+                (Some((name, value)), Some((start, rest)))
+                    if kept.iter().any(|(n, (v, _))| *n == name && *v == value) =>
+                {
+                    format!("{start}={}", rest.replacen(value, CLEANED, 1))
+                }
+                _ => line.to_owned(),
+            })
+            .collect();
+        rewrite(file, &text)?;
     }
+    let kept: Vec<_> = kept.keys().collect();
     Ok(
         json!({"kept": kept, "already_different": different, "needs_a_host": unknown,
-        "cleaned": clean && !kept.is_empty()}),
+        "cleaned": cleaned}),
     )
 }
 
@@ -781,14 +953,25 @@ mod tests {
                 Ok(part.len())
             }
         }
-        let keys = [
-            ("K".into(), "secret-1".into()),
-            ("L".into(), "other-22".into()),
-        ];
-        let mut out = Vec::new();
-        let parts = Parts(vec!["a secr", "et-1 b sec", "ret other", "-22secret-1 se"]);
-        scrub(parts, &mut out, &keys);
-        assert_eq!(String::from_utf8(out).unwrap(), "a [K] b secret [L][K] se");
+        let clean = |keys: &[(&str, &str)], parts| {
+            let keys: Vec<_> = keys.iter().map(|k| (k.0.into(), k.1.into())).collect();
+            let mut out = Vec::new();
+            scrub(Parts(parts), &mut out, &keys);
+            String::from_utf8(out).unwrap()
+        };
+        let parts = vec!["a secr", "et-1 b sec", "ret other", "-22secret-1 se"];
+        assert_eq!(
+            clean(&[("K", "secret-1"), ("L", "other-22")], parts),
+            "a [K] b secret [L][K] se"
+        );
+        // A value can be a part of its own name.
+        assert_eq!(
+            clean(
+                &[("DB_PASSWORD", "PASSWORD")],
+                vec!["PASS", "WORD PASSWORD"]
+            ),
+            "[DB_PASSWORD] [DB_PASSWORD]"
+        );
     }
 
     #[test]

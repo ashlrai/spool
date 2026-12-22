@@ -341,6 +341,18 @@ policies, usage ledger and pending reservations in place. If the destination
 has changed independently, Spool refuses to overwrite it. Review the
 reported path and receipts under `~/.local/share/spool/updates/` first.
 
+## Publish what is on main
+
+```sh
+python3 -B release/publish.py
+```
+
+It takes the next version, waits for the checks on `main`, tags the commit,
+builds every package and publishes the page. Run it again at any time: it
+carries on where it stopped, and does nothing when nothing changed. Give it a
+page of your own with `--notes FILE`. A Spool [improvement loop](improve.md)
+can run it after every merge. The steps below do the same by hand.
+
 ## Prepare a draft
 
 1. Review the release commit on `ashlrai/spool` main. Set the same stable
@@ -354,8 +366,7 @@ reported path and receipts under `~/.local/share/spool/updates/` first.
    actionlint .github/workflows/ci.yml .github/workflows/release.yml
    ```
 2. Wait for [Verify](../.github/workflows/ci.yml) to pass for the main
-   push. All nine jobs must pass on that SHA. These include the two
-   core checks, Windows CLI and six native desktop jobs. Keep
+   push. All four jobs must pass on that SHA. Keep
    `REQUIRED_CI` in [the release helper](../release/spool_release.py)
    aligned when renaming checks.
 3. Verify that the tracked tree includes all desktop icons, source files
@@ -375,12 +386,10 @@ reported path and receipts under `~/.local/share/spool/updates/` first.
    status. Publish separately, preferably with immutable releases enabled.
    Confirm the published downloads against the original tag commit.
 
-The [CI desktop jobs](../.github/workflows/ci.yml) build on
-[GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
-Each job [opens its extracted desktop](../tests/desktop_launch.py) in
-an isolated profile and checks for a stable main window. Linux also
-checks that the app opens its bundled engine. The x64 Ubuntu job runs
-the browser UI tests. A successful window check establishes startup
+Each package is extracted and [opened](../tests/desktop_launch.py) in an
+isolated profile on a clean
+[GitHub-hosted runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+before it can be published. A successful window check establishes startup
 only. Verify installation, OS prompts and provider connections separately.
 
 The [manual release workflow](../.github/workflows/release.yml) requires

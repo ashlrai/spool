@@ -82,10 +82,12 @@ def profile(kind, root):
         env = {k: os.environ[k] for k in ("SystemRoot", "SystemDrive", "WINDIR",
                "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432") if k in os.environ}
         env["PATH"] = str(Path(env["SystemRoot"]) / "System32")
-        paths.update(APPDATA="roaming", LOCALAPPDATA="local", WEBVIEW2_USER_DATA_FOLDER="webview")
+        # Where Windows 11 looks for them, whatever the variables say.
+        paths.update(APPDATA="home/AppData/Roaming", LOCALAPPDATA="home/AppData/Local",
+                     WEBVIEW2_USER_DATA_FOLDER="webview")
     for key, name in paths.items():
         path = root / name
-        path.mkdir(mode=0o700)
+        path.mkdir(mode=0o700, parents=True)
         env[key] = str(path)
     if kind == "nsis":
         env.update(TEMP=env["TMPDIR"], TMP=env["TMPDIR"], USERPROFILE=env["HOME"])

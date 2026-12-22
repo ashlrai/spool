@@ -36,3 +36,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Power",
     "Win32_System_Threading",
 ] }
+
+# A change should be tried in seconds. Dependencies are built once and kept, so
+# they may take longer. For a debugger, set CARGO_PROFILE_DEV_DEBUG=2.
+[profile.dev]
+debug = false
+
+[profile.dev.package."*"]
+opt-level = 2

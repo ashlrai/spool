@@ -68,13 +68,13 @@ Use `--out PATH` to choose another fresh directory.
 
 ## What CI checks
 
-The [verification workflow](../.github/workflows/ci.yml) runs Windows process
-supervision, file handling, PowerShell and adapter tests. The desktop jobs
-build native packages for x64 and Arm64 across Windows, macOS and Linux.
-Each job extracts its own package, checks both executables, exercises the
-bundled and standalone CLIs and looks for a visible app window. The x64
-Ubuntu job also runs the desktop interface tests in Chromium.
+Every change runs [`tests/windows.py`](../tests/windows.py) on Windows: process
+supervision, file handling, PowerShell and the adapters. Before a release, the
+[release workflow](../.github/workflows/release.yml) builds native packages for
+x64 and Arm64 on Windows, macOS and Linux. It extracts each one, tries both
+executables and opens the app on a clean computer. A package that does not
+open is not published.
 
-Workflow artifacts expire. Use [verified releases](releases.md) for
+Use [verified releases](releases.md) for
 distribution. A passing startup check leaves installation on a user's
 machine, publisher approval and access to live accounts untested.

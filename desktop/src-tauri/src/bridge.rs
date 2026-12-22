@@ -1,12 +1,12 @@
 //! The webview never supplies a file path or arbitrary command. Native choices
 //! become pool-scoped handles. The engine owns all locks and job state.
 use crate::{
+    dialog,
     engine::{Engine, digest, read_limited},
     requests::{Artifact, Control, Factory, Request},
     session::{Access, Draft, Workspace, identifier, names},
 };
 use anyhow::{Context, Result, bail, ensure};
-use rfd::FileDialog;
 use serde_json::{Value, json};
 use std::{
     io::Write,
@@ -395,10 +395,7 @@ impl Bridge {
                 return self.public_case(&["community", "demo", identifier(&challenge)?]);
             }
             Request::CheckCase {} => {
-                let Some(path) = FileDialog::new()
-                    .add_filter("Contribution", &["json"])
-                    .pick_file()
-                else {
+                let Some(path) = dialog::file("Choose a contribution", "Contribution") else {
                     return Ok(Value::Null);
                 };
                 return self.public_case(&["community", "check", path_str(&path)?]);
@@ -414,29 +411,21 @@ impl Bridge {
                 return self.save_case(&case_sha256, format, choose);
             }
             Request::Choose {} => {
-                let Some(path) = FileDialog::new()
-                    .set_title("Choose a trusted Spool pool")
-                    .add_filter("Pool", &["json"])
-                    .pick_file()
-                else {
+                let Some(path) = dialog::file("Choose a trusted Spool pool", "Pool") else {
                     return Ok(Value::Null);
                 };
                 return self.select(Workspace::open(&path)?);
             }
             Request::Create { factory } => {
                 factory.validate_connections()?;
-                let Some(parent) = FileDialog::new()
-                    .set_title("Choose where to create your factory")
-                    .pick_folder()
-                else {
+                let Some(parent) = dialog::folder("Choose where to create your factory") else {
                     return Ok(Value::Null);
                 };
                 // Keep this path native. Cancelling either picker leaves both
                 // the factory and the trusted workspace untouched.
                 let workspace = if factory.connects("devin") {
-                    let Some(path) = FileDialog::new()
-                        .set_title("Choose an empty folder already trusted by Devin")
-                        .pick_folder()
+                    let Some(path) =
+                        dialog::folder("Choose an empty folder already trusted by Devin")
                     else {
                         return Ok(Value::Null);
                     };
@@ -476,15 +465,9 @@ impl Bridge {
                 );
                 self.proposal.handle(proposal, checked_call, |title| {
                     if saving {
-                        return FileDialog::new()
-                            .set_title("Save proposal to a new file")
-                            .set_file_name(title)
-                            .save_file();
+                        return dialog::save("Save proposal to a new file", title);
                     }
-                    FileDialog::new()
-                        .set_title(title)
-                        .add_filter("JSON", &["json"])
-                        .pick_file()
+                    dialog::file(title, "JSON")
                 })
             }
             Request::PeerSetup {
@@ -1302,10 +1285,8 @@ impl Bridge {
                 message_id,
             } => {
                 ws.trusted()?;
-                let Some(path) = FileDialog::new()
-                    .set_title("Choose a trusted mission for this request")
-                    .add_filter("Mission", &["json"])
-                    .pick_file()
+                let Some(path) =
+                    dialog::file("Choose a trusted mission for this request", "Mission")
                 else {
                     return Ok(Value::Null);
                 };
@@ -1315,11 +1296,7 @@ impl Bridge {
             }
             Request::ChooseMission {} => {
                 ws.trusted()?;
-                let Some(path) = FileDialog::new()
-                    .set_title("Choose a trusted mission")
-                    .add_filter("Mission", &["json"])
-                    .pick_file()
-                else {
+                let Some(path) = dialog::file("Choose a trusted mission", "Mission") else {
                     return Ok(Value::Null);
                 };
                 let id = format!("job-{}", stamp()?);

@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
+import { type Page } from '@playwright/test'
+import { expect, test } from './app'
 import type { GrantSource, Operation, Reading, Snapshot, Workspace } from '../src/types'
 
 const poolSha256='a'.repeat(64),bindingSha256='b'.repeat(64)

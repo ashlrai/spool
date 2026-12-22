@@ -5,6 +5,9 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { join } from 'node:path'
 import { createFleet, engine, nativeBridge, test } from './native'
 
+// The phone page has one fixed port, so these take turns.
+test.describe.configure({mode:'default'})
+
 // The page a phone loads is served by the engine itself, so these run against
 // the real server with no desktop app involved.
 const shot=(page:Page,name:string)=>process.env.SPOOL_TEST_SHOTS?

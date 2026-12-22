@@ -118,19 +118,19 @@ Factory access. Going back to Local only also clears early and free resets.
 
 ## Test and package
 
-Run these commands inside `desktop/` after installing dependencies.
-The native tests build against the same locked manifest as the app.
-Playwright uses a separate preview on loopback port 1421. Tests use
-synthetic accounts and temporary pools. Some invoke the native bridge
-with a real local engine. Others simulate the bridge for UI edge cases.
+`spool check` in the repository runs everything a change needs, including the
+interface in Chromium. To work on one part, run these inside `desktop/`.
 
 ```sh
-npm run prepare:engine -- --debug
-npm run build
-cargo test --manifest-path src-tauri/Cargo.toml --locked --all-targets
+npm ci
 npx playwright install chromium
 npm test
+npx playwright test tests/team.spec.ts --trace on
 ```
+
+Tests use synthetic accounts and temporary pools. Some use the native bridge
+with a real local engine. Others simulate the bridge for rare cases. The page
+is read from `dist`, so no server runs and test files can share a computer.
 
 To test a local package, use the bundle for the current platform. This
 macOS example uses an ad hoc signature to seal the app and its resources.
@@ -148,6 +148,6 @@ respectively in both commands. On Windows use `python` and install 7-Zip
 to inspect the installer without launching it.
 
 Check the artifact using [the package tests](../tests/desktop_bundle.py)
-and the [verification workflow](../.github/workflows/ci.yml). Keep the
+and the [release workflow](../.github/workflows/release.yml). Keep the
 desktop and bundled CLI together. See [release verification](../docs/releases.md)
 for provenance, checksums and upgrades.

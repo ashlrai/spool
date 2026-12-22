@@ -3,9 +3,15 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
+    net::TcpStream,
+    os::unix::{
+        fs::{PermissionsExt, symlink},
+        process::CommandExt,
+    },
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
+    time::Duration,
 };
 
 const KEY: &str = "sk-real-0123456789";
@@ -43,6 +49,35 @@ fn good(out: Output) -> Value {
 
 fn text(out: Output) -> String {
     String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap()
+}
+
+fn keep(home: &Path, args: &[&str], value: &str) -> Value {
+    good(feed(
+        spool(home, &[&["vault", "set"], args].concat()),
+        value,
+    ))
+}
+
+fn mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// In a group of its own, away from the terminal the tests may run in.
+fn start(mut command: Command) -> (Child, impl Iterator<Item = String>) {
+    let mut child = command
+        .process_group(0)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    (child, lines.map(Result::unwrap))
+}
+
+fn soon(mut done: impl FnMut() -> bool) -> bool {
+    (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        done()
+    })
 }
 
 /// Everything below the folder, to show that a value is nowhere it should not be.
@@ -167,6 +202,201 @@ fn a_key_handed_over_as_it_is_never_comes_back() {
 }
 
 #[test]
+fn a_stand_in_works_until_its_program_ends_and_no_longer() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    keep(home, &["MY_KEY", "--for", "localhost:9"], KEY);
+    keep(home, &["OPEN_KEY", "--open"], "open-key-12345");
+    // Ctrl-C reaches every process in front. This program goes on after it, and
+    // leaves another one behind that holds on to its output.
+    let program = r#"
+import os, signal, subprocess, time, urllib.error, urllib.request
+signal.signal(signal.SIGINT, lambda *_: None)
+os.killpg(0, signal.SIGINT)
+time.sleep(0.5)
+try: urllib.request.urlopen(os.environ["MY_KEY_URL"])
+except urllib.error.HTTPError as error: print(error.code)
+subprocess.Popen(["sleep", "30"])
+print(os.environ["SPOOL_VAULT_URL"].split(":")[-1], flush=True)
+"#;
+    let args = [
+        "vault", "run", "--with", "MY_KEY", "--with", "OPEN_KEY", "--", "python3", "-c", program,
+    ];
+    let (mut child, mut lines) = start(spool(home, &args));
+    let group = child.id() as i32;
+    let first = lines.next();
+    let port = lines.next().and_then(|l| l.parse::<u16>().ok());
+    let closed = port.is_some_and(|p| soon(|| TcpStream::connect(("127.0.0.1", p)).is_err()));
+    // SAFETY: neither call has a pointer, and the child is not reaped yet.
+    unsafe { libc::kill(group, libc::SIGTERM) };
+    let ended = soon(|| child.try_wait().unwrap().is_some());
+    unsafe { libc::killpg(group, libc::SIGKILL) };
+    child.wait().unwrap();
+    assert_eq!(first.as_deref(), Some("401"));
+    assert!(closed, "the proxy is still there");
+    assert!(ended, "Spool cannot be ended");
+}
+
+#[test]
+fn a_signal_sent_to_spool_alone_is_for_the_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = "import time\nprint('ready', flush=True)\ntry: time.sleep(10)\nexcept KeyboardInterrupt: raise SystemExit(9)";
+    let run = ["vault", "run", "--", "python3", "-c", program];
+    let (mut child, mut lines) = start(spool(dir.path(), &run));
+    assert_eq!(lines.next().as_deref(), Some("ready"));
+    // SAFETY: no pointer, and the child is not reaped yet.
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    assert_eq!(child.wait().unwrap().code(), Some(9));
+}
+
+#[test]
+fn a_terminal_gets_nothing_of_a_key_and_keeps_its_echo() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let script = r#"
+import os, pty, sys, time
+def type(keys, then):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execv("/bin/sh", ["sh", "-c", 'trap : INT; "$0" vault set A_KEY --open; ' + then, sys.argv[1]])
+    out = b""
+    while b"Return: " not in out: out += os.read(fd, 4096)
+    time.sleep(0.5)
+    # A paste arrives in parts.
+    for part in keys:
+        os.write(fd, part)
+        time.sleep(0.05)
+    try:
+        while got := os.read(fd, 4096): out += got
+    except OSError: pass
+    os.waitpid(pid, 0)
+    return out.decode()
+# What a shell would read next, and run.
+rest = 'stty -icanon min 0 time 5; echo "left [$(dd bs=99 count=1 2>/dev/null)]"'
+print(type([b"one-line-key\n"], rest))
+print(type([b"-----BEGIN KEY-----\nTOPSECRET\n", b"END"], rest))
+print(type([b"\x03"], 'stty -a | tr " ;" "\\n\\n" | grep -x -e echo -e -echo'))
+"#;
+    let shown = Command::new("python3")
+        .args(["-c", script, env!("CARGO_BIN_EXE_spool")])
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .output()
+        .unwrap();
+    let shown = text(shown);
+    assert_eq!(shown.matches("left []").count(), 2, "{shown}");
+    assert!(shown.contains("more than one line"), "{shown}");
+    assert!(!shown.contains("TOPSECRET") && !shown.contains("one-line-key"));
+    assert!(!shown.contains("-echo"), "{shown}");
+    assert_eq!(holding(&home.join("config"), "one-line-key"), ["A_KEY"]);
+    // A long one is refused as well, because a part of a key is of no use.
+    let long = feed(
+        spool(home, &["vault", "set", "A_KEY", "--open"]),
+        &"x".repeat(20_000),
+    );
+    assert!(text(long).contains("16 KB"));
+}
+
+#[test]
+fn a_change_that_fails_half_way_mixes_nothing_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let list = || good(spool(home, &["vault", "list"]).output().unwrap());
+    keep(home, &["MY_KEY", "--for", "a.dev"], KEY);
+    let (state, values) = (home.join("config/spool"), home.join("config/spool/vault"));
+    // The list cannot be written, but the value beside it can.
+    mode(&state, 0o500);
+    let out = feed(
+        spool(home, &["vault", "set", "MY_KEY", "--for", "b.dev"]),
+        "sk-for-b-only",
+    );
+    mode(&state, 0o700);
+    assert!(!out.status.success());
+    assert!(holding(&state, "sk-for-b-only").is_empty());
+    assert_eq!(list()["keys"][0]["hosts"], json!(["a.dev"]));
+    // A key that is still there is not called removed.
+    mode(&values, 0o500);
+    let out = spool(home, &["vault", "remove", "MY_KEY"])
+        .output()
+        .unwrap();
+    mode(&values, 0o700);
+    assert!(!out.status.success());
+    assert_eq!(list()["keys"][0]["name"], "MY_KEY");
+    // No key is left where the list does not show it.
+    fs::remove_file(values.join("MY_KEY")).unwrap();
+    keep(home, &["GROQ_API_KEY"], "gsk-0123456789");
+    fs::remove_file(values.join("GROQ_API_KEY")).unwrap();
+    let file = home.join(".env");
+    fs::write(
+        &file,
+        format!("XAI_API_KEY={KEY}\nGROQ_API_KEY=gsk-other-one\n"),
+    )
+    .unwrap();
+    let out = spool(home, &["vault", "import", ".env"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(holding(&state, KEY).is_empty());
+}
+
+#[test]
+fn a_cleaned_file_loses_only_what_the_vault_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (file, link) = (home.join("real.env"), home.join(".env"));
+    symlink("real.env", &link).unwrap();
+    let import = || {
+        good(
+            spool(home, &["vault", "import", ".env", "--clean"])
+                .output()
+                .unwrap(),
+        )
+    };
+    // Programs use the last of two lines. A reference is not a key, and neither
+    // is one line of a longer value.
+    let before = "OPENAI_API_KEY=sk-old-old-old\r\nexport OPENAI_API_KEY='sk-new-new-new'\r\nGROQ_API_KEY=${OTHER_KEY}\r\nMISTRAL_API_KEY=op://work/mistral/key\r\nXAI_API_KEY=\"xai-abcdefg\r\nrest\"\r\nHF_TOKEN=HF_TOKEN\r\n";
+    fs::write(&file, before).unwrap();
+    mode(&file, 0o640);
+    let out = import();
+    assert_eq!(out["kept"], json!(["HF_TOKEN", "OPENAI_API_KEY"]));
+    assert_eq!(out["already_different"], json!(["OPENAI_API_KEY"]));
+    assert_eq!(
+        fs::read_to_string(&link).unwrap(),
+        before
+            .replace("sk-new-new-new", "kept-in-spool-vault")
+            .replace("=HF_TOKEN", "=kept-in-spool-vault")
+    );
+    assert_eq!(
+        holding(&home.join("config"), "sk-new-new-new"),
+        ["OPENAI_API_KEY"]
+    );
+    assert!(link.is_symlink());
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+
+    // Where a person said a key may go stays as it is.
+    keep(home, &["XAI_API_KEY", "--for", "eu.x.dev"], KEY);
+    fs::write(&file, format!("XAI_API_KEY={KEY}\n")).unwrap();
+    assert_eq!(import()["kept"], json!(["XAI_API_KEY"]));
+    let list = good(spool(home, &["vault", "list"]).output().unwrap());
+    let hosts = |name: &str| {
+        let keys = list["keys"].as_array().unwrap();
+        keys.iter().find(|k| k["name"] == name).unwrap()["hosts"].clone()
+    };
+    assert_eq!(hosts("XAI_API_KEY"), json!(["eu.x.dev"]));
+
+    // A full disk stops the write half way.
+    let before = format!("XAI_API_KEY={KEY}\n{}", "# a note\n".repeat(500));
+    fs::write(&file, &before).unwrap();
+    let mut full = Command::new("sh");
+    full.args(["-c", r#"ulimit -f 1; "$0" vault import .env --clean"#])
+        .arg(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(home)
+        .env("XDG_CONFIG_HOME", home.join("config"));
+    assert!(!full.output().unwrap().status.success());
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+}
+
+#[test]
 fn an_env_file_moves_into_the_vault() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
@@ -273,4 +503,163 @@ fn the_repository_decides_whose_sign_ins_a_program_gets() {
             .unwrap(),
     );
     assert!(!home.join("config/spool/accounts/work").exists());
+}
+
+#[test]
+fn nobody_elses_sign_in_gets_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let account = |args: &[&str]| {
+        spool(home, &[&["account"], args].concat())
+            .output()
+            .unwrap()
+    };
+    good(account(&[
+        "add",
+        "work",
+        "--owner",
+        "acme",
+        "--email",
+        "a@acme.dev",
+    ]));
+    // A change to one thing leaves the others alone.
+    good(account(&[
+        "add", "work", "--owner", "acme", "--owner", "acme2",
+    ]));
+    // Where names differ only by case, folders would be shared.
+    assert!(text(account(&["add", "Work", "--owner", "x"])).contains("work"));
+
+    // Stands in for gh, which on a Mac falls back to the keychain, and so to
+    // whoever signed in last on the whole computer. It does know its own user.
+    let bin = home.join("bin");
+    fs::create_dir(&bin).unwrap();
+    for (name, says) in [
+        (
+            "gh",
+            "case $1 in config) grep -qs '^github.com:' \"$GH_CONFIG_DIR/hosts.yml\";; \
+             auth) printf 'username=someone\\npassword=from-gh\\n';; esac",
+        ),
+        ("askpass", "echo from-askpass"),
+    ] {
+        fs::write(bin.join(name), format!("#!/bin/sh\n{says}\n")).unwrap();
+        mode(&bin.join(name), 0o755);
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let acting = |program: &[&str]| {
+        let mut command = spool(home, &[&["as", "work", "--"], program].concat());
+        // Nothing of the person who runs the tests, since a failure prints it.
+        command
+            .env_clear()
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("PATH", &path)
+            .env("HOME", home)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", bin.join("askpass"))
+            .env("GIT_AUTHOR_EMAIL", "me@home.dev")
+            .env("GIT_COMMITTER_EMAIL", "me@home.dev")
+            .env("GIT_CONFIG_PARAMETERS", "'user.email=me@home.dev'")
+            .env("npm_config_userconfig", "/home/me/.npmrc")
+            .env("npm_config_//registry.npmjs.org/:_authToken", "npm-mine")
+            .env("DOCKER_AUTH_CONFIG", "mine")
+            .env("DOCKER_HOST", "unix:///my.sock");
+        command
+    };
+    let show = |script: &str| text(acting(&["sh", "-c", script]).output().unwrap());
+    assert!(
+        show("git var GIT_AUTHOR_IDENT; git var GIT_COMMITTER_IDENT")
+            .matches("<a@acme.dev>")
+            .count()
+            == 2
+    );
+
+    let password = |host: &str| {
+        let ask = format!("protocol=https\nhost={host}\n\n");
+        text(feed(acting(&["git", "credential", "fill"]), &ask))
+    };
+    let before = [password("github.com"), password("example.com")].concat();
+    assert!(!before.contains("password="), "{before}");
+    let state = home.join("config/spool/accounts/work");
+    fs::write(
+        state.join("gh/hosts.yml"),
+        "github.com:\n    user: someone\n",
+    )
+    .unwrap();
+    assert!(password("github.com").contains("password=from-gh"));
+    // `gh auth login` sets Git up for the whole computer unless Git asks gh.
+    assert!(show("git config credential.https://github.com.helper").starts_with("!gh "));
+
+    // Shared keys of other services come along, but not a sign-in to a tool.
+    keep(home, &["GITHUB_TOKEN"], "ghp-of-somebody");
+    keep(home, &["XAI_API_KEY"], KEY);
+    let seen = show("env");
+    assert!(seen.contains("XAI_API_KEY=spool-"));
+    assert!(seen.contains("DOCKER_HOST=unix:///my.sock"));
+    assert!(!seen.contains("GITHUB_TOKEN="), "{seen}");
+    assert!(!seen.contains("npm-mine") && !seen.contains("/home/me/.npmrc"));
+    assert!(!seen.contains("DOCKER_AUTH_CONFIG"));
+    let google = "GOOGLE_APPLICATION_CREDENTIALS=";
+    let google = seen.lines().find_map(|l| l.strip_prefix(google)).unwrap();
+    assert!(Path::new(google).starts_with(&state) && !Path::new(google).exists());
+    // Without an entry of its own docker uses the keychain, for everybody.
+    let docker: Value =
+        serde_json::from_slice(&fs::read(state.join("docker/config.json")).unwrap()).unwrap();
+    assert!(!docker["auths"].as_object().unwrap().is_empty());
+    assert_eq!(
+        docker["cliPluginsExtraDirs"],
+        json!([home.join(".docker/cli-plugins")])
+    );
+}
+
+#[test]
+fn a_repository_that_is_unclear_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(home).output();
+        assert!(out.unwrap().status.success());
+    };
+    for (name, owner) in [("work", "acme"), ("home", "me")] {
+        let add = ["account", "add", name, "--owner", owner];
+        good(spool(home, &add).output().unwrap());
+    }
+    let acting = |args: &[&str]| spool(home, &[&["as"], args].concat()).output().unwrap();
+    // Not a repository, so there is nothing to be wrong about.
+    assert!(acting(&["home", "--", "true"]).status.success());
+    // The remote may have another name than origin.
+    git(&["init", "-q"]);
+    git(&["remote", "add", "upstream", "git@github.com:acme/site.git"]);
+    assert_eq!(good(acting(&[]))["account"], "work");
+    assert!(text(acting(&["home", "--", "true"])).contains("for the account work"));
+    git(&["remote", "add", "fork", "git@github.com:me/site.git"]);
+    assert!(text(acting(&["home", "--", "true"])).contains("called origin"));
+    git(&["remote", "rename", "fork", "origin"]);
+    assert_eq!(good(acting(&[]))["account"], "home");
+    // Git cannot read it, so nobody knows whose it is.
+    fs::write(home.join(".git/config"), "[broken").unwrap();
+    assert!(text(acting(&["home", "--", "true"])).contains("cannot read"));
+}
+
+#[test]
+fn an_ssh_key_that_is_gone_is_not_replaced_by_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let key = home.join("work key");
+    fs::write(&key, "").unwrap();
+    let path = key.to_str().unwrap();
+    let add = [
+        "account",
+        "add",
+        "work",
+        "--owner",
+        "acme",
+        "--ssh-key",
+        path,
+    ];
+    good(spool(home, &add).output().unwrap());
+    let run = ["as", "work", "--", "sh", "-c", "echo $GIT_SSH_COMMAND"];
+    let run = || text(spool(home, &run).output().unwrap());
+    // A connection that is still open belongs to whoever opened it.
+    assert!(run().contains("ControlPath=none"));
+    fs::remove_file(&key).unwrap();
+    assert!(run().contains("cannot find"));
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, Cpu, Network, Cable, RefreshCcwDot, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FileDiff, FolderOpen, Gauge, GitFork, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, Users, X, type LucideIcon } from 'lucide-react'
 import { displayName, elapsed, nextStatus, views } from './model'
@@ -105,7 +105,8 @@ function Desktop(){
   const stopEditing=()=>{setEditing(false);document.getElementById('customize')?.focus()}
   const main=useRef<HTMLElement>(null)
   useEffect(()=>{main.current?.scrollTo(0,0)},[app.page])
-  useEffect(()=>{
+  // Before the screen is drawn, so no key pressed on what is shown gets lost.
+  useLayoutEffect(()=>{
     function keyboard(e:KeyboardEvent){
       const key=e.key.toLowerCase()
       if(e.key==='Escape'&&!app.sheet&&window.innerWidth<1140&&app.panel)app.setPanel(false)
