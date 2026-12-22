@@ -18,6 +18,8 @@ async function capture(page:Page,name:string){
 test('first launch to an independently replayed, exportable patch without an account',async({page,native})=>{
   await native.load(page)
   await expect(button(page,'Try offline')).toBeEnabled()
+  // From transparent, which is a clear black, older WebKitGTK fades through grey.
+  await expect(page.locator('.welcome')).toHaveCSS('background-image',/rgba\(255, 255, 255, 0\)/)
   await capture(page,'welcome')
   await page.getByRole('button',{name:/Join the project/}).click()
   await capture(page,'community')

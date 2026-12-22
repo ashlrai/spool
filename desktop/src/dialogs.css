@@ -1,7 +1,7 @@
 /* Welcome and the standalone contribution view share the app's local theme. */
 .welcome,.publicView{height:100%;overflow:auto;container-type:inline-size}
 .welcome{display:grid;justify-items:center;align-content:safe center;background:
-  linear-gradient(to bottom,transparent 0%,var(--paper) 74%),
+  linear-gradient(to bottom,var(--clear) 0%,var(--paper) 74%),
   radial-gradient(circle,var(--dots) .8px,transparent 1px) 50% 10%/19px 19px,var(--float)}
 .welcomeInner{width:min(590px,100%);padding:38px 28px 62px}
 .welcomeInner .brand{height:auto;padding:0;gap:12px}

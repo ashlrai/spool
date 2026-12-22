@@ -8,6 +8,9 @@
 :root{
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,-webkit-system-font,system-ui,sans-serif;
   font-size:13px;line-height:1.5;font-weight:430;color-scheme:light;
+  /* Clear paper. WebKitGTK 2.44, which Ubuntu 24.04 came with, fades from
+     transparent through grey, because transparent is a clear black. */
+  --clear:#fff0;
   --paper:#fff;--bg:#f6f7fa;--float:#fbfcfe;--hover:#edf0f5;--rule:#e4e7ee;--edge:#d7dce7;
   --ink:#192233;--text:#354055;--soft:#616d82;--quiet:#697389;--faint:#99a5bb;
   --brand:#4656d6;--brand-hover:#3544c9;--tint:#e9ecff;--haze:#f1f3ff;--tint-edge:#cbd2ff;
@@ -20,13 +23,13 @@
 }
 :root[data-theme=dark]{
   color-scheme:dark;
-  --paper:#17191e;--bg:#121418;--float:#1a1d23;--hover:#22262e;--rule:#262a33;--edge:#353b47;
+  --clear:#17191e00;--paper:#17191e;--bg:#121418;--float:#1a1d23;--hover:#22262e;--rule:#262a33;--edge:#353b47;
   --ink:#e4e7ee;--text:#c3c9d5;--soft:#99a2b3;--quiet:#8791a3;--faint:#5f697b;
   --teal:#74bfc0;--good:#6cc5a6;--ok-bg:#1a302a;--warn:#d9ab69;--warn-bg:#30271b;--bad:#ee97a2;--bad-bg:#331f25;
   --shadow:0 1px 2px #08091030;--line:#2a303d;--link:#414d6b;--dots:#282d38;
 }
 :root[data-theme=dark][data-shade=dim]{
-  --paper:#23262d;--bg:#1d2026;--float:#272b33;--hover:#2f343d;--rule:#31363f;--edge:#434a57;
+  --clear:#23262d00;--paper:#23262d;--bg:#1d2026;--float:#272b33;--hover:#2f343d;--rule:#31363f;--edge:#434a57;
   --ink:#e2e5ec;--text:#c8cdd8;--soft:#a5adbc;--quiet:#98a1b1;--faint:#6c7687;
   --good:#74c9ab;--ok-bg:#28433b;--warn:#dcb074;--warn-bg:#443826;--bad:#f0a0aa;--bad-bg:#452d34;
   --line:#363c49;--link:#515d7b;--dots:#363c48;
