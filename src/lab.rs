@@ -179,6 +179,22 @@ fn check_challenger(pool: &Pool, ledger: &Ledger, test: &[Task], at: u64) -> Res
     Ok(())
 }
 
+// A passing source gives no evidence and would abort a paid panel.
+// A cycle checks every round with this before its first round spends.
+fn check_failing(
+    pool: &Pool,
+    state: &Path,
+    permissions: &crate::Permissions,
+    task: &Task,
+) -> Result<()> {
+    ensure!(
+        !engine(pool, state, permissions, task).check(&task.files)?,
+        "task {} already passes",
+        task.id
+    );
+    Ok(())
+}
+
 // A campaign must be able to start every arm. Check grants and context
 // without launching workers. Project every permitted attempt on the panel.
 // A snapshot cannot guarantee future capacity, health or brief sizes.
@@ -209,12 +225,7 @@ fn preflight(
             task.id,
             choice.excluded
         );
-        // A passing source gives no evidence and would abort a paid panel.
-        ensure!(
-            !engine(pool, state, &offline, task).check(&task.files)?,
-            "task {} already passes",
-            task.id
-        );
+        check_failing(pool, state, &offline, task)?;
     }
     let peak = pool
         .actions
@@ -653,6 +664,9 @@ pub fn cycle(
         let train = load(dir, &experiment.train, &mut seen)?;
         let test = load(dir, &experiment.test, &mut seen)?;
         check_samples(pool, experiment.minimum_per_family, &train, &test)?;
+        for task in train.iter().chain(&test) {
+            check_failing(pool, state, permissions, task)?;
+        }
         paths.push(path);
     }
     let work = load(parent, &spec.work, &mut seen)?;
