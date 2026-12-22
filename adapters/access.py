@@ -114,7 +114,8 @@ def run(exe, tool, args, folder, deadline):
         options = []
         if status:
             rule += ' (deny file-write* (subpath (param "PROFILE")))'
-            options = ["-D", "PROFILE=" + env["HOME"]]
+            # The sandbox matches resolved paths, so a symlinked home needs its target.
+            options = ["-D", "PROFILE=" + os.path.realpath(env["HOME"])]
         argv = ["/usr/bin/sandbox-exec", *options, "-p", rule, *argv]
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.
