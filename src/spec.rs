@@ -141,6 +141,12 @@ pub struct Pool {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub check_inside: Option<Vec<String>>,
+    /// What cleaning may also take on a computer. The key is local or an SSH alias.
+    // No job depends on it. So the fingerprint of a pool leaves it out, and the
+    // jobs that wait stay valid when it changes.
+    #[serde(default, skip_serializing, deserialize_with = "unique_map")]
+    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9._][A-Za-z0-9._-]*$"}))]
+    pub storage: Map<crate::storage::Cleaning>,
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -202,6 +208,12 @@ impl Resource {
     // A local adapter rejection after reservation would be ambiguous.
     pub fn input_limit(&self) -> usize {
         self.context_bytes.min(MAX)
+    }
+
+    /// The computer it works on. None when that is a service in the cloud.
+    pub fn computer(&self) -> Option<&str> {
+        let host = self.host.as_deref().unwrap_or(crate::fleet::LOCAL);
+        self.target.is_none().then_some(host)
     }
 }
 
@@ -345,6 +357,20 @@ impl Pool {
             self.check_inside.as_deref().is_none_or(command_ok),
             "invalid check_inside command"
         );
+        for (host, cleaning) in &self.storage {
+            ensure!(
+                host == crate::fleet::LOCAL
+                    || self
+                        .resources
+                        .values()
+                        .any(|r| r.host.as_ref() == Some(host)),
+                "storage names {host}, but no worker is there"
+            );
+            ensure!(
+                cleaning.valid(),
+                "a cache folder for {host} has to start with / or ~/ and name a folder below it"
+            );
+        }
         for (name, g) in &self.groups {
             identifier(name)?;
             ensure!(

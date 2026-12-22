@@ -106,7 +106,7 @@ struct Permissions {
 enum Command {
     /// See how busy each computer is.
     Compute(compute::Options),
-    /// See and clean up old caches of Spool on each computer.
+    /// See what fills the disk of each computer, and free space.
     Storage(storage::Options),
     /// See on which computers your agents are signed in.
     Access(access::Options),

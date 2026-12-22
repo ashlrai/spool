@@ -102,6 +102,7 @@ pub fn invoke_script<T: DeserializeOwned>(
             vec![
                 "HOME".into(),
                 "USERPROFILE".into(),
+                "XDG_CACHE_HOME".into(),
                 "LOCALAPPDATA".into(),
                 "APPDATA".into(),
                 "TEMP".into(),
@@ -129,8 +130,16 @@ pub fn invoke_script<T: DeserializeOwned>(
             vec!["HOME".into(), "SSH_AUTH_SOCK".into()],
         )
     };
-    let temp = tempfile::tempdir()?;
-    let out = invoke(&argv, temp.path(), body, timeout, 512 * 1024, &env)?;
+    // Not in a folder made for it. On a full disk there is no room for one, and
+    // the script may be the one that makes room.
+    let out = invoke(
+        &argv,
+        &std::env::temp_dir(),
+        body,
+        timeout,
+        512 * 1024,
+        &env,
+    )?;
     ensure!(out.success, "machine inventory unavailable");
     object(&out.stdout).context("invalid inventory response")
 }

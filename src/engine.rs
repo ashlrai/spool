@@ -978,7 +978,7 @@ impl Engine<'_> {
         admitted: &dyn Fn() -> Result<()>,
     ) -> Result<crate::transport::Output> {
         self.verify_inputs()?;
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::Folder::new()?;
         materialize(dir.path(), files)?;
         admitted()?;
         let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;

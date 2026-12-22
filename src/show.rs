@@ -130,7 +130,7 @@ fn when(at: u64) -> String {
     }
 }
 
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     let (mut size, mut units) = (bytes as f64, ["kB", "MB", "GB", "TB", "PB", "EB"].iter());
     let mut unit = "bytes";
     while size >= 1000.

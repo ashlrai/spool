@@ -276,10 +276,15 @@ impl Snapshot {
 }
 
 impl Queue<'_> {
-    /// Which computers this shift keeps awake. The consumer lock, not a file
-    /// left by an earlier process, says whether that is still true.
-    fn awake(&self, active: bool) -> Option<Value> {
-        active.then(|| read(&self.dir.join("awake.json")).ok())?
+    /// What this shift says about its computers: which it keeps awake, and which
+    /// have a full disk. The consumer lock, not a file left by an earlier
+    /// process, says whether that is still true.
+    fn computers(&self, active: bool, report: &mut Value) {
+        for key in ["awake", "storage"] {
+            if active && let Ok(row) = read::<Value>(&self.dir.join(format!("{key}.json"))) {
+                report[key] = row;
+            }
+        }
     }
 
     fn reconcile(
@@ -576,9 +581,7 @@ impl Queue<'_> {
             "units":units,"unreadable":unreadable});
         report["jobs"] = Value::Array(jobs);
         advance::inbox::summarize(self, &mut report)?;
-        if let Some(awake) = self.awake(active) {
-            report["awake"] = awake;
-        }
+        self.computers(active, &mut report);
         // The lock, not a leftover report from a previous process, establishes liveness.
         if active
             && let Ok(progress) = read::<discover::Active>(&self.dir.join("discovery-active.json"))
@@ -968,9 +971,7 @@ pub(crate) fn activity(
         "stopping":active && q.stopping()?, "ready_plans":plans.len(), "last_verified_at":last_verified,
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
-    if let Some(awake) = q.awake(active) {
-        report["awake"] = awake;
-    }
+    q.computers(active, &mut report);
     if include_jobs {
         report["jobs"] = Value::Array(jobs);
     }

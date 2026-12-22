@@ -434,7 +434,7 @@ spool compute
 spool compute --refresh --fleet
 spool storage
 spool storage --fleet
-spool storage --host local --apply --expect-plan DIGEST
+spool storage --free
 spool peer --host studio
 spool peer --host studio --check
 spool schema mission

@@ -1,412 +1,530 @@
-"""Storage qualification. All writes, leases and reclaim fixtures are private."""
+"""What may be removed and what never. Everything lives in one temporary folder,
+also the home, the temp folder and the caches that the script is told about."""
 
+import contextlib
+import hashlib
+import io
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import storage
 
 POSIX = os.name == "posix"
-if os.name == "nt":
-    import runpy
-    create_owned = runpy.run_path(str(Path(__file__).resolve().parents[1] /
-                                      "tests/support/storage_fixture.py"))["create"]
-
-AGO = int(time.time()) - 14 * 86400
-STAMP = "a" * 64
-SCOPE = f"{STAMP}-{'b' * 64}"
-PROVIDERS = dict(version=1, observed_at=AGO, devin=None, grok=None, cloud=None)
-
-
-def mkdir(path):
-    if POSIX:
-        path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    elif not path.exists():
-        create_owned(path, directory=True)
-
-
-def write(path, data, observed=AGO):
-    mkdir(path.parent)
-    if not POSIX and not path.exists():
-        create_owned(path)
-    path.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
-    if POSIX:
-        path.chmod(0o600)
-    os.utime(path, (observed, observed))
-    return path
+SIGNED = storage.SIGNATURE + b"\n# made by a compiler\n"
+BLOCK = b"x" * 20_000
 
 
 class StorageTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
-        self.inventory = self.root / ".spool/inventory"
-        self.cache = self.root / "build-cache/v1"
-        for folder in (self.inventory, self.cache):
-            mkdir(folder.parent)
-            mkdir(folder)
-            # Surface the exact failing handle/owner guard before report()
-            # intentionally collapses unsafe roots to the public blocked state.
-            with storage.directory(folder):
-                pass
-        self.build = self.cache / ("build-" + "a" * 32)
-        self.deps = self.build / "desktop/release/deps"
-        loader = patch.object(storage, "roots", return_value=(self.inventory, self.cache))
-        loader.start()
-        self.addCleanup(loader.stop)
+        self.root = Path(os.path.realpath(temp.name))
+        self.home, self.temp, self.work = (self.root / name for name in ("home", "temp", "projects"))
+        for folder in (self.home, self.temp, self.work):
+            folder.mkdir()
+        self.checks = self.root / "cache/spool/checks"
+        self.precious = self.file(self.root / "precious/thesis.txt")
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "SystemRoot")}
+        env.update(HOME=str(self.home), USERPROFILE=str(self.home), XDG_CACHE_HOME=str(self.root / "cache"))
+        self.given = dict(WORK=str(self.temp), TEMP=str(self.temp), CACHES=[str(self.work)])
+        self.opened = storage.opened
+        for change in (patch.dict(os.environ, env, clear=True), patch.object(storage, "GIVEN", self.given),
+                       patch.object(storage, "TEMPS", [str(self.root)]),
+                       # A megabyte is a kilobyte here, so that no test writes much.
+                       patch.object(storage, "MB", 1024),
+                       # Most tests need no list of what this computer has open.
+                       patch.object(storage, "opened", set),
+                       # That lock ends with a program, and here all are one.
+                       patch.object(storage, "alone", lambda: True)):
+            change.start()
+            self.addCleanup(change.stop)
 
-    def preview(self):
-        return storage.report()
+    def tearDown(self):
+        self.assertEqual(self.precious.read_bytes(), BLOCK)
 
-    def apply(self, plan):
-        return storage.report(expected=plan["plan_sha256"])
+    def file(self, path, data=BLOCK):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
 
-    def cache_row(self, kind="providers", body=None, scope=SCOPE):
-        file = self.inventory / f"{kind}-{scope}.json"
-        write(file.with_suffix(".lock"), b"")
-        return write(file, PROVIDERS if body is None else body)
+    def later(self, hours):
+        # Nobody can set the time at which a file changed. The clock can move.
+        return patch.object(storage.time, "time", return_value=time.time() + hours * 3600)
 
-    def marker(self, **overrides):
-        mkdir(self.build)
-        info = self.build.stat()
-        data = dict(version=1, kind="source-build-targets", id=self.build.name, created_at=AGO,
-                    tag="v1.2.3", sha="a"*40, platform=storage.PLATFORM, dev=info.st_dev, ino=info.st_ino)
-        return write(self.build / storage.LEASE, {**data, **overrides})
+    def sweep(self, *args, hours=24):
+        out = io.StringIO()
+        with self.later(hours), patch.object(sys, "argv", ["storage.py", *map(str, args)]), \
+                contextlib.redirect_stdout(out), patch.object(storage.os, "nice", create=True):
+            storage.main()
+        report = json.loads(out.getvalue())
+        report["kinds"] = {kind: row for kind, row in report["kinds"].items() if any(row.values())}
+        return report
 
-    def target(self, folder=None, crate="example", ext="rlib", body=b"!<arch>\nexample"):
-        file = (folder or self.deps) / f"lib{crate}-{'d' * 16}.{ext}"
-        return write(file, body)
+    def freed(self, *args, **how):
+        """The kinds of which something went."""
+        return {kind for kind, row in self.sweep(*args, **how)["kinds"].items() if row["freed"]}
 
-    def test_preview_is_repeatable_and_discloses_no_paths_names_or_bodies(self):
-        file = self.cache_row()
-        before = set(self.root.rglob("*"))
-        first = self.preview()
-        second = self.preview()
-        self.assertEqual(first["plan_sha256"], second["plan_sha256"])
-        self.assertRegex(first["plan_sha256"], "^[a-f0-9]{64}$")
-        self.assertEqual(first["state"], "preview")
-        self.assertEqual(first["categories"]["inventory"], {"files": 1, "bytes": file.stat().st_size})
-        self.assertEqual(first["reclaimed_files"], 0)
-        self.assertEqual(before, set(self.root.rglob("*")))
-        for sensitive in (str(self.root), STAMP, "devin", "providers"):
-            self.assertNotIn(sensitive, json.dumps(first))
+    def target(self, name="app/target", tag=SIGNED):
+        folder = self.work / name
+        self.file(folder / "debug/deps/libapp.rlib")
+        self.file(folder / "debug/.cargo-lock", b"")
+        if tag is not None:
+            self.file(folder / storage.TAG, tag)
+        return folder
 
-    def test_windows_open_compares_like_timestamps_and_keeps_changes_in_the_plan(self):
-        fields = dict(st_dev=1, st_ino=2, st_nlink=1, st_mode=0o100600,
-                      st_size=88, st_mtime_ns=7, st_ctime_ns=3, st_birthtime_ns=3)
-        path = SimpleNamespace(**fields)
-        opened = SimpleNamespace(**dict(fields, st_ctime_ns=9))
-        with patch.object(storage, "WINDOWS", True):
-            self.assertEqual(storage.opening_stamp(path), storage.opening_stamp(opened))
-            self.assertNotEqual(storage.stamp(path), storage.stamp(opened))
-            for key in fields.keys() - {"st_ctime_ns"}:
-                changed = SimpleNamespace(**{**fields, key: fields[key] + 1})
-                self.assertNotEqual(storage.opening_stamp(path), storage.opening_stamp(changed), key)
-            del opened.st_birthtime_ns
-            self.assertEqual(storage.opening_stamp(opened), storage.stamp(opened))
-        with patch.object(storage, "WINDOWS", False):
-            self.assertNotEqual(storage.opening_stamp(path), storage.opening_stamp(opened))
+    def cache(self, objects, recorded=True, name=None):
+        text = json.dumps(str(objects), ensure_ascii=False).encode()
+        cache = self.checks / (name or hashlib.sha256(text).hexdigest()[:16])
+        self.file(cache / "objects/ab/cdef")
+        for n in range(2):
+            self.file(cache / f"built/unit/{n}/target/debug/spool")
+            self.file(cache / f"built/unit/{n}.lock", b"")
+            self.file(cache / f"built/unit/{n}.json", b"{}")
+            time.sleep(0.02)
+        if recorded:
+            self.file(cache / "repository", str(objects).encode())
+        return cache
 
-    def test_only_local_windows_drive_roots_including_rust_canonical_paths(self):
-        for path in (r"C:\Users\Test\.spool", r"\\?\D:\Users\Test\.spool"):
-            self.assertRegex(PureWindowsPath(path).drive, storage.LOCAL_DRIVE)
-        for path in (r"\\server\share\dir", r"\\?\UNC\server\share\dir", r"\\.\PIPE\name", r"\relative"):
-            self.assertIsNone(storage.LOCAL_DRIVE.fullmatch(PureWindowsPath(path).drive))
+    def made(self, name="spool-abc123", note=storage.NOTE):
+        folder = self.temp / name
+        self.file(folder / "t/output")
+        if note is not None:
+            self.file(folder / "lock", note)
+        return folder
 
-    @unittest.skipUnless(os.name == "nt", "Windows file ownership")
-    def test_windows_fixture_ownership_is_checked_without_replacing_existing_files(self):
-        path = self.cache_row()
-        before = path.read_bytes()
-        with self.assertRaises(FileExistsError):
-            create_owned(path)
-        self.assertEqual(path.read_bytes(), before)
-        with storage.directory(self.inventory) as folder, folder.file(path.name) as (fd, _):
-            self.assertEqual(os.read(fd, len(before)), before)
-        plan = self.preview()
-        self.assertEqual(plan["eligible_files"], 1)
-        with patch.object(storage.security, "EqualSid", return_value=0):
-            result = self.apply(plan)
-            self.assertEqual(result["state"], "blocked")
-            self.assertEqual(result["reclaimed_files"], 0)
-        self.assertEqual(path.read_bytes(), before)
+    def seen(self, folder, kind="caches", **more):
+        """What a sweep knows about a folder just before it takes it away."""
+        told = storage.Storage(60)
+        fits = {"caches": storage.tagged, "work": storage.noted}.get(kind)
+        with self.later(24):
+            row = told.look(storage.Row(kind, str(folder), fits, **more))
+        self.assertTrue(row.idle)
+        return told, row
 
-    def test_only_stale_locked_schema_matched_snapshots(self):
-        eligible = [self.cache_row()]
-        tool = dict(observed_at=AGO, current="1", available="2", manager="npm", state="available", detail="ok")
-        eligible.append(self.cache_row("software", dict(version=1, observed_at=AGO, platform="linux",
-                                                       tools=dict(codex=tool))))
-        sources = {key: dict(state="ok", items=[], other=0)
-                   for key in "codex_mcp codex_apps codex_plugins claude_plugins python_sdks node_sdks".split()}
-        eligible.append(self.cache_row("integrations", dict(version=1, observed_at=AGO,
-                                                           refresh=True, sources=sources)))
-        sample = dict(version=1, observed_at=AGO, platform="macos", sample_ms=200, cpu_threads=4,
-                      cpu_busy_bps=1500, load_1m=1, ram_total_bytes=4096, ram_available_bytes=None,
-                      swap_total_bytes=None, swap_used_bytes=None, compressed_bytes=None, commit_limit_bytes=None,
-                      commit_used_bytes=None, swap_in_bytes_per_sec=None, swap_out_bytes_per_sec=None,
-                      pressure="normal", memory_pressure="normal")
-        eligible.append(self.cache_row("compute", dict(machines=dict(local=dict(scan_failed=False,
-                                                                               trend=[sample]))), STAMP))
-        disk = dict(sample, disk_total_bytes=4096, disk_free_bytes=256, disk_pressure="critical")
-        history = dict(machines=dict(local=dict(scan_failed=False, trend=[sample, disk])))
-        eligible.append(self.cache_row("compute", history, "b"*64))
-        bad_disk = []
-        for index, extra in enumerate(({"disk_free_bytes": 5}, {"disk_pressure":"unknown"},
-                dict(disk_total_bytes=1, disk_free_bytes=2, disk_pressure="normal"),
-                dict(disk_total_bytes=None, disk_free_bytes=1, disk_pressure=None))):
-            row = dict(machines=dict(local=dict(scan_failed=False, trend=[{**sample, **extra}])))
-            bad_disk.append(self.cache_row("compute", row, str(index)*64))
-        keep = [self.cache_row("models"), self.cache_row("ledger"), self.cache_row("providers", {}, "invalid"),
-                write(self.inventory / "apps.zip", b"archive"), write(self.root / "ledger.json", PROVIDERS),
-                *bad_disk]
-        planned = self.preview()
-        self.assertEqual(planned["eligible_files"], len(eligible))
-        result = self.apply(planned)
-        self.assertEqual(result["state"], "applied")
-        self.assertEqual(result["reclaimed_bytes"], planned["eligible_bytes"])
-        self.assertTrue(all(not p.exists() and p.with_suffix(".lock").exists() for p in eligible))
-        self.assertTrue(all(p.is_file() for p in keep))
-        self.assertEqual(self.apply(planned)["state"], "changed")
+    # What goes, and when.
 
-    def test_fresh_stale_missing_invalid_or_oversized_evidence_holds(self):
-        file = self.cache_row()
-        lock = file.with_suffix(".lock")
-        for body in (b"{}", b'{"version": 1, "version": 1}', b"\xff", b"["*2500, b"x"*(storage.MIB + 1),
-                     dict(PROVIDERS, observed_at=int(time.time())), dict(PROVIDERS, version=True),
-                     dict(PROVIDERS, unrecognized="field"), dict(PROVIDERS, devin={"x":"y"})):
-            write(file, body)
-            self.assertEqual(self.preview()["eligible_files"], 0)
-        write(file, PROVIDERS, int(time.time()))
-        self.assertEqual(self.preview()["eligible_files"], 0)
-        write(file, PROVIDERS)
-        write(lock, b"not a lock")
-        self.assertEqual(self.preview()["eligible_files"], 0)
-        lock.unlink()
-        self.assertEqual(self.preview()["eligible_files"], 0)
-        self.assertFalse(lock.exists())
+    def test_a_check_cache_goes_when_its_repository_is_gone(self):
+        (self.root / "clones/other").mkdir(parents=True)
+        objects = self.root / "clones/app/.git/objects"
+        objects.mkdir(parents=True)
+        cache = self.cache(objects)
+        self.assertEqual(self.freed("--free", 0), set())
+        shutil.rmtree(self.root / "clones/app")
+        self.assertEqual(self.freed(), set())
+        self.assertEqual(self.freed("--free", 0, hours=0), set(), "it was used a moment ago")
+        self.assertTrue(cache.exists())
+        self.assertEqual(self.freed("--free", 0), {"checks"})
+        self.assertEqual(list(self.checks.iterdir()), [])
 
-    def test_provider_section_with_invalid_version_is_not_accepted(self):
-        devin = dict(version=1, observed_at=AGO, plan=None, families=None, other=None)
-        file = self.cache_row(body=dict(PROVIDERS, devin=devin))
-        self.assertEqual(self.preview()["eligible_files"], 1)
-        for bad in (2, True, "1"):
-            write(file, dict(PROVIDERS, devin=dict(devin, version=bad)))
-            self.assertEqual(self.preview()["eligible_files"], 0)
-        self.assertTrue(file.is_file())
+    def test_a_check_cache_stays_unless_its_repository_is_known_to_be_gone(self):
+        (self.root / "clones/other").mkdir(parents=True)
+        (self.root / "disk").mkdir()
+        lost = self.root / "clones/app/.git/objects"
+        kept = [
+            self.cache(self.root / "clones/old/objects", recorded=False),
+            self.cache(self.root / "disk/app/.git/objects"),  # its disk is not connected
+            self.cache(lost, name="0123456789abcdef"),  # a copy, or somebody renamed it
+            self.cache(os.path.relpath(self.root / "clones/gone/objects")),
+        ]
+        self.assertFalse(any(storage.gone(str(path), path.name) for path in kept))
+        self.assertEqual(self.freed("--free", 0), set())
+        self.assertTrue(all(path.exists() for path in kept))
 
-    def test_active_inventory_writer_and_active_build_hold(self):
-        file = self.cache_row()
-        lease = self.marker()
-        target = self.target()
-        plan = self.preview()
-        self.assertEqual(plan["eligible_files"], 2)
-        with file.with_suffix(".lock").open("rb") as first, lease.open("rb") as second:
-            if POSIX:
-                import fcntl
-                for handle in first, second:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.assertEqual(self.preview()["eligible_files"], 0)
-            self.assertEqual(self.apply(plan)["state"], "changed")
-        self.assertTrue(file.exists() and target.exists())
-        self.assertEqual(self.preview()["eligible_files"], 2)
+    def test_what_else_lies_beside_the_check_caches_stays(self):
+        names = ("notes.txt", "backup/built/unit/0/spool", "0123456789abcdeg/built/unit/0/spool")
+        kept = [self.file(self.checks / name) for name in names]
+        self.assertEqual(self.sweep("--free", "all")["kinds"], {})
+        self.assertTrue(all(path.exists() for path in kept))
 
-    def test_unleased_foreign_or_recent_build_is_never_counted(self):
-        file = self.target()
-        self.assertEqual(self.preview()["eligible_files"], 0)
-        self.build.chmod(0o700)
-        for changes in ({"ino": 0}, {"platform": "other"}, {"tag": "dev"}, {"id": "different"},
-                        {"created_at": int(time.time())}, {"unknown": 1}, {"kind": "scratch"}):
-            self.marker(**changes)
-            self.assertEqual(self.preview()["eligible_files"], 0)
-        lease = self.marker()
-        os.utime(lease, None)
-        self.assertEqual(self.preview()["eligible_files"], 0)
-        self.marker()
-        os.utime(file, None)
-        self.assertEqual(self.preview()["eligible_files"], 0)
-        self.assertTrue(file.is_file())
+    def test_a_repository_that_comes_back_keeps_its_cache(self):
+        objects = self.file(self.root / "clones/app/objects/pack").parent
+        cache = self.cache(objects)
+        (self.root / "clones/app").rename(self.root / "clones/away")
+        told = storage.Storage(60)
+        with self.later(24):
+            row = told.look(next(told.checks()))
+        self.assertTrue(row.dead and row.idle)
+        (self.root / "clones/away").rename(self.root / "clones/app")
+        self.assertEqual(told.remove(row), 0)
+        self.assertTrue((cache / "objects/ab/cdef").exists())
 
-    def test_scoped_build_cleanup_counts_logical_bytes_and_keeps_products_and_sources(self):
-        lease = self.marker()
-        file = self.target()
-        # Sparse fixture exercises large logical sizes without large disk writes.
-        with file.open("r+b") as fixture:
-            fixture.truncate(1024**3 if POSIX else 8192)
-        os.utime(file, (AGO, AGO))
-        meta = self.target(self.build / "engine/release/deps", ext="rmeta", body=b"rust\x00\x00\x00\nmetadata")
-        keep = [self.target(self.root / "target/release/deps"), self.target(self.build / "checkout"),
-                self.target(self.build / "desktop/debug/deps"), self.target(crate="wrong", body=b"metadata"),
-                self.target(ext="zip"), write(self.deps / "README.md", b"notes"), lease,
-                write(self.build / "desktop/release/bundle/Spool.app.zip", b"protected")]
-        size = file.stat().st_size + meta.stat().st_size
-        plan = self.preview()
-        self.assertEqual(plan["categories"]["scratch"], {"files": 2, "bytes": size})
-        result = self.apply(plan)
-        self.assertEqual(result["state"], "applied")
-        self.assertEqual((result["reclaimed_files"], result["reclaimed_bytes"]), (2, size))
-        self.assertFalse(file.exists() or meta.exists())
-        self.assertTrue(all(path.is_file() for path in keep))
+    def test_builds_of_checks_go_oldest_first_until_there_is_enough(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        built = self.cache(self.root / "clones/app") / "built/unit"
+        report = self.sweep()["kinds"]["checks"]
+        self.assertEqual(report["items"], 2)
+        self.assertTrue(0 < report["removable"] < report["bytes"])
+        self.assertEqual(self.freed("--free", 1, hours=0), {"checks"})
+        self.assertEqual({p.name for p in built.iterdir()}, {"0.lock", "1", "1.lock", "1.json"})
+        handle = storage.hold(str(built / "1.lock"))  # a check uses it
+        self.assertEqual(self.freed("--free", "all"), set())
+        os.close(handle)
+        self.assertTrue((built / "1.json").exists())
+        self.assertEqual(self.freed("--free", "all"), {"checks"})
+        self.assertEqual({p.name for p in built.iterdir()}, {"0.lock", "1.lock"})
+        self.assertTrue((built.parent.parent / "objects/ab/cdef").exists())
 
-    def test_short_artifact_header_read_is_not_accepted(self):
-        self.marker()
-        file = self.target(ext="so", body=b"\x7fELFabcd")
-        read = storage.os.read
-        def short_read(fd, length):
-            if length == 8:
-                return read(fd, 4)
-            return read(fd, length)
-        with patch.object(storage.os, "read", side_effect=short_read):
-            self.assertEqual(self.preview()["eligible_files"], 0)
-        self.assertEqual(self.preview()["eligible_files"], 1)
-        self.assertTrue(file.is_file())
+    def test_a_folder_for_one_program_goes_once_nobody_holds_its_lock(self):
+        folder = self.made()
+        handle = storage.hold(str(folder / "lock"))
+        if POSIX:  # Windows does not even show what is locked.
+            self.assertEqual(self.sweep()["kinds"]["work"]["removable"], 0)
+        self.assertEqual(self.freed("--free", 0), set())
+        os.close(handle)
+        self.assertEqual(self.freed("--free", 0, hours=0), set(), "it was used a moment ago")
+        # A Mac has two temp folders, and both are used.
+        self.given["WORK"] = str(self.root / "short")
+        self.made("../short/spool-abc123")
+        self.assertEqual(self.sweep()["kinds"]["work"]["items"], 2)
+        self.assertEqual(self.freed("--free", 0), {"work"})
+        self.assertEqual([*self.temp.iterdir(), *(self.root / "short").iterdir()], [])
 
-    def test_changed_data_even_same_length_or_replaced_lock_invalidates_entire_plan(self):
-        file = self.cache_row()
-        self.marker()
-        artifact = self.target()
-        plan = self.preview()
-        write(file, dict(PROVIDERS, observed_at=AGO - 1))
-        self.assertEqual(self.apply(plan)["state"], "changed")
-        self.assertTrue(file.exists() and artifact.exists())
-        plan = self.preview()
-        lock = file.with_suffix(".lock")
-        lock.rename(self.root / "old-lock")
-        write(lock, b"")
-        self.assertEqual(self.apply(plan)["state"], "changed")
-        self.assertTrue(file.exists() and artifact.exists())
-
-    def test_newly_eligible_file_between_passes_stops_cleanup(self):
-        file = self.cache_row(scope=f"{'f' * 64}-{STAMP}")
-        plan = self.preview()
-        scan = storage.Scan.run
-        def change_between_passes(current, paths):
-            if current.expected is not None:
-                self.cache_row(scope=f"{'0' * 64}-{STAMP}")
-            scan(current, paths)
-        with patch.object(storage.Scan, "run", change_between_passes):
-            result = self.apply(plan)
-        self.assertEqual(result["state"], "changed")
-        self.assertEqual(result["reclaimed_files"], 0)
-        self.assertTrue(file.exists())
-
-    def test_hardlinks_and_weak_permissions_are_skipped(self):
-        file = self.cache_row()
-        other = self.root / "other"
-        os.link(file, other)
-        self.assertEqual(self.preview()["eligible_files"], 0)
-        self.assertTrue(file.exists() and other.exists())
+    def test_a_name_alone_makes_no_folder_spools_own(self):
+        kept = [self.made("spool-agent", note=None), self.made("spool-notes", note=b"mine\n"), self.made("other")]
         if POSIX:
-            other.unlink()
-            file.chmod(0o644)
-            self.assertEqual(self.preview()["eligible_files"], 0)
-            file.chmod(0o600)
-            self.inventory.chmod(0o755)
-            self.assertEqual(self.preview()["state"], "blocked")
+            linked = self.made("spool-linked", note=None)
+            (linked / "lock").symlink_to(self.file(self.root / "note", storage.NOTE))
+            (self.temp / "spool-link").symlink_to(self.made("elsewhere"), target_is_directory=True)
+            kept += [linked, self.temp / "elsewhere/t/output"]
+        self.assertNotIn("work", self.sweep()["kinds"])
+        self.assertEqual(self.freed("--free", "all"), set())
+        self.assertTrue(all(path.exists() for path in kept))
 
-    def test_links_in_ancestor_lock_artifact_and_data_paths_are_never_followed(self):
-        file = self.cache_row()
-        other = self.root / "other"
-        file.rename(other)
-        try:
-            file.symlink_to(other)
-        except OSError:
-            self.skipTest("symbolic links unavailable for this user")
-        self.assertEqual(self.preview()["eligible_files"], 0)
-        file.unlink()
-        other.rename(file)
-        lock = file.with_suffix(".lock")
-        lock.rename(other)
-        lock.symlink_to(other)
-        self.assertEqual(self.preview()["eligible_files"], 0)
-        self.marker()
-        external = self.root / "outside"
-        artifact = self.target(external / "release/deps")
-        (self.build / "desktop").symlink_to(external, target_is_directory=True)
-        self.assertEqual(self.preview()["eligible_files"], 0)
-        moved = self.root / "moved"
-        self.inventory.rename(moved)
-        self.inventory.symlink_to(moved, target_is_directory=True)
-        self.assertEqual(self.preview()["state"], "blocked")
-        self.assertTrue(artifact.is_file() and other.is_file())
+    def test_a_tagged_cache_goes_when_it_was_idle_and_space_is_short(self):
+        folder = self.target()
+        source = self.file(self.work / "app/src/main.rs")
+        self.file(self.work / storage.TAG, SIGNED)  # A listed folder never goes itself.
+        self.assertEqual(self.freed("--free", 0), set())
+        self.assertEqual(self.freed("--free", "all", hours=2), set())
+        report = self.sweep()["kinds"]["caches"]
+        self.assertEqual(report["removable"], report["bytes"])
+        self.assertTrue(folder.exists())
+        self.assertEqual(self.freed("--free", 1), {"caches"})
+        self.assertEqual(list((self.work / "app").iterdir()), [source.parent])
 
-    def test_truncated_results_do_not_authorize_even_the_visible_files(self):
-        file = self.cache_row()
-        for limit in ["MAX_READ", "MAX_NAMES", "MAX_FILES", "MAX_BYTES", "MAX_INVENTORY"]:
-            with self.subTest(limit=limit), patch.object(storage, limit, 0):
-                plan = self.preview()
-                self.assertTrue(plan["truncated"])
-                self.assertEqual(self.apply(plan)["state"], "blocked")
-                self.assertTrue(file.exists())
-        with patch.object(storage.time, "monotonic", side_effect=[1.0, 12.0]):
-            self.assertTrue(self.preview()["truncated"])
+    def test_only_a_correct_tag_marks_a_cache(self):
+        kept = [self.target("none", tag=None), self.target("wrong", tag=b"Signature: 8a477f597d28d172\n")]
+        environment, checkout, strange = self.target("venv"), self.target("checkout"), self.target("odd", tag=None)
+        self.file(environment / "pyvenv.cfg")
+        self.file(checkout / ".git", b"gitdir: elsewhere\n")
+        (strange / storage.TAG).mkdir()
+        self.assertFalse(storage.tagged(str(environment)))
+        kept += [environment, self.target("venv/lib/cache"), checkout, strange]
+        if POSIX:
+            linked = self.target("linked", tag=None)
+            (linked / storage.TAG).symlink_to(self.file(self.root / "tag", SIGNED))
+            kept.append(linked)
+        self.assertEqual(self.freed("--free", "all"), set())
+        self.assertTrue(all((path / "debug/deps/libapp.rlib").exists() for path in kept))
 
-    @unittest.skipUnless(POSIX, "Windows uses handle disposition")
-    def test_replacement_at_rename_is_preserved(self):
-        file = self.cache_row()
-        source = self.root / "authorized"
-        marker = b"substituted item"
-        plan = self.preview()
-        rename = os.rename
-        def race(name, stage, **kwargs):
-            rename(file, source)
-            write(file, marker)
-            rename(name, stage, **kwargs)
-        with patch.object(storage.os, "rename", side_effect=race):
-            result = self.apply(plan)
-        self.assertEqual(result["state"], "partial")
-        self.assertEqual(result["reclaimed_files"], 0)
-        self.assertTrue(source.exists())
-        self.assertTrue(any(p.read_bytes() == marker for p in self.inventory.rglob("*") if p.is_file()))
+    def test_a_cache_in_use_stays_and_an_idle_one_inside_it_goes(self):
+        # Somebody builds here, and somebody else works in a checkout there.
+        busy, shared = self.target("busy"), self.target("shared")
+        inner = [self.target("busy/other"), self.target("shared/clone/target")]
+        self.file(shared / "clone/.git/HEAD")
+        handle = storage.hold(str(busy / "debug/.cargo-lock"))
+        report = self.sweep()["kinds"]["caches"]
+        self.assertEqual(report["items"], 2, "what lies inside is not counted twice")
+        self.assertTrue(0 < report["removable"] < report["bytes"])
+        self.assertEqual(self.freed("--free", "all"), {"caches"})
+        os.close(handle)
+        self.assertTrue(all((path / "debug/deps/libapp.rlib").exists() for path in (busy, shared)))
+        self.assertFalse(any(path.exists() for path in inner))
 
-    def test_reclaim_stops_and_reports_partial_after_an_error(self):
-        file = self.cache_row()
-        self.marker()
-        target = self.target()
-        remove = storage.remove
-        def fail_after_one(folder, name, fd, info):
-            if name == target.name:
-                raise OSError()
-            remove(folder, name, fd, info)
-        with patch.object(storage, "remove", side_effect=fail_after_one):
-            result = self.apply(self.preview())
-        self.assertEqual(result["state"], "partial")
-        self.assertEqual(result["reclaimed_files"], 1)
-        self.assertTrue(target.exists())
-        self.assertFalse(file.exists())
+    def test_dates_of_a_copy_and_the_last_reading_count(self):
+        # An archive unpacks with the dates of its files, and a build reads old ones.
+        copied, reading = self.target("copied"), self.target("reading")
+        for path in (*copied.rglob("*"), copied):
+            os.utime(path, (1, 1))
+        self.assertEqual(self.freed("--free", "all", hours=1), set())
+        os.utime(reading / "debug/deps/libapp.rlib", (time.time() + 23 * 3600, time.time()))
+        self.assertEqual(self.freed("--free", "all"), {"caches"})
+        self.assertFalse(copied.exists())
+        self.assertTrue(reading.exists())
 
-    def test_hostname_lookup_failure_blocks_report_without_crashing(self):
-        file = self.cache_row()
-        plan = self.preview()
-        with patch("socket.gethostname", side_effect=OSError("no hostname")):
-            blocked = self.preview()
-            applied = self.apply(plan)
-        self.assertEqual(blocked["state"], "blocked")
-        self.assertEqual(applied["state"], "blocked")
-        self.assertEqual(applied["reclaimed_files"], 0)
-        self.assertTrue(file.is_file())
+    def test_what_is_listed_or_linked_twice_counts_once(self):
+        folder = self.target()
+        (self.root / "clones/app").mkdir(parents=True)
+        for path in (self.cache(self.root / "clones/app") / "built/unit/0/target", self.made() / "t/target"):
+            self.file(path / "big")
+            self.file(path / storage.TAG, SIGNED)
+        once = self.sweep()["kinds"]
+        self.assertEqual({kind: row["items"] for kind, row in once.items()}, {"work": 1, "checks": 2, "caches": 1})
+        self.given["CACHES"] = [str(folder.parent), str(self.work), str(self.root / "cache"), str(self.temp)]
+        if POSIX:
+            os.link(folder / "debug/deps/libapp.rlib", folder / "debug/libapp.rlib")
+        self.assertEqual(self.sweep()["kinds"], once)
 
-    def test_cli_rejects_arbitrary_paths_missing_or_invalid_plans_without_echo(self):
-        script = Path(storage.__file__).resolve()
-        env = dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root))
-        for args in (["--root", "private-value"], ["--apply"], ["--apply", "--expect-plan", STAMP.upper()],
-                     ["--expect-plan", STAMP], ["--ap"], ["--expect", "private-value"]):
-            result = subprocess.run([sys.executable, "-I", "-S", script, *args], env=env, cwd=self.root,
-                                    capture_output=True, check=False)
-            self.assertEqual(result.returncode, 2)
-            self.assertNotIn(b"private-value", result.stderr)
-            self.assertFalse(result.stdout)
-        self.cache_row()
-        result = subprocess.run([sys.executable, "-I", "-S", "-", "--pool-inventory"],
-                                input=script.read_bytes(), env=env, cwd=self.inventory.parent,
-                                capture_output=True, check=True)
-        self.assertEqual(json.loads(result.stdout)["eligible_files"], 1)
+    def test_another_disk_is_left_alone(self):
+        folder = self.target()
+        look, lstat = storage.Storage.look, os.lstat
+
+        def away(told, row):
+            row = look(told, row)
+            row.key = row.key[0] + 1, 0
+            return row
+
+        def moved(path):
+            info = lstat(path)
+            info = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+            return storage.argparse.Namespace(**{**info, "st_dev": info["st_dev"] + (Path(path) == folder)})
+        with patch.object(storage.Storage, "look", away), patch.object(storage.Storage, "remove") as remove:
+            remove.return_value = 1
+            self.assertEqual(self.freed("--free", 1), set(), "it would not help where space is short")
+            self.assertEqual(self.freed("--free", "all"), {"caches"})
+        if POSIX:  # A disk can be mounted inside a cache.
+            with patch.object(storage.os, "lstat", moved):
+                self.assertIsNone(storage.Storage(60).look(storage.Row("caches", str(folder))))
+
+    @unittest.skipUnless(POSIX, "links")
+    def test_no_link_leads_anywhere(self):
+        elsewhere = self.root / "elsewhere"
+        self.file(elsewhere / "cache/big")
+        self.file(elsewhere / "cache" / storage.TAG, SIGNED)
+        (self.work / "link").symlink_to(elsewhere, target_is_directory=True)
+        folder = self.target()
+        (folder / "debug/source").symlink_to(self.precious.parent, target_is_directory=True)
+        (folder / "debug/thesis").symlink_to(self.precious)
+        os.link(self.precious, folder / "debug/hard")
+        self.assertEqual(self.sweep()["kinds"]["caches"]["items"], 1)
+        self.assertEqual(self.freed("--free", "all"), {"caches"})
+        self.assertFalse(folder.exists())
+        self.assertTrue((elsewhere / "cache/big").exists())
+        # What the operator listed has to be a real folder, and so has Spool's own.
+        (self.home / "away").symlink_to(elsewhere, target_is_directory=True)
+        self.given["CACHES"] = [str(self.work / "link"), str(self.root / "nothing"), "~/away", str(self.root)]
+        (self.root / "clones/other").mkdir(parents=True)
+        lost = self.cache(self.root / "clones/gone/objects")
+        self.checks.rename(self.root / "moved")
+        self.checks.symlink_to(self.root / "moved", target_is_directory=True)
+        report = self.sweep("--free", "all")
+        self.assertEqual(report["refused"], {
+            str(self.work / "link"): f"is a link to {elsewhere}", str(self.root / "nothing"): "is not there",
+            "~/away": f"is a link to {elsewhere}", str(self.root): "holds a whole home folder",
+            str(self.checks): f"is a link to {self.root / 'moved'}"})
+        self.assertEqual(report["kinds"], {})
+        self.assertTrue((elsewhere / "cache/big").exists() and (self.root / "moved" / lost.name).exists())
+
+    @unittest.skipIf(POSIX, "junctions")
+    def test_a_junction_leads_nowhere(self):
+        from _winapi import CreateJunction
+
+        folder = self.target()
+        for place in (folder, folder / "debug/deps"):
+            CreateJunction(str(self.precious.parent), str(place / "away"))
+        # Files that nobody may write to are made writable first. Not those over there.
+        for file in (self.precious, folder / "debug/deps/libapp.rlib"):
+            file.chmod(0o400)
+        self.assertEqual(self.freed("--free", "all"), {"caches"})
+        self.assertFalse(folder.exists() or os.access(self.precious, os.W_OK))
+        self.precious.chmod(0o600)
+
+    def test_leftovers_are_told_and_go_only_when_the_operator_allows_it(self):
+        old, small = self.temp / "tmp.abc", self.temp / "small"
+        for n in range(6):
+            self.file(old / f".rustup/toolchains/stable/{n}")
+        self.file(small / "note", b"x")
+        image = self.file(self.temp / "image.iso", BLOCK * 6)
+        report = self.sweep()["kinds"]["leftovers"]
+        self.assertTrue(200_000 < report["removable"] < report["bytes"])
+        for args, hours in ((("all",), 24), ((0, "--leftovers"), 24), (("all", "--leftovers"), 11)):
+            self.assertEqual(self.freed("--free", *args, hours=hours), set())
+        self.assertTrue(old.exists() and image.exists())
+        self.target()
+        self.assertNotIn("leftovers", self.sweep("--free", 1)["kinds"], "there was enough without them")
+        short = self.sweep("--free", 1)["kinds"]
+        self.assertEqual((short["leftovers"]["bytes"], short["leftovers"]["freed"]), (report["bytes"], 0))
+        self.assertEqual(self.freed("--free", "all", "--leftovers"), {"leftovers"})
+        self.assertEqual(list(self.temp.iterdir()), [small])
+
+    def test_only_the_temp_folder_of_the_system_has_leftovers(self):
+        kept = [self.file(folder / "film", BLOCK * 6) for folder in (self.home / "Movies", self.work)]
+        for place in (self.home, self.root):
+            self.given["TEMP"] = str(place)
+            self.assertNotIn("leftovers", self.sweep("--free", "all", "--leftovers")["kinds"])
+        if POSIX:  # TMPDIR can lead into a project.
+            self.given["TEMP"] = str(self.work)
+            with patch.object(storage, "TEMPS", [str(self.temp)]):
+                self.assertNotIn("leftovers", self.sweep("--free", "all", "--leftovers")["kinds"])
+        self.assertTrue(all(path.exists() for path in kept))
+
+    # What happens between the look and the removal.
+
+    def test_what_took_the_place_of_a_folder_stays(self):
+        folder = self.target()
+        told, row = self.seen(folder)
+        folder.rename(self.work / "app/renamed")
+        self.file(self.target() / "thesis.txt")
+        with patch.object(storage.os, "rename", side_effect=AssertionError("not even for a moment")):
+            self.assertEqual(told.remove(row), 0)
+        self.assertTrue((folder / "thesis.txt").exists())
+        self.assertTrue((self.work / "app/renamed/debug/deps/libapp.rlib").exists())
+
+    @unittest.skipUnless(POSIX, "links")
+    def test_a_link_that_took_the_place_of_a_folder_is_not_followed(self):
+        # The same folder, but now a link leads there.
+        folder = self.target()
+        told, row = self.seen(folder)
+        (self.work / "app").rename(self.root / "moved")
+        (self.work / "app").symlink_to(self.root / "moved", target_is_directory=True)
+        self.assertEqual(told.remove(row), 0)
+        self.assertTrue((self.root / "moved/target/debug/deps/libapp.rlib").exists())
+        # A link to something else.
+        folder = self.target("second/target")
+        told, row = self.seen(folder)
+        folder.rename(self.work / "second/was")
+        folder.symlink_to(self.precious.parent, target_is_directory=True)
+        self.assertEqual(told.remove(row), 0)
+        self.assertTrue(folder.is_symlink())
+
+    def test_a_folder_that_changed_since_the_look_is_put_back(self):
+        def build_started(folder):
+            self.addCleanup(os.close, storage.hold(str(folder / "debug/.cargo-lock")))
+
+        def written(folder):
+            self.file(folder / "debug/deps/new.rlib", b"new")
+
+        def moved_in(folder):
+            self.file(self.work / "report.txt").rename(folder / "report.txt")
+
+        def cloned_into(folder):
+            (folder / "clone/.git").mkdir(parents=True)
+
+        def no_longer_tagged(folder):
+            (folder / storage.TAG).write_bytes(b"")
+
+        def copied_over(folder):
+            self.file(folder / "debug/deps/libapp.rlib", b"new")
+            os.utime(folder / "debug/deps/libapp.rlib", (1, 1))
+
+        for change in (build_started, written, moved_in, cloned_into, no_longer_tagged, *[copied_over] * POSIX):
+            with self.subTest(change.__name__):
+                folder = self.target(change.__name__)
+                told, row = self.seen(folder)
+                time.sleep(0.02)
+                change(folder)
+                before = sorted(p.relative_to(folder) for p in folder.rglob("*"))
+                self.assertEqual(told.remove(row), 0)
+                self.assertEqual(sorted(p.relative_to(folder) for p in folder.rglob("*")), before)
+
+    def test_a_build_that_starts_in_the_middle_keeps_its_new_folder(self):
+        for unsure in (False, True):
+            folder = self.target()
+            told, row = self.seen(folder)
+
+            def meanwhile():
+                self.file(folder / "debug/deps/new.rlib", b"new")
+                return None if unsure else set()
+            with patch.object(storage, "opened", meanwhile):
+                self.assertEqual(told.remove(row) == 0, unsure)
+            self.assertEqual([p.name for p in folder.rglob("*.rlib")], ["new.rlib"])
+            # The name was taken, so the old folder waits for the next sweep.
+            self.assertEqual(len(list(folder.parent.iterdir())), 2 if unsure else 1)
+            self.assertEqual(self.freed("--free", "all", hours=0), {"caches"} if unsure else set())
+            self.assertEqual(list(folder.parent.iterdir()), [folder])
+            shutil.rmtree(folder)
+
+    def test_what_a_program_has_open_stays(self):
+        program = "import os, sys; os.chdir(sys.argv[1]); f = open(sys.argv[2]); print(flush=True); sys.stdin.read()"
+        inside, reading = self.target("inside"), self.target("reading")
+        work, old = self.made(), self.temp / "tmp.abc"
+        self.file(old / "download", BLOCK * 6)
+        rows = [self.seen(inside), self.seen(reading), self.seen(work, "work"), self.seen(old, "leftovers")]
+        for where, file in ((inside / "debug", __file__), (self.root, reading / "debug/deps/libapp.rlib"),
+                            (work, old / "download")):
+            child = subprocess.Popen([sys.executable, "-I", "-S", "-c", program, str(where), str(file)],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            for done in (child.wait, child.stdout.close, child.stdin.close):
+                self.addCleanup(done)
+            child.stdout.readline()
+        # The last look sees it, and so does the first look of the next sweep.
+        with patch.object(storage, "opened", self.opened):
+            self.assertEqual([told.remove(row) for told, row in rows], [0] * 4)
+            self.assertEqual(self.freed("--free", "all", "--leftovers"), set())
+        self.assertTrue((inside / "debug/deps/libapp.rlib").exists() and (reading / storage.TAG).exists())
+        self.assertTrue((work / "t/output").exists() and (old / "download").exists())
+
+    def test_nothing_goes_when_nobody_can_tell_what_is_open(self):
+        folder, work = self.target(), self.made()
+        told, row = self.seen(folder)
+        with patch.object(storage, "opened", return_value=None):
+            self.assertEqual(self.freed("--free", "all", "--leftovers"), set())
+            self.assertEqual(told.remove(row), 0)
+        with patch.object(storage, "WINDOWS", False), patch.object(storage.os, "getpid", return_value=0), \
+                patch.object(storage, "MAC", True), patch.object(storage, "open_on_mac", lambda: [("7", (1, 2))]):
+            self.assertIsNone(self.opened(), "this program itself has to be on the list")
+        self.assertTrue((folder / storage.TAG).exists() and (work / "t/output").exists())
+
+    @unittest.skipUnless(POSIX and os.getuid(), "owners and modes")
+    def test_what_belongs_to_somebody_else_or_cannot_be_read_stays(self):
+        folder = self.target()
+        self.file(self.temp / "image.iso", BLOCK * 6)
+        with patch.object(storage, "USER", os.getuid() + 1):
+            self.assertEqual(self.sweep("--free", "all", "--leftovers")["kinds"], {})
+        (folder / "debug/closed").mkdir(mode=0)
+        self.assertEqual(self.freed("--free", "all"), set())
+        (folder / "debug/closed").chmod(0o700)
+        for name in ("debug/deps", "debug"):  # as Go leaves its modules
+            (folder / name).chmod(0o500)
+        self.assertEqual(self.freed("--free", "all"), {"caches"})
+        self.assertFalse(folder.exists())
+
+    # Interruptions, two at once, and the limits.
+
+    def test_an_interrupted_removal_is_finished_by_the_next_sweep(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        build = self.cache(self.root / "clones/app") / "built/unit/0"
+        self.file(self.temp / "tmp.abc/home/download", BLOCK * 6)
+        for path, kind, more in ((self.target(), "caches", {}), (self.made(), "work", {}),
+                                 (build, "checks", {"build": True}), (self.temp / "tmp.abc", "leftovers", {})):
+            told, row = self.seen(path, kind, **more)
+            with patch.object(storage.shutil, "rmtree", side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt):
+                told.remove(row)
+            self.assertFalse(path.exists())
+        self.assertEqual(self.freed("--free", 0), {"work", "checks"})
+        self.assertEqual(self.freed("--free", 1, "--leftovers", hours=0), {"caches"})
+        self.assertEqual(self.freed("--free", "all", "--leftovers", hours=0), {"checks", "leftovers"})
+        self.assertEqual(list(self.root.rglob(".spool-removing-*")), [])
+
+    @unittest.skipUnless(POSIX, "folder locks")
+    def test_the_engine_sends_it_as_text_and_only_one_cleans_at_a_time(self):
+        import fcntl
+        body = "".join(f"{name} = {json.dumps(value)}\n" for name, value in self.given.items())
+        body += Path(storage.__file__).read_text(encoding="utf-8").replace("quiet=600", "quiet=0")
+        self.made()
+
+        def run():
+            argv = [sys.executable, "-I", "-S", "-", "--free", "all"]
+            return json.loads(subprocess.run(argv, input=body.encode(), stdout=subprocess.PIPE, check=True).stdout)
+        handle = os.open(self.home, os.O_RDONLY)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        report = run()
+        os.close(handle)
+        self.assertTrue(report["busy"])
+        self.assertEqual((report["kinds"]["work"]["items"], report["kinds"]["work"]["freed"]), (1, 0))
+        report = run()
+        self.assertFalse(report["busy"])
+        self.assertGreater(report["kinds"]["work"]["freed"], 0)
+        self.assertEqual(list(self.temp.iterdir()), [])
+        self.assertLess(abs(report["observed_at"] - time.time()), 60)
+
+    def test_a_sweep_that_runs_out_of_time_says_so(self):
+        folder = self.made()
+        self.assertFalse(self.sweep("--seconds", 0)["complete"])
+        self.given["CACHES"] = []
+        self.assertFalse(self.sweep("--free", "all", "--seconds", 0)["complete"])
+        self.assertTrue(folder.exists())
+        self.assertFalse(self.sweep("--free", 0)["complete"], "it did not look at everything")
+        self.assertTrue(self.sweep()["complete"])
 
 
 if __name__ == "__main__":

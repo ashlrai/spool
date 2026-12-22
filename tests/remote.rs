@@ -853,6 +853,18 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
         working.contains("1 agent working") && working.contains("solo on fix-auth"),
         "{working}"
     );
+    // A disk that stays full is told once, and named while it lasts.
+    let full = factory.root().join(".spool/queue/storage.json");
+    let mut holds = json!({});
+    for host in ["here", "studio"] {
+        let before = chat.replies().len();
+        let words = format!("The disk of {host} has 1.1 GB left.");
+        holds[host] = json!({"status":"full","words":words});
+        fs::write(&full, holds.to_string()).unwrap();
+        factory.until("full disk", || chat.replies().len() > before);
+        assert_eq!(chat.replies()[before].1, words);
+    }
+    assert!(chat.ask("status").contains("The disk of studio has"));
     let before = chat.replies().len();
     fs::remove_file(factory.root().join("hold")).unwrap();
     factory.until("news", || chat.replies().len() > before);

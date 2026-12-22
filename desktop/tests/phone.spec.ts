@@ -141,6 +141,10 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await page.getByRole('button',{name:'Until the queue is empty'}).click()
   await soon(page,expect=>expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible())
   await expect(page.getByLabel('Working now')).toContainText('first-job')
+  // A disk that holds new jobs back is named where a person looks first.
+  const words='The disk of this computer has 1.1 GB left, and cleaning did not help enough.'
+  writeFileSync(join(native.root,'.spool','queue','storage.json'),JSON.stringify({local:{status:'full',words}}))
+  await soon(page,expect=>expect(page.locator('.notice')).toHaveText(words))
   await shot(page,'phone-working')
   await page.getByRole('button',{name:'Steer'}).click()
   const sheet=page.getByRole('dialog',{name:'first-job'})

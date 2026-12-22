@@ -255,8 +255,12 @@ coordinate independent state directories.
   mission cannot set, change or turn it off.
 * A group can set `expires_at` in Unix seconds. A resource can set `disabled`,
   `capabilities`, `env` (environment variable names) or `host` (SSH alias).
-  A worker gets PATH and explicitly passed names. SSH workers keep local
-  sign-ins on their own host. [See the three-machine setup](three-macs.md).
+  A worker gets PATH, [a temp folder of its own](storage.md#what-no-longer-piles-up)
+  and explicitly passed names. SSH workers keep local sign-ins on their own
+  host. [See the three-machine setup](three-macs.md).
+* `storage` names the folders on each computer in which
+  [cleaning may take every cache](storage.md#let-more-go). No job depends on
+  it, so `pool_sha256` leaves it out.
 * Billing classes are `local`, `subscription`, `credit` and `api`. Nonlocal
   classes need an explicit grant such as `--allow subscription,ssh` for a
   remote subscription. A local API server can itself forward requests.

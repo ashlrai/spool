@@ -972,7 +972,7 @@ impl Server {
             .map(|n| n.to_string_lossy());
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name,
-            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake"]),
+            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage"]),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),
             "groups":rows("groups", &["limit","remaining","expires_at","paused_until"]),

@@ -397,7 +397,8 @@ pub enum Request {
     },
     Storage {
         host: Option<String>,
-        expect_plan: Option<String>,
+        #[serde(default)]
+        free: bool,
     },
     Models {
         refresh: bool,

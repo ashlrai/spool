@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowRight, CalendarClock, ChevronDown, History, LoaderCircle, MonitorCog, Play, RefreshCw, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import { absolute, elapsed, pretty, until } from './model'
-import { bytes, type StorageObservation } from './Storage'
+import { bytes } from './Storage'
 import type { Maintenance } from './types'
 import { CheckRow, Dot, Empty, Host, Mark, ResourceName, Spin } from './ui'
 import { Reader, WhatsNew } from './WhatsNew'
@@ -25,7 +25,7 @@ type Release = {
 type Releases = {cli:Release|null; desktop:Release|null; deferred?:string}
 type Last = {
   at:number; retry:boolean; releases:Releases|null
-  storage?:Record<string,StorageObservation|string>|null
+  storage?:Record<string,{freed_bytes?:number;busy?:boolean;scan_failed?:boolean}>|null
   updates:Record<string,{status:string; actions?:{tool:string; status:string}[]}>
 }
 type Check = {as_of:number; pool_sha256:string; machines:Record<string,Inventory>; releases:Releases|null}
@@ -113,7 +113,7 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
           checked={!!draft.keepImprove} onChange={keepImprove=>patch({keepImprove})}/>}
         <CheckRow title="Integrations" detail="Refresh connectors, plugins, MCP servers and SDKs."
           checked={draft.integrations} onChange={integrations=>patch({integrations})}/>
-        <CheckRow title="Storage cleanup" detail="Remove expired Spool inventory caches and scratch files. Keep workspaces, models, logs and recovery data."
+        <CheckRow title="Storage cleanup" detail="Remove work folders of finished programs and caches of deleted repositories, and unused builds and caches when space is short."
           checked={!!draft.cleanup} onChange={cleanup=>patch({cleanup})}/>
       </div>
       <div className="upGroup">
@@ -158,21 +158,18 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
 function Receipt({last}:{last:Last}){
   const actions=Object.entries(last.updates).flatMap(([host,row])=>row.status==='unavailable'
     ?[{host,tool:'',status:row.status}]:(row.actions??[]).map(a=>({host,tool:a.tool,status:a.status})))
-  const storage=Object.entries(last.storage??{}).map(([host,row])=>{
-    if(typeof row==='string')return {host:'',status:'held',text:'Cleanup busy'}
-    if('scan_failed' in row)return {host,status:'unavailable',text:'Cleanup unavailable'}
-    if(row.state==='applied')return {host,status:'updated',text:bytes(row.reclaimed_bytes)+' reclaimed'}
-    if(row.state==='partial')return {host,status:'held',text:bytes(row.reclaimed_bytes)+' reclaimed · Partial'}
-    if(row.state==='preview'&&!row.eligible_files&&!row.truncated)return {host,status:'current',text:'Nothing to clean'}
-    return {host,status:'held',text:row.truncated?'Scan incomplete':'Cleanup '+row.state}
-  })
+  // A receipt of an older version has none of these fields.
+  const storage=Object.entries(last.storage??{}).flatMap(([host,{freed_bytes:freed,busy,scan_failed}])=>
+    scan_failed?[{host,status:'unavailable',text:'Cleaning unavailable'}]:freed==null?[]:
+    busy?[{host,status:'held',text:'Another cleaning was at work'}]:
+    freed?[{host,status:'updated',text:bytes(freed)+' freed'}]:[{host,status:'current',text:'Nothing to clean'}])
   const total=actions.length+storage.length
   if(!total)return null
   const issues=[...actions,...storage].filter(row=>!['observed','updated','current'].includes(row.status)).length
   return <details className="upReceipts">
     <summary><History size={14}/>Last run · {count(total,'result')}{issues>0&&<span className="warn">{issues} to review</span>}<ChevronDown size={14}/></summary>
     {storage.map(({host,status,text})=><div className="upLine" key={host+'/storage'}>
-      <span className="inlineName">{host&&<Host name={host==='local'?null:host}/>}Storage</span>
+      <span className="inlineName"><Host name={host==='local'?null:host}/>Storage</span>
       <State state={status} text={text}/>
     </div>)}
     {actions.map(({host,tool,status})=><div className="upLine" key={host+'/'+tool}>

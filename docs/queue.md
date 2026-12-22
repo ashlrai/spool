@@ -58,6 +58,18 @@ where it lets Spool ask for that. Elsewhere a closed lid, an empty battery or a
 company power policy can still put a computer to sleep.
 Add `--allow-sleep` to any command to leave sleep alone.
 
+## Keep disks free
+
+A shift also [frees space](storage.md) on each of its computers. While a disk is
+too full for new jobs, `spool queue status` names the computer under `storage`.
+
+| Status | Meaning |
+| --- | --- |
+| `cleaning` | Spool is making room, and new jobs wait for that |
+| `full` | Cleaning did not help enough. New jobs wait until there is room |
+
+The `words` beside it say how much is left and what takes the space.
+
 ## Run an overnight shift
 
 Prepare a [trusted pool](all-in.md) first. In the directory containing its

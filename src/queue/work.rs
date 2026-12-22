@@ -8,6 +8,7 @@ use crate::{
     awake::Awake,
     engine::{Choice, Engine},
     health, meter, outcomes,
+    storage::Keeper,
 };
 use std::{
     collections::BTreeSet,
@@ -454,6 +455,14 @@ fn prepare(
     if e.binding.as_ref().is_some_and(|v| v != &binding) {
         return Ok(None);
     }
+    // A job that already has its team goes on where it was, once there is room.
+    if e.binding.is_some()
+        && let Some(action) = e.action.as_ref().and_then(|name| pool.actions.get(name))
+        && let Some(host) = pool.resources[&action.writer].computer()
+        && ledger.full.contains(host)
+    {
+        return Ok(None);
+    }
     let mut task = match Task::load(queue, e.clone()) {
         Ok(t) => t,
         Err(_) => {
@@ -503,9 +512,17 @@ fn prepare(
             verifier: std::mem::take(&mut task.verifier),
         };
         let at = now();
-        let Ok(mut choice) = engine.choose_on(None, None, false, ledger, &mut cache.live, at)
-        else {
-            queue.defer(e, Status::Blocked, "no_eligible_route")?;
+        let mut choose =
+            |ledger: &Ledger| engine.choose_on(None, None, false, ledger, &mut cache.live, at);
+        let Ok(mut choice) = choose(ledger) else {
+            let mut roomy = ledger.clone();
+            roomy.full.clear();
+            let why = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
+                "disk_full"
+            } else {
+                "no_eligible_route"
+            };
+            queue.defer(e, Status::Blocked, why)?;
             cache
                 .blocked
                 .insert(e.id.clone(), Blocked::new(&engine, ledger, at));
@@ -552,6 +569,7 @@ struct Checks {
 struct Blocked {
     until: u64,
     off: BTreeSet<String>,
+    full: BTreeSet<String>,
     groups: Map<(u64, usize, Option<u64>)>,
     windows: Map<(bool, Option<u64>, Option<u64>)>,
 }
@@ -607,6 +625,7 @@ impl Blocked {
         Self {
             until,
             off: ledger.off.clone(),
+            full: ledger.full.clone(),
             groups,
             windows,
         }
@@ -615,6 +634,7 @@ impl Blocked {
     fn changed(&self, pool: &Pool, ledger: &Ledger, at: u64) -> bool {
         at >= self.until
             || self.off != ledger.off
+            || self.full != ledger.full
             || self
                 .groups
                 .iter()
@@ -657,6 +677,7 @@ impl Wait {
 struct Signals {
     cancelled: AtomicBool,
     released: AtomicBool,
+    disks: Keeper,
 }
 
 struct Cancel<'a>(&'a AtomicBool);
@@ -685,8 +706,12 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         guard
     };
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
+    let file = queue.dir.join("storage.json");
+    let signals = Signals {
+        disks: Keeper::shift(pool, &opts.permissions, queue.state, file),
+        ..Default::default()
+    };
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
-    let signals = Signals::default();
     let feeds = discover::prepare(queue, pool, pool_path, profiles, &signals.cancelled, end)?;
     let (report, mut results) = thread::scope(|scope| -> Result<_> {
         // A one-shot drain sees one full pass before admitting any work.
@@ -779,8 +804,15 @@ fn consume(
     let mut waiting_for_peer = BTreeSet::new();
     let mut skipped = Map::<String>::new();
     let mut next_scan = Instant::now();
-    let watched = ["queue/jobs", "queue/registered", "capacity.json"].map(|p| queue.state.join(p));
-    let mut last_saved = [None; 3];
+    let watched = [
+        "queue/jobs",
+        "queue/registered",
+        "queue/storage.json",
+        "capacity.json",
+    ]
+    .map(|p| queue.state.join(p));
+    let mut last_saved = [None; 4];
+    let mut left = false;
     let mut final_rescan = false;
     let mut finished = 0usize;
     let mut inbox = advance::inbox::Inbox::default();
@@ -865,7 +897,9 @@ fn consume(
             if stopping && active.is_empty() {
                 break;
             }
-            // A new job, a new plan or a changed ledger is worth a look at once.
+            let cleaning = signals.disks.cleaning();
+            // A new job, a new plan, a changed ledger or room on a disk is worth
+            // a look at once.
             let latest = watched.each_ref().map(|path| saved(path));
             if latest != last_saved {
                 last_saved = latest;
@@ -939,7 +973,8 @@ fn consume(
                         jobs.push(e);
                     }
                 }
-                if !jobs.is_empty() {
+                left = !jobs.is_empty();
+                if left {
                     ensure!(
                         hash(&read::<Pool>(pool_path)?)? == digest,
                         "pool changed, restart the queue"
@@ -957,6 +992,8 @@ fn consume(
                         for slot in slots {
                             reserve_projection(queue, &mut ledger, pool, &slot.entry, now());
                         }
+                        // After the jobs that already run, which may finish.
+                        ledger.full = signals.disks.full();
                         ledger
                     };
                     let mut ledger = project(&observed, &active);
@@ -1104,7 +1141,13 @@ fn consume(
                     }
                 }
             }
-            if active.is_empty() && producers.is_empty() && (!timed || Instant::now() >= end) {
+            // A drain without an end waits only for room that is being made.
+            let over = if timed {
+                Instant::now() >= end
+            } else {
+                !(left && cleaning)
+            };
+            if active.is_empty() && producers.is_empty() && over {
                 break;
             }
             if !started && let Ok(id) = notices.recv_timeout(Duration::from_millis(75)) {
