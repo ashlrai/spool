@@ -181,6 +181,21 @@ class VaultTests(unittest.TestCase):
         # The key went nowhere, so it was not used.
         self.assertFalse(self.mark.exists())
 
+    def test_a_negative_chunk_size_is_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"POST /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                f"Transfer-Encoding: chunked\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+                "-1\r\nbody\r\n0\r\n\r\n"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"chunked" in reply.read()), (400, True))
+
     def test_answers_arrive_as_they_are_written_without_the_key(self):
         reply = self.ask(f"/{self.host}/slow", Authorization=TICKET)
         self.assertEqual(reply.read1(), b"data: one\n\n")

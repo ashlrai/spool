@@ -140,7 +140,13 @@ class Door(BaseHTTPRequestHandler):
         if not chunked:
             yield from self.take(int(self.headers.get("Content-Length") or 0))
             return
-        while size := int(self.rfile.readline(100).split(b";")[0], 16):
+        while True:
+            raw = self.rfile.readline(100).split(b";")[0].strip()
+            if not re.fullmatch(rb"[0-9a-fA-F]+", raw):
+                raise Refused(400, "the chunked body is not valid")
+            size = int(raw, 16)
+            if not size:
+                break
             yield from self.take(size)
             self.rfile.readline(100)
         while self.rfile.readline(CHUNK).strip():
