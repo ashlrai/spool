@@ -347,6 +347,20 @@ print(json.dumps(packet))
         self.assertIn("never this call's own id", send["inputSchema"]["properties"]["reply_to"]["description"])
         self.native.call.assert_not_called()
 
+    def test_refused_edit_characters_point_to_the_published_rule(self):
+        self.native.proposal, self.native.contribute = "repair", True
+        listing, *refused = self.exchange(
+            request(1, "tools/list"),
+            *(proposal(i + 2, "submit", request_sha256=SCOPE, edits={"a": text})
+              for i, text in enumerate(["\x0c", "\x1b[0m", "a\rb", "\u202etext"])))
+        for packet in refused:
+            self.assertTrue(packet["result"]["isError"])
+            self.assertIn("descriptions", packet["result"]["content"][0]["text"])
+        [submit] = [t for t in listing["result"]["tools"] if t["name"] == "spool_proposal_submit"]
+        self.assertIn("No control or bidi characters except tab, LF and CRLF",
+                      submit["inputSchema"]["properties"]["edits"]["description"])
+        self.native.call.assert_not_called()
+
     def test_brief_publishes_how_to_continue_a_ranked_page(self):
         [listing] = self.exchange(request(1, "tools/list"))
         [brief] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_brief"]

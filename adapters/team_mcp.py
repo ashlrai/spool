@@ -35,7 +35,8 @@ QUERY = r"^[A-Za-z0-9][A-Za-z0-9_-]*(?: [A-Za-z0-9][A-Za-z0-9_-]*){0,11}$"
 FIELDS = {
     "request_sha256": dict(type="string", pattern=DIGEST, description="Digest from spool_proposal_request."),
     "edits": dict(type="object", minProperties=1, maxProperties=128, additionalProperties=dict(type="string"),
-                  description="Whole replacement text for writable relative paths. Keep the full frame within 64 KiB."),
+                  description="Whole replacement text for writable relative paths. Keep the full frame within 64 KiB. "
+                  "No control or bidi characters except tab, LF and CRLF."),
     "offset": dict(type="integer", minimum=0, maximum=512),
     "revision": dict(type="integer", minimum=1, maximum=2**63 - 1,
                      description="Revision from the first inbox page. Required when offset is above 0."),
