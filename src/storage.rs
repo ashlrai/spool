@@ -150,13 +150,18 @@ impl Snapshot for Look {
         self.observed_at
     }
     fn validate(&self) -> Result<()> {
+        // A terminal shows what a peer refused, so no control codes may be in it.
         ensure!(
             self.version == 1
                 && self.kinds.iter().all(|(kind, row)| {
                     KINDS.iter().any(|(id, _)| id == kind)
                         && row.freed <= row.bytes
                         && row.bytes < 1 << 60
-                }),
+                })
+                && self
+                    .refused
+                    .iter()
+                    .all(|(root, why)| !format!("{root}{why}").contains(char::is_control)),
             "invalid storage report"
         );
         Ok(())

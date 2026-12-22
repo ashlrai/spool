@@ -44,7 +44,7 @@ while (root / "wait").exists():
 free += disk.get("free_frees", disk["frees"])
 file.write_text(json.dumps(dict(left=disk["left"] + disk["frees"], free=free, frees=0)))
 kind = lambda size, freed: dict(items=3, bytes=size, removable=freed, freed=freed)
-print(json.dumps(dict(version=1, observed_at=now, complete=True, busy=False, refused={}, kinds=dict(
+print(json.dumps(dict(version=1, observed_at=now, complete=True, busy=False, refused=disk.get("refused", {}), kinds=dict(
     checks=kind(62 << 30, disk["frees"]), caches=kind(0, 0), work=kind(0, 0), leftovers=kind(210 << 30, 0)))))
 "#;
 
@@ -318,6 +318,36 @@ fn what_others_left_is_always_told_and_goes_only_when_the_pool_says_so() {
         "local --seconds 900 --free all --leftovers before any call",
     ];
     assert_eq!(place.sweeps(), sweeps);
+}
+
+#[test]
+fn a_peer_sends_no_control_codes_to_the_terminal() {
+    let place = Place::new();
+    place.stand_ins();
+    for (root, why, fine) in [
+        ("/srv", "is not there", true),
+        ("/srv", "is not there\u{1b}]0;owned\u{7}", false),
+        ("/srv\nowned", "is not there", false),
+    ] {
+        let disk = json!({"left":500 * GIB,"frees":0,"refused":{root:why}});
+        place.write("disk-studio.json", disk.to_string());
+        let told = place.json("pool", &["storage", "--host", "studio"]);
+        let text = told["summary"].as_str().unwrap();
+        assert_eq!(
+            text.contains("Not searched: /srv is not there"),
+            fine,
+            "{text:?}"
+        );
+        assert_eq!(
+            text.contains("What takes the space could not be read"),
+            !fine,
+            "{text:?}"
+        );
+        assert!(
+            !text.contains('\u{1b}') && !text.contains("owned"),
+            "{text:?}"
+        );
+    }
 }
 
 #[test]
