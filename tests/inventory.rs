@@ -595,6 +595,25 @@ fn new_machine_readings_are_reported_when_history_cannot_be_saved() {
 
 #[cfg(unix)]
 #[test]
+fn an_unreadable_machine_history_says_how_to_replace_it() {
+    let p = Pool::new();
+    p.stub("ssh", &sample(p.now));
+    let path = p.cache("compute", PEER);
+    let offline = ["compute", "--host", PEER];
+    let mut bad = sample(p.now);
+    bad["sample_ms"] = json!(0);
+    let invalid = json!({"machines":{(PEER):{"trend":[bad],"scan_failed":false}}});
+    // An interrupted write leaves only the start of the file.
+    for damaged in [r#"{"machines":{"local":"#.to_owned(), invalid.to_string()] {
+        write(&path, damaged);
+        p.reject(&offline, "run compute --refresh");
+        p.ok(&[&offline[..], &["--refresh"]].concat());
+        assert_eq!(p.ok(&offline)["machines"][PEER]["fresh"], true);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn machine_history_is_saved_only_when_a_reading_changes_it() {
     let p = Pool::new();
     let path = p.cache("compute", PEER);

@@ -6,7 +6,7 @@ use crate::{
     storage::Disk,
     store::{lock, now, save},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -314,7 +314,8 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
             h
         })
     } else {
-        History::load(&file)?
+        History::load(&file)
+            .map_err(|error| anyhow!("{error:#}; run compute --refresh to start a new history"))?
     };
     let at = now();
     let mut machines = Map::new();
