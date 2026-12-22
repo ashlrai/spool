@@ -190,8 +190,9 @@ fn watch(
         let first = lines.recv_timeout(START);
         if first.as_deref() == Ok("held") {
             report.set(host, "held");
-            // Blocks until the holder exits, because it prints nothing else.
-            while lines.recv().is_ok() {}
+            // Blocks until the holder exits, because it prints nothing else. A
+            // process it leaves behind can keep its output open, so look at both.
+            while lines.recv_timeout(GRACE) == Err(RecvTimeoutError::Timeout) && running(slot) {}
         }
         let code = exit(slot);
         if stop.load(Ordering::Acquire) {
@@ -215,6 +216,12 @@ fn watch(
             return;
         }
     }
+}
+
+/// An empty slot means Spool ended this holder itself.
+fn running(slot: &Slot) -> bool {
+    let mut slot = slot.lock().expect("awake slot");
+    matches!(slot.as_mut().map(Child::try_wait), Some(Ok(None)))
 }
 
 /// The holder has closed its output. Give it a moment to leave its exit code.

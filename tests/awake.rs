@@ -22,6 +22,7 @@ case "$*" in
     [ -e "$SPOOL_FAKE/prompt" ] && printf 'peer: '
     [ -e "$SPOOL_FAKE/plain" ] && exit 1
     [ -e "$SPOOL_FAKE/posing" ] && echo held && exit 1
+    [ -e "$SPOOL_FAKE/leak" ] && { sleep 60 & }
     PATH="$SPOOL_FAKE/linux:$PATH" sh -c "$*"
     touch "$SPOOL_FAKE/released";;
   *) exec sh -c "$*";;
@@ -244,6 +245,19 @@ fn a_banner_without_a_final_newline_cannot_hide_a_held_peer() {
     shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
     shift.finish(work);
     shift.file("released");
+}
+
+#[test]
+fn output_left_open_cannot_hold_up_the_end_of_a_shift() {
+    let shift = Shift::new();
+    fs::write(shift.root().join("leak"), "").unwrap();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
+    let ending = Instant::now();
+    shift.finish(work);
+    // The holder is gone, but a process it started still has its output.
+    assert!(ending.elapsed() < Duration::from_secs(15));
 }
 
 #[test]
