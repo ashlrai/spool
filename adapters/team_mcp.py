@@ -40,7 +40,7 @@ FIELDS = {
                      description="Require the revision from the first inbox page."),
     "query": dict(type="string", maxLength=128, pattern=QUERY, description="Up to 12 public search terms."),
     "id": dict(type="string", pattern=KEY),
-    "to": dict(type="string", pattern=KEY, description="Recipient's local team ID."),
+    "to": dict(type="string", pattern=KEY, description="Team ID of another member."),
     "reply_to": dict(type="string", pattern=KEY),
     "text": dict(type="string", minLength=1, maxLength=4096, description="Plain text up to 4096 UTF-8 bytes."),
     "expect": dict(type="string", pattern=DIGEST, description="Required prior content SHA-256 for an edit."),
@@ -495,7 +495,7 @@ class Server:
         try:
             checked = arguments(name, fields, self.native.actor, self.proposal)
         except (ValueError, UnicodeError):
-            return self.result(idx, tool_error("Invalid arguments. Follow the tool schema and UTF-8 byte limits."), modern)
+            return self.result(idx, tool_error("Invalid arguments. Follow the tool schema and its descriptions."), modern)
         flag = threading.Event()
         try:
             self.jobs.put_nowait((idx, modern, name, fields, flag, checked))
