@@ -405,7 +405,8 @@ def fetch(provider, timeout):
     if WINDOWS:
         # Keep shell launchers out of the trusted native command path.
         binary = shutil.which(command[0] + ".exe")
-        require(binary and binary.lower().endswith(".exe"))
+        # The lookup tries the current folder first, which may be untrusted.
+        require(binary and os.path.isabs(binary) and binary.lower().endswith(".exe"))
         command[0] = binary
         env["HOME"] = env["HOME"] or os.environ["USERPROFILE"]
         env.update(SYSTEMROOT=os.environ["SYSTEMROOT"], USERPROFILE=env["HOME"])

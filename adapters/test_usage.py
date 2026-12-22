@@ -13,7 +13,7 @@ import threading
 import time
 import together
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import usage
 
@@ -208,6 +208,22 @@ print(json.dumps(%r))
         self.reject({}, "codex", "--map", "secondary=week", "--require-complete", "--fetch")
         self.reject({}, *CLAUDE, "--require-complete")
         self.assertFalse((home / "called").exists())
+
+    def test_windows_fetch_never_launches_a_cli_from_the_current_folder(self):
+        env = dict(HOME="home", PATH="path", SYSTEMROOT="root", USERPROFILE="home")
+        installed = str(FILTER.resolve().with_name("codex.exe"))
+        for found, error in ((".\\codex.exe", ValueError), (installed, RuntimeError)):
+            launch = Mock(side_effect=RuntimeError)
+            with self.subTest(found=found), _DIRECT, patch.multiple(
+                usage,
+                WINDOWS=True,
+                os=Mock(environ=env, path=usage.os.path),
+                shutil=Mock(which=Mock(return_value=found)),
+                subprocess=Mock(Popen=launch),
+            ):
+                with self.assertRaises(error):
+                    usage.fetch("codex", 1)
+                self.assertEqual(launch.called, found == installed)
 
     def test_invalid_replies_fail_without_logging(self):
         for frame in (
