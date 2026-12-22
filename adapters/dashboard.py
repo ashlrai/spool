@@ -248,6 +248,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except NoEligibleGrant:
+        sys.exit(
+            "No observation. The grant table was read, but every matching grant is spent, inactive or expired."
+        )
     except Exception:
         sys.exit(
             "No observation. Check the focused page, account, grant and displayed time zone."

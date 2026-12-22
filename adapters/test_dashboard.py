@@ -186,6 +186,29 @@ class Dashboard(unittest.TestCase):
                 D["grants"](source, table, ZONE, NOW, "Promo")
             self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
 
+    def test_command_says_when_a_readable_table_has_no_usable_grant(self):
+        closed = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
+        argv = [
+            "dashboard.py", "openai", "--browser", "safari", "--account", "Example",
+            "--timezone", "America/New_York", "--map", "credit=grant",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        for row, message in (
+            (closed, "every matching grant is spent, inactive or expired"),
+            (["?", *closed[1:]], "Check the focused page"),
+        ):
+            visible = {"capture_dashboard": lambda *args: [row]}
+            output = io.StringIO()
+            with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                    mock.patch.object(D["time"], "time", lambda: NOW), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    contextlib.redirect_stdout(output), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn(message, raised.exception.code)
+            self.assertEqual(output.getvalue(), "")
+
     def test_positive_grants_require_receipt_before_expiration_and_observation(self):
         for source in ("openai", "anthropic"):
             def read(received, expires="Jan 5, 2030"):
