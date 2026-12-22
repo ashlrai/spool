@@ -23,19 +23,13 @@ await page.goto(process.argv[2])
 await page.addStyleTag({ content: '.top, .step > :not(h1, h2) {display: none !important} h1 {font-size: 74px !important}' })
 await page.waitForTimeout(600)
 const { tools, shapes, hub, night, ring } = await page.evaluate(({ TURN, AT }) => {
-  const away = u => Math.hypot(...ring.at(u).map((v, k) => v - ring.at(ring.cross)[k]))
   const { tools, hub, time: { lanes, runs, kept, step, x0, base, start, stop, x, y }, ring, shapes } = window.film
   return {
     tools, hub, shapes: shapes.map(s => ({ at: s.at, line: s.line.map(l => [...l]) })),
     ring: { behind: ring.behind, size: ring.size, band: ring.band, cross: ring.cross,
-      // Where the thread on its way back passes under the other.
-      under: Array.from({ length: 999 }, (_, i) => i / 999 * ring.behind).reduce((best, u) => away(u) < away(best) ? u : best),
-      // A little longer than its share, so that no seam shows, but not across the change of color.
-      line: tools.map((_, i) => { const from = ring.cut(i), to = ring.cut(i + 1), more = to > .999 ? -1e-6 : Math.abs(to - ring.behind) < 1e-9 ? 0 : .001
-        return Array.from({ length: 24 }, (_, j) => ring.at(from + (to + more - from) * j / 23)).flat() }),
       mid: tools.map((_, i) => (ring.cut(i) + ring.cut(i + 1)) / 2),
       // Where each tool is, ten times a second, from the time the first one arrives.
-      way: tools.map((_, i) => Array.from({ length: 80 }, (_, j) => ring.at(i / tools.length + j * .1 / TURN))) },
+      way: tools.map((_, i) => Array.from({ length: 80 }, (_, j) => ring.spot(i / tools.length + j * .1 / TURN))) },
     night: { x0, base, step, lanes: lanes.map(l => ({ name: l.name, y: l.y, middle: l.middle, tool: l.tool })),
       runs: runs.map(r => ({ u: x(r.from), w: x(r.to), v: y(r), judged: r.judged, froze: r.froze, landed: r.landed })),
       kept: kept.map(c => ({ at: x(c.at), runs: c.runs.map(r => ({ from: x(r.from), to: x(r.to), v: y(r) })) })),
@@ -90,13 +84,13 @@ function picture(dark, at = 0) {
   const c = dark
     ? { paper: '#0d1117', ink: '#f2f4fa', soft: '#a6acc4', line: '#30343f', bead: '#262a34', dye: '#a2afff', behind: '#5a68dd' }
     : { paper: '#ffffff', ink: '#171a3d', soft: '#575c7c', line: '#dfe2f2', bead: '#ffffff', dye: '#3f4bd1', behind: '#a2afff' }
-  const [tangle, map, dusk] = shapes
+  const [tangle, map, dusk, round] = shapes
   const bead = tool => `<circle r="30.5" fill="${c.bead}" stroke="${c.line}" stroke-width="1.2"/><use href="#${tool}" x="-17" y="-17" width="34" height="34"/>`
 
   const threads = [], gaps = []
   tools.forEach((tool, i) => {
     const [a, b, d, e] = [0, 1, 2, 3].map(k => leave[k](i)), back = ring.mid[i] < ring.behind
-    const own = tool.thread || c.ink, dye = back ? c.behind : c.dye, d4 = curves(ring.line[i])
+    const own = tool.thread || c.ink, dye = back ? c.behind : c.dye, d4 = curves(round.line[i])
     const path = [[0, curves(tangle.line[i])], [a[0], curves(tangle.line[i])], [a[1], curves(map.line[i])], [b[0], curves(map.line[i])],
       [b[1], curves(dusk.line[i])], [d[0], curves(dusk.line[i])], [d[1], d4], [e[0], d4], [e[1], curves(tangle.line[i])], [AT.end, curves(tangle.line[i])]]
     const swell = [[0, 2.4], [a[0], 2.4], [a[1], 2], [b[0], 2], [b[1], 1], [d[0], 1], [d[1], 3], [AT.loop[0] + .5, r1(ring.band)], [AT.loop[1] - .2, r1(ring.band)], [Math.max(e[0], AT.loop[1] + .1), 3], [e[1] + .01, 2.4], [AT.end, 2.4]]
@@ -112,16 +106,12 @@ function picture(dark, at = 0) {
     const [a, b, d, e] = [0, 1, 2, 3].map(k => leave[k](i)), way = ring.way[i], [tx, ty, ts] = tangle.at[i], [mx, my, ms] = map.at[i], [nx, ny, ns, , na] = dusk.at[i]
     const p = (x, y) => r1(x) + ' ' + r1(y), sway = [Math.sin(i * 1.7) * 4, Math.cos(i * 2.3) * 4]
     const on = t => p(...way[Math.round((t - AT.night[1]) * 10)]), ride = []
-    for (let t = Math.ceil(d[1] * 2 + .2) / 2; t < e[0] - .1; t += .5) ride.push([t, on(t), 'even'])
+    for (let t = Math.ceil(d[1] * 5 + .5) / 5; t < e[0] - .1; t += .2) ride.push([t, on(t), 'even'])
     const place = [[0, p(tx, ty)], [AT.tangle[1] / 2, p(tx + sway[0], ty + sway[1])], [a[0], p(tx, ty)], [a[1], p(mx, my)], [b[0], p(mx, my)], [b[1], p(nx, ny)], [d[0], p(nx, ny)],
       [d[1], on(d[1])], ...ride, [e[0], on(e[0]), 'even'], [e[1], p(tx, ty)], [AT.end, p(tx, ty)]]
     const k = v => +(v / 62).toFixed(3), sr = k(ring.size)
     const size = [[0, k(ts)], [a[0], k(ts)], [a[1], k(ms)], [b[0], k(ms)], [b[1], k(ns)], [d[0], k(ns)], [d[1], sr], [e[0], sr], [e[1], k(ts)], [AT.end, k(ts)]]
-    // On its way back it goes under the crossing.
-    const when = u => AT.night[1] + (u - i / n) * TURN, into = when(ring.under - .021), out = when(ring.under + .021)
-    const under = [[into - .3, 1], [into, 0], [out, 0], [out + .3, 1]].filter(([t]) => t > d[1] - .1 && t < e[0])
-    const hid = into < d[1] && out > d[1]
-    const light = [[0, 1], [b[0], 1], [b[1], na], [d[0], na], [d[1] - .1, hid ? 0 : 1], ...under, [e[0], under.length ? under.at(-1)[1] : hid ? 0 : 1], [e[0] + .3, 1], [AT.end, 1]]
+    const light = [[0, 1], [b[0], 1], [b[1], na], [d[0], na], [d[1] - .1, 1], [AT.end, 1]]
     return `<g transform="translate(${base(place)})" opacity="${base(light)}">${over('transform', place, { type: 'translate', tag: 'animateTransform' })}${over('opacity', even(light))}<g transform="scale(${base(size)})">${over('transform', size, { type: 'scale', tag: 'animateTransform' })}${bead(tool.mark)}</g></g>`
   })
 
@@ -166,7 +156,7 @@ function picture(dark, at = 0) {
 <style>@font-face{font-family:Spool;src:url(data:font/woff2;base64,${font}) format("woff2")}@font-palette-values --night{font-family:Spool;base-palette:1}.head{font-family:Spool,system-ui,sans-serif;fill:${c.ink}${dark ? ';font-palette:--night' : ''}}</style>
 <defs>${marks}<clipPath id="so-far"><rect x="${r1(night.x0 - 8)}" y="0" height="${H}" width="0">${over('width', play)}</rect></clipPath></defs>
 ${threads.filter(t => t[0]).map(t => t[1]).join('')}
-${shown(0, 0, `<g fill="none" stroke="${c.paper}" stroke-width="${r1(ring.band + ring.size * .5)}">${gaps.join('')}</g>`, [[0, 0], [AT.loop[0] + .1, 0], [AT.loop[0] + .4, 1], [AT.loop[1] - .1, 1], [AT.loop[1] + .1, 0], [AT.end, 0]])}
+${shown(0, 0, `<g fill="none" stroke="${c.paper}" stroke-width="${r1(ring.band * 4 / 3)}">${gaps.join('')}</g>`, [[0, 0], [AT.loop[0] + .1, 0], [AT.loop[0] + .4, 1], [AT.loop[1] - .1, 1], [AT.loop[1] + .1, 0], [AT.end, 0]])}
 ${threads.filter(t => !t[0]).map(t => t[1]).join('')}
 ${shown(...AT.map, jobs.join('') + logo + hub.labels.map(([words, x, y]) => text(x, y, words, 15, 600, c.ink)).join(''))}
 ${shown(...AT.night, `<g clip-path="url(#so-far)"><path d="${hand}" fill="none" stroke="${c.behind}" stroke-width="1.5"/>${bars}<g fill="${c.ink}">${merged}</g></g>${twin}<g paint-order="stroke" stroke="${c.paper}" stroke-width="5">${night.lanes.map(l => text(night.x0, l.y - 5, l.name, 14)).join('')}${text(night.x0, night.base - 12, night.kept.length + ' merged', 14)}</g>${night.hours.map(([x, words]) => text(x, night.base + 30, words, 14, 500, c.soft, ' text-anchor="middle"')).join('')}`)}
