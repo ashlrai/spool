@@ -54,6 +54,10 @@ fn starter(home: &Path, plan: &str, extra: &[&str]) -> Value {
             == include_bytes!("../adapters/devin_inventory.py"),
         "the generated inventory helper must match the current adapter"
     );
+    assert!(
+        fs::read(home.join("kit/fence.py")).unwrap() == include_bytes!("../adapters/fence.py"),
+        "the worker looks for its fence beside itself"
+    );
     let pool: Value =
         serde_json::from_slice(&fs::read(home.join("kit/pool.json")).unwrap()).unwrap();
     let r = &pool["resources"]["devin"];

@@ -897,6 +897,7 @@ pub fn init(options: Options) -> Result<Value> {
             "devin_inventory.py",
             include_str!("../adapters/devin_inventory.py"),
         ),
+        ("fence.py", include_str!("../adapters/fence.py")),
         ("glm_usage.py", include_str!("../adapters/glm_usage.py")),
         ("grok.py", include_str!("../adapters/grok.py")),
         ("desktop.py", include_str!("../adapters/desktop.py")),

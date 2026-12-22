@@ -99,7 +99,7 @@ def bridge(args):
                              cwd="/", env={"PATH": "/usr/bin:/bin"}, timeout=60, check=False)
         if run.returncode == 0:
             return 0, dict(result, shortcut="completed")
-    except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+    except (Exception, KeyboardInterrupt):
         pass
     return 2, dict(result, check_local_receipt=True)
 

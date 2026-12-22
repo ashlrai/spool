@@ -60,7 +60,10 @@ command and never starts a sign-in. Add `--fleet` for your other computers.
 | Devin CLI | `devin auth login` | `signed_in` or `signed_out` |
 | Antigravity | `agy login` | `signed_in` or `signed_out` |
 | Grok Build | `grok login` | `unknown` once it is installed. The [check of a worker](#check-one-worker) tells more |
-| Gemini CLI | `gemini`, then `/auth` | `unknown` once it is installed. Spool has no worker for it |
+| Gemini CLI | `gemini`, then `/auth` | `unknown` once it is installed |
+| Cursor, OpenCode, GitHub Copilot, Goose, Qwen Code, Kimi, Kiro, Cline, Droid, Pi, Aider | its own way | `unknown` once it is installed |
+
+Gemini CLI and those in the last row need [a worker added by hand](#use-any-other-agent).
 
 `missing` means the tool is not on the path. `unknown` means it gave no clear
 answer. A sign-in says nothing about the plan, its limits or its models.
@@ -161,11 +164,11 @@ fix what breaks and try again. `--project` lets them:
             "--stop-events", "--project", "/absolute/path/to/repository", "--at", "main"]
 ```
 
-It works with `claude`, `codex` and `grok` on macOS and Linux. For each job the
-worker makes a private copy of that commit, puts the job's files on top and starts
-the agent inside it. What the agent leaves in the writable files comes back as an
-ordinary proposal, which Spool checks and judges as always. If the agent changed
-other files too, its summary names them.
+It works with `claude`, `codex`, `grok` and [any other agent](#use-any-other-agent) on
+macOS and Linux. For each job the worker makes a private copy of that commit, puts the
+job's files on top and starts the agent inside it. What the agent leaves in the writable
+files comes back as an ordinary proposal, which Spool checks and judges as always. If the
+agent changed other files too, its summary names them.
 
 - The copy shares the original's history but cannot change it, has no remote and
   is deleted afterwards.
@@ -213,6 +216,71 @@ one with real keys.
 - Nothing that the two add becomes part of the answer.
 - For a worker with a `host`, the command has to be one word without spaces or quotes. Give
   it the path of a script on that computer.
+
+## Use any other agent
+
+Many agents speak the [Agent Client Protocol](https://agentclientprotocol.com), and Spool can
+give jobs to any of them. For Cursor on its own plan, add these three parts to `pool.json`:
+
+```json
+{
+  "groups": {"cursor": {"billing": "subscription", "slots": 1, "limit": 20}},
+  "resources": {
+    "cursor": {
+      "group": "cursor", "units": 1, "context_bytes": 65536, "probe": true, "env": ["HOME"],
+      "command": ["python3", "-I", "/absolute/path/to/worker.py", "acp", "--allow-remote",
+                  "--stop-events", "--project", "/absolute/path/to/repository",
+                  "--keep", "~/.cursor", "--", "cursor-agent", "--trust", "acp"]
+    }
+  },
+  "actions": {"cursor": {"writer": "cursor"}}
+}
+```
+
+What follows `--` is the agent with its own arguments, such as a model. Spool cannot read
+what is left of its plan, so set a limit yourself. This one allows 20 calls in all.
+[Others](usage.md#limits-of-your-own) start over each week or month.
+
+An agent without the protocol works too, if it takes a task and does it in the current
+folder. Write `command` in place of `acp`. It gets the task on standard input, or where one
+of its arguments says `{prompt}`. For Cursor, this goes after the `--`:
+`cursor-agent -p --trust --force --output-format stream-json`.
+
+Both work in [a copy of your project](#let-an-agent-use-its-own-tools), on macOS and Linux.
+Spool puts [a fence](../adapters/fence.py) of its own around them:
+
+- The agent writes only in the copy, in a scratch folder and in what `--keep` names. Name
+  the folders with its sign-in and sessions, and no more. They have to exist. A setting that
+  it changes there also counts when you start it yourself.
+- It can still **read** what your account can read, ask its keychain and use the network.
+  That includes servers on this computer, and every computer that lets you in over SSH
+  without a question.
+- The fence needs `sandbox-exec`, which every Mac has, or
+  [bubblewrap](https://github.com/containers/bubblewrap) on Linux. Without it the agent does
+  not start, and [`--probe`](#check-one-worker) says `unavailable`.
+- On Linux, `/tmp` and `/run/user` are empty for it, because other programs keep their
+  sockets there.
+- macOS starts no sandbox inside another. If the agent uses one, turn it off, such as with
+  `cursor-agent --sandbox disabled`.
+- Spool gives it no connectors and says no when it asks to use one. What you set up in the
+  agent itself is still there, and it may not ask.
+- A key in the agent's own settings is still spent. Let the `billing` of its group say who
+  pays.
+- On [another computer](three-macs.md#use-a-coding-agent-there), put `fence.py` beside
+  `worker.py`, write `--keep .cursor` without the `~/`, and leave out `{prompt}`.
+
+`spool init` writes both files. If your pool is from an older version, make a new one in
+another folder and copy `worker.py` and `fence.py` from there.
+
+Cursor 2026.12.15 worked both ways. Gemini CLI 0.74.1 starts with `gemini --acp` and
+`--keep ~/.gemini`, but did no work here, because Google turned down the personal account it
+was signed in to. These should work and are untested:
+
+- With `acp`: `goose acp`, `opencode acp`, `copilot --acp`, `qwen --acp`, `kimi acp`,
+  `kiro-cli acp`, `cline --acp`, `droid exec --output-format acp-daemon`, `auggie --acp`,
+  `kilo acp`, `vibe-acp`, `openhands acp`, `hermes acp`, `junie --acp=true`, and the adapters
+  `pi-acp` and `amp-acp`.
+- With `command`: `aider --yes-always --message {prompt}`.
 
 ## Give a worker more room
 

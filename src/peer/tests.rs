@@ -117,3 +117,14 @@ fn malformed_inspection_has_no_review_digest_or_private_output() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn any_agent_behind_the_standard_adapter_is_a_route() {
+    let route = |words: &str| {
+        let command = format!("python3 -I {PATH} {words}");
+        standard(&command.split(' ').map(String::from).collect::<Vec<_>>())
+    };
+    assert!(route("acp --project /code -- opencode acp"));
+    assert!(route("command --project /code -- cursor-agent -p"));
+    assert!(!route("unheard-of --project /code -- opencode acp"));
+}

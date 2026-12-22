@@ -181,3 +181,33 @@ test('fleet map threads meet their cards at every width',async({page,native})=>{
     await shot(page,'map-'+size)
   }
 })
+
+// WebKitGTK paints its own controls over ours. Chromium does not, so this
+// checks that nothing is left for the system to paint.
+test('lists and empty boxes look the same on every system',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  await native.load(page)
+  await expect(page.locator('html')).toHaveCSS('font-family',/-webkit-system-font, system-ui/)
+  await visit(page,'Connections')
+  const machine=page.getByLabel('Machine',{exact:true})
+  await button(page,'Run queue').click()
+  const accept=page.getByRole('dialog',{name:'Run queue'}).getByLabel('Accept work')
+  for(const list of [machine,accept]){
+    await expect(list).toHaveCSS('appearance','none')
+    await expect(list).toHaveCSS('background-image',/svg/)
+    await expect(list).toHaveCSS('padding-right','26px')
+  }
+  await page.keyboard.press('Escape')
+  await button(page,'Switch theme').click()
+  for(const [name,box] of [
+    ['Queue',page.getByLabel('Include previous revisions')],
+    ['Shared memory',page.getByRole('radio',{name:/All connected workers/})],
+  ] as const){
+    await visit(page,name)
+    await expect(box).toHaveCSS('appearance','none')
+    expect(await box.boundingBox()).toMatchObject({width:14,height:14})
+    await box.check()
+    await expect(box).not.toHaveCSS('appearance','none')
+  }
+})

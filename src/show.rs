@@ -66,9 +66,10 @@ fn wrapped(text: &str, width: usize) -> String {
     for line in text.lines().map(str::trim_end) {
         let start = line.len() - line.trim_start().len();
         let column = match line[start..].rfind("  ") {
-            Some(gap) => seen(&line[..start + gap + 2]),
-            // This is a command to copy.
+            // These two are commands to copy.
+            _ if line[start..].starts_with("Next  ") => usize::MAX,
             None if start == 2 => usize::MAX,
+            Some(gap) => seen(&line[..start + gap + 2]),
             None => start,
         };
         let mut used = 0;
@@ -160,6 +161,8 @@ fn label(key: &str) -> (String, Option<Unit>) {
     let words = match key {
         "ms" => "took ms".into(),
         "time" => "time ms".into(),
+        // A rate has its unit in the middle, such as `bytes_per_hour`.
+        _ if key.contains("bytes_per_") => key.replace("bytes_", "").replace('_', " ") + " bytes",
         _ => key.replace('_', " "),
     };
     let (words, unit) = UNITS
@@ -227,10 +230,15 @@ fn short(value: &Value, unit: Option<Unit>) -> Option<String> {
         Value::Null => String::new(),
         Value::Bool(yes) => if *yes { "yes" } else { "no" }.into(),
         Value::String(s) if s.contains('\n') => return None,
+        // Git knows a commit by its first letters too.
+        Value::String(s) if s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            s[..12].into()
+        }
         Value::String(s) => s.clone(),
-        Value::Number(n) => match (n.as_u64(), unit) {
-            (Some(n), _) if n == u64::from(u32::MAX) => "no limit".into(),
-            (Some(n), Some(unit)) => unit(n),
+        Value::Number(n) => match (n.as_u64(), n.as_i64(), unit) {
+            (Some(n), ..) if n == u64::from(u32::MAX) => "no limit".into(),
+            (Some(n), _, Some(unit)) => unit(n),
+            (None, Some(n), Some(unit)) => format!("-{}", unit(n.unsigned_abs())),
             _ => n.to_string(),
         },
         Value::Array(list) if list.iter().all(|v| !v.is_object() && !v.is_array()) => list
@@ -447,6 +455,19 @@ Jobs
     }
 
     #[test]
+    fn a_commit_goes_by_its_first_letters() {
+        let result = json!({"commit": "0123456789abcdef".repeat(3)[..40]});
+        assert_eq!(page(&result, 80), "Commit  0123456789ab");
+    }
+
+    #[test]
+    fn a_rate_has_its_unit_and_its_sign() {
+        let rates = json!({"bytes_per_hour": -40_466_074_883_i64, "swap_in_bytes_per_sec": 2048});
+        let shown = "Per hour         -40.5 GB\nSwap in per sec  2.0 kB";
+        assert_eq!(page(&rates, 80), shown);
+    }
+
+    #[test]
     fn what_a_cell_cannot_hold_goes_below_its_row() {
         let long = "word ".repeat(12);
         let result = json!({"jobs": [
@@ -510,6 +531,13 @@ sentence that is long
 ";
         assert_eq!(wrapped(text, 26), expected);
         assert_eq!(wrapped(text, 80), text);
+    }
+
+    #[test]
+    fn the_next_command_stays_on_one_line() {
+        let result = json!({"branch": "spool/ready", "next": "git log -p HEAD..spool/ready"});
+        let shown = "Branch  spool/ready\nNext    git log -p HEAD..spool/ready";
+        assert_eq!(page(&result, 20), shown);
     }
 
     #[test]

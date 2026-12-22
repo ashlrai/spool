@@ -65,6 +65,7 @@ spend](all-in.md) first.
 | Drop a job that has not begun | `spool queue cancel ID` |
 | Try a held job again | `spool queue retry ID` |
 | Ask for a finished change to be made differently | [`spool queue revise`](#send-a-patch-back) |
+| Put finished changes together on one branch | [`spool queue land`](#land-finished-changes-together) |
 
 After `stop --checkpoint`, calls that run are finished and nothing new is asked.
 Start `spool queue work` with the same options and each job goes on where it was.
@@ -107,6 +108,41 @@ note. When the new job has ended, it can have one of these reasons:
 | --- | --- |
 | `earlier_patch_did_not_fit` | The last agent had no room for the earlier change and got only your comment |
 | `no_new_change` | The last answer was the earlier change again, or none |
+
+## Land finished changes together
+
+Each finished change passed its check alone. This finds out which of them also work
+together, and puts those on one branch:
+
+```sh
+spool queue land empty-mean none-mean empty-total --plan
+spool queue land empty-mean none-mean empty-total
+```
+
+`--plan` names the files that several of these jobs change, and changes nothing. Without it,
+each job becomes one commit on the branch `spool/ready`, in the order you give. **Next** in
+the answer is the command that shows them. Your checkout and your own branch stay as they
+are.
+
+The branch starts at your newest commit, so first commit what the jobs started from. Before
+the branch takes a change, Spool runs the [checks](improve.md#checks) it can affect, on that
+change with all that landed before. These checks have [all your
+rights](sandbox.md#what-stays-outside). Without a `checks.json`, the job's own check has to
+pass there.
+
+| In the answer | What it means | What to do |
+| --- | --- | --- |
+| **Landed** | It is a commit on the branch | Read it, then merge the branch |
+| **Already there** | It landed before, or the same change came another way | Nothing |
+| **Left out by checks** | These checks fail with it and did not before | See why with `spool check --commit TRIED` in your project |
+| **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |
+| **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
+| **Failing** | These checks failed before and still do | Land a job that repairs them |
+
+When more jobs are done, run it again. It takes in your newest commits first and skips what
+is there, which it knows by the line `Spool-Job:` of a commit. `--onto` names another branch
+or commit to start from. A job that an older Spool added does not know its folder, so run
+the command there and name the pool with `--pool`.
 
 ## When a job does not get done
 

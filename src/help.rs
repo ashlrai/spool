@@ -289,6 +289,8 @@ spool queue work --all-in --live
 spool queue status
 spool queue status first
 spool queue patch first > change.patch
+spool queue land first urgent --plan
+spool queue land first urgent
 spool queue add mission.json --id urgent --priority 20
 spool queue work --all-in --live --jobs 3 --for-seconds 28800
 spool queue inspect mission.json

@@ -137,6 +137,20 @@ test('groups are moved by keyboard or mouse, hidden and kept, as a list or a gri
   await expect(page.locator('.rsName').nth(1)).toBeFocused()
 })
 
+test('an agent without an adapter of its own shows as the tool it is',async({page,native})=>{
+  createFleet(native.root)
+  const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8'))
+  pool.resources.helper={...pool.resources.codex,command:['python3','-I','worker.py','acp','--project','/code','--','opencode','acp']}
+  writeFileSync(file,JSON.stringify(pool))
+  await native.trust(true)
+  await native.load(page)
+  await visit(page,'Everything')
+  await expect(row(page,'helper').locator('[data-brand=opencode]')).toBeVisible()
+  await page.getByRole('button',{name:'Show the fleet map'}).click()
+  const spot=page.getByRole('group',{name:/^Fleet map/}).getByRole('button',{name:/^OpenCode, on This computer/})
+  await expect(spot.locator('[data-brand=opencode]')).toBeVisible()
+})
+
 test('a factory without accounts says how to connect the first one',async({page,native})=>{
   createFleet(native.root)
   const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8'))

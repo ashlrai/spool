@@ -17,6 +17,21 @@ Install [Tauri's platform prerequisites](https://v2.tauri.app/start/prerequisite
 a stable Rust toolchain at least 1.92, Node.js 22.13 or later with npm,
 Python 3.9 or later and Git. Use a native terminal in a trusted checkout.
 On Windows, use PowerShell and see [what differs there](../docs/providers.md#on-windows).
+On Ubuntu or Debian, this is all Tauri needs for Spool:
+
+```sh
+sudo apt install build-essential libwebkit2gtk-4.1-dev
+```
+
+On Fedora, use the packages from Tauri's list:
+
+```sh
+sudo dnf install webkit2gtk4.1-devel openssl-devel curl wget file \
+  libappindicator-gtk3-devel librsvg2-devel libxdo-devel
+sudo dnf group install c-development
+```
+
+Then build and open it:
 
 ```sh
 cd desktop
@@ -58,8 +73,9 @@ The sidebar has five places.
 - **Resources** holds every account, its usage, models, computers and connections.
 - **Insights** holds the analytics and the improvement loop.
 
-`Cmd+K` finds any page, agent or job by name. Settings also leads to
-**Updates** and **Contribute**. A dot on its icon means an update waits.
+`Cmd+K`, or `Ctrl+K` on Windows and Linux, finds any page, agent or job by
+name. Settings also leads to **Updates** and **Contribute**. A dot on its icon
+means an update waits.
 
 **Resources** opens on every subscription, CLI, API key, local model, SDK and
 persistent agent that Spool knows, grouped by provider. A row shows the

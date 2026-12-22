@@ -120,14 +120,14 @@ class Readiness(unittest.TestCase):
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
             self.assertEqual(access.observe()["providers"], {tool: MISSING for tool in access.PROVIDERS})
-            for name in ("gemini", "grok"):
+            for name in ("gemini", "grok", "cursor-agent"):
                 self.stub(name)
             report = access.observe()
             self.assertEqual(set(report), {"version", "platform", "observed_at", "providers"})
             self.assertEqual(report["version"], 1)
             self.assertIn(report["platform"], ("windows", "macos", "linux"))
             for name, row in report["providers"].items():
-                self.assertEqual(row, MISSING if name in VERSIONS else UNSUPPORTED)
+                self.assertEqual(row, UNSUPPORTED if name in ("gemini", "grok", "cursor-cli") else MISSING)
             run.assert_not_called()
 
     def test_antigravity_only_uses_an_advertised_status_flag(self):
@@ -175,6 +175,19 @@ class Readiness(unittest.TestCase):
                 with self.assertRaises(access.Unavailable):
                     access.run(self.root, "codex", args, folder, time.monotonic()+2)
             start.assert_not_called()
+
+    def test_unreadable_path_entry_does_not_hide_later_executables(self):
+        blocked = self.root / "blocked"
+        exe = self.stub("codex")
+
+        def is_file(path):
+            if path.parent == blocked:
+                raise PermissionError(13, "Permission denied")
+            return os.path.isfile(path)
+
+        with patch.object(access, "SEARCH", (blocked, self.root)), patch.object(Path, "is_file", is_file):
+            self.assertEqual(access.executable("codex"), exe)
+            self.assertIsNone(access.executable("claude"))
 
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
@@ -227,7 +240,7 @@ elif [ "$1" = {group} ] && [ "$2" = status ] && [ "$#" = 2 ]; then
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stderr, b"")
         self.assertNotIn(b"PRIVATE", proc.stdout)
-        self.assertLess(len(proc.stdout), 1024)
+        self.assertLess(len(proc.stdout), 2048)
         self.assertEqual(json.loads(proc.stdout)["providers"], {
-            "codex": IN, "claude": IN, "devin": OUT, "grok": MISSING, "agy": IN, "gemini": MISSING
+            **dict.fromkeys(access.PROVIDERS, MISSING), "codex": IN, "claude": IN, "devin": OUT, "agy": IN
         })

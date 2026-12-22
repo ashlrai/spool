@@ -220,6 +220,25 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), OLD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_interrupted_upgrade_resumes_with_its_own_backup(self):
+        self.prior()
+        original = peer.move
+
+        def interrupt(fd, src, dest, exchange):
+            if dest == "worker.py":
+                raise OSError("private diagnostic")
+            original(fd, src, dest, exchange)
+
+        with patch.object(peer, "move", interrupt):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.call("different", current=BEFORE)
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
     def test_stage_write_failure_leaves_old_worker(self):
         self.prior()
         with patch.object(os, "fsync", side_effect=OSError("private diagnostic")):

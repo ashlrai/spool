@@ -348,6 +348,490 @@ fn idempotent_add_and_patch_use_the_frozen_inputs() {
     assert!(q.invoke(&["patch", "repair", "--json"], 2).is_empty());
 }
 
+/// Answers a job with what its test keeps for it.
+const REPLIES: &str = r#"
+import json, sys
+from pathlib import Path
+job = json.load(sys.stdin)["goal"].splitlines()[0]
+print(Path(__file__).with_name(job + ".reply").read_text())
+"#;
+const SUMS: &str = r#"def total(rows):
+    return sum(rows)
+
+
+def mean(rows):
+    return total(rows) / len(rows)
+
+
+def top(rows):
+    return max(rows)
+
+
+NAMES = ["total", "mean", "top"]
+"#;
+
+/// A project in Git, and jobs that each change something in it.
+struct Project(Queue);
+
+impl Project {
+    fn new() -> Self {
+        let p = Self(Queue::new());
+        fs::write(p.0.root().join("worker.py"), REPLIES).unwrap();
+        fs::create_dir_all(p.0.root().join("app/docs")).unwrap();
+        for (name, text) in [
+            ("sums.py", SUMS),
+            ("docs/notes.txt", "Sums.\n"),
+            ("docs/names.py", "MEAN = 'mean'\n"),
+            (
+                "test_total.py",
+                "from sums import total\nassert total([1, 2]) == 3\n",
+            ),
+            (
+                "test_mean.py",
+                "from sums import mean\nassert mean([1, 3]) == 2\n",
+            ),
+            (
+                "test_top.py",
+                "from sums import top\nassert top([1, 2]) == 2\n",
+            ),
+            (
+                "checks.json",
+                r#"{"version":1,"groups":[{"id":"tests","each":"test_{name}.py",
+                    "run":["python3","-B","test_{name}.py"],"needs":["*.py"]}]}"#,
+            ),
+        ] {
+            p.write(name, text);
+        }
+        p.git(&["init", "-q", "-b", "main"]);
+        p.git(&["add", "sums.py"]);
+        p.git(&["update-index", "--chmod=+x", "sums.py"]);
+        p.git(&["commit", "-qm", "Add a program"]);
+        p.git(&["checkout", "-q", "--", "sums.py"]);
+        p.commit("Start");
+        p
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.0.root().join("app").join(name), text).unwrap();
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(self.0.root().join("app"))
+            .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {err}");
+        String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+    }
+
+    fn commit(&self, message: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", message]);
+    }
+
+    /// Queue a job for a folder. It replaces one text in each file, and the
+    /// claim has to hold then.
+    fn job(&self, id: &str, folder: &str, edits: &[(&str, &str, &str)], claim: &str) {
+        let root = self.0.root();
+        let mut files = serde_json::Map::new();
+        for (name, old, new) in edits {
+            let text = fs::read_to_string(root.join(folder).join(name)).unwrap();
+            assert!(text.contains(old), "{name} has no {old}");
+            files.insert((*name).into(), json!(text.replace(old, new)));
+        }
+        let names: Vec<_> = edits.iter().map(|edit| edit.0).collect();
+        let reply =
+            json!({"brief":format!("The {id} change is made here. It fixes #3."),"edits":files});
+        fs::write(root.join(format!("{id}.reply")), reply.to_string()).unwrap();
+        let mission = json!({"version":1,"family":"repair","goal":id,"root":folder,
+            "files":names,"writable":names,"budget":1,"timeout_ms":20000,"allow_resources":["a"],
+            "verify":["python3","-B","-c",claim]});
+        let file = format!("{id}.json");
+        fs::write(root.join(&file), mission.to_string()).unwrap();
+        self.0.invoke(&["add", &file, "--id", id], 0);
+    }
+
+    /// Two that go together, one that changes a line of the first another way,
+    /// and one that takes away what the first relies on.
+    fn four(&self) {
+        let empty = [
+            ("sums.py", "/ len(rows)", "/ max(len(rows), 1)"),
+            ("test_mean.py", "== 2\n", "== 2\nassert mean([]) == 0\n"),
+        ];
+        let claim = "from sums import mean; assert mean([]) == 0";
+        self.job("empty", "app", &empty, claim);
+        let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+        let claim = "from sums import top; assert top([]) is None";
+        self.job("top", "app", &top, claim);
+        let none = [
+            ("sums.py", "/ len(rows)", "/ len(rows) if rows else None"),
+            ("docs/notes.txt", "Sums.", "Sums and means."),
+        ];
+        let claim = "from sums import mean; assert mean([]) is None";
+        self.job("none", "app", &none, claim);
+        let total = [("sums.py", "sum(rows)", "sum(rows) if rows else None")];
+        let claim = "from sums import total; assert total([]) is None";
+        self.job("total", "app", &total, claim);
+    }
+
+    /// Run Spool in a folder. The checks it remembers stay in this test.
+    fn spool(&self, folder: &str, args: &[&str], code: i32) -> String {
+        let root = self.0.root();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.join(folder))
+            .env("TMPDIR", root)
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .args(args)
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {said}");
+        said
+    }
+
+    fn land_from(&self, folder: &str, args: &[&str], code: i32) -> String {
+        let pool = self.0.root().join("fleet.json");
+        let args = [&["--pool", pool.to_str().unwrap(), "queue", "land"], args].concat();
+        self.spool(folder, &args, code)
+    }
+
+    /// Land jobs from outside the repository.
+    fn land(&self, args: &[&str]) -> Value {
+        let said = self.land_from(".", args, 0);
+        // What follows the answer is the progress.
+        let mut answer = serde_json::Deserializer::from_str(&said).into_iter();
+        answer.next().unwrap().unwrap()
+    }
+
+    /// The jobs whose commits a branch has and `main` has not, oldest first.
+    fn on(&self, branch: &str) -> Vec<String> {
+        let who = "--format=%(trailers:key=Spool-Job,valueonly,separator=%x20)";
+        let log = self.git(&["log", "--reverse", who, &format!("main..{branch}")]);
+        log.lines().map(str::to_owned).collect()
+    }
+}
+
+#[test]
+fn jobs_land_in_order_and_what_does_not_go_with_the_others_is_left_out() {
+    let p = Project::new();
+    p.four();
+    p.0.json(&["work"]);
+    // Somebody is at work in the checkout.
+    let mine = SUMS.replace("NAMES", "ALL");
+    p.write("sums.py", &mine);
+    p.write("draft.txt", "mine\n");
+    let start = p.git(&["rev-parse", "main"]);
+
+    let jobs = ["empty", "top", "none", "total"];
+    let done = p.land(&jobs);
+    assert_eq!(p.on("spool/ready"), ["empty", "top"]);
+    assert_eq!(done["landed"][1]["id"], "top");
+    assert_eq!(done["landed"][1]["change"], "The top change is made here");
+    let head = p.git(&["rev-parse", "spool/ready"]);
+    assert_eq!(done["landed"][1]["commit"], head);
+    assert_eq!(done["commit"], head);
+    let next = "cd app; git log -p HEAD..spool/ready";
+    assert_eq!(done["next"], next);
+    let conflict = json!([{"id":"none","files":["sums.py"],"with":"empty"}]);
+    assert_eq!(done["left_out_by_conflict"], conflict);
+    let broke = &done["left_out_by_checks"][0];
+    assert_eq!(broke["id"], "total");
+    assert_eq!(broke["checks"], json!(["tests/mean"]));
+    // What was tried is kept, so that its failure can be looked at.
+    let tried = broke["tried"].as_str().unwrap();
+    p.spool("app", &["check", "--commit", tried], 1);
+    p.spool("app", &["check", "--commit", "spool/ready"], 0);
+    assert_eq!(
+        p.git(&["log", "-1", "--format=%an%n%B", "spool/ready"]),
+        "Spool\nThe top change is made here\n\nThe top change is made here. It fixes # 3.\n\n\
+         Spool-Job: top\nWritten-By: a"
+    );
+
+    let mode = p.git(&["ls-tree", "spool/ready", "sums.py"]);
+    assert!(mode.starts_with("100755"), "{mode}");
+
+    // A second run finds two of them there and tries the others again.
+    let again = p.land(&jobs);
+    assert_eq!(again["already_there"], json!(["empty", "top"]));
+    assert_eq!(again["landed"], json!([]));
+    assert_eq!(again["left_out_by_conflict"], conflict);
+    assert_eq!(again["left_out_by_checks"][0]["id"], "total");
+    assert_eq!(p.git(&["rev-parse", "spool/ready"]), head);
+
+    // The checkout is as it was, and the new branch is free to switch to.
+    assert_eq!(p.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(p.git(&["rev-parse", "main"]), start);
+    assert_eq!(
+        p.git(&["status", "--porcelain"]),
+        " M sums.py\n?? draft.txt"
+    );
+    let file = p.0.root().join("app/sums.py");
+    assert_eq!(fs::read_to_string(file).unwrap(), mine);
+    assert_eq!(p.git(&["worktree", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn another_order_can_land_another_set() {
+    let p = Project::new();
+    p.four();
+    p.0.json(&["work"]);
+    p.write("docs/notes.txt", "Later.\n");
+    p.commit("Later");
+    let jobs = ["total,none", "empty", "top"];
+    let more = ["--branch", "other", "--onto", "main~1"];
+    let done = p.land(&[&jobs[..], &more].concat());
+    assert_eq!(p.on("other"), ["total", "none", "top"]);
+    let left = json!([{"id":"empty","files":["sums.py"],"with":"none"}]);
+    assert_eq!(done["left_out_by_conflict"], left);
+    assert_eq!(done["next"], "cd app; git log -p main~1..other");
+    let started = p.git(&["merge-base", "main", "other"]);
+    assert_eq!(started, p.git(&["rev-parse", "main~1"]));
+    p.spool("app", &["check", "--commit", "other"], 0);
+}
+
+#[test]
+fn without_a_list_of_checks_each_job_has_to_pass_its_own() {
+    let p = Project::new();
+    p.git(&["rm", "-q", "checks.json"]);
+    p.commit("Without a list");
+    p.four();
+    let names = [("names.py", "'mean'", "'average'")];
+    let claim = "from names import MEAN; assert MEAN == 'average'";
+    p.job("names", "app/docs", &names, claim);
+    // This one also reads a file that nobody committed.
+    p.write("docs/list.txt", "mean\n");
+    let more = [names[0], ("list.txt", "mean", "mean")];
+    p.job("more", "app/docs", &more, claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["total", "empty", "top", "more", "names"]);
+    assert_eq!(p.on("spool/ready"), ["total", "top", "names"]);
+    let left = json!([{"id":"more","reason":"docs/list.txt is not committed"}]);
+    assert_eq!(done["left_out"], left);
+    let left = &done["left_out_by_checks"][0];
+    assert_eq!(left["id"], "empty");
+    assert_eq!(left["checks"], json!(["its own check"]));
+    let names = p.git(&["show", "spool/ready:docs/names.py"]);
+    assert_eq!(names, "MEAN = 'average'");
+}
+
+#[test]
+fn a_plan_names_the_jobs_that_change_the_same_files_and_changes_nothing() {
+    let p = Project::new();
+    p.four();
+    // The same file as in another job, from a folder further down.
+    let notes = [("notes.txt", "Sums.", "Sums of numbers.")];
+    let claim = "assert 'numbers' in open('notes.txt').read()";
+    p.job("notes", "app/docs", &notes, claim);
+    let names = [("names.py", "'mean'", "'average'")];
+    let claim = "from names import MEAN; assert MEAN == 'average'";
+    p.job("names", "app/docs", &names, claim);
+    p.0.json(&["work"]);
+    // A job named twice does not share its files with itself.
+    let plan = p.land(&["empty,top,none,total,notes,names", "names", "--plan"]);
+    let shared = json!([
+        {"file":"docs/notes.txt","jobs":["none","notes"]},
+        {"file":"sums.py","jobs":["empty","top","none","total"]},
+    ]);
+    assert_eq!(plan["shared"], shared);
+    assert_eq!(plan["alone"], json!(["names"]));
+    assert_eq!(p.git(&["branch"]), "* main");
+    assert!(!p.0.root().join(".spool/land").exists());
+}
+
+#[test]
+fn a_check_that_failed_before_stops_no_job_until_one_repairs_it() {
+    let p = Project::new();
+    let test = "from sums import top\nassert top([]) is None\n";
+    p.write("test_top.py", test);
+    p.commit("Expect a repair");
+    p.four();
+    let low = [("sums.py", "NAMES =", "top = min\nNAMES =")];
+    let claim = "from sums import top; assert top([1, 2]) == 1";
+    p.job("low", "app", &low, claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["empty"]);
+    assert_eq!(p.on("spool/ready"), ["empty"]);
+    assert_eq!(done["failing"], json!(["tests/top"]));
+    let done = p.land(&["top", "low"]);
+    assert_eq!(p.on("spool/ready"), ["empty", "top"]);
+    assert_eq!(done["failing"], json!([]));
+    let left = &done["left_out_by_checks"][0];
+    assert_eq!(left["id"], "low");
+    assert_eq!(left["checks"], json!(["tests/top"]));
+}
+
+#[test]
+fn newer_commits_of_the_project_come_first_and_what_they_push_out_is_named() {
+    let p = Project::new();
+    p.four();
+    let names = [("names.py", "'mean'", "'average'")];
+    let claim = "from names import MEAN; assert MEAN == 'average'";
+    p.job("names", "app/docs", &names, claim);
+    p.0.json(&["work"]);
+    p.land(&["empty", "top", "names"]);
+
+    let change = |file: &str, old: &str, new: &str| {
+        let text = p.git(&["show", &format!("HEAD:{file}")]) + "\n";
+        p.write(file, &text.replace(old, new));
+        p.commit("By hand");
+        p.git(&["rev-parse", "HEAD"])
+    };
+    // Somebody goes on by hand on the branch, and somebody else in the project.
+    p.git(&["switch", "-q", "spool/ready"]);
+    change("sums.py", "default=None)", "default=None)  # or nothing");
+    let least = change("sums.py", "NAMES =", "top = min\nNAMES =");
+    p.git(&["switch", "-q", "main"]);
+    change("sums.py", "/ len(rows)", "/ float(len(rows))");
+    change("docs/names.py", "'mean'", "'middle'");
+    // One check asks for what only `top` does. Another one fails in any case.
+    p.write("test_never.py", "raise SystemExit(1)\n");
+    change("test_top.py", "assert", "assert top([]) is None\nassert");
+
+    let done = p.land(&["total", "empty", "none"]);
+    assert_eq!(done["landed"][0]["id"], "total");
+    assert_eq!(done["failing"], json!(["tests/never"]));
+    let why = "does not fit your newest commits any more";
+    let left = json!([{"id":"names","reason":why},{"id":least,"reason":why}]);
+    assert_eq!(done["left_out"], left);
+    // No job is in their way, also not `empty`, which had been there.
+    let left = json!([
+        {"id":"empty","files":["sums.py"],"with":null},
+        {"id":"none","files":["sums.py"],"with":null},
+    ]);
+    assert_eq!(done["left_out_by_conflict"], left);
+    p.git(&["merge-base", "--is-ancestor", "main", "spool/ready"]);
+    let sums = p.git(&["show", "spool/ready:sums.py"]);
+    for part in ["float(len(rows))", "# or nothing", "if rows else None"] {
+        assert!(sums.contains(part), "{sums}");
+    }
+
+    // `top` landed, whatever became of it since. `empty` is tried again.
+    let again = p.land(&["top", "empty"]);
+    assert_eq!(again["already_there"], json!(["top"]));
+    assert_eq!(again["left_out_by_conflict"], json!([left[0]]));
+}
+
+#[test]
+fn a_job_that_cannot_be_tried_says_why_and_the_rest_go_on() {
+    let p = Project::new();
+    p.four();
+    // Another agent had the same idea.
+    let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("same", "app", &top, claim);
+    // Nobody committed the file that this one changes.
+    p.write("draft.txt", "Later.\n");
+    let draft = [("draft.txt", "Later", "Now")];
+    let holds = "assert 'Now' in open('draft.txt').read()";
+    p.job("draft", "app", &draft, holds);
+    p.0.json(&["work"]);
+    p.job("waiting", "app", &top, claim);
+    // An older version of Spool did not keep where a job came from.
+    let old = p.0.root().join(".spool/queue/jobs/total/root.json");
+    fs::remove_file(old).unwrap();
+
+    let done = p.land(&["waiting", "total", "top", "none", "same", "draft"]);
+    assert_eq!(p.on("spool/ready"), ["top", "none"]);
+    assert_eq!(done["already_there"], json!(["same"]));
+    let left = done["left_out"].as_array().unwrap();
+    assert_eq!(left[0]["reason"], "the job is not verified");
+    let reason = left[1]["reason"].as_str().unwrap();
+    assert!(reason.ends_with("is not in a Git repository"), "{reason}");
+    assert_eq!(left[2]["reason"], "draft.txt is not committed");
+    p.land_from("app", &["total"], 0);
+    assert_eq!(p.on("spool/ready"), ["top", "none", "total"]);
+
+    // Two at once would move the branch under each other.
+    let mut places = fs::read_dir(p.0.root().join(".spool/land")).unwrap();
+    let place = places.next().unwrap().unwrap().path();
+    let lock = fs::File::open(place.join("lock")).unwrap();
+    lock.try_lock().unwrap();
+    let refused = p.land_from(".", &["empty"], 2);
+    assert!(
+        refused.contains("landing on this branch already"),
+        "{refused}"
+    );
+    drop(lock);
+
+    // A mistake in the request changes nothing at all.
+    let refused = p.land_from(".", &["empty", "ghost"], 2);
+    assert!(refused.contains("no job called ghost"), "{refused}");
+    let refused = p.land_from(".", &["empty", "--branch", "main"], 2);
+    assert!(refused.contains("checked out"), "{refused}");
+    let refused = p.land_from(".", &["empty", "--onto", "nowhere"], 2);
+    assert!(refused.contains("no commit called nowhere"), "{refused}");
+    fs::create_dir(p.0.root().join("app/apart")).unwrap();
+    p.git(&["init", "-q", "apart"]);
+    p.write("apart/notes.txt", "Sums.\n");
+    let notes = [("notes.txt", "Sums.", "Apart.")];
+    let claim = "assert 'Apart' in open('notes.txt').read()";
+    p.job("apart", "app/apart", &notes, claim);
+    p.0.json(&["work"]);
+    let refused = p.land_from(".", &["empty", "apart"], 2);
+    assert!(refused.contains("different repositories"), "{refused}");
+    assert_eq!(p.on("spool/ready"), ["top", "none", "total"]);
+}
+
+#[test]
+fn a_job_lands_whichever_way_it_was_added() {
+    let p = Project::new();
+    p.four();
+    let plan = json!({"version":1,"missions":["top.json"],"budget":1});
+    fs::write(p.0.root().join("plan.json"), plan.to_string()).unwrap();
+    p.0.json(&["advance", "plan.json", "--id", "steps"]);
+
+    // This one says nothing about its change.
+    let reply = p.0.root().join("total.reply");
+    let mut said: Value = serde_json::from_slice(&fs::read(&reply).unwrap()).unwrap();
+    said["brief"] = json!("");
+    fs::write(&reply, said.to_string()).unwrap();
+    let check = "import sys\nsys.path[0] = ''\nfrom sums import total\n\
+                 if total([]) is not None:\n    sys.exit(print('FAILED') or 1)\n";
+    p.write("claim.py", check);
+    let repair = |more: &[&str]| {
+        let ask = "repair --root app --write sums.py --pin claim.py --resource a \
+                   --goal total --budget 1 --failure-line FAILED";
+        let ask: Vec<_> = ask.split_whitespace().chain(more.iter().copied()).collect();
+        p.0.json(&[&ask[..], &["--", "python3", "-B", "claim.py"]].concat())
+    };
+    let found = repair(&[])["job"].as_str().unwrap().to_owned();
+    repair(&["--submit", &found]);
+    p.0.json(&["work"]);
+    p.land(&["seq-steps-1", &found]);
+    assert_eq!(p.on("spool/ready"), ["seq-steps-1", &found]);
+    let title = p.git(&["log", "-1", "--format=%s", "spool/ready"]);
+    assert_eq!(title, format!("Land {found}"));
+}
+
+#[test]
+fn the_checkout_you_are_in_counts_for_a_job_from_another_worktree() {
+    let p = Project::new();
+    p.git(&["worktree", "add", "-q", "-b", "side", "../side"]);
+    p.write("../side/docs/notes.txt", "Aside.\n");
+    p.git(&["-C", "../side", "commit", "-qam", "Aside"]);
+    p.write("../side/sums.py", &format!("# A draft\n{SUMS}"));
+    let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("top", "side", &top, claim);
+    p.0.json(&["work"]);
+    let said = p.land_from("app", &["top", "--branch", "near"], 0);
+    assert!(said.contains(r#""next":"git log -p HEAD..near""#), "{said}");
+    p.land_from(".", &["top", "--branch", "far"], 0);
+    assert_eq!(p.git(&["show", "near:docs/notes.txt"]), "Sums.");
+    assert_eq!(p.git(&["show", "far:docs/notes.txt"]), "Aside.");
+    // The job started from an edit that nobody committed. It lands without.
+    let sums = p.git(&["show", "near:sums.py"]);
+    assert!(sums.contains("default=None") && !sums.contains("A draft"));
+    // By now its worktree can be gone.
+    p.git(&["worktree", "remove", "--force", "../side"]);
+    p.land_from("app", &["top", "--branch", "late"], 0);
+    assert_eq!(p.on("late"), ["top"]);
+}
+
 #[test]
 fn inspection_pins_detect_drift_before_publication() {
     let q = Queue::new();
@@ -1059,6 +1543,19 @@ fn consumer_crash_after_dispatch_keeps_the_reservation_and_never_replays() {
     q.wait("interrupted.finished");
     assert_eq!(during["consumer_active"], true);
     assert_eq!(q.json(&["status"])["consumer_active"], false);
+    // Repeating the submission must not report the lost call as running.
+    let again = q.json(&[
+        "add",
+        "interrupted/m.json",
+        "--id",
+        "interrupted",
+        "--priority",
+        "1",
+    ]);
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["status"], "uncertain", "{again}");
+    assert_eq!(again["pending"], true);
+    assert_eq!(again["units"], 1);
     q.add("recovery", &["b"], 0);
     q.json(&["work"]);
     q.status("interrupted", "uncertain", 1);

@@ -22,9 +22,10 @@ command, running tests, waiting for the provider and replying. Each step has its
 time and the file or program. The bar on top shows how the time splits. All of it grows
 while the agent works. A job has it under **Trace**.
 
-Claude Code, Codex, Grok and Antigravity tell their steps, on Windows only
-Antigravity. Devin and model servers say nothing until they answer, so you see one
-step, waiting. A worker of your own can [tell its steps
+Claude Code, Codex, Grok, Antigravity and [agents that speak the Agent Client
+Protocol](providers.md#use-any-other-agent) tell their steps, on Windows only Antigravity.
+Devin, model servers and programs that print only text say nothing until they answer, so
+you see one step, waiting. A worker of your own can [tell its steps
 too](protocol.md#tell-what-a-call-is-doing).
 
 Spool keeps the kind of a step, its times and the name of a file or program. It never

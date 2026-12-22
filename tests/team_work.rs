@@ -473,6 +473,30 @@ fn missing_local_deliveries_are_restored_only_from_intact_completed_turns() {
 }
 
 #[test]
+fn a_damaged_receipt_does_not_starve_a_later_intact_delivery() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    f.send("two", "operator", "b", None);
+    let state = f.state();
+    let before = fs::read(&state).unwrap();
+    let pass = f.ok(WORK);
+    assert_eq!(pass["verified"], 2, "{pass}");
+    let rows = pass["results"].as_array().unwrap();
+    let first = rows.iter().find(|row| row["message_id"] == "one").unwrap();
+    let dir = f.path(".spool/runs").join(first["id"].as_str().unwrap());
+    fs::write(dir.join("candidate/answer.json"), "PRIVATE_TAMPER").unwrap();
+    fs::write(state, before).unwrap();
+    let out = f.ok(&["work", "--live", "--agent", "a,b", "--limit", "1"]);
+    assert_eq!(out["restored"], 1, "{out}");
+    assert_eq!(out["held"], 1);
+    assert_eq!(out["attempted"], 0);
+    assert_eq!(out["units"], 0);
+    assert_eq!(out["results"][0]["reason"], "unverified_receipt");
+    assert_eq!(f.events("calls"), ["a", "b"]);
+}
+
+#[test]
 fn uncertain_or_failed_attempts_are_never_replayed_or_promoted_to_verified() {
     let f = Fixture::new();
     f.init();

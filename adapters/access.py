@@ -19,7 +19,8 @@ MAC = sys.platform == "darwin"
 PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
-PROVIDERS = ("codex", "claude", "devin", "grok", "agy", "gemini")
+PROVIDERS = ("codex", "claude", "devin", "grok", "agy", "gemini", "cursor-cli", "opencode", "copilot",
+             "goose", "qwen", "kimi", "kiro-cli", "cline", "droid", "pi", "aider")
 COMMANDS = {
     "codex": ("login", rf"codex-cli {VERSION}"),
     "claude": ("auth", rf"{VERSION} \(Claude Code\)"),
@@ -47,9 +48,10 @@ def executable(name):
     # No relative paths, command interpreters or Windows script shims.
     for parent in SEARCH:
         candidate = parent / (name + ".exe" if WINDOWS else name)
-        if candidate.is_file() and os.access(candidate, os.X_OK):
+        # Path.is_file can raise on an unreadable PATH entry and end the search.
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
-        if WINDOWS and any((parent / (name + suffix)).is_file() for suffix in (".cmd", ".bat")):
+        if WINDOWS and any(os.path.isfile(parent / (name + suffix)) for suffix in (".cmd", ".bat")):
             raise Unavailable()
     return None
 
@@ -217,7 +219,7 @@ def advertised(text, usage, name):
 
 
 def inspect(tool, deadline):
-    exe = executable(tool)
+    exe = executable("cursor-agent" if tool == "cursor-cli" else tool)
     if exe is None:
         return result("missing", "missing")
     if tool not in COMMANDS:

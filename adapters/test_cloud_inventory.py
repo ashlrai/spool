@@ -206,6 +206,14 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(r.stdout)
         self.assertNotIn(b"PRIVATE",r.stderr)
 
+    def test_crlf_help_output_is_parsed(self):
+        flags, commands = cloud.help_fields(
+            "Usage: claude agents\r\nCommands:\r\n  list  List agents\r\nOptions:\r\n  --json\r\n",
+            "claude agents",
+        )
+        self.assertEqual(flags, {"json"})
+        self.assertEqual(commands, {"list"})
+
 
 if __name__ == "__main__":
     unittest.main()

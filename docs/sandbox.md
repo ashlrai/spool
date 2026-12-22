@@ -139,8 +139,10 @@ working later in the same run can still look like a wrong answer. `spool trace` 
 
 - Agents, planners and meters. An agent with
   [its own tools](providers.md#let-an-agent-use-its-own-tools) has the sandbox of its own
-  program.
-- `spool check`, also when [`spool improve`](improve.md#checks) runs it before a change
+  program. Around [any other agent](providers.md#use-any-other-agent) Spool puts a fence of
+  its own, which limits where it writes and not what it reads.
+- The checks of `spool check`, also when [`spool improve`](improve.md#checks) or
+  [`spool queue land`](queue.md#land-finished-changes-together) runs them before a change
   lands.
 - What you do with a result. A patch that passed is still code from an agent.
 

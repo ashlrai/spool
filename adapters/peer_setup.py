@@ -193,15 +193,21 @@ def setup(worker_sha256, expected, payload_hex):
         old = digest(previous[1]) if previous else None
         if not install:
             status = "missing" if not old else "current" if old == worker_sha256 else "different"
-            if status == "different" and lookup(folder, f".worker-{old}.bak") is not None:
-                # Never offer a write that would collide with an existing backup.
-                return "unsafe", None, None
+            if status == "different":
+                saved = read(folder, f".worker-{old}.bak")
+                if saved is not None and saved[1] != previous[1]:
+                    # Never offer a write that would collide with another backup.
+                    return "unsafe", None, None
             return status, old, None
 
         unchanged(expected == (old or "absent") and old != worker_sha256)
         if previous:
             backup_name = f".worker-{old}.bak"
-            backup = publish(folder, backup_name, previous[1], None, guard)
+            # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
+            backup = read(folder, backup_name)
+            if backup is None:
+                backup = publish(folder, backup_name, previous[1], None, guard)
+            unchanged(backup[1] == previous[1])
         publish(folder, WORKER, payload, previous, guard)
         return "upgraded" if old else "installed", worker_sha256, old
 

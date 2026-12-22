@@ -105,6 +105,30 @@ It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 [account](vault.md#the-right-account-for-each-organization) you added for that
 owner. The workers themselves never hold your sign-in.
 
+## Take work from issues
+
+Name a label in `improve.json`, and every open issue that has it becomes an idea, ahead
+of the loop's own:
+
+```json
+"issues": "agent ready"
+```
+
+The label is your approval, so pick one that no bot or template sets. It counts for the
+text as it was then. After an edit, set it again. The text only says what is wanted.
+`improve.json` still decides which files may change and how the work is checked.
+
+A label with the name of an area sends the issue there. For any other issue, one worker
+is asked once which area fits. The loop asks GitHub every ten minutes, with the same
+`gh`, and waits for the next issue until its time is up.
+
+When the change ships, the pull request says `Closes #12`. If no change lands, the issue
+stays open and is left alone until its text changes. Nothing is written to an issue.
+Numbers in a worker's own words lose their link. `#12` becomes `# 12` there, so a worker
+closes no issue by naming it.
+
+`spool improve status` shows each issue and what it waits for.
+
 ## Checks
 
 `checks.json` at the top of the project lists its checks and the files each one

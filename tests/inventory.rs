@@ -842,7 +842,7 @@ fn topology_is_an_offline_scoped_projection_not_an_authorization() {
 }
 
 fn sign_ins(at: u64) -> Value {
-    json!({
+    let mut report = json!({
         "version":1,"observed_at":at,"platform":"linux",
         "providers":{
             "devin":{"state":"signed_in","evidence":"status"},
@@ -852,7 +852,12 @@ fn sign_ins(at: u64) -> Value {
             "gemini":{"state":"unknown","evidence":"unsupported"},
             "agy":{"state":"unknown","evidence":"unsupported"}
         }
-    })
+    });
+    let others = "cursor-cli opencode copilot goose qwen kimi kiro-cli cline droid pi aider";
+    for tool in others.split(' ') {
+        report["providers"][tool] = json!({"state":"missing","evidence":"missing"});
+    }
+    report
 }
 
 #[test]
@@ -967,4 +972,17 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
         );
     }
     assert!(!p.state().join("ledger.json").exists());
+}
+
+#[test]
+fn shared_topology_windows_do_not_keep_one_workers_provider() {
+    let mut p = Pool::new();
+    let single = p.ok(&["topology"]);
+    assert_eq!(node(&single, "account:plan")["provider"], "devin");
+    assert_eq!(node(&single, "window:week")["provider"], "devin");
+    p.config["resources"]["remote"]["group"] = json!("plan");
+    p.save();
+    let shared = p.ok(&["topology", "--fleet"]);
+    assert!(node(&shared, "account:plan")["provider"].is_null());
+    assert!(node(&shared, "window:week")["provider"].is_null());
 }

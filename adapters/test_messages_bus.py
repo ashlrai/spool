@@ -50,6 +50,18 @@ class PacketTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_scope"):
                 bus.bridge(self.args)
 
+    def test_unexpected_error_after_claim_reports_submitted(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            self.args.__dict__.update(action="submit", confirm="instinct", spool=engine, pool=engine)
+            with patch.object(bus, "available", return_value=True), \
+                    patch.object(bus, "packet", return_value=self.row), \
+                    patch.object(bus.subprocess, "run", side_effect=MemoryError):
+                self.assertEqual(bus.bridge(self.args), (2, {
+                    "state": "submitted", "id": "task", "shortcut": "uncertain",
+                    "check_local_receipt": True}))
+
     def test_confirmation_cannot_be_omitted_or_abbreviated(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "submit"]

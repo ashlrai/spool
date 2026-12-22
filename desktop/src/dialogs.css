@@ -1,7 +1,7 @@
 /* Welcome and the standalone contribution view share the app's local theme. */
 .welcome,.publicView{height:100%;overflow:auto;container-type:inline-size}
 .welcome{display:grid;justify-items:center;align-content:safe center;background:
-  linear-gradient(to bottom,transparent 0%,var(--paper) 74%),
+  linear-gradient(to bottom,var(--clear) 0%,var(--paper) 74%),
   radial-gradient(circle,var(--dots) .8px,transparent 1px) 50% 10%/19px 19px,var(--float)}
 .welcomeInner{width:min(590px,100%);padding:38px 28px 62px}
 .welcomeInner .brand{height:auto;padding:0;gap:12px}
@@ -53,7 +53,7 @@ dialog::backdrop{background:#0b153c45;backdrop-filter:blur(2px)}
 .formSection{display:grid;gap:12px;border-top:1px solid var(--rule);padding-top:16px;margin-top:17px}
 .formSection>p{font-size:12px}
 .field{display:flex;flex-direction:column;gap:6px;font-weight:550;font-size:12px;color:var(--text);min-width:0}
-.field input,.field select,.field textarea{width:100%;border-radius:7px;padding:8px 10px;background:var(--paper);border:1px solid var(--edge);
+.field input,.field select,.field textarea{width:100%;border-radius:7px;padding:8px 10px;background-color:var(--paper);border:1px solid var(--edge);
   color:var(--ink);font-weight:440;box-shadow:var(--shadow);font-size:13px}
 .field textarea{resize:vertical;min-height:63px;max-height:210px;font-family:var(--mono);font-size:12px}
 .field input:disabled{background:var(--bg);opacity:.74}

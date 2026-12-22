@@ -1354,7 +1354,7 @@ print("You are not authenticated.")
                 self.assertEqual(body["format"], "json")
 
     def test_ollama_generation_flags_are_provider_specific(self):
-        for name in ("local", *worker.API, *worker.CLI):
+        for name in {"local", *worker.API, *worker.CLI} - {*worker.ANY}:
             argv = ["worker", name, "--allow-remote", "--model", "gemini-fixture"]
             if name == "devin":
                 argv.extend(["--devin-workspace", str(self.home)])
@@ -1640,6 +1640,26 @@ print("You are not authenticated.")
                 self.assertEqual(json.loads(raw)[token_key], 123)
                 self.assertNotIn("tools", json.loads(raw))
                 http.close.assert_called_once()
+
+    def test_anthropic_cache_tokens_count_toward_usage(self):
+        usage = dict(
+            input_tokens=10,
+            output_tokens=1,
+            cache_creation_input_tokens=20,
+            cache_read_input_tokens=30,
+        )
+        data = dict(
+            stop_reason="end_turn",
+            content=[dict(type="text", text=json.dumps(ANSWER))],
+            usage=usage,
+        )
+        content, tokens = worker.api_result("anthropic", data)
+        self.assertEqual(json.loads(content), ANSWER)
+        self.assertEqual(tokens, 61)
+        for key in ("cache_creation_input_tokens", "cache_read_input_tokens"):
+            for value in (-1, True, 2**64):
+                with self.subTest(key=key, value=value), self.assertRaises(worker.Refusal):
+                    worker.api_result("anthropic", dict(data, usage=dict(usage, **{key: value})))
 
     @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN to a built spool executable")
     def test_rust_pipeline(self):

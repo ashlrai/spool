@@ -1,7 +1,7 @@
 //! The last stretch, with nobody in between: accepted changes go to GitHub as
 //! one pull request, are merged once its checks pass, and are released. When a
 //! check fails there, what it said becomes the next request.
-use super::{Idea, Program, State, Tree, line};
+use super::{Change, Idea, Program, State, Tree, line};
 use crate::{accounts, store, transport};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -118,7 +118,7 @@ pub struct Delivery {
 
 impl Delivery {
     pub fn open(&self) -> bool {
-        self.stage == Stage::Checking || self.then.is_some()
+        matches!(self.stage, Stage::Checking | Stage::Failing) || self.then.is_some()
     }
 
     /// The record, and in the words of its commits what waits and what went
@@ -130,7 +130,7 @@ impl Delivery {
         }
         let titles = |from: &str, to: &str| {
             let made = tree.made(&format!("{from}..{to}")).unwrap_or_default();
-            let first = |text: &String| text.lines().next().map(str::to_owned);
+            let first = |(_, text): &(_, String)| text.lines().next().map(str::to_owned);
             made.iter().filter_map(first).collect::<Vec<_>>()
         };
         let before = |merge: &String| format!("{merge}^");
@@ -171,17 +171,18 @@ fn named(check: &Value) -> &str {
     name.unwrap_or("a check")
 }
 
-struct Hub<'a> {
+pub struct Hub<'a> {
     ship: &'a Ship,
     tree: &'a Tree,
+    log: &'a [Change],
 }
 
 impl Hub<'_> {
     /// Git and gh act as the operator here, on the account the repository
     /// belongs to when one was added.
-    fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
+    pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
         let mut full: Vec<String> = vec![];
-        if accounts::covers(&self.tree.dir) {
+        if accounts::covers(dir) {
             let me = std::env::current_exe()?;
             full.push(me.to_str().context("expected a UTF-8 path")?.into());
             full.extend(["as".into(), "--".into()]);
@@ -201,12 +202,15 @@ impl Hub<'_> {
             "APPDATA",
             "LOCALAPPDATA",
         ];
-        let mut command = transport::command(&full, &self.tree.dir, &keep.map(str::to_owned))?;
+        let mut command = transport::command(&full, dir, &keep.map(str::to_owned))?;
         command
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1");
         transport::run(command, input, 120_000, 8 << 20)
+    }
+    fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
+        Self::call(&self.tree.dir, argv, input)
     }
     fn text(&self, argv: &[&str], input: &[u8]) -> Result<String> {
         let out = self.run(argv, input)?;
@@ -288,14 +292,25 @@ impl Hub<'_> {
             &[],
         )?;
         let made = self.tree.made(&format!("{}..{head}", self.there()))?;
-        let first = made.first().and_then(|text| text.lines().next());
+        let first = made.first().and_then(|(_, text)| text.lines().next());
         let title = match (first, made.len()) {
             (None, _) => "Bring the branches together".into(),
             (Some(one), 1) => one.to_owned(),
             (Some(one), all) => format!("{one} and {} more", all - 1),
         };
         let mut body = "Written, judged and tested by Spool.".to_owned();
-        for text in made {
+        // Not in the commits, because one that is left out later stays in the
+        // history. And first, where a long text cannot push it out.
+        for (commit, _) in &made {
+            let change = self
+                .log
+                .iter()
+                .find(|c| c.commit.as_deref() == Some(commit));
+            if let Some(issue) = change.and_then(|c| c.issue) {
+                body.push_str(&format!("\n\nCloses #{issue}"));
+            }
+        }
+        for (_, text) in made {
             body.push_str("\n\n### ");
             body.push_str(&text);
         }
@@ -553,7 +568,11 @@ pub fn step(
         progress.delivery.there.clear();
         return false;
     };
-    let hub = Hub { ship, tree };
+    let hub = Hub {
+        ship,
+        tree,
+        log: &progress.log,
+    };
     let mut d = progress.delivery.clone();
     let before = json!(d);
     d.there = hub.there();
@@ -615,6 +634,8 @@ pub fn step(
                 let idea = Idea {
                     text: line(&said, 1800),
                     judge: true,
+                    urgent: true,
+                    ..Idea::default()
                 };
                 progress
                     .areas
