@@ -177,6 +177,24 @@ fn a_deleted_run_is_not_credited_and_does_not_block_the_others() {
     }
 }
 
+#[test]
+fn deleted_job_inputs_are_not_credited_and_do_not_block_the_others() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let job = root.join(".spool/queue/jobs/good");
+    let moved = job.join("moved");
+    let full = cli(root, INSPECT, 0);
+    for name in ["source", "mission.json"] {
+        fs::rename(job.join(name), &moved).unwrap();
+        let report = cli(root, INSPECT, 0);
+        assert_eq!(report["accepted_jobs"], 1, "{name}");
+        assert_eq!(report["audit"]["proven_unrelated_units"], 4);
+        assert_eq!(report["audit"]["proposed_bound"], 9);
+        fs::rename(&moved, job.join(name)).unwrap();
+        assert_eq!(cli(root, INSPECT, 0), full);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn an_aliased_run_without_a_record_is_refused_and_not_skipped() {
