@@ -106,7 +106,35 @@ fn pace_table(text: &mut String, pace: &Value, now: u64) {
     }
 }
 
+fn escape(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// Names and errors must not forge rows or send commands to the terminal.
+fn printable(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(escape(text)),
+        Value::Array(items) => Value::Array(items.iter().map(printable).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, item)| (escape(key), printable(item)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
 pub fn table(report: &Value) -> String {
+    let report = &printable(report);
     let now = report["as_of"].as_u64().unwrap();
     let mut rows: Vec<_> = report["windows"].as_object().unwrap().iter().collect();
     let deadline = |row: &Value| {

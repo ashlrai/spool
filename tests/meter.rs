@@ -8,6 +8,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "../src/report.rs"]
+mod report;
+
 const DOUBLE: &str = r#"
 import json, sys, time
 from pathlib import Path
@@ -504,6 +507,27 @@ fn a_call_that_began_after_a_reading_does_not_close_its_account() {
     let account = &f.usage()["windows"]["account"];
     assert_eq!(account["error"], Value::Null);
     assert_eq!(account["remaining"], 3);
+}
+
+#[test]
+fn usage_table_escapes_control_characters_in_names_and_errors() {
+    let name = "x\n\u{1b}[2J";
+    let text = report::table(&json!({
+        "as_of":100,
+        "windows":{(name):{"remaining":0,"error":"bad\u{9b}2J"}},
+        "groups":{(name):{"paused_until":160}},
+        "collectors":{(name):false},
+        "pace":{
+            "workers":{(name):{"limiting_windows":[name]}},"actions":{},
+            "mix":{"calls":{(name):1}}
+        }
+    }));
+    assert!(
+        !text.chars().any(|c| c.is_control() && c != '\n'),
+        "{text:?}"
+    );
+    assert_eq!(text.matches(r"x\n\u{1b}[2J").count(), 6, "{text:?}");
+    assert!(text.contains(r"bad\u{9b}2J"), "{text:?}");
 }
 
 #[test]
