@@ -369,7 +369,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         let guard = lock(&dir.join("lock"))?;
         save(&path, &manifest)?;
         Some(guard)
-    } else if options.resume {
+    } else if options.resume && !path.try_exists()? {
         save(&path, &manifest)?;
         None
     } else {
