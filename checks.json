@@ -104,6 +104,11 @@
       "needs": ["desktop/src/brands/**", "desktop/src/Spools.tsx", "desktop/public/**", "brand/**"]
     },
     {
+      "id": "markdown",
+      "run": ["node", "--experimental-strip-types", "--test", "desktop/src/markdown.test.mjs"],
+      "needs": ["desktop/src/markdown*"]
+    },
+    {
       "id": "examples",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "examples/discover"],
       "needs": ["examples/**", "adapters/**", "!adapters/test_*", "src/**"]

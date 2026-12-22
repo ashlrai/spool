@@ -12,7 +12,8 @@
 .speaker,.thinking,.turnMeta{display:flex;align-items:center;gap:7px;color:var(--soft);font-size:12px}
 .speaker b{font-size:12.5px}
 .speaker small{font-size:11px}
-.question,.answer{white-space:pre-wrap;color:var(--text);font-size:13.5px;line-height:1.61;max-width:100%;overflow-wrap:anywhere}
+.question,.answer{color:var(--text);font-size:13.5px;line-height:1.61;max-width:100%;overflow-wrap:anywhere}
+.question{white-space:pre-wrap}
 .thread .question{border-radius:14px 14px 3px 14px;background:var(--haze);padding:10px 14px;max-width:94%;align-self:flex-end;margin-bottom:9px;color:var(--ink)}
 .turnMeta{gap:5px;font-size:11.5px;color:var(--soft)}
 .turnMeta svg{color:var(--good)}

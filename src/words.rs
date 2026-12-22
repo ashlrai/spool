@@ -1,0 +1,224 @@
+//! Names come out right when someone dictates. Up to four words are replaced
+//! when, written as one, they are exactly a name Spool knows or a mishearing
+//! listed for it. Nothing is guessed, and two possible names change nothing.
+use crate::{
+    spec::read,
+    store::{home, lock, save},
+    transport,
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+/// Each name, with what is heard instead.
+type Book = BTreeMap<String, BTreeSet<String>>;
+
+#[derive(clap::Subcommand)]
+pub enum Action {
+    /// Write a name this way, and remember what is heard instead.
+    Add {
+        name: String,
+        #[arg(long, required = true)]
+        heard: Vec<String>,
+    },
+    /// Forget a name you added.
+    Remove { name: String },
+    /// Show how a text is understood. Reads stdin without TEXT.
+    Fix { text: Option<String> },
+}
+
+pub fn run(action: Option<Action>, state: &Path) -> Result<Value> {
+    Ok(match action {
+        None => json!({"version":1,"names":known(own()?, state)}),
+        Some(Action::Add { name, heard }) => edit(|book| {
+            let sound = |s: &String| !fold(s).is_empty() && s.len() <= 200;
+            ensure!(
+                sound(&name) && heard.iter().all(sound),
+                "use short names with letters or digits"
+            );
+            book.entry(name).or_default().extend(heard);
+            Ok(())
+        })?,
+        Some(Action::Remove { name }) => edit(|book| {
+            book.remove(&name).context("you have not added this name")?;
+            Ok(())
+        })?,
+        Some(Action::Fix { text }) => {
+            let text = text.map_or_else(|| std::io::read_to_string(std::io::stdin()), Ok)?;
+            json!({"version":1,"text":Names::new(&known(own()?, state)).fix(&text)})
+        }
+    })
+}
+
+/// What someone said, with every name as this project writes it. A names file
+/// that can't be read must not keep the message from arriving.
+pub(crate) fn heard(text: &str, state: &Path) -> String {
+    Names::new(&known(own().unwrap_or_default(), state)).fix(text)
+}
+
+fn own() -> Result<Book> {
+    let path = home()?.join("words.json");
+    if path.exists() {
+        read(&path)
+    } else {
+        Ok(Book::new())
+    }
+}
+
+fn edit(change: impl FnOnce(&mut Book) -> Result<()>) -> Result<Value> {
+    let dir = home()?;
+    fs::create_dir_all(&dir)?;
+    let _held = lock(&dir.join("words.lock"))?;
+    let mut book = own()?;
+    change(&mut book)?;
+    save(&dir.join("words.json"), &book)?;
+    Ok(json!({"version":1,"names":book}))
+}
+
+/// The operator's own names, their Lexicon, and what this project is called.
+fn known(mut book: Book, state: &Path) -> Book {
+    let lexicon = home().map(|spool| spool.with_file_name("lexicon").join("lexicon.yaml"));
+    let lexicon = lexicon.and_then(|path| Ok(fs::read_to_string(path)?));
+    let (mut name, mut listing) = (None, false);
+    for line in lexicon.iter().flat_map(|text| text.lines()) {
+        let line = line.trim().trim_start_matches("- ");
+        let value = |s: &str| s.trim().trim_matches(['"', '\'']).to_owned();
+        if let Some(canonical) = line.strip_prefix("canonical:") {
+            name = Some(value(canonical));
+            book.entry(value(canonical)).or_default();
+        } else if listing && !line.contains(": ") && !line.ends_with(':') {
+            if let Some(name) = &name {
+                book.entry(name.clone()).or_default().insert(value(line));
+            }
+            continue;
+        }
+        listing = line == "aliases:";
+    }
+    let dir = state.parent().unwrap_or(state);
+    let origin = transport::project_command(dir, &["config", "--get", "remote.origin.url"])
+        .and_then(|git| transport::run(git, &[], 5_000, 4_096))
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let origin = origin.unwrap_or_default();
+    let origin = origin.rsplit(['/', ':']).next().unwrap_or_default();
+    for name in [folder, origin.trim_end_matches(".git")] {
+        if !name.is_empty() {
+            book.entry(name.into()).or_default();
+        }
+    }
+    book
+}
+
+/// As speech has it: without capitals, spaces or anything between them.
+fn fold(text: &str) -> String {
+    let letters = text.chars().filter(|c| c.is_alphanumeric());
+    letters.flat_map(char::to_lowercase).collect()
+}
+
+pub(crate) struct Names(BTreeMap<String, BTreeSet<String>>);
+
+impl Names {
+    fn new(book: &Book) -> Self {
+        let mut names = Self(BTreeMap::new());
+        for (name, heard) in book {
+            for said in heard.iter().chain([name]) {
+                let same = names.0.entry(fold(said)).or_default();
+                same.insert(name.clone());
+            }
+        }
+        names
+    }
+
+    pub(crate) fn of(names: impl IntoIterator<Item = String>) -> Self {
+        Self::new(&names.into_iter().map(|n| (n, BTreeSet::new())).collect())
+    }
+
+    /// Code between backticks stays as it is.
+    pub(crate) fn fix(&self, text: &str) -> String {
+        let parts = text.split('`').enumerate().map(|(n, part)| {
+            let lines = part.split('\n').map(|line| match n % 2 {
+                0 => self.line(line),
+                _ => line.to_owned(),
+            });
+            lines.collect::<Vec<_>>().join("\n")
+        });
+        parts.collect::<Vec<_>>().join("`")
+    }
+
+    fn line(&self, line: &str) -> String {
+        let words: Vec<_> = line.split(' ').collect();
+        let (mut out, mut at) = (vec![], 0);
+        while at < words.len() {
+            let most = 4.min(words.len() - at);
+            let hit = (1..=most)
+                .rev()
+                .find_map(|n| Some((n, self.name(&words[at..at + n].join(" "))?)));
+            let (n, word) = hit.unwrap_or_else(|| (1, words[at].to_owned()));
+            out.push(word);
+            at += n;
+        }
+        out.join(" ")
+    }
+
+    /// The name this phrase stands for, inside the punctuation around it.
+    fn name(&self, phrase: &str) -> Option<String> {
+        let edge = |c: char| !c.is_alphanumeric();
+        let core = phrase.trim_matches(edge);
+        let known = self.0.get(&fold(core))?;
+        let name = known.first().filter(|_| known.len() == 1)?;
+        // A plain word is right as it was said, or was only meant as a word.
+        let plain = name.chars().skip(1).all(char::is_lowercase) && fold(name) == fold(core);
+        // Paths, links and addresses mean what they say. Between two words
+        // there is only a space.
+        let exact = phrase.contains(['/', '\\', '@', '~'])
+            || core.split(' ').any(|w| w.trim_matches(edge) != w);
+        (!plain && !exact).then(|| phrase.replacen(core, name, 1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_phrase_becomes_a_name_only_when_it_is_exactly_that_name() {
+        let mut book: Book = ["fix-auth", "GitHub", "fast", "Atlas", "a-b", "A.B"]
+            .map(|n| (n.to_owned(), BTreeSet::new()))
+            .into();
+        let heard = ["ashler a i", "Ashley AI"].map(str::to_owned);
+        book.insert("Ashlr.AI".into(), heard.into());
+        let names = Names::new(&book);
+        for (said, meant) in [
+            (
+                "tell ashler a i to retry fix auth",
+                "tell Ashlr.AI to retry fix-auth",
+            ),
+            (
+                "(Fix Auth, please!) Ask ashley ai.",
+                "(fix-auth, please!) Ask Ashlr.AI.",
+            ),
+            ("push it to git hub\nthen", "push it to GitHub\nthen"),
+        ] {
+            assert_eq!(names.fix(said), meant);
+            assert_eq!(names.fix(meant), meant);
+        }
+        for same in [
+            // Plain words, two names at once, and more than a space between.
+            "Fast is not atlas",
+            "a b",
+            "fix, auth",
+            // Code, paths, links and addresses.
+            "run `fix auth` or ```\nfix auth\n``` or `git hub",
+            "src/fix auth",
+            "https://git hub",
+            "me@git hub",
+            "",
+        ] {
+            assert_eq!(names.fix(same), same);
+        }
+    }
+}

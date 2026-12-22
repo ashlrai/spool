@@ -234,7 +234,11 @@ impl Snapshot {
                     focus: None,
                 }
             } else {
-                request()?
+                let said = request()?;
+                Request {
+                    message: crate::words::heard(&said.message, state),
+                    ..said
+                }
             },
             fleet: Value::Null,
             resources: ids.clone(),

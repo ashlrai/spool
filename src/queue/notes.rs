@@ -146,7 +146,7 @@ impl Queue<'_> {
     }
 
     pub(super) fn add_note(&self, id: &str, text: &str) -> Result<Value> {
-        let text = clean(text)?;
+        let text = clean(&crate::words::heard(text, self.state))?;
         // Claims and completions hold this lock too, so a job cannot finish
         // between the status check and the write.
         let lock = self.edit()?;

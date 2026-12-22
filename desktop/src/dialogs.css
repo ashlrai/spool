@@ -43,7 +43,7 @@ dialog::backdrop{background:#0b153c45;backdrop-filter:blur(2px)}
 .modalContent .body{padding:20px 22px;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
 .body>*+*{margin-top:14px}
 .body>p{font-size:12.5px}
-.body .statement{font-size:14px;color:var(--ink);line-height:1.58;white-space:pre-wrap}
+.body .statement{font-size:14px;color:var(--ink);line-height:1.58}
 .hint,.errorBox{background:var(--haze);color:var(--text);border-radius:9px;line-height:1.6;font-size:12.5px;padding:12px 15px;overflow-wrap:anywhere}
 .errorBox{background:var(--bad-bg);color:var(--bad);max-height:25vh;overflow:auto}
 .modalContent>.errorBox{margin:13px 22px 0;flex-shrink:0;max-height:18vh}

@@ -55,6 +55,24 @@ fix-auth?" is a question. The leader can suggest a next step, but nothing
 happens until you send the word yourself. Each question uses one call from
 the workers you allowed.
 
+## Names you dictate
+
+A phone writes what it hears, so "GitHub" can arrive as "git hub" and the job
+`fix-auth` as "fix auth". Spool puts names right in everything you tell the
+leader or an agent, from a chat, your phone, the app or the command line. It
+only replaces up to four words that, written as one, are exactly a name it
+knows. Anything else stays as you said it, and so do code, paths and links.
+
+It knows your jobs, the project's folder and repository, the terms in your
+[Lexicon](https://github.com/ashlrai/lexicon) if you use it, and the names you
+add:
+
+```sh
+spool words add Ashlr.AI --heard "ashler a i" --heard "ashley ai"
+spool words fix "ask ashley ai about it"
+spool words
+```
+
 ## How it stays yours
 
 * A chat is linked with the same one-time code as a phone: ten minutes, five

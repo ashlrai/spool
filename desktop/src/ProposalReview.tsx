@@ -1,6 +1,8 @@
 import { FileCode, ShieldAlert } from 'lucide-react'
 import { Brand } from './brands'
 import { formatNum } from './model'
+import { Markdown, ReadButton } from './Reading'
+import type { App } from './useSpool'
 
 type Target={id:string;agent:string}
 export type Row=Target&{
@@ -58,10 +60,10 @@ export async function validReview(r:Review,row:Row,pool:string){
   return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')===r.patch_sha256
 }
 
-export function ProposalFiles({packet:p}:{packet:Packet}){
+export function ProposalFiles({app,packet:p}:{app:App;packet:Packet}){
   const files=Object.entries(p.files)
   return <>
-    <p className="statement">{p.goal}</p>
+    <div className="statement"><Markdown app={app} text={p.goal} title="Goal"/></div>
     <div className="between"><h3>Shared files · {files.length}</h3><small>{p.writable.length} writable</small></div>
     <div className="proposalFiles">
       {files.map(([path,text])=><details key={path}>
@@ -69,6 +71,7 @@ export function ProposalFiles({packet:p}:{packet:Packet}){
           <small>{formatNum(new TextEncoder().encode(text).length)} bytes</small>
           {p.writable.includes(path)?<b className="blue">Writable</b>:<span>Read only</span>}
         </span></summary>
+        {/\.(md|markdown)$/i.test(path)&&<ReadButton app={app} text={text} title={path}/>}
         <pre tabIndex={0}>{text}</pre>
       </details>)}
     </div>

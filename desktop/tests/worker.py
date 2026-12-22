@@ -45,6 +45,8 @@ else:
             "answer": "The local worker can take the next job. Review its patch after both checks pass.",
             "action": "queue",
         }
+        if (root / "answer.md").exists():
+            reply["answer"] = (root / "answer.md").read_text(encoding="utf-8")
         changes = {"answer.json": json.dumps(reply)}
     elif (root / "wrong-first").exists() and not request["feedback"]:
         changes = {"value.txt": "wrong\n"}

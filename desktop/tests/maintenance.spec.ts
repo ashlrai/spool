@@ -91,7 +91,7 @@ function factory(){
         {id:'ollama',name:'Ollama',used:true,url:'https://github.com/ollama/ollama/releases',read_at:now-86400,failing:true,unread:0,latest:null}]}
       case 'newsRead':return state.news={...state.news,status:'read',unread:0,read:{entries:3,found:2,by:'codex',units:1},findings:[
         {id:'aaaaaaaaaaaa',source:'codex',name:'Codex',title:'Codex CLI Release: 0.179.0',at:now-86400*4,url:'https://learn.chatgpt.com/docs/changelog',kind:'breaking',
-          summary:'The example flag is retired next month.',advice:'Move the Codex worker to the new flag before then.',spool:true,by:'codex',found_at:now},
+          summary:'The example flag is retired next month.',advice:'Move the Codex worker to `--new-flag` before then.',spool:true,by:'codex',found_at:now},
         {id:'bbbbbbbbbbbb',source:'claude-code',name:'Claude Code',title:'2.1.354',at:null,url:'https://code.claude.com/docs/en/changelog',kind:'feature',
           summary:'Print mode can report when each limit resets.',advice:'Read resets from it, so work lands before a limit expires.',spool:false,by:'codex',found_at:now}]}
       case 'newsDismiss':return state.news={...state.news,read:undefined,findings:state.news.findings.filter(f=>f.id!==req.id)}
@@ -261,6 +261,7 @@ test('changelogs are collected free, read by one worker and shown as short advic
   expect(fixture.calls.some(c=>c.op==='newsRead')).toBe(false)
   await button(news,'Read them').click()
   await expect(news.getByRole('heading',{name:'The example flag is retired next month.'})).toBeVisible()
+  await expect(news.locator('.newsItem code')).toHaveText('--new-flag')
   await expect(news.getByText('Spool itself could adopt this.')).toBeVisible()
   // Text from outside never becomes a link that a click could follow.
   await expect(news.getByRole('link')).toHaveCount(0)

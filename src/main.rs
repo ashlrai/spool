@@ -40,6 +40,7 @@ mod topology;
 mod transport;
 mod upkeep;
 mod vault;
+mod words;
 
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -281,6 +282,11 @@ enum Command {
     Status(overview::Options),
     /// Ask a preferred worker about this fleet using a private JSON request on stdin.
     Lead(lead::Options),
+    /// Names that come out right when you dictate, and what is heard instead.
+    Words {
+        #[command(subcommand)]
+        action: Option<words::Action>,
+    },
     #[command(hide = true)]
     CheckLead,
     #[command(hide = true)]
@@ -488,6 +494,9 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if let Command::Activity(options) = cmd {
         return activity::run(state, &options);
+    }
+    if let Command::Words { action } = cmd {
+        return words::run(action, state);
     }
     let mut pool: Pool = read(&path)?;
     pool.validate()?;

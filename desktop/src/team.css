@@ -52,8 +52,8 @@ button.tmRow:not(:disabled):hover>svg:last-child{color:var(--brand)}
 .tmDate,.tmFooter{font-size:11.5px;color:var(--soft);font-variant-numeric:tabular-nums}
 .tmDate{text-align:right}
 .tmFooter{justify-content:space-between;flex-wrap:wrap}
-.tmBody{padding:13px 15px;background:var(--float);border:1px solid var(--rule);border-radius:10px;overflow-wrap:anywhere;
-  max-height:42vh;overflow:auto;user-select:text;-webkit-user-select:text}
+.tmBody{padding:13px 15px;background:var(--float);border:1px solid var(--rule);border-radius:10px;overflow-wrap:anywhere}
+.tmBody>.md{max-height:42vh;overflow:auto}
 .tmDialog .field textarea{font:inherit;font-size:13px;line-height:1.6}
 .tmDialog .bad{color:var(--bad)}
 @container team (max-width:590px){
@@ -106,7 +106,8 @@ dialog.tmWork{width:min(610px,94vw)}
 .tmWorkLine .tmRoute small{font-size:11.5px}
 .tmWorkLine .iconButton{flex-shrink:0;width:28px;height:28px}
 .tmCost{font-variant-numeric:tabular-nums;color:var(--soft);font-size:12px}
-.tmWork .tmBody{max-height:180px;font-size:12.5px}
+.tmWork .tmBody{font-size:12.5px}
+.tmWork .tmBody>.md{max-height:180px}
 .tmWork .modalActions .secondary{font-size:12px}
 .tmWorkSummary{padding:13px 15px;display:grid;gap:6px;background:var(--float);border:1px solid var(--rule);border-radius:10px;
   font-size:12.5px;font-variant-numeric:tabular-nums}

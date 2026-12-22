@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, CircleCheck, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
 import { displayName, meterName, soloWriters, workerName } from './model'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
+import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import type { Draft, Setup, StarterProvider } from './types'
 
@@ -251,7 +252,7 @@ export function Review({app,draft:d}:{app:App;draft:Draft}){
           <p className="caption">Queueing acknowledges the request. Spool uses this mission and its checks. It can choose any eligible route from the workers below.</p>
           <p className="caption">Turning off sharing leaves submitted jobs in the queue. Cancel unclaimed work in Work queue.</p>
         </div>}
-        <p className="statement">{d.goal}</p>
+        <div className="statement"><Markdown app={app} text={d.goal} title="Goal"/></div>
         {d.handoff?<Detail label="Bound job"><code>{d.id}</code></Detail>:
           <div className="inputRow"><label className="field">Job ID<input required pattern="[a-z0-9_][a-z0-9_\-]{0,93}" value={id} onChange={e=>setId(e.target.value)} data-focus/></label>
             <label className="field">Priority<input type="number" min={0} max={255} required value={priority} onChange={e=>setPriority(Number(e.target.value))}/></label></div>}

@@ -86,6 +86,7 @@ impl Factory {
         command
             .current_dir(self.root())
             .env("PATH", format!("{}:/usr/bin:/bin", self.root().display()))
+            .env("XDG_CONFIG_HOME", self.root().join("config"))
             .args(args);
         if cfg!(windows) {
             command.env("PATH", std::env::var_os("PATH").unwrap());
@@ -619,9 +620,15 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     factory.until("refusal", || chat.replies().len() == 3);
     assert!(chat.replies()[2].1.contains("no longer valid"));
 
-    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    factory.json(&["queue", "add", "m.json", "--id", "fix-auth"]);
     assert!(chat.ask("status").contains("1 waiting"));
-    assert!(chat.ask("note job Keep the newline").contains("Noted"));
+    // A phone's dictation splits names. The job is still found, and the agent
+    // reads the name this project uses.
+    factory.json(&["words", "add", "GitHub", "--heard", "get up"]);
+    let noted = chat.ask("Note fix auth Keep the newline on get up");
+    assert!(noted.contains("Noted. The next agent call on fix-auth"));
+    let notes = factory.json(&["queue", "notes", "fix-auth"]);
+    assert_eq!(notes["notes"][0]["text"], "Keep the newline on GitHub");
     assert!(chat.ask("pause").contains("Paused"));
     assert!(chat.ask("status").contains("is paused"));
     assert_eq!(chat.ask("resume"), "Resumed");
@@ -641,7 +648,7 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     factory.until("call", || factory.root().join("started").exists());
     let working = chat.ask("status");
     assert!(
-        working.contains("1 agent working") && working.contains("solo on job"),
+        working.contains("1 agent working") && working.contains("solo on fix-auth"),
         "{working}"
     );
     let before = chat.replies().len();
@@ -656,9 +663,13 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
 
     // Anything that is not exactly a command goes to the leader, whose
     // suggestion still needs the person's own word.
-    let answer = chat.ask("Should we run the rest now?");
+    let answer = chat.ask("Should we run the rest on get up now?");
     assert!(answer.starts_with("Two jobs are ready."), "{answer}");
     assert!(answer.ends_with("Send “run” to do that."), "{answer}");
+    let turn = factory.json(&["activity"])["runs"][0]["run"].clone();
+    let turn = factory.root().join(".spool/runs").join(turn.as_str().unwrap());
+    let asked = fs::read_to_string(turn.join("lead.json")).unwrap();
+    assert!(asked.contains("the rest on GitHub now?"), "{asked}");
 
     // The same id must not act twice, and the engine confirms what it stored.
     let before = chat.replies().len();

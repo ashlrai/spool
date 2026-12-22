@@ -5,6 +5,7 @@ import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkCont
 import { CheckRow, Detail, Empty, Host, Kbd, Modal, Spin, State, Status, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
 import { PhoneAccess } from './Phone'
 import { NoteBar, NoteList, takesNotes, useNotes } from './Notes'
+import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import type { Case, Challenge, Details, Job, Page, Sheet, Trace } from './types'
 
@@ -113,7 +114,7 @@ function JobSheet({app,job:j,diff}:{app:App;job:Job;diff:boolean}){
       {j.reason&&<p className="hint">{pretty(j.reason)}</p>}
       {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading receipt…"/>:
       tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceRows events={trace!}/>:details&&<>
-        <p className="statement">{details.goal}</p>
+        <div className="statement"><Markdown app={app} text={details.goal} title="Goal"/></div>
         <Detail label="Job ID"><code>{j.id}</code></Detail>
         <Detail label="Family">{details.family}</Detail>
         <Detail label="Writable">{details.writable.join(', ')}</Detail>
@@ -217,7 +218,8 @@ function CommandMenu({app}:{app:App}){
     <div className="body">
       <label className="search wideSearch"><Search size={16}/><input type="search" aria-label="Search views, agents and jobs" placeholder="Search views, agents and jobs…" data-focus value={value} onChange={e=>{setValue(e.target.value);setIndex(0)}}
         onKeyDown={e=>{
-          if(e.key==='Enter')list[index]?.run()
+          // The same key press must not reach the button that gets focus back.
+          if(e.key==='Enter'){e.preventDefault();list[index]?.run()}
           if((e.key==='ArrowDown'||e.key==='ArrowUp')&&list.length){e.preventDefault()
             const next=(index+(e.key==='ArrowDown'?1:-1)+list.length)%list.length;setIndex(next)
             document.getElementById('option-'+next)?.scrollIntoView({block:'nearest'})

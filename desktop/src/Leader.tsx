@@ -7,6 +7,7 @@ import type { Action, Turn } from './types'
 import type { App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
 import { Dot, IconButton, Mark, WorkerMark } from './ui'
+import { Markdown } from './Reading'
 
 const actions:Record<Exclude<Action,'none'>,string>={
   status:'Open overview',queue:'Open work queue',usage:'Inspect usage',agents:'Inspect agents',changes:'Review changes',
@@ -30,7 +31,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     {turn.message&&<div className="question">{turn.message}</div>}
     <div className="speaker">{turn.writer?<WorkerMark id={turn.writer} size={20}/>:<Mark size={16}/>}
       <b>{turn.writer?workerName(turn.writer):'Leader'}</b><small>{time(turn.at)}</small></div>
-    {turn.status==='verified'&&turn.answer?<div className="answer">{turn.answer}</div>:<div className="held">
+    {turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(turn.writer?workerName(turn.writer):'the leader')}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
         <p>{turn.status==='uncertain'?'The worker may have spent this call. Its reservation is being held.':'There is no checked reply for this turn.'}</p>
         {['paused','interrupted'].includes(turn.status)&&(turn.resume?.live&&turn.resume.allIn===app.session?.access.allIn?

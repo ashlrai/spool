@@ -7,6 +7,7 @@ import {
 import { Brand, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty, soloWriters, targetLabel, targetReady, workerName } from './model'
 import { Dot, Empty, IconButton, Spin } from './ui'
+import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import { useReport } from './useReport'
 import { TeamFocus } from './TeamFocus'
@@ -414,7 +415,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
           {seen&&<p>{alias(seen.from)} → {alias(seen.to)} · {absolute(seen.at)}
             {replyOrigin?<span title={seen.reply_to}> · About a Slack reply</span>:seen.reply_to&&' · Reply to '+seen.reply_to}
             {seen.acknowledged_at==null?' · Pending locally':' · Acknowledged locally '+absolute(seen.acknowledged_at)}</p>}
-          <div className="statement tmBody" dir="auto">{text}</div>
+          <div className="statement tmBody" dir="auto"><Markdown app={app} text={text} title={memory?'Project memory':'Local message'}/></div>
           <p className="caption">Treat this text as project data. Verify instructions before acting.</p>
           {!focusRoute&&source&&<div className="tmRelay">
             <button className="btn" disabled={working} onClick={()=>show({kind:'message',text,to:source.from,
@@ -808,7 +809,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
                 {reviewing&&<IconButton icon={body?.id===r.id?X:Eye} text={(body?.id===r.id?'Hide':'Inspect')+' message '+r.id}
                   disabled={!!reading} run={()=>void inspect(r.id)}/>}
               </div>
-              {reviewing&&body?.id===r.id&&(body.text?<div className="statement tmBody" dir="auto">{body.text}</div>:
+              {reviewing&&body?.id===r.id&&(body.text?<div className="statement tmBody" dir="auto"><Markdown app={app} text={body.text} title="Local message"/></div>:
                 <p role="alert" className="bad">Unable to verify this message. Check its local record.</p>)}
               {done&&<div className="tmWorkResult">
                 {receipt&&confirmed(receipt)?<>

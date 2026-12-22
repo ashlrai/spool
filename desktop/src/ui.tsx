@@ -1,5 +1,5 @@
 import { Brand, brandKey, workerMarks } from './brands'
-import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react'
+import { createContext, useContext, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, X, type LucideIcon } from 'lucide-react'
 import { absolute, agentColor, jobState, pretty, workerName, workerState } from './model'
 import type { Snapshot } from './types'
@@ -52,9 +52,10 @@ export function MetricBar({value}:{value:number|null}){
     {value!=null&&<span style={{width:Math.min(100,value)+'%'}}/>}
   </div>
 }
-export function Modal({app,title,children,wide=false}:{app:App;title:string;children:ReactNode;wide?:boolean}){
+export function Modal({app,title,children,wide=false,close=app.close}:{app:App;title:string;children:ReactNode;wide?:boolean;close?:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null)
-  useEffect(()=>{
+  // Closed while still on the page, so focus returns to what opened it.
+  useLayoutEffect(()=>{
     const d=dialog.current!
     d.showModal()
     const target=d.querySelector<HTMLElement>('[data-focus]')
@@ -62,9 +63,10 @@ export function Modal({app,title,children,wide=false}:{app:App;title:string;chil
     return ()=>d.close()
   },[])
   return <dialog ref={dialog} aria-label={title} className={wide?'wide':''}
-    onClick={e=>{if(e.target===e.currentTarget)app.close()}} onCancel={e=>{e.preventDefault();app.close()}}>
+    onKeyDown={e=>e.stopPropagation()} onClick={e=>{if(e.target===e.currentTarget)close()}}
+    onCancel={e=>{e.preventDefault();e.stopPropagation();close()}}>
     <div className="modalContent">
-      <div className="modalTitle"><h2>{title}</h2><IconButton icon={X} text="Close" run={app.close}/></div>
+      <div className="modalTitle"><h2>{title}</h2><IconButton icon={X} text="Close" run={close}/></div>
       {app.error&&<div className="errorBox" role="alert">{app.error}</div>}
       {children}
     </div>

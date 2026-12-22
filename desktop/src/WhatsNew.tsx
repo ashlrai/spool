@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, BookOpen, ChevronDown, Cpu, Gauge, Link2, Newspaper, RefreshCw, ShieldAlert, Sparkles, Wrench, X, type LucideIcon } from 'lucide-react'
 import { absolute, elapsed, soloWriters, workerName } from './model'
 import { IconButton, ResourceName, Spin, WorkerMark } from './ui'
+import { Phrase } from './Reading'
 import type { App } from './useSpool'
 import type { Finding, News } from './types'
 
@@ -21,17 +22,17 @@ export function Reader({app,value,set}:{app:App;value:string[];set:(v:string[])=
     <small>{value.length?'One call a pass, only when something is new.':'Uses no calls.'}</small></label>
 }
 
-function Item({f,now,copy,dismiss}:{f:Finding;now:number;copy:(s:string)=>void;dismiss:()=>void}){
+function Item({app,f,dismiss}:{app:App;f:Finding;dismiss:()=>void}){
   const [label,Icon,tone]=kinds[f.kind]
   return <li className="newsItem">
     <span className={'newsKind '+tone}><Icon size={15}/></span>
     <div>
       <p className="newsMeta"><ResourceName id={mark(f.source)}>{f.name??f.source}</ResourceName><span>{f.title}</span>
-        {!!f.at&&<span title={absolute(f.at)}>{elapsed(f.at,now)}</span>}<b className={tone}>{label}</b></p>
-      <h3>{f.summary}</h3><p>{f.advice}</p>
+        {!!f.at&&<span title={absolute(f.at)}>{elapsed(f.at,app.now)}</span>}<b className={tone}>{label}</b></p>
+      <h3><Phrase app={app} text={f.summary}/></h3><p><Phrase app={app} text={f.advice}/></p>
       {(f.spool||f.job)&&<p className="newsNote">{f.job?'Queued as '+f.job:'Spool itself could adopt this.'}</p>}
     </div>
-    <div className="newsActions"><IconButton icon={Link2} text="Copy link to the entry" run={()=>copy(f.url)}/>
+    <div className="newsActions"><IconButton icon={Link2} text="Copy link to the entry" run={()=>app.copy(f.url)}/>
       <IconButton icon={X} text="Dismiss" run={dismiss}/></div>
   </li>
 }
@@ -80,7 +81,7 @@ export function WhatsNew({app,locked}:{app:App;locked:boolean}){
           {busy==='read'?<Spin text="Reading…"/>:<><BookOpen size={14}/>Read them</>}</button>
       </div>}
       {said&&<div className="upMessage" role="status">{said}</div>}
-      {shown?.length?<ul className="newsList">{shown.map(f=><Item key={f.id} f={f} now={app.now} copy={app.copy}
+      {shown?.length?<ul className="newsList">{shown.map(f=><Item key={f.id} app={app} f={f}
         dismiss={()=>void act('',()=>call<News>({op:'newsDismiss',id:f.id}))}/>)}</ul>:
         !news.unread&&!said&&<p className="caption">{news.checked_at?'Nothing upstream needs you.':'Spool can follow the official changelogs of every tool your workers use, and tell you what is worth acting on.'}</p>}
       {news.findings.length>4&&<button className="link" onClick={()=>setAll(!all)}>{all?'Show fewer':`Show all ${news.findings.length}`}</button>}

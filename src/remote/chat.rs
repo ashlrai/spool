@@ -833,7 +833,7 @@ impl Server {
             );
             return;
         }
-        let what = order(&message.text);
+        let what = order(&self.spoken(&message.text));
         if what != Order::Ask {
             // A person asking "status" means now, not up to a second ago.
             *self.cache.lock().expect("remote cache") = None;
@@ -909,6 +909,19 @@ impl Server {
 
     fn state_now(&self) -> Result<Value> {
         Ok(serde_json::from_slice(&self.snapshot()?)?)
+    }
+
+    /// "Retry fix auth" is about the job `fix-auth`.
+    fn spoken(&self, text: &str) -> String {
+        let verb = text.trim_start_matches('/').split(' ').next();
+        let verb = verb.unwrap_or_default().to_ascii_lowercase();
+        if !["retry", "cancel", "note"].contains(&verb.as_str()) {
+            return text.into();
+        }
+        let now = self.state_now().unwrap_or_default();
+        let jobs = now["jobs"].as_array().into_iter().flatten();
+        let ids = jobs.filter_map(|job| job["id"].as_str().map(str::to_owned));
+        crate::words::Names::of(ids).fix(text)
     }
 
     fn obey(&self, order: Order, device: &Device) -> Result<String> {

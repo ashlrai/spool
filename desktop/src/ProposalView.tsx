@@ -249,7 +249,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
               {item&&<span className="status spacer"><Dot tone={item.status==='verified'?'good':item.status==='failed'?'bad':'blue'}/>{pretty(item.status)}</span>}
             </div>}
             {panel.kind==='offer'&&<>
-              <ProposalFiles packet={panel.offer.request}/>
+              <ProposalFiles app={app} packet={panel.offer.request}/>
               <details className="proposalPins">
                 <summary>Proposal identifiers · SHA-256 · <code>{panel.offer.offer_sha256.slice(0,12)}</code></summary>
                 <div className="proposalProof">
@@ -263,7 +263,7 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
             </>}
             {panel.kind==='packet'&&<>
               <Transfer packet={panel.packet}/>
-              <ProposalFiles packet={panel.packet}/>
+              <ProposalFiles app={app} packet={panel.packet}/>
             </>}
             {review&&<>
               <ProposalReview review={review}/>
