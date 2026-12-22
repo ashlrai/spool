@@ -491,6 +491,20 @@ fn a_note_reads_the_steps_of_a_call_once() {
 }
 
 #[test]
+fn a_note_names_the_agent_when_an_undone_edit_has_no_name() {
+    let f = Factory::new();
+    fs::write(f.root().join("answer"), "wrong\n").unwrap();
+    let more = json!({"target":"a\nb","undone":true});
+    f.steps(&[step(1, "editing", 0, 100, more)]);
+    f.work("app", "one");
+    f.work("app", "two");
+    let note = &f.goals()[1];
+    let line = "\n- 1 edit by ann had to be taken back, 100 ms.";
+    assert!(note.contains(line), "{note}");
+    assert!(!note.contains("\"\""), "{note}");
+}
+
+#[test]
 fn a_note_never_costs_a_job_its_agent() {
     let f = Factory::new();
     f.work("app", "one");

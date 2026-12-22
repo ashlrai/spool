@@ -533,6 +533,8 @@ fn told(sum: &Sum, rows: usize) -> String {
             }
             Waste::Retry => format!("{target} failed again {times}, {took}."),
             Waste::Idle => format!("{worker} waited 30 seconds or longer {times}, {took}."),
+            // Its name was not told or not kept.
+            Waste::Undone if target == "\"\"" => by("edit", "had to be taken back"),
             Waste::Undone => format!("An edit to {target} was taken back {times}."),
             Waste::NoAnswer => by("call", "ended without an answer"),
             Waste::BadAnswer => by("answer", "could not be used"),
