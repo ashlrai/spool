@@ -171,17 +171,15 @@ impl Lookahead<'_> {
             return Ok(());
         }
         // A damaged job is held at its turn, so the one behind it is next.
-        let damaged = self
+        let mut peers = self
             .entries
             .iter()
             .take(LOOKAHEAD)
-            .take_while(|peer| Task::load(queue, (*peer).clone()).is_err())
-            .count();
-        let entries = &self.entries[damaged..self.entries.len().min(LOOKAHEAD)];
-        if entries.is_empty() {
+            .skip_while(|peer| Task::load(queue, (*peer).clone()).is_err())
+            .map(|peer| candidates(queue, peer, pool, engine.permissions, ledger));
+        let Some(first) = peers.next() else {
             return Ok(());
-        }
-        let first = candidates(queue, &entries[0], pool, engine.permissions, ledger);
+        };
         // A later deadline can serve the flexible head only if the very
         // next job can consume exactly the earlier account AND model
         // allowances now. A shared account alone does not prove that.
@@ -223,14 +221,7 @@ impl Lookahead<'_> {
         let mut fit = 1;
         let mut examined = 0;
         let mut limited = false;
-        let peers = std::iter::once(first).chain(
-            entries
-                .iter()
-                .skip(1)
-                .take(LOOKAHEAD - 1)
-                .map(|peer| candidates(queue, peer, pool, engine.permissions, ledger)),
-        );
-        for (position, actions) in peers.enumerate() {
+        for (position, actions) in std::iter::once(first).chain(peers).enumerate() {
             if position == 1 && fit == 1 && heads.len() > same {
                 // A failed capacity test or expired probe on the immediate
                 // peer cannot justify moving to a later deadline.
