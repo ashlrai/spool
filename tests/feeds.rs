@@ -162,6 +162,35 @@ fn all_authority_is_checked_before_any_checker_or_existing_work() {
 }
 
 #[test]
+fn a_changed_profile_names_its_campaign_and_the_way_forward() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.profile("two", &["b"], 2);
+    d.write("a", "good");
+    d.queue(&["work", "--feed", "unspent=one"]);
+    d.queue(&["work", "--feed", "spent=two"]);
+    // The advice must not depend on whether the campaign has any grants.
+    for (id, profile) in [("unspent", "two"), ("spent", "one")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(d.0.path())
+            .args(["queue", "work", "--feed", &format!("{id}={profile}")])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "changed for campaign {id}; restore them to resume it, or use a new ID"
+            )),
+            "{stderr}"
+        );
+    }
+    let resumed = d.queue(&["work", "--feed", "spent=two", "--feed", "fresh=one"]);
+    assert_eq!(resumed["feeds"]["spent"]["jobs"], 1);
+    assert_eq!(resumed["feeds"]["fresh"]["counts"], json!({"clean":1}));
+}
+
+#[test]
 fn mixed_one_shot_rotates_shares_backlog_and_deduplicates_across_ids() {
     let d = Fixture::new();
     d.profile("one", &["a", "later"], 2);

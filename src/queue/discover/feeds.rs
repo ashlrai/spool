@@ -63,7 +63,8 @@ pub(in crate::queue) fn prepare<'a>(
     for opts in profiles {
         validate_id(&opts.id)?;
         let template = Campaign::load(&opts.profile, pool)?;
-        let cap = Capacity::load(q, &template, &opts.id)?;
+        // Counted below, once the saved pin is known to match.
+        let cap = Capacity::default();
         let scanner = Scanner {
             q,
             pool,
@@ -89,16 +90,18 @@ pub(in crate::queue) fn prepare<'a>(
     let dir = q.dir.join("discovery");
     let _edit = if preview { None } else { Some(q.edit()?) };
     let mut new = vec![];
-    for feed in &feeds {
+    for feed in &mut feeds {
         let path = dir.join(format!("{}.json", feed.scanner.opts.id));
         if path.try_exists()? {
             ensure!(
                 read::<String>(&path)? == feed.template.pin,
-                "discovery profile, pool or verifier changed"
+                "discovery profile, pool or verifier changed for campaign {}; restore them to resume it, or use a new ID to start a new budget",
+                feed.scanner.opts.id
             );
         } else if !preview {
             new.push((path, &feed.template.pin));
         }
+        feed.cap = Capacity::load(q, &feed.template, &feed.scanner.opts.id)?;
     }
     for (path, pin) in new {
         fs::create_dir_all(&dir)?;
