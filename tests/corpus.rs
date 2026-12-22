@@ -3,6 +3,9 @@
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
+#[path = "../src/odd.rs"]
+mod odd;
+
 const BIN: &str = env!("CARGO_BIN_EXE_spool");
 
 fn read(mut cmd: Command, root: &Path, code: i32) -> Value {
@@ -63,6 +66,26 @@ fn corpus(root: &Path, verb: &str, args: &[&str], code: i32) -> Value {
         cmd.args(["--pool", "pool.json", "--spool", BIN]);
     }
     read(cmd, root, code)
+}
+
+#[test]
+fn odd_text_has_up_to_three_changes() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    // Each example repeats its own letter, so a change brings in at most one other.
+    let valid = ('A'..='H').map(|c| format!("{c}{c} ").repeat(8)).collect();
+    let most = Arc::new(AtomicUsize::new(0));
+    let seen = most.clone();
+    odd::each(valid, move |text| {
+        let letters = (b'A'..=b'H')
+            .filter(|c| text.windows(2).any(|pair| pair == [*c, *c]))
+            .count();
+        seen.fetch_max(letters.saturating_sub(1), Ordering::Relaxed);
+        true
+    });
+    assert_eq!(most.load(Ordering::Relaxed), 3);
 }
 
 #[test]
