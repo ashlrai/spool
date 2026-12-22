@@ -169,7 +169,9 @@ fn message() -> Result<String> {
     let mut buf = vec![];
     io::stdin().take(32769).read_to_end(&mut buf)?;
     ensure!(buf.len() <= 32768, "input too large");
-    let data: Input = crate::transport::object(&buf).context("expected JSON text on stdin")?;
+    // Windows PowerShell can put a UTF-8 byte order mark before piped text.
+    let body = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf);
+    let data: Input = crate::transport::object(body).context("expected JSON text on stdin")?;
     ensure!(text_ok(&data.text), "expected 1–4096 bytes of plain text");
     Ok(data.text)
 }

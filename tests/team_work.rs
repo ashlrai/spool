@@ -902,6 +902,23 @@ fn a_declined_probe_is_retryable_and_an_older_hold_does_not_starve_other_request
 }
 
 #[test]
+fn a_byte_order_mark_before_piped_json_does_not_lose_the_handoff() {
+    let f = Fixture::new();
+    f.init();
+    let args = ["send", "--id", "note", "--from", "operator", "--to", "a"];
+    let mut child = f.child(&args, None);
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all("\u{feff}{\"text\":\"hello\"}".as_bytes())
+        .unwrap();
+    Fixture::result(child.wait_with_output().unwrap(), true);
+    let saved = f.ok(&["read", "--kind", "message", "--id", "note"]);
+    assert_eq!(saved["text"], "hello");
+}
+
+#[test]
 fn project_import_skips_blank_chunks_between_sections() {
     let f = Fixture::new();
     f.init();
