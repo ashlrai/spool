@@ -50,7 +50,8 @@ class PacketTests(unittest.TestCase):
             cmd = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
                    "--id", "task", "--target", "instinct", "submit", "--expect", "b" * 64,
                    "--confirm", "instinct"]
-            for data in [b"", json.dumps(self.row).encode()[:-1], b"\xff", b"[" * 20000]:
+            for data in [b"", json.dumps(self.row).encode()[:-1], b"\xff", b"[" * 20000,
+                         json.dumps(dict(self.row, text="a\ud800")).encode()]:
                 stdout = io.StringIO()
                 with patch.object(bus, "available", return_value=True), \
                         patch.object(bus.subprocess, "run", return_value=SimpleNamespace(
