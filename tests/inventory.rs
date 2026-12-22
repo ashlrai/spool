@@ -1482,6 +1482,15 @@ fn a_launcher_separator_does_not_hide_the_provider() {
 }
 
 #[test]
+fn topology_focus_says_how_to_reach_a_node_on_another_computer() {
+    let p = Pool::new();
+    let focus = ["topology", "--focus", "worker:remote"];
+    p.reject(&focus, "run topology --fleet");
+    let map = p.ok(&[&focus[..], &["--fleet"]].concat());
+    assert!(node(&map, "worker:remote").is_object());
+}
+
+#[test]
 fn topology_says_when_machine_history_cannot_be_read() {
     let p = Pool::new();
     let unreadable = || {
