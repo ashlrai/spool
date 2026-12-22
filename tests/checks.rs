@@ -449,7 +449,10 @@ fn drafted(repo: &Repo) -> Option<Value> {
     assert!(ok && said["status"] == "written", "{said}");
     let (ok, again) = repo.check(&[]);
     assert!(ok && again["ran"] == 0 && again["known"] != 0, "{again}");
-    (!said.to_string().contains("this disk does not note")).then_some(said)
+    let noted = !said.to_string().contains("this disk does not note");
+    // Linux can be told not to. The disks of a Mac always do.
+    assert!(noted || !cfg!(target_os = "macos"));
+    noted.then_some(said)
 }
 
 fn left(said: &Value, run: &str) -> String {
