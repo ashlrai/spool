@@ -466,6 +466,27 @@ fn a_paused_check_with_a_future_timestamp_is_due_again() {
 }
 
 #[test]
+fn a_damaged_model_cache_names_the_file_and_the_next_step() {
+    let f = Setup::new();
+    let first = f.run("models --refresh");
+    let name = format!("models-{}.json", first["pool_sha256"].as_str().unwrap());
+    let cache_path = f.path().join(".spool").join(&name);
+    fs::write(&cache_path, "{").unwrap();
+    for words in ["models", "models --refresh --qualify --live"] {
+        let error = f.command(words, 2).to_string();
+        assert!(error.contains("Cannot read the model cache"), "{error}");
+        assert!(error.contains(&name), "{error}");
+        assert!(error.contains("spool models --refresh"), "{error}");
+    }
+    // Earlier attempts are never discarded without the operator.
+    assert_eq!(fs::read_to_string(&cache_path).unwrap(), "{");
+    assert_eq!(f.events(), "inventory\n");
+    fs::remove_file(&cache_path).unwrap();
+    let again = f.run("models --refresh");
+    assert_eq!(again["tracks"]["worker"]["candidate"], "example-1");
+}
+
+#[test]
 fn refresh_recovers_from_a_future_cached_inventory_timestamp() {
     let f = Setup::new();
     let initial = f.run("models --refresh");

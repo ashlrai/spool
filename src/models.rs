@@ -353,7 +353,13 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     } else {
         None
     };
-    let mut cache = Catalog::load(state, &key)?;
+    // The cache records earlier attempts, so only the operator may discard it.
+    let mut cache = Catalog::load(state, &key).with_context(|| {
+        format!(
+            "Cannot read the model cache, move {} away and run spool models --refresh, then models need a new check",
+            state.join(format!("models-{key}.json")).display()
+        )
+    })?;
     if opts.refresh || opts.releases {
         let mut due = pool.clone();
         // A disabled worker cannot use a model, so do not wait for its inventory.
