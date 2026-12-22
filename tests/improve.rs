@@ -715,6 +715,21 @@ fn an_unreadable_idea_does_not_stop_the_other_ideas() {
 }
 
 #[test]
+fn an_idea_for_an_unknown_area_is_dropped_with_a_word() {
+    let f = Factory::new();
+    // Before the first run nobody knows the areas yet.
+    f.json(&["improve", "idea", "nowhere", "Skip rows that are None."]);
+    let said = || {
+        let out = f.run(&["improve", "run", "improve.json"]);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{err}");
+        err.lines().filter(|l| l.contains("nowhere")).count()
+    };
+    assert_eq!(said(), 1);
+    assert_eq!(said(), 0);
+}
+
+#[test]
 fn a_program_that_could_judge_itself_is_refused() {
     let f = Factory::new();
     let mut pool: Value =
