@@ -138,16 +138,21 @@ impl Options {
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let p = &opts.permissions;
-    // A worker turned off stays blocked whatever its probe would say.
-    let off = if p.live {
-        Ledger::load(state)?.off
+    // A worker turned off, or in a group that spent its limit, stays blocked
+    // whatever its probe would say.
+    let (off, groups) = if p.live {
+        let ledger = Ledger::load(state)?;
+        let usage = meter::snapshot(pool, &ledger, now(), Default::default())?;
+        (ledger.off, usage["groups"].clone())
     } else {
         Default::default()
     };
     let probes = health::inspect(
         pool,
         p,
-        pool.resources.keys().filter(|key| !off.contains(*key)),
+        pool.resources.keys().filter(|key| {
+            !off.contains(*key) && groups[&pool.resources[*key].group]["remaining"] != 0
+        }),
     );
     let collectors = meter::collect_usage(
         pool,

@@ -862,6 +862,30 @@ fn doctor_never_probes_workers_whose_group_has_spent_its_limit() {
 }
 
 #[test]
+fn live_status_never_probes_workers_whose_group_has_spent_its_limit() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["shared"]["billing"] = json!("local");
+    fs::create_dir(f.root().join(".spool")).unwrap();
+    let spend = |units: u64| {
+        let ledger = json!({"spent":{"shared":units},"pending":{}});
+        f.write(".spool/capacity.json", &ledger.to_string());
+    };
+    let probed = |id: &str| f.root().join(format!("{id}.probe")).exists();
+    spend(20);
+    let view = f.cli(&["status", "--live"]);
+    assert!(probed("cpu"));
+    assert_eq!(view["workers"]["cpu"]["state"], "ready");
+    for id in ["main", "alias"] {
+        assert!(!probed(id), "{id} was probed without any units left");
+        assert_eq!(view["workers"][id]["state"], "blocked");
+    }
+    // One unit left is enough to make the answer useful again.
+    spend(19);
+    f.cli(&["status", "--live"]);
+    assert!(probed("main") && probed("alias"));
+}
+
+#[test]
 fn a_paused_queue_does_not_hide_an_outstanding_reservation() {
     let mut f = Fleet::new();
     f.write("lost", "");
