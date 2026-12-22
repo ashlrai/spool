@@ -2003,6 +2003,11 @@ fn a_note_sent_during_a_call_reaches_the_next_agent_and_never_becomes_evidence()
     assert_eq!(to[0]["worker"], "a");
     assert_eq!(to[0]["step"], 2);
     assert_eq!(to[0]["replied"], true);
+    // The first answer can be lost. A repeat still says what became of it.
+    let again = q.note("checkpoint-retry", "PRIVATE_NOTE keep\nthe cache", 0);
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["open"], false);
+    assert_eq!(again["notes"], report["notes"]);
     let refused = q.note("checkpoint-retry", "PRIVATE_NOTE late", 2);
     assert!(
         refused["error"]
@@ -2026,6 +2031,10 @@ fn a_note_that_misses_the_last_call_is_reported_unread() {
     });
     q.status("solo", "verified", 1);
     assert_eq!(q.notes("solo")["notes"][0]["state"], "unread");
+    let again = q.note("solo", "PRIVATE_NOTE", 0);
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["notes"][0]["state"], "unread");
+    assert_eq!(again["notes"].as_array().unwrap().len(), 1);
     // No agent saw it, so the result still describes the route alone.
     assert_eq!(q.json(&["status", "solo"])["evidence_recorded"], true);
     q.invoke(&["patch", "solo"], 0);
