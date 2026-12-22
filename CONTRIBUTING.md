@@ -96,6 +96,9 @@ with runtime validation and run `cargo test --locked --test schema`.
 | Learning and comparison | `src/lab.rs`, `training/` |
 | New provider | `adapters/worker.py`, `adapters/test_worker.py` |
 
+`python3 bench/history.py target/release/spool FOLDER` fills a new factory with
+10,000 finished jobs and times the commands that report on them.
+
 Report the exact command, task count and budget for a performance claim.
 Distinguish offline fixtures, loopback tests and live provider results.
 Keep a failed trial visible when a later retry succeeds.

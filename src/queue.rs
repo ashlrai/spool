@@ -14,10 +14,11 @@ pub use discover::Discovery;
 pub(crate) use discover::retry_scope;
 
 use crate::{patch, spec::*, store::*};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    cmp::Reverse,
     fs::{self, File},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -181,6 +182,12 @@ impl Entry {
             self.status,
             Status::Queued | Status::Blocked | Status::Running | Status::Paused
         )
+    }
+
+    /// The run and the ledger can know more than the receipt of such a job. Any
+    /// other is what its receipt says.
+    fn in_hand(&self, ledger: &Ledger) -> bool {
+        self.status == Status::Running || ledger.pending.contains_key(&self.run)
     }
 
     fn set(&mut self, status: Status, reason: Option<&str>) {
@@ -400,13 +407,18 @@ impl Queue<'_> {
 
     fn get_at(&self, id: &str, snapshot: Option<&Ledger>) -> Result<Entry> {
         validate_id(id)?;
-        ensure!(self.has_job(id)?, "there is no job called {id}");
+        let (dir, receipt) = (self.path(id), self.receipt(id));
+        let dir = match dir.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                bail!("there is no job called {id}")
+            }
+            found => found?,
+        };
         ensure!(
-            self.path(id).symlink_metadata()?.is_dir()
-                && self.receipt(id).symlink_metadata()?.is_file(),
+            dir.is_dir() && receipt.symlink_metadata()?.is_file(),
             "invalid queue receipt"
         );
-        let mut e: Entry = read(&self.receipt(id))?;
+        let mut e: Entry = read(&receipt)?;
         ensure!(
             e.id == id && e.run == format!("q-{id}") && e.identity.version == 1,
             "invalid submission"
@@ -496,12 +508,8 @@ impl Queue<'_> {
         } else {
             read(&ids, &mut entries, &mut unreadable);
         }
-        entries.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
-                .then(a.submitted_ns.cmp(&b.submitted_ns))
-                .then(a.id.cmp(&b.id))
-        });
+        // Entries are large, so sort their keys and move each entry once.
+        entries.sort_by_cached_key(|e| (Reverse(e.priority), e.submitted_ns, e.id.clone()));
         unreadable.sort();
         Ok((entries, unreadable))
     }
@@ -516,7 +524,7 @@ impl Queue<'_> {
         }
         let pending = ledger.pending.get(&e.run);
         view["pending"] = json!(pending.is_some());
-        if e.status == Status::Running || pending.is_some() {
+        if e.in_hand(ledger) {
             let dir = run_dir(self.state, &e.run)?;
             let record = read::<Record>(&dir.join("record.json"))
                 .ok()
@@ -931,7 +939,11 @@ pub(crate) fn activity(
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
     for e in entries {
-        let row = q.view(&e, ledger, active)?;
+        let row = if include_jobs || e.in_hand(ledger) {
+            q.view(&e, ledger, active)?
+        } else {
+            json!({"status":e.status,"units":e.units})
+        };
         let status = row["status"].as_str().context("invalid receipt status")?;
         *all_counts.entry(status.into()).or_default() += 1;
         if e.identity.pool_sha256 == pool_hash {
