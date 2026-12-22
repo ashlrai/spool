@@ -79,7 +79,7 @@ pub(super) fn project(root: &Path) -> Result<Packet> {
         let text = file(&path, 65536)
             .and_then(|bytes| Ok(String::from_utf8(bytes)?))
             .with_context(|| format!("{filename} must be a regular UTF-8 file up to 64 KiB"))?;
-        let mut remaining = text.trim();
+        let mut remaining = text.trim_start_matches('\u{feff}').trim();
         let mut part = 1;
         while !remaining.is_empty() {
             let mut end = remaining.len().min(4096);
