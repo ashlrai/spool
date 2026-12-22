@@ -133,4 +133,8 @@ gives each runner its share of the list. Cache the memory folder
 (`--memory DIR`) and only what changed runs again.
 See [this project's own workflow](../.github/workflows/ci.yml).
 
+Your pool can put the checks of each job [inside a sandbox](sandbox.md). That
+does not cover `spool check` yet. The checks that run before a change lands have
+all your rights.
+
 `spool schema checks` and `spool schema improvement` describe every field.

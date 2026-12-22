@@ -213,7 +213,8 @@ expects a trusted, standalone verifier at the path shown.
   another code for an infrastructure error. Declare external scripts and
   fixture data in `verify_files` so their bytes are checked before and after
   verification and on resume. The operator controls executable versions,
-  other dependencies and sandboxing. Pin them outside writable paths.
+  other dependencies and the [sandbox](sandbox.md). Pin them outside writable
+  paths.
 * A repair requires a failing baseline, a changed snapshot and a passing
   verifier. A passing baseline returns `already_passing` without dispatch.
   Attempts range from 1 to 8. Each retry starts from the same input with
@@ -248,6 +249,10 @@ budget and the shared group's cumulative limit. Use one coordinator, local
 filesystem and pool directory per shared account ledger. Spool does not
 coordinate independent state directories.
 
+* `check_inside` names a [sandbox](sandbox.md) as a command, and Spool puts it in
+  front of every check and guard. `{dir}` in it is the fresh folder of that check
+  and `{seconds}` its time limit. Without it, checks run with all your rights. A
+  mission cannot set, change or turn it off.
 * A group can set `expires_at` in Unix seconds. A resource can set `disabled`,
   `capabilities`, `env` (environment variable names) or `host` (SSH alias).
   A worker gets PATH and explicitly passed names. SSH workers keep local
@@ -345,6 +350,8 @@ can still consume available capacity later.
 `spool doctor` inspects the pool configuration and capacity ledger offline.
 `spool doctor --live` also checks opted-in workers. Supply the same grants
 as for dispatch, such as `spool doctor --live --allow ssh,subscription`.
+Both start the pool's `check_inside` once and report under `checks` whether it
+works, or that checks run with all your rights.
 New `spool init` resources include `"probe": true`. In existing pools, upgrade
 each worker first, then add that field to its resource in `pool.json`.
 
@@ -439,7 +446,9 @@ accept `LC_*` variables. Where one does not, the call is timed as a whole.
 State lives beside the pool under `.spool/`. The run ID is unique within
 that directory. Use letters, digits, underscores and hyphens. Keep run files
 private. Checkpoints include worker replies and proposed source. The trace
-contains IDs, hashes, resource decisions, usage and check outcomes.
+contains IDs, hashes, resource decisions, usage and check outcomes. In a
+`baseline` or `check` event, `sandboxed` says whether that check ran inside the
+pool's `check_inside`. It is missing where no check ran and in older runs.
 
 * `spool resume MISSION --id ID` checks the pool, mission, source and
   declared verifier inputs. It reuses committed replies and can retry a

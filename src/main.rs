@@ -35,6 +35,7 @@ mod queue;
 mod quota;
 mod remote;
 mod report;
+mod sandbox;
 mod show;
 mod spec;
 mod storage;
