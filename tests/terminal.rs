@@ -56,6 +56,7 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     assert!(shown.starts_with("Spool"), "{shown}");
     let (_, shown) = run(true, &with(&["activity"]));
     assert!(shown.starts_with("Done lately\n  Agent"), "{shown}");
+    assert!(!shown.contains("Older runs"), "{shown}");
     let (code, shown) = run(true, &with(&["status", "nope"]));
     assert_eq!(
         (code, shown.as_str()),
@@ -280,7 +281,7 @@ fn a_mistake_with_a_closed_error_stream_still_returns_the_error_code() {
 }
 
 #[test]
-fn activity_says_when_a_run_cannot_be_read() {
+fn activity_says_when_a_run_cannot_be_read_or_is_left_out() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), true, &["up", "demo"]);
     assert_eq!(code, 0, "{shown}");
@@ -302,6 +303,13 @@ fn activity_says_when_a_run_cannot_be_read() {
         let bad = folder.join("bad");
         fs::create_dir_all(&bad).unwrap();
         fs::write(bad.join("record.json"), "{").unwrap();
+        // An older record that is larger than one scan may read.
+        let big = folder.join("big");
+        fs::create_dir_all(&big).unwrap();
+        let file = fs::File::create(big.join("record.json")).unwrap();
+        file.set_len(64 * 1024 * 1024 + 1).unwrap();
+        let older = std::time::SystemTime::now() - std::time::Duration::from_secs(1800);
+        file.set_modified(older).unwrap();
     }
     let pool = dir.path().join("demo").join("pool.json");
     let pool = ["--pool", pool.to_str().unwrap()];
@@ -309,6 +317,7 @@ fn activity_says_when_a_run_cannot_be_read() {
     let (code, shown) = run(dir.path(), true, &with(&["activity"]));
     assert_eq!(code, 0, "{shown}");
     assert!(shown.contains("Unreadable runs"), "{shown}");
+    assert!(shown.contains("Older runs"), "{shown}");
 }
 
 #[test]

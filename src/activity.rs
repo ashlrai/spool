@@ -281,6 +281,9 @@ pub fn table(report: &Value) -> String {
     if unreadable > 0 {
         shown["unreadable_runs"] = json!(unreadable);
     }
+    if report["truncated"] == true {
+        shown["older_runs"] = json!("left out at the scan limit");
+    }
     crate::show::text(&shown)
 }
 
