@@ -199,4 +199,15 @@ test('lists and empty boxes look the same on every system',async({page,native})=
     await expect(list).toHaveCSS('padding-right','26px')
   }
   await page.keyboard.press('Escape')
+  await button(page,'Switch theme').click()
+  for(const [name,box] of [
+    ['Queue',page.getByLabel('Include previous revisions')],
+    ['Shared memory',page.getByRole('radio',{name:/All connected workers/})],
+  ] as const){
+    await visit(page,name)
+    await expect(box).toHaveCSS('appearance','none')
+    expect(await box.boundingBox()).toMatchObject({width:14,height:14})
+    await box.check()
+    await expect(box).not.toHaveCSS('appearance','none')
+  }
 })
