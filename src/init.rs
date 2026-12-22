@@ -824,17 +824,23 @@ pub fn init(options: Options) -> Result<Value> {
         }
     }
     for id in &connect {
+        let need = match id.as_str() {
+            "opus" => "claude-cli or claude-cli-dual",
+            "fable" => "claude-cli or claude-cli-dual with fable",
+            "devin" => "devin-pro or devin-max",
+            _ => id.as_str(),
+        };
         let r = pool
             .resources
             .get_mut(id)
-            .context("--connect requires a tracked CLI account")?;
+            .with_context(|| format!("--connect {id} requires --track {need}"))?;
         ensure!(
             all_in
                 && CONNECTABLE.contains(&id.as_str())
                 && !pool.groups[&r.group].windows.is_empty(),
-            "--connect requires a tracked CLI account"
+            "--connect {id} requires --track {need}"
         );
-        ensure!(r.disabled, "duplicate connected account");
+        ensure!(r.disabled, "duplicate connected account: {id}");
         r.disabled = false;
     }
     for (id, model) in grants {

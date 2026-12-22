@@ -233,6 +233,60 @@ fn invalid_flags_and_unusable_workspaces_leave_no_kit() {
     assert!(fs::read_dir(&empty).unwrap().next().is_none());
 }
 
+#[test]
+fn connect_without_matching_track_names_the_account_and_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let empty = root.join("trusted");
+    fs::create_dir(&empty).unwrap();
+    let workspace = empty.to_str().unwrap();
+    for (args, expected) in [
+        (
+            vec![
+                "init",
+                "kit",
+                "--track",
+                "codex",
+                "--all-in",
+                "--connect",
+                "devin",
+                "--devin-workspace",
+                workspace,
+            ],
+            "--connect devin requires --track devin-pro or devin-max",
+        ),
+        (
+            vec![
+                "init",
+                "kit",
+                "--track",
+                "claude",
+                "--all-in",
+                "--connect",
+                "opus",
+            ],
+            "--connect opus requires --track claude-cli or claude-cli-dual",
+        ),
+        (
+            vec![
+                "init",
+                "kit",
+                "--track",
+                "claude,fable",
+                "--all-in",
+                "--connect",
+                "fable",
+            ],
+            "--connect fable requires --track claude-cli or claude-cli-dual with fable",
+        ),
+    ] {
+        let err = invoke(root, &args, 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains(expected), "{args:?}: {text}");
+        assert!(!root.join("kit").exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_write_that_cannot_finish_leaves_no_partial_kit() {
