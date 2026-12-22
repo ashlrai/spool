@@ -18,9 +18,8 @@
     {
       "id": "unit",
       "run": ["python3", "-B", "tests/rust.py", "run", "spool"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
-      "first": ["python3", "-B", "tests/rust.py", "build"],
-      "keep": ["target"],
+      "needs": ["tests/rust.py"],
+      "from": "engine",
       "cores": 3
     },
     {
@@ -35,44 +34,38 @@
     {
       "id": "journeys",
       "run": ["python3", "-B", "tests/journeys.py", "target/debug/spool"],
-      "needs": ["**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/llms.txt", "site/install.*", "desktop/src-tauri/*.plist", "Cargo.*", "src/**", "tests/*.py", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
-      "first": ["cargo", "build", "--locked"],
-      "keep": ["target"]
+      "needs": ["tests/journeys.py", "README.md", "adapters/**", "!adapters/test_*", "examples/**"],
+      "from": "engine"
     },
     {
       "id": "docs",
       "run": ["python3", "-B", "tests/docs.py", "target/debug/spool"],
-      "needs": ["**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/llms.txt", "site/install.*", "desktop/src-tauri/*.plist", "Cargo.*", "src/**", "tests/*.py", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
-      "first": ["cargo", "build", "--locked"],
-      "keep": ["target"]
+      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/llms.txt", "site/install.*", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**"],
+      "from": "engine"
     },
     {
       "id": "smoke",
       "run": ["python3", "-I", "-S", "-O", "tests/platform_smoke.py", "target/debug/spool"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
-      "first": ["python3", "-B", "tests/rust.py", "build"],
-      "keep": ["target"]
+      "needs": ["tests/platform_smoke.py"],
+      "from": "engine"
     },
     {
       "id": "recovery",
       "run": ["python3", "-B", "examples/recovery.py", "target/debug/spool"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
-      "first": ["python3", "-B", "tests/rust.py", "build"],
-      "keep": ["target"]
+      "needs": ["examples/recovery.py"],
+      "from": "engine"
     },
     {
       "id": "proposals",
       "run": ["sh", "-c", "SPOOL_BIN=target/debug/spool python3 -I -S -O examples/proposals.py"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
-      "first": ["python3", "-B", "tests/rust.py", "build"],
-      "keep": ["target"]
+      "needs": ["examples/proposals.py"],
+      "from": "engine"
     },
     {
       "id": "adapters-with-engine",
       "run": ["sh", "-c", "cd adapters && grep -l SPOOL_BIN test_*.py | SPOOL_BIN=$PWD/../target/debug/spool xargs -n 1 -P 4 python3 -B -m unittest"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
-      "first": ["python3", "-B", "tests/rust.py", "build"],
-      "keep": ["target"],
+      "needs": ["adapters/**", "bench/tasks/**", "examples/**"],
+      "from": "engine",
       "cores": 3
     },
     {

@@ -549,6 +549,7 @@ impl Project<'_> {
             on: vec![],
             first: vec![],
             keep: vec![],
+            from: None,
             env: vec![],
             cores: 1,
             seconds: 1800,

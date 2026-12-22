@@ -382,14 +382,16 @@ impl Producer<'_> {
                 checked = true;
             }
         }
-        if !checked && history.pending.is_none() {
+        let target = suite.next(history.passing());
+        // A spent budget cannot admit or export a repair, whatever the checks say.
+        let exhausted = target.is_some() && spent == budget;
+        if !checked && history.pending.is_none() && !exhausted {
             let Some(passing) = suite.classify(queue, self.pool, &files, proceed)? else {
                 return Ok(deferred());
             };
             ensure!(passing == *history.passing(), "check results changed");
         }
         self.unchanged()?;
-        let target = suite.next(history.passing());
         if opts.patch {
             ensure!(
                 target.is_none() && !history.promotions.is_empty(),

@@ -304,10 +304,10 @@ class Native:
         self.proposal = getattr(args, "proposal", None)
         require(self.proposal is None or (matches(self.proposal, KEY) and self.actor != "leader"))
 
-    def call(self, name, fields, cancelled):
+    def call(self, name, fields, cancelled, checked=None):
         catalog = TOOLS if self.proposal is None else PROPOSAL
         require(name in catalog and (self.contribute or catalog[name][0] in READS))
-        command, body = arguments(name, fields, self.actor, self.proposal)
+        command, body = checked or arguments(name, fields, self.actor, self.proposal)
         argv = [self.spool, "--pool", self.pool, "team", "--expect-pool", self.scope, *command]
         require(binary_id(self.spool) == self.identity and self.pool.resolve(strict=True) == self.pool
                 and self.pool.is_file() and not cancelled.is_set())
@@ -400,10 +400,10 @@ class Server:
             work = self.jobs.get()
             if work is None:
                 return
-            request_id, modern, name, fields, cancelled = work
+            request_id, modern, name, fields, cancelled, checked = work
             try:
                 if not cancelled.is_set() and not self.disconnected:
-                    view = self.native.call(name, fields, cancelled)
+                    view = self.native.call(name, fields, cancelled, checked)
                     value = dict(isError=False, content=[dict(type="text", text=encode(view).decode("utf8"))])
                     if self.structured:
                         value["structuredContent"] = view
@@ -489,12 +489,12 @@ class Server:
                 or not isinstance(name, str) or name not in self.catalog):
             return invalid
         try:
-            arguments(name, fields, self.native.actor, self.proposal)
+            checked = arguments(name, fields, self.native.actor, self.proposal)
         except (ValueError, UnicodeError):
             return self.result(idx, tool_error("Invalid arguments. Follow the tool schema and UTF-8 byte limits."), modern)
         flag = threading.Event()
         try:
-            self.jobs.put_nowait((idx, modern, name, fields, flag))
+            self.jobs.put_nowait((idx, modern, name, fields, flag, checked))
         except queue.Full:
             return self.result(idx, tool_error("Local team queue is full. No call started."), modern)
         self.pending[idx] = flag

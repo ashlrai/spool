@@ -94,6 +94,32 @@ On the map, a thread runs from Spool to a computer, the tool on it and the
 model the tool calls. It moves only during a call. Select a card to see its
 accounts. In the list, drag a provider by its heading to move it, or hide it.
 
+## Keep it in the menu bar
+
+Spool has an item in the menu bar of a Mac, the notification area of Windows
+and the tray of Linux. A Mac shows the number of running jobs beside it. A
+dot on the mark means that something needs you. The menu says it all in words:
+what runs, what needs you and what is left of each plan. Choose a line to
+open its place in the window. In a pool you trust, you can also pause new work.
+
+The item uses what the window has read. While the window is closed it reads
+the same report itself, about every five seconds. With **Keep readings current**
+on, Spool goes on checking agents and plans every minute. Without it, a plan can
+then be without a current reading.
+
+On a Mac, closing the window leaves Spool in the menu bar. Quit with `Cmd+Q`
+or in the menu. If a shift runs, Spool first says what stops. The shift itself
+goes on until it is done. Quit in the Dock and logging out do not ask. A Mac
+hides items that do not fit, but the Dock still opens the window. Windows
+hides new items and some Linux desktops have no tray, so there closing the
+window quits Spool and asks the same question.
+
+A switch in **Settings** turns the item off. Then closing the window quits
+Spool everywhere, without a question.
+
+On Linux the item needs `libayatana-appindicator3`. The `.deb` asks for it.
+Without it Spool starts without the item.
+
 ## Follow organization credits
 
 On a Mac, with a pool you trust, open **Resources → Usage → Grants**. Inspect

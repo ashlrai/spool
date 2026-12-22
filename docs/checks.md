@@ -60,6 +60,7 @@ spool check --fix    # repair what can be repaired, such as the format
 | `fix` | How to repair what it finds. |
 | `first` | A build that the whole group shares. It runs once, before the checks. |
 | `keep` | Folders to hold on to between runs, such as `target`. |
+| `from` | Another group whose build these checks use, such as the program in it. `needs` then lists only what they read themselves. |
 | `env` | Variables to pass on. Only `PATH` and a temp folder are there by themselves. |
 | `on` | The systems it is for: `linux`, `macos` or `windows`. |
 | `cores`, `seconds` | How many cores one of them keeps busy, and how long it may take. |
@@ -96,8 +97,8 @@ it.
   that needs both.
 - **`cores`** keeps two heavy ones from running at the same time.
 
-Groups with the same `first`, `keep` and `needs` share one build. A build over
-3 GB that has grown to three times its first size starts again from nothing, and
+Groups with the same `first`, `keep` and `needs` share one build. A group that only
+uses what another one built names it in `from`. A build over 3 GB that has grown to three times its first size starts again from nothing, and
 one that nobody used for two days is removed. A check that takes a minute more
 than ten times its usual time is stopped and counts as failed. So is any after
 five minutes, unless `seconds` allows more.

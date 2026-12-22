@@ -8,14 +8,14 @@ import { Empty, MetricBar, Spin, WorkerLabel } from './ui'
 import './improve.css'
 
 type Change={job:string;area:string;angle:string;at:number;state:string;title?:string;why?:string;by?:string;judged_by?:string;commit?:string}
-type Area={id:string;landed:number;closed:number;resting:boolean}
+type Area={id:string;landed:number;closed:number;resting:boolean;missing?:string|null}
 type Worker={id:string;landed:number;closed:number}
 type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;released?:string;waits?:string[];last?:{titles:string[];at:number}}
 type Issues={why?:string|null;open:{id:number;title:string;status:string}[]}
 type Loop=Report&{
   as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string;branch?:string|null
   landed:number;refused:number;nothing:number;broke:number;overtaken:number;granted_units:number;lines:number
-  open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null
+  open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;trouble?:string|null
 }
 
 const totals:[keyof Loop,string][]=[['landed','Landed'],['refused','Refused'],['nothing','No change'],['broke','Failed checks'],['overtaken','Overtaken'],['granted_units','Calls'],['lines','Lines of code']]
@@ -63,11 +63,12 @@ function barsOf(rows:Change[]){
   return bars.slice(-60)
 }
 
-function Rates({label,rows,workers=false}:{label:string;rows:Worker[];workers?:boolean}){
+function Rates({label,rows,workers=false}:{label:string;rows:(Worker&{missing?:string|null})[];workers?:boolean}){
   return <section aria-label={label}><div className="sectionHead"><h2>{label}</h2><span className="secondary">Landed of tried</span></div>
-    {rows.length?<ul className="imRates">{rows.map(({id,landed,closed})=><li key={id}>
+    {rows.length?<ul className="imRates">{rows.map(({id,landed,closed,missing})=><li key={id}>
       {workers?<WorkerLabel id={id}/>:<span>{id}</span>}
       {closed?<><MetricBar value={landed*100/closed}/><b>{landed} of {closed}</b></>:<b className="secondary">None yet</b>}
+      {missing&&<small>Waits for {missing}, which the project does not have</small>}
     </li>)}</ul>:<p className="caption">No worker has finished a change.</p>}
   </section>
 }
@@ -125,6 +126,7 @@ function Now({row}:{row:Loop}){
       const list=row.open.filter(item=>item.state===state)
       return list.length>0&&<div key={state}><dt>{label} <b>{list.length}</b></dt><dd>{list.map(item=><span key={item.job}>{item.area}</span>)}</dd></div>
     })}</dl>}
+    {row.trouble&&<p className="warnText">{row.trouble}. It is tried again every five minutes.</p>}
   </div>
 }
 function Waits({delivery:{waits,last},now}:{delivery:Delivery;now:number}){

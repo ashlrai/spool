@@ -199,6 +199,24 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_stalls("full avg10=1.00"), "critical")
         self.assertEqual(m.linux_stalls("some avg10=0.10"), "unknown")
 
+    def test_linux_snapshot_stops_reading_vmstat_after_both_swap_counters(self):
+        visited = []
+
+        class Lines(str):
+            def splitlines(self):
+                for line in str.splitlines(self):
+                    visited.append(line)
+                    yield line
+
+        files = {"stat": "cpu 1 2 3 4\n",
+                 "vmstat": Lines("nr_free_pages 9\npswpin 4\npswpout 12\n" + "pgpgout 321\n" * 100)}
+        host = m.Linux.__new__(m.Linux)
+        host.selected, host.page = None, 4096
+        with patch.object(m, "proc", side_effect=lambda name: files[name]):
+            for _ in range(2):
+                self.assertEqual(host.snapshot(), ((6, 4), 16384, 49152))
+        self.assertEqual(visited, ["nr_free_pages 9", "pswpin 4", "pswpout 12"] * 2)
+
     def test_linux_missing_data_stays_unknown_and_zero_swap_is_distinct(self):
         short = m.linux_memory("MemTotal: 10 kB\nMemFree: 1 kB\nSwapFree: 0 kB")
         self.assertIsNone(short["ram_available_bytes"])

@@ -370,12 +370,38 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let mut siblings_finished = false;
     let mut attempted_at = now();
     let mut waiting = Duration::from_secs(options.wait_seconds);
+    // Neither a new reading nor a free slot can supply a missing grant.
+    let candidates = |remaining: &BTreeSet<usize>| -> Vec<_> {
+        pool.actions
+            .iter()
+            .filter_map(|(name, action)| {
+                let granted = action
+                    .readers
+                    .iter()
+                    .chain([&action.writer])
+                    .all(|key| health::authorize(pool, &options.permissions, key).is_ok());
+                let requested = remaining.iter().any(|&i| {
+                    let family = &missions[i].0.family;
+                    let pin = batch.jobs[i].action.as_ref().or_else(|| {
+                        policy
+                            .as_ref()
+                            .map(|p| p.routes.get(family).unwrap_or(&pool.default))
+                    });
+                    pin.is_none_or(|id| name == id)
+                });
+                (granted && requested).then_some((action.readers.as_slice(), &action.writer))
+            })
+            .collect()
+    };
     while !remaining.is_empty()
         || !resuming.is_empty()
         || (!paused.is_empty() && !waiting.is_zero())
     {
         wave += 1;
-        if refresh && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL) {
+        if refresh
+            && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL)
+            && (!resuming.is_empty() || !paused.is_empty() || !candidates(&remaining).is_empty())
+        {
             crate::meter::refresh(pool, state)?;
             refreshed = Some(Instant::now());
         }
@@ -433,23 +459,6 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             }
             let snapshot = summary(&batch, options, &mut results, &manifest.binding);
             save(&dir.join("report.json"), &snapshot)?;
-            let candidates = pool.actions.iter().filter_map(|(name, action)| {
-                let granted = action
-                    .readers
-                    .iter()
-                    .chain([&action.writer])
-                    .all(|key| health::authorize(pool, &options.permissions, key).is_ok());
-                let requested = remaining.iter().any(|&i| {
-                    let family = &missions[i].0.family;
-                    let pin = batch.jobs[i].action.as_ref().or_else(|| {
-                        policy
-                            .as_ref()
-                            .map(|p| p.routes.get(family).unwrap_or(&pool.default))
-                    });
-                    pin.is_none_or(|id| name == id)
-                });
-                (granted && requested).then_some((action.readers.as_slice(), &action.writer))
-            });
             // A paused child may already have some or all reader briefs.
             // Watch each stage independently. Only the engine can decide
             // which unfinished work to admit when a resource becomes free.
@@ -499,7 +508,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                 state,
                 &projection,
                 at,
-                candidates.chain(handoffs),
+                candidates(&remaining).into_iter().chain(handoffs),
                 waiting.min(interval),
             )?;
             waiting = waiting.saturating_sub(elapsed);

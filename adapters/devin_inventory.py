@@ -152,7 +152,7 @@ def channels(data, preview=None):
     )
 
 
-def inventory():
+def inventory(included_only=False):
     home = os.getenv("HOME") or os.getenv("USERPROFILE")
     path = os.getenv("PATH", os.defpath)
     require(home and Path(home).is_absolute())
@@ -194,12 +194,14 @@ def inventory():
         modern = "--process-model" in call("--help")
         mode = ["--process-model", "in-process"] if modern else []
         plan = parse_plan(call("auth", "status", *mode, stderr=True))
+        # No catalog can make another plan eligible, so do not fetch one.
+        require(not included_only or plan in INCLUDED_PLANS)
         report = project(call("models", "list", "--format", "json", *mode), plan)
         return report, modern
 
 
 def permit(uid, preview=None):
-    report, modern = inventory()
+    report, modern = inventory(included_only=True)
     require(eligible(report, uid, preview))
     return modern
 
@@ -213,7 +215,7 @@ if __name__ == "__main__":
             require(preview_uid(preview))
         else:
             require(args in ([], ["--channels"]))
-        report, _ = inventory()
+        report, _ = inventory(included_only=bool(args))
         print(json.dumps(channels(report, preview) if args else report, separators=(",", ":")))
     except Exception:
         sys.exit("Devin inventory unavailable")
