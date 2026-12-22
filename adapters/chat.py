@@ -558,6 +558,7 @@ class Email:
         return "\n".join(kept).strip()
 
     def outgoing(self):
+        server = None
         try:
             context = trust()
             if self.smtp == "smtp.mail.me.com":
@@ -568,11 +569,15 @@ class Email:
             server.login(self.me, self.secret)
             return server
         except smtplib.SMTPAuthenticationError as e:
+            if server:
+                server.close()
             # A 4xx answer means later. It says nothing about the password.
             if e.smtp_code < 500:
                 raise Trouble("slow_down", 30) from None
             raise Trouble("bad_secret", 300) from None
         except (smtplib.SMTPException, OSError):
+            if server:
+                server.close()
             raise Trouble("offline") from None
 
     def letter(self, chat, text, reply):
