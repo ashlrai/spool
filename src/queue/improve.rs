@@ -118,7 +118,7 @@ pub struct Program {
     #[serde(default)]
     #[schemars(length(max = 4096))]
     aim: String,
-    #[schemars(length(min = 1, max = 64))]
+    #[schemars(length(min = 1, max = 256))]
     areas: Vec<Area>,
     /// Workers who may judge a change. Always on another account than its writer.
     #[serde(default)]
@@ -161,6 +161,10 @@ fn timeout() -> u64 {
 #[serde(deny_unknown_fields)]
 struct Area {
     id: String,
+    /// What matters in this part, in your words. Added to the program's `aim`.
+    #[serde(default)]
+    #[schemars(length(max = 4096))]
+    aim: String,
     /// Files a change may edit.
     #[schemars(length(min = 1))]
     files: Vec<String>,
@@ -173,6 +177,10 @@ struct Area {
     /// Tests for this area alone. Runs inside a clean copy of the project.
     #[schemars(length(min = 1))]
     test: Vec<String>,
+    /// What a worker has to be able to do to change it. Each is one of the
+    /// `capabilities` in your pool.
+    #[serde(default)]
+    requires: Vec<String>,
     /// Tell its agents what was measured on all recent runs, not only on work in
     /// these files. For code that itself runs agents.
     #[serde(default)]
@@ -194,12 +202,12 @@ impl Program {
         );
         let command = |c: &Vec<String>| crate::spec::command_ok(c);
         ensure!(
-            (1..=64).contains(&p.areas.len())
+            (1..=256).contains(&p.areas.len())
                 && (1..=32).contains(&p.backlog)
                 && (1..=8).contains(&p.attempts)
                 && (1000..=1_800_000).contains(&p.timeout_ms)
                 && p.aim.len() <= 4096,
-            "a program needs 1–64 areas, a backlog of 1–32 and 1–8 attempts"
+            "a program needs 1–256 areas, a backlog of 1–32 and 1–8 attempts"
         );
         if let Some(ship) = &p.ship {
             ship.check()?;
@@ -214,8 +222,8 @@ impl Program {
         for a in &p.areas {
             validate_id(&a.id)?;
             ensure!(
-                a.id.len() <= 32 && ids.insert(&a.id),
-                "area names must be short and distinct"
+                a.id.len() <= 32 && ids.insert(&a.id) && a.aim.len() <= 4096,
+                "areas need short and distinct names and at most 4096 bytes of `aim`"
             );
             ensure!(
                 !a.files.is_empty() && !a.tests.is_empty() && command(&a.test),
@@ -229,6 +237,15 @@ impl Program {
                     && all.iter().collect::<BTreeSet<_>>().len() == all.len(),
                 "area {} must name each file once, relative to the project",
                 a.id
+            );
+            let able = |r: &crate::spec::Resource| {
+                a.requires.iter().all(|need| r.capabilities.contains(need))
+            };
+            ensure!(
+                solo(pool).any(|(_, r)| able(r)),
+                "no worker in the pool has the `capabilities` that area {} requires: {}",
+                a.id,
+                a.requires.join(", ")
             );
         }
         ensure!(
@@ -267,6 +284,10 @@ struct Progress {
     /// The last commit known to pass every check.
     #[serde(default)]
     sound: String,
+    /// So many of those that wait to land failed together. Half of them go
+    /// next, until it is clear which one is the cause.
+    #[serde(default)]
+    suspects: usize,
     #[serde(default)]
     delivery: ship::Delivery,
     #[serde(default)]
@@ -340,6 +361,9 @@ struct Change {
     issue: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     judge: Option<String>,
+    /// The first review ended without a verdict, and this is the second.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    again: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -547,8 +571,10 @@ impl Round<'_> {
     fn goal(&self, next: &Next) -> String {
         let area = &self.program.areas[next.index];
         let mut goal = String::new();
-        if !self.program.aim.trim().is_empty() {
-            goal = format!("About this project: {}\n\n", self.program.aim.trim());
+        for (what, aim) in [("project", &self.program.aim), ("part", &area.aim)] {
+            if !aim.trim().is_empty() {
+                goal.push_str(&format!("About this {what}: {}\n\n", aim.trim()));
+            }
         }
         goal.push_str("Make one improvement to this part of the project. ");
         match &next.idea {
@@ -646,7 +672,7 @@ impl Round<'_> {
             budget: u32::from(self.program.attempts),
             timeout_ms: self.program.timeout_ms,
             attempts: self.program.attempts,
-            requires: vec![],
+            requires: area.requires.clone(),
             allow_resources: vec![],
             last_time: String::new(),
             revision: None,
@@ -680,6 +706,7 @@ impl Round<'_> {
             state: State::Writing,
             issue,
             judge: None,
+            again: false,
             title: None,
             why: None,
             by: None,
@@ -714,6 +741,12 @@ impl Round<'_> {
             // The queue never goes on with a job from before the pool changed.
             _ => (entry.identity.pool_sha256 != hash(self.pool)?).then_some(None),
         })
+    }
+
+    fn has(&self, worker: &Option<String>) -> bool {
+        worker
+            .as_ref()
+            .is_some_and(|w| self.pool.resources.contains_key(w))
     }
 
     fn judge(&mut self, index: usize, entry: &Entry) -> Result<()> {
@@ -876,6 +909,12 @@ impl Round<'_> {
             match (change.state, ended) {
                 (State::Writing, Some(entry)) => self.judge(index, &entry)?,
                 (State::Judging, Some(entry)) => self.hear(index, &entry)?,
+                // A review changes nothing, so it does no harm to ask once more.
+                (State::Judging, None) if !change.again && self.has(&change.by) => {
+                    self.progress.log[index].again = true;
+                    let entry = self.q.get(&change.job)?;
+                    self.judge(index, &entry)?;
+                }
                 (state, _) => {
                     let change = &mut self.progress.log[index];
                     change.state = if state == State::Writing {
@@ -891,54 +930,70 @@ impl Round<'_> {
         Ok(moved)
     }
 
+    /// What was accepted lands all at once, with one run of the checks.
     fn land(&mut self) -> Result<bool> {
-        let Some(index) = self
-            .progress
-            .log
-            .iter()
-            .position(|c| c.state == State::Landing)
-        else {
-            return Ok(false);
+        let log = self.progress.log.iter().enumerate();
+        let waiting = log.filter(|(_, c)| c.state == State::Landing);
+        let waiting: Vec<_> = waiting.map(|(index, _)| index).collect();
+        let most = match self.progress.suspects {
+            0 => waiting.len(),
+            some => some.div_ceil(2).min(waiting.len()),
         };
-        let change = self.progress.log[index].clone();
-        let entry = self.q.get(&change.job)?;
-        let (before, after, brief) = self.q.verified(&entry)?;
-        let message = format!(
-            "{}\n\n{}\n\nReviewed by {}: {}\n\nSpool-Job: {}\nWritten-By: {}\n",
-            unlinked(
-                change
-                    .title
-                    .as_deref()
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or("Improve this area")
-            ),
-            unlinked(&line(&brief, 1200)),
-            change.judged_by.as_deref().unwrap_or("another worker"),
-            unlinked(change.why.as_deref().unwrap_or_default()),
-            change.job,
-            change.by.as_deref().unwrap_or("unknown"),
-        );
-        let patch = patch::diff(&before, &after)?;
-        let landed = self
+        let these = &waiting[..most];
+        if these.is_empty() {
+            return Ok(false);
+        }
+        let (mut changes, mut lines) = (vec![], vec![]);
+        for index in these {
+            let change = &self.progress.log[*index];
+            let entry = self.q.get(&change.job)?;
+            let (before, after, brief) = self.q.verified(&entry)?;
+            let message = format!(
+                "{}\n\n{}\n\nReviewed by {}: {}\n\nSpool-Job: {}\nWritten-By: {}\n",
+                unlinked(
+                    change
+                        .title
+                        .as_deref()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or("Improve this area")
+                ),
+                unlinked(&line(&brief, 1200)),
+                change.judged_by.as_deref().unwrap_or("another worker"),
+                unlinked(change.why.as_deref().unwrap_or_default()),
+                change.job,
+                change.by.as_deref().unwrap_or("unknown"),
+            );
+            changes.push((patch::diff(&before, &after)?, message));
+            let size = |files| crate::prove::size(files).0 as i64;
+            lines.push(size(&after) - size(&before));
+        }
+        let landing = self
             .tree
-            .land(&patch, &message, |commit| self.tree.failing(commit))?;
-        let lines = |files| crate::prove::size(files).0 as i64;
-        let change = &mut self.progress.log[index];
-        match landed {
-            Landing::Landed(commit) => {
-                self.progress.sound.clone_from(&commit);
-                change.commit = Some(commit);
-                change.lines = Some(lines(&after) - lines(&before));
-                change.state = State::Landed;
+            .land(&changes, |commit| self.tree.failing(commit))?;
+        match landing {
+            Landing::Landed(made) => {
+                for ((index, commit), lines) in these.iter().zip(made).zip(lines) {
+                    let change = &mut self.progress.log[*index];
+                    change.state = State::Overtaken;
+                    if let Some(commit) = commit {
+                        self.progress.sound.clone_from(&commit);
+                        change.commit = Some(commit);
+                        change.lines = Some(lines);
+                        change.state = State::Landed;
+                    }
+                }
+                self.progress.suspects = self.progress.suspects.saturating_sub(these.len());
             }
-            Landing::Overtaken => change.state = State::Overtaken,
-            Landing::Broke(failing) => {
+            Landing::Broke(failing) if these.len() == 1 => {
+                let change = &mut self.progress.log[these[0]];
                 change.state = State::Broke;
                 change.why = Some(format!(
                     "these checks failed with it: {}",
                     failing.join(", ")
                 ));
+                self.progress.suspects = 0;
             }
+            Landing::Broke(_) => self.progress.suspects = these.len(),
         }
         self.save()?;
         Ok(true)

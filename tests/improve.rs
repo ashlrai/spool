@@ -21,7 +21,8 @@ kind = next((k for k in ("verdict", "area") if k + ".json" in request["files"]),
 with (root / "asked").open("a") as log:
     print(json.dumps(dict(request, by=name, kind=kind)), file=log)
 answer = json.loads((root / kind).read_text())
-print(json.dumps(dict(brief=answer["brief"], edits=answer["edits"])))
+edits = {name: text for name, text in answer["edits"].items() if name in request["files"]}
+print(json.dumps(dict(brief=answer["brief"], edits=edits)))
 "#;
 const CODE: &str = "def mean(rows):\n    return sum(rows) / len(rows)\n";
 const FIXED: &str = "def mean(rows):\n    return sum(rows) / len(rows) if rows else 0\n";
@@ -271,6 +272,28 @@ fn a_refused_change_is_never_committed_and_its_reason_is_remembered() {
 }
 
 #[test]
+fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
+    let f = Factory::new();
+    f.verdict("land", "Fine.");
+    let waits = f.round();
+    assert_eq!(
+        (&waits["landed"], &waits["refused"]),
+        (&json!(0), &json!(0))
+    );
+    f.verdict("land", REASON);
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!(f.pass()["landed"], 1);
+
+    let f = Factory::new();
+    f.verdict("land", "Fine.");
+    f.round();
+    f.json(&["queue", "work", "--live"]);
+    let done = f.pass();
+    assert_eq!((&done["landed"], &done["refused"]), (&json!(0), &json!(1)));
+    assert_eq!(done["recent"][0]["why"], "Its review was never finished.");
+}
+
+#[test]
 fn a_change_that_breaks_the_project_never_reaches_the_branch() {
     let f = Factory::new();
     let whole = "import inspect, code_\nassert 'if rows' not in inspect.getsource(code_)\n";
@@ -284,6 +307,92 @@ fn a_change_that_breaks_the_project_never_reaches_the_branch() {
     );
     let tree = f.root().join(".spool/improve/main/tree");
     assert_eq!(fs::read_to_string(tree.join("code_.py")).unwrap(), CODE);
+}
+
+/// Four accepted changes that wait to land. The check of the whole project counts
+/// how often it passed, in a file outside.
+fn four_wait(whole: &str) -> Factory {
+    let f = Factory::new();
+    let (mut areas, mut edits) = (vec![], json!({}));
+    for name in ["a", "b", "c", "d"] {
+        let (code, check) = (format!("{name}.py"), format!("check_{name}.py"));
+        let test = format!("from {name} import value\nassert value() in (0, 1)\n");
+        let app = f.root().join("app");
+        fs::write(app.join(&code), "def value():\n    return 0\n").unwrap();
+        fs::write(app.join(&check), &test).unwrap();
+        areas.push(json!({"id":name,"files":[code],"tests":[check],"test":[PYTHON,"-B",check]}));
+        edits[&code] = json!("def value():\n    return 1\n");
+        edits[&check] = json!(test + "assert value() == 1\n");
+    }
+    let count = format!("\nopen({:?}, 'a').write('x')\n", f.root().join("passed"));
+    fs::write(f.root().join("app/whole.py"), whole.to_owned() + &count).unwrap();
+    let litter = r#""needs":["*.py"],"fix":["sh","-c","touch litter"]"#;
+    let plan = CHECKS.replace(r#""needs":["*.py"]"#, litter);
+    fs::write(f.root().join("app/checks.json"), plan).unwrap();
+    f.commit("Four parts");
+    f.program(json!({"areas":areas,"backlog":4}));
+    let answer = json!({"brief":"Return one. Zero was wrong.","edits":edits});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let said = json!({"verdict":"land","reason":REASON,"quote":"assert value() == 1","next":""});
+    let answer = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
+    fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+    f.turns(2);
+    fs::write(f.root().join("passed"), "").unwrap();
+    f
+}
+
+#[test]
+fn all_that_waits_lands_with_one_run_of_the_checks() {
+    let f = four_wait("import a, b, c, d");
+    let done = f.pass();
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(4), &json!(0)));
+    let passed = || fs::read_to_string(f.root().join("passed")).unwrap().len();
+    assert_eq!(passed(), 1);
+    // Each is a commit of its own, with its own job, files and size.
+    let log = f.git(&["log", "--format=%b", "--name-only", "main..spool/improve"]);
+    for (name, landed) in ["d", "c", "b", "a"]
+        .iter()
+        .zip(log.split("Return one.").skip(1))
+    {
+        assert!(landed.contains(&format!("Spool-Job: improve-main-{name}-")));
+        assert!(landed.contains(&format!("check_{name}.py")) && landed.contains(REASON));
+        assert_eq!(landed.matches(".py").count(), 2, "{landed}");
+    }
+    let commits: std::collections::BTreeSet<_> = done["landings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["commit"].as_str().unwrap())
+        .collect();
+    assert_eq!(commits.len(), 4);
+    assert_eq!(done["lines"], 4);
+    // What a repair leaves behind would be in the way of the next change.
+    let tree = f.root().join(".spool/improve/main/tree");
+    let left = f.git(&["-C", tree.to_str().unwrap(), "status", "--porcelain"]);
+    assert_eq!(left, "");
+}
+
+#[test]
+fn the_one_that_breaks_the_others_is_found_in_halves_and_left_out() {
+    let f = four_wait("import a, b, c, d\nassert c.value() == 0");
+    // All four fail. The first two pass, the third fails, the last one passes.
+    let landed = [0, 2, 2, 3].map(|n| (f.pass()["landed"].clone(), json!(n)));
+    assert!(landed.iter().all(|(is, should)| is == should), "{landed:?}");
+    let done = f.json(&["improve", "status"]);
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)));
+    let change = |name: &str| {
+        let recent = done["recent"].as_array().unwrap().iter();
+        recent.clone().find(|c| c["area"] == name).unwrap().clone()
+    };
+    assert_eq!(change("c")["state"], "broke");
+    assert!(change("c")["why"].as_str().unwrap().contains("whole"));
+    for name in ["a", "b", "d"] {
+        let code = f.git(&["show", &format!("spool/improve:{name}.py")]);
+        assert!(change(name)["state"] == "landed" && code.contains("return 1"));
+    }
+    assert!(f.git(&["show", "spool/improve:c.py"]).contains("return 0"));
+    let passed = fs::read_to_string(f.root().join("passed")).unwrap().len();
+    assert_eq!(passed, 2);
 }
 
 const LONG: &str = "def mean(rows):\n    total = 0\n    for row in rows:\n        total += row\n    return total / len(rows)\n";
@@ -489,6 +598,52 @@ fn a_program_that_could_judge_itself_is_refused() {
         !out.status.success() && err.contains("checked out"),
         "{err}"
     );
+}
+
+#[test]
+fn a_request_says_what_matters_in_the_project_and_then_in_this_part() {
+    let f = Factory::new();
+    let program = fs::read(f.root().join("improve.json")).unwrap();
+    let mut areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+    areas[0]["aim"] = json!("Its callers pass thousands of rows.");
+    f.program(json!({"areas":areas}));
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    let goal = plan["next"][0]["goal"].as_str().unwrap();
+    assert!(
+        goal.starts_with(
+            "About this project: Small, exact sums.\n\n\
+             About this part: Its callers pass thousands of rows.\n\n\
+             Make one improvement to this part of the project. "
+        ),
+        "{goal}"
+    );
+}
+
+#[test]
+fn an_area_goes_only_to_a_worker_that_can_do_what_it_requires() {
+    let f = Factory::new();
+    let pool = fs::read(f.root().join("pool.json")).unwrap();
+    let program = fs::read(f.root().join("improve.json")).unwrap();
+    for able in ["ann", "bob"] {
+        let mut pool: Value = serde_json::from_slice(&pool).unwrap();
+        pool["resources"][able]["capabilities"] = json!(["browser"]);
+        fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+        let mut areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+        areas[0]["requires"] = json!(["browser"]);
+        f.program(json!({"areas":areas,"branch":format!("spool/{able}")}));
+        f.json(&["improve", "run", "improve.json", "--id", able]);
+        f.json(&["queue", "work", "--live"]);
+        assert_eq!(f.asked(false).last().unwrap()["by"], able);
+
+        areas[0]["requires"] = json!(["browser", "wings"]);
+        f.program(json!({"areas":areas}));
+        let out = f.run(&["improve", "run", "improve.json", "--id", able]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains("requires: browser, wings"),
+            "{err}"
+        );
+    }
 }
 
 /// Stands in for GitHub: one bare repository, one pull request, the checks
