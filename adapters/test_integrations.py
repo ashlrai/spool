@@ -235,6 +235,8 @@ class Integrations(unittest.TestCase):
             ("codex_apps", "codex-apps"),
         ]:
             self.assertEqual(scan.label(name), key)
+        with self.assertRaises(ValueError):
+            scan.app(dict(APP, id="github", enabled=1))
         result = scan.collect(
             [APP, dict(APP, id="github"), dict(APP, runtimeName="gdrive", callable=True)], scan.app
         )

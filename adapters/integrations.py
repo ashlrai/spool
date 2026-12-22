@@ -181,10 +181,10 @@ def collect(rows, project):
 def app(row):
     require(isinstance(row["id"], str))
     key, name = label(row["id"]), label(row.get("runtimeName"))
-    if name and key and key != name:
-        return item(None)
     require(type(row["enabled"]) is bool and type(row["callable"]) is bool)
     require(row["enabled"] or not row["callable"])
+    if name and key and key != name:
+        return item(None)
     return item(key or name, enabled=row["enabled"], callable=row["callable"])
 
 
