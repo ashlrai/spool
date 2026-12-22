@@ -118,7 +118,9 @@ already passed on the same files. Use the same command by hand and in CI.
 ```
 
 Tests that share a build name it once: `first` builds, `keep` lists the folders
-to hold on to, and `on` limits a group to some systems. Each check is named as
+to hold on to, and `on` limits a group to some systems. A build that grows to
+three times its first size starts again from nothing, and one that nobody used
+for two days is removed. Each check is named as
 it ends. One that takes ten times as long as it used to is stuck, and is stopped
 and reported like any other failure. In CI, `--part 1/3`
 gives each runner its share of the list. Cache the memory folder
