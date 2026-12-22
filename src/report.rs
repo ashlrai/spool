@@ -122,6 +122,7 @@ pub fn table(report: &Value) -> String {
         )
     });
     let empty = rows.is_empty();
+    let mut unread = false;
     let width = rows.iter().map(|(id, _)| id.len()).fold(12, usize::max);
     let mut text = format!(
         "{:width$}  {:>8}  {:>8}  {:>10}  {:>10}  {}",
@@ -179,6 +180,8 @@ pub fn table(report: &Value) -> String {
         } else {
             "local budget".to_owned()
         };
+        unread |= !expired
+            && error.is_some_and(|e| e == "collector unavailable" || e.contains("observation"));
         let units = row["remaining"].as_u64().unwrap();
         write!(
             text,
@@ -191,6 +194,16 @@ pub fn table(report: &Value) -> String {
         text = "No tracked windows. Choose usage sources with spool init --track.".into();
     } else {
         text.push_str("\nPercentages come from providers. Units include local reservations.");
+    }
+    // A refresh that just ran reports its own failures below.
+    let refreshed = report["collectors"]
+        .as_object()
+        .is_some_and(|c| !c.is_empty());
+    if unread && !refreshed {
+        text.push_str(
+            "\nWindows without a current reading offer no units. Run spool usage --refresh,\n\
+             or spool observe for windows no collector reads.",
+        );
     }
     if let Some(groups) = report["groups"].as_object() {
         for (id, group) in groups {

@@ -485,6 +485,31 @@ fn usage_table_names_a_failed_collector() {
 }
 
 #[test]
+fn usage_table_says_how_to_restore_missing_readings() {
+    let f = Fixture::new();
+    f.usage(); // Writes pool.json.
+    f.mode("offline");
+    for (args, code) in [
+        (&["usage", "--refresh", "--table"][..], 1),
+        (&["usage", "--table"][..], 0),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{stdout} {stderr}");
+        assert_eq!(
+            stdout.contains("Run spool usage --refresh"),
+            code == 0,
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
 fn usage_table_explains_several_failed_collectors_once() {
     let mut f = Fixture::new();
     f.pool["collectors"]["second"] = json!({
