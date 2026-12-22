@@ -161,10 +161,9 @@ impl Report {
         if let Ok(Some(old)) = Report::cached(state, pool, host)
             && old.platform == self.platform
         {
+            merged.observed_at = merged.observed_at.max(old.observed_at);
             for (id, v) in old.tools {
-                if v.observed_at <= self.observed_at {
-                    merged.tools.entry(id).or_insert(v);
-                }
+                merged.tools.entry(id).or_insert(v);
             }
         }
         merged.store(state, pool, host)

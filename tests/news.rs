@@ -580,6 +580,60 @@ fn maintenance_pins_the_approved_mission_and_readers() {
     assert!(plain.get("news").is_none() && plain.get("improve").is_none());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_targeted_check_keeps_tools_observed_later() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let recent = now;
+    let older = now - 120;
+    let page = |at: u64, tools: Value| {
+        json!({"version":1,"observed_at":at,"platform":"linux","tools":tools}).to_string()
+    };
+    let row = |version: &str| json!({"current":version,"available":version,"manager":"npm","state":"current","detail":"checked"});
+    let check = |tools: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .args(["upkeep", "check"]);
+        for tool in tools {
+            command.args(["--tool", tool]);
+        }
+        let out = command.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{tools:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    serve_changelog(
+        f.root(),
+        &page(
+            recent,
+            json!({"claude": row("9.0.0"), "codex": row("2.0.0")}),
+        ),
+    );
+    check(&["claude", "codex"]);
+    serve_changelog(f.root(), &page(older, json!({"claude": row("1.0.0")})));
+    check(&["claude"]);
+    let status = f.json(&["upkeep", "status"]);
+    let tools = status["machines"]
+        .as_object()
+        .and_then(|machines| {
+            machines.values().find_map(|machine| {
+                machine
+                    .get("tools")
+                    .filter(|tools| tools.get("codex").is_some())
+            })
+        })
+        .unwrap_or_else(|| panic!("no inventory in {status}"));
+    assert_eq!(tools["claude"]["current"], "1.0.0", "{status}");
+    assert_eq!(tools["claude"]["observed_at"], json!(older), "{status}");
+    assert_eq!(tools["codex"]["current"], "2.0.0", "{status}");
+    assert_eq!(tools["codex"]["observed_at"], json!(recent), "{status}");
+}
+
 /// The fetch is a shell stand-in, so these checks never open a network connection.
 #[cfg(unix)]
 fn serve_changelog(root: &Path, page: &str) {
