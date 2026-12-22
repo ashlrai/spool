@@ -614,7 +614,7 @@ impl Scanner<'_> {
             units: s.mission.budget,
         };
         let identity = s.identity.clone();
-        let mut refusal = "deferred";
+        let mut refusal = None;
         let published = self.q.publish_if(
             job.clone(),
             t.profile.priority,
@@ -625,26 +625,20 @@ impl Scanner<'_> {
                 // Other producers and the consumer may have changed the queue
                 // while we were checking. Never hold the lock across a command.
                 *cap = Capacity::load(self.q, t, &self.opts.id)?;
-                if let Some(reason) = self
+                refusal = self
                     .controls()?
-                    .or_else(|| cap.blocked(t, target, grant.units))
-                {
-                    refusal = reason;
-                    return Ok(false);
+                    .or_else(|| cap.blocked(t, target, grant.units));
+                if refusal.is_none() && self.reload()?.snapshot(index)?.identity != identity {
+                    refusal = Some("unstable");
                 }
-                if self.reload()?.snapshot(index)?.identity != identity {
-                    refusal = "unstable";
-                    return Ok(false);
+                if refusal.is_none() {
+                    refusal = self.controls()?;
                 }
-                if let Some(reason) = self.controls()? {
-                    refusal = reason;
-                    return Ok(false);
-                }
-                Ok(true)
+                Ok(refusal.is_none())
             },
         )?;
         match published {
-            None => Ok(json!({"state":refusal})),
+            None => Ok(json!({"state":refusal.unwrap_or("deferred")})),
             Some(v) if v["duplicate"] == true => Ok(json!({"state":"duplicate","job":job})),
             Some(_) => {
                 cap.jobs += 1;
