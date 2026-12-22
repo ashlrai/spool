@@ -477,6 +477,23 @@ fn register_recovers_an_exact_launcher_left_without_a_manifest() {
 }
 
 #[test]
+fn unregister_can_retry_after_the_launcher_could_not_be_removed() {
+    let f = Reader::registered();
+    let path = f.registry("chrome");
+    let host = f.root.join(READER).join(format!("host-chrome-{ID}"));
+    // A directory here makes file removal fail, even for root.
+    fs::remove_file(&host).unwrap();
+    fs::create_dir(&host).unwrap();
+    f.link("unregister", "chrome", ID, 2);
+    assert!(path.exists());
+
+    // The launcher is gone but its manifest remains, as after an interruption.
+    fs::remove_dir(&host).unwrap();
+    f.link("unregister", "chrome", ID, 0);
+    assert!(!path.exists() && !host.exists());
+}
+
+#[test]
 fn deleted_reader_can_only_unregister_the_original_host() {
     let f = Reader::registered();
     fs::remove_dir_all(f.root.join(READER)).unwrap();
