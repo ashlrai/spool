@@ -937,6 +937,29 @@ fn project_import_skips_blank_chunks_between_sections() {
 }
 
 #[test]
+fn project_import_names_the_file_it_cannot_read() {
+    let f = Fixture::new();
+    f.init();
+    let docs = f.path("docs");
+    fs::create_dir(&docs).unwrap();
+    fs::write(docs.join("AGENTS.md"), "Run the tests.\n").unwrap();
+    let utf16 = b"\xff\xfeh\0i\0".to_vec();
+    for bytes in [utf16, vec![b'a'; 65537]] {
+        fs::write(docs.join("CLAUDE.md"), bytes).unwrap();
+        let out = f
+            .child(&["project", "docs"], None)
+            .wait_with_output()
+            .unwrap();
+        let message = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, false);
+        assert!(message.contains("CLAUDE.md"), "{message}");
+    }
+    fs::write(docs.join("CLAUDE.md"), "Keep changes small.\n").unwrap();
+    let preview = f.ok(&["project", "docs"]);
+    assert_eq!(preview["memories"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn an_unreadable_ledger_keeps_inflight_results_and_names_the_rest() {
     let f = Fixture::new();
     f.init();

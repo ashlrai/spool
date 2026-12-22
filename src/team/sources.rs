@@ -76,8 +76,9 @@ pub(super) fn project(root: &Path) -> Result<Packet> {
             Err(e) => return Err(e.into()),
             Ok(_) => {}
         }
-        let text =
-            String::from_utf8(file(&path, 65536)?).context("project instructions must be UTF-8")?;
+        let text = file(&path, 65536)
+            .and_then(|bytes| Ok(String::from_utf8(bytes)?))
+            .with_context(|| format!("{filename} must be a regular UTF-8 file up to 64 KiB"))?;
         let mut remaining = text.trim();
         let mut part = 1;
         while !remaining.is_empty() {
