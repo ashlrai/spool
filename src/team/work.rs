@@ -183,6 +183,7 @@ fn drain(
 ) -> Result<()> {
     let (done, results) = std::sync::mpsc::channel();
     let limit = usize::from(opts.limit);
+    let dir = state::directory(state, pool, false)?;
     let mut active = Map::<String>::new();
     thread::scope(|scope| -> Result<()> {
         loop {
@@ -242,6 +243,18 @@ fn drain(
                             break;
                         };
                         let request = queue.remove(index).unwrap();
+                        // A turn started elsewhere since selection must not use the allowance.
+                        let held = match request.prior(state, &dir, &snapshot, &current.pool_sha256)
+                        {
+                            Ok(Prior::Fresh) => None,
+                            Ok(Prior::Held(reason)) => Some(reason),
+                            Ok(Prior::Receipt) => Some("existing_turn"),
+                            Err(_) => Some("invalid_state"),
+                        };
+                        if let Some(reason) = held {
+                            report.record(request.hold(reason), false);
+                            continue;
+                        }
                         let group = pool.resources[request.worker].group.clone();
                         *slots.entry(group.clone()).or_default() += 1;
                         active.insert(request.run.clone(), group);
