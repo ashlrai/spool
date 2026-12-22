@@ -31,6 +31,8 @@ echo "$1" >> "$SPOOL_FAKE/asked"
 case "$1" in *lid*) exit 1;; esac
 [ -e "$SPOOL_FAKE/strict" ] && exit 1
 touch "$SPOOL_FAKE/holding"
+# With the banner and "held" this is exactly as much as Spool reads of it.
+head -c 65508 /dev/zero; echo
 while [ "$1" != /bin/sh ]; do shift; done
 exec "$@"
 "#;
@@ -159,6 +161,9 @@ fn a_live_shift_holds_its_peers_and_releases_them_when_it_ends() {
     if cfg!(target_os = "macos") {
         shift.until("local hold", || shift.awake()["here"] == "held");
     }
+    // Spool lets go of a holder it cannot hear any more within 200 ms.
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(shift.awake()["hosts"]["studio"], "held");
     assert_eq!(shift.json(&["status"])["queue"]["awake"], shift.awake());
     assert!(!shift.root().join("released").exists());
     shift.finish(work);
