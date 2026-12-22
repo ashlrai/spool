@@ -164,6 +164,10 @@ pub struct Ledger {
     pub grant_checks: Map<GrantCheck>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub cooldowns: Map<u64>,
+    // Kept here and not in the pool, whose hash binds queued jobs and trust.
+    /// Workers the operator turned off. A call that already runs finishes.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub off: std::collections::BTreeSet<String>,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
 }
@@ -365,6 +369,7 @@ impl Ledger {
         for key in keys {
             let r = &pool.resources[key];
             let g = &pool.groups[&r.group];
+            ensure!(!self.off.contains(key), "{key} is turned off");
             ensure!(
                 g.expires_at.is_none_or(|expiry| expiry > at),
                 "expired group {}",

@@ -1,38 +1,81 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, Check, Clipboard, Copy, Download, FileDiff, GitFork, ListTodo, Play, Search, Settings2 } from 'lucide-react'
-import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, otherCapabilities, pretty, recent, runName, shortId, targetLabel, targetReady, views, workerName } from './model'
+import { Brand } from './brands'
+import { inventory, kinds, linksOf, nodeStates, ties, why } from './inventory'
+import { numbered, placeOf, places } from './layout'
+import { absolute, currentJobs, duration, elapsed, formatNum, jobName, meterName, otherCapabilities, percent, pretty, recent, runName, shortId, targetLabel, targetReady, tones, until, usedPercent, views, workerName, workerState } from './model'
+import { hostIn, hostName, services } from './names'
+import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
-import { CheckRow, Detail, Empty, Host, Kbd, Modal, Spin, State, Status, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
+import { CheckRow, Detail, Dot, Empty, Host, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
 import { PhoneAccess } from './Phone'
 import { NoteBar, NoteList, takesNotes, useNotes } from './Notes'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
-import type { Case, Challenge, Details, Job, Page, Sheet } from './types'
+import type { Case, Challenge, Details, Job, Page, Sheet, TopologyReport } from './types'
 
-function AgentDetail({app,id}:{app:App;id:string}){
+function Ties({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
+  const s=app.snapshot!,links=report?linksOf(report).get(id)??[]:[]
+  return links.length>0&&<div className="formSection"><h3>Tied to</h3><div className="ties">{links.map(({node,relation,out},i)=>{
+    const worker=node.kind==='worker'?node.id.slice(7):'',w=s.workers[worker],state=w?workerState(s,worker,w):nodeStates[node.state]?.[1]
+    return <button key={i} onClick={()=>app.open(worker?{type:'agent',id:worker,report}:{type:'node',id:node.id,report:report!})}>
+      <span>{ties[relation]?.[out?0:1]??pretty(relation)}</span><b>{worker?<><WorkerMark id={worker} size={15}/>{workerName(worker)}</>:node.label}</b>{state&&<small>{state}</small>}</button>})}</div></div>
+}
+function NodeDetail({app,id,report}:{app:App;id:string;report:TopologyReport}){
+  const node=report.nodes.find(n=>n.id===id),row=inventory(app.snapshot!,report).find(r=>r.node?.id===id)
+  if(!node)return null
+  const host=row?.kind==='computer',mode=row?.mode??'idle',{remaining_bps:left,reset_at:end,observed_at:seen}=node
+  const facts=[left!=null&&node.state!=='stale'&&percent(left/100)+' left',end&&(node.kind==='account'?'Ends in ':'Resets in ')+until(end,app.now),seen&&'Seen '+elapsed(seen,app.now).toLowerCase()].filter(Boolean)
+  return <Modal app={app} title={row?.name??node.label}>
+    <div className="body">
+      <div className="between"><span className="inlineName">{row?<RowMark row={row}/>:<Brand id={node.provider||node.label} size={20}/>}{row?kinds[row.kind]:pretty(node.kind)}{row?.host&&' on '+hostIn(row.host)}</span>
+        {row&&<span className={'status '+tones[mode]}><Dot tone={tones[mode]}/>{row.state}</span>}</div>
+      {mode==='signin'?<SignIn app={app} provider={node.provider} host={row!.host}/>:row?.kind==='api'?
+        <p className="hint">{mode==='idle'&&'No agent of this factory uses '}<code>{node.label}</code>{mode==='idle'&&' yet'}. Spool shows only the name of a key, never its value.</p>:
+        host&&!seen?<p className="hint">Its load has not been read. Turn on Monitor connected computers in Settings to see it here.</p>:
+        node.state==='stale'?<p className="hint">This reading is old. Choose Check now before you rely on it.</p>:
+        node.state==='documented'&&<p className="hint">The provider documents this. Nothing here shows that it is set up.</p>}
+      {node.evidence.length>0&&<ul className="evidence">{node.evidence.map(line=><li key={line}>{line.replace(/ · /g,', ')}</li>)}</ul>}
+      {facts.length>0&&<p className="caption">{facts.join('. ')}.</p>}
+      <Ties app={app} id={id} report={report}/>
+    </div>
+    <div className="modalActions"><button className="btn" onClick={()=>app.navigate(host?'compute':'integrations')}>{host?'Open compute':'Open connections'}</button></div>
+  </Modal>
+}
+function SignIn({app,provider,host}:{app:App;provider?:string|null;host?:string|null}){
+  const [copied,setCopied]=useState(false)
+  const away=hostName(host)!=='This computer',tool=services.find(x=>x.id===(provider==='claude-code'?'claude':provider)),command=tool&&(away&&tool.remote||tool.login)
+  return <p className="hint">Sign in again in a terminal on {hostIn(hostName(host))}, then choose Check now. {command&&<><code>{command}</code> <button className="link" onClick={async()=>setCopied(await app.copy(command))}>{copied?'Copied':'Copy'}</button></>}</p>
+}
+function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
   const s=app.snapshot!, w=s.workers[id]
-  if(!w)return <Modal app={app} title="Agent unavailable"><p className="body">Reopen the pool to see its current agents.</p></Modal>
+  if(!w)return s.disabled_workers[id]?<Modal app={app} title={workerName(id)}><div className="body"><p>Turned off in the pool file. Remove <code>"disabled": true</code> from <code>{id}</code> there to use it again.</p>
+    <Ties app={app} id={'worker:'+id} report={report}/></div></Modal>:<Modal app={app} title="Agent unavailable"><p className="body">Reopen the pool to see its current agents.</p></Modal>
   const jobs=currentJobs(s).filter(j=>j.writer===id)
   const routes=Object.entries(s.actions).filter(([,a])=>a.writer===id||a.readers.includes(id))
-  const g=s.groups[w.group]
+  const row=inventory(s,null).find(r=>r.worker===id)!,g=s.groups[w.group],near=Object.keys(s.workers).filter(k=>k!==id&&s.workers[k].group===w.group)
   const capabilities=otherCapabilities(w)
   return <Modal app={app} title={workerName(id)}>
     <div className="body">
-      <div className="between"><WorkerLabel id={id}/><State id={id} s={s}/></div>
-      {w.blocked&&<p className="hint">{pretty(w.blocked)}</p>}
+      <div className="between"><span className="inlineName"><WorkerMark id={id} size={22}/>{kinds[row.kind]} on {hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
+      {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new work.</p>:
+        workerState(s,id,w)==='Needs sign-in'?<SignIn app={app} provider={w.provider} host={w.peer}/>:w.blocked&&<p className="hint">{why(w.blocked)}</p>}
       <Detail label="Launch host"><Host name={w.peer}/></Detail>
       {w.target&&<Detail label="Execution target">{targetLabel(w.target)}</Detail>}
       {w.target?.accelerator&&<Detail label="Hardware request">{w.target.accelerator} · {targetReady(s,w)?'Matched by probe':'Unconfirmed'}</Detail>}
-      <Detail label="Group"><ResourceName id={w.group}/> · {pretty(w.billing)}</Detail>
+      <Detail label="Group"><ResourceName id={w.group}>{w.group}, {pretty(w.billing).toLowerCase()}</ResourceName></Detail>
+      {near.length>0&&<Detail label="Shares limits with"><WorkerNames ids={near}/></Detail>}
       {!!capabilities.length&&<Detail label="Capabilities">{capabilities.join(', ')}</Detail>}
-      {w.channel&&<Detail label="Model"><code>{w.model||'Awaiting qualification'}</code> · {w.channel}</Detail>}
+      {(w.model||w.channel)&&<Detail label="Model"><code>{w.model||'Awaiting qualification'}</code>{w.channel&&' · '+w.channel}</Detail>}
       <Detail label="Context">{formatNum(w.context_bytes)} bytes per request</Detail>
       <Detail label="Cost">{w.units} {w.units===1?'unit':'units'} per call</Detail>
       <Detail label="Group slots">{w.funding.free_slots} of {w.slot_limit} free</Detail>
       <Detail label="Funded calls">{formatNum(w.funding.funded)} before other claims</Detail>
       {g&&<Detail label="Group spend">{formatNum(g.used)} local units</Detail>}
-      <Detail label="Allowances">{w.windows.length?<span className="resourceNames">{w.windows.map(k=><ResourceName key={k} id={k}>{meterName(k)}</ResourceName>)}</span>:'Local ledger'}</Detail>
+      <Detail label="Allowances">{w.windows.length?<span className="resourceNames">{w.windows.map(k=>{
+        const used=s.windows[k]?usedPercent(s.windows[k],app.now):null
+        return <ResourceName key={k} id={k}>{meterName(k)}{used===null?', no reading':', '+percent(100-used)+' left'}</ResourceName>})}</span>:'Local ledger'}</Detail>
       <Detail label="Last probe">{w.observation?pretty(w.observation.evidence)+' · '+elapsed(w.observation.checked_at,app.now):w.probe?'No fresh probe':'Unsupported'}</Detail>
       <div className="formSection"><h3>Routes</h3>
         {routes.map(([name,a])=><div className="routeSummary" key={name}><b>{name}</b>
@@ -40,9 +83,10 @@ function AgentDetail({app,id}:{app:App;id:string}){
           {s.eligible_actions[name]&&<Check size={15} className="good"/>}</div>)}
       </div>
       <Detail label="Writer jobs">{jobs.filter(j=>j.status==='verified').length} verified of {jobs.length}</Detail>
+      <Ties app={app} id={'worker:'+id} report={report}/>
     </div>
     <div className="modalActions"><button className="btn" onClick={()=>app.navigate('usage')}>Inspect usage</button>
-      <button className="btn primary" onClick={()=>{app.navigate('queue');app.setQuery(id)}}>View work <ArrowRight size={15}/></button></div>
+      <button className="btn primary" onClick={()=>app.navigate('queue',id)}>View work <ArrowRight size={15}/></button></div>
   </Modal>
 }
 
@@ -186,18 +230,24 @@ function CaseDetail({app,item,job}:{app:App;item:Case;job?:string}){
   </Modal>
 }
 
+type Command={name:string;note?:string;also?:string;key:string;worker?:string;job?:boolean;run:()=>void}
+// What these pages were called before, or hold, so older words still find them.
+const before:Partial<Record<Page,string>>={overview:'overview fleet topology map',queue:'work queue jobs',changes:'patches',agents:'agents workers accounts keys',integrations:'integrations sign-ins',memory:'agents team',network:'agents',community:'challenges'}
 function CommandMenu({app}:{app:App}){
   const [value,setValue]=useState('')
   const [index,setIndex]=useState(0)
-  const actions=Object.entries(views).map(([page,name],i)=>({name,key:i<10?String((i+1)%10):'',run:()=>app.navigate(page as Page)}))
-  const list=[...actions,{name:'New job',key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
+  const list=[...(Object.keys(views) as Page[]).map(page=>{
+      const place=placeOf(page),at=numbered.indexOf(page)
+      return {name:views[page],note:place&&places[place]!==views[page]?places[place]:'',also:before[page],key:at<0?'':String((at+1)%10),run:()=>app.navigate(page)}}),
+    {name:'New job',key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
     {name:'Settings',key:',',run:()=>app.open({type:'access'})},
     {name:'Phone access',key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
+    {name:'Leader order',key:'',run:()=>app.open({type:'route'})},
     {name:'Refresh usage and probes',key:'R',run:()=>{app.close();void app.pull(true)}},
     {name:'Message the leader',key:'L',run:()=>{app.close();app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}},
     ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id)+' · '+id,key:'',run:()=>app.open({type:'agent',id})})),
-    ...recent(app.snapshot?.queue.jobs??[]).map(j=>({name:jobName(j.id)+' · '+shortId(j.id)+' · '+j.status,key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
-  ].filter(a=>a.name.toLowerCase().includes(value.toLowerCase())).slice(0,14)
+    ...recent(app.snapshot?.queue.jobs??[]).map(j=>({job:true,name:jobName(j.id)+' · '+shortId(j.id)+' · '+j.status,key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
+  ].filter((a:Command)=>{const text=[a.name,a.note,a.also].join(' ').toLowerCase();return value.toLowerCase().split(/\s+/).every(word=>text.includes(word))}).slice(0,60) as Command[]
   return <Modal app={app} title="Search and commands">
     <div className="body">
       <label className="search wideSearch"><Search size={16}/><input type="search" aria-label="Search views, agents and jobs" placeholder="Search views, agents and jobs…" data-focus value={value} onChange={e=>{setValue(e.target.value);setIndex(0)}}
@@ -210,7 +260,7 @@ function CommandMenu({app}:{app:App}){
           }
         }}/></label>
       <div className="commands">{list.map((item,i)=><button type="button" key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
-        {'worker' in item?<WorkerMark id={String(item.worker)} size={20}/>:item.name==='Settings'?<Settings2 size={15}/>:item.key?<ArrowRight size={15}/>:<ListTodo size={15}/>}<span>{item.name}</span>
+        {item.worker?<WorkerMark id={item.worker} size={20}/>:item.name==='Settings'?<Settings2 size={15}/>:item.job?<ListTodo size={15}/>:<ArrowRight size={15}/>}<span>{item.name}</span>{item.note&&<small>{item.note}</small>}
         {item.key&&<Kbd command>{item.key}</Kbd>}</button>)}</div>
       {!list.length&&<Empty title="No matches" body="Try a worker name or job ID."/>}
     </div>
@@ -227,7 +277,8 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'setup':return <SetupGuide app={app} setup={sheet.setup}/>
     case 'work':return <WorkControls app={app}/>
     case 'draft':return <Review app={app} draft={sheet.draft}/>
-    case 'agent':return <AgentDetail app={app} id={sheet.id}/>
+    case 'agent':return <AgentDetail app={app} id={sheet.id} report={sheet.report}/>
+    case 'node':return <NodeDetail key={sheet.id} app={app} id={sheet.id} report={sheet.report}/>
     case 'case':return <CaseDetail app={app} item={sheet.item} job={sheet.job}/>
     case 'challenge':return <ChallengeDetail app={app} challenge={sheet.challenge}/>
     case 'command':return <CommandMenu app={app}/>

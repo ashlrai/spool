@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test'
-import { expect, test } from './app'
+import { expect, test, visit } from './app'
 import type { AccessReport } from '../src/AccessMatrix'
 import type { Operation, Setup, Snapshot, StarterProvider } from '../src/types'
 
@@ -82,7 +82,7 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
     }}})
   })
   await page.goto('/')
-  await page.getByRole('navigation').getByRole('button',{name:'Connections',exact:true}).click()
+  await visit(page,'Connections')
   const view=page.getByRole('region',{name:'Machine sign-ins'})
   const details=view.getByRole('region',{name:'Sign-in details'})
   const button=(name:string)=>view.getByRole('button',{name,exact:true})

@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Page } from '@playwright/test'
+import { visit } from './app'
 import { createFleet, test } from './native'
 
 const button=(page:Page,name:string)=>page.getByRole('button',{name,exact:true})
@@ -31,20 +32,21 @@ test('the sidebar collapses, stays collapsed and never traps a small window',asy
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
 })
 
-test('pages, Overview panels, prompts and color can be rearranged and reset',async({page,native})=>{
+test('places, tabs, Home panels, prompts and color can be rearranged and reset',async({page,native})=>{
   createFleet(native.root)
   await native.trust(true)
   await page.setViewportSize({width:1440,height:930})
   await native.load(page)
-  await expect(rail(page).locator('.navList .railLink')).toHaveCount(13)
-  const before=await names(page)
+  const before=['Home','Live','Work','Resources','Insights']
+  await expect.poll(()=>names(page)).toEqual(before)
   await button(page,'Customize').click()
   const panel=page.getByRole('complementary',{name:'Customize Spool'})
+  await panel.getByRole('button',{name:'Move Resources up',exact:true}).click()
+  await panel.getByRole('button',{name:'Hide Insights',exact:true}).click()
   await panel.getByRole('button',{name:'Move Usage up',exact:true}).click()
-  await panel.getByRole('button',{name:'Hide Contribute',exact:true}).click()
-  await expect(panel.getByRole('button',{name:'Hide Overview',exact:true})).toBeDisabled()
-  await expect.poll(async()=>(await names(page)).slice(0,5)).toEqual(['Overview','Live','Work queue','Usage','Agents'])
-  expect(await names(page)).not.toContain('Contribute')
+  await panel.getByRole('button',{name:'Hide Models',exact:true}).click()
+  await expect(panel.getByRole('button',{name:'Hide Home',exact:true})).toBeDisabled()
+  await expect.poll(()=>names(page)).toEqual(['Home','Live','Resources','Work'])
   await panel.getByRole('button',{name:'Move Recent work up',exact:true}).click()
   await panel.getByRole('button',{name:'Hide Fleet map',exact:true}).click()
   await expect.poll(()=>headings(page)).toEqual(['Recent work','Resource pool'])
@@ -58,10 +60,10 @@ test('pages, Overview panels, prompts and color can be rearranged and reset',asy
   await page.reload()
   await expect.poll(()=>headings(page)).toEqual(['Recent work','Resource pool'])
   await expect(page.locator('html')).toHaveAttribute('data-shade','dim')
-  await page.keyboard.press('Control+k')
-  await page.getByRole('searchbox').fill('Contribute')
-  await page.keyboard.press('Enter')
-  await expect(rail(page).getByRole('button',{name:'Contribute',exact:true})).toHaveAttribute('aria-current','page')
+  await visit(page,'Everything')
+  await expect(page.locator('.tabs button')).toHaveText(['Usage','Everything','Compute','Connections'])
+  await visit(page,'Analytics')
+  await expect(rail(page).getByRole('button',{name:'Insights',exact:true})).toHaveAttribute('aria-current','page')
   await button(page,'Customize').click()
   await button(page,'Reset layout').click()
   await expect.poll(()=>names(page)).toEqual(before)
@@ -77,8 +79,8 @@ test('dragging a row reorders it',async({page,native})=>{
   await native.load(page)
   await button(page,'Customize').click()
   const row=(name:string)=>page.locator('.arrange li',{hasText:name})
-  await row('Changes').dragTo(row('Work queue'))
-  await expect.poll(async()=>(await names(page)).slice(0,4)).toEqual(['Overview','Live','Changes','Work queue'])
+  await row('Insights').first().dragTo(row('Work').first())
+  await expect.poll(()=>names(page)).toEqual(['Home','Live','Insights','Work','Resources'])
 })
 
 test('the leader resizes from either side and keeps its width',async({page,native})=>{
@@ -141,48 +143,41 @@ test('an untrusted pool offers review and cannot switch to all-in',async({page,n
   const menu=page.getByRole('group',{name:'Spending mode'})
   await expect(menu.getByRole('button',{name:/All-in/})).toHaveCount(0)
   await menu.getByRole('button',{name:'Review access',exact:true}).click()
-  await expect(page.getByRole('dialog',{name:'Factory access'})).toBeVisible()
+  await expect(page.getByRole('dialog',{name:'Factory settings'})).toBeVisible()
 })
 
 test('a damaged saved layout falls back without hiding a page',async({page,native})=>{
   createFleet(native.root)
   await native.trust(true)
   await page.addInitScript(()=>localStorage.setItem('spool.layout',JSON.stringify({rail:9,leader:'x',accent:'<b>',prompts:[3,'ok'],
-    nav:{order:['usage','usage','nope'],hidden:['overview','nope']},overview:{order:'no',hidden:['map']}})))
+    nav:{order:['usage','usage','nope'],hidden:['overview','nope']},overview:{order:'no',hidden:['map']},resources:{order:[4],hidden:'x',grid:'yes'}})))
   await page.setViewportSize({width:1440,height:930})
   await native.load(page)
-  await expect(rail(page).locator('.navList .railLink')).toHaveCount(13)
-  const shown=await names(page)
-  expect(new Set(shown).size).toBe(13)
-  expect(shown).toContain('Overview')
+  await expect.poll(async()=>[...await names(page)].sort()).toEqual(['Home','Insights','Live','Resources','Work'])
   await expect(page.locator('html')).toHaveAttribute('data-accent','indigo')
   await expect.poll(()=>headings(page)).toEqual(['Resource pool','Recent work'])
 })
 
-test('fleet map links meet their cards at every width',async({page,native})=>{
+test('fleet map threads meet their cards at every width',async({page,native})=>{
   createFleet(native.root)
   await native.trust(true)
   await native.load(page)
-  await expect(page.locator('.chart')).toBeVisible()
-  for(const size of [1440,1024,790]){
+  await expect(page.locator('.tpBox')).toBeVisible()
+  for(const size of [2560,1440,1024,790,700]){
     await page.setViewportSize({width:size,height:930})
     // The observer redraws after layout, so measure on a later frame.
     await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))))
-    const gaps=await page.locator('.chart').evaluate(chart=>{
-      const at=(el:Element)=>el.getBoundingClientRect(),box=at(chart)
-      const paths=[...chart.querySelectorAll<SVGPathElement>('.wires path')].map(p=>{
+    const map=await page.locator('.tpBox').evaluate(box=>{
+      const at=(el:Element)=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,y:r.top+r.height/2}}
+      const origin=box.querySelector('svg')!.getBoundingClientRect(),spots=[...box.querySelectorAll('.tpSpot')].map(at)
+      const near=(x:number,y:number,side:'left'|'right')=>Math.min(...spots.map(s=>Math.max(Math.abs(s[side]-x),Math.abs(s.y-y))))
+      return {count:spots.length,gaps:[...box.querySelectorAll<SVGPathElement>('.tpWire')].map(p=>{
         const a=p.getPointAtLength(0),b=p.getPointAtLength(p.getTotalLength())
-        return {from:a.x+box.x,to:b.x+box.x,y:b.y+box.y}
-      })
-      const host=at(chart.querySelector('.hostNode')!)
-      const workers=[...chart.querySelectorAll('.workerNode')].map(at)
-      return {first:Math.abs(paths[0].to-host.left),painted:!!chart.querySelector('linearGradient[gradientUnits=userSpaceOnUse]'),
-        rest:paths.slice(1).map((p,i)=>Math.max(Math.abs(p.from-host.right),Math.abs(p.to-workers[i].left),Math.abs(p.y-(workers[i].top+workers[i].height/2))))}
+        return Math.max(a.x<60?0:near(a.x+origin.x,a.y+origin.y,'right'),near(b.x+origin.x,b.y+origin.y,'left'))})}
     })
-    expect(gaps.painted).toBe(true)
-    expect(gaps.first).toBeLessThan(2)
-    expect(gaps.rest).toHaveLength(5)
-    expect(Math.max(...gaps.rest)).toBeLessThan(2)
+    expect(map.count).toBe(6)
+    expect(map.gaps).toHaveLength(6)
+    expect(Math.max(...map.gaps)).toBeLessThan(2)
     await shot(page,'map-'+size)
   }
 })

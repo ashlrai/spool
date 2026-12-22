@@ -25,7 +25,7 @@ spool bus --expect-pool "$POOL_SHA" events --after 0 --limit 100 --wait 20
 Take `POOL_SHA` from `pool_sha256`. Status returns the last 128 events and
 current devices, profiles, routes and delivery counts. It omits text,
 external message IDs and destinations. An agent or host alias may still
-identify a private project. The desktop **Agents → Network** view uses
+identify a private project. The desktop **Resources → Network** view uses
 the same evidence.
 
 Subscribers keep a cursor for each pool. Process each page in order,
@@ -48,7 +48,7 @@ No delivery receipt proves that someone read a message or completed the work.
 
 ## Count computers once
 
-In the desktop app, open **Agents → Network → Devices → Link computer**.
+In the desktop app, open **Resources → Network → Devices → Link computer**.
 Select the computer and its members, review the links and save. For a hosted
 session, select its owner first. Use **Edit links** to change the other
 members sharing that session. A roster can supply automatic links. The
@@ -190,7 +190,7 @@ verify a matching service receipt. Never resolve it by posting again.
 
 ### Review Slack drafts on desktop
 
-Open **Agents → Network → Deliveries**. The outbox lists operator drafts
+Open **Resources → Network → Deliveries**. The outbox lists operator drafts
 that have a bound route and are eligible for a preview. Each route shows
 its own count. A draft stays visible after the original queue event leaves
 the activity feed. Turning off shared context hides the drafts and blocks
@@ -222,7 +222,7 @@ lists unsent drafts separately from `deliveries`. Each route includes
 
 ### Check replies
 
-In **Agents → Network → Deliveries**, use **Check replies** on a delivered
+In **Resources → Network → Deliveries**, use **Check replies** on a delivered
 Slack root. If another page is available, choose **Check next page**.
 **Open thread** shows local replies for that delivery, including earlier
 acknowledgements. Use **All replies for me** to return to the complete

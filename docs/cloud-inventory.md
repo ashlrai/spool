@@ -16,6 +16,12 @@ Use an enabled SSH alias in place of `local` for one peer. `--fleet` includes
 the coordinator and enabled peers. Copy the node identifier from the graph
 when narrowing the view with `--focus`.
 
+A node for something installed or connected has a `surface`: `cli`, `api`,
+`local`, `sdk`, `agent`, `app`, `mcp` or `plugin`. It says how that thing is
+used, so nothing has to be guessed from a name. A `key` node stands for a provider key
+that is set in the environment or kept in the Spool vault. It carries the
+name, never the value.
+
 ## Reading the signals
 
 The [standalone inventory reader](../adapters/cloud_inventory.py) recognizes

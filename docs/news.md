@@ -39,7 +39,8 @@ One worker reads the new entries in one call and returns up to twelve short
 findings: what changed, and what to do about it. If the first worker is out of
 usage, the next one takes over. When nothing is new, no call is made.
 
-The desktop shows the findings at the top of **Updates**. The leader sees them
+The desktop shows the findings at the top of **Updates**, which opens from
+Settings or Search. The leader sees them
 too, so you can ask "what should we change this week?" In a linked
 [chat](chat.md), send `news`.
 

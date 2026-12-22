@@ -139,6 +139,10 @@ pub enum Request {
     Snapshot {
         refresh: bool,
     },
+    Switch {
+        worker: String,
+        on: bool,
+    },
     Analytics {
         days: u16,
     },

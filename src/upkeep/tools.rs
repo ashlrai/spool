@@ -248,6 +248,16 @@ pub fn inventory(state: &Path, pool: &Pool, host: &str, refresh: bool) -> Value 
     }
 }
 
+/// How many tools have a newer version waiting, going by saved checks alone.
+pub fn waiting(state: &Path, pool: &Pool) -> usize {
+    fleet::machines(pool)
+        .iter()
+        .filter_map(|host| Report::cached(state, pool, host).ok().flatten())
+        .flat_map(|report| report.tools.into_values())
+        .filter(|tool| tool.state == "available")
+        .count()
+}
+
 pub fn check(state: &Path, pool: &Pool, host: &str, tools: &[String]) -> Result<Report> {
     inspect(state, pool, host, tools, Probe::Check)
 }

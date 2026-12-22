@@ -19,7 +19,7 @@ hashes. No provider or network connection is required.
 
 ## Share from the desktop
 
-1. In **Agents → Shared memory**, review [team sharing](team.md) and add
+1. In **Resources → Shared memory**, review [team sharing](team.md) and add
    a member under **Members → MCP setup** if needed. Sharing must be
    enabled. Use a separate pool for a different group of collaborators.
 2. Under **Code proposals**, choose **New proposal**, select a member and

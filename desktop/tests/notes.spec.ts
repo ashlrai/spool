@@ -2,7 +2,7 @@ import { expect } from '@playwright/test'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
-import { soon } from './app'
+import { soon, visit } from './app'
 import { createFleet, test } from './native'
 import type { Notes, Trace } from '../src/types'
 
@@ -19,7 +19,7 @@ test('a note typed into a running job reaches its next agent call',async({page,n
   // Open the factory first. The app will not open one while its queue runs.
   await page.clock.install()
   await native.load(page)
-  await page.getByRole('button',{name:'Queue',exact:false}).first().click()
+  await visit(page,'Queue')
   await expect(page.locator('table.jobs')).toContainText('held-job')
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await expect.poll(()=>existsSync(join(native.root,'holding'))).toBe(true)
@@ -63,7 +63,7 @@ test('a queued job takes a note, and a refused one keeps the draft',async({page,
   native.cli('queue','add','mission.json','--id','later-job')
   const {token}=await native.trust()
   await native.load(page)
-  await page.getByRole('button',{name:'Queue',exact:false}).first().click()
+  await visit(page,'Queue')
   await page.locator('table.jobs button',{hasText:'later-job'}).click()
   const dialog=page.getByRole('dialog')
   const box=dialog.getByLabel('Note to this job’s agents')

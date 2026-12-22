@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test'
-import { expect, test } from './app'
+import { expect, test, visit } from './app'
 import type { BusReport } from '../src/Bus'
 import type { TeamReport } from '../src/Team'
 import type { Operation, Snapshot } from '../src/types'
@@ -130,8 +130,7 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
     }}})
   })
   await page.goto('/')
-  await page.getByRole('navigation').getByRole('button',{name:'Agents',exact:true}).click()
-  await page.getByRole('button',{name:'Shared memory',exact:true}).click()
+  await visit(page,'Shared memory')
   const team=page.getByRole('region',{name:'Team workspace'})
   await expect(team).toBeVisible()
   expect(calls).toEqual([])
@@ -468,7 +467,7 @@ for(const outcome of ['uncertain','interrupted']){
     await button('Run with Devin').click()
     await expect(dialog).toContainText('Response unconfirmed.')
     await button('Close').click()
-    await page.getByRole('button',{name:'Workers',exact:true}).click()
+    await visit(page,'Routes')
     await page.getByRole('button',{name:'Shared memory',exact:true}).click()
     await button('Local mailbox 3').click()
     await button('Read message request').click()

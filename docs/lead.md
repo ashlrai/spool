@@ -55,7 +55,7 @@ With [team sharing](team.md) enabled, review a pending message before
 sending it to the leader. For example, a teammate might report a test
 failure after reviewing a Slack reply.
 
-In the desktop app, open **Agents → Shared memory → Local mailbox**.
+In the desktop app, open **Resources → Shared memory → Local mailbox**.
 Open the answer and choose **Ask leader about this**. Review the message,
 the named workers and your question before selecting **Send to leader**.
 A handoff can have a different writer from the teammate who received

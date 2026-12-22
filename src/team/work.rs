@@ -130,7 +130,8 @@ impl Request<'_> {
             return Some("no_solo_action");
         }
         let at = now();
-        if ledger.paused_until(&r.group, at).is_some()
+        if ledger.off.contains(self.worker)
+            || ledger.paused_until(&r.group, at).is_some()
             || !ledger
                 .can_recover(pool, &[self.worker], at)
                 .unwrap_or(false)

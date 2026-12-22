@@ -3,14 +3,14 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BusReport } from '../src/Bus'
 import type { DeviceLink, Operation, Workspace } from '../src/types'
+import { visit } from './app'
 import { createFleet, test } from './native'
 
 test('first launch explains the offline worker before sending a local handoff',async({page,native})=>{
   await native.load(page)
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   await button('Try offline').click()
-  await button('Agents').click()
-  await button('Shared memory').click()
+  await visit(page,'Shared memory')
   await page.getByRole('radio',{name:/All connected workers/}).check()
   await button('Initialize team').click()
   await button('Local mailbox 0').click()
@@ -36,8 +36,7 @@ test('trusted operator reviews local, hosted and shared computer claims without 
   const status=()=>call<BusReport>({op:'bus'})
   await native.load(page)
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
-  await button('Agents').click()
-  await button('Network').click()
+  await visit(page,'Network')
   const directory=page.getByRole('complementary',{name:'Network directory'})
   const dialog=page.getByRole('dialog')
   const member=(id:string)=>dialog.getByRole('checkbox',{name:'Link '+id,exact:true})

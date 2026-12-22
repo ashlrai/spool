@@ -475,6 +475,37 @@ fn a_live_consumer_accepts_late_work_while_an_independent_worker_is_busy() {
 }
 
 #[test]
+fn a_worker_that_is_off_gets_no_call_until_it_is_on_again() {
+    let q = Queue::new();
+    let switch = |turn: &str| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(q.root())
+            .args(["--pool", "fleet.json", "pool", turn, "a"])
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let revision = switch("--on")["pool_sha256"].clone();
+    let off = switch("--off");
+    assert_eq!(off["ledger"]["off"], json!(["a"]));
+    // Work that was queued before stays bound to the same pool.
+    assert_eq!(off["pool_sha256"], revision);
+    q.add("kept", &["a"], 1);
+    q.add("other", &["b"], 0);
+    thread::scope(|scope| {
+        let running = scope.spawn(|| q.json(&["work", "--for-seconds", "9"]));
+        q.wait("other.finished");
+        assert!(!q.root().join("kept.started").exists());
+        switch("--on");
+        q.wait("kept.finished");
+        q.json(&["stop"]);
+        running.join().unwrap();
+    });
+    q.status("kept", "verified", 1);
+    assert_eq!(q.calls(), "other b\nkept a\n");
+}
+
+#[test]
 fn active_readers_keep_their_writer_slot_and_shared_window() {
     let q = Queue::new();
     let path = q.root().join("fleet.json");

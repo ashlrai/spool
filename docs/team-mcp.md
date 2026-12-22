@@ -40,7 +40,7 @@ can operate outside this adapter.
 
 ## Give a teammate a mailbox
 
-In **Agents → Shared memory → Members → MCP setup**, choose a new mailbox
+In **Resources → Shared memory → Members → MCP setup**, choose a new mailbox
 ID and a provider label. Review the team audience before connecting.
 **Show configuration** displays a read-only entry by default. Select
 **Allow local contributions** if the client should reply, acknowledge mail

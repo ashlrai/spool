@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test'
-import { expect, test } from './app'
+import { expect, test, visit } from './app'
 import type { ProviderReport } from '../src/Providers'
 import type { Operation, Snapshot } from '../src/types'
 
@@ -7,8 +7,7 @@ async function resources(page:Page,allIn=true){
   const token='a'.repeat(64)
   const hash='b'.repeat(64)
   const now=Math.floor(Date.now()/1000)
-  const settings={glm:{configured:true},openai:{configured:true,scoped:false},
-    anthropic:{configured:false,scoped:true},grok_build:{configured:true}}
+  const settings={grok_build:{configured:true}}
   const snapshot:Snapshot={
     pool_sha256:hash,as_of:now,all_in:allIn,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     model_sources:[],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
@@ -51,8 +50,8 @@ async function resources(page:Page,allIn=true){
     }}})
   })
   await page.goto('/')
-  await page.getByRole('navigation').getByRole('button',{name:'Usage',exact:true}).click()
-  await page.getByRole('button',{name:'Resources',exact:true}).click()
+  await visit(page,'Usage')
+  await page.getByRole('button',{name:'Catalogs',exact:true}).click()
   const machine=page.getByLabel('Provider machine')
   await expect(machine).toBeVisible()
   expect(calls).toEqual([{op:'providers',refresh:false}])
@@ -61,8 +60,6 @@ async function resources(page:Page,allIn=true){
 
 test('provider catalogs expose only fresh, exact preview setup and keep cloud discovery explicit',async({page})=>{
   const {calls,errors,copies,machine,button}=await resources(page)
-  await expect(page.getByText('Organization unset')).toBeVisible()
-  await expect(page.getByText('Workspace set')).toBeVisible()
   await page.getByLabel('Search Devin models').fill('glm-5.3')
   await expect(button('Copy preview command')).toHaveCount(0)
   await button('Refresh catalogs').click()

@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { visit } from './app'
 import { test, type nativeBridge } from './native'
 import type { Case, Operation } from '../src/types'
 
@@ -95,7 +96,7 @@ test('an imported covered case can be saved as JSON without disclosing its path 
 test('a queued contribution continues to use the workspace and job receipt',async({native,page})=>{
   const {button,dialog,calls,saves}=await contribution(page,native)
   await button('Try offline').click()
-  await page.getByRole('navigation').getByRole('button',{name:'Changes',exact:true}).click()
+  await visit(page,'Changes')
   await page.locator('table.jobs button').first().click()
   await button('Public case').click()
   await expect(dialog).toBeVisible()

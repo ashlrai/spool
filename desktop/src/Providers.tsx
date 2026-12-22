@@ -4,9 +4,10 @@ import {
   Monitor, Network, RefreshCw, Search, Settings2, X,
 } from 'lucide-react'
 import { Brand, brandKey } from './brands'
-import { absolute, elapsed, formatNum, percent, pretty, readingNote, until, usedPercent } from './model'
+import { absolute, elapsed, formatNum, pretty } from './model'
+import { hostName } from './names'
 import type { Reading, Snapshot } from './types'
-import { Dot, Empty, IconButton, MetricBar, WorkerLabel } from './ui'
+import { Dot, Empty, IconButton, WorkerLabel } from './ui'
 
 const prices = {free:'Free',low:'Low',medium:'Medium',high:'High',unknown:'Unknown'} as const
 type Tier = keyof typeof prices
@@ -29,12 +30,11 @@ type Account = {
   workers:Record<string,{enabled:boolean;host:string;model:string|null;windows:string[];included_only:boolean}>
   windows:Record<string,Reading>
 }
-type Key = {configured:boolean}
 export type ProviderReport = {
   version:number; as_of:number; pool_sha256:string
   machines:Record<string,Catalog|{scan_failed:true}|null>
   accounts:Record<string,Account>
-  settings:{openai:Key&{scoped:boolean};anthropic:Key&{scoped:boolean};glm:Key;grok_build:Key}
+  settings:{grok_build:{configured:boolean}}
 }
 type Props = {
   data:ProviderReport|null; snapshot:Snapshot; busy:boolean; allIn:boolean
@@ -46,7 +46,6 @@ type Model = {uid:string; family:string; tier:Tier}
 type Scope = Pick<Props,'snapshot'|'onWorker'> & {report:ProviderReport; host:string}
 const PAGE_SIZE = 30
 const local = 'local'
-const hostName = (host:string) => host===local?'This computer':host
 
 function Seen({at,now}:{at:number;now:number}) {
   return <span title={absolute(at)} className="pvSeen">{at>now+120?'Check clock':elapsed(at,now)}</span>
@@ -64,17 +63,6 @@ function Workers({scope,groups}:{scope:Scope;groups:string[]}) {
       title={r.model?'Qualified model · '+r.model:'View worker '+id}>
       <WorkerLabel id={id}/><ArrowUpRight size={13}/>
     </button>)}</div>
-}
-
-function Meter({reading,label,now}:{reading?:Reading;label:string;now:number}) {
-  if(!reading)return <span className="pvSeen">{label} · Untracked</span>
-  const value=usedPercent(reading,now)
-  const end=reading.reset_at??reading.expires_at
-  const when=end&&value!=null?(reading.reset_at?'Resets in ':'Expires in ')+until(end,now):readingNote(reading,now)
-  return <div className="pvMeter" title={end?absolute(end):undefined}>
-    <div><span>{label}</span><strong>{value==null?'—':percent(value)+' used'}</strong></div>
-    <MetricBar value={value}/><small>{when}</small>
-  </div>
 }
 
 async function copyText(text:string,onCopy:Props['onCopy']){
@@ -305,33 +293,6 @@ function GrokAccess({scope,grok,cloud,now,allIn,busy,onRefresh,onSettings,onGrok
   </section>
 }
 
-function Coordinator({scope,now}:{scope:Scope;now:number}) {
-  const {report,snapshot}=scope
-  const shared=[
-    {id:'glm',title:'GLM Lite',detail:'Coding Plan',windows:[['glm-short','5 hours'],['glm-week','Weekly']]},
-    {id:'openai',title:'OpenAI',detail:'Organization grant',windows:[['openai-grant','Credits']]},
-    {id:'anthropic',title:'Anthropic',detail:'Workspace grant',windows:[['anthropic-grant','Credits']]},
-  ] as const
-  return <section>
-    <div className="pvHead"><h2>Coding plan and credits</h2><small>Coordinator settings</small></div>
-    <div className="pvLines">{shared.map(item=>{
-      const config=report.settings[item.id]
-      const label=item.id==='openai'?'Organization':'Workspace'
-      return <div className="pvLine pvAccount" key={item.id}>
-        <div className="pvTitle"><Brand id={item.id} size={23}/><div><strong>{item.title}</strong><small>{item.detail}</small></div></div>
-        <div className="pvFlags">
-          <span><Dot tone={config.configured?'good':'dim'}/>{config.configured?'Key present':'No key'}</span>
-          {'scoped' in config&&<span><Dot tone={config.scoped?'good':'dim'}/>{label}{config.scoped?' set':' unset'}</span>}
-        </div>
-        <div className="pvMeters">{item.windows.map(([id,title])=><Meter key={id} label={title} now={now}
-          reading={snapshot.as_of>=report.as_of?snapshot.windows[id]:report.accounts[item.id]?.windows[id]??snapshot.windows[id]}/>)}</div>
-        <Workers groups={[item.id]} scope={scope}/>
-      </div>
-    })}</div>
-    <p className="caption">Key and scope indicators show local settings only. Verify billing coverage with the provider before running jobs.</p>
-  </section>
-}
-
 export function Providers({data,snapshot,busy,onRefresh,onWorker,onCopy,allIn,onSettings,onGrok}:Props) {
   const report=data?.pool_sha256===snapshot.pool_sha256?data:null
   const [selected,setSelected]=useState(local)
@@ -372,7 +333,6 @@ export function Providers({data,snapshot,busy,onRefresh,onWorker,onCopy,allIn,on
         </div>}
       <GrokAccess scope={scope} grok={machine?.grok} cloud={machine?.cloud} now={now}
         busy={busy} onRefresh={onRefresh} allIn={allIn} onSettings={onSettings} onGrok={onGrok}/>
-      {host===local&&<Coordinator scope={scope} now={now}/>}
     </>}
   </div>
 }

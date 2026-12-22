@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test'
-import { expect, test } from './app'
+import { expect, test, visit } from './app'
 import { join } from 'node:path'
 import type { Operation, Reading, Snapshot } from '../src/types'
 
@@ -36,7 +36,7 @@ async function usage(page:Page,theme:'light'|'dark'='light',windows?:Record<stri
     }}})
   },theme)
   await page.goto('/')
-  await page.getByRole('navigation').getByRole('button',{name:'Usage',exact:true}).click()
+  await visit(page,'Usage')
   await expect(page.getByRole('heading',{name:'Usage',exact:true,level:1})).toBeVisible()
   const rack=page.getByRole('list',{name:'Allowance left by provider'})
   const thread=(text:string)=>rack.locator('.shelf>ul>li',{hasText:text}).locator('.spoolThread rect').first()

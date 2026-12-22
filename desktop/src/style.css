@@ -7,9 +7,9 @@
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
   font-size:13px;line-height:1.5;font-weight:430;color-scheme:light;
   --paper:#fff;--bg:#f6f7fa;--float:#fbfcfe;--hover:#edf0f5;--rule:#e4e7ee;--edge:#d7dce7;
-  --ink:#192233;--text:#354055;--soft:#616d82;--quiet:#778197;--faint:#99a5bb;
+  --ink:#192233;--text:#354055;--soft:#616d82;--quiet:#697389;--faint:#99a5bb;
   --brand:#4656d6;--brand-hover:#3544c9;--tint:#e9ecff;--haze:#f1f3ff;--tint-edge:#cbd2ff;
-  --teal:#177c80;--good:#0c7b60;--ok-bg:#e0f6ef;--warn:#a7650e;--warn-bg:#fff3dd;
+  --teal:#177c80;--good:#0c7b60;--ok-bg:#e0f6ef;--warn:#9f5f0c;--warn-bg:#fff3dd;
   --bad:#bd4654;--bad-bg:#ffedef;--shadow:0 1px 2px #2531460b;
   --line:#e3e8f5;--link:#b3bfdf;--link-strong:#788ff2;--dots:#d9dfed;
   --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
@@ -58,12 +58,12 @@ code{overflow-wrap:anywhere}
 kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radius:5px;padding:0 5px;display:inline-flex;
   align-items:center;gap:2px;font-size:11px;color:var(--soft);font-family:inherit;box-shadow:var(--shadow)}
 .push{flex:1}
-.between,.inlineName,.miniHeader,.sectionHead,.filterRow,.mutedRow,.inlineCheck,.jobMeta{display:flex;align-items:center;gap:9px}
+.between,.inlineName,.miniHeader,.sectionHead,.filterRow,.inlineCheck,.jobMeta{display:flex;align-items:center;gap:9px}
 .between,.filterRow,.sectionHead{justify-content:space-between}
 .between{min-width:0}
 .secondary,.caption{color:var(--soft);font-size:12px}
 .caption{font-size:12px;line-height:1.55}
-.number,time,.status,.badge,.summary b,.microState{font-variant-numeric:tabular-nums}
+.number,time,.status,.badge,.summary b{font-variant-numeric:tabular-nums}
 .inlineName{display:inline-flex;gap:7px;min-width:0}
 .inlineName span:last-child{overflow:hidden;text-overflow:ellipsis}
 .inlineName svg{color:inherit}
@@ -115,10 +115,17 @@ textarea{resize:vertical}
 .railLink:hover{background:var(--hover)}
 .railLink[aria-current=page]{background:var(--tint);color:var(--brand);font-weight:590}
 .railLink[aria-current=page] svg{color:var(--brand)}
-.railLink[aria-label=Contribute]:last-child{position:relative;margin-top:22px}
-.railLink[aria-label=Contribute]:last-child::before{content:"";height:1px;background:var(--rule);position:absolute;top:-14px;left:7px;right:7px}
 .rail .push{min-height:12px}
+.railTools{display:flex;justify-content:space-between;padding:0 3px}
+.railTools button{position:relative}
+.railTools .dot{position:absolute;right:5px;top:5px;box-shadow:0 0 0 2px var(--bg)}
+.railTools button::after{content:attr(aria-label);position:absolute;z-index:9;bottom:calc(100% + 5px);left:50%;transform:translateX(-50%);padding:3px 8px;border-radius:6px;
+  background:var(--ink);color:var(--paper);font-size:11.5px;font-weight:500;white-space:nowrap;pointer-events:none;opacity:0}
+.railTools button:first-child::after{left:0;transform:none}
+.railTools button:last-child::after{left:auto;right:0;transform:none}
+.railTools button:hover::after,.railTools button:focus-visible::after{opacity:1;transition:opacity .12s .2s}
 .badge{font-size:10.5px;color:var(--brand);font-weight:600;min-width:19px;border-radius:6px;text-align:center;background:var(--haze);padding:1px 4px;margin-left:auto}
+.badge.warn{color:var(--warn);background:var(--warn-bg)}
 .connection{margin-top:12px;padding:9px 0 11px;border-top:1px solid var(--rule)}
 .workbench{min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--paper)}
 .workbench main{overflow:auto;flex:1;min-height:0;container-type:inline-size;scrollbar-gutter:stable}
@@ -127,15 +134,24 @@ textarea{resize:vertical}
 .topbar h2,.leaderTitle h2{font-size:14px;font-weight:600;letter-spacing:-.1px;white-space:nowrap}
 .topbar .systemState{display:flex;align-items:center;color:var(--soft);margin-left:7px;gap:7px;font-size:12px}
 .topbar .systemState::before{content:"";height:15px;width:1px;background:var(--edge);margin-right:6px}
+.topbar:has(+.tabs){border-color:transparent}
+.tabs{display:flex;flex:none;gap:22px;padding:0 var(--pad);margin-top:-8px;border-bottom:1px solid var(--rule);overflow-x:auto;scrollbar-width:none}
+.tabs button{height:38px;color:var(--soft);font-weight:510;white-space:nowrap;border-radius:0}
+.tabs button:hover,.tabs button[aria-current=page]{color:var(--ink)}
+.tabs button[aria-current=page]{box-shadow:inset 0 -2px var(--brand)}
+.tabs button:focus-visible{outline-offset:-3px}
+/* The place and its tabs already name the page. The heading stays for screen readers. */
+.tabs+main :is(.view>h1,.intro h1){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .view{margin:auto;max-width:1420px;padding:26px var(--pad) 46px;display:flex;flex-direction:column;gap:23px}
 .intro{display:flex;align-items:center;justify-content:space-between;gap:12px}
+/* On a tab the text gives way before the buttons do. */
+.tabs+main .intro>div:first-child{flex:1}
 .intro p{font-size:12.5px;margin-top:3px}
 .sectionHead{min-height:24px;gap:13px;margin-bottom:12px}
 .sectionHead h2{font-size:15px}
 .noticeRow{display:flex;justify-content:space-between;background:var(--haze);color:var(--brand);font-weight:500;text-align:left;padding:11px 14px;width:100%;border-radius:9px}
 .noticeRow.warn{color:var(--warn);background:var(--warn-bg)}
 .noticeRow:hover{text-decoration:underline}
-.segmentation{display:flex}
 .segmented{background:var(--hover);border:1px solid var(--rule);display:inline-flex;align-self:flex-start;align-items:stretch;padding:2px;gap:1px;border-radius:8px}
 .segmented button{padding:5px 10px;font-size:12px;line-height:17px;font-weight:510;color:var(--soft);border-radius:6px;gap:6px;white-space:nowrap}
 .segmented button span{color:var(--soft);font-size:11px;font-weight:480}
@@ -186,6 +202,9 @@ tr:has(.rowButton):hover{background:var(--float)}
 .mini .railLink{min-height:38px}.mini .rail .brand strong,.mini .railLink span,.mini .railLink kbd,.mini .workspace b,.mini .workspace svg:last-child,.mini .modeButton span,.mini .modeButton svg{display:none}
 .mini .workspace{border:0;background:none;box-shadow:none;margin:0}.mini .workspace:hover{background:var(--hover)}
 .mini .modeButton .dot{width:8px;height:8px}.mini .railLink svg{width:19px;height:19px}
+.mini .railLink{position:relative}.mini .railLink .badge{display:block;position:absolute;top:2px;right:0;min-width:15px;padding:0 3px;font-size:9.5px;line-height:14px}
+.mini .railTools{flex-direction:column;align-items:center}
+.mini .railTools button::after{position:fixed;left:calc(var(--rail) + 2px);right:auto;bottom:auto;transform:none}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}
 @container(max-width:720px){th,td{padding-left:10px;padding-right:10px}.intro{align-items:flex-start}
   .intro:has(.summary){flex-direction:column}.view{gap:18px}.jobs td:first-child{max-width:145px}

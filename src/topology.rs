@@ -100,6 +100,9 @@ pub(crate) struct Node {
     label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<String>,
+    /// What a tool, key or agent is: cli, app, local, sdk, mcp, plugin, api or agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<&'static str>,
     state: String,
     pub evidence: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -131,6 +134,7 @@ impl Graph {
             label: label.into(),
             state: state.into(),
             provider: provider.map(str::to_owned),
+            surface: None,
             evidence: vec![],
             observed_at: None,
             remaining_bps: None,
@@ -292,6 +296,11 @@ impl Graph {
                 self.add(&key, model, "observed", provider);
                 self.link(&worker, &key, "qualified_for");
             }
+            if r.host.is_none() {
+                for name in &r.env {
+                    self.link(&worker, &format!("key:{LOCAL}:{name}"), "uses");
+                }
+            }
             for window in g.windows.iter().chain(&r.windows) {
                 self.window(window, usage, provider, at);
                 let key = format!("window:{window}");
@@ -360,6 +369,9 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         .transpose()?;
     let mut graph = Graph::default();
     graph.machines(scans, &inventory, compute.as_ref(), &catalogs, at);
+    if hosts.iter().any(|h| h == LOCAL) {
+        graph.keys();
+    }
     // Sign-in status is separate from health, permissions and capacity.
     // Reuse only timely receipts from the approved access reader.
     for (host, row) in crate::access::scan(pool, state, &hosts, false) {
@@ -367,12 +379,13 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             continue;
         }
         for (provider, cli) in row["providers"].as_object().into_iter().flatten() {
-            let label = match cli["state"].as_str() {
-                Some("signed_in") => "Signed in on this machine",
-                Some("signed_out") => "Sign in on this machine to use this CLI",
+            let (state, label) = match cli["state"].as_str() {
+                Some("signed_in") => ("signed_in", "Signed in on this machine"),
+                Some("signed_out") => ("signed_out", "Sign in on this machine to use this CLI"),
                 _ => continue,
             };
             if let Some(tool) = graph.nodes.get_mut(&format!("tool:{host}:{provider}")) {
+                tool.state = state.into();
                 tool.evidence.push(label.into());
                 tool.observed_at = tool.observed_at.max(row["observed_at"].as_u64());
             }

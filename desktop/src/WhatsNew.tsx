@@ -10,8 +10,6 @@ const kinds:Record<Finding['kind'],[string,LucideIcon,string]>={
   breaking:['Will break',AlertTriangle,'warn'],security:['Security',ShieldAlert,'warn'],limits:['Limits and price',Gauge,'blue'],
   model:['New model',Cpu,'blue'],feature:['New feature',Sparkles,'blue'],fix:['Fixed',Wrench,'good'],
 }
-const marks:Record<string,string>={'claude-api':'anthropic','openai-api':'openai','gemini-api':'gemini','grok-build':'grok','grok-api':'grok','devin-cli':'devin'}
-const mark=(id:string)=>marks[id]??id
 
 /** One preferred reader. Others the policy already names stay behind it. */
 export function Reader({app,value,set}:{app:App;value:string[];set:(v:string[])=>void}){
@@ -27,7 +25,7 @@ function Item({app,f,dismiss}:{app:App;f:Finding;dismiss:()=>void}){
   return <li className="newsItem">
     <span className={'newsKind '+tone}><Icon size={15}/></span>
     <div>
-      <p className="newsMeta"><ResourceName id={mark(f.source)}>{f.name??f.source}</ResourceName><span>{f.title}</span>
+      <p className="newsMeta"><ResourceName id={f.source}>{f.name??f.source}</ResourceName><span>{f.title}</span>
         {!!f.at&&<span title={absolute(f.at)}>{elapsed(f.at,app.now)}</span>}<b className={tone}>{label}</b></p>
       <h3><Phrase app={app} text={f.summary}/></h3><p><Phrase app={app} text={f.advice}/></p>
       {(f.spool||f.job)&&<p className="newsNote">{f.job?'Queued as '+f.job:'Spool itself could adopt this.'}</p>}
@@ -87,7 +85,7 @@ export function WhatsNew({app,locked}:{app:App;locked:boolean}){
       {news.findings.length>4&&<button className="link" onClick={()=>setAll(!all)}>{all?'Show fewer':`Show all ${news.findings.length}`}</button>}
       {!!followed.length&&<details className="newsSources"><summary><ChevronDown size={14}/>{followed.length} official {followed.length===1?'source':'sources'}
         {!!failing.length&&<span className="warn">{failing.length} unavailable</span>}</summary>
-        <ul>{followed.map(s=><li key={s.id}><ResourceName id={mark(s.id)}>{s.name}</ResourceName>
+        <ul>{followed.map(s=><li key={s.id}><ResourceName id={s.id}>{s.name}</ResourceName>
           <span>{s.failing?'Unavailable':s.latest?.title??'No stable release listed'}</span>
           <small>{s.latest?.at?elapsed(s.latest.at,app.now):''}</small>
           {s.url&&<IconButton icon={Link2} text={'Copy link to '+s.name} run={()=>app.copy(s.url!)}/>}</li>)}</ul></details>}

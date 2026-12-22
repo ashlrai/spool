@@ -14,7 +14,7 @@ You can watch a fully autonomous shift here without touching it, or press
 * The cup icon counts the computers that Spool is [keeping
   awake](queue.md#keep-computers-awake).
 
-The Overview shows the same cards while agents work. Change the time range to
+Home shows the same cards while agents work. Change the time range to
 look back as far as a week.
 
 ## Follow a call step by step

@@ -548,6 +548,7 @@ struct Checks {
 // slot without changing the durable ledger at all.
 struct Blocked {
     until: u64,
+    off: BTreeSet<String>,
     groups: Map<(u64, usize, Option<u64>)>,
     windows: Map<(bool, Option<u64>, Option<u64>)>,
 }
@@ -602,6 +603,7 @@ impl Blocked {
             .fold(at.saturating_add(30), u64::min);
         Self {
             until,
+            off: ledger.off.clone(),
             groups,
             windows,
         }
@@ -609,6 +611,7 @@ impl Blocked {
 
     fn changed(&self, pool: &Pool, ledger: &Ledger, at: u64) -> bool {
         at >= self.until
+            || self.off != ledger.off
             || self
                 .groups
                 .iter()

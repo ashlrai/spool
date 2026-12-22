@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Page } from '@playwright/test'
+import { visit } from './app'
 import { createFleet, test } from './native'
 
 const python=process.platform==='win32'?'python':'python3'
@@ -22,7 +23,6 @@ with (root / "asked").open("a") as log:
 answer = json.loads((root / ("verdict" if judging else "change")).read_text())
 print(json.dumps(dict(brief=answer["brief"], edits=answer["edits"])))
 `
-const nav=(page:Page,name:string)=>page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name,exact:true})
 const shot=(page:Page,name:string)=>process.env.SPOOL_TEST_SHOTS?
   page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,name+'.png'),animations:'disabled'}):Promise.resolve()
 
@@ -72,17 +72,17 @@ function field(page:Page,name:string){
 test('an untrusted pool asks for review before the loop can be steered',async({page,native})=>{
   createFleet(native.root)
   await native.load(page)
-  await nav(page,'Improve').click()
+  await visit(page,'Improve')
   await expect(page.locator('.reviewAccess')).toBeVisible()
   await page.getByRole('main').getByRole('button',{name:'Review access'}).click()
-  await expect(page.getByRole('dialog',{name:'Factory access'})).toBeVisible()
+  await expect(page.getByRole('dialog',{name:'Factory settings'})).toBeVisible()
 })
 
 test('an empty record says how to start',async({page,native})=>{
   createFleet(native.root)
   await native.trust()
   await native.load(page)
-  await nav(page,'Improve').click()
+  await visit(page,'Improve')
   await expect(page.getByText('improve.json')).toBeVisible()
   await expect(page.getByText('spool improve run')).toBeVisible()
   await expect(page.getByRole('button',{name:'Pause',exact:true})).toBeEnabled()
@@ -101,7 +101,7 @@ test('a damaged record says how to recover',async({page,native})=>{
   mkdirSync(dir,{recursive:true})
   writeFileSync(join(dir,'progress.json'),'{')
   await native.load(page)
-  await nav(page,'Improve').click()
+  await visit(page,'Improve')
   await expect(page.getByRole('alert')).toContainText('spool improve status')
 })
 
@@ -123,7 +123,7 @@ test('delivery follows the record from a pull request through a release',async({
   }
   save({stage:'checking',at:1700086400,commit,asked:0,number:7,url:'https://github.com/acme/app/pull/7',merged:0})
   await native.load(page)
-  await nav(page,'Improve').click()
+  await visit(page,'Improve')
   const link=page.getByRole('link',{name:'Pull request 7'})
   await expect(link).toHaveAttribute('href','https://github.com/acme/app/pull/7')
   await expect(field(page,'Checks')).toHaveText('Running')
@@ -188,7 +188,7 @@ test('a scripted loop shows what landed, what was refused, and takes an idea',as
   await page.setViewportSize({width:790,height:900})
   await native.trust()
   await native.load(page)
-  await nav(page,'Improve').click()
+  await visit(page,'Improve')
   await expect(page.locator('.imNow')).toHaveText('The loop is not running. Start it with spool improve run.')
   const row=page.getByRole('table',{name:'Landed'}).getByRole('row').nth(1)
   await expect(row).toContainText(landed.title)

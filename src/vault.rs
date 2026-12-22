@@ -344,6 +344,14 @@ pub(crate) fn variable(name: &str) -> Option<String> {
     vault.value(name).ok()
 }
 
+/// What the keys here are called. Never opens a value.
+pub(crate) fn names() -> Vec<String> {
+    if cfg!(debug_assertions) && std::env::var_os("XDG_CONFIG_HOME").is_none() {
+        return vec![];
+    }
+    Vault::open().map_or_else(|_| vec![], |v| v.list.keys.into_keys().collect())
+}
+
 /// What a program gets instead of keys, for as long as it runs.
 #[derive(Default)]
 pub(crate) struct Loan {

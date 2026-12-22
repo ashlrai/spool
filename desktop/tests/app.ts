@@ -14,6 +14,13 @@ export const test = base.extend({
   },
 })
 
+/** Open any page by name through the command search, which reaches them all. */
+export async function visit(page: Page, name: string) {
+  await page.getByRole('button', {name: 'Search and commands'}).click()
+  await page.getByLabel('Search views, agents and jobs').fill(name)
+  await page.keyboard.press('Enter')
+}
+
 // A page looks again after some seconds. This moves its clock there, so a test
 // waits only for the change itself. The clock must be installed before the page.
 const quick=expect.configure({timeout:400})

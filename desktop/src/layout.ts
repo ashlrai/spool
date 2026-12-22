@@ -3,7 +3,22 @@ import type { Page } from './types'
 
 // How this computer shows Spool. Nothing here reaches the pool, its access
 // settings or a worker, so a bad value can only ever fall back to a default.
-export const pages:Page[]=['overview','live','queue','agents','usage','changes','improve','analytics','compute','models','integrations','updates','community']
+export const places={home:'Home',live:'Live',work:'Work',resources:'Resources',insights:'Insights'} as const
+export type Place=keyof typeof places
+/** A place with more than one page shows them as tabs. The first is where it opens. */
+export const pagesOf:Record<Place,Page[]>={
+  home:['overview'],live:['live'],work:['queue','changes'],
+  resources:['agents','usage','models','compute','integrations','routes','memory','network'],
+  insights:['analytics','improve'],
+}
+const placeIds=Object.keys(places) as Place[]
+export const placeOf=(page:Page)=>placeIds.find(id=>pagesOf[id].includes(page))
+/** Every page that has a number key, from 1 to 0. */
+export const numbered:Page[]=['overview','live','queue','agents','usage','changes','analytics','compute','models','integrations']
+// Everything and the command search lead to these. They can be tabs too.
+const quiet:Page[]=['routes','memory','network']
+export const owners={anthropic:'Anthropic',openai:'OpenAI',google:'Google',xai:'xAI',cognition:'Cognition',zai:'Z.ai',other:'Other providers',local:'Local models',computers:'Your computers'} as const
+export type Owner=keyof typeof owners
 export const panels=['map','allowances','work'] as const
 export type Panel=typeof panels[number]
 export const panelNames:Record<Panel,string>={map:'Fleet map',allowances:'Resource pool',work:'Recent work'}
@@ -11,13 +26,12 @@ export const accents=['indigo','woad','verdigris','cochineal','walnut','graphite
 export type Accent=typeof accents[number]
 export type Theme='light'|'dim'|'dark'
 type Order<T>={order:T[];hidden:T[]}
-export type Layout={night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:'left'|'right';leader:number|null;accent:Accent;roomy:boolean;nav:Order<Page>;overview:Order<Panel>}
+export type Layout={night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:'left'|'right';leader:number|null;accent:Accent;roomy:boolean;
+  nav:Order<Place>;tabs:Order<Page>;overview:Order<Panel>;resources:Order<Owner>&{grid:boolean;map:boolean}}
 export const leaderRange=[280,620] as const
 export const starters=['What should run next?','Which limits could block work?','Summarize this factory.']
 export const promptLimit=6
 const key='spool.layout'
-export const standard:Layout={night:'dim',prompts:starters,rail:null,side:'right',leader:null,accent:'indigo',roomy:true,
-  nav:{order:pages,hidden:[]},overview:{order:[...panels],hidden:[]}}
 
 function arrange<T extends string>(value:unknown,known:readonly T[],keep?:T):Order<T>{
   const v=(value??{}) as Partial<Order<T>>
@@ -27,22 +41,45 @@ function arrange<T extends string>(value:unknown,known:readonly T[],keep?:T):Ord
   for(const [i,id] of known.entries())if(!order.includes(id))order.splice(i,0,id)
   return {order,hidden:valid(v.hidden).filter(id=>id!==keep)}
 }
+// Before there were places, `nav` listed the pages themselves, in this order
+// unless the person chose another one. A chosen order moves the places and
+// their tabs. What was hidden stays hidden.
+const sidebar:Page[]=[...numbered.slice(0,6),'improve',...numbered.slice(6)]
+function upgrade(v:Partial<Layout>):Partial<Layout>{
+  if(!v.nav||v.tabs)return v
+  const old=arrange(v.nav,sidebar,'overview')
+  const gone=placeIds.filter(id=>pagesOf[id].every(p=>old.hidden.includes(p)||quiet.includes(p)))
+  const tabs=placeIds.flatMap(id=>{
+    const [was,now]=[sidebar,old.order].map(list=>list.filter(p=>pagesOf[id].includes(p)))
+    return was.join()===now.join()?pagesOf[id]:[...now,...pagesOf[id].filter(p=>!now.includes(p))]
+  })
+  return {...v,nav:{order:[...new Set(old.order.map(p=>placeOf(p)!))],hidden:gone},
+    tabs:{order:tabs,hidden:[...quiet,...old.hidden.filter(p=>!gone.includes(placeOf(p)!))]}}
+}
 export function clean(value:unknown):Layout{
-  const v=(value&&typeof value==='object'?value:{}) as Partial<Layout>
+  const v=upgrade((value&&typeof value==='object'?value:{}) as Partial<Layout>)
   const width=typeof v.leader==='number'&&Number.isFinite(v.leader)?v.leader:null
   const prompts=Array.isArray(v.prompts)?v.prompts.filter(x=>typeof x==='string').map(x=>x.slice(0,200)).slice(0,promptLimit):starters
   return {
     night:v.night==='dark'?'dark':'dim',prompts,rail:v.rail==='open'||v.rail==='mini'?v.rail:null,side:v.side==='left'?'left':'right',
     leader:width===null?null:Math.round(Math.min(leaderRange[1],Math.max(leaderRange[0],width))),
     accent:accents.includes(v.accent as Accent)?v.accent as Accent:'indigo',roomy:v.roomy!==false,
-    nav:arrange(v.nav,pages,'overview'),overview:arrange(v.overview,panels),
+    nav:arrange(v.nav,placeIds,'home'),tabs:arrange(v.tabs??{hidden:quiet},placeIds.flatMap(id=>pagesOf[id])),overview:arrange(v.overview,panels),
+    resources:{...arrange(v.resources,Object.keys(owners) as Owner[]),grid:v.resources?.grid===true,map:v.resources?.map===true},
   }
+}
+export const standard=clean(null)
+/** The tabs of a place. A hidden page that is open still shows where you are. */
+export function tabsOf({tabs}:Layout,place:Place,open?:Page){
+  const own=tabs.order.filter(id=>pagesOf[place].includes(id)),near=!!open&&quiet.includes(open)
+  const shown=own.filter(id=>id===open||(near&&quiet.includes(id))||!tabs.hidden.includes(id))
+  return shown.length?shown:own.slice(0,1)
 }
 export function move<T>(list:T[],from:number,to:number){
   if(from===to||from<0||to<0||from>=list.length||to>=list.length)return list
   const next=[...list];next.splice(to,0,...next.splice(from,1));return next
 }
-function read(){try{return clean(JSON.parse(localStorage.getItem(key)??'null'))}catch{return clean(null)}}
+function read(){try{return clean(JSON.parse(localStorage.getItem(key)??'null'))}catch{return standard}}
 
 const wide='(max-width:1200px)',phone='(max-width:680px)'
 const screen=()=>matchMedia(phone).matches?'phone':matchMedia(wide).matches?'narrow':'wide'

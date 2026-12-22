@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 const PROVIDERS: [&str; 6] = ["codex", "claude", "devin", "grok", "agy", "gemini"];
 const FRESH_FOR: u64 = 900;
@@ -140,6 +140,21 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
         out
     })
 }
+
+/// Workers whose tool said a moment ago that nobody is signed in to it.
+pub(crate) fn signed_out(pool: &Pool, state: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for row in scan(pool, state, &fleet::machines(pool), false).values() {
+        for tool in row["providers"].as_object().into_iter().flatten() {
+            if row["fresh"] == true && tool.1["state"] == "signed_out" {
+                let ids = tool.1["workers"].as_array().into_iter().flatten();
+                out.extend(ids.filter_map(Value::as_str).map(str::to_owned));
+            }
+        }
+    }
+    out
+}
+
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let hosts = opts.scope.select(pool)?;
     let machines = scan(pool, state, &hosts, opts.refresh);

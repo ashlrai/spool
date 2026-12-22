@@ -199,7 +199,19 @@ fn dispatch_and_access_changes_are_mutually_exclusive() -> Result<()> {
         false
     );
     drop(switching);
-    assert_eq!(revoke()?["access"]["trusted"], false);
+    // A read that is about to end does not refuse a person's change.
+    let session = &app.session;
+    std::thread::scope(|scope| {
+        let (started, reading) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let _read = session.read().unwrap();
+            started.send(()).unwrap();
+            thread::sleep(Duration::from_millis(80));
+        });
+        reading.recv()?;
+        assert_eq!(revoke()?["access"]["trusted"], false);
+        anyhow::Ok(())
+    })?;
     assert!(
         app.handle(
             &ws.token,

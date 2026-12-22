@@ -1035,12 +1035,31 @@ fn topology_is_an_offline_scoped_projection_not_an_authorization() {
         node(&map, "tool:local:python_sdks:openai")["state"],
         "detected"
     );
+    for (id, surface) in [
+        ("tool:local:claude", "cli"),
+        ("tool:local:python_sdks:openai", "sdk"),
+        ("key:local:OPENAI_API_KEY", "api"),
+    ] {
+        assert_eq!(node(&map, id)["surface"], surface, "{id}");
+    }
+    let key = node(&map, "key:local:OPENAI_API_KEY");
+    assert_eq!(key["provider"], "openai");
+    assert_eq!(
+        key["evidence"],
+        json!(["Set where Spool was started", "Organization not set"])
+    );
+    assert!(node(&map, "key:local:ANTHROPIC_API_KEY").is_null());
     assert_eq!(node(&map, "worker:remote")["provider"], "openai");
     assert_eq!(node(&map, "account:plan")["active"], 1);
     for e in map["edges"].as_array().unwrap() {
         assert!(node(&map, e["from"].as_str().unwrap()).is_object());
         assert!(node(&map, e["to"].as_str().unwrap()).is_object());
     }
+    let access = p.cache("access", "local");
+    write(&access, sign_ins(p.now).to_string());
+    let known = p.ok(&["topology"]);
+    assert_eq!(node(&known, "tool:local:claude")["state"], "signed_out");
+    fs::remove_file(access).unwrap();
     let nearby = p.ok(&["topology", "--focus", "account:plan"]);
     assert!(node(&nearby, "worker:cli").is_object());
     assert!(node(&nearby, "worker:local").is_null());
@@ -1077,6 +1096,27 @@ fn sign_ins(at: u64) -> Value {
             "agy":{"state":"unknown","evidence":"unsupported"}
         }
     })
+}
+
+#[test]
+fn status_tells_who_must_sign_in_and_how_many_updates_wait() {
+    let p = Pool::new();
+    let status = p.ok(&["status"]);
+    assert_eq!(status["updates"], 0);
+    assert_eq!(status["workers"]["cli"]["signed_out"], false);
+    let mut data = sign_ins(p.now);
+    data["providers"]["devin"]["state"] = json!("signed_out");
+    write(&p.cache("access", "local"), data.to_string());
+    write(&p.cache("software", "local"), software(p.now).to_string());
+    write(&p.cache("software", PEER), software(p.now).to_string());
+    let status = p.ok(&["status"]);
+    assert_eq!(status["updates"], 2);
+    assert_eq!(status["workers"]["cli"]["signed_out"], true);
+    assert_eq!(status["workers"]["remote"]["signed_out"], false);
+    // An old answer says nothing about now.
+    data["observed_at"] = json!(p.now - DAY);
+    write(&p.cache("access", "local"), data.to_string());
+    assert_eq!(p.ok(&["status"])["workers"]["cli"]["signed_out"], false);
 }
 
 #[cfg(unix)]

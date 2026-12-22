@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test'
-import { expect, soon, test } from './app'
+import { expect, soon, test, visit } from './app'
 import type { GrantSource, Operation, Reading, Snapshot, Workspace } from '../src/types'
 
 const poolSha256='a'.repeat(64),bindingSha256='b'.repeat(64)
@@ -79,7 +79,7 @@ async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:b
     }}})
   },options.mac??true)
   await page.goto('/')
-  await page.getByRole('navigation').getByRole('button',{name:'Usage',exact:true}).click()
+  await visit(page,'Usage')
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   await expect(button('Allowances')).toBeVisible()
   expect(calls).toEqual([])

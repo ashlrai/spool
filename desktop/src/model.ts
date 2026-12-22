@@ -1,4 +1,4 @@
-import type { ExecutionTarget, Job, Reading, Snapshot, Worker, Workspace } from './types'
+import type { ExecutionTarget, Job, Page, Reading, Snapshot, Worker, Workspace } from './types'
 
 const providers: Record<string,string> = {
   codex:'Codex',claude:'Claude',opus:'Claude Opus',fable:'Claude Fable',agy:'Antigravity',grok:'Grok',glm:'GLM',openai:'OpenAI',anthropic:'Anthropic',devin:'Devin',
@@ -103,15 +103,36 @@ export function workerState(s:Snapshot,id:string,w:Worker){
   const active=currentJobs(s).find(j=>j.status==='running'&&(j.calling?j.calling.workers.includes(id):
     j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id)))
   if(active)return 'Working'
-  if(w.blocked?.includes('no free slots'))return 'Busy'
-  if(w.blocked?.includes('requires --allow'))return 'Restricted'
+  if(w.off)return 'Off'
+  const why=w.blocked??''
+  if(why.includes('requires --allow'))return 'Needs All-in'
+  if(w.signed_out||w.observation?.evidence==='signed_out'||why.includes('(signed_out)'))return 'Needs sign-in'
+  if(why.includes('no free slots'))return 'Busy'
+  if(/^(?:quota exhausted|expired|group .* paused until)/.test(why))return 'Limited'
   if(w.observation?.state==='unavailable')return 'Offline'
   if(w.observation?.state==='unknown')return 'Unknown'
-  if(w.blocked)return 'Blocked'
+  if(why)return /^(?:missing|stale) observation|^collector/.test(why)?'No reading':'Blocked'
   if(w.target&&!targetReady(s,w))return 'Unverified'
-  return w.observation?.state==='available'?'Ready':'Eligible'
+  return 'Ready'
 }
-export function agentColor(state:string){return state==='Working'||state==='Busy'?'blue':state==='Ready'?'good':state==='Eligible'?'teal':state==='Blocked'?'warn':'dim'}
+/** When a limited worker can go on, if anything says so. */
+export function limitedUntil(s:Snapshot,w:Worker){
+  const id=/window (\S+)$/.exec(w.blocked??'')?.[1]
+  return s.groups[w.group]?.paused_until??(id?s.windows[id]?.reset_at:null)??null
+}
+/** What the state of an agent, a key or a computer comes down to, best first. */
+export const modes={working:'Working',ready:'Ready',busy:'Busy',limited:'Limited',signin:'Needs sign-in',look:'Needs a look',idle:'Not in use',off:'Off'} as const
+export type Mode=keyof typeof modes
+export const tones:Record<Mode,string>={working:'blue',ready:'good',busy:'dim',limited:'warn',signin:'warn',look:'warn',idle:'dim',off:'dim'}
+const states:Record<string,Mode>={Working:'working',Busy:'busy',Ready:'ready',Limited:'limited','Needs sign-in':'signin',Configured:'idle','Needs All-in':'off',Disabled:'off',Off:'off'}
+export const modeOf=(state:string):Mode=>states[state]??'look'
+export const agentColor=(state:string)=>tones[modeOf(state)]
+/** What only a person can settle: jobs to review and tools to sign in to. */
+export function needsYou(s:Snapshot){
+  const {counts:c,unreadable,other_pool_pending}=s.queue
+  return {jobs:(c.held??0)+(c.uncertain??0)+(c.interrupted??0)+unreadable+other_pool_pending,
+    signIn:Object.keys(s.workers).filter(id=>workerState(s,id,s.workers[id])==='Needs sign-in')}
+}
 export function soloWriters(s:Snapshot){
   const candidates=new Set(Object.values(s.actions).filter(a=>!a.readers.length).map(a=>a.writer))
   const order=['codex','opus','fable','claude','agy','grok','glm','local']
@@ -128,4 +149,5 @@ export function nextStatus(s:Snapshot){
   const q=s.queue
   return q.stopping?'Draining':q.paused?'Paused':q.consumer_active?(q.counts.running?'Working':'Listening'):'Idle'
 }
-export const views = { overview:'Overview', live:'Live', queue:'Work queue', agents:'Agents', usage:'Usage', changes:'Changes', improve:'Improve', analytics:'Analytics', compute:'Compute', models:'Models', integrations:'Connections', updates:'Updates', community:'Contribute' } as const
+export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', models:'Models', compute:'Compute', integrations:'Connections',
+  routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', improve:'Improve', updates:'Updates', community:'Contribute' }

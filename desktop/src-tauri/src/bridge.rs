@@ -12,7 +12,8 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, RwLock},
-    time::{SystemTime, UNIX_EPOCH},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[path = "bridge/client.rs"]
@@ -363,11 +364,20 @@ impl Bridge {
             | Request::GrokMonitor { .. }
             | Request::GrantMonitor { .. }
             | Request::Settings { .. } => {
-                let _change = self.session.try_write().map_err(|_| {
-                    anyhow::anyhow!(
-                        "Finish the active operation before changing factories or access"
-                    )
-                })?;
+                // The window's own reads end within moments. A person's change
+                // waits for those, and is refused only while work is running.
+                let asked = Instant::now();
+                let _change = loop {
+                    match self.session.try_write() {
+                        Ok(guard) => break guard,
+                        Err(_) if asked.elapsed() < Duration::from_millis(1500) => {
+                            thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(_) => {
+                            bail!("Finish the active operation before changing factories or access")
+                        }
+                    }
+                };
                 self.dispatch(token, request)
             }
             // Polling a cached snapshot never launches a worker. Keep it
@@ -1149,6 +1159,11 @@ impl Bridge {
                     ws.rolling(&mut args);
                 }
                 call(&args)
+            }
+            Request::Switch { worker, on } => {
+                ws.trusted()?;
+                let turn = if on { "--on" } else { "--off" };
+                call(&["pool", turn, identifier(&worker)?])
             }
             Request::History {} => {
                 ws.trusted()?;
