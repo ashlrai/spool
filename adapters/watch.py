@@ -64,6 +64,8 @@ class Pins:
         self.files = {}
         self.roots = {}
         self.pool_hash = None
+        # Missions often list the same sources. Share their fingerprints to read each edit once.
+        self.cache = {}
 
     def pin(self, path):
         if path in self.files:
@@ -101,7 +103,7 @@ class Mission:
             require(all(p.lower() not in ("", ".", "..", ".git") for p in name.split("/")))
             self.sources.append(self.root / name)
         self.definition = self.sent = self.last_error = None
-        self.cache = {}
+        self.cache = pins.cache
         self.previous = self.sample()
 
     def sample(self):
