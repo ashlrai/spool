@@ -57,16 +57,27 @@ impl Options {
             let r = pool.resources.get(key).context("unknown repair resource")?;
             ensure!(!r.disabled, "disabled repair resource");
         }
-        ensure!(
-            pool.actions.values().any(|a| {
-                a.units(pool) <= u64::from(self.budget)
-                    && a.readers
-                        .iter()
-                        .chain([&a.writer])
-                        .all(|k| resources.contains(k))
-            }),
-            "no complete action within the resource list and budget"
-        );
+        let least = pool
+            .actions
+            .values()
+            .filter(|a| {
+                a.readers
+                    .iter()
+                    .chain([&a.writer])
+                    .all(|k| resources.contains(k))
+            })
+            .map(|a| a.units(pool))
+            .min();
+        match least {
+            Some(need) if need <= u64::from(self.budget) => {}
+            Some(need) => anyhow::bail!(
+                "repair budget {} is below the cheapest matching action ({need}); raise --budget to at least {need}",
+                self.budget
+            ),
+            None => anyhow::bail!(
+                "no complete action uses only the listed --resource workers; include every reader and writer of an action"
+            ),
+        }
         let mut hints = Map::new();
         for hint in self.hint {
             let (id, text) = hint.split_once('=').context("expected --hint ID=TEXT")?;

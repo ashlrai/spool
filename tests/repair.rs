@@ -386,3 +386,16 @@ fn paused_and_overlapping_work_do_not_issue_a_new_grant() {
     assert_eq!(blocked["granted_units"], 0);
     assert_eq!(r.call(&["status"], 0)["counts"], json!({"queued":1}));
 }
+
+#[test]
+fn low_repair_budget_names_the_minimum_required_budget() {
+    let r = Repo::new();
+    let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
+    pool["resources"]["rule"]["units"] = json!(3);
+    r.write("pool.json", &pool.to_string());
+    let refused = r.repair(&[], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("raise --budget to at least 3"), "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
