@@ -394,7 +394,7 @@ def stop(child):
             pass
         if not group_exists():
             return
-        with suppress(ProcessLookupError):
+        with suppress(ProcessLookupError, PermissionError):
             os.killpg(child.pid, sig)
         until = time.monotonic() + 0.5
         while time.monotonic() < until:

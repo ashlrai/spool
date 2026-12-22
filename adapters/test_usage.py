@@ -254,6 +254,16 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
         while (state := subprocess.run(ps, capture_output=True, text=True).stdout.strip()[:1]) not in ("", "Z"):
             self.assertLess(time.monotonic(), end, state)
 
+    def test_stop_accepts_a_group_that_ends_just_before_the_signal(self):
+        # The group is there when checked, then macOS refuses to signal what has ended.
+        killpg = Mock(side_effect=[None, PermissionError, PermissionError])
+        with _DIRECT, patch.multiple(usage, WINDOWS=False, os=Mock(killpg=killpg)):
+            usage.stop(Mock(pid=1234))
+        self.assertEqual(
+            [call[0] for call in killpg.call_args_list],
+            [(1234, 0), (1234, usage.signal.SIGTERM), (1234, 0)],
+        )
+
     def test_fetch_limits_total_output_and_elapsed_time(self):
         self.fake_cli("agy", f"print(' ' * (2 * 1024 * 1024) + json.dumps({agy()!r}))")
         self.reject({}, *AGY, "--fetch")
