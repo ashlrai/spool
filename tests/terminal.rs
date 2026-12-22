@@ -241,6 +241,29 @@ fn fixed_routes_do_not_offer_all_in() {
 }
 
 #[test]
+fn a_worker_cannot_be_switched_off_and_on_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let pool = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "pool"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        (code, serde_json::from_str::<Value>(&shown).unwrap())
+    };
+    let (code, before) = pool(&[]);
+    assert_eq!(code, 0, "{before}");
+    let workers = before["resources"].as_object().unwrap();
+    let id = workers.keys().next().unwrap().as_str();
+
+    let (code, shown) = pool(&["--off", id, "--on", id]);
+    assert_eq!(code, 2, "{shown}");
+    let expected = format!("cannot switch {id} both off and on");
+    assert_eq!(shown["error"], expected.as_str());
+    // A refused command changes nothing.
+    assert_eq!(pool(&[]).1["ledger"]["off"], before["ledger"]["off"]);
+}
+
+#[test]
 fn a_long_report_is_one_write() {
     // Each write to this socket is a message of its own.
     let (ours, theirs) = std::os::unix::net::UnixDatagram::pair().unwrap();

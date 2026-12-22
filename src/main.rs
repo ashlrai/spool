@@ -661,6 +661,10 @@ fn app(cli: Cli) -> Result<Value> {
                         .get(id)
                         .with_context(|| format!("unknown worker {id}"))?;
                     ensure!(!r.disabled, "{id} is disabled in the pool file");
+                    ensure!(
+                        !(off.contains(id) && on.contains(id)),
+                        "cannot switch {id} both off and on"
+                    );
                 }
                 std::fs::create_dir_all(state)?;
                 change(state, |l| {
