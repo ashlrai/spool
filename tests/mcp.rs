@@ -573,6 +573,15 @@ fn a_read_only_member_can_finish_a_busy_inbox_without_acknowledging_messages() {
         server.call(4, "inbox", json!({}))["result"]["structuredContent"]["total"],
         17
     );
+    // An unpinned later page would skip the handoff that moved to the first page.
+    let unpinned = server.call(5, "inbox", json!({"offset":16}));
+    assert_eq!(unpinned["result"]["isError"], true, "{unpinned}");
+    let advice = unpinned["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(advice.contains("Invalid arguments"), "{advice}");
+    assert_eq!(
+        server.call(6, "inbox", json!({"offset":0}))["result"]["isError"],
+        false
+    );
     server.finish();
 }
 
