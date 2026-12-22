@@ -99,7 +99,10 @@ impl Action {
                 timestamp: ts,
                 review,
             } => {
-                ensure!(timestamp(ts), "invalid Slack timestamp");
+                ensure!(
+                    timestamp(ts),
+                    "invalid Slack timestamp; copy the message link, take the digits after p and put a dot before the last six digits, such as 1800000000.000100"
+                );
                 (vec!["reconcile", "--timestamp", ts], review)
             }
         };
