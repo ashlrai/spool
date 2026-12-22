@@ -394,6 +394,11 @@ print(commands[tuple(sys.argv[2:])])
             with patch("grok.prompt", return_value="Updated public template"):
                 self.assertEqual(self.invoke(launch, 1)["state"], "plan_mismatch")
                 self.assertEqual(self.invoke(check)["status"], "FINISHED")
+            with patch.dict(grok.RULES):
+                del grok.RULES["alias"]
+                report = self.invoke(check + ["--out", self.output])
+                self.assertEqual(report["artifact"], "unverified")
+                self.assertTrue(report["exported"])
             rule = grok.RULES["alias"]
             with patch.dict(grok.RULES, {"alias": (4, rule[1], rule[2])}):
                 self.assertEqual(self.invoke(check)["status"], "FINISHED")

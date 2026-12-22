@@ -213,6 +213,29 @@ class InventoryTests(unittest.TestCase):
         with patch.object(cloud, "WINDOWS", True):
             self.assertEqual(cloud.executable("codex"), shim)
 
+    def test_windows_timeout_ends_the_whole_process_tree(self):
+        real = subprocess.Popen
+        for failure in (None, OSError(), subprocess.TimeoutExpired("taskkill", 2)):
+            started = []
+
+            def popen(*args, **kw):
+                started.append(real(*args, **kw))
+                return started[-1]
+
+            with patch.object(cloud, "WINDOWS", True), patch.object(cloud, "MAC", False), \
+                    patch.object(subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                    patch.object(subprocess, "Popen", popen), \
+                    patch.object(subprocess, "run", side_effect=[failure]) as kill:
+                with self.assertRaises((TimeoutError, FutureTimeout)):
+                    cloud.run(sys.executable, ["-I", "-S", "-c", "import time;time.sleep(10)"],
+                              self.root, time.monotonic() + 0.2)
+            child, = started
+            self.assertNotEqual(child.wait(timeout=5), 0)
+            kill.assert_called_once()
+            argv = kill.call_args[0][0]
+            self.assertEqual(Path(argv[0]).name, "taskkill.exe")
+            self.assertEqual(argv[1:], ["/T", "/F", "/PID", str(child.pid)])
+
     def test_unreadable_path_folder_does_not_hide_later_ones(self):
         blocked = self.root / "blocked"
         path = self.root / "codex"

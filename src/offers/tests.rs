@@ -264,6 +264,17 @@ fn changed_pool_does_not_present_a_claimed_offer_as_fresh() {
 }
 
 #[test]
+fn an_old_reading_says_its_age_and_asks_for_a_new_one() {
+    let (p, mut l, view) = fixture();
+    assert!(decide(&p, &mut l, &view, 130, true).is_ok());
+    let error = decide(&p, &mut l, &view, 131, true).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Claude usage reading is 31 seconds old (limit 30); take a new reading"
+    );
+}
+
+#[test]
 fn expired_weekly_does_not_hide_an_active_boost() {
     let (p, mut l, mut view) = fixture();
     view.weekly_expires_at = Some(500);

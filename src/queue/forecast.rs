@@ -127,6 +127,16 @@ pub(crate) fn forecast(
     entries.sort_unstable_by_key(|e| std::cmp::Reverse((e.updated_at, e.submitted_ns)));
     let mut skipped = unreadable.len();
     for e in entries.iter().take(LOOKBACK) {
+        // An older repeat adds nothing once its input is timed, nor does an
+        // older failure once its input is counted. Do not read their files.
+        let seen = e
+            .action
+            .as_ref()
+            .and_then(|id| samples.get(id))
+            .and_then(|group| group.inputs.get(&e.identity.input_sha256));
+        if seen.is_some_and(|timed| *timed || e.status == Status::Failed) {
+            continue;
+        }
         let Ok(family) = read::<Family>(&queue.path(&e.id).join("mission.json")) else {
             skipped += 1;
             continue;

@@ -259,6 +259,12 @@ fn idle(l: &Ledger) -> bool {
         .any(|r| r.groups.iter().any(|g| g == "claude"))
 }
 fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Result<Evidence> {
+    // Collecting the balance after the panel can outlast a good reading.
+    ensure!(
+        p.observed_at > at || at - p.observed_at <= 30,
+        "Claude usage reading is {} seconds old (limit 30); take a new reading",
+        at - p.observed_at
+    );
     ensure!(p.valid(at), "expired or malformed usage panel");
     let signature = hash(pool)?;
     let old = l

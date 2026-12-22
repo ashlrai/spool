@@ -561,7 +561,9 @@ def artifact(spec, raw):
             isinstance(numbers, list) and len(numbers) == 4 and all(type(n) is int for n in numbers)
         )
         a, b, c, s = numbers
-        if RULES[spec["challenge"].split("-")[0]][2].startswith(COSTS):
+        # An old receipt may name a family that is gone. Use the general range then.
+        rule = RULES.get(spec["challenge"].split("-")[0], (1, 0, ""))
+        if rule[2].startswith(COSTS):
             ranges = 1 <= a <= 8 and 1 <= b <= 8 and a <= c <= 32 and c < s <= 64 and b <= s
         else:
             ranges = all(1 <= n <= 250 for n in numbers)

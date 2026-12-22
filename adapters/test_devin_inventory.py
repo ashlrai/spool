@@ -89,6 +89,10 @@ class DevinCatalogTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 devin.channels(report, variant)
         self.assertFalse(devin.preview_uid("../invalid"))
+        for level in ("low", "medium", "high", "xhigh", "max"):
+            self.assertTrue(devin.preview_uid(f"{uid}-{level}"))
+            for alias in ("glm-latest", "glm-default", "auto"):
+                self.assertFalse(devin.preview_uid(f"{alias}-{level}"), (alias, level))
 
     def test_rejected_preview_says_which_id_to_pass(self):
         message = (

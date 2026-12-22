@@ -334,6 +334,39 @@ fn a_later_failure_does_not_hide_a_verified_duration() {
 }
 
 #[test]
+fn forecast_does_not_read_older_repeats_of_a_timed_repair() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    let jobs = ["first", "second", "third", "newest"];
+    for job in jobs {
+        f.submit(job, json!({"goal":"one","allow_resources":["a"]}));
+        f.drain();
+        assert_eq!(f.cli(&["queue", "status", job])["status"], "verified");
+    }
+    // Every contradictory record that is read adds one to the unreadable count.
+    let damage = |job: &str| {
+        let record = f
+            .dir
+            .path()
+            .join(format!(".spool/runs/q-{job}/record.json"));
+        let mut data: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        data["events"][1]["at"] = json!(0);
+        fs::write(&record, data.to_string()).unwrap();
+    };
+    for job in &jobs[..3] {
+        damage(job);
+    }
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["tasks"], 1);
+    assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 1);
+    assert_eq!(plan["forecast"]["unreadable"], 0);
+    // Without a usable newest run, the older ones are still needed.
+    damage(jobs[3]);
+    assert_eq!(f.cli(&args)["forecast"]["unreadable"], 4);
+}
+
+#[test]
 fn forecast_reports_a_failed_check_with_contradictory_times() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(20);
