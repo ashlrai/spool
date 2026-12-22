@@ -189,4 +189,14 @@ test('lists and empty boxes look the same on every system',async({page,native})=
   await native.trust(true)
   await native.load(page)
   await expect(page.locator('html')).toHaveCSS('font-family',/-webkit-system-font, system-ui/)
+  await visit(page,'Connections')
+  const machine=page.getByLabel('Machine',{exact:true})
+  await button(page,'Run queue').click()
+  const accept=page.getByRole('dialog',{name:'Run queue'}).getByLabel('Accept work')
+  for(const list of [machine,accept]){
+    await expect(list).toHaveCSS('appearance','none')
+    await expect(list).toHaveCSS('background-image',/svg/)
+    await expect(list).toHaveCSS('padding-right','26px')
+  }
+  await page.keyboard.press('Escape')
 })
