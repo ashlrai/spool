@@ -237,6 +237,15 @@ class PublishTests(unittest.TestCase):
                 self.run_all()
         self.assertFalse([d for d in self.did if "git tag -m" in d or "git push" in d])
 
+    def test_a_commit_title_is_only_text_on_the_release_page(self):
+        log = "Thank `@someone` ![x](https://example.com/x.png)\nSpool v1.0.0\nFix a typo"
+        with patch.object(publish, "run", return_value=log):
+            self.assertEqual(publish.notes("v1.0.1", "v1.0.0", None).splitlines()[2:],
+                             ["- `Thank '@someone' ![x](https://example.com/x.png)`", "- `Fix a typo`"])
+        # One that is cut off at the limit is still closed.
+        with patch.object(publish, "run", return_value="a" * 19990 + "\n@someone did this"):
+            self.assertEqual(publish.notes("v1.0.1", "v1.0.0", None).splitlines()[-1], "- `@someone `")
+
     def test_a_write_that_stops_puts_every_version_back(self):
         original = {name: (self.root / name).read_text(encoding="utf-8") for name in publish.VERSIONED}
         real = Path.write_text
