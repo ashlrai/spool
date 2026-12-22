@@ -107,15 +107,14 @@ pub(crate) fn verified(
     mission_path: &Path,
     id: &str,
 ) -> Result<(Map<String>, Map<String>)> {
-    with_verified(state, mission_path, id, |before, after| Ok((before, after)))
+    with_verified(state, mission_path, id, |before, after| {
+        Ok((before.clone(), after.clone()))
+    })
 }
 
 /// The changed lines alone, for a person.
 pub(crate) fn changed_lines(state: &Path, mission_path: &Path, id: &str) -> Result<String> {
-    let patch = with_verified(state, mission_path, id, |before, after| {
-        diff(&before, &after)
-    })?;
-    let patch = String::from_utf8(patch)?;
+    let patch = String::from_utf8(with_verified(state, mission_path, id, diff)?)?;
     let lines = patch
         .split_once("\n@@")
         .and_then(|(_, rest)| rest.split_once('\n'));
@@ -123,9 +122,7 @@ pub(crate) fn changed_lines(state: &Path, mission_path: &Path, id: &str) -> Resu
 }
 
 pub fn emit(state: &Path, mission_path: &Path, id: &str) -> Result<()> {
-    print(with_verified(state, mission_path, id, |before, after| {
-        diff(&before, &after)
-    })?)
+    print(with_verified(state, mission_path, id, diff)?)
 }
 
 /// A person reads it in a terminal. Git reads it from a pipe.
@@ -143,7 +140,7 @@ fn with_verified<T>(
     state: &Path,
     mission_path: &Path,
     id: &str,
-    build: impl FnOnce(Map<String>, Map<String>) -> Result<T>,
+    build: impl FnOnce(&Map<String>, &Map<String>) -> Result<T>,
 ) -> Result<T> {
     let dir = past_run(state, id)?;
     ensure!(
@@ -169,10 +166,9 @@ fn with_verified<T>(
 
     let (mission, before) = inputs(mission_path, &rec.input_sha256)?;
     let after = candidate(&rec, &mission, &before)?;
-    let expected = hash(&after)?;
-    let result = build(before, after)?;
+    let result = build(&before, &after)?;
     ensure!(
-        tree_hash(&dir.join("candidate"))? == expected,
+        tree_hash(&dir.join("candidate"))? == hash(&after)?,
         "verified candidate changed"
     );
     inputs(mission_path, &rec.input_sha256)?;
