@@ -75,15 +75,15 @@ fn guidance(
         )
     } else if q["stopping"] == true {
         ("stopping", "The consumer is draining its current claims.")
-    } else if q["paused"] == true {
-        (
-            "paused",
-            "Admissions are paused. Use spool queue resume when ready.",
-        )
     } else if pending > 0 && q["consumer_active"] == false {
         (
             "reservations",
             "Inspect outstanding reservations with spool pool. A run may still be active.",
+        )
+    } else if q["paused"] == true {
+        (
+            "paused",
+            "Admissions are paused. Use spool queue resume when ready.",
         )
     } else if q["other_pool_pending"] != 0 {
         (
