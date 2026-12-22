@@ -440,3 +440,12 @@ class ComputeTests(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             self.assertEqual(m.main(), 1)
         self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+
+    def test_an_unsupported_system_says_where_sampling_works(self):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(m.sys, "platform", "freebsd14"), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+        self.assertEqual(err.getvalue(), "Compute sampling does not support this system. Retrying will not help. "
+                                         "Use a macOS, Linux or Windows computer.\n")

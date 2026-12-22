@@ -415,6 +415,9 @@ def collect():
     elif sys.platform.startswith("linux"):
         machine = Linux()
     else:
+        # The fixed reply looks like a failed reading, which invites a retry.
+        print("Compute sampling does not support this system. Retrying will not help. "
+              "Use a macOS, Linux or Windows computer.", file=sys.stderr)
         raise OSError
     try:
         return sample(machine)
