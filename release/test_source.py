@@ -178,6 +178,17 @@ class SourceTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
             Builder.npm_cache(lock, home, self.output)
 
+    def test_npm_packages_cannot_be_placed_outside_node_modules(self):
+        spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
+                "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b"pinned").digest()).decode()}
+        lock = self.root / "package-lock.json"
+        lock.write_text(json.dumps({"packages": {"": {}, "node_modules/x/node_modules/@scope/y": spec}}))
+        Builder.npm_cache(lock, self.root, self.output)
+        for key in ("../../profile/x", "/tmp/x", "node_modules/../../x", "node_modules/x/..", "src/x"):
+            lock.write_text(json.dumps({"packages": {key: spec}}))
+            with self.subTest(key=key), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+                Builder.npm_cache(lock, self.root, self.output)
+
     def test_offline_preflight_uses_no_operator_config_or_unverified_scripts(self):
         home, fresh = self.root / "operator", self.root / "fresh"
         with patch.dict(os.environ, {"TOKEN":"private", "CARGO_HOME":"external", "NPM_TOKEN":"hidden"}):

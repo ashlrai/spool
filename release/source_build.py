@@ -156,7 +156,9 @@ class SourceBuild:
             if not key:
                 continue
             integrity = package.get("integrity", "")
-            cls.check(package.get("resolved", "").startswith("https://registry.npmjs.org/")
+            # npm takes the install folder of each package from its key.
+            cls.check(key.startswith("node_modules/") and ".." not in key.split("/")
+                      and package.get("resolved", "").startswith("https://registry.npmjs.org/")
                       and re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", integrity), "unsupported_lockfile")
             checksum = base64.b64decode(integrity[7:], validate=True).hex()
             path = Path(".npm/_cacache/content-v2/sha512") / checksum[:2] / checksum[2:4] / checksum[4:]
