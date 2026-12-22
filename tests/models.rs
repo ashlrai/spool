@@ -363,6 +363,28 @@ fn a_reviewed_model_that_does_not_match_names_the_next_step() {
 }
 
 #[test]
+fn a_paused_check_with_a_future_timestamp_is_due_again() {
+    let f = Setup::new();
+    let first = f.run("models --refresh --qualify --live");
+    assert_eq!(first["checks"]["worker"]["status"], "verified", "{first}");
+    let key = first["pool_sha256"].as_str().unwrap();
+    let cache_path = f.path().join(".spool").join(format!("models-{key}.json"));
+    let mut cache: Value = serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+    let at = cache["attempts"]["worker"][0]["at"].as_u64().unwrap();
+    cache["attempts"]["worker"][0]["status"] = json!("paused");
+    fs::write(&cache_path, cache.to_string()).unwrap();
+    let recent = f.run("models --refresh --if-due --qualify --live");
+    assert_eq!(recent["checks"]["worker"]["status"], "paused", "{recent}");
+    assert_eq!(f.events().matches("call ").count(), 1);
+    // The clock was ahead when the pause was saved and has been corrected.
+    cache["attempts"]["worker"][0]["at"] = json!(at + 3600);
+    fs::write(&cache_path, cache.to_string()).unwrap();
+    let again = f.run("models --refresh --if-due --qualify --live");
+    assert_eq!(again["checks"]["worker"]["status"], "verified", "{again}");
+    assert_eq!(f.events().matches("call ").count(), 2);
+}
+
+#[test]
 fn refresh_recovers_from_a_future_cached_inventory_timestamp() {
     let f = Setup::new();
     let initial = f.run("models --refresh");
