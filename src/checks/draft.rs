@@ -662,6 +662,8 @@ impl<'a> Project<'a> {
             false => !p.starts_with('.') && !start(p),
         };
         if reads && files.keys().any(own) && !seen.iter().any(own) {
+            // No plan will use what it built.
+            let _ = Kept::remove(&kept.dir);
             let why = "It passes without opening any of the code here";
             return Ok(Some((why.into(), String::new())));
         }

@@ -850,6 +850,20 @@ fn a_first_plan_for_node_starts_only_scripts_that_check() {
 }
 
 #[test]
+fn a_first_plan_keeps_no_build_of_a_check_that_opens_no_code() {
+    // Each target may use Cargo, so each has a build.
+    let repo = Repo::plain(&[
+        ("Makefile", "test:\n\ttrue\nlint:\n\tcat a\n"),
+        ("Cargo.toml", ""),
+        ("a", "\n"),
+    ]);
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["make-lint"]);
+    assert!(left(&said, "make test").contains("without opening"));
+    assert!(!repo.keeps("make-test") && repo.keeps("make-lint"));
+}
+
+#[test]
 fn a_first_plan_leaves_nothing_else_behind_and_never_writes_over_one() {
     // Each target may use Cargo, so each has a build. Two of them are the same.
     let repo = Repo::plain(&[
