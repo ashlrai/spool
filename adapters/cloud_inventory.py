@@ -119,6 +119,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None):
         # Only the supported active-session metadata command needs the
         # operator's default Claude directory. HOME and cwd stay disposable.
         require(args == ["agents", "--json", "--setting-sources", ""])
+        profile = Path(profile).resolve()
         env["CLAUDE_CONFIG_DIR"] = str(profile)
     argv = [str(exe), *args]
     if MAC and Path("/usr/bin/sandbox-exec").is_file():
