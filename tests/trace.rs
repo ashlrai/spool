@@ -324,6 +324,8 @@ fn the_summary_says_where_time_went_and_what_was_done_again() {
         ann["time"],
         json!({"thinking":1000,"reading":400,"editing":200,"testing":4000,"searching":500,"waiting":40_000})
     );
+    // The first call claims more time than it took. The second told nothing.
+    assert_eq!(ann["untold_ms"], f.call("two")["elapsed_ms"]);
     let waste: Vec<_> = sum["waste"]
         .as_array()
         .unwrap()
