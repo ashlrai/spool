@@ -166,7 +166,10 @@ impl Graph {
 
     fn window(&mut self, key: &str, usage: &Value, provider: Option<&str>, at: u64) {
         let id = format!("window:{key}");
-        if self.nodes.contains_key(&id) {
+        if let Some(n) = self.nodes.get_mut(&id) {
+            if n.provider.as_deref() != provider {
+                n.provider = None;
+            }
             return;
         }
         let w = &usage["windows"][key];
