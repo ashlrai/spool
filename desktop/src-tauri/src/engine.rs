@@ -145,6 +145,9 @@ impl Engine {
 
     fn prepare(&self, pool: Option<&Path>, args: &[&str], bare: bool) -> Result<Command> {
         let mut cmd = command(&self.0, args, pool.is_some_and(Path::is_absolute) && bare);
+        // One case that can be published, also when all of them are solved.
+        #[cfg(test)]
+        cmd.env("SPOOL_REOPEN_CASE", "alias-3");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
