@@ -813,6 +813,28 @@ fn access_requests_reject_malformed_pool_pins_as_command_mistakes() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn access_errors_never_quote_the_pool() {
+    let f = Reader::new();
+    let path = f.root.join("pool.json");
+    let mut pool = read(&path);
+    pool["version"] = json!("PRIVATE_TOKEN");
+    save(&path, pool);
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE_"));
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("Cannot read a valid pool"), "{error}");
+    assert!(error.contains("pool.json"), "{error}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn access_pin_mismatch_names_the_pool_and_next_step() {
     let f = Reader::new();
     let pin = "0".repeat(64);
