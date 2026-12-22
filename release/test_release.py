@@ -4,13 +4,16 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import spool_release as release
 import install as updater
@@ -24,12 +27,22 @@ def asset_hash(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def mac_app(notarized):
+    """An empty Mac package. Apple's tool leaves its ticket in a file beside Info.plist."""
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as app:
+        for name in ("Info.plist", "CodeResources")[:1 + notarized]:
+            app.writestr("Spool.app/Contents/" + name, "")
+    return data.getvalue()
+
+
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.said = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.run_command = release.run
         self.enterContext(patch.object(release, "run", side_effect=self.fake_gh))
         self.call = []
         self.uploaded = None
@@ -52,17 +65,22 @@ class ReleaseTests(unittest.TestCase):
         release.source(TAG, SHA, self.root / "platforms/spool-release-source")
         name = release.source_name(TAG)
         self.files[name] = (self.root / "platforms/spool-release-source" / name).read_bytes()
-        for target in release.PLATFORMS:
-            directory = self.root / "platforms" / f"spool-release-{target}"
-            directory.mkdir(parents=True)
-            for name in release.names(TAG, target):
-                self.files[name] = name.encode("ascii") + b"\x00\xff"
-                (directory / name).write_bytes(self.files[name])
-        checks = "".join(f"{asset_hash(data)}  {name}\n" for name, data in sorted(self.files.items()))
-        self.files["SHA256SUMS"] = checks.encode("ascii")
+        self.build()
         self.provenance = self.root / "provenance/bundle.json"
         self.provenance.parent.mkdir()
         self.provenance.write_text("offline test bundle", encoding="utf-8")
+
+    def build(self, notarized=()):
+        self.files.pop("SHA256SUMS", None)
+        for target in release.PLATFORMS:
+            directory = self.root / "platforms" / f"spool-release-{target}"
+            directory.mkdir(parents=True, exist_ok=True)
+            for name in release.names(TAG, target):
+                self.files[name] = (mac_app(target in notarized) if name.endswith(".app.zip")
+                                    else name.encode("ascii") + b"\x00\xff")
+                (directory / name).write_bytes(self.files[name])
+        checks = "".join(f"{asset_hash(data)}  {name}\n" for name, data in sorted(self.files.items()))
+        self.files["SHA256SUMS"] = checks.encode("ascii")
 
     def fake_gh(self, *args, **_):
         self.call.append(args)
@@ -106,6 +124,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(args[args.index("--target") + 1], SHA)
             self.assertEqual(args[args.index("--repo") + 1], release.REPO)
             self.assertIsNone(self.uploaded)
+            self.notes = args[args.index("--notes") + 1]
             self.uploaded = {p.name: p.read_bytes() for p in args if isinstance(p, Path)}
             return "draft"
         self.fail(f"Unexpected external call: {args}")
@@ -114,7 +133,6 @@ class ReleaseTests(unittest.TestCase):
         config = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         triggers = config.split("on:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  (\w+):", triggers, re.M), ["workflow_dispatch"])
-        self.assertNotIn("secrets.", config)
         self.assertEqual(config.count("contents: write"), 1)
         self.assertEqual(config.count("id-token: write"), 1)
         self.assertNotIn("contents: write", config.split("\n  draft:", 1)[0])
@@ -123,6 +141,77 @@ class ReleaseTests(unittest.TestCase):
             self.assertRegex(action, r"^actions/[\w-]+@[0-9a-f]{40}$")
         for target in release.PLATFORMS:
             self.assertIn(f"target: {target}", config)
+
+    def test_signing_secrets_reach_one_step_after_the_build_and_nothing_else(self):
+        folder = release.ROOT / ".github/workflows"
+        config = (folder / "release.yml").read_text(encoding="utf-8")
+        head, *steps = config.split("\n  build:\n", 1)[1].split("\n  attest:\n", 1)[0].split("\n      - ")
+        # The maintainer opens this environment to main alone, so no pull request gets what is in it. Other
+        # systems and a run without a tag must not ask for it, or GitHub would refuse such a run on a branch.
+        self.assertIn("    environment:\n      name: ${{ inputs.tag && matrix.bundle == 'app' && 'signing' || '' }}\n"
+                      "      deployment: false\n", head)
+        (signing,) = [step for step in steps if "secrets." in step]
+        self.assertEqual(re.findall(r"(\w+): \$\{\{ secrets\.(\w+) \}\}", signing), [(n, n) for n in release.SECRETS])
+        self.assertEqual(config.count("secrets."), len(release.SECRETS))
+        self.assertIn("if: runner.os == 'macOS' && inputs.tag\n", signing)
+        # Nothing is compiled beside the secrets, and every check sees the bytes people download.
+        order = [[word in step for step in steps].index(True) for word in
+                 ("npm run package", "spool_release.py sign", "spool_release.py stage", "desktop_launch.py")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(steps[order[1]], signing)
+        for path in folder.iterdir():
+            if path.name != "release.yml":
+                self.assertNotRegex(path.read_text(encoding="utf-8"), r"secrets\b|environment:")
+        # The maintainer has only the guide to go by. A name that differs there would never arrive.
+        guide = (release.ROOT / "docs/signing.md").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r"APPLE_\w+", guide)), set(release.SECRETS))
+        self.assertEqual(set(re.findall(r"--env (\w+)", guide)), {"signing"})
+
+    @unittest.skipIf(os.name == "nt", "Only Macs sign, and Windows cannot start the script that stands in for Tauri.")
+    def test_a_mac_build_signs_with_all_secrets_stays_local_with_none_and_stops_in_between(self):
+        desktop, engine = self.root / "desktop", self.root / "engine"
+        tauri = desktop / "node_modules/.bin/tauri"
+        app = desktop / "src-tauri/target/release/bundle/macos/Spool.app/Contents/MacOS"
+        for part in (tauri.parent, app):
+            part.mkdir(parents=True)
+        # It signs the engine by writing down everything it was given.
+        tauri.write_text("""#!/bin/sh
+printf '%s\\n' "$*" "$APPLE_SIGNING_IDENTITY" "$APPLE_CERTIFICATE" "$APPLE_CERTIFICATE_PASSWORD" \\
+  "$APPLE_API_ISSUER" "$APPLE_API_KEY" "$(cat "$APPLE_API_KEY_PATH")" "$APPLE_API_KEY_PATH" \\
+  > src-tauri/target/release/bundle/macos/Spool.app/Contents/MacOS/spool
+exit "$RESULT"
+""", encoding="utf-8")
+        tauri.chmod(0o700)
+        engine.write_text("local", encoding="utf-8")
+        secrets = {name: "made-up " + name for name in release.SECRETS}
+        env = {"PATH": os.defpath, "RESULT": "0"}
+        with patch.object(release, "run", self.run_command):
+            for none in ({}, dict.fromkeys(secrets, "")):
+                release.sign({**env, **none}, desktop, engine)
+            for name in secrets:
+                with self.subTest(missing=name), self.assertRaisesRegex(release.ReleaseError, f"secrets: {name}$"):
+                    release.sign({**env, **secrets, name: ""}, desktop, engine)
+            self.assertEqual(list(app.iterdir()), [])
+            with self.assertRaisesRegex(release.ReleaseError, "tauri bundle did not complete"):
+                release.sign({**env, **secrets, "RESULT": "1"}, desktop, engine)
+            self.assertEqual(engine.read_text(encoding="utf-8"), "local")
+            keys = [(app / "spool").read_text(encoding="utf-8").splitlines()[-1]]
+            release.sign({**env, **secrets}, desktop, engine)
+        *given, key = engine.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(given, ["bundle --ci --bundles app", "Developer ID Application", *secrets.values()])
+        for key in (*keys, key):
+            self.assertFalse(Path(key).parent.exists())
+        self.assertEqual(self.said.getvalue().count("keeps its local signature"), 2)
+        self.assertNotIn("made-up", self.said.getvalue())
+
+    def test_a_signed_app_asks_for_nothing_but_apple_events(self):
+        # Agents and Python are programs of their own, and starting one needs no entitlement.
+        native = release.ROOT / "desktop/src-tauri"
+        mac = json.loads((native / "tauri.conf.json").read_bytes())["bundle"]["macOS"]
+        self.assertEqual(plistlib.loads((native / mac["entitlements"]).read_bytes()),
+                         {"com.apple.security.automation.apple-events": True})
+        # Apple notarizes only the hardened runtime, which Tauri uses unless told otherwise.
+        self.assertTrue(mac.get("hardenedRuntime", True))
 
     def test_native_jobs_match_the_updater_and_the_six_target_matrix(self):
         runners = {
@@ -180,6 +269,10 @@ class ReleaseTests(unittest.TestCase):
             versions.assert_called_with(TAG, checkout)
             self.assertTrue((checkout / "desktop/src-tauri/Cargo.toml").is_file())
             stage.assert_not_called()
+            with patch.object(sys, "argv", ["spool_release.py", "sign"]), patch.object(release, "sign") as sign:
+                release.main()
+            sign.assert_called_once_with(env.environ, checkout / "desktop",
+                                         checkout / "target/desktop-engine/release/spool")
             for triple, (kind, _) in release.PLATFORMS.items():
                 with patch.object(sys, "argv", ["spool_release.py", "stage", triple]):
                     release.main()
@@ -217,6 +310,7 @@ class ReleaseTests(unittest.TestCase):
                         package = folder / ("tested" + suffix)
                         package.write_bytes(b"packaged")
                         (folder / "SHA256SUMS").write_text(f"{asset_hash(b'packaged')}  {package.name}\n")
+                        return f"How {target} is signed"
                     else:
                         ran.append("standalone")
                         self.assertEqual(argv[4:], (release.ROOT / "tests/platform_smoke.py", cli))
@@ -224,6 +318,7 @@ class ReleaseTests(unittest.TestCase):
                 with patch.object(release, "run", side_effect=simulate):
                     release.stage(TAG, target, native, engine, output)
                 self.assertEqual(ran, ["bundle", "version", "standalone"])
+                self.assertIn(f"How {target} is signed", self.said.getvalue())
                 self.assertEqual(set(output.iterdir()), {cli, desktop})
                 self.assertEqual(desktop.read_bytes(), b"packaged")
 
@@ -330,6 +425,22 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(sum(c[:3] == ("gh", "release", "create") for c in self.call), 1)
         with self.assertRaisesRegex(release.ReleaseError, "already exists"):
             release.gate(TAG, SHA)
+
+    def test_the_draft_says_whether_apple_notarized_the_mac_apps(self):
+        for notarized, text in (
+            ((), "It has no Developer ID notarization, Authenticode signature or in-app update channel."),
+            (updater.MAC_CPU, "Apple notarized its Mac apps, and the Mac command lines carry the same Developer ID "
+                              "signature. It has no Authenticode signature or in-app update channel."),
+        ):
+            self.build(notarized)
+            release.draft(TAG, SHA, self.root)
+            self.assertTrue(self.notes.endswith("This build has GitHub provenance. " + text), self.notes)
+            self.uploaded = None
+            shutil.rmtree(self.root / "release-assets")
+        self.build([updater.MAC])
+        with self.assertRaisesRegex(release.ReleaseError, "Only one of the two Mac apps"):
+            release.draft(TAG, SHA, self.root)
+        self.assertIsNone(self.uploaded)
 
     def test_stale_or_skipped_verification_cannot_authorize_a_draft(self):
         for key, value in [("head_sha", MOVED), ("status", "queued"), ("conclusion", "failure"),

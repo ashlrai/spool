@@ -877,7 +877,9 @@ impl Round<'_> {
             | Status::Cancelled
             | Status::AlreadyPassing
             | Status::Uncertain => Some(None),
-            _ => None,
+            Status::Running => None,
+            // The queue never goes on with a job from before the pool changed.
+            _ => (entry.identity.pool_sha256 != hash(self.pool)?).then_some(None),
         })
     }
 

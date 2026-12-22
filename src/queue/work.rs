@@ -37,10 +37,10 @@ pub struct Options {
     #[arg(long)]
     learn: bool,
     /// Confirm one return per subscription period across two fresh polls. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID")]
+    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
     recover_window: Vec<String>,
     /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID")]
+    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
     rolling_return: Vec<String>,
     /// Run this trusted discovery profile alongside the whole queue.
     #[arg(long, requires = "campaign", value_name = "PROFILE")]

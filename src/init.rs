@@ -35,7 +35,12 @@ pub struct Options {
     #[arg(long, requires="model", value_parser=clap::value_parser!(u16).range(1..))]
     port: Option<u16>,
     /// Add a named SSH peer. ALIAS=MODEL uses Ollama, ALIAS@PORT=MODEL uses a local HTTP server.
-    #[arg(long = "peer", requires = "model", value_name = "ALIAS[@PORT]=MODEL")]
+    #[arg(
+        long = "peer",
+        requires = "model",
+        value_name = "ALIAS[@PORT]=MODEL",
+        value_delimiter = ','
+    )]
     peers: Vec<String>,
     /// Configure collectors or dashboard windows without contacting providers.
     #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","glm","devin-pro","devin-max","openai","anthropic"])]
@@ -1279,7 +1284,7 @@ mod tests {
             if argv[0] == "spool" {
                 assert!(matches!(
                     crate::Cli::try_parse_from(argv)?.command,
-                    crate::Command::Plan { .. } | crate::Command::Usage { .. }
+                    Some(crate::Command::Plan { .. } | crate::Command::Usage { .. })
                 ));
             }
         }

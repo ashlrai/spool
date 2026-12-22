@@ -22,7 +22,7 @@ pub enum Action {
     /// Write a name this way, and remember what is heard instead.
     Add {
         name: String,
-        #[arg(long, required = true)]
+        #[arg(long, required = true, value_delimiter = ',')]
         heard: Vec<String>,
     },
     /// Forget a name you added.

@@ -53,6 +53,7 @@ test('the rack draws what is left and groups windows that share a provider',asyn
   expect(await width('100% left')).toBeGreaterThan(await width('78% left'))
   expect(await width('78% left')).toBeGreaterThan(await width('13% left'))
   expect(await width('13% left')).toBeGreaterThan(await width('1.75% left'))
+  await expect(page.locator('.meters tr',{hasText:'98.25%'}).locator('.meterBar')).toHaveClass(/urgent/)
   expect(errors).toEqual([])
 })
 

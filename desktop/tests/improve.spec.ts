@@ -132,7 +132,9 @@ test('delivery follows the record from a pull request through a release',async({
   await expect(page.getByText('Add ship to improve.json')).toHaveCount(0)
   await expect(page.getByRole('table',{name:'Landed'})).toContainText('Say when the list is missing')
   await expect(page.getByRole('table',{name:'Areas'}).getByRole('row',{name:/spare/})).toContainText('None yet')
-  await expect(page.getByRole('table',{name:'Areas'}).getByRole('row',{name:/mean/})).toContainText('2 of 2')
+  const best=page.getByRole('table',{name:'Areas'}).getByRole('row',{name:/mean/})
+  await expect(best).toContainText('2 of 2')
+  await expect(best.locator('.meterBar')).not.toHaveClass(/tight|urgent/) // Full is good here.
   const chart=page.getByRole('group',{name:'Landed changes over time'})
   const buttons=chart.getByRole('button')
   await expect(buttons).toHaveCount(2)

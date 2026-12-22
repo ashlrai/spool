@@ -25,10 +25,10 @@ pub struct Options {
     #[arg(long)]
     refresh: bool,
     /// Confirm one return in this subscription period. Repeat per window.
-    #[arg(long, requires = "refresh", value_name = "ID")]
+    #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
     recover_window: Vec<String>,
     /// Confirm each return after exhaustion in this subscription period.
-    #[arg(long, requires = "refresh", value_name = "ID")]
+    #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
     rolling_return: Vec<String>,
     #[command(flatten)]
     permissions: Permissions,
@@ -75,7 +75,7 @@ fn guidance(
     } else if pending > 0 && q["consumer_active"] == false {
         (
             "reservations",
-            "Inspect outstanding reservations with spool pool. Direct runs may still be active.",
+            "Inspect outstanding reservations with spool pool. A run may still be active.",
         )
     } else if q["other_pool_pending"] != 0 {
         (
@@ -99,14 +99,14 @@ fn guidance(
     } else if failed || routes == 0 {
         (
             "check_capacity",
-            "Check worker access and usage readings before adding work.",
+            "Check worker access and usage readings with spool status --all-in --refresh.",
         )
     } else if q["consumer_active"] == true {
         ("listening", "The queue is listening for new work.")
     } else {
         (
             "idle",
-            "Preview a failing check with spool queue repair --help or add a trusted mission.",
+            "Nothing is waiting. Add a job with spool queue add or spool queue repair.",
         )
     }
 }
@@ -259,6 +259,22 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     Ok(snapshot)
 }
 
+/// How many jobs are in which state, in words for people.
+pub fn jobs(q: &Value) -> [(u64, &'static str); 6] {
+    let inspect = count(q, "held") + count(q, "uncertain") + count(q, "interrupted");
+    [
+        (count(q, "running"), "running"),
+        (count(q, "queued"), "queued"),
+        (count(q, "blocked") + count(q, "paused"), "waiting"),
+        (
+            inspect + q["unreadable"].as_u64().unwrap_or(0),
+            "to inspect",
+        ),
+        (count(q, "verified"), "verified"),
+        (count(q, "failed"), "failed"),
+    ]
+}
+
 pub fn table(data: &Value) -> String {
     let q = &data["queue"];
     let at = data["as_of"].as_u64().unwrap();
@@ -275,18 +291,12 @@ pub fn table(data: &Value) -> String {
         "stopped"
     };
     let mut out = format!(
-        "Spool  ·  {}  ·  consumer {active}  ·  {mode}\n{}\n\nThis pool    {} running   {} queued   {} waiting   {} to inspect   {} verified   {} failed",
+        "Spool  ·  {}  ·  consumer {active}  ·  {mode}\n{}\n\nThis pool    {}",
         data["next"].as_str().unwrap().replace('_', " "),
         data["message"].as_str().unwrap(),
-        count(q, "running"),
-        count(q, "queued"),
-        count(q, "blocked") + count(q, "paused"),
-        count(q, "held")
-            + count(q, "uncertain")
-            + count(q, "interrupted")
-            + q["unreadable"].as_u64().unwrap(),
-        count(q, "verified"),
-        count(q, "failed")
+        jobs(q)
+            .map(|(count, state)| format!("{count} {state}"))
+            .join("   "),
     );
     if q["all_counts"] != q["counts"] {
         let all = &q["all_counts"];

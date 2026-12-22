@@ -4,6 +4,9 @@ Give your assistant the [Spool skill](../skills/spool/SKILL.md) and a
 specific goal. It can use the CLI directly. The skill contains instructions
 only. It installs nothing and grants no access to your accounts.
 
+In a pipe Spool answers with JSON. In a terminal `--json` does the same.
+[Exit codes](protocol.md#first-request) tell done, failed and error apart.
+
 For shared project context, connect an [actor-scoped MCP server](team-mcp.md).
 Each client can read its own inbox and relevant [team notes](team.md).
 The [message bus](bus.md) records delivery evidence separately.

@@ -45,6 +45,11 @@ jobs:
     timeout-minutes: 55
     permissions:
       contents: read
+    # Holds the signing secrets, for the Mac builds of a release alone. See docs/signing.md.
+    # An empty name means no environment, so everything else builds without one.
+    environment:
+      name: ${{ inputs.tag && matrix.bundle == 'app' && 'signing' || '' }}
+      deployment: false
     strategy:
       # One run shows what is wrong on every system.
       fail-fast: false
@@ -139,6 +144,15 @@ jobs:
           codesign --verify --strict "$CLI"
           codesign --verify --deep --strict src-tauri/target/release/bundle/macos/Spool.app
         working-directory: target/release-checkout/desktop
+      - name: Sign and notarize the Mac app if the maintainer has added the secrets
+        if: runner.os == 'macOS' && inputs.tag
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: python -I -S -O release/spool_release.py sign
       - name: Smoke-test both the packaged engine and the standalone executable
         run: python -I -S -O release/spool_release.py stage ${{ matrix.target }}
       - name: Open the packaged app on a clean computer

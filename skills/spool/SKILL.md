@@ -6,9 +6,14 @@ description: Operate AshlrAI Spool when asked to inspect a worker pool, route a 
 # Operate Spool
 
 Use the user's trusted Spool CLI and pool. Run `spool --help` and the
-relevant subcommand's `--help` to check support. Substitute actual paths
-and IDs for capitalized arguments below. Keep the same pool throughout.
-Its adjacent `.spool` directory holds private inputs and the spend ledger.
+relevant subcommand's `--help` to check support and see examples. In a pipe
+answers and errors are JSON. In a terminal, add `--json` to get it. Exit code
+0 means the command worked, 1 that its run failed or has to wait, and 2 an
+error. A queue command exits with 0 even if one of its jobs failed.
+
+Substitute actual paths and IDs for capitalized arguments below. Keep the
+same pool throughout. Its adjacent `.spool` directory holds private inputs
+and the spend ledger.
 
 ## Choose the scope
 

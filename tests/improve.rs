@@ -402,6 +402,24 @@ fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
 }
 
 #[test]
+fn a_job_from_before_the_pool_changed_is_not_waited_for() {
+    let f = Factory::new();
+    f.pass();
+    let jobs = || {
+        let jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
+        jobs.count()
+    };
+    f.pass();
+    assert_eq!(jobs(), 1, "one change to an area at a time");
+    let pool = f.root().join("pool.json");
+    let mut changed: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    changed["groups"]["ann"]["limit"] = json!(80);
+    fs::write(&pool, changed.to_string()).unwrap();
+    assert_eq!(f.round()["landed"], 1);
+    assert_eq!(jobs(), 3, "the old job, a new one and its review");
+}
+
+#[test]
 fn status_sees_a_loop_that_is_already_running() {
     let f = Factory::new();
     f.json(&["improve", "pause"]);
@@ -695,6 +713,18 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     );
     assert_eq!(f.git(&["status", "--porcelain"]), "");
     assert_eq!((calls("\"merge\""), calls("\"create\"")), (1, 1));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_service_that_only_comments_holds_nothing_up() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0,"ignore":["A reviewer"]}}));
+    let ci = json!([{"name":"Linux","conclusion":"SUCCESS"},{"name":"A reviewer","conclusion":""}]);
+    fs::write(f.root().join("ci"), ci.to_string()).unwrap();
+    f.round();
+    f.pass();
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
 }
 
 #[test]
