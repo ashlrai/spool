@@ -555,3 +555,28 @@ fn shared_hourly_budget_can_bind_before_the_writers_personal_limit() {
         }
     }
 }
+
+#[test]
+fn missing_case_file_reports_a_clear_error_without_leaking_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    assert_eq!(
+        refusal(root, &["community", "check", "PRIVATE missing.json"]),
+        "community case file not found"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_case_file_reports_a_clear_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let path = root.join("PRIVATE unreadable.json");
+    fs::write(&path, "{}").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        refusal(root, &["community", "check", "PRIVATE unreadable.json"]),
+        "could not read community case file"
+    );
+}

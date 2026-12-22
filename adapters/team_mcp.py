@@ -164,7 +164,7 @@ def arguments(name, fields, actor, proposal=None):
             if key == "query":
                 require(len(value) <= 128)
     argv = [op, "--from" if op == "send" else "--agent", actor]
-    require(fields.get("to") != actor)
+    require(fields.get("to") != actor and ("reply_to" not in fields or fields["reply_to"] != fields["id"]))
     for key in ("id", "to", "reply_to", "expect", "offset", "query", "revision"):
         if key in fields:
             argv.extend(["--" + key.replace("_", "-"), str(fields[key])])

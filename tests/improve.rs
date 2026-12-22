@@ -421,6 +421,32 @@ fn status_sees_a_loop_that_is_already_running() {
 }
 
 #[test]
+fn an_unreadable_idea_does_not_stop_the_other_ideas() {
+    let f = Factory::new();
+    let ideas = f.root().join(".spool/improve/main/ideas");
+    fs::create_dir_all(&ideas).unwrap();
+    fs::write(ideas.join("999999999999999999999.json"), "not json").unwrap();
+    f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
+
+    let out = f.run(&["improve", "run", "improve.json"]);
+    assert!(out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("unreadable idea") && err.contains("999999999999999999999.json"),
+        "{err}"
+    );
+
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    assert!(
+        asked[0]["goal"]
+            .as_str()
+            .unwrap()
+            .contains("Skip rows that are None.")
+    );
+}
+
+#[test]
 fn a_program_that_could_judge_itself_is_refused() {
     let f = Factory::new();
     let mut pool: Value =
