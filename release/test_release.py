@@ -153,8 +153,12 @@ class ReleaseTests(unittest.TestCase):
 
     def test_the_gate_waits_for_every_job_that_checks_a_change(self):
         text = (release.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        names = re.findall(r"- \{name: (\w+),", text) + re.findall(r"^    name: (\w+)$", text, re.M)
+        parts = [int(p.split(",")[-1]) for p in re.findall(r"part: \[(.*?)\]", text)]
+        where = re.search(r"where: \[(.*?)\]", text)[1].split(", ")
+        names = [f"{w} {p + 1}" for w, n in zip([*where, "Windows"], [parts[0]] * len(where) + [parts[1]]) for p in range(n)]
         self.assertEqual(release.REQUIRED_CI, set(names))
+        self.assertIn(f"--part ${{{{ matrix.part }}}}/{parts[0]}", text)
+        self.assertIn(f"tests/windows.py ${{{{ matrix.part }}}}/{parts[1]}", text)
         for action in re.findall(r"uses: (\S+)", text):
             self.assertRegex(action, r"^actions/[\w-]+(/\w+)?@[0-9a-f]{40}$")
 

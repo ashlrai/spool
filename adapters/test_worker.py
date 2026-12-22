@@ -17,6 +17,8 @@ from unittest.mock import ANY, patch
 
 import worker
 
+socket.getfqdn = str  # A real lookup takes seconds on some Macs.
+
 REQUEST = {
     "version": 1,
     "role": "writer",

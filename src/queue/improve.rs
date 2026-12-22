@@ -494,8 +494,7 @@ impl Tree {
             None,
             &memory,
             jobs,
-            (false, false),
-            (&[], &[]),
+            Default::default(),
         )?;
         let rows = out["failed"].as_array().context("missing result")?;
         Ok(rows

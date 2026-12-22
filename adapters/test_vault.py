@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 import vault
 
+socket.getfqdn = str  # A real lookup takes seconds on some Macs.
+
 SECRET, TICKET = "sk-real-0123456789", "spool-stand-in-abc"
 
 
@@ -76,6 +78,10 @@ class Busy(ThreadingHTTPServer):
 
 
 class VaultTests(unittest.TestCase):
+    def test_it_starts_without_looking_the_computers_name_up(self):
+        with patch("socket.getfqdn", side_effect=AssertionError):
+            vault.serve([]).server_close()
+
     def setUp(self):
         self.service = Busy(("127.0.0.1", 0), Service)
         self.service.heard = threading.Event()
@@ -89,7 +95,7 @@ class VaultTests(unittest.TestCase):
             self.addCleanup(server.shutdown)
 
     def ask(self, path=None, method="GET", body=None, **headers):
-        conn = http.client.HTTPConnection("127.0.0.1", self.door.server_port, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", self.door.server_address[1], timeout=10)
         self.addCleanup(conn.close)
         names = {k.replace("_", "-"): v for k, v in headers.items()}
         conn.request(method, path or f"/{self.host}/v1/x?q=1", body, names)
@@ -139,11 +145,11 @@ class VaultTests(unittest.TestCase):
 
     def test_a_moved_page_stays_behind_the_door(self):
         moved = self.ask(f"/{self.host}/moved", Authorization=TICKET).headers["Location"]
-        self.assertEqual(moved, f"http://127.0.0.1:{self.door.server_port}/{self.host}/next?k=[KEY]")
+        self.assertEqual(moved, f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}/next?k=[KEY]")
 
     def test_a_renamed_page_and_the_next_page_stay_behind_the_door_too(self):
         reply = self.ask(f"/{self.host}/renamed", Authorization=TICKET)
-        here = f"http://127.0.0.1:{self.door.server_port}/{self.host}"
+        here = f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}"
         self.assertEqual(reply.headers["Location"], f"{here}/next")
         self.assertEqual(
             reply.headers["Link"], f'<{here}/x?page=2>; rel="next", <{here}/x?page=9>; rel="last", <//cdn.dev/a>')
@@ -159,8 +165,8 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 200)
         self.assertNotIn("http2-settings", self.service.seen)
         # curl sends the letters of an address as they were typed.
-        with socket.create_connection(("127.0.0.1", self.door.server_port), 10) as conn:
-            head = f"GET /{self.host}/caf\u00e9 HTTP/1.1\r\nHost: 127.0.0.1:{self.door.server_port}\r\nX-Key: {TICKET}\r\n\r\n"
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            head = f"GET /{self.host}/caf\u00e9 HTTP/1.1\r\nHost: 127.0.0.1:{self.door.server_address[1]}\r\nX-Key: {TICKET}\r\n\r\n"
             conn.sendall(head.encode())
             reply = http.client.HTTPResponse(conn)
             reply.begin()

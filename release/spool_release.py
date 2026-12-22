@@ -35,7 +35,8 @@ PLATFORMS = {
     "aarch64-pc-windows-msvc": ("nsis", "-setup.exe"),
 }
 # Keep these names aligned with ci.yml. A successful workflow may contain skipped jobs.
-REQUIRED_CI = {"Linux", "macOS", "Interface", "Windows"}
+REQUIRED_CI = {f"{where} {part}" for where, parts in (("Linux", 3), ("macOS", 3), ("Interface", 3), ("Windows", 2))
+               for part in range(1, parts + 1)}
 
 
 class ReleaseError(Exception):

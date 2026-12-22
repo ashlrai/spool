@@ -11,10 +11,11 @@ Reads one line of JSON, prints its port, and ends when its input closes.
 import base64
 import binascii
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import re
 import socket
+import socketserver
 import ssl
 import sys
 import threading
@@ -249,7 +250,8 @@ class Door(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = forward
 
 
-class Server(ThreadingHTTPServer):
+# HTTPServer would first look this computer's name up, for seconds on some Macs.
+class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
     # Someone else on this computer must not be able to take the port over.
     allow_reuse_address = False

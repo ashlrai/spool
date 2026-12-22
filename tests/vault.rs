@@ -103,6 +103,7 @@ fn a_program_uses_a_key_it_cannot_read() {
         &service,
         format!(
             r#"
+import socketserver
 from http.server import *
 class S(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -110,7 +111,7 @@ class S(BaseHTTPRequestHandler):
         ok = self.headers["Authorization"] == "Bearer {KEY}"
         self.send_response(200 if ok else 403); self.end_headers()
         self.wfile.write(b"welcome {KEY}" if ok else b"who are you")
-s = HTTPServer(("127.0.0.1", 0), S); print(s.server_port, flush=True); s.serve_forever()
+s = socketserver.TCPServer(("127.0.0.1", 0), S); print(s.server_address[1], flush=True); s.serve_forever()
 "#
         ),
     )

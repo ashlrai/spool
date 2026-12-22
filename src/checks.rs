@@ -44,12 +44,33 @@ pub struct Options {
     /// Every group but these.
     #[arg(long, value_name = "GROUP")]
     except: Vec<String>,
+    /// One share of the checks, such as `2/3`, for computers that split them.
+    #[arg(long, value_name = "K/N", value_parser = share)]
+    part: Option<(usize, usize)>,
     /// Processor cores to use. The default is whatever other work leaves free.
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
     jobs: Option<u16>,
     /// Where passes, logs and build output are kept.
     #[arg(long)]
     memory: Option<PathBuf>,
+}
+
+fn share(text: &str) -> Result<(usize, usize), String> {
+    let part = text
+        .split_once('/')
+        .and_then(|(k, n)| Some((k.parse().ok()?, n.parse().ok()?)));
+    part.filter(|(k, n)| (1..=*n).contains(k))
+        .ok_or_else(|| "write it as 2/3".into())
+}
+
+/// Which checks to look at. The default is all of them.
+#[derive(Default)]
+pub(crate) struct Choice<'a> {
+    again: bool,
+    list: bool,
+    only: &'a [String],
+    except: &'a [String],
+    part: Option<(usize, usize)>,
 }
 
 /// `checks.json`, at the top of the repository.
@@ -390,7 +411,8 @@ struct Outcome {
     seconds: f64,
     passed: bool,
     /// What it said when it failed, if it then passed by itself.
-    unsteady: Option<String>,
+    /// What the first try said, when there was a second.
+    first: Option<String>,
     log: PathBuf,
 }
 
@@ -666,8 +688,7 @@ pub(crate) fn run_all(
     plan: Option<&[u8]>,
     memory: &Path,
     jobs: usize,
-    (again, list): (bool, bool),
-    (only, except): (&[String], &[String]),
+    choice: Choice,
 ) -> Result<Value> {
     let start = Instant::now();
     let jobs = jobs.max(1);
@@ -693,6 +714,7 @@ pub(crate) fn run_all(
             &own[id]
         }
     })?;
+    let Choice { only, except, .. } = choice;
     for id in only.iter().chain(except) {
         ensure!(plan.groups.iter().any(|g| g.id == *id), "no group {id}");
     }
@@ -719,7 +741,12 @@ pub(crate) fn run_all(
         Map::new()
     };
     let mut checks = plan_checks(&room, &plan, &files, &habits)?;
-    if again {
+    // The same everywhere, whatever each computer remembers.
+    if let Some((k, n)) = choice.part {
+        let mut at = 0..;
+        checks.retain(|_| at.next().is_some_and(|i: usize| i % n == k - 1));
+    }
+    if choice.again {
         checks.iter_mut().for_each(|c| c.known = false);
     }
     let time = |id: &str| habits.get(id).map_or(f64::MAX, |h| h.seconds);
@@ -731,7 +758,7 @@ pub(crate) fn run_all(
     let known = checks.iter().filter(|c| c.known).count();
     let mut todo: Vec<&Check> = checks.iter().filter(|c| !c.known).collect();
     let mut out = json!({"version":1,"checks":checks.len(),"known":known,"saved_seconds":saved.round() as u64});
-    if list {
+    if choice.list {
         out["status"] = json!("listed");
         out["run"] = json!(
             todo.iter()
@@ -765,6 +792,7 @@ pub(crate) fn run_all(
     });
     let changed = Condvar::new();
     let habits = Mutex::new(habits);
+    let builds = Mutex::new(vec![]);
     let one = |check: &Check, kept: Option<&Kept>| -> Result<Outcome> {
         let began = Instant::now();
         let log = room.log(&check.id);
@@ -795,7 +823,7 @@ pub(crate) fn run_all(
             id: check.id.clone(),
             seconds,
             passed,
-            unsteady: None,
+            first: None,
             log,
         })
     };
@@ -835,6 +863,9 @@ pub(crate) fn run_all(
                             if group.first.is_empty()
                                 || room.command(group, &group.first, &kept.dir, &log)?
                             {
+                                let seconds = began.elapsed().as_secs();
+                                let row = json!({"id":group.id,"seconds":seconds});
+                                builds.lock().expect("builds").push(row);
                                 let kept = std::sync::Arc::new(kept);
                                 let next = own.iter().map(|c| Task::Check(c, Some(kept.clone())));
                                 return Ok((vec![], next.collect()));
@@ -845,7 +876,7 @@ pub(crate) fn run_all(
                                     id,
                                     seconds,
                                     passed: false,
-                                    unsteady: None,
+                                    first: None,
                                     log,
                                 }],
                                 vec![],
@@ -885,11 +916,14 @@ pub(crate) fn run_all(
                 outcome.passed = if !check.group.built() {
                     room.alone(check, all, &outcome.log)?
                 } else {
-                    let mut kept = Kept::take(memory, &check.group.id, &check.group.keep)?;
+                    // It has the name of the first group that uses it.
+                    let same = plan.groups.iter().find(|g| g.shares(check.group));
+                    let first = same.expect("the group itself");
+                    let mut kept = Kept::take(memory, &first.id, &first.keep)?;
                     kept.lay(&room.source, all, &BTreeMap::new())?;
                     room.command(check.group, &check.run, &kept.dir, &outcome.log)?
                 };
-                outcome.unsteady = outcome.passed.then_some(said);
+                outcome.first = Some(said);
             }
         }
     }
@@ -913,11 +947,12 @@ pub(crate) fn run_all(
     let failed: Vec<_> = outcomes
         .iter()
         .filter(|o| !o.passed)
-        .map(|o| json!({"id":o.id,"log":o.log,"end":tail(&o.log)}))
+        .map(|o| json!({"id":o.id,"log":o.log,"end":tail(&o.log),"first":o.first}))
         .collect();
     let unsteady: Vec<_> = outcomes
         .iter()
-        .filter_map(|o| Some(json!({"id":o.id,"end":o.unsteady.as_ref()?})))
+        .filter(|o| o.passed)
+        .filter_map(|o| Some(json!({"id":o.id,"end":o.first.as_ref()?})))
         .collect();
     out["status"] = json!(if failed.is_empty() {
         "passed"
@@ -927,6 +962,7 @@ pub(crate) fn run_all(
     out["ran"] = json!(outcomes.len());
     out["seconds"] = json!((start.elapsed().as_secs_f64() * 10.0).round() / 10.0);
     out["unsteady"] = json!(unsteady);
+    out["builds"] = json!(builds.into_inner().expect("builds"));
     out["slowest"] = json!(
         outcomes
             .iter()
@@ -1017,8 +1053,13 @@ pub fn run(opts: Options) -> Result<Value> {
         None,
         &memory,
         jobs,
-        (opts.all, opts.list),
-        (&opts.only, &opts.except),
+        Choice {
+            again: opts.all,
+            list: opts.list,
+            only: &opts.only,
+            except: &opts.except,
+            part: opts.part,
+        },
     )?;
     if out["status"] == "failed" {
         println!("{}", serde_json::to_string_pretty(&out)?);

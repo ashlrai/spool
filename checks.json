@@ -101,7 +101,7 @@
     {
       "id": "brands",
       "run": ["node", "--experimental-strip-types", "--test", "desktop/src/brands/catalog.test.mjs"],
-      "needs": ["desktop/src/brands/**", "desktop/public/**"]
+      "needs": ["desktop/src/brands/**", "desktop/src/Spools.tsx", "desktop/public/**", "brand/**"]
     },
     {
       "id": "examples",

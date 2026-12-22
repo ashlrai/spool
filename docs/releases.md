@@ -366,7 +366,7 @@ can run it after every merge. The steps below do the same by hand.
    actionlint .github/workflows/ci.yml .github/workflows/release.yml
    ```
 2. Wait for [Verify](../.github/workflows/ci.yml) to pass for the main
-   push. All four jobs must pass on that SHA. Keep
+   push. Every job must pass on that SHA. Keep
    `REQUIRED_CI` in [the release helper](../release/spool_release.py)
    aligned when renaming checks.
 3. Verify that the tracked tree includes all desktop icons, source files

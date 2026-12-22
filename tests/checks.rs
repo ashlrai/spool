@@ -231,4 +231,30 @@ fn groups_can_be_picked_and_kept_to_one_system() {
     assert_eq!(ran(&[]), ["one", "two"]);
     assert_eq!(ran(&["--only", "two"]), ["two"]);
     assert_eq!(ran(&["--except", "two"]), ["one"]);
+    // Shares cover everything once.
+    assert_eq!(ran(&["--part", "1/2"]), ["one"]);
+    assert_eq!(ran(&["--part", "2/2"]), ["two"]);
+}
+
+#[test]
+fn a_second_try_finds_the_build_it_shares() {
+    let build = json!(["sh", "-c", "mkdir out; echo yes > out/built"]);
+    let repo = Repo::new(
+        json!([
+            {"id":"a","run":["cat","out/built"],"needs":["*.test"],"first":build,"keep":["out"]},
+            {"id":"b","each":"{name}.test","run":["sh","{name}.test"],"needs":["*.test"],"first":build,"keep":["out"]}
+        ]),
+        &[],
+    );
+    let seen = repo.0.path().join("seen");
+    repo.write(
+        "x.test",
+        &format!(
+            "cat out/built; test -e {0} && exit 0; touch {0}; exit 1\n",
+            seen.display()
+        ),
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(ok, "{said}");
+    assert_eq!(said["unsteady"], json!([{"id":"b/x","end":"yes"}]));
 }
