@@ -124,17 +124,13 @@ pub fn cached(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
         pool,
         state,
         Options {
-            id: None,
             jobs: false,
-            table: false,
-            refresh: false,
-            recover_window: vec![],
-            rolling_return: vec![],
             permissions: Permissions {
                 all_in: permissions.all_in,
                 allow: permissions.allow.clone(),
                 live: false,
             },
+            ..Options::offline()
         },
     )
 }
