@@ -210,7 +210,14 @@ def feed(url, text):
 def releases(url, text):
     """GitHub's feed names ten versions, early ones included. That was six days of
     Ollama and eight of Gemini CLI. Its API names thirty."""
-    for row in json.loads(text):
+    # One release at a time, so a list cut short still yields its complete ones.
+    decoder, at = json.JSONDecoder(), text.find("{")
+    while at >= 0:
+        try:
+            row, end = decoder.raw_decode(text, at)
+        except ValueError:
+            return
+        at = text.find("{", end)
         # Its site shows a pull request as #123. A reader's answer may not hold a link.
         body = re.sub(r"https://github\.com/\S+/", "#", row["body"] or "")
         yield row["name"] or row["tag_name"], when(row["published_at"]), body, row["html_url"]

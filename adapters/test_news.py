@@ -135,6 +135,13 @@ class NewsTests(unittest.TestCase):
             with self.subTest(source), self.assertRaises(ValueError):
                 self.read(source, text)
 
+    def test_a_github_list_cut_short_still_gives_its_complete_releases(self):
+        text = LAYOUTS["gemini-cli"][2]
+        rows = self.read("gemini-cli", text[:-20])["entries"]
+        self.assertEqual([r["title"] for r in rows], ["Release v0.74.1"])
+        with self.assertRaises(ValueError):
+            self.read("gemini-cli", text[:40])
+
     def test_markdown_pages(self):
         rows = self.read("claude-api", "### December 21, 2026\n* A [link](https://x.example/a)\n### Notes\nmore\n")["entries"]
         self.assertEqual([(r["title"], r["text"]) for r in rows], [("December 21, 2026", "* A link\n### Notes\nmore")])
