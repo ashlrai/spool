@@ -68,6 +68,10 @@ def macos(bundle, temp, config):
     run("ditto", "-c", "-k", "--keepParent", app, package)
     run("ditto", "-x", "-k", package, temp / "unpacked")
     contents = temp / "unpacked" / "Spool.app" / "Contents"
+    # A linker can sign both executables without sealing the app resources.
+    # Test the downloaded layout before running even the bundled engine.
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict", contents.parent)
+    run("/usr/bin/codesign", "--verify", "--strict", contents / "MacOS/spool")
     with (contents / "Info.plist").open("rb") as info:
         plist = plistlib.load(info)
     require(plist["CFBundleIdentifier"] == config["identifier"], "unexpected app identifier")

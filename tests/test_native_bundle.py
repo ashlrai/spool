@@ -172,6 +172,24 @@ class NativeTests(unittest.TestCase):
                 run.assert_called_with("7z", "x", "-y", f"-o{unpacked}", package)
                 self.assertEqual(inspect.call_count, 1)
 
+    def test_macos_verifies_extracted_resource_seal_before_smoke(self):
+        native = self.root / "bundle/macos/Spool.app"
+        native.mkdir(parents=True)
+        target = HOSTS[0][-1]
+        output = self.root / "checked"
+        with patch.object(bundle.install, "host", return_value=target), \
+                patch.object(bundle, "run") as run, patch.object(bundle.subprocess, "run") as smoke:
+            run.side_effect = [b"", b"", RuntimeError("unsealed resources")]
+            with self.assertRaisesRegex(RuntimeError, "unsealed resources"):
+                bundle.stage("app", self.root, output, target)
+            archive = run.call_args_list[0].args[-1]
+            unpacked = archive.parent / "unpacked"
+            self.assertEqual(run.call_args_list[1].args, ("ditto", "-x", "-k", archive, unpacked))
+            run.assert_called_with("/usr/bin/codesign", "--verify", "--deep", "--strict",
+                                   unpacked / "Spool.app")
+            smoke.assert_not_called()
+            self.assertFalse(output.exists())
+
     def test_stage_checks_all_three_binaries_before_running_bundled_smoke(self):
         version = self.version
         desktop, engine, cli = [self.root / name for name in ("spool-desktop", "spool", "cli")]

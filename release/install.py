@@ -314,9 +314,14 @@ def windows_signature(path, app, expected):
         "if ($env:SPOOL_VERIFY_APP -eq '1') {"
         "[Console]::WriteLine((Get-Item -LiteralPath $env:SPOOL_VERIFY_FILE).VersionInfo.ProductVersion)}"
     )
-    _, body = execute([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
-                      "signature_check_failed", extra={"SPOOL_VERIFY_FILE": str(path),
-                                                       "SPOOL_VERIFY_APP": "1" if app else "0"})
+    # A cold Authenticode check exceeded the generic 20s subprocess budget
+    # on Windows 11 ARM. Limit module discovery to the built-in cmdlets.
+    _, body = execute(
+        [powershell, "-NoProfile", "-NonInteractive", "-Command", script],
+        "signature_check_failed", timeout=90,
+        extra={"PSModulePath": str(powershell.parent / "Modules"),
+               "SPOOL_VERIFY_FILE": str(path), "SPOOL_VERIFY_APP": "1" if app else "0"},
+    )
     lines = body.decode("ascii").splitlines()
     require(lines and lines[0] in ("Valid", "NotSigned"), "invalid_os_signature")
     if app:

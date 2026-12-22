@@ -1005,6 +1005,15 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(updater.fingerprint(destination), original)
         self.assertEqual(self.app().run("status", None)["installed_sha256"], original)
 
+    def test_cold_windows_signature_check_remains_bounded(self):
+        with patch.object(updater, "execute", side_effect=updater.Stop("signature_check_failed")) as call:
+            with self.assertRaisesRegex(updater.Stop, "signature_check_failed"):
+                updater.windows_signature(self.home / "draft.exe", True, "1.0.0")
+        opts = call.call_args.kwargs
+        self.assertEqual(opts["timeout"], 90)
+        shell = call.call_args.args[0][0]
+        self.assertEqual(Path(opts["extra"]["PSModulePath"]), shell.parent / "Modules")
+
     def test_arm_windows_verifies_cli_signature_without_needing_a_version_resource(self):
         self.target = updater.WIN_ARM
         self.release("v1.0.0")
