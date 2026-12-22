@@ -904,6 +904,24 @@ fn access_pin_mismatch_names_the_pool_and_next_step() {
     assert!(error.contains("spool browser access"), "{error}");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn access_names_a_missing_pool() {
+    let f = Reader::new();
+    fs::remove_file(f.root.join("pool.json")).unwrap();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("No pool file at"), "{error}");
+    assert!(error.contains("pool.json"), "{error}");
+}
+
 #[test]
 fn grok_review_is_offline_and_pins_a_private_mapping_and_the_pool() {
     let r = Reader::new();
