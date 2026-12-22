@@ -139,6 +139,13 @@ class IssueTests(unittest.TestCase):
                 self.assertEqual(issue["body"].count("### "), 1)
                 self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
 
+    def test_an_unusual_line_break_in_an_issue_does_not_cut_its_row(self):
+        rows = [{"number": 2, "body": "a\u2028b\u2029c\x85d\ne"}, {"number": 3, "body": ""}]
+        told = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+        for out, expected in ((told, rows), ("", [])):
+            with self.subTest(out=out), patch.object(newcomer, "github", return_value=out):
+                self.assertEqual(newcomer.written("issues?"), expected)
+
     def test_threads_after_the_issue_in_use_are_not_read(self):
         rows = ((2, "<!-- newcomer {} -->"), (3, "A release failed."))
         calls = []
