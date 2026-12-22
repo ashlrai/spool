@@ -29,6 +29,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
 .danger{color:var(--bad)}
 .icon{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
 .mark{flex-shrink:0}
+@media(prefers-color-scheme:dark){.mark:is(.anthropic,.devin,.grok,.ollama,.openai,.qwen,.zai){filter:brightness(0) invert(1)}}
 .soft,.empty{color:var(--soft)}
 .small{font-size:13px}
 .empty{padding:64px 20px;text-align:center}

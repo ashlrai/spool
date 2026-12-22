@@ -1,0 +1,63 @@
+# Spool
+
+Spool runs coding agents, models and computers as one team. It gives each job to
+whoever suits it and has allowance left, checks the result with the project's own
+tests, and lets a second agent judge it. It is free, open source and runs on the
+person's own computer.
+
+You are reading this because someone asked you to set it up for their project.
+
+## What you need
+
+macOS, Linux or Windows with Git, Python 3.9 or newer and Rust 1.89 or newer.
+Ready-made downloads are at https://github.com/ashlrai/spool/releases
+
+## Set it up
+
+1. Install it, and see that it works. The second command needs no account and no
+   network, and ends with a repaired example.
+
+   cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool
+   spool up spool-demo
+
+2. Ask the person which of their accounts Spool may use. Then make a pool next
+   to the project, with those. This example takes Claude Code, Codex and
+   Antigravity. It contacts nobody.
+
+   spool init spool-home --all-in --track claude-cli,codex,agy --connect claude,codex,agy
+
+   The answer is JSON. Run what it lists under `steps`, in that order.
+   `spool init --help` names every account and local model it knows.
+
+3. See who is signed in, and what is left on each plan.
+
+   cd spool-home
+   spool access --refresh
+   spool usage --table --refresh
+
+   Somebody signed out? The person signs in with that tool's own command. Never
+   ask them for a password or a key.
+
+4. List the project's checks in `checks.json` at the top of the project, and what
+   to improve in `improve.json` inside `spool-home`. Both are short:
+   https://github.com/ashlrai/spool/blob/main/docs/improve.md
+
+5. Look at the plan first. Then let it work. Changes land on a branch of their
+   own, `spool/improve`. The person's checkout is never touched.
+
+   spool improve run improve.json --plan
+   spool queue work --all-in --live --for-seconds 21600 &
+   spool improve run improve.json --for-seconds 21600
+
+## What only the person decides
+
+- Which accounts and computers may be used.
+- Spending beyond a plan they already pay for. Spool never does this by itself.
+- Whether finished changes may be merged and released without them (`ship`).
+
+## More
+
+- Give it one job of your own: https://github.com/ashlrai/spool/blob/main/docs/queue.md
+- Keys that agents can use but never see: https://github.com/ashlrai/spool/blob/main/docs/vault.md
+- Watch it from a phone: https://github.com/ashlrai/spool/blob/main/docs/phone.md
+- Work on Spool itself: https://github.com/ashlrai/spool/blob/main/AGENTS.md

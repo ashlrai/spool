@@ -100,7 +100,12 @@
     {
       "id": "brands",
       "run": ["node", "--experimental-strip-types", "--test", "desktop/src/brands/catalog.test.mjs"],
-      "needs": ["desktop/src/brands/**", "desktop/src/Spools.tsx", "desktop/public/**", "brand/**"]
+      "needs": ["desktop/src/brands/**", "desktop/src/Spools.tsx", "desktop/public/**", "brand/**", "src/remote.rs", "src/remote/page/app.css"]
+    },
+    {
+      "id": "site",
+      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "brand"],
+      "needs": ["site/**", "brand/*.py", "desktop/public/brands/**", "README.md", "AGENTS.md", "docs/*.md"]
     },
     {
       "id": "markdown",
