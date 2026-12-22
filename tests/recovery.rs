@@ -518,6 +518,13 @@ fn a_rejected_recovery_window_is_named_on_the_command_line() {
         shared.contains("account b is not a subscription"),
         "{shared}"
     );
+    // A valid window requested twice is named too.
+    f.pool["resources"]["b"]["windows"] = json!([]);
+    f.prepare("window", 1);
+    let mut args = vec!["queue", "work", "--all-in", "--live"];
+    args.extend([flag, "week", flag, "week"]);
+    let twice = text(&args);
+    assert!(twice.contains("duplicate recovery window week"), "{twice}");
     assert_eq!(f.calls(), "");
 }
 

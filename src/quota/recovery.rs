@@ -159,7 +159,10 @@ impl Policy {
         let mut groups = Map::new();
         let mut scopes = Self::scopes(pool);
         for id in windows.iter().chain(rolling) {
-            ensure!(!groups.contains_key(id), "duplicate recovery window");
+            ensure!(
+                !groups.contains_key(id),
+                "duplicate recovery window {id}; list it once"
+            );
             let accounts = scopes.remove(id).with_context(|| {
                 let need = "recovery needs a collected window lasting more than 30 seconds";
                 let supported = Self::supported_windows(pool);
