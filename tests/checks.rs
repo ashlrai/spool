@@ -940,6 +940,24 @@ fn a_first_plan_names_a_broken_package_and_still_finds_the_rest() {
 }
 
 #[test]
+fn a_first_plan_leaves_out_what_watches_by_its_short_option() {
+    // For npm the same option names a workspace.
+    let package = json!({"scripts":{"test":"tsc -w","check":"npm run tsc -w web"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: npx mocha -w\n",
+        ),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && ids(&said) == ["npm-check"], "{said}");
+    for run in ["npm run test", "npx mocha -w"] {
+        assert_eq!(left(&said, run), "It never ends");
+    }
+}
+
+#[test]
 fn a_first_plan_keeps_no_build_of_a_check_that_opens_no_code() {
     // Each target may use Cargo, so each has a build.
     let repo = Repo::plain(&[

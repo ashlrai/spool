@@ -246,7 +246,9 @@ fn unfit(run: &str) -> Option<&'static str> {
     {
         return Some(CHANGES);
     }
-    has("watch --watch --watchAll").then_some("It never ends")
+    // With `run` it is npm that gets the `-w`, and there it names a workspace.
+    let watches = has("watch --watch --watchAll") || has("tsc mocha") && has("-w") && !has("run");
+    watches.then_some("It never ends")
 }
 
 /// It gets every file and half an hour, until more is known.
