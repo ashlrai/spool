@@ -1470,6 +1470,31 @@ fn an_issue_without_an_area_is_sorted_once_by_a_worker() {
 
 #[cfg(unix)]
 #[test]
+fn an_issue_edited_back_to_a_sorted_text_is_not_sorted_again() {
+    let mut asked = issue(12, "An empty list fails", &[]);
+    let f = with_issues(&[asked.clone()]);
+    f.program(json!({"issues":"agent ready","attempts":1}));
+    f.sorts("mean");
+    f.turns(3);
+    assert_eq!(f.requests("area").len(), 1);
+
+    asked["bodyText"] = json!("It should give one.");
+    asked["lastEditedAt"] = json!("2026-01-01T12:30:00Z");
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T13:00:00Z");
+    f.issues(&[asked.clone()]);
+    f.turns(3);
+    assert_eq!(f.requests("area").len(), 2);
+
+    asked["bodyText"] = json!("More about it.");
+    asked["lastEditedAt"] = json!("2026-01-01T14:00:00Z");
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T14:00:01Z");
+    f.issues(&[asked]);
+    f.turns(3);
+    assert_eq!(f.requests("area").len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_that_fits_nowhere_waits_for_an_area() {
     let f = with_issues(&[issue(12, "Paint the door", &[])]);
     f.sorts("none");
