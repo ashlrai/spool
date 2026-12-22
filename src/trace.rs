@@ -149,6 +149,11 @@ pub(crate) fn record(
             ) {
                 return;
             }
+            // What follows in a line that is too long is not a line of its own.
+            if line.len() as u64 == MAX_LINE && !line.ends_with(b"\n") {
+                let _ = from.skip_until(b'\n');
+                continue;
+            }
             let Some(step) = crate::transport::object::<Step>(&line) else {
                 continue;
             };
