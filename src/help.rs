@@ -6,7 +6,13 @@ use anyhow::Result;
 use clap::error::{ContextKind, ErrorKind};
 use clap::{Command, CommandFactory, FromArgMatches};
 use serde_json::{Value, json};
-use std::{env, ffi::OsString, io::IsTerminal, path::Path, process::ExitCode};
+use std::{
+    env,
+    ffi::OsString,
+    io::{IsTerminal, Write},
+    path::Path,
+    process::ExitCode,
+};
 
 /// What people want to do, and the commands for it. What is used most comes
 /// first. Clap has one heading for all commands.
@@ -194,11 +200,13 @@ pub fn parse() -> Result<Cli, ExitCode> {
         let _ = Command::new("spool").override_help(text).print_help();
     } else {
         let wrong = mistake(&err, &args);
-        if person {
-            eprint!("{}", show::wrap(&answer(&wrong)));
+        let text = if person {
+            show::wrap(&answer(&wrong))
         } else {
-            eprintln!("{wrong}");
-        }
+            format!("{wrong}\n")
+        };
+        // The exit code still counts when nobody reads this.
+        let _ = std::io::stderr().write_all(text.as_bytes());
     }
     Err((err.exit_code() as u8).into())
 }
