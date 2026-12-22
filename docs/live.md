@@ -4,8 +4,7 @@
 each agent did in the last hour, and how it ended.
 
 - At the top, each open call has a card with a timer. **Steer** opens the job, where you
-  can send it a [note](queue.md#steer-a-job-with-a-note). Home shows the same cards for
-  calls that began in the last 15 minutes.
+  can send it a [note](queue.md#steer-a-job-with-a-note). Home shows the same cards.
 - **The timeline** has a row for each agent and reaches back up to a day. A solid bar
   passed its check, a hatched one failed it, a pale one ended without a change. A line
   between two bars means that another agent took over.
@@ -40,8 +39,8 @@ What it adds up to is under [Where the time goes](analytics.md#see-where-the-tim
 spool activity --minutes 60
 ```
 
-This lists the calls that began in that time and are still open, and the last 20 that
-ended. `--minutes 10080` reaches back a week.
+This lists every call that is still open, and the last 20 that ended in that time.
+`--minutes 10080` reaches back a week.
 
 | Outcome | What happened |
 | --- | --- |
