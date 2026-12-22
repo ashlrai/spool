@@ -62,8 +62,12 @@ impl Lab {
         fs::write(self.path(name), body).unwrap()
     }
     fn cmd(&self, args: &[&str], body: Option<&str>, code: i32) -> Value {
+        // A test may put its own tools in bin, ahead of the installed ones.
+        let path = std::env::var_os("PATH").unwrap();
+        let dirs = std::iter::once(self.path("bin")).chain(std::env::split_paths(&path));
         let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(self.temp.path())
+            .env("PATH", std::env::join_paths(dirs).unwrap())
             .arg("--pool")
             .arg("pool.json")
             .args(args)
@@ -340,6 +344,45 @@ fn changed_inputs_refuse_the_request_and_a_first_answer() {
     t.write("slot.txt", "CASE_CORRECT\n");
     assert_eq!(receipt, t.proposal(SUBMIT, Some(&body), 0));
     t.write("slot.txt", "CASE_ORIGINAL\n");
+    t.clean();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_verify_or_patch_never_starts_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Lab::new();
+    // Count each git process, then hand over to the installed git.
+    fs::create_dir(t.path("bin")).unwrap();
+    t.write(
+        "bin/git",
+        r#"#!/bin/sh
+echo run >> "$0.log"
+PATH="${PATH#*:}"
+exec git "$@"
+"#,
+    );
+    fs::set_permissions(t.path("bin/git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let runs = || {
+        fs::read_to_string(t.path("bin/git.log"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let review = t.stage("CASE_CORRECT\n");
+    let pin = review["review_sha256"].as_str().unwrap();
+    let reviewed = runs();
+    assert!(reviewed > 0);
+    t.with_pin("patch", pin, 2);
+    assert_eq!(runs(), reviewed);
+    assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+    let verified = runs();
+    assert!(verified > reviewed);
+    for _ in 0..3 {
+        t.with_pin("verify", pin, 2);
+    }
+    assert_eq!(runs(), verified);
+    assert_eq!(t.with_pin("patch", pin, 0)["patch"], review["patch"]);
     t.clean();
 }
 
