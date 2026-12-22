@@ -104,7 +104,9 @@ impl Options {
                 .canonicalize()
                 .with_context(|| format!("invalid repair pin {name:?}"))?;
             ensure!(
-                !files.iter().any(|p| root.join(p) == file),
+                !files
+                    .iter()
+                    .any(|p| root.join(p).canonicalize().is_ok_and(|p| p == file)),
                 "keep checker pins separate from worker files: {name:?}"
             );
             let path = file.to_str().context("expected a UTF-8 checker path")?;
