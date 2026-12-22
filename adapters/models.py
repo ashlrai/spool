@@ -320,7 +320,7 @@ def candidates(source, text):
                 break
             continue
         if source == "codex":
-            if line.startswith("## "):
+            if re.match(r"#{1,2} ", line):
                 in_models = line.strip() == "## Featured models"
             if not in_models:
                 continue

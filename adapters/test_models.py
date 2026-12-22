@@ -531,6 +531,13 @@ else:
             with self.assertRaises(ValueError):
                 models.inventory([(name, [])])
 
+    def test_codex_featured_section_ends_at_any_heading_of_its_level_or_above(self):
+        page, expected = PAGES["codex"]
+        for heading in ("# Older models", "## Older models"):
+            with self.subTest(heading=heading):
+                body = page.replace("## Older models", heading)
+                self.assertEqual(models.candidates("codex", body), expected)
+
     def test_grok_pricing_section_ends_at_any_heading_of_its_level_or_above(self):
         page, expected = PAGES["grok"]
         for heading in ("# Other", "## Other", "### Other"):
