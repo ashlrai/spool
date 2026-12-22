@@ -353,7 +353,7 @@ func grantRows<Element: Equatable>(
             } else {
                 for name in [title,description] where !name.isEmpty {
                     try check(name.utf8.count <= 1024 && !matches(name.lowercased(),
-                        #"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) more)\b|^(?:next|previous|prev)$"#))
+                        #"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev)$"#))
                 }
             }
             if control { continue }

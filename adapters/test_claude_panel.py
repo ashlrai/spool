@@ -447,7 +447,7 @@ precondition(grantField(kCFBooleanTrue,kAXElementBusyAttribute) == "busy")
 precondition(grantField(kCFBooleanFalse,kAXElementBusyAttribute) == nil)
 for extra in [table,button,Node("AXButton",[],"Next page"),Node("AXLink",[],"Show more"),
               Node("AXLandmarkNavigation",[],"Pagination"),Node("AXPopUpButton",[],"Filters"),
-              Node("AXDialog")] {
+              Node("AXButton",[],"Show 5 more"),Node("AXDialog")] {
     main.items.append(extra)
     precondition(capture() == nil)
     main.items.removeLast()
