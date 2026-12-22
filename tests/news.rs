@@ -316,6 +316,9 @@ mod transport {
         pub success: bool,
         pub code: Option<i32>,
     }
+    thread_local! {
+        pub static BROKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     /// A newer release is staged, and an install always succeeds.
     pub fn invoke(
         argv: &[String],
@@ -325,6 +328,7 @@ mod transport {
         _: usize,
         _: &[String],
     ) -> anyhow::Result<Output> {
+        anyhow::ensure!(!BROKEN.get(), "python3 did not start");
         let status = match argv[4].as_str() {
             "install" => "installed",
             _ => "ready",
@@ -409,6 +413,24 @@ fn nobody_stops_working_for_a_pair_that_cannot_match() {
         Ok(tempfile::tempfile()?)
     });
     assert_eq!(rests, 1);
+}
+
+#[test]
+fn an_updater_that_cannot_run_says_why_and_what_to_do_next() {
+    transport::BROKEN.set(true);
+    let status = self_update::inspect(false);
+    let pass = self_update::maintain(true, false, false, || anyhow::bail!("nothing to replace"));
+    transport::BROKEN.set(false);
+    for report in [status, pass] {
+        for kind in ["cli", "desktop"] {
+            let half = &report[kind];
+            assert_eq!(half["reason"], "installer_unavailable", "{report}");
+            assert_eq!(half["detail"], "python3 did not start", "{report}");
+            let next = half["next"].as_str().unwrap();
+            let command = format!("spool upkeep self status --kind {kind}");
+            assert!(next.contains(&command), "{report}");
+        }
+    }
 }
 
 #[test]
