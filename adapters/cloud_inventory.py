@@ -48,8 +48,11 @@ def executable(name):
     file = name + (".exe" if WINDOWS else "")
     for parent in SEARCH:
         candidate = parent / file
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate
+        except OSError:
+            continue  # An unreadable PATH folder must not hide later ones.
     return None
 
 
