@@ -1955,6 +1955,60 @@ fn a_note_repeated_after_another_note_is_not_written_twice() {
 }
 
 #[test]
+#[cfg(unix)]
+fn the_notes_of_a_finished_job_are_read_once() {
+    let q = Queue::new();
+    q.add("memo", &["a"], 0);
+    q.note("memo", "PRIVATE_NOTE", 0);
+    q.json(&["work"]);
+    q.status("memo", "verified", 1);
+    let path = q.root().join(".spool/queue/jobs/memo/notes.json");
+    let (out, count) = count_reads(&path, &mut q.command(&["notes", "memo"]));
+    assert!(out.status.success(), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["open"], false);
+    assert_eq!(report["notes"][0]["state"], "sent");
+    assert_eq!(count, 1);
+}
+
+/// Run a command and count how often it opens a file. Each reader gets a pipe
+/// of its own. The next one is in place before the reader sees the end.
+#[cfg(unix)]
+fn count_reads(path: &Path, command: &mut Command) -> (std::process::Output, usize) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let text = fs::read(path).unwrap();
+    let next = path.with_extension("pipe");
+    let renew = || {
+        let made = Command::new("mkfifo").arg(&next).status().unwrap();
+        assert!(made.success());
+        fs::rename(&next, path).unwrap();
+    };
+    renew();
+    let done = AtomicBool::new(false);
+    let (out, count) = thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            let mut count = 0;
+            loop {
+                // This waits for a reader.
+                let mut pipe = fs::File::options().write(true).open(path).unwrap();
+                if done.load(Ordering::SeqCst) {
+                    return count;
+                }
+                count += 1;
+                renew();
+                let _ = pipe.write_all(&text);
+            }
+        });
+        let out = command.output();
+        done.store(true, Ordering::SeqCst);
+        // One last reader lets the server go.
+        fs::read(path).unwrap();
+        (out, server.join().unwrap())
+    });
+    (out.unwrap(), count)
+}
+
+#[test]
 fn a_note_sent_during_a_call_reaches_the_next_agent_and_never_becomes_evidence() {
     // The same job without a note is the control: it does count as evidence.
     let plain = Queue::new();
