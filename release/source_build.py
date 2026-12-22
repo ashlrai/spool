@@ -4,7 +4,7 @@ Rust embeds this module before install.py. No build or file access on import.
 """
 
 import base64
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 from contextvars import ContextVar
 import gzip
 import hashlib
@@ -283,18 +283,15 @@ class SourceBuild:
             try:
                 if not home.is_absolute() or ".." in home.parts:
                     raise OSError()
-                parent = directory(None, home.anchor)
-                for part in home.parts[1:]:
+                parent = None
+                for part in home.parts:
                     parent = directory(parent, part)
-                base = home
-                for part in ("", "Library", "Application Support", "Spool", "build-cache", "v1"):
+                base = home / "Library/Application Support/Spool/build-cache/v1"
+                for part in ("", *base.relative_to(home).parts):
                     if part:
-                        try:
+                        with suppress(FileExistsError):
                             os.mkdir(part, 0o700, dir_fd=parent)
-                        except FileExistsError:
-                            pass
                         parent = directory(parent, part)
-                        base /= part
                     info = os.fstat(parent)
                     mask = 0o077 if part in {"build-cache", "v1"} else 0o022
                     if info.st_uid != os.geteuid() or info.st_mode & mask:
