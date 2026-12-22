@@ -372,6 +372,19 @@ fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
 }
 
 #[test]
+fn a_request_that_stalls_halfway_is_told_so() {
+    let factory = Factory::new(&[]);
+    // The signal is lost after the first byte of the body.
+    let (status, said) = factory.raw(&format!(
+        "POST /api/note HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\
+         Content-Type: application/json\r\nContent-Length: 12\r\n\r\n{{",
+        factory.port
+    ));
+    assert_eq!(status, 408, "{said}");
+    assert!(said.contains("took too long"), "{said}");
+}
+
+#[test]
 fn a_phone_sees_every_plan_and_computer_and_why_a_reading_is_missing() {
     let factory = Factory::new(&[]);
     let token = factory.join();

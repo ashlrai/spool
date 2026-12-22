@@ -1,7 +1,7 @@
 //! The smallest HTTP server that can carry the phone page. One request per
 //! connection, fixed limits, and anything unusual is refused, not interpreted.
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::TcpStream,
     time::{Duration, Instant},
 };
@@ -45,6 +45,10 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, Option<u16>> {
         }
         stream.set_read_timeout(Some(left)).map_err(|_| None)?;
         match stream.read(&mut chunk) {
+            // The read waits for all the time left, so this is the deadline.
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                Err(Some(408))
+            }
             Ok(0) | Err(_) => Err(None),
             Ok(n) => {
                 raw.extend_from_slice(&chunk[..n]);
@@ -155,6 +159,7 @@ pub fn write(stream: &mut TcpStream, reply: &Reply) {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
         409 => "Conflict",
         503 => "Service Unavailable",
         _ => "Refused",
