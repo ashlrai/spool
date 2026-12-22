@@ -953,7 +953,9 @@ pub(crate) fn run_all(
             None => room.alone(check, &check.files)?,
         };
         let mut wide = check.all.is_none();
-        if let (false, Some(all)) = (passed, &check.all) {
+        // With no other file to add, it would only repeat the same run.
+        let more = check.all.as_ref().filter(|all| **all != check.files);
+        if let (false, Some(all)) = (passed, more) {
             passed = room.alone(check, all)?;
             key = room.key(check.group, &check.run, all)?;
             wide = passed;

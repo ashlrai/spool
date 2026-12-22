@@ -262,6 +262,24 @@ fn generated_kit_is_offline_and_shares_claude_limits() {
 }
 
 #[test]
+fn selected_workers_poll_only_their_own_inventories() {
+    let mut f = Setup::new();
+    let mut source = f.1["model_sources"]["lab"].clone();
+    source["command"][5] = json!("OTHER");
+    f.1["model_sources"]["other"] = source;
+    let mut spare = f.1["resources"]["worker"].clone();
+    spare["follow"]["source"] = json!("other");
+    f.1["resources"]["spare"] = spare;
+    f.1["actions"]["spare"] = json!({"writer":"spare"});
+    f.run("models --refresh");
+    assert_eq!(f.events().matches("inventory").count(), 2);
+    let r = f.run("models --refresh --qualify --live --resource worker");
+    assert_eq!(f.events().matches("inventory").count(), 3);
+    assert_eq!(r["checks"]["worker"]["status"], "verified", "{r}");
+    assert_eq!(r["tracks"]["spare"]["candidate"], "example-1");
+}
+
+#[test]
 fn tracked_worker_rejects_model_flag_as_program() {
     let mut f = Setup::new();
     f.1["resources"]["worker"]["command"] = json!(["--model", "legacy"]);

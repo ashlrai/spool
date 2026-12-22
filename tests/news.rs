@@ -364,6 +364,31 @@ fn two_entries_on_the_same_day_both_stay_readable() {
 
 #[cfg(unix)]
 #[test]
+fn an_entry_still_on_a_long_page_is_never_read_twice() {
+    let f = Factory::new();
+    f.answer(json!([]));
+    let read = || f.json(&["news", "read", "--resource", "solo", "--live"]);
+    let names: Vec<_> = (0..65).map(|n| format!("v{n}")).collect();
+    let rows: Vec<_> = names.iter().map(|n| (n.as_str(), n.as_str())).collect();
+    serve_changelog(f.root(), &changelog(&rows[..1]));
+    check_news(&f);
+    assert_eq!(read()["status"], "read");
+    // The first entry was found long before the others.
+    let mut news = saved_news(&f);
+    news["entries"]["v0"]["found_at"] = json!(1);
+    fs::write(f.root().join(".spool/news.json"), news.to_string()).unwrap();
+    serve_changelog(f.root(), &changelog(&rows));
+    check_news(&f);
+    while read()["status"] == "read" {}
+    let calls = f.asked().len();
+    // The same page again has nothing to read, so no worker is called.
+    check_news(&f);
+    assert_eq!(read()["status"], "nothing_new");
+    assert_eq!(f.asked().len(), calls);
+}
+
+#[cfg(unix)]
+#[test]
 fn reverting_an_edit_does_not_make_a_read_entry_unread() {
     let f = Factory::new();
     let path = f.root().join(".spool/news.json");

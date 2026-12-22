@@ -216,6 +216,22 @@ print(json.dumps(packet))
             self.assertTrue(failed["result"]["isError"])
             self.assertNotIn("structuredContent", failed["result"])
 
+    def test_each_submission_scans_its_edits_once(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", proposal="repair", expect_pool=SCOPE, contribute=True,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        fields = dict(request_sha256=SCOPE, edits={"src/a": "new"})
+        receipt = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE,
+                       submission_sha256="b" * 64, status="submitted", replayed=False)
+        with patch.object(subprocess, "Popen") as run, patch.object(m, "source_map", wraps=m.source_map) as scan:
+            child = run.return_value
+            child.stdout.read.return_value = m.encode(receipt)
+            child.wait.return_value = child.poll.return_value = 0
+            replies = self.exchange(*(proposal(i, "submit", **fields) for i in range(3)))
+        self.assertEqual([p["result"]["isError"] for p in replies], [False] * 3)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(scan.call_count, 3)
+        child.stdin.write.assert_called_with(m.encode(dict(version=1, **fields)))
+
     def test_embedded_python_fits_a_windows_command_line(self):
         # Include quoting overhead and leave room for canonical executable and pool paths.
         script = Path(m.__file__).read_text(encoding="utf-8")
@@ -262,7 +278,7 @@ print(json.dumps(packet))
         self.native.call.assert_not_called()
 
     def test_cancellation_does_not_send_any_late_reply(self):
-        def await_cancelled(name, fields, cancelled):
+        def await_cancelled(name, fields, cancelled, checked=None):
             if not cancelled.wait(timeout=1):
                 raise ValueError()
             return {"private": "PRIVATE"}

@@ -354,6 +354,25 @@ class Fixture(unittest.TestCase):
             self.assertNotIn("PRIVATE", str(status))
             self.assertFalse(Path(self.args.out).exists())
 
+    def test_attempted_plan_is_not_rebuilt_by_later_probes(self):
+        args = SimpleNamespace(**dict(vars(self.args), probe=True, live=True, isolated_environment=True))
+        _, _, meter_key = hosted.meter(args, self.config)
+        planned = (dict(meter_sha256=meter_key), self.key, None, None, None)
+        root = hosted.location(args.pool)
+        root.mkdir(mode=0o700)
+        with patch.object(sys, "argv", self.cmd[3:] + ["--probe"]), patch.object(hosted, "authorize"), \
+                patch.object(hosted, "plan", return_value=planned) as build:
+            self.assertEqual(hosted.worker(args, self.root)["state"], "available")
+            self.assertEqual(build.call_count, 1)
+            for suffix in (".intent.json", ".verified.json"):
+                receipt = root / (self.key + suffix)
+                hosted.once(receipt, {})
+                for _ in range(3):
+                    with self.assertRaisesRegex(hosted.Stop, "already_attempted"):
+                        hosted.worker(args, self.root)
+                receipt.unlink()
+            self.assertEqual(build.call_count, 1)
+
     def test_dedicated_pool_copies_all_shared_windows_and_no_unrelated_routes(self):
         cfg = pool(["PRIVATE"])
         cfg["windows"]["weekly"] = dict(cfg["windows"][WINDOW], limit=800)

@@ -450,7 +450,10 @@ fn demo(selected: Option<String>) -> Result<Packet> {
                 .0
         }
     };
-    let tmp = tempfile::tempdir()?;
+    // Errors from tempfile can include private workspace paths.
+    let tmp = tempfile::tempdir()
+        .ok()
+        .context("could not create a temporary directory for the demo")?;
     let root = tmp.path().canonicalize()?.join("challenge");
     let task = prepare(c, &root, Vec::new(), 1, Path::new(""))?;
     let state = root.join(".spool");

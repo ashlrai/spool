@@ -222,6 +222,28 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.calls.read_text().count("inspect"), 2)
         self.assertEqual(self.calls.read_text().count("add"), 1)
 
+    def test_process_limit_is_retried(self):
+        real = subprocess.run
+        # Fail the first inspect, then the first add.
+        blocked = iter([True, False, True, False, False])
+
+        def run(*args, **kwargs):
+            if next(blocked):
+                raise BlockingIOError()
+            return real(*args, **kwargs)
+
+        ticks = iter(range(3))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["inspect_failed", "add_failed", "queued"],
+        )
+
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
         self.source.symlink_to(self.guard)

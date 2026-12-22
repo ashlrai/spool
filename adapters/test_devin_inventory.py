@@ -537,6 +537,30 @@ class DevinCommandTests(unittest.TestCase):
                 ],
             )
 
+    def test_ineligible_plan_never_fetches_the_model_catalog(self):
+        status = [["--help"], ["auth", "status", "--process-model", "in-process"]]
+        for self.account in (
+            "Logged in\nPlan: Free",
+            "Logged in\nPlan: Enterprise",
+            "Signed out\nPlan: Max",
+        ):
+            for uid, preview in ((HIGH, None), ("glm-5.3", "glm-5.3")):
+                self.args.clear()
+                with self.assertRaises(ValueError):
+                    devin.permit(uid, preview=preview)
+                self.assertEqual(self.args, status)
+            self.args.clear()
+            with (
+                patch.object(sys, "argv", [devin.__file__, "--channels"]),
+                self.assertRaises(SystemExit),
+            ):
+                runpy.run_path(devin.__file__, run_name="__main__")
+            self.assertEqual(self.args, status)
+            self.args.clear()
+            report, _ = devin.inventory()
+            self.assertTrue(report["families"])
+            self.assertEqual(len(self.args), 3)
+
     def test_worker_checks_the_model_and_tier_again_before_every_dispatch(self):
         args = self.included_args()
         self.assertEqual(args.devin_workspace, self.workspace)
