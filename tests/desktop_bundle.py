@@ -83,6 +83,19 @@ def macos(bundle, temp, config):
     return package, contents / "MacOS"
 
 
+def signature(app, *commands):
+    """Say how a Mac build is signed. One build never mixes the two kinds."""
+    # The installer runs Apple's tools from a folder of its own, so no path can be relative.
+    kinds = {install.mac_signature(app, "--deep")}
+    kinds.update(install.mac_signature(path.absolute()) for path in commands if path)
+    require(len(kinds) == 1, "the app, its engine and the standalone CLI are signed differently")
+    if kinds == {"local"}:
+        return "Signed locally. macOS can block a downloaded copy."
+    # Without Apple's ticket inside, a Mac that is offline could still block it.
+    run("/usr/bin/xcrun", "stapler", "validate", app)
+    return "Signed with a Developer ID and notarized by Apple."
+
+
 def debian(bundle, temp, config, target=None):
     expected = install.DEB_ARCH[native_target("deb", target)]
     package = single((bundle / "deb").glob("*.deb"), "Debian package")
@@ -141,7 +154,9 @@ def stage(kind, release, output, target=None, standalone=None):
     if standalone is not None:
         check_executable(standalone, target)
     with tempfile.TemporaryDirectory(prefix="spool package ") as tmp:
-        package, _, engine, config = unpack(kind, release, Path(tmp), target)
+        package, desktop, engine, config = unpack(kind, release, Path(tmp), target)
+        if kind == "app":
+            print(signature(desktop.parents[2], engine, standalone))
         # Use the extracted sibling directly. A previously installed CLI on
         # the runner's PATH must never be able to make a broken package pass.
         version = run(engine, "--version").decode("utf-8").strip()

@@ -526,6 +526,7 @@ impl Scanner<'_> {
         if hash(&(&s.mission, &s.files, &engine.verifier))? != s.identity.input_sha256 {
             return Ok(Detection::Interrupted("unstable"));
         }
+        crate::sandbox::prove(self.pool)?;
         let (clean, ids) = engine.assess(&s.files)?;
         if clean {
             return Ok(Detection::Clean);

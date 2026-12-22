@@ -12,6 +12,7 @@ mod engine;
 mod feedback;
 mod fleet;
 mod health;
+mod help;
 mod init;
 mod integrations;
 mod lab;
@@ -34,6 +35,7 @@ mod queue;
 mod quota;
 mod remote;
 mod report;
+mod sandbox;
 mod show;
 mod spec;
 mod storage;
@@ -58,18 +60,18 @@ use store::*;
 #[command(
     name = "spool",
     version,
-    about = "Coordinate engineering workers and learn from verified changes"
+    about = "Turns the coding agents, models and computers you have into one team"
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
-    /// Operator-owned pool. State lives in .spool beside this file.
+    command: Option<Command>,
+    /// Pool file of the factory to use.
     #[arg(long, global = true, default_value = "pool.json")]
     pool: PathBuf,
-    /// Let computers sleep while agents work. Spool keeps them awake by default.
+    /// Let computers sleep while agents work.
     #[arg(long, global = true)]
     allow_sleep: bool,
-    /// Print JSON in a terminal too. Everywhere else it is always JSON.
+    /// Print JSON in a terminal too. A pipe always gets it.
     #[arg(long, global = true)]
     json: bool,
 }
@@ -102,55 +104,55 @@ struct Permissions {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Inspect CPU, memory and swap pressure across approved machines.
+    /// See how busy each computer is.
     Compute(compute::Options),
-    /// Preview or reclaim expired Spool caches on approved machines.
+    /// See and clean up old caches of Spool on each computer.
     Storage(storage::Options),
-    /// Check which machines already have a signed-in CLI without transferring logins.
+    /// See on which computers your agents are signed in.
     Access(access::Options),
-    /// Inspect or install the bundled worker on one configured SSH peer.
+    /// Check or set up the worker on a computer you reach by SSH.
     Peer(peer::Options),
-    /// Map provider workers, connectors, plugins, MCP servers, APIs and SDKs.
+    /// See the connectors, plugins, tools and APIs your agents have.
     Integrations(integrations::Options),
-    /// Coordinate a private roster, versioned project context and local handoffs.
+    /// Share messages and context between agents.
     Team(team::Options),
-    /// Serve a private team member over MCP stdio or print a client configuration.
+    /// Connect an MCP client to the team of this factory.
     Mcp(mcp::Options),
-    /// Follow agent events, link hosted computers and track external delivery.
+    /// Follow agent events and track messages sent elsewhere.
     Bus(team::bus::Options),
-    /// Trace the relationships between agents, accounts, machines, models and tools.
+    /// See how agents, accounts, computers and models fit together.
     Topology(topology::Options),
-    /// Inspect shared plans, account meters, provider models and access paths.
+    /// See the plans, meters and models of each provider.
     Providers(providers::Options),
-    /// Inspect observed offers and watch eligible free Claude resets.
+    /// See offers, and watch for a free Claude reset.
     Offers(offers::Options),
-    /// Inspect installed software and manage verified idle updates.
+    /// Update Spool and your agents while nothing runs.
     Upkeep {
         #[command(subcommand)]
         command: upkeep::Action,
     },
-    /// Follow the changelogs of the tools you use and act on what matters.
+    /// Follow the changelogs of your tools and act on what matters.
     News {
         #[command(subcommand)]
         action: news::Action,
     },
-    /// Run only the checks a change needs, side by side, and never one twice.
+    /// Run only the checks and tests a change needs, and none twice.
     Check(checks::Options),
-    /// Keep improving a project: propose, judge, test and commit to a branch of its own.
+    /// Keep improving a project on a branch of its own.
     Improve {
         #[command(subcommand)]
         action: queue::improve::Action,
     },
     /// Check that a change brings a test that fails without it.
     Prove(prove::Options),
-    /// Summarize verified outcomes, usage and latency by worker and model.
+    /// Compare workers and models by results, usage and speed.
     Analytics(analytics::Options),
-    /// Watch and steer this factory from a paired phone.
+    /// Watch and steer this factory from your phone.
     Remote {
         #[command(subcommand)]
         action: remote::Action,
     },
-    /// Keep keys that agents can use but never see.
+    /// Keep keys and other secrets that agents can use but never see.
     Vault {
         #[command(subcommand)]
         action: vault::Action,
@@ -160,30 +162,30 @@ enum Command {
         #[command(subcommand)]
         action: accounts::Action,
     },
-    /// Run a program as the right account for this repository, and no other.
+    /// Run a program as the right account for this repository.
     As(accounts::As),
-    /// Show what every agent is doing and how its recent calls ended.
+    /// See what every agent is doing and how its recent calls ended.
     Activity(activity::Options),
-    /// Inspect provider catalogs and qualify new models with an isolated repair.
+    /// See new models and try them before they get work.
     Models(models::Options),
-    /// Solve a public regression challenge or replay a contribution offline.
+    /// Solve a public challenge, or check an answer offline.
     Community {
         #[command(subcommand)]
         command: community::Command,
     },
-    /// Emit a JSON Schema for agents and editors.
+    /// Print the JSON Schema of a pool, a mission or another file.
     Schema {
         #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser","improvement","checks"])]
         kind: String,
     },
-    /// Prepare or connect an optional Chrome dashboard reader.
+    /// Read usage from a provider's page in Chrome.
     Browser {
         #[command(subcommand)]
         command: browser::Command,
     },
-    /// Generate a starter pool, provider adapter and first mission.
+    /// Make a factory with the agents and models you have.
     Init(init::Options),
-    /// Compare routes and run a follow-up repair. Offline unless --model is set.
+    /// Start here: a small example that works offline.
     Up {
         #[arg(default_value = "spool-demo")]
         dir: PathBuf,
@@ -197,22 +199,23 @@ enum Command {
         #[arg(long)]
         live: bool,
     },
-    /// Show configured capacity and outstanding reservations without contacting workers.
+    /// See workers and their limits, or switch one off and on.
     Pool {
         /// Give this worker no new calls. One that already runs finishes. Repeat for more.
-        #[arg(long, value_name = "WORKER")]
+        #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         off: Vec<String>,
         /// Give this worker calls again. Repeat for more.
-        #[arg(long, value_name = "WORKER")]
+        #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         on: Vec<String>,
     },
-    /// Inspect resource configuration and limits. --live runs read-only worker probes.
+    /// See which workers can take work now, and why others cannot.
     Doctor {
         #[command(flatten)]
         permissions: Permissions,
     },
-    /// Resolve a route without dispatching. --planner runs the configured planner.
+    /// See which worker would get a mission, without starting it.
     Plan {
+        /// Mission file.
         mission: PathBuf,
         /// Compare recent verified durations and, with --all-in, forecast writer handoffs.
         #[arg(long, conflicts_with_all = ["action", "policy", "planner"])]
@@ -222,14 +225,14 @@ enum Command {
         #[command(flatten)]
         permissions: Permissions,
     },
-    /// Schedule independent repairs against one shared ledger.
+    /// Run several missions from one file, side by side.
     Batch(batch::Options),
-    /// Submit immutable engineering jobs and run a persistent local work queue.
+    /// Add jobs, have them done and see how each one ended.
     Queue {
         #[command(subcommand)]
         command: queue::Command,
     },
-    /// Show usage windows and the next reset without starting work.
+    /// See how much of each plan is left and when it resets.
     Usage {
         /// Show provider percentages, local reservations and time to reset.
         #[arg(long)]
@@ -244,16 +247,16 @@ enum Command {
         #[arg(long)]
         refresh: bool,
         /// Poll only these collectors, retaining other readings. Repeat per source.
-        #[arg(long, requires = "refresh", value_name = "NAME")]
+        #[arg(long, requires = "refresh", value_name = "NAME", value_delimiter = ',')]
         collector: Vec<String>,
         /// Confirm one return per subscription period across two fresh polls. Repeat per window.
-        #[arg(long, requires = "refresh", value_name = "ID")]
+        #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
         recover_window: Vec<String>,
         /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
-        #[arg(long, requires = "refresh", value_name = "ID")]
+        #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
         rolling_return: Vec<String>,
     },
-    /// Accept a fresh normalized usage snapshot on stdin.
+    /// Take a usage reading as JSON on stdin.
     Observe {
         /// Reject the input if the pool changed since a collector was provisioned.
         #[arg(long)]
@@ -265,12 +268,14 @@ enum Command {
         #[arg(long, requires = "pool_sha256", conflicts_with = "unavailable")]
         withdraw_on_conflict: bool,
     },
-    /// Execute a trusted mission in fresh directories.
+    /// Run one mission you trust, in a folder of its own.
     Run {
         /// Poll the pool’s read-only usage collectors before selecting a route.
         #[arg(long)]
         refresh: bool,
+        /// Mission file. Its checks run on this computer, so trust it first.
         mission: PathBuf,
+        /// Name for this run.
         #[arg(long)]
         id: String,
         #[command(flatten)]
@@ -278,25 +283,29 @@ enum Command {
         #[command(flatten)]
         permissions: Permissions,
     },
-    /// Continue an interrupted run only at a confirmed checkpoint.
+    /// Continue an interrupted run from a confirmed checkpoint.
     Resume {
+        /// Mission file of the run.
         mission: PathBuf,
+        /// Name of the run.
         #[arg(long)]
         id: String,
         #[command(flatten)]
         permissions: Permissions,
     },
-    /// Print a verified Git patch against the original mission inputs.
+    /// Print what a run changed as a Git diff.
     Patch {
+        /// Mission file of the run.
         mission: PathBuf,
+        /// Name of the run.
         #[arg(long)]
         id: String,
     },
-    /// Inspect pool capacity and queue activity, or read one run's outcome.
+    /// List workers, jobs and what is left of each plan.
     Status(overview::Options),
-    /// Ask a preferred worker about this fleet using a private JSON request on stdin.
+    /// Ask a worker you choose about this factory. Reads JSON on stdin.
     Lead(lead::Options),
-    /// Names that come out right when you dictate, and what is heard instead.
+    /// Teach Spool names, so they come out right when you dictate.
     Words {
         #[command(subcommand)]
         action: Option<words::Action>,
@@ -307,15 +316,17 @@ enum Command {
     CheckReading,
     #[command(hide = true)]
     CheckVerdict,
-    /// Print metadata-only JSONL for one run, or sum up where recent work spent its time.
+    /// Read the log of one run, or see where recent time was spent.
     Trace(trace::Options),
-    /// Abandon an uncertain run after independently confirming all workers stopped.
+    /// Give up an unclear run after its workers have stopped.
     Settle {
+        /// Name of the run.
         id: String,
+        /// You checked that every worker of this run has stopped.
         #[arg(long, required = true)]
         workers_stopped: bool,
     },
-    /// Carry the winning policy through successive experiments and use it on new work.
+    /// Repeat experiments and use the winner on new work.
     Cycle {
         spec: PathBuf,
         #[arg(long)]
@@ -325,7 +336,7 @@ enum Command {
         #[command(flatten)]
         permissions: Permissions,
     },
-    /// Fit and compare policies using paired tasks, writing a new result directory.
+    /// Compare ways to choose workers on the same tasks.
     Experiment {
         spec: PathBuf,
         #[arg(long)]
@@ -339,7 +350,9 @@ enum Command {
 
 fn app(cli: Cli) -> Result<Value> {
     awake::allow_sleep(cli.allow_sleep);
-    let cmd = cli.command;
+    let Some(cmd) = cli.command else {
+        return help::hello(&cli.pool);
+    };
     if let Command::Community { command } = cmd {
         return community::run(command, &cli.pool);
     }
@@ -803,32 +816,37 @@ fn main() -> std::process::ExitCode {
 }
 
 fn serve() -> std::process::ExitCode {
-    let mut cli = Cli::parse();
-    let bus = matches!(cli.command, Command::Bus(_));
-    let queue = matches!(cli.command, Command::Queue { .. });
+    let mut cli = match help::parse() {
+        Ok(cli) => cli,
+        Err(code) => return code,
+    };
+    let bus = matches!(cli.command, Some(Command::Bus(_)));
+    let queue = matches!(cli.command, Some(Command::Queue { .. }));
     // A paused improvement pass finished on purpose. It is not a failed job.
-    let improve = matches!(cli.command, Command::Improve { .. });
+    let improve = matches!(cli.command, Some(Command::Improve { .. }));
     let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
     let text: Option<fn(&Value) -> String> = match &mut cli.command {
         // These two can be asked for in a pipe too.
-        Command::Usage { table, .. } => {
+        Some(Command::Usage { table, .. }) => {
             *table |= person;
             table.then_some(report::table)
         }
-        Command::Status(options) => {
+        Some(Command::Status(options)) => {
             options.table |= person && options.id.is_none() && !options.jobs;
             options.table.then_some(overview::table)
         }
-        Command::Activity(_) if person => Some(activity::table),
+        Some(Command::Activity(_)) if person => Some(activity::table),
         _ => None,
     };
     let text = text.or(person.then_some(show::text));
     match app(cli) {
         Ok(result) => {
-            match text {
-                _ if result.is_null() => {}
-                Some(text) => println!("{}", show::plain(&text(&result))),
-                None => println!("{result}"),
+            if !result.is_null() {
+                // Make all of it first. Printed piece by piece, a long report
+                // takes thousands of writes.
+                let out =
+                    text.map_or_else(|| result.to_string(), |text| show::plain(&text(&result)));
+                println!("{out}");
             }
             if result["status"] == "error" {
                 2.into()

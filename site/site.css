@@ -163,7 +163,8 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 
 .install {padding-inline: var(--edge)}
 .install h2 {font-size: clamp(56px, 8.7vw, 136px)}
-.ways {display: grid; grid-template-columns: 1fr 1.15fr .8fr; gap: 56px; margin-top: 64px}
+.ways {display: grid; grid-template-columns: 1fr 1.32fr .8fr; gap: 56px; margin-top: 64px}
+.ways .small {margin-top: 16px}
 .ways h3 {margin: 0 0 8px; font-size: 23px}
 .copy {margin-top: 20px; padding-bottom: 20px; border-radius: 14px; background: var(--wash)}
 pre {margin: 0; padding: 20px 22px; overflow: auto; font-size: 15px; line-height: 1.65; white-space: pre-wrap}

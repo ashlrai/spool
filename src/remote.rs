@@ -9,7 +9,8 @@ mod chat;
 mod http;
 
 use crate::{
-    Permissions, activity, overview, queue,
+    Permissions, activity, compute, fleet, meter, overview,
+    queue::{self, improve},
     spec::{self, Pool, identifier},
     store::{lock, now, save},
     transport,
@@ -42,6 +43,8 @@ const PAIR_ATTEMPTS: u8 = 5;
 // No 0, 1, I, L, O or U. A code may be typed from a screen.
 const ALPHABET: &[u8; 30] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
 const FRESH: Duration = Duration::from_millis(900);
+/// The improvement loop the app shows, and `spool improve` runs by default.
+const LOOP: &str = "main";
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -96,7 +99,7 @@ pub struct Serve {
     #[arg(long, value_delimiter = ',', value_name = "WORKERS")]
     leader: Vec<String>,
     /// Confirm each return after exhaustion in the same subscription period.
-    #[arg(long, requires = "all_in", value_name = "ID")]
+    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
     rolling_return: Vec<String>,
     /// Stop when stdin closes, for a parent that starts this server.
     #[arg(long, hide = true)]
@@ -644,6 +647,11 @@ struct QueueBody {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ImproveBody {
+    paused: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StartBody {
     hours: u8,
 }
@@ -702,6 +710,9 @@ impl Server {
             }
             (true, "/api/queue") => body(request)
                 .and_then(|QueueBody { action, id }| self.control(&action, id, &device)),
+            (true, "/api/improve") => {
+                body(request).and_then(|ImproveBody { paused }| self.improve(paused, &device))
+            }
             (true, "/api/start") => {
                 body(request).and_then(|StartBody { hours }| self.start(hours, &device))
             }
@@ -869,6 +880,10 @@ impl Server {
                 .collect::<serde_json::Map<_, _>>()
                 .into()
         };
+        let rows = |key: &str, keys: &[&str]| -> serde_json::Map<_, _> {
+            let all = report[key].as_object().into_iter().flatten();
+            all.map(|(id, row)| (id.clone(), pick(row, keys))).collect()
+        };
         let mut jobs: Vec<_> = queue["jobs"]
             .as_array()
             .into_iter()
@@ -898,28 +913,58 @@ impl Server {
             )
         });
         jobs.truncate(60);
-        let allowances: serde_json::Map<_, _> = report["windows"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(id, w)| {
-                let keys = [
-                    "kind",
-                    "limit",
-                    "used",
-                    "remaining",
+        let mut allowances = rows(
+            "windows",
+            &[
+                "kind",
+                "limit",
+                "used",
+                "remaining",
+                "observed_at",
+                "observed_remaining_bps",
+                "reset_at",
+                "expires_at",
+                "expired",
+                "valid_until",
+                "error",
+            ],
+        );
+        for (id, row) in &mut allowances {
+            row["failed"] = json!(!row["error"].is_null());
+            // Whether Spool reads it, or waits until another program does.
+            row["reads"] = json!(meter::collected(&pool, id));
+        }
+        let hosts = fleet::machines(&pool);
+        // Samples that cannot be read are missing, and the page still works.
+        let seen = compute::report(&pool, &self.state, hosts.clone(), false).unwrap_or_default();
+        let computers = hosts.into_iter().map(|host| {
+            let machine = &seen["machines"][&host];
+            let mut row = pick(
+                &machine["sample"],
+                &[
                     "observed_at",
-                    "observed_remaining_bps",
-                    "reset_at",
-                    "expires_at",
-                    "expired",
-                    "valid_until",
-                ];
-                let mut row = pick(w, &keys);
-                row["failed"] = json!(!w["error"].is_null());
-                (id.clone(), row)
-            })
-            .collect();
+                    "cpu_busy_bps",
+                    "ram_available_bytes",
+                    "disk_free_bytes",
+                ],
+            );
+            row["failed"] = json!(machine["scan_failed"] == true);
+            (host, row)
+        });
+        // A damaged record of the loop is missing too. Without `waits` it
+        // keeps its changes to itself.
+        let status = improve::Action::Status { id: LOOP.into() };
+        let all = improve::run(&pool, &self.state, status).unwrap_or_default();
+        let ship = &all["delivery"];
+        let shipping = ship["waits"].is_array().then(|| {
+            let mut row = pick(ship, &["stage", "number", "url", "waits", "last"]);
+            row["paused"] = all["paused"].clone();
+            row["running"] = all["running"].clone();
+            row["releasing"] = json!(ship["then"].is_string());
+            // The reason can name private paths. A phone hears that there is one.
+            row["trouble"] = json!(ship["why"].is_string());
+            row
+        });
         let name = self
             .pool
             .parent()
@@ -929,7 +974,9 @@ impl Server {
             "version":1, "as_of":report["as_of"], "name":name,
             "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake"]),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
-            "workers":report["workers"].as_object().map_or(0, serde_json::Map::len),
+            "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),
+            "groups":rows("groups", &["limit","remaining","expires_at","paused_until"]),
+            "computers":computers.collect::<serde_json::Map<_, _>>(), "improve":shipping,
             "can":{
                 "start":self.options.start.then(|| json!({"max_hours":self.options.max_hours})),
                 "leader":!self.options.leader.is_empty()
@@ -971,6 +1018,19 @@ impl Server {
         self.log(&device.id, action, id.as_deref());
         self.queue(command)?;
         Ok(json!({"done":action}))
+    }
+
+    /// Pausing the loop stops new requests. What was accepted still goes out.
+    fn improve(&self, paused: bool, device: &Device) -> Result<Value> {
+        let id = LOOP.to_owned();
+        let (name, action) = if paused {
+            ("improve-pause", improve::Action::Pause { id })
+        } else {
+            ("improve-continue", improve::Action::Continue { id })
+        };
+        self.log(&device.id, name, None);
+        improve::run(&spec::read(&self.pool)?, &self.state, action)?;
+        Ok(json!({"paused":paused}))
     }
 
     /// This program again, for work that outlives a request.
@@ -1164,6 +1224,7 @@ fn brand(name: &str) -> Option<&'static [u8]> {
         "ollama.svg" => include_bytes!("../desktop/public/brands/ollama.svg"),
         "openai.svg" => include_bytes!("../desktop/public/brands/openai.svg"),
         "qwen.svg" => include_bytes!("../desktop/public/brands/qwen.svg"),
+        "xai.svg" => include_bytes!("../desktop/public/brands/xai.svg"),
         "zai.svg" => include_bytes!("../desktop/public/brands/zai.svg"),
         _ => return None,
     })
@@ -1178,6 +1239,10 @@ fn asset(path: &str) -> Option<Reply> {
         "/app.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("remote/page/app.js"),
+        ),
+        "/markdown.mjs" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../desktop/src/markdown.mjs"),
         ),
         "/app.css" => (
             "text/css; charset=utf-8",

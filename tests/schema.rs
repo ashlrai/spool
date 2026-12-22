@@ -32,6 +32,7 @@ fn pool_limits_match_worker_admission() {
     check_bounds(
         "pool",
         &[
+            ("/properties/check_inside/minItems", 1),
             ("/$defs/Resource/properties/command/minItems", 1),
             ("/$defs/Collector/properties/command/minItems", 1),
             ("/$defs/Collector/properties/windows/minItems", 1),

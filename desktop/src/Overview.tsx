@@ -150,7 +150,7 @@ function Meters({app,compact=false}:{app:App;compact?:boolean}){
       const end=r.reset_at??r.expires_at
       return <tr key={id}>
         <td title={id}><ResourceName id={id}><b>{meterName(id)}</b></ResourceName></td>
-        <td><div className="barCell"><MetricBar value={used}/><b className="number">{percent(used)}</b></div></td>
+        <td><div className="barCell"><MetricBar value={used} spent/><b className="number">{percent(used)}</b></div></td>
         {!compact&&<td className="number">{used==null?'—':formatNum(r.remaining)}</td>}
         <td title={absolute(end)}>{until(end,app.now)}</td>
         <td className={r.error||used==null?'dim':r.remaining===0?'warn':'secondary'} title={r.error||absolute(r.observed_at)}>{readingNote(r,app.now)}</td>

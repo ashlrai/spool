@@ -8,7 +8,12 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{fs, io::Read, path::Path};
+use std::{
+    fs,
+    io::Read,
+    path::Path,
+    time::{Duration, SystemTime},
+};
 
 const DAY: u64 = 86_400;
 const DIRECTORY_LIMIT: usize = 65_536;
@@ -570,6 +575,9 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             meta => ensure!(meta?.is_dir(), "invalid analytics directory"),
         }
     }
+    // A run is saved after each of its calls, so one last saved before the window
+    // has no call in it. The extra day is for a clock that was set back.
+    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(report.since.saturating_sub(DAY));
     let mut paths = Vec::new();
     for (i, entry) in fs::read_dir(&runs)?.enumerate() {
         if i == DIRECTORY_LIMIT {
@@ -582,11 +590,16 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             identifier(&id)?;
             ensure!(entry.file_type()?.is_dir());
             let meta = entry.path().join("record.json").symlink_metadata()?;
-            ensure!(meta.is_file() && meta.len() <= MAX_BODY);
-            Ok((std::cmp::Reverse(meta.modified()?), id, meta.len()))
+            ensure!(meta.is_file());
+            let saved = meta.modified()?;
+            if saved < floor {
+                return Ok(None);
+            }
+            ensure!(meta.len() <= MAX_BODY);
+            Ok(Some((std::cmp::Reverse(saved), id, meta.len())))
         })();
         match candidate {
-            Ok(row) => paths.push(row),
+            Ok(row) => paths.extend(row),
             Err(_) => report.coverage.unreadable += 1,
         }
     }

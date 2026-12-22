@@ -83,8 +83,9 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what changed and what the judge said about it.
-2. Once its checks pass there, that exact commit is merged. A check that has
-   not ended after six hours is not waited for any longer.
+2. Once its checks pass there, that exact commit is merged. Name a service that
+   only comments under `ignore`, and nothing waits for it. `spool improve
+   status` says so when a check has not ended after six hours.
 3. `then` runs in a clean copy of what was merged. Use it to publish a release.
    `SPOOL_COMMIT` holds the commit. It can run twice after a crash, so it must
    be safe to repeat. It has your environment, keys included, and so has any
@@ -97,7 +98,8 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
 Nobody is asked for approval. What stays is proof: the change's own test, a
 second opinion and the project's checks. Those are what keep a fast loop from
 building on something broken. To step in, close the pull request, push to its
-branch, or run `spool queue stop`.
+branch, or run `spool queue stop`. A [paired phone](phone.md) shows what was
+released last and what waits, and can pause the loop.
 
 It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 [account](vault.md#the-right-account-for-each-organization) you added for that
@@ -130,5 +132,9 @@ and reported like any other failure. In CI, `--part 1/3`
 gives each runner its share of the list. Cache the memory folder
 (`--memory DIR`) and only what changed runs again.
 See [this project's own workflow](../.github/workflows/ci.yml).
+
+Your pool can put the checks of each job [inside a sandbox](sandbox.md). That
+does not cover `spool check` yet. The checks that run before a change lands have
+all your rights.
 
 `spool schema checks` and `spool schema improvement` describe every field.

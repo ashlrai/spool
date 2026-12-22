@@ -1,0 +1,63 @@
+//! A pool can name a command that every check and guard runs inside. Spool only
+//! starts it. What it keeps out is up to that command.
+use crate::{
+    spec::{MAX, Pool},
+    transport::{Output, invoke},
+};
+use anyhow::{Context, Result, bail};
+use std::path::Path;
+
+/// Starting a container can take a few seconds.
+const START_MS: u64 = 30_000;
+
+/// Each ends with code 7, which no check may end with. Unix and nearly every
+/// container image have sh. Windows has cmd, but its container may run Linux.
+const HARMLESS: &[&[&str]] = if cfg!(windows) {
+    &[&["cmd", "/d", "/c", "exit 7"], &["sh", "-c", "exit 7"]]
+} else {
+    &[&["sh", "-c", "exit 7"]]
+};
+
+/// Run one check in its fresh folder, inside the sandbox if the pool names one.
+pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) -> Result<Output> {
+    let Some(inside) = &pool.check_inside else {
+        return invoke(check, dir, &[], timeout_ms, MAX, &[]);
+    };
+    // The sandbox of macOS goes by real paths, and its temporary folder is behind
+    // a link. On Windows a real path has a prefix that many programs refuse.
+    let real = match cfg!(windows) {
+        true => dir.to_owned(),
+        false => dir.canonicalize()?,
+    };
+    let folder = real.to_str().context("check_inside needs UTF-8 paths")?;
+    let seconds = timeout_ms.div_ceil(1000).to_string();
+    let command: Vec<_> = inside
+        .iter()
+        .map(|arg| arg.replace("{seconds}", &seconds).replace("{dir}", folder))
+        .chain(check.iter().cloned())
+        .collect();
+    invoke(&command, dir, &[], timeout_ms, MAX, &[])
+}
+
+/// Try the sandbox before anything depends on it. Some end with code 1 when they
+/// cannot start, and that would read as a wrong answer. The folder is empty, so
+/// a sandbox that would come out of a check's own files fails here too.
+pub(crate) fn prove(pool: &Pool) -> Result<()> {
+    if pool.check_inside.is_none() {
+        return Ok(());
+    }
+    let mut ended = String::new();
+    for program in HARMLESS {
+        let program: Vec<_> = program.iter().map(|&s| s.to_owned()).collect();
+        let dir = tempfile::tempdir()?;
+        ended = match run(pool, &program, dir.path(), START_MS) {
+            Ok(out) if out.code == Some(7) => return Ok(()),
+            Ok(out) => out.code.map_or("a signal".into(), |n| format!("code {n}")),
+            Err(err) => format!("{err:#}"),
+        };
+    }
+    bail!(
+        "the sandbox in check_inside does not work, so nothing was checked: \
+         a test program should end with code 7 in it, but got: {ended}"
+    )
+}

@@ -53,10 +53,10 @@ pub struct Options {
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     budget: Option<u32>,
     /// Confirm one return per subscription period across two fresh polls. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID")]
+    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
     recover_window: Vec<String>,
     /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID")]
+    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
     rolling_return: Vec<String>,
     /// Continue the original private snapshot without reading stdin.
     #[arg(long)]

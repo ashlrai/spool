@@ -113,12 +113,19 @@ fn render(catalog: &Catalog) -> String {
 }
 
 fn catalog() -> Result<Catalog> {
-    let data: Catalog = serde_json::from_str(INCLUDED)?;
+    let mut data: Catalog = serde_json::from_str(INCLUDED)?;
     ensure!(
         data.keys().cloned().eq(challenges().map(Challenge::id))
             && render(&data) == INCLUDED.replace("\r\n", "\n"),
         "invalid community case index"
     );
+    // Only an open case can be published. Tests, which run in debug builds,
+    // open one again, so they still try all of the way when none is left.
+    if cfg!(debug_assertions)
+        && let Ok(id) = std::env::var("SPOOL_REOPEN_CASE")
+    {
+        *data.get_mut(&id).context("unknown community challenge")? = None;
+    }
     Ok(data)
 }
 

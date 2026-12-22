@@ -4,10 +4,13 @@ use std::{fs, path::Path, process::Command};
 
 const CASES: &str = "examples/community/cases.json";
 const SEEDS: &str = include_str!("../examples/community/cases.json");
+/// Open in every test here, whether or not somebody has solved it.
+const OPEN: &str = "alias-3";
 
 fn run(root: &Path, args: &[&str], expected: i32) -> std::process::Output {
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(root)
+        .env("SPOOL_REOPEN_CASE", OPEN)
         .args(args)
         .output()
         .unwrap();
@@ -29,17 +32,18 @@ fn refusal(root: &Path, args: &[&str]) -> String {
     reply["error"].as_str().unwrap().to_owned()
 }
 
-fn cli(root: &Path, args: &[&str]) -> Value {
-    serde_json::from_slice(&invoke(root, args, 0)).unwrap()
+/// The published cases, with the one in it that is open here.
+fn cases() -> String {
+    let start = format!("  \"{OPEN}\": ");
+    let line = |l: &str| match l.starts_with(&start) {
+        true => format!("{start}null,\n"),
+        false => format!("{l}\n"),
+    };
+    SEEDS.lines().map(line).collect()
 }
 
-fn first_open() -> Option<String> {
-    let seeds: Value = serde_json::from_str(SEEDS).unwrap();
-    seeds
-        .as_object()?
-        .iter()
-        .find(|(_, v)| v.is_null())
-        .map(|(k, _)| k.clone())
+fn cli(root: &Path, args: &[&str]) -> Value {
+    serde_json::from_slice(&invoke(root, args, 0)).unwrap()
 }
 
 #[test]
@@ -119,7 +123,7 @@ fn first_run_empty_project_lists_supported_files_without_changing_the_team() {
 fn every_challenge_runs_offline_and_published_cases_replay() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let seeds: Value = serde_json::from_str(SEEDS).unwrap();
+    let seeds: Value = serde_json::from_str(&cases()).unwrap();
     let list = cli(root, &["community", "list"]);
     let items = list["challenges"].as_array().unwrap();
     assert_eq!(items.len(), seeds.as_object().unwrap().len());
@@ -205,14 +209,12 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
 
 #[test]
 fn offline_queue_to_replayable_one_line_git_patch() {
-    // A fully covered edition keeps demo and check, and has no job to publish.
-    let Some(id) = first_open() else { return };
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let start = [
         "community",
         "prepare",
-        &id,
+        OPEN,
         "private workspace",
         "--budget",
         "1",
@@ -250,7 +252,7 @@ fn offline_queue_to_replayable_one_line_git_patch() {
     assert_eq!(cli(root, &work)["units"], 1);
     assert_eq!(cli(root, &work)["finished"], 0);
     let record = cli(root, &export);
-    assert_eq!(record, cli(root, &["community", "demo", &id]));
+    assert_eq!(record, cli(root, &["community", "demo", OPEN]));
     assert!(!record.to_string().contains("private"));
     fs::write(root.join("case.json"), record.to_string()).unwrap();
     let diff = invoke(
@@ -264,7 +266,7 @@ fn offline_queue_to_replayable_one_line_git_patch() {
     );
     assert!(!String::from_utf8_lossy(&diff).contains("private"));
     fs::create_dir_all(root.join("examples/community")).unwrap();
-    fs::write(root.join(CASES), SEEDS.replace("\r\n", "\n")).unwrap();
+    fs::write(root.join(CASES), cases()).unwrap();
     fs::write(root.join("case.patch"), diff).unwrap();
     let applied = Command::new("git")
         .args([
@@ -278,15 +280,15 @@ fn offline_queue_to_replayable_one_line_git_patch() {
         .output()
         .unwrap();
     assert!(applied.status.success(), "{applied:?}");
-    let mut expected: Value = serde_json::from_str(SEEDS).unwrap();
-    expected[&id] = record["values"].clone();
+    let mut expected: Value = serde_json::from_str(&cases()).unwrap();
+    expected[OPEN] = record["values"].clone();
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(root.join(CASES)).unwrap()).unwrap(),
         expected
     );
     // A valid-looking replacement outside the original receipt is not exportable.
     let file = root.join(format!(
-        "private workspace/.spool/runs/q-{job}/candidate/case-{id}.json"
+        "private workspace/.spool/runs/q-{job}/candidate/case-{OPEN}.json"
     ));
     fs::write(file, "[]").unwrap();
     invoke(root, &export, 2);
@@ -294,7 +296,6 @@ fn offline_queue_to_replayable_one_line_git_patch() {
 
 #[test]
 fn user_selected_workers_can_hand_off_and_leave_no_account_data_in_a_case() {
-    let Some(id) = first_open() else { return };
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     // A local test double for a clean quota stop. The backup is the same
@@ -317,7 +318,7 @@ sys.exit(75)"#;
         },
         "resources":{
             "priv-first":{"group":"priv-a","command":[python,"-I","-S","-c",stop],"probe":true,"units":1,"context_bytes":8192},
-            "priv-other":{"group":"priv-b","command":[env!("CARGO_BIN_EXE_spool"),"community","search",id],"probe":true,"units":1,"context_bytes":8192}
+            "priv-other":{"group":"priv-b","command":[env!("CARGO_BIN_EXE_spool"),"community","search",OPEN],"probe":true,"units":1,"context_bytes":8192}
         },
         "actions":{"primary":{"writer":"priv-first"},"alternate":{"writer":"priv-other"}}
     });
@@ -325,7 +326,7 @@ sys.exit(75)"#;
     for bad in ["priv-first,priv-first", "missing", ""] {
         invoke(
             root,
-            &["community", "prepare", &id, "work", "--resource", bad],
+            &["community", "prepare", OPEN, "work", "--resource", bad],
             2,
         );
         assert!(!root.join("work").exists());
@@ -335,7 +336,7 @@ sys.exit(75)"#;
         &[
             "community",
             "prepare",
-            &id,
+            OPEN,
             "work",
             "--resource",
             "priv-first,priv-other",
@@ -357,17 +358,16 @@ sys.exit(75)"#;
     assert_eq!(cli(root, &["usage"])["pending"], json!({}));
     let case = cli(root, &["community", "export", job]);
     assert!(!case.to_string().contains("priv-"));
-    assert_eq!(case, cli(root, &["community", "demo", &id]));
+    assert_eq!(case, cli(root, &["community", "demo", OPEN]));
 }
 
 #[test]
 fn one_direct_mission_leaves_an_unrelated_queue_job_alone_and_never_overwrites_an_export() {
-    let Some(id) = first_open() else { return };
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let prepared = cli(
         root,
-        &["community", "prepare", &id, "private", "--budget", "1"],
+        &["community", "prepare", OPEN, "private", "--budget", "1"],
     );
     let pool = prepared["pool"].as_str().unwrap();
     let mission = prepared["mission"].as_str().unwrap();
@@ -398,7 +398,7 @@ fn one_direct_mission_leaves_an_unrelated_queue_job_alone_and_never_overwrites_a
     let result = cli(root, &export);
     assert_eq!(cli(root, &["community", "check", "mine.json"]), result);
     assert_eq!(
-        cli(root, &["community", "demo", &id, "--out", "again.json"]),
+        cli(root, &["community", "demo", OPEN, "--out", "again.json"]),
         result
     );
     assert_eq!(
@@ -425,7 +425,11 @@ fn one_direct_mission_leaves_an_unrelated_queue_job_alone_and_never_overwrites_a
         "reviewed\n"
     );
     invoke(root, &export, 2);
-    fs::write(root.join(format!("private/case-{id}.json")), "[1,2,3,4]\n").unwrap();
+    fs::write(
+        root.join(format!("private/case-{OPEN}.json")),
+        "[1,2,3,4]\n",
+    )
+    .unwrap();
     invoke(
         root,
         &[

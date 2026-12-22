@@ -338,6 +338,8 @@ impl Hub<'_> {
             before.status == Status::Submitted && review.digest() == expected,
             "review required or already attempted"
         );
+        // A proposal has one attempt. A broken sandbox must not use it up.
+        crate::sandbox::prove(self.pool)?;
         self.update(|t| {
             let p = t.proposals.get_mut(id).context("unknown proposal")?;
             ensure!(

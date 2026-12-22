@@ -59,8 +59,8 @@ a fresh example directory.
 **Treat plans as executable input.** Registration reads the inputs without
 running checks. The consumer, manual advancement and final export run
 the trusted verifiers locally. They have your OS permissions.
-Use a sandbox if your verifier executes untrusted code. Keep plans, tests,
-pool configuration and state outside the writable source selection.
+Use [a sandbox](sandbox.md) if your verifier executes untrusted code. Keep
+plans, tests, pool configuration and state outside the writable source selection.
 
 ## Hand the whole plan to a queue
 

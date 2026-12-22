@@ -125,6 +125,13 @@ fn updates_require_verification_and_use_the_same_ledger_and_pool_fingerprint() {
     let output = f.run("run mission.json --live --id first");
     assert_eq!(output["status"], "verified");
     assert_eq!(f.run("status")["groups"]["shared"]["used"], 2);
+    // Spool alone knows which model the worker follows, like status does.
+    let status = f.run("status --all-in");
+    let hello = f.run("")["summary"].to_string();
+    assert!(
+        hello.contains(status["message"].as_str().unwrap()),
+        "{hello}"
+    );
     assert_eq!(f.events().matches("call example-1").count(), 2);
     f.inventory("example-2", true);
     let update = f.run("models --refresh");
@@ -148,6 +155,17 @@ fn updates_require_verification_and_use_the_same_ledger_and_pool_fingerprint() {
     f.inventory("example-3", false);
     assert!(f.run("models --refresh")["tracks"]["worker"]["model"].is_null());
     f.command("plan mission.json", 2);
+}
+
+#[test]
+fn a_model_is_not_tried_when_checks_have_no_working_sandbox() {
+    let mut f = Setup::new();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    f.1["check_inside"] = json!([python, "-c", "raise SystemExit(1)"]);
+    let result = f.command("models --refresh --qualify --live", 2);
+    assert!(result.to_string().contains("check_inside"), "{result}");
+    assert_eq!(f.events().matches("call ").count(), 0);
+    assert_eq!(f.run("status")["groups"]["shared"]["used"], 0);
 }
 
 #[test]

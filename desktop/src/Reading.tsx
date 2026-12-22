@@ -1,7 +1,7 @@
 import { createContext, createElement, memo, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { BookOpen, Check, Copy, Link2, Square, SquareCheckBig } from 'lucide-react'
-import { inline, parse, plain, webLink, type Block, type Inline } from './markdown'
+import { inline, parse, plain, webLink, type Block, type Inline } from './markdown.mjs'
 import { IconButton, Modal } from './ui'
 import type { App } from './useSpool'
 import './markdown.css'

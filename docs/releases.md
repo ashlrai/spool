@@ -6,6 +6,20 @@ If your platform has no package, build the [CLI](../README.md#install)
 or [desktop app](../desktop/README.md#run-from-source) from a trusted checkout.
 Normal CI packages expire and have no release attestations.
 
+## Install in one line
+
+```sh
+curl -fsSL https://spool.ashlr.ai/install.sh | sh
+```
+
+On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`.
+[install.sh](../site/install.sh) and [install.ps1](../site/install.ps1) take the
+newest command line for your system, compare it with its checksum and see that it
+starts. Then they put it in `~/.local/bin`, on Windows in
+`%LOCALAPPDATA%\Programs\Spool`, or in the folder you name in
+`SPOOL_INSTALL_DIR`. Run the line again to update. To check who built a file as
+well, download it by hand.
+
 ## Choose a download
 
 Choose the row for your operating system and physical CPU. Replace
@@ -18,8 +32,8 @@ entire desktop package together.
 | --- | --- | --- |
 | Apple silicon | `spool-vX.Y.Z-aarch64-apple-darwin` | `Spool-vX.Y.Z-aarch64-apple-darwin.app.zip` |
 | Intel Mac | `spool-vX.Y.Z-x86_64-apple-darwin` | `Spool-vX.Y.Z-x86_64-apple-darwin.app.zip` |
-| Ubuntu 24.04 x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
-| Ubuntu 24.04 Arm64 | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
+| Linux x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
+| Linux Arm64 | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
 | Windows x64 | `spool-vX.Y.Z-x86_64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-x86_64-pc-windows-msvc-setup.exe` |
 | Windows Arm64 | `spool-vX.Y.Z-aarch64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-aarch64-pc-windows-msvc-setup.exe` |
 
@@ -29,8 +43,9 @@ On Windows, check **Settings → System → About → System type**. On Linux,
 x86 launcher for either architecture. Choose by the filename of the
 verified package.
 
-These builds target 64-bit systems. The Linux builds use glibc on Ubuntu
-24.04. The desktop requires WebKitGTK 4.1 and GTK 3. The updater needs
+These builds target 64-bit systems. The command line for Linux needs glibc 2.34,
+which came with Ubuntu 22.04, Debian 12 and Fedora 35. The app is built on Ubuntu
+24.04 and needs WebKitGTK 4.1 and GTK 3. The updater needs
 `/usr/bin/dpkg-deb` to inspect a Debian package. Other distributions and
 older OS releases need separate testing. This workflow supplies no 32-bit
 or musl packages.
@@ -43,13 +58,14 @@ cannot establish who built a download.
 ### First launch
 
 [Verify the file](#verify-a-published-file-before-running-it) first. Keep
-your OS protections enabled. These builds have GitHub provenance but lack
-Apple Developer ID notarization and Windows Authenticode signatures.
-If a package is blocked, use the source build above.
+your OS protections enabled. These builds have GitHub provenance. The release
+page says whether Apple notarized the Mac app. The Windows packages lack
+Authenticode signatures. If a package is blocked, use the source build above.
 
 * **macOS** — Unzip the app for your Mac. Keep the bundle together
-  and open Spool from Applications. The build uses an [ad hoc signature](https://v2.tauri.app/distribute/sign/macos/)
-  for integrity. macOS can still block a downloaded app.
+  and open Spool from Applications. A build that Apple didn't notarize uses an
+  [ad hoc signature](https://v2.tauri.app/distribute/sign/macos/) for integrity.
+  macOS can block such a download.
 * **Linux** — Open the matching Debian package in the Ubuntu software installer
   to install the app and its runtime dependencies.
 * **Windows** — Open the matching setup program, then start Spool from the
@@ -113,8 +129,9 @@ Stop if verification fails or if the expected file or bundle is missing.
 After verification succeeds, give a Unix CLI execute permission with `chmod u+x "$file"`.
 
 [GitHub build provenance](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
-identifies the producing repository, workflow and source. This workflow does
-not provision Apple Developer ID notarization, Windows Authenticode or
+identifies the producing repository, workflow and source. This workflow has
+Apple notarize the Mac app once the maintainer has [set up signing](signing.md).
+It does not provision Windows Authenticode or
 [Tauri update signing](https://v2.tauri.app/plugin/updater/). Keep operating
 system protections enabled. If a package is blocked, build from a reviewed
 checkout instead.
@@ -176,9 +193,10 @@ On either Mac architecture, close the desktop before installing a packaged relea
 `~/Applications/Spool.app`. If it is running, the package stays staged.
 Spool checks the app identifier, version, launcher, sibling CLI,
 [code signature and OS approval](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
-An unsigned or rejected app cannot be activated by this helper. The
-current draft workflow alone cannot supply that OS approval. Managed
-updates require a filesystem supporting atomic app swaps.
+An unsigned or rejected app cannot be activated by this helper. macOS
+approves only a release that Apple [notarized](signing.md). Once Spool has
+checked a Mac file, the response says `developer_id` or `local` under
+`signature`. Managed updates require a filesystem supporting atomic app swaps.
 
 ### Register a trusted local build
 
@@ -407,7 +425,9 @@ All six native build runners compile that same archive. They use
 [package extraction checks](../tests/desktop_bundle.py) to verify the
 native CPU of the desktop, bundled engine and standalone CLI. On macOS,
 the checker verifies the resource seal on the extracted app and the
-signature on the bundled engine before running any packaged code. The jobs
+signatures on the bundled engine and standalone CLI before running any
+packaged code. It prints whether they are signed locally or with a
+[Developer ID](signing.md) and rejects a mix of the two. The jobs
 also check the package with the updater's metadata reader and run
 [the offline smoke test](../tests/platform_smoke.py) against both the
 extracted engine and standalone CLI. Temporary workflow artifacts expire

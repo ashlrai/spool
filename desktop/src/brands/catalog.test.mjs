@@ -127,6 +127,13 @@ test('all declared marks are local, attributed, and contain only static SVG geom
   }
 })
 
+test('the phone winds its spools in the colors of the app', () => {
+  const threads = path => Object.fromEntries(readFileSync(new URL(path, import.meta.url), 'utf8').split('\n').flatMap(line =>
+    Array.from(line.matchAll(/\[data-thread=([a-z-]+)\]/g), m => [m[1], line.match(/--thread:([^}]+)/)[1]])))
+  const { 'claude-code': _, ...app } = threads('../spools.css')
+  assert.deepEqual(threads('../../../src/remote/page/app.css'), app)
+})
+
 test('black logos turn white on the phone in the dark', () => {
   const own = path => readFileSync(new URL('../../../src/' + path, import.meta.url), 'utf8')
   const served = Array.from(own('remote.rs').matchAll(/"([a-z-]+)\.svg" => include_bytes/g), m => m[1])

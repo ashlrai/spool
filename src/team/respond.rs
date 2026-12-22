@@ -20,7 +20,7 @@ pub(super) struct Options {
     #[arg(long)]
     pub(super) resume: bool,
     /// Apply the usual repeated subscription return checks to this window.
-    #[arg(long, requires = "all_in")]
+    #[arg(long, requires = "all_in", value_delimiter = ',')]
     pub(super) rolling_return: Vec<String>,
     #[command(flatten)]
     pub(super) permissions: Permissions,

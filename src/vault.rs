@@ -49,7 +49,7 @@ pub struct Set {
     /// and a slash before it to keep it for that account: work/GH_TOKEN.
     name: String,
     /// The only host this key may go to. Repeat for more.
-    #[arg(long = "for", value_name = "HOST")]
+    #[arg(long = "for", value_name = "HOST", value_delimiter = ',')]
     hosts: Vec<String>,
     /// Hand programs the key itself. For tools that cannot use a stand-in.
     #[arg(long, conflicts_with = "hosts")]
@@ -59,7 +59,7 @@ pub struct Set {
 #[derive(Args)]
 pub struct Run {
     /// Lend this key. Without any, lends every key that is tied to a host.
-    #[arg(long = "with", value_name = "NAME")]
+    #[arg(long = "with", value_name = "NAME", value_delimiter = ',')]
     with: Vec<String>,
     #[arg(last = true, required = true)]
     command: Vec<String>,
@@ -562,36 +562,36 @@ mod signals {
 /// Copy, with each key replaced by its name. Only an ending that could be the
 /// start of a key waits for more.
 pub(crate) fn scrub(mut from: impl Read, mut to: impl Write, keys: &[(String, String)]) {
-    let mut held: Vec<u8> = Vec::new();
+    // One key may begin another. The longer one is looked for first, so that
+    // its rest does not stay readable.
+    let mut keys: Vec<_> = keys.iter().collect();
+    keys.sort_by_key(|(_, key)| std::cmp::Reverse(key.len()));
+    let (mut held, mut out) = (Vec::new(), Vec::new());
     let mut chunk = [0; 16 * 1024];
     loop {
         let n = from.read(&mut chunk).unwrap_or(0);
         held.extend(&chunk[..n]);
-        for (name, key) in keys {
-            let (key, name) = (key.as_bytes(), format!("[{name}]").into_bytes());
-            let mut from = 0;
-            while let Some(at) = held[from..].windows(key.len()).position(|w| w == key) {
-                let at = from + at;
-                held.splice(at..at + key.len(), name.iter().copied());
-                // The name may hold the key's own text.
-                from = at + name.len();
+        let mut at = 0;
+        while let Some(&byte) = held.get(at) {
+            let rest = &held[at..];
+            let here = |key: &[u8]| rest.starts_with(key) || n > 0 && key.starts_with(rest);
+            match keys.iter().find(|(_, key)| here(key.as_bytes())) {
+                Some((_, key)) if key.len() > rest.len() => break,
+                Some((name, key)) => {
+                    out.extend(format!("[{name}]").bytes());
+                    at += key.len();
+                }
+                None => {
+                    out.push(byte);
+                    at += 1;
+                }
             }
         }
-        let wait = |key: &[u8]| {
-            let most = held.len().min(key.len() - 1);
-            (1..=most).rev().find(|n| held.ends_with(&key[..*n]))
-        };
-        let wait = keys.iter().filter_map(|(_, k)| wait(k.as_bytes())).max();
-        let ready = held.len() - wait.filter(|_| n > 0).unwrap_or(0);
-        if to
-            .write_all(&held[..ready])
-            .and_then(|()| to.flush())
-            .is_err()
-            || n == 0
-        {
+        held.drain(..at);
+        if to.write_all(&out).and_then(|()| to.flush()).is_err() || n == 0 {
             return;
         }
-        held.drain(..ready);
+        out.clear();
     }
 }
 
@@ -989,6 +989,12 @@ mod tests {
                 vec!["PASS", "WORD PASSWORD"]
             ),
             "[DB_PASSWORD] [DB_PASSWORD]"
+        );
+        // One key can be the beginning of another.
+        let alike = [("SHORT", "key-1234"), ("LONG", "key-1234-5678")];
+        assert_eq!(
+            clean(&alike, vec!["key-1234-56", "78 key-1234-", "9 key-1234"]),
+            "[LONG] [SHORT]-9 [SHORT]"
         );
     }
 

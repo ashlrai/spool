@@ -1,9 +1,9 @@
 // Run from the checkout with Node 22+
-// node --experimental-strip-types --test desktop/src/markdown.test.mjs
+// node --test desktop/src/markdown.test.mjs
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInThisContext } from 'node:vm'
-import { inline, parse, plain, webLink } from './markdown.ts'
+import { inline, parse, plain, webLink } from './markdown.mjs'
 
 const em = (...children) => ({type: 'em', children})
 const strong = (...children) => ({type: 'strong', children})
