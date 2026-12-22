@@ -1,0 +1,384 @@
+//! The scripts beside a pool that talk to agents and accounts. `spool init`
+//! writes them. The first command after an update brings them up to date, or a
+//! repaired one would never reach a pool that is already there.
+use crate::{
+    peer,
+    spec::{Map, digest, read},
+    store::{lock, replace, save},
+};
+use anyhow::{Context, Result};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{ErrorKind, IsTerminal, Write},
+    path::Path,
+};
+
+pub(crate) const SCRIPTS: [(&str, &str); 13] = [
+    ("worker.py", include_str!("../adapters/worker.py")),
+    ("fence.py", include_str!("../adapters/fence.py")),
+    ("usage.py", include_str!("../adapters/usage.py")),
+    ("visible.py", include_str!("../adapters/visible.py")),
+    ("dashboard.py", include_str!("../adapters/dashboard.py")),
+    (
+        "devin_inventory.py",
+        include_str!("../adapters/devin_inventory.py"),
+    ),
+    ("glm_usage.py", include_str!("../adapters/glm_usage.py")),
+    ("grok.py", include_str!("../adapters/grok.py")),
+    ("desktop.py", include_str!("../adapters/desktop.py")),
+    ("watch.py", include_str!("../adapters/watch.py")),
+    ("desktop.swift", include_str!("../adapters/desktop.swift")),
+    (MODELS, include_str!("../adapters/models.py")),
+    (CLAUDE, include_str!("../adapters/claude-usage/read.mjs")),
+];
+/// Only a pool that asked for them has these two.
+pub(crate) const MODELS: &str = "models.py";
+pub(crate) const CLAUDE: &str = "claude-usage/read.mjs";
+/// What this version's reader was tried with. Only npm can bring another one.
+pub(crate) const PACKAGE: (&str, &str) = (
+    "claude-usage/package.json",
+    include_str!("../adapters/claude-usage/package.json"),
+);
+
+/// Those of v0.1.8, which did not note yet what it wrote. Its worker is among
+/// the ones that peers may have.
+const FIRST: [&str; 11] = [
+    "4c6af53f8639399eaefcfbc577bb3404745c575d4c5180b09d8b81bf374b5c8a", // usage.py
+    "594ca9170ca2199764d19dba26d95a510cf366589e6a2ea2eeca443455d8d92b", // visible.py
+    "abb5f40267503aaa68ceaff0187ed39c8a5deeb39363c0f7dfb35c6c1811ee8a", // dashboard.py
+    "a31361d8a5d905b1253de081a49f4d8284a4ca7554c9ff284abd09cc1a391219", // devin_inventory.py
+    "e14df9abcc3ba6be8ce31008b94d5fd245337ea67a869020838fef282e995696", // glm_usage.py
+    "ae9dfff7de1426b2e71288a811cf3f5eb4ac7f7545db69f99f45466a98ca9392", // grok.py
+    "87dc7a50b5e3b3e9105534f8f9994b10d39a10834fde7e9252f169a0c439e185", // desktop.py
+    "2c18fc8cf7b64e7da2e7245c2dfaa523856e2b0c67bb5d7de1a1d7802cf8c47c", // watch.py
+    "a85722ba5a65e4213ee179167dec27e30983f1a1862c0e7dead8b2d8aa12ca07", // desktop.swift
+    "64657261a434f4cc37129f4a89c38ad0ab211e91911fefaf74b009a2acea7599", // models.py
+    "b3a3c3467bce6ce5852fecca94349a5ed847109454e570c6220a6f253dc553d9", // read.mjs
+];
+
+/// For each script the digest of what Spool last wrote or, if a person has
+/// changed it, of what it last had to offer.
+type Notes = Map<BTreeSet<String>>;
+const NOTES: &str = ".scripts.json";
+
+/// Write these scripts. Where that breaks off, the notes have both versions,
+/// so the next command goes on.
+pub(crate) fn put(dir: &Path, scripts: &[(&str, &str)], mut notes: Notes) -> Result<()> {
+    let path = dir.join(NOTES);
+    for (name, text) in scripts {
+        let known = notes.entry((*name).into()).or_default();
+        known.insert(digest(text.as_bytes()));
+    }
+    save(&path, &notes)?;
+    for (name, text) in scripts {
+        let to = dir.join(name);
+        let mut new = tempfile::NamedTempFile::new_in(to.parent().unwrap())?;
+        new.write_all(text.as_bytes())?;
+        replace(new, &to)?;
+        notes.insert((*name).into(), [digest(text.as_bytes())].into());
+    }
+    save(&path, &notes)
+}
+
+/// Bring them up to date and tell a person who sees it. A program expects
+/// nothing here but its answer or one error.
+pub fn renew(dir: &Path, state: &Path) {
+    let seen = std::io::stderr().is_terminal();
+    let told = check(dir, state, seen)
+        // They worked until now.
+        .unwrap_or_else(|e| {
+            vec![format!(
+                "The scripts beside your pool are not renewed: {e:#}"
+            )]
+        });
+    if seen {
+        told.iter().for_each(|line| eprintln!("{line}"));
+    }
+}
+
+/// What to tell a person, if anything changed. While an agent works, or
+/// somebody asks an account, all stays as it is until later.
+fn check(dir: &Path, state: &Path, seen: bool) -> Result<Vec<String>> {
+    let path = dir.join(NOTES);
+    let mut notes: Notes = match path.is_file() {
+        true => read(&path)?,
+        false => Notes::new(),
+    };
+    let (mut here, mut old, mut gone, mut changed) = (vec![], vec![], vec![], vec![]);
+    let (mut ours, mut noted) = (false, true);
+    for script in SCRIPTS {
+        let (name, text) = script;
+        let file = dir.join(name);
+        // A link leads to a copy that somebody else looks after.
+        if file.symlink_metadata().is_ok_and(|m| !m.is_file())
+            || name == CLAUDE
+                && fs::read(dir.join(PACKAGE.0)).is_ok_and(|p| p != PACKAGE.1.as_bytes())
+        {
+            continue;
+        }
+        let there = match fs::read(&file) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                gone.push(script);
+                continue;
+            }
+            there => there.with_context(|| format!("read {}", file.display()))?,
+        };
+        here.push(name);
+        let now = BTreeSet::from([digest(text.as_bytes())]);
+        let known = notes.get(name);
+        if there == text.as_bytes() {
+            ours = true;
+            noted &= known == Some(&now);
+            notes.insert(name.into(), now);
+            continue;
+        }
+        let was = digest(&there);
+        if known.is_some_and(|k| k.contains(&was))
+            || FIRST.contains(&&*was)
+            || name == "worker.py" && peer::published(&was)
+        {
+            ours = true;
+            old.push(script);
+        } else if seen && known != Some(&now) {
+            notes.insert(name.into(), now);
+            changed.push(name);
+        }
+    }
+    // What was here before, or what one of the others starts and so names.
+    let needs = |(id, text): &(&str, &str), name| here.contains(id) && text.contains(name);
+    gone.retain(|(name, _)| {
+        notes.contains_key(*name) || SCRIPTS.iter().any(|script| needs(script, *name))
+    });
+    if !ours || noted && old.len() + gone.len() + changed.len() == 0 {
+        return Ok(vec![]);
+    }
+    fs::create_dir_all(state)?;
+    let Ok(_nobody) = lock(&state.join("software.lock")) else {
+        return Ok(vec![]);
+    };
+    old.extend(gone);
+    put(dir, &old, notes)?;
+    let mut told = vec![];
+    if !old.is_empty() {
+        let names: Vec<_> = old.iter().map(|(name, _)| *name).collect();
+        told.push(format!(
+            "Brought up to date beside your pool: {}.",
+            names.join(", ")
+        ));
+    }
+    if !changed.is_empty() {
+        told.push(format!(
+            "Not as Spool wrote it, so left as it is: {}. Delete it to get the one of this version.",
+            changed.join(", ")
+        ));
+    }
+    Ok(told)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pool's folder as an earlier version left it: its own usage.py, and no
+    /// fence.py yet.
+    struct Old {
+        root: tempfile::TempDir,
+    }
+
+    impl Old {
+        fn new() -> Self {
+            let old = Self {
+                root: tempfile::tempdir().unwrap(),
+            };
+            let mut scripts = SCRIPTS.to_vec();
+            scripts.retain(|(name, _)| !["fence.py", MODELS, CLAUDE].contains(name));
+            for (name, text) in &mut scripts {
+                if *name == "usage.py" {
+                    *text = "print('an earlier version')\n";
+                }
+            }
+            put(old.dir(), &scripts, Notes::new()).unwrap();
+            old
+        }
+
+        fn dir(&self) -> &Path {
+            self.root.path()
+        }
+
+        fn renew(&self) -> Vec<String> {
+            self.renew_for(true)
+        }
+
+        fn renew_for(&self, seen: bool) -> Vec<String> {
+            check(self.dir(), &self.dir().join(".spool"), seen).unwrap()
+        }
+
+        fn has(&self, name: &str) -> String {
+            fs::read_to_string(self.dir().join(name)).unwrap_or_default()
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            fs::write(self.dir().join(name), text).unwrap();
+        }
+    }
+
+    fn ours(name: &str) -> &'static str {
+        SCRIPTS.iter().find(|(id, _)| *id == name).unwrap().1
+    }
+
+    fn notes(old: &Old) -> Notes {
+        read(&old.dir().join(NOTES)).unwrap()
+    }
+
+    #[test]
+    fn the_first_command_after_an_update_renews_what_spool_wrote() {
+        let old = Old::new();
+        let told = old.renew();
+        assert_eq!(
+            told,
+            ["Brought up to date beside your pool: usage.py, fence.py."]
+        );
+        assert_eq!(old.has("usage.py"), ours("usage.py"));
+        assert_eq!(old.has("fence.py"), ours("fence.py"));
+        // Nobody asked for these.
+        assert!(!old.dir().join(MODELS).exists());
+        assert!(!old.dir().join("claude-usage").exists());
+        let notes = old.has(NOTES);
+        let time = |name| fs::metadata(old.dir().join(name)).unwrap().modified();
+        let before = [NOTES, "usage.py"].map(|name| time(name).unwrap());
+        assert!(old.renew().is_empty());
+        assert_eq!(old.has(NOTES), notes);
+        assert_eq!([NOTES, "usage.py"].map(|name| time(name).unwrap()), before);
+    }
+
+    #[test]
+    fn a_script_that_a_person_changed_stays_and_is_named_once() {
+        let old = Old::new();
+        old.write("usage.py", "print('mine')\n");
+        old.write("fence.py", ours("fence.py"));
+        // In the app nobody would see it, so it is still to be told.
+        assert!(old.renew_for(false).is_empty());
+        let told = old.renew();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("left as it is: usage.py."), "{told:?}");
+        assert_eq!(old.has("usage.py"), "print('mine')\n");
+        assert!(old.renew().is_empty());
+        // With the next version it is still theirs.
+        let mut notes = notes(&old);
+        notes.insert("usage.py".into(), [digest(b"older")].into());
+        save(&old.dir().join(NOTES), &notes).unwrap();
+        assert_eq!(old.renew().len(), 1);
+        assert_eq!(old.has("usage.py"), "print('mine')\n");
+        // Without theirs, the standard one comes back.
+        fs::remove_file(old.dir().join("usage.py")).unwrap();
+        assert_eq!(old.renew().len(), 1);
+        assert_eq!(old.has("usage.py"), ours("usage.py"));
+    }
+
+    #[test]
+    fn nothing_changes_while_a_tool_is_in_use() {
+        let old = Old::new();
+        let state = old.dir().join(".spool");
+        let busy = crate::upkeep::using_tools(&state).unwrap();
+        assert!(old.renew().is_empty());
+        assert_eq!(old.has("usage.py"), "print('an earlier version')\n");
+        drop(busy);
+        assert_eq!(old.renew().len(), 1);
+    }
+
+    #[test]
+    fn an_update_that_broke_off_is_finished_by_the_next_command() {
+        let old = Old::new();
+        // The notes were written, and one of the two files.
+        let mut both = notes(&old);
+        for name in ["usage.py", "fence.py"] {
+            let known = both.entry(name.into()).or_default();
+            known.insert(digest(ours(name).as_bytes()));
+        }
+        save(&old.dir().join(NOTES), &both).unwrap();
+        old.write("fence.py", ours("fence.py"));
+        assert_eq!(
+            old.renew(),
+            ["Brought up to date beside your pool: usage.py."]
+        );
+        let after = notes(&old);
+        assert!(after.values().all(|known| known.len() == 1), "{after:?}");
+    }
+
+    #[test]
+    fn a_script_that_not_every_pool_has_comes_back_where_it_was() {
+        let old = Old::new();
+        old.renew();
+        old.write(MODELS, "print('mine')\n");
+        assert!(old.renew()[0].contains("left as it is: models.py."));
+        fs::remove_file(old.dir().join(MODELS)).unwrap();
+        assert_eq!(
+            old.renew(),
+            ["Brought up to date beside your pool: models.py."]
+        );
+        assert_eq!(old.has(MODELS), ours(MODELS));
+    }
+
+    #[test]
+    fn a_reader_that_needs_another_package_waits_for_it() {
+        let old = Old::new();
+        old.renew();
+        fs::create_dir(old.dir().join("claude-usage")).unwrap();
+        old.write(PACKAGE.0, "{}");
+        put(
+            old.dir(),
+            &[(CLAUDE, "// an earlier version\n")],
+            notes(&old),
+        )
+        .unwrap();
+        assert!(old.renew().is_empty());
+        assert_eq!(old.has(CLAUDE), "// an earlier version\n");
+        old.write(PACKAGE.0, PACKAGE.1);
+        assert_eq!(old.renew().len(), 1);
+        assert_eq!(old.has(CLAUDE), ours(CLAUDE));
+    }
+
+    #[test]
+    fn a_copy_by_hand_is_noted_so_that_the_next_version_can_renew_it() {
+        let root = tempfile::tempdir().unwrap();
+        let old = Old { root };
+        fs::create_dir(old.dir().join("claude-usage")).unwrap();
+        old.write(CLAUDE, ours(CLAUDE));
+        assert!(old.renew().is_empty());
+        assert_eq!(notes(&old).keys().collect::<Vec<_>>(), [CLAUDE]);
+        assert!(!old.dir().join("worker.py").exists());
+        // A worker brings what it starts, and nothing else.
+        old.write("worker.py", ours("worker.py"));
+        assert_eq!(
+            old.renew(),
+            ["Brought up to date beside your pool: fence.py, devin_inventory.py."]
+        );
+        assert!(!old.dir().join("usage.py").exists());
+    }
+
+    #[test]
+    fn a_folder_with_scripts_of_somebody_else_is_none_of_ours() {
+        let root = tempfile::tempdir().unwrap();
+        let old = Old { root };
+        old.write("watch.py", "print('a project of its own')\n");
+        assert!(old.renew().is_empty());
+        assert!(!old.dir().join(NOTES).exists());
+        assert!(!old.dir().join(".spool").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_leads_to_a_copy_that_is_looked_after_elsewhere() {
+        let old = Old::new();
+        let copy = old.dir().join("elsewhere.py");
+        fs::rename(old.dir().join("usage.py"), &copy).unwrap();
+        std::os::unix::fs::symlink(&copy, old.dir().join("usage.py")).unwrap();
+        old.renew();
+        assert!(old.dir().join("usage.py").is_symlink());
+        assert_eq!(
+            fs::read_to_string(copy).unwrap(),
+            "print('an earlier version')\n"
+        );
+    }
+}
