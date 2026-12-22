@@ -338,7 +338,10 @@ pub fn act(options: As) -> Result<Value> {
         ),
     ];
     if let Some(email) = &account.email {
-        git.push(("user.email", email.clone()));
+        // Git prefers the last two to user.email, wherever they are set.
+        for setting in ["user.email", "author.email", "committer.email"] {
+            git.push((setting, email.clone()));
+        }
         // These come before the setting.
         command.env_remove("GIT_AUTHOR_EMAIL");
         command.env_remove("GIT_COMMITTER_EMAIL");
