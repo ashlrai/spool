@@ -649,6 +649,28 @@ fn unknown_challenge_points_to_the_list_of_ids() {
 }
 
 #[test]
+fn prepare_below_a_regular_file_explains_the_parent_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("PRIVATE notes"), "keep\n").unwrap();
+    let prepare = [
+        "community",
+        "prepare",
+        "alias-1",
+        "PRIVATE notes/work",
+        "--practice",
+    ];
+    assert_eq!(
+        refusal(root, &prepare),
+        "cannot create the parent directory. Choose another path for the challenge."
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("PRIVATE notes")).unwrap(),
+        "keep\n"
+    );
+}
+
+#[test]
 fn missing_case_file_reports_a_clear_error_without_leaking_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
