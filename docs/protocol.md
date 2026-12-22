@@ -38,8 +38,11 @@ Patch prints a Git diff and may contain private source.
 Exit 0 indicates command success. Check a run's `status` before using it.
 Exit 1 indicates a failed, blocked, paused, uncertain or abandoned result. Exit 2 indicates
 a usage, admission, transport or infrastructure error. Inspect status after
-an error. A worker may have started. Execution errors use JSON on stderr,
-while CLI usage errors and help use human-readable text.
+an error. A worker may have started. In a pipe every error is a JSON object
+on stderr. After a wrong command or option it also names the `closest` right
+one, an `example` and the `help` to read. Help itself is always text.
+An option that can be repeated also takes a list, as in `check --only unit,lint`.
+Options for files and `--hint` do not, because a comma can be part of those.
 
 See [all-in routing](all-in.md) for expiring allowances and automatic
 handoff of paused work. Its worker protocol also defines a confirmed

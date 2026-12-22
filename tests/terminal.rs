@@ -128,3 +128,72 @@ fn words_from_elsewhere_cannot_steer_the_terminal() {
         assert!(piped.contains("-old\r\n+new \u{1b}[8mhidden \u{202e}back\n"));
     }
 }
+
+#[test]
+fn help_and_mistakes_lead_to_the_next_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |terminal, args: &[&str]| run(dir.path(), terminal, args);
+    let json = |shown: &str| serde_json::from_str::<Value>(shown).unwrap();
+
+    let (code, shown) = run(false, &["--help"]);
+    assert_eq!(code, 0);
+    assert!(
+        shown.contains("\n\nStart:\n  up            Start here"),
+        "{shown}"
+    );
+    assert!(shown.contains("\n\nFor programs:\n  schema  "), "{shown}");
+    // A terminal gets no line that it would have to cut.
+    let (_, shown) = run(true, &["run", "--help"]);
+    for line in shown.lines() {
+        let parts = line.split('\x1b').enumerate();
+        let bare = parts.map(|(at, part)| match part.split_once('m') {
+            Some((_, text)) if at > 0 => text,
+            _ => part,
+        });
+        assert!(bare.collect::<String>().chars().count() <= 90, "{line}");
+    }
+
+    let next = |terminal, pool: &str| run(terminal, &["--pool", pool]);
+    let (code, shown) = next(true, "pool.json");
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains("\n  spool up\n"), "{shown}");
+    assert_eq!(json(&next(false, "pool.json").1)["next"], "spool up");
+    // It names the agents that are installed.
+    fs::write(dir.path().join("codex"), "").unwrap();
+    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let out = spool.env("PATH", dir.path()).current_dir(dir.path());
+    let hello: Value = serde_json::from_slice(&out.output().unwrap().stdout).unwrap();
+    let init = "\n  spool init factory --all-in --track codex --connect codex\n";
+    assert!(hello["summary"].as_str().unwrap().contains(init), "{hello}");
+    assert_eq!(run(false, &["up", "demo"]).0, 0);
+    let (code, shown) = next(true, "demo/pool.json");
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains("\nWorkers: 4. Jobs: none yet.\n"), "{shown}");
+    assert_eq!(
+        json(&next(false, "demo/pool.json").1)["next"],
+        "spool status"
+    );
+
+    let (code, shown) = run(true, &["statu"]);
+    let expected = "spool: there is no command statu. The closest is spool status.\n\n  \
+                    spool status\n\nMore with spool status --help\n";
+    assert_eq!((code, shown.as_str()), (2, expected));
+    let (code, shown) = run(false, &["statu"]);
+    assert_eq!(code, 2);
+    assert_eq!(
+        json(&shown),
+        json!({"error": "there is no command statu", "closest": "spool status",
+            "example": "spool status", "help": "spool status --help"})
+    );
+    // A group alone shows a person what is in it. A program made a mistake.
+    let (code, shown) = run(true, &["queue"]);
+    assert_eq!(code, 2);
+    assert!(
+        shown.contains("Print the fingerprints of a mission"),
+        "{shown}"
+    );
+    let (code, shown) = run(false, &["queue"]);
+    assert_eq!(code, 2);
+    let example = "spool queue add mission.json --id first";
+    assert_eq!(json(&shown)["example"], example);
+}

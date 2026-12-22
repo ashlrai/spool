@@ -32,7 +32,7 @@ pub(super) struct Options {
     #[arg(long,default_value_t=8,value_parser=clap::value_parser!(u8).range(1..=32))]
     limit: u8,
     /// Apply the usual repeated subscription return checks to this window.
-    #[arg(long, requires = "all_in")]
+    #[arg(long, requires = "all_in", value_delimiter = ',')]
     rolling_return: Vec<String>,
     #[command(flatten)]
     permissions: Permissions,
