@@ -192,6 +192,15 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.preview()["eligible_files"], 0)
         self.assertFalse(lock.exists())
 
+    def test_provider_section_with_invalid_version_is_not_accepted(self):
+        devin = dict(version=1, observed_at=AGO, plan=None, families=None, other=None)
+        file = self.cache_row(body=dict(PROVIDERS, devin=devin))
+        self.assertEqual(self.preview()["eligible_files"], 1)
+        for bad in (2, True, "1"):
+            write(file, dict(PROVIDERS, devin=dict(devin, version=bad)))
+            self.assertEqual(self.preview()["eligible_files"], 0)
+        self.assertTrue(file.is_file())
+
     def test_active_inventory_writer_and_active_build_hold(self):
         file = self.cache_row()
         lease = self.marker()
