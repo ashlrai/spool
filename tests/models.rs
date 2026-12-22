@@ -444,6 +444,23 @@ fn a_reviewed_model_that_does_not_match_names_the_next_step() {
 }
 
 #[test]
+fn an_unusable_expected_model_is_refused_before_any_inventory() {
+    let mut f = Setup::new();
+    let spare = f.1["resources"]["worker"].clone();
+    f.1["resources"]["spare"] = spare;
+    f.1["actions"]["spare"] = json!({"writer":"spare"});
+    for words in [
+        "--resource worker,spare --expect-model example-1",
+        "--resource worker --expect-model example..1",
+    ] {
+        let words = format!("models --refresh --qualify --live {words}");
+        let error = f.command(&words, 2).to_string();
+        assert!(error.contains("review one model candidate"), "{error}");
+        assert!(f.events().is_empty(), "{words}");
+    }
+}
+
+#[test]
 fn a_paused_check_with_a_future_timestamp_is_due_again() {
     let f = Setup::new();
     let first = f.run("models --refresh --qualify --live");
