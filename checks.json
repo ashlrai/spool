@@ -5,6 +5,7 @@
     {
       "id": "style",
       "run": ["cargo", "fmt", "--all", "--", "--check"],
+      "fix": ["cargo", "fmt", "--all"],
       "needs": ["Cargo.*", "src/**/*.rs", "tests/**/*.rs"]
     },
     {

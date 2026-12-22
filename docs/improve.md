@@ -5,7 +5,9 @@ takes one part of it and one question, such as "find an input this handles
 wrong". A worker proposes a single change with a test that fails before it and
 passes after it. A worker **on another account** reads the change and says land
 or refuse, and why. What is accepted runs through every check of the project,
-together with everything accepted so far, and becomes one commit.
+together with everything accepted so far, and becomes one commit. Several that
+wait share one run. If it fails, Spool tries half of them, until it has found the
+one that breaks the rest.
 
 One question is different: say the same in less code. It needs no new test and
 may not touch the ones there are. The change has to leave fewer lines and fewer
@@ -56,6 +58,10 @@ spool improve run improve.json --for-seconds 21600
 `spool/improve`. Your own checkout is never touched. Read them with
 `git log main..spool/improve`, or see what was refused and why with
 `spool improve status`.
+
+Some parts need a worker that can try things out, such as a page in an app. Give
+the workers that [use their own tools](providers.md#let-an-agent-use-its-own-tools)
+`"capabilities": ["tools"]` in the pool and that area `"requires": ["tools"]`.
 
 Have an idea of your own? It goes first:
 
@@ -136,13 +142,19 @@ already passed on the same files. Use the same command by hand and in CI.
 {
   "version": 1,
   "groups": [
-    { "id": "lint", "run": ["ruff", "check", "."], "needs": ["**/*.py"] },
+    { "id": "style", "run": ["ruff", "format", "--check"], "needs": ["**/*.py"],
+      "fix": ["ruff", "format"] },
     { "id": "tests", "each": "tests/test_{name}.py",
       "run": ["python3", "-m", "unittest", "tests/test_{name}.py"],
       "needs": ["src/**", "tests/**"] }
   ]
 }
 ```
+
+`fix` says how to repair what a check finds. Spool runs it on each change before
+it lands, so that no good change is lost to its format. It keeps only what `fix`
+did to the files of that change. `spool check --fix` does the same in your own
+folder, for the checks that did not pass yet.
 
 Tests that share a build name it once: `first` builds, `keep` lists the folders
 to hold on to, and `on` limits a group to some systems. A build that grows to
