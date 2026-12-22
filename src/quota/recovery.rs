@@ -159,9 +159,15 @@ impl Policy {
         let mut scopes = Self::scopes(pool);
         for id in windows.iter().chain(rolling) {
             ensure!(!groups.contains_key(id), "duplicate recovery window");
-            let accounts = scopes
-                .remove(id)
-                .context("recovery needs a collected window lasting more than 30 seconds")?;
+            let accounts = scopes.remove(id).with_context(|| {
+                let need = "recovery needs a collected window lasting more than 30 seconds";
+                let supported = Self::supported_windows(pool);
+                if supported.is_empty() {
+                    format!("{need}, not {id}; this pool has none that can recover")
+                } else {
+                    format!("{need}, not {id}; available: {supported:?}")
+                }
+            })?;
             Self::subscriptions(pool, &accounts)?;
             groups.insert(id.clone(), accounts.into_iter().cloned().collect());
         }
@@ -478,6 +484,22 @@ mod tests {
         l.clear_window("week");
         policy.consider("week", &before, l, at);
         Ok(l.balances(p, at)["week"].clone())
+    }
+
+    #[test]
+    fn a_rejected_window_is_named_with_the_ones_that_can_recover() {
+        let mut p = pool();
+        let error = |p: &Pool| Policy::new(p, &["wek".into()]).err().unwrap().to_string();
+        assert!(error(&p).ends_with("not wek; available: [\"week\"]"));
+        // Too short to confirm, so nothing is left to suggest.
+        p.windows.insert(
+            "week".into(),
+            Window::Observed {
+                limit: 100,
+                max_age_seconds: CONFIRM_SECONDS,
+            },
+        );
+        assert!(error(&p).ends_with("not wek; this pool has none that can recover"));
     }
 
     #[test]
