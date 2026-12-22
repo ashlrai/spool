@@ -468,6 +468,33 @@ fn new_machine_readings_are_reported_when_history_cannot_be_saved() {
 
 #[cfg(unix)]
 #[test]
+fn machine_history_is_saved_only_when_a_reading_changes_it() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let history = json!({"machines":{(PEER):{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let saves = |answer: &Value, failed: bool| {
+        p.stub("ssh", answer);
+        // Saving the history drops the blank lines at its end.
+        let marked = fs::read_to_string(&path).unwrap() + "\n\n\n";
+        write(&path, &marked);
+        let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+        assert_eq!(report["machines"][PEER]["scan_failed"], failed);
+        assert_eq!(report["machines"][PEER]["sample"]["observed_at"], p.now);
+        usize::from(fs::read_to_string(&path).unwrap() != marked)
+    };
+    let away = json!({"unexpected":"output"});
+    assert_eq!(saves(&away, true), 1);
+    assert_eq!(saves(&away, true) + saves(&away, true), 0);
+    assert_eq!(saves(&sample(p.now), false), 1);
+    // Somebody else already kept a later reading.
+    assert_eq!(saves(&sample(p.now - 2), false), 0);
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 5);
+}
+
+#[cfg(unix)]
+#[test]
 fn new_connector_readings_are_reported_when_they_cannot_be_saved() {
     let p = Pool::new();
     p.stub("ssh", &integrations(p.now));

@@ -285,9 +285,13 @@ fn keep(file: &Path, readings: Readings) -> Result<History> {
     fs::create_dir_all(file.parent().unwrap())?;
     let _guard = lock(&file.with_extension("lock"))?;
     let mut h = History::load(file).unwrap_or_default();
+    let before = serde_json::to_vec(&h)?;
     h.receive(readings);
     ensure!(h.machines.len() <= 65, "too many hosts for one report");
-    save(file, &h)?;
+    // A computer that stays away changes nothing after its first failure.
+    if serde_json::to_vec(&h)? != before {
+        save(file, &h)?;
+    }
     Ok(h)
 }
 /// One new sample. It counts also when a full disk has no room to keep it.
