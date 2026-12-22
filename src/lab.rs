@@ -215,7 +215,7 @@ fn check_panel(
         task.id,
         choice.excluded
     );
-    check_failing(pool, state, &offline, task)
+    Ok(())
 }
 
 // Some action must be able to take follow-up work, whichever route is learned.
@@ -252,6 +252,7 @@ fn preflight(
     base: &Policy,
     train: &[Task],
     test: &[Task],
+    checked: bool,
 ) -> Result<usize> {
     ensure!(
         base.routes.values().all(|a| pool.actions.contains_key(a)),
@@ -260,6 +261,9 @@ fn preflight(
     // Validate every panel member before contacting even one worker.
     for task in train.iter().chain(test) {
         check_panel(pool, state, permissions, task)?;
+        if !checked {
+            check_failing(pool, state, permissions, task)?;
+        }
     }
     let peak = pool
         .actions
@@ -328,6 +332,22 @@ fn check_samples(pool: &Pool, floor: usize, train: &[Task], test: &[Task]) -> Re
     Ok(())
 }
 
+struct Round {
+    train: Vec<Task>,
+    test: Vec<Task>,
+    floor: usize,
+}
+
+fn load_round(pool: &Pool, path: &Path, seen: &mut BTreeSet<String>) -> Result<Round> {
+    let spec: Experiment = read(path)?;
+    let parent = path.parent().unwrap();
+    let train = load(parent, &spec.train, seen)?;
+    let test = load(parent, &spec.test, seen)?;
+    let floor = spec.minimum_per_family;
+    check_samples(pool, floor, &train, &test)?;
+    Ok(Round { train, test, floor })
+}
+
 pub fn experiment(
     pool: &Pool,
     state: &Path,
@@ -335,6 +355,20 @@ pub fn experiment(
     path: &Path,
     out: &Path,
     incumbent: Option<Policy>,
+) -> Result<Value> {
+    let round = load_round(pool, path, &mut BTreeSet::new())?;
+    trial(pool, state, permissions, round, out, incumbent, false)
+}
+
+// A cycle has already seen these exact sources fail, so it sets `checked`.
+fn trial(
+    pool: &Pool,
+    state: &Path,
+    permissions: &crate::Permissions,
+    round: Round,
+    out: &Path,
+    incumbent: Option<Policy>,
+    checked: bool,
 ) -> Result<Value> {
     let start = Instant::now();
     let pool_sha256 = hash(pool)?;
@@ -347,14 +381,8 @@ pub fn experiment(
         base.version == 1 && base.pool_sha256 == pool_sha256,
         "wrong incumbent revision"
     );
-    let spec: Experiment = read(path)?;
-    let mut seen = BTreeSet::new();
-    let parent = path.parent().unwrap();
-    let train = load(parent, &spec.train, &mut seen)?;
-    let test = load(parent, &spec.test, &mut seen)?;
-    let floor = spec.minimum_per_family;
-    check_samples(pool, floor, &train, &test)?;
-    let peak = preflight(pool, state, permissions, &base, &train, &test)?;
+    let Round { train, test, floor } = round;
+    let peak = preflight(pool, state, permissions, &base, &train, &test, checked)?;
     fs::create_dir(out).context("use a fresh experiment output directory")?;
     let prefix = hash(&out.canonicalize()?)?[..12].to_string();
     save(&out.join("incumbent.json"), &base)?;
@@ -689,19 +717,15 @@ pub fn cycle(
         "cycle v1 needs experiments and follow-up work"
     );
     let parent = path.parent().unwrap();
-    let mut paths = Vec::new();
+    let mut rounds = Vec::new();
     let mut seen = BTreeSet::new();
     for name in &spec.rounds {
-        let path = parent.join(name);
-        let experiment: Experiment = read(&path)?;
-        let dir = path.parent().unwrap();
-        let train = load(dir, &experiment.train, &mut seen)?;
-        let test = load(dir, &experiment.test, &mut seen)?;
-        check_samples(pool, experiment.minimum_per_family, &train, &test)?;
-        for task in train.iter().chain(&test) {
+        let round = load_round(pool, &parent.join(name), &mut seen)?;
+        for task in round.train.iter().chain(&round.test) {
             check_panel(pool, state, permissions, task)?;
+            check_failing(pool, state, permissions, task)?;
         }
-        paths.push(path);
+        rounds.push(round);
     }
     let work = load(parent, &spec.work, &mut seen)?;
     for task in &work {
@@ -710,9 +734,9 @@ pub fn cycle(
     fs::create_dir(out).context("use a fresh cycle output directory")?;
     let mut active = incumbent;
     let mut history = vec![];
-    for (index, path) in paths.iter().enumerate() {
+    for (index, tasks) in rounds.into_iter().enumerate() {
         let round = out.join(format!("round-{}", index + 1));
-        let report = experiment(pool, state, permissions, path, &round, active)?;
+        let report = trial(pool, state, permissions, tasks, &round, active, true)?;
         let policy: Policy = read(&round.join("active.json"))?;
         ensure!(
             hash(&policy)? == report["active_sha256"],
