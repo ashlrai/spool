@@ -88,9 +88,11 @@ def check_versions(tag, root):
 
 def check_context(env, head):
     sha = env["GITHUB_SHA"]
+    # Without a tag it is a trial of any branch.
+    branch = BRANCH if env["SPOOL_RELEASE_TAG"] else env["GITHUB_REF"]
     require(env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REPOSITORY_ID"] == str(REPO_ID)
-            and env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_REF"] == BRANCH
-            and env["GITHUB_WORKFLOW_REF"] == f"{WORKFLOW}@{BRANCH}",
+            and env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_REF"] == branch
+            and env["GITHUB_WORKFLOW_REF"] == f"{WORKFLOW}@{branch}",
             "Dispatch release.yml from the canonical main branch.")
     require(re.fullmatch("[a-f0-9]{40}", sha) and head == sha == env["GITHUB_WORKFLOW_SHA"],
             "Workflow, checkout and source commit must match.")
@@ -345,13 +347,17 @@ def main():
     commands.add_parser("assemble")
     commands.add_parser("draft")
     args = parser.parse_args()
-    tag = os.environ["SPOOL_RELEASE_TAG"]
+    trial = not os.environ["SPOOL_RELEASE_TAG"]
+    require(not trial or args.op in ("gate", "extract", "stage"), "A trial releases nothing.")
+    stated = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    tag = os.environ["SPOOL_RELEASE_TAG"] or "v" + stated
     check_versions(tag, ROOT)
     sha = check_context(os.environ, run("git", "rev-parse", "HEAD"))
     checkout = TARGET / "release-checkout"
     archive = TARGET / "release-source"
     if args.op == "gate":
-        gate(tag, sha)
+        if not trial:
+            gate(tag, sha)
         source(tag, sha, archive)
     elif args.op == "extract":
         SourceBuild.unpack(archive / source_name(tag), tag, sha, checkout)

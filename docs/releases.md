@@ -353,6 +353,13 @@ carries on where it stopped, and does nothing when nothing changed. Give it a
 page of your own with `--notes FILE`. A Spool [improvement loop](improve.md)
 can run it after every merge. `--every 24` keeps it to one release a day. The steps below do the same by hand.
 
+Changed how a release is built? Try your branch first. This builds and opens
+every package, and signs and releases nothing:
+
+```sh
+gh workflow run release.yml --ref YOUR_BRANCH
+```
+
 ## Prepare a draft
 
 1. Review the release commit on `ashlrai/spool` main. Set the same stable
