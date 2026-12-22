@@ -126,13 +126,14 @@ fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
     );
     if let Some(port) = port {
         ensure!(port > 0, "model server port must be 1 through 65535");
-    } else {
-        let lower = name.to_ascii_lowercase();
-        ensure!(
-            !lower.ends_with("-cloud") && !lower.ends_with(":cloud"),
-            "choose a local Ollama model"
-        );
     }
+    // Ollama serves its cloud models on an OpenAI-compatible port too.
+    // An absolute path names a file, whatever its ending.
+    let lower = name.to_ascii_lowercase();
+    ensure!(
+        name.starts_with('/') || !(lower.ends_with("-cloud") || lower.ends_with(":cloud")),
+        "choose a local Ollama model"
+    );
     Ok(())
 }
 

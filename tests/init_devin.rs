@@ -339,6 +339,25 @@ fn printed_cd_enters_a_kit_whose_name_starts_with_a_dash() {
 }
 
 #[test]
+fn a_port_does_not_make_a_cloud_model_local() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let base = ["init", "kit", "--port", "11434", "--model"];
+    for extra in [
+        &["gpt-oss:120b-cloud"][..],
+        &["glm-5:Cloud"],
+        &["writer", "--peer", "cedar@11434=gpt-oss:120b-cloud"],
+    ] {
+        let err = invoke(root, &[&base[..], extra].concat(), 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains("choose a local Ollama model"), "{text}");
+        assert!(!root.join("kit").exists());
+    }
+    let kit = invoke(root, &[&base[..], &["/models/my-cloud"]].concat(), 0);
+    assert_eq!(kit["enabled"], json!(["local"]));
+}
+
+#[test]
 fn setup_contacts_the_local_model_once_with_or_without_a_team() {
     let tmp = tempfile::tempdir().unwrap();
     for (dir, peers, action) in [
