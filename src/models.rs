@@ -337,10 +337,6 @@ pub fn maintain(
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let key = hash(pool)?;
-    ensure!(
-        !opts.local_only || pool.model_sources.values().all(|s| s.host.is_none()),
-        "Remote catalogs require fleet access"
-    );
     for id in &opts.resource {
         ensure!(
             pool.resources
@@ -366,6 +362,10 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                 workers.any(|r| r.follow.as_ref().is_some_and(|t| t.source == *id))
             });
         }
+        ensure!(
+            !opts.local_only || due.model_sources.values().all(|s| s.host.is_none()),
+            "Remote catalogs require fleet access"
+        );
         cache.refresh(&due, &opts)?;
         cache.save(state)?;
     }

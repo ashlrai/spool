@@ -285,3 +285,22 @@ fn tracked_worker_rejects_model_flag_as_program() {
     f.1["resources"]["worker"]["command"] = json!(["--model", "legacy"]);
     f.command("models", 2);
 }
+
+#[test]
+fn local_only_refresh_allows_selected_local_worker_with_remote_source() {
+    let mut f = Setup::new();
+    f.1["model_sources"]["remote"] = json!({"host":"peer","command":["echo","unused"]});
+    let mut remote = f.1["resources"]["worker"].clone();
+    remote["host"] = json!("peer");
+    remote["follow"]["source"] = json!("remote");
+    f.1["resources"]["remote"] = remote;
+    f.1["actions"]["remote"] = json!({"writer":"remote"});
+    f.command("models --refresh --local-only", 2);
+    f.command(
+        "models --refresh --local-only --qualify --live --resource remote",
+        2,
+    );
+    let r = f.run("models --refresh --local-only --qualify --live --resource worker");
+    assert_eq!(r["checks"]["worker"]["status"], "verified", "{r}");
+    assert_eq!(f.events().matches("inventory").count(), 1);
+}
