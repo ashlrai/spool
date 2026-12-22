@@ -511,6 +511,48 @@ fn link(there: &Path, here: &Path) -> Result<()> {
     Ok(())
 }
 
+fn log(memory: &Path, id: &str) -> PathBuf {
+    let name: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '.'
+            }
+        })
+        .collect();
+    memory.join("logs").join(name + ".log")
+}
+
+fn command(
+    memory: &Path,
+    id: &str,
+    argv: &[String],
+    env: &[String],
+    limit: u64,
+    dir: &Path,
+) -> Result<bool> {
+    let (log, began) = (&log(memory, id), Instant::now());
+    let file = File::create(log)?;
+    let command = transport::command(argv, dir, env)?;
+    // Too slow counts as a failure of the check, not of Spool.
+    let out = transport::run_logged(command, limit * 1000, file);
+    // For whoever watches. The report follows on stdout.
+    let mark = if matches!(out, Ok(true)) {
+        "✓"
+    } else {
+        "✗"
+    };
+    eprintln!("{mark} {id} {:.1} s", began.elapsed().as_secs_f64());
+    if let Err(error) = &out {
+        use std::io::Write;
+        let mut file = File::options().append(true).open(log)?;
+        writeln!(file, "\nspool: {error}")?;
+    }
+    Ok(out.unwrap_or(false))
+}
+
 impl Room<'_> {
     fn key(&self, check: &Check, files: &Files) -> Result<String> {
         let place = (std::env::consts::OS, std::env::consts::ARCH);
@@ -527,45 +569,17 @@ impl Room<'_> {
         self.memory.join("passed").join(key)
     }
 
-    fn command(
-        &self,
-        id: &str,
-        argv: &[String],
-        env: &[String],
-        limit: u64,
-        dir: &Path,
-    ) -> Result<bool> {
-        let (log, began) = (&self.log(id), Instant::now());
-        let file = File::create(log)?;
-        let command = transport::command(argv, dir, env)?;
-        // Too slow counts as a failure of the check, not of Spool.
-        let out = transport::run_logged(command, limit * 1000, file);
-        // For whoever watches. The report follows on stdout.
-        let mark = if matches!(out, Ok(true)) {
-            "✓"
-        } else {
-            "✗"
-        };
-        eprintln!("{mark} {id} {:.1} s", began.elapsed().as_secs_f64());
-        if let Err(error) = &out {
-            use std::io::Write;
-            let mut file = File::options().append(true).open(log)?;
-            writeln!(file, "\nspool: {error}")?;
-        }
-        Ok(out.unwrap_or(false))
-    }
-
     /// What the group builds before its checks run.
     fn first(&self, group: &Group, dir: &Path) -> Result<bool> {
         let (argv, env) = (&group.first, &group.env);
-        Ok(argv.is_empty() || self.command(&first(group), argv, env, 3600, dir)?)
+        Ok(argv.is_empty() || command(self.memory, &first(group), argv, env, 3600, dir)?)
     }
 
     /// Where its group was built, or in a fresh folder with a few files and what
     /// another group built.
     fn check(&self, check: &Check, files: &Files, kept: Option<&Kept>) -> Result<bool> {
         let (id, env) = (&check.id, &check.group.env);
-        let run = |dir: &Path| self.command(id, &check.run, env, check.limit, dir);
+        let run = |dir: &Path| command(self.memory, id, &check.run, env, check.limit, dir);
         if let Some(kept) = kept.filter(|_| check.group.built()) {
             return run(&kept.dir);
         }
@@ -580,20 +594,6 @@ impl Room<'_> {
             }
         }
         run(&path)
-    }
-
-    fn log(&self, id: &str) -> PathBuf {
-        let name: String = id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '.'
-                }
-            })
-            .collect();
-        self.memory.join("logs").join(name + ".log")
     }
 }
 
@@ -1045,7 +1045,7 @@ pub(crate) fn run_all(
             seconds,
             passed,
             first: None,
-            log: room.log(&check.id),
+            log: log(memory, &check.id),
         })
     };
     std::thread::scope(|scope| {
@@ -1110,7 +1110,7 @@ pub(crate) fn run_all(
                             let id = first(group);
                             Ok((
                                 vec![Outcome {
-                                    log: room.log(&id),
+                                    log: log(memory, &id),
                                     id,
                                     seconds,
                                     passed: false,
@@ -1210,15 +1210,10 @@ pub(crate) fn run_all(
 fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result<()> {
     let plan = Plan::parse(&fs::read(repo.join(FILE)).context("this project has no checks.json")?)?;
     fs::create_dir_all(memory.join("logs"))?;
-    let room = Room {
-        source: source(repo, memory)?,
-        memory,
-        tools: vec![],
-    };
     let can = plan.groups.iter().filter(|g| !g.fix.is_empty() && g.here());
     for g in can.filter(|g| wanted(g)) {
         let id = format!("{}: fix", g.id);
-        room.command(&id, &g.fix, &g.env, g.seconds, repo)?;
+        command(memory, &id, &g.fix, &g.env, g.seconds, repo)?;
     }
     Ok(())
 }
