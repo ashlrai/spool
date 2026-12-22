@@ -174,12 +174,35 @@ pub(in crate::queue) fn run(
         "budget":mission.budget, "attempts":mission.attempts,
         "pinned_files":mission.verify_files.len(), "pool_sha256":campaign.pool_sha256,
     });
+    let id = format!("repair-{}", &job[5..]);
+    // A known job needs only its own receipt, not a scan of the whole queue.
+    if q.path(&job).try_exists()? && (submit.is_none() || !(q.paused()? || q.stopping()?)) {
+        let e = q.get(&job)?;
+        ensure!(
+            e.identity == campaign.snapshot(0)?.identity,
+            "discovery receipt changed"
+        );
+        let grant = Grant::load(&q.path(&job).join("grant.json"), &e)?;
+        let owned = grant.id == id;
+        ensure!(
+            !owned || (grant.pin == campaign.pin && grant.units == mission.budget),
+            "discovery profile changed"
+        );
+        report["state"] = json!("duplicate");
+        report["job"] = json!(job);
+        report["status"] = json!(e.status);
+        if submit.is_none() {
+            report["campaign"] = json!(grant.id);
+        }
+        report["granted_units"] = json!(if owned { grant.units } else { 0 });
+        return Ok(report);
+    }
     let scan = super::run(
         q,
         pool,
         pool_path,
         super::Options {
-            id: format!("repair-{}", &job[5..]),
+            id,
             profile: Source::Repair {
                 mission: Box::new(mission),
                 expected: job,

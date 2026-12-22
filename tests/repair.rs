@@ -289,6 +289,79 @@ fn missing_pin_is_named_before_checking_and_recovers_when_restored() {
 }
 
 #[test]
+fn repeated_repairs_read_no_other_jobs_and_run_no_checks() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    let submit = ["--submit", job];
+    assert_eq!(r.repair(&submit, 0)["state"], "queued");
+    let mut args = vec![
+        "repair",
+        "--root",
+        "repo in space",
+        "--write",
+        "src/handoff.py",
+        "--context",
+        "src/quota.py",
+        "--pin",
+        "check script.py",
+        "--pin",
+        "expected.txt",
+        "--failure-line",
+        "PRIVATE_FAILURE",
+        "--resource",
+        "rule",
+        "--budget",
+        "2",
+        "--goal",
+        "Another repair",
+        "--",
+        PYTHON,
+        "-I",
+        "-S",
+        "check script.py",
+        "two words",
+        "--no-shell",
+        "$HOME",
+    ];
+    let other = r.call(&args, 0);
+    let other = other["job"].as_str().unwrap();
+    args.splice(1..1, ["--submit", other]);
+    assert_eq!(r.call(&args, 0)["state"], "queued");
+    let previewed = r.repair(&[], 0);
+    let submitted = r.repair(&submit, 0);
+    for report in [&previewed, &submitted] {
+        assert_eq!(report["state"], "duplicate");
+        assert_eq!(report["job"], job);
+        assert_eq!(report["status"], "queued");
+        assert_eq!(report["granted_units"], 2);
+    }
+    // Any scan of the whole queue now fails on the other job's missing grant.
+    let mut removed = 0;
+    let mut dirs = vec![r.root().join(".spool")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.ends_with("grant.json")
+                && fs::read_to_string(&path).unwrap().contains(other)
+            {
+                fs::remove_file(path).unwrap();
+                removed += 1;
+            }
+        }
+    }
+    assert_eq!(removed, 1);
+    let checks = r.read("count").lines().count();
+    for _ in 0..3 {
+        assert_eq!(r.repair(&[], 0), previewed);
+        assert_eq!(r.repair(&submit, 0), submitted);
+    }
+    assert_eq!(r.read("count").lines().count(), checks);
+}
+
+#[test]
 fn paused_and_overlapping_work_do_not_issue_a_new_grant() {
     let r = Repo::new();
     let a = r.repair(&[], 0);
