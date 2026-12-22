@@ -483,6 +483,27 @@ fn usage_table_names_a_failed_collector() {
 }
 
 #[test]
+fn usage_table_formats_older_reading_ages_in_minutes() {
+    let f = Fixture::new();
+    let mut sample = f.sample.clone();
+    sample["observed_at"] = json!(now() - 125);
+    f.cli(&["observe"], &sample.to_string(), 0);
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--table"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout} {stderr}");
+    let row = stdout
+        .lines()
+        .find(|line| line.starts_with("account"))
+        .unwrap();
+    assert!(row.contains("2m ") && row.ends_with("s ago"), "{row}");
+}
+
+#[test]
 fn collector_must_return_exactly_its_own_fresh_valid_readings() {
     let f = Fixture::new();
     // The stale sample is younger than max_age_seconds but predates this poll.
