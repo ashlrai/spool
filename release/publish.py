@@ -149,7 +149,12 @@ def publish(given, every=0):
             for name, data in saved.items():
                 (ROOT / name).write_bytes(data)
             raise
-        run("git", "push", "--quiet", "origin", "HEAD:main", timeout=300)
+        try:
+            run("git", "push", "--quiet", "origin", "HEAD:main", timeout=300)
+        except BaseException:
+            # Main may have moved on. A commit left here would block the next run.
+            run("git", "reset", "--quiet", "--keep", head)
+            raise
         head = run("git", "rev-parse", "HEAD")
     say(f"Releasing {tag} from {head[:12]}")
     if not release:

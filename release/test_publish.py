@@ -26,7 +26,7 @@ class PublishTests(unittest.TestCase):
         self.now = publish.version(self.root)
         self.did, self.tags, self.head = [], {}, NEW
         self.rows, self.merges, self.out, self.building = [], [], [], None
-        self.stop = None
+        self.stop = self.refused = None
 
     def test_one_version_is_written_everywhere(self):
         kept = {n: (self.root / n).read_text().splitlines() for n in publish.VERSIONED}
@@ -52,6 +52,10 @@ class PublishTests(unittest.TestCase):
                 self.head = self.merges.pop(0)
             if argv[1] == "commit" and self.stop:
                 raise self.stop
+            if argv[1] == "push" and self.refused:
+                raise self.refused
+            if argv[1] == "reset":
+                self.head = argv[-1]
             if argv[1] == "commit":
                 self.head = "c" * 40
             if argv[1] == "ls-remote":
@@ -177,6 +181,15 @@ class PublishTests(unittest.TestCase):
                 self.run_all()
         self.assertEqual({name: (self.root / name).read_bytes() for name in original}, original)
         self.assertFalse([d for d in self.did if "git add" in d or "git push" in d])
+
+    def test_a_refused_push_leaves_no_commit_behind(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        self.refused = publish.ReleaseError("git push failed")
+        with self.assertRaisesRegex(publish.ReleaseError, "git push failed"):
+            self.run_all()
+        self.assertTrue([d for d in self.did if "git commit" in d])
+        self.assertEqual(self.head, NEW)
+        self.assertFalse([d for d in self.did if "git tag" in d or "gh workflow run" in d])
 
     def test_a_write_that_stops_puts_every_version_back(self):
         original = {name: (self.root / name).read_text(encoding="utf-8") for name in publish.VERSIONED}
