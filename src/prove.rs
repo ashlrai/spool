@@ -164,6 +164,8 @@ fn passes(command: &[String], dir: &Path, seconds: Option<u64>) -> Result<bool> 
     let end = Instant::now() + Duration::from_secs(seconds);
     loop {
         if let Some(status) = child.try_wait()? {
+            // What it left running could reach into the next run or another job.
+            stop_tree(&mut child);
             return Ok(status.success());
         }
         if Instant::now() >= end {

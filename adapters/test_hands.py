@@ -294,6 +294,7 @@ pathlib.Path(os.environ['HOME'], 'lock.json').write_text(json.dumps([lock.read()
         cases = [
             ("pass", 65),
             ("pathlib.Path('sum.py').unlink(); os.symlink('/etc/hosts', 'sum.py')", 68),
+            ("pathlib.Path('sum.py').unlink(); os.symlink('missing', 'sum.py')", 68),
             ("'FAIL'", 68),
             ("sys.exit(3)", 68),
         ]

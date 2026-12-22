@@ -1915,6 +1915,37 @@ time.sleep(10)
     assert!(!work.join("escaped").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn prove_stops_what_a_finished_test_left_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original");
+    let work = dir.path().join("work");
+    fs::create_dir(&original).unwrap();
+    fs::create_dir(&work).unwrap();
+    fs::write(original.join("check.py"), "pass\n").unwrap();
+    fs::write(work.join("feature.py"), "").unwrap();
+    fs::write(
+        work.join("check.py"),
+        r#"import subprocess, sys
+subprocess.Popen([sys.executable, "-c", "import time, pathlib; time.sleep(2); pathlib.Path('escaped').write_text('yes')"])
+import feature
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&work)
+        .args(["prove", "--original", original.to_str().unwrap()])
+        .args(["--test-file", "check.py", "--seconds", "60"])
+        .args(["--", PYTHON, "-B", "check.py"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!work.join("escaped").exists());
+}
+
 #[test]
 fn a_loop_that_rests_for_lack_of_budget_says_so() {
     let f = Factory::new();

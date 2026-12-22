@@ -247,6 +247,11 @@ pub(crate) fn scan<T>(
             truncated = true;
             continue;
         }
+        // Its size alone refuses it, so it costs no read and no limit.
+        if size > MAX_BODY {
+            unreadable += 1;
+            continue;
+        }
         left -= size;
         let row = (|| -> Result<T> {
             let mut raw = Vec::new();

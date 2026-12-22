@@ -165,6 +165,7 @@ def setup(worker_sha256, expected, payload_hex):
             require(info.st_mode & 0o500 == 0o500)
             return fd
 
+        require(lookup(None, home) is not None)
         root = directory(home)
         initial = lookup(root, FOLDER)
         if initial is None:

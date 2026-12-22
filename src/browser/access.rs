@@ -79,7 +79,7 @@ fn check(
             Some(pin) => pin == pool,
             None => options.request.is_none(),
         },
-        "Review access for the current pool first"
+        "The expected pool_sha256 does not match the current pool. Run spool browser access and copy its pool_sha256"
     );
     let access = inspect(options.request.as_deref())?;
     Ok(json!({"version":1,"pool_sha256":pool,

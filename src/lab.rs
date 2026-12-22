@@ -736,7 +736,15 @@ pub fn cycle(
     let mut history = vec![];
     for (index, tasks) in rounds.into_iter().enumerate() {
         let round = out.join(format!("round-{}", index + 1));
-        let report = trial(pool, state, permissions, tasks, &round, active, true)?;
+        let report = match trial(pool, state, permissions, tasks, &round, active, true) {
+            Ok(report) => report,
+            Err(err) => {
+                if index == 0 {
+                    let _ = fs::remove_dir(out);
+                }
+                return Err(err);
+            }
+        };
         let policy: Policy = read(&round.join("active.json"))?;
         ensure!(
             hash(&policy)? == report["active_sha256"],

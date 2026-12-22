@@ -347,6 +347,33 @@ fn a_cycle_with_work_no_action_can_take_is_rejected_before_spending() {
 }
 
 #[test]
+fn a_cycle_refused_for_quota_does_not_leave_its_output_directory_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(run(root, false, 7, false).status.success());
+    let ledger = root.join(".spool/capacity.json");
+    let before = fs::read(&ledger).unwrap();
+    fs::create_dir(root.join("work")).unwrap();
+    fs::write(root.join("work/answer"), "work").unwrap();
+    let mut work: Value =
+        serde_json::from_slice(&fs::read(root.join("train.json")).unwrap()).unwrap();
+    work["root"] = json!("work");
+    fs::write(root.join("work.json"), work.to_string()).unwrap();
+    let cycle = json!({"version":1,"rounds":["spec.json"],"work":["work.json"]});
+    fs::write(root.join("cycle.json"), cycle.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["cycle", "cycle.json", "--out", "rounds"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("insufficient panel quota"), "{err}");
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+    assert!(!root.join("rounds").exists());
+}
+
+#[test]
 fn a_cycle_does_not_claim_credit_for_work_that_already_passed() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

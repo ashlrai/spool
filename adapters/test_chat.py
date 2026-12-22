@@ -434,6 +434,29 @@ class ChatTests(unittest.TestCase):
                 chat.deliver(box, dict(chat="me@gmail.com", text="hi"), Never())
         self.assertEqual(sent.call_count, 1)
 
+    def test_a_failed_outgoing_sign_in_closes_the_socket(self):
+        class FakeSMTP:
+            def __init__(self):
+                self.closed = 0
+
+            def starttls(self, context=None):
+                raise chat.smtplib.SMTPException("tls")
+
+            def login(self, *_):
+                raise chat.smtplib.SMTPAuthenticationError(535, b"no")
+
+            def close(self):
+                self.closed += 1
+
+        ssl = FakeSMTP()
+        with patch.object(chat.smtplib, "SMTP_SSL", return_value=ssl):
+            self.trouble("bad_secret", chat.Email(EMAIL).outgoing)
+        self.assertEqual(ssl.closed, 1)
+        plain = FakeSMTP()
+        with patch.object(chat.smtplib, "SMTP", return_value=plain):
+            self.trouble("offline", chat.Email(dict(EMAIL, person="me@icloud.com")).outgoing)
+        self.assertEqual(plain.closed, 1)
+
     def test_a_rate_limited_reply_stops_retrying_on_shutdown(self):
         class Fake:
             tries = 0

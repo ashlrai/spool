@@ -535,11 +535,15 @@ impl Mission {
             "invalid attempts, timeout or budget"
         );
         ensure!(
-            !self.writable.is_empty()
-                && self.writable.iter().all(|p| self.files.contains(p))
-                && self.files.len() <= 512,
+            !self.writable.is_empty() && self.files.len() <= 512,
             "writable must select at least one input file"
         );
+        for name in &self.writable {
+            ensure!(
+                self.files.contains(name),
+                "writable names {name}, which is not an input file. Add it to files or remove it"
+            );
+        }
         let root = base.join(&self.root).canonicalize()?;
         let mut files = Map::new();
         let mut bytes = 0;

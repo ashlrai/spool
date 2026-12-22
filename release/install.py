@@ -5,6 +5,7 @@ import contextlib
 import ctypes
 import errno
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -189,7 +190,7 @@ def fetch(url, limit, file=None):
         if error.code == 404 and url.endswith("/releases/latest"):
             return None
         raise Stop("rate_limited" if error.code in (403, 429) else "network_error") from error
-    except (URLError, TimeoutError, OSError) as error:
+    except (URLError, TimeoutError, OSError, http.client.HTTPException) as error:
         raise Stop("network_error") from error
     return parse(body) if file is None else total
 

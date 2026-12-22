@@ -429,3 +429,13 @@ fn a_stale_blocked_job_releases_its_path_before_the_next_interval() {
         assert_eq!(result["feeds"]["fresh"]["jobs"], 1);
     });
 }
+
+#[test]
+fn symlinked_discovery_pin_is_rejected() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.queue(&["work", "--feed", "real=one"]);
+    let dir = d.0.path().join(".spool/queue/discovery");
+    std::os::unix::fs::symlink(dir.join("real.json"), dir.join("linked.json")).unwrap();
+    d.invoke(&["work", "--feed", "linked=one"], 2);
+}

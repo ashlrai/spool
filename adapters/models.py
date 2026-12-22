@@ -235,7 +235,9 @@ def cli(source):
         env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
     tool = source + (".exe" if WINDOWS else "")
     binary = shutil.which(tool)
-    require(binary and os.path.isabs(binary))
+    if not binary:
+        raise FileNotFoundError(tool)
+    require(os.path.isabs(binary))
     if WINDOWS:
         binary = os.path.realpath(binary)
         require(binary.lower().endswith(".exe"))
@@ -415,6 +417,12 @@ def main(args):
             print("Could not write the model inventory to standard output.", file=sys.stderr)
             return 1
         return 0
+    except FileNotFoundError:
+        print(
+            f"{args[0]} is not installed or not on PATH. Install it or fix PATH, then retry.",
+            file=sys.stderr,
+        )
+        return 1
     except ConnectionRefusedError:
         print(
             f"Nothing is listening on 127.0.0.1:{port}. "

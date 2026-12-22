@@ -329,10 +329,8 @@ impl Snapshot {
             if ["memories", "handoffs"]
                 .iter()
                 .any(|key| notes[key].as_array_mut().and_then(Vec::pop).is_some())
+                || notes.as_object_mut().unwrap().remove("network").is_some()
             {
-                continue;
-            }
-            if notes.as_object_mut().unwrap().remove("network").is_some() {
                 continue;
             }
             self.fleet

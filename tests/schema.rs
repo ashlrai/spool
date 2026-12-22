@@ -386,6 +386,32 @@ fn rust_checks_the_actual_pool_digest_and_combined_batch_id() {
 }
 
 #[test]
+fn rust_names_a_writable_entry_that_is_not_an_input_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "pool.json", &pool());
+    fs::write(root.join("file"), "input").unwrap();
+    let mut m = mission();
+    m["writable"] = json!(["missing"]);
+    write(root, "mission.json", &m);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["queue", "inspect", "mission.json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        text.contains("writable names missing, which is not an input file"),
+        "{text}"
+    );
+}
+
+#[test]
 fn rust_accepts_observed_identifiers_and_rejects_invalid_window_names() {
     use std::time::{SystemTime, UNIX_EPOCH};
     let tmp = tempfile::tempdir().unwrap();

@@ -191,7 +191,9 @@ class Door(BaseHTTPRequestHandler):
         host, rest = re.match(r"([^/?]*)/?(.*)", self.path[1:]).groups()
         host = host.lower()
         if not any(host in k["hosts"] for k in self.keys):
-            raise Refused(404, "start the path with a host that one of these keys may go to")
+            allowed = ", ".join(sorted({h for k in self.keys for h in k["hosts"]}))
+            why = f"start the path with an allowed host: {allowed}" if allowed else "no keys are available"
+            raise Refused(404, why)
         drop = HOP | {n.strip().lower() for n in self.headers.get("Connection", "").split(",")}
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
         # Some clients send letters outside ASCII as they are.

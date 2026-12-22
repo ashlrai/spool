@@ -327,6 +327,15 @@ fn name(host: &str) -> &str {
     if host == LOCAL { "this computer" } else { host }
 }
 
+/// What `spool storage` needs to look at this computer.
+fn place(host: &str) -> String {
+    if host == LOCAL {
+        String::new()
+    } else {
+        format!(" --host {host}")
+    }
+}
+
 /// One computer for a person at a terminal.
 fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<String> {
     let mut text = if host == LOCAL {
@@ -406,11 +415,7 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
     } else if !look.complete {
         text += "\n  There was not enough time to look at everything";
     }
-    let place = if host == LOCAL {
-        String::new()
-    } else {
-        format!(" --host {host}")
-    };
+    let place = place(host);
     let can = |id: &str| look.kinds.get(id).map_or(0, |kind| kind.removable);
     if !free && can("checks") + can("caches") + can("work") > 0 {
         write!(text, "\n  Free it now: spool storage --free{place}")?;

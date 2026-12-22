@@ -99,7 +99,7 @@ class PeerSetupTests(unittest.TestCase):
 
     def test_home_may_end_with_a_slash_but_must_be_a_plain_absolute_path(self):
         home = str(self.home)
-        for value in ("", "/", "//", "relative/", "/" + home, home + "/../"):
+        for value in ("", "/", "//", "relative/", "/" + home, home + "/../", home + "/missing"):
             with patch.dict(os.environ, {"HOME": value}):
                 self.call("unsafe")
                 self.call("unsafe", "absent", PAYLOAD)

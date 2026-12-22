@@ -348,7 +348,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         .parent()
         .context("missing pool directory")?
         .join(".spool");
-    if !state.is_dir() {
+    if !state.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Ok(hold("invalid_paths"));
     }
     let _lease = crate::upkeep::using_tools(&state)?;

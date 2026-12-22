@@ -420,7 +420,7 @@ fn a_full_disk_holds_jobs_on_its_computer_only_and_says_why() {
         told["local"]["words"],
         "The disk of this computer has 1.1 GB left, and cleaning did not help enough. New jobs \
          wait there until it has 10.7 GB. What takes the space: what others left in the temp \
-         folder 225.5 GB, builds kept by spool check 66.6 GB."
+         folder 225.5 GB, builds kept by spool check 66.6 GB. Run spool storage to see what can go."
     );
     assert!(told["studio"].is_null());
 
@@ -430,6 +430,24 @@ fn a_full_disk_holds_jobs_on_its_computer_only_and_says_why() {
     place.disk("local", 500, 0);
     assert!(place.work(&[]).wait().unwrap().success());
     assert_eq!(place.job("mine").0, "verified");
+}
+
+#[test]
+fn a_full_disk_of_a_peer_names_the_command_that_shows_what_can_go() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 500, 0);
+    place.disk("studio", 1, 0);
+    place.add("mine", "here");
+    let mut shift = place.work(&["--for-seconds", "60"]);
+    let file = place.path("pool/.spool/queue/storage.json");
+    until("command", || {
+        fs::read_to_string(&file)
+            .unwrap_or_default()
+            .contains("Run spool storage --host studio to see what can go.")
+    });
+    place.json("pool", &["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
 }
 
 #[test]

@@ -146,6 +146,8 @@ def attempt(person, newest):
     first = person.look()
     # A shell calls it a success when curl gave it nothing to run.
     if code or not first:
+        if not code and not first:
+            log += f"It exited 0, and nothing is at {person.program}. The line has to put the program there.\n"
         return {"install": log}
     code, out, log = person.spool("--version")
     if code or out.split() != ["spool", newest.lstrip("v")]:

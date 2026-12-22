@@ -1488,9 +1488,9 @@ def hands_request(args, request, tmp):
     edits, writable = {}, request["writable"] if request["role"] == "writer" else ()
     for name in writable:
         path = room / name
-        if not path.exists():
+        if not os.path.lexists(path):
             continue
-        require(path.resolve() == room.resolve() / name and path.is_file(), "the agent left a link")
+        require(not path.is_symlink() and path.resolve() == room.resolve() / name and path.is_file(), "the agent left a link")
         require(path.stat().st_size <= LIMIT, "changed file too large")
         after = path.read_bytes().decode()
         if after != request["files"][name]:

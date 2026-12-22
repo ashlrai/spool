@@ -414,6 +414,28 @@ fn conflicting_repair_pin_is_named_before_checking() {
 }
 
 #[test]
+#[cfg(unix)]
+fn worker_file_linked_to_a_pin_is_refused_before_checking() {
+    use std::os::unix::fs::symlink;
+    let r = Repo::new();
+    symlink("expected.txt", r.root().join("notes.txt")).unwrap();
+    symlink(".", r.root().join("alias")).unwrap();
+    for extra in [
+        ["--context", "notes.txt"],
+        ["--write", "alias/expected.txt"],
+    ] {
+        let refused = r.repair(&extra, 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("keep checker pins separate") && error.contains("expected.txt"),
+            "{error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn bad_repair_resource_is_named_before_checking() {
     let r = Repo::new();
     let unknown = r.repair(&["--resource", "ghost"], 2);

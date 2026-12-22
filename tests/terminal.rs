@@ -389,6 +389,47 @@ fn activity_says_when_a_run_cannot_be_read_or_is_left_out() {
 }
 
 #[test]
+fn runs_that_are_too_large_use_nothing_of_the_scan_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let activity = || {
+        let args = ["--pool", "demo/pool.json", "activity", "--all"];
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    let before = activity();
+    assert!(!before["runs"].as_array().unwrap().is_empty(), "{before}");
+    let mut folders = vec![dir.path().to_path_buf()];
+    let mut runs = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            }
+        }
+        if folder.ends_with("runs") {
+            runs.push(folder);
+        }
+    }
+    // The newest four together are exactly as large as one scan may read.
+    for folder in runs {
+        for n in 0..4 {
+            let big = folder.join(format!("big-{n}"));
+            fs::create_dir_all(&big).unwrap();
+            let file = fs::File::create(big.join("record.json")).unwrap();
+            file.set_len(16 * 1024 * 1024).unwrap();
+        }
+    }
+    let after = activity();
+    assert_eq!(after["unreadable"], 4, "{after}");
+    assert_eq!(after["truncated"], false, "{after}");
+    assert_eq!(after["runs"], before["runs"]);
+}
+
+#[test]
 fn a_closed_error_stream_still_returns_the_error_code() {
     let dir = tempfile::tempdir().unwrap();
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();

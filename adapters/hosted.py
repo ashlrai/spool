@@ -6,7 +6,7 @@ task. Read docs/hosted.md before enabling this optional resource.
 """
 
 import argparse
-from concurrent.futures import Future
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 from contextlib import suppress
 import hashlib
 import json
@@ -172,13 +172,15 @@ def command(argv, cwd, env, deadline, prompt=None, rpc=None):
     Thread(target=collect, daemon=True).start()
     try:
         return result.result(timeout=max(0, deadline - time.monotonic()))
-    except BaseException:
+    except BaseException as exc:
         with suppress(OSError, subprocess.TimeoutExpired):
             if isolated:
                 os.killpg(child.pid, signal.SIGKILL)
             else:
                 child.kill()
             child.wait(timeout=1)
+        if isinstance(exc, FutureTimeout):
+            raise Stop("deadline") from None
         raise
 
 

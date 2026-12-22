@@ -359,6 +359,27 @@ fn relay_says_when_an_outdated_approval_was_already_relayed() {
 }
 
 #[test]
+fn relay_names_a_member_that_cannot_take_it_and_says_what_to_pick() {
+    let s = Workspace::new();
+    let (scope, source) = s.relay_source();
+    for agent in ["leader", "assistant"] {
+        let args = format!("bus --expect-pool {scope} relay --source {source} --agent {agent}");
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(s.0.path())
+            .args(args.split_ascii_whitespace())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let message = format!(
+            "{agent} cannot take relays, pick or import another mcp member without a worker"
+        );
+        assert!(stderr.contains(&message), "{stderr}");
+    }
+}
+
+#[test]
 fn relay_rejects_reserved_names_and_damaged_source_or_copy() {
     let s = Workspace::new();
     let (scope, source) = s.relay_source();

@@ -494,6 +494,47 @@ fn earlier_peers_take_precedence_when_the_whole_wave_cannot_fit() {
 }
 
 #[test]
+fn a_leftover_plan_cannot_widen_who_may_take_a_job() {
+    for (writer, conflict) in [("a", false), ("b", true)] {
+        let f = Fleet::new();
+        let root = f.dir.path();
+        // The check passes at once, so the first drain leaves an unspent plan.
+        f.submit(
+            "private",
+            json!({"allow_resources":["a"],"verify":["sh","-c","grep -qx broken code"]}),
+        );
+        let copied = Command::new("cp")
+            .current_dir(root)
+            .args(["-Rp", ".spool", "unclaimed"])
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        assert_eq!(f.drain()["counts"], json!({"already_passing":1}));
+        // Go back to the moment between saving the plan and claiming the job.
+        fs::rename(root.join(".spool"), root.join("used")).unwrap();
+        fs::rename(root.join("unclaimed"), root.join(".spool")).unwrap();
+        fs::create_dir_all(root.join(".spool/runs")).unwrap();
+        let run = root.join(".spool/runs/q-private");
+        fs::rename(root.join("used/runs/q-private"), &run).unwrap();
+        let record = run.join("record.json");
+        let mut data: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        data["status"] = json!("running");
+        data["events"].as_array_mut().unwrap().truncate(1);
+        data["action"] = json!(writer);
+        data["events"][0]["detail"]["action"] = json!(writer);
+        fs::write(&record, data.to_string()).unwrap();
+        f.drain();
+        let job = f.cli(&["queue", "status", "private"]);
+        assert_eq!(
+            job.to_string().contains("run_conflict"),
+            conflict,
+            "{writer} {job}"
+        );
+        assert!(!root.join("calls").exists());
+    }
+}
+
+#[test]
 fn a_pool_edit_ends_an_idle_shift() {
     let mut f = Fleet::new();
     let root = f.dir.path().to_path_buf();

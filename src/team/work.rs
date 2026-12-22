@@ -340,9 +340,15 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         .collect::<Vec<_>>();
     // Check the whole reviewed set before any recovery, claim, poll or probe.
     // Committing a reply advances the revision without widening this snapshot.
+    let found = selected
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .collect::<BTreeSet<_>>();
+    let unmatched = messages.difference(&found).copied().collect::<Vec<_>>();
     ensure!(
-        messages.is_empty() || messages.len() == selected.len(),
-        "every selected message must be pending from the operator to a selected worker"
+        unmatched.is_empty(),
+        "not pending from the operator to a selected worker: {}. Check team status, then correct --message or --agent",
+        unmatched.join(", ")
     );
     selected.sort_by_key(|(id, m)| (m.at, *id));
     let eligible = selected.len();

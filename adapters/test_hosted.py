@@ -240,6 +240,13 @@ class Fixture(unittest.TestCase):
             hosted.command([sys.executable, "-I", "-S", "-c", script], self.root,
                            hosted.environment(self.root), hosted.time.monotonic() + 5, rpc=rpc)
 
+    def test_slow_command_reports_deadline(self):
+        script = "import time;time.sleep(30)"
+
+        with self.assertRaisesRegex(hosted.Stop, "deadline"):
+            hosted.command([sys.executable, "-I", "-S", "-c", script], self.root,
+                           hosted.environment(self.root), hosted.time.monotonic() + 0.1)
+
     def test_untrusted_answer_is_strictly_numeric(self):
         for changes in (dict(values=[True, 2, 3, 6]), dict(version=True), dict(values=[1, 2, 3, 65]),
                         dict(values=[1, 2, 3, 0]), dict(values=[1, 2, 3]), dict(challenge="alias-2"),
