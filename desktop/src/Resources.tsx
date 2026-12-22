@@ -97,7 +97,7 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
   }
   return <div className={'view resources'+(width<800?' rsSlim':'')} ref={box}>
     <div className="intro"><div><h1>Everything</h1>
-      <p>{agents.length===1?'1 agent':agents.length+' agents'}{others>0&&' and '+others+(others===1?' other resource':' other resources')} on {computers===1?'1 computer':computers+' computers'}.{unseen&&' Check now also finds the tools, SDKs and agents on them.'}</p></div>
+      <p>{agents.length===1?'1 agent':agents.length+' agents'}{others>0&&' and '+others+(others===1?' other resource':' other resources')} on {computers===1?'1 computer':computers+' computers'}.{unseen&&' Check now also finds the tools, SDKs and agents on them, and can start the MCP servers you have set up.'}</p></div>
       <SearchBox app={app} what="accounts"/>
       <button className="btn" disabled={checking} title="Read usage, sign-ins and what is installed on each computer. This may start MCP servers you have set up."
         onClick={()=>void check()}><RefreshCw size={14} className={checking?'spin':''}/>{checking?'Checking…':'Check now'}</button></div>

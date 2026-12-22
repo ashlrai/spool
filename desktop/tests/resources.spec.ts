@@ -36,7 +36,7 @@ test('each account shows by provider with its kind, computer, model, allowance a
     await expect.poll(()=>groups(page)).toEqual(['Anthropic','OpenAI','Google','Local models','Your computers'])
     await expect(row(page,'OpenAI key')).toContainText('OPENAI_API_KEY')
     await expect(row(page,'OpenAI key')).toContainText('Not in use')
-    await expect(page.getByText('Check now also finds the tools, SDKs and agents on them.')).toBeVisible()
+    await expect(page.getByText('Check now also finds the tools, SDKs and agents on them, and can start the MCP servers you have set up.')).toBeVisible()
     // What the pool file turns off stays folded, and only that file turns it on.
     await expect(row(page,'retired')).toHaveCount(0)
     await page.getByRole('button',{name:'Show it'}).click()
