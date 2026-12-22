@@ -50,7 +50,7 @@ def parse_plan(text):
     positive = re.search(r"^[ \t✓✔]*(?:status:[ \t]*)?(?:signed|logged) in\b", plain, re.I | re.M)
     negative = re.search(
         r"\b(?:not (?:currently )?(?:authenticated|(?:signed|logged) in)|unauthenticated|"
-        r"(?:signed|logged) out|(?:authentication|login) failed|session expired)\b",
+        r"(?:signed|logged) out|(?:authentication|login) failed|expired)\b",
         plain,
         re.I,
     )
