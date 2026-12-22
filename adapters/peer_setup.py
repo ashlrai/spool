@@ -81,15 +81,12 @@ def move(folder, source, target, exchange):
     # native no-clobber creation or a swap that keeps both entries intact.
     import ctypes as c
     libc = c.CDLL(None, use_errno=True)
-    if sys.platform == "darwin":
-        rename, flags = getattr(libc, "renameatx_np", None), 2 if exchange else 4
-    elif sys.platform == "linux":
-        rename, flags = getattr(libc, "renameat2", None), 2 if exchange else 1
-    else:
-        raise ValueError()
+    require(sys.platform in ("darwin", "linux"))
+    name, create = ("renameatx_np", 4) if sys.platform == "darwin" else ("renameat2", 1)
+    rename = getattr(libc, name, None)
     require(rename is not None)
     rename.argtypes = [c.c_int, c.c_char_p, c.c_int, c.c_char_p, c.c_uint]
-    if rename(folder, os.fsencode(source), folder, os.fsencode(target), flags) != 0:
+    if rename(folder, os.fsencode(source), folder, os.fsencode(target), 2 if exchange else create) != 0:
         if c.get_errno() in (errno.EEXIST, errno.ENOENT):
             raise Changed()
         raise OSError()
