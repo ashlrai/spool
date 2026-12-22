@@ -300,6 +300,35 @@ fn a_changed_schedule_reports_the_recorded_window_to_restore() {
 }
 
 #[test]
+fn a_changed_window_asks_for_a_reading_once_its_period_ended() {
+    let mut f = Fleet::new();
+    let root = f.root.path();
+    let sample = json!({"version":1,"observed_at":f.at,"windows":{
+        "short":{"remaining_bps":4000,"reset_at":f.at+5},
+        "week":{"remaining_bps":100,"reset_at":f.at+604800},
+        "hour":{"remaining_bps":8000,"reset_at":f.at+3500}
+    }});
+    fs::write(root.join("pool.json"), f.pool.to_string()).unwrap();
+    fs::write(root.join("sample.json"), sample.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .arg("observe")
+        .stdin(fs::File::open(root.join("sample.json")).unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    f.pool["windows"]["short"]["limit"] = json!(200);
+    let usage = f.cli(&["usage"]);
+    let short = &usage["windows"]["short"];
+    // Restoring the old limit would keep nothing. Only a reading helps.
+    let error = short["error"].as_str().unwrap();
+    assert!(error.contains("stale observation for short"), "{error}");
+    assert_eq!(short["remaining"], 0);
+    assert_eq!(short["expired"], true);
+}
+
+#[test]
 fn an_expired_account_says_how_to_restore_its_calls() {
     let mut f = Fleet::new();
     f.pool["groups"]["b"]["windows"] = json!([]);
