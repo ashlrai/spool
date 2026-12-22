@@ -339,6 +339,8 @@ print(commands[tuple(sys.argv[2:])])
             self.invoke(launch)
             before = len(self.calls)
             self.output.write_text("kept")
+            report = self.invoke(check + ["--out", f"{self.output}/"], 1)
+            self.assertEqual(report["state"], "already_exists")
             report = self.invoke(check + ["--usage", "--out", self.output], 1)
             self.assertEqual(report["state"], "already_exists")
             self.assertEqual(len(self.calls), before)
@@ -352,10 +354,10 @@ print(commands[tuple(sys.argv[2:])])
         with patch("grok.exchange", side_effect=self.provider):
             self.invoke(launch)
             before = len(self.calls)
-            for suffix in [".intent.json", ".run.json", ".INTENT.JSON"]:
-                path = self.state / (other + suffix)
+            for suffix in [".intent.json", ".run.json", ".INTENT.JSON", ".intent.json/", ".run.json/."]:
+                path = f"{self.state}/{other}{suffix}"
                 self.assertEqual(self.invoke(check + ["--out", path], 1)["state"], "arguments")
-                self.assertFalse(path.exists())
+                self.assertFalse(Path(path).exists())
             self.assertEqual(len(self.calls), before)
             self.assertEqual(self.invoke(launch_other)["state"], "submitted")
 

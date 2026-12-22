@@ -614,8 +614,10 @@ def token_usage(base, run_id):
 
 
 def status(root, key, usage, out):
+    # Check the same path that is saved. Path drops a trailing slash.
+    out = Path(out) if out else None
     # A worker's reply must never become the receipt of this or another job.
-    require(not out or not out.lower().endswith((".intent.json", ".run.json")), "arguments")
+    require(not out or not out.name.lower().endswith((".intent.json", ".run.json")), "arguments")
     # An existing file is never replaced, so refuse it before any request.
     require(not out or not os.path.lexists(out), "already_exists")
     approved = intent(root, key)
@@ -664,7 +666,7 @@ def status(root, key, usage, out):
             if result is not None:
                 info["artifact_sha256"] = digest(result)
                 if out:
-                    save_once(Path(out), result)
+                    save_once(out, result)
                     info["exported"] = True
     return info
 
