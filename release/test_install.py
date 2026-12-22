@@ -158,7 +158,10 @@ class UpdateTests(unittest.TestCase):
                 with zipfile.ZipFile(args[-1], "w") as package:
                     for file in args[-2].rglob("*"):
                         if file.is_file():
-                            package.write(file, file.relative_to(args[-2].parent))
+                            entry = zipfile.ZipInfo.from_file(file, file.relative_to(args[-2].parent))
+                            # On Windows every file says that others may write it.
+                            entry.external_attr &= ~(0o022 << 16)
+                            package.writestr(entry, file.read_bytes())
                 return 0, b""
             with zipfile.ZipFile(args[-2]) as app:
                 # The real ditto preserves the executable bits included in

@@ -3,6 +3,7 @@
 from copy import deepcopy
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -157,6 +158,7 @@ class RosterTests(unittest.TestCase):
             self.assertEqual(launch.call_count, 1)
             self.assertEqual(launch.call_args.args[0], ["/usr/bin/xcode-select", "--print-path"])
 
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "Windows cannot refuse a link")
     def test_helper_swapped_for_a_link_during_the_tools_check_never_runs(self):
         with tempfile.TemporaryDirectory() as folder:
             helper, other = Path(folder, "grokbot.swift"), Path(folder, "other.swift")

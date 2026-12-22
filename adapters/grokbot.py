@@ -79,7 +79,9 @@ def observe():
                   file=sys.stderr)
             return empty("unsupported")
         # The path may have become a link during the tools check. Never run its target.
-        with open(SWIFT, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW)) as helper:
+        # Windows has no such flag. It gets here only in tests.
+        flag = getattr(os, "O_NOFOLLOW", 0)
+        with open(SWIFT, "rb", opener=lambda path, flags: os.open(path, flags | flag)) as helper:
             result = subprocess.run(["/usr/bin/swift", "-"], stdin=helper, stdout=subprocess.PIPE,
                                     timeout=25, check=True, **options)
         return validate(result.stdout, int(time.time()))

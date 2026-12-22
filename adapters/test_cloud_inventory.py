@@ -308,7 +308,7 @@ class InventoryTests(unittest.TestCase):
             return FakeChild()
 
         with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
-                patch.object(Path, "is_file", lambda p: str(p) == "/usr/bin/sandbox-exec"), \
+                patch.object(Path, "is_file", lambda p: p.as_posix() == "/usr/bin/sandbox-exec"), \
                 patch.object(subprocess, "Popen", side_effect=popen):
             self.assertEqual(cloud.run(self.root / "claude", list(ACTIVE), self.root,
                                        time.monotonic() + 5, profile=link_home / ".claude"), "[]")
