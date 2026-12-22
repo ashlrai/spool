@@ -327,6 +327,23 @@ fn long_previous_edits_are_named_instead_of_cut_without_hints() {
 }
 
 #[test]
+fn long_previous_edits_are_named_beside_the_hints() {
+    let p = Project::new();
+    let worker = WORKER.replace(
+        r#""intermediate""#,
+        r#""x" * 5000 if feedback["stage"] == "baseline" else "fixed""#,
+    );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    p.charges(4);
+    let requests = p.requests();
+    let mut expected = json!({"version":1,"stage":"retry","hints":["Handle zero."]});
+    assert_eq!(parse(requests[2]["feedback"].as_str().unwrap()), expected);
+    expected["previous_edits_omitted"] = json!(["code"]);
+    assert_eq!(parse(requests[3]["feedback"].as_str().unwrap()), expected);
+}
+
+#[test]
 fn infrastructure_failure_rechecks_only_the_saved_candidate() {
     let p = Project::new();
     p.write("fault", "");

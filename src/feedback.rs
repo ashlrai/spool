@@ -93,7 +93,7 @@ impl Feedback {
                     .context("invalid verifier checkpoint")
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut message = json!({
+        let message = json!({
             "version":1, "stage":if prior == 0 {"baseline"} else {"retry"},
             "hints": hints,
         });
@@ -101,12 +101,19 @@ impl Feedback {
         ensure!(reader.len() <= LIMIT, "verifier feedback exceeds limit");
         let mut writer = reader.clone();
         if let Some(edits) = previous {
-            // Never truncate an encoded object. Omit optional edits first.
+            // Never truncate an encoded object. The last one that fits wins,
+            // so edits that are too long still leave their file names.
+            let names = edits.keys().collect::<Vec<_>>();
+            let mut options = vec![("previous_edits_omitted", json!(names))];
             if edits.values().map(String::len).sum::<usize>() <= LIMIT {
-                message["previous_edits"] = json!(edits);
-                let with_edits = serde_json::to_string(&message)?;
-                if with_edits.len() <= LIMIT {
-                    writer = with_edits;
+                options.push(("previous_edits", json!(edits)));
+            }
+            for (key, value) in options {
+                let mut told = message.clone();
+                told[key] = value;
+                let told = serde_json::to_string(&told)?;
+                if told.len() <= LIMIT {
+                    writer = told;
                 }
             }
         }
