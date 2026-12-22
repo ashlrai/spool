@@ -418,3 +418,49 @@ fn refresh_recovers_from_a_future_cached_inventory_timestamp() {
     assert_eq!(recovered["sources"]["lab"]["fresh"], true, "{recovered}");
     assert_eq!(recovered["tracks"]["worker"]["candidate"], "example-1");
 }
+
+#[test]
+fn qualification_proves_the_sandbox_once_across_multiple_workers() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let wrapper = "import pathlib,subprocess,sys; pathlib.Path(sys.argv[1]).open('a').write('sandbox\\n'); sys.exit(subprocess.call(sys.argv[2:]))";
+    let mut single = Setup::new();
+    single.1["check_inside"] = json!([
+        python,
+        "-I",
+        "-S",
+        "-c",
+        wrapper,
+        single.path().join("events")
+    ]);
+    let one_run = single.run("models --refresh --qualify --live");
+    assert_eq!(
+        one_run["checks"]["worker"]["status"], "verified",
+        "{one_run}"
+    );
+    let one = single.events().matches("sandbox\n").count();
+    assert!(one > 0);
+
+    let mut both = Setup::new();
+    both.1["check_inside"] = json!([
+        python,
+        "-I",
+        "-S",
+        "-c",
+        wrapper,
+        both.path().join("events")
+    ]);
+    let spare = both.1["resources"]["worker"].clone();
+    both.1["resources"]["spare"] = spare;
+    both.1["actions"]["spare"] = json!({"writer":"spare"});
+    let two_runs = both.run("models --refresh --qualify --live");
+    assert_eq!(
+        two_runs["checks"]["worker"]["status"], "verified",
+        "{two_runs}"
+    );
+    assert_eq!(
+        two_runs["checks"]["spare"]["status"], "verified",
+        "{two_runs}"
+    );
+    let two = both.events().matches("sandbox\n").count();
+    assert!(two < one * 2, "one={one} two={two}");
+}

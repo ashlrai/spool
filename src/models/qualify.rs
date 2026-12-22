@@ -39,6 +39,7 @@ pub(super) fn run(
 ) -> Result<Map<Value>> {
     let mut results = Map::new();
     let mut meters = QueueMeters::new(pool, &[], &[])?;
+    let mut proved = false;
     for (id, r) in &pool.resources {
         let Some(track) = &r.follow else { continue };
         if r.disabled || (!opts.resource.is_empty() && !opts.resource.contains(id)) {
@@ -108,15 +109,18 @@ pub(super) fn run(
             files: Map::from([("slots.py".into(), init::SOURCE.into())]),
             verifier: Map::new(),
         };
-        crate::sandbox::prove(&check)?;
-        ensure!(
-            !engine.check(&engine.files)?
-                && engine.check(&Map::from([(
-                    "slots.py".into(),
-                    init::SOURCE.replace("total + busy", "total - busy")
-                )]))?,
-            "qualification verifier did not distinguish the control from the repair"
-        );
+        if !proved {
+            crate::sandbox::prove(&check)?;
+            ensure!(
+                !engine.check(&engine.files)?
+                    && engine.check(&Map::from([(
+                        "slots.py".into(),
+                        init::SOURCE.replace("total + busy", "total - busy")
+                    )]))?,
+                "qualification verifier did not distinguish the control from the repair"
+            );
+            proved = true;
+        }
         meters.refresh(
             &check,
             state,
