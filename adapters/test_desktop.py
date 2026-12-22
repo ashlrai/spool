@@ -252,6 +252,20 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.return_value = 1
         self.assertIn("panel", failure())
 
+    def test_reader_timeout_is_named(self):
+        for step in (self.tools, self.child.wait):
+            step.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            step.side_effect = None
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("timed out", err.getvalue())
+            self.assertNotIn("panel", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+        self.child.kill.assert_called_once()
+        self.read.assert_not_called()
+
     def test_unsupported_computer_is_named(self):
         for key, value in (
             ("desktop.sys.platform", "linux"),
