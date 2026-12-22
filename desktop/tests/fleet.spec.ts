@@ -28,6 +28,8 @@ test('first launch to an independently replayed, exportable patch without an acc
   await page.locator('table.jobs button').first().click()
   const dialog=page.getByRole('dialog')
   await expect(dialog.getByRole('region',{name:'Verified Git patch'})).toContainText('diff --git')
+  // A public case is one fixed request, so it cannot be sent back.
+  await expect(dialog.getByLabel('Comment on this patch')).toHaveCount(0)
   await capture(page,'patch')
   await button(page,'Trace').click()
   await dialog.locator('.record>summary').click()

@@ -93,6 +93,8 @@ test('a worker that tells nothing is timed as a whole, and says so',async({page,
   await visit(page,'Queue')
   await page.locator('table.jobs button',{hasText:'quiet-job'}).click()
   const dialog=page.getByRole('dialog')
+  // Who got the job and why, with the agent called as everywhere in the app.
+  await expect(dialog).toContainText('Only Local model can start this job now.')
   await dialog.getByRole('button',{name:'Trace'}).click()
   await expect(dialog).toContainText('This worker did not tell its steps')
   await expect(dialog.locator('.traceTotal')).toContainText('Not recorded')

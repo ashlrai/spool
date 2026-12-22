@@ -185,6 +185,9 @@ pub struct Ledger {
     /// Workers the operator turned off. A call that already runs finishes.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub off: std::collections::BTreeSet<String>,
+    /// Computers without room on their disk. Only a running shift knows them.
+    #[serde(skip)]
+    pub full: std::collections::BTreeSet<String>,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
 }
@@ -393,6 +396,10 @@ impl Ledger {
             let r = &pool.resources[key];
             let g = &pool.groups[&r.group];
             ensure!(!self.off.contains(key), "{key} is turned off");
+            ensure!(
+                r.computer().is_none_or(|host| !self.full.contains(host)),
+                "the disk is full where {key} works"
+            );
             ensure!(
                 g.expires_at.is_none_or(|expiry| expiry > at),
                 "expired group {}",

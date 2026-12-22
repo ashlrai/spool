@@ -1,0 +1,491 @@
+//! Disks that fill: what `spool storage` tells and frees, what a program leaves
+//! behind, and where a shift starts no new job. The home, the cache and the temp
+//! folder lie in one temporary folder. Where a disk has to be full, stand-ins for
+//! Python and SSH answer, so no test cleans or fills this computer.
+#![cfg(unix)]
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const GIB: u64 = 1 << 30;
+
+/// Answers for the two scripts that Spool sends to `python3 -`, and is Python
+/// for everything else.
+const PYTHON: &str = r#"#!REAL -IS
+import json, os, sys, time
+from pathlib import Path
+root, args = Path("ROOT"), sys.argv[1:]
+if args[:3] != ["-I", "-S", "-"]:
+    os.execv("REAL", ["REAL", *args])
+script, host = sys.stdin.read(), os.environ.get("COMPUTER", "local")
+file = root / f"disk-{host}.json"
+disk, now = json.loads(file.read_text()), int(time.time())
+if "disk_available_bytes" in script:
+    left = disk["left"]
+    pressure = "critical" if left < 5 << 30 else "elevated" if left < 20 << 30 else "normal"
+    print(json.dumps(dict(
+        version=1, platform="linux", observed_at=now, sample_ms=250, cpu_threads=8, cpu_busy_bps=1000, load_1m=1.0,
+        ram_total_bytes=1 << 36, ram_available_bytes=1 << 35, pressure="normal", memory_pressure="normal",
+        disk_total_bytes=1 << 40, disk_free_bytes=left, disk_available_bytes=left, disk_pressure=pressure)))
+    sys.exit()
+with open(root / "sweeps", "a") as log:
+    print(host, *args[3:], "after a call" if (root / "called").exists() else "before any call", file=log)
+while (root / "wait").exists():
+    time.sleep(0.02)
+file.write_text(json.dumps(dict(left=disk["left"] + disk["frees"], frees=0)))
+kind = lambda size, freed: dict(items=3, bytes=size, removable=freed, freed=freed)
+print(json.dumps(dict(version=1, observed_at=now, complete=True, busy=False, refused={}, kinds=dict(
+    checks=kind(62 << 30, disk["frees"]), caches=kind(0, 0), work=kind(0, 0), leftovers=kind(210 << 30, 0)))))
+"#;
+
+const SSH: &str = r#"#!/bin/sh
+while [ "$1" != "--" ]; do shift; done
+COMPUTER=$2; export COMPUTER; shift 2
+exec sh -c "$*"
+"#;
+
+const WORKER: &str = r#"
+import json, sys
+from pathlib import Path
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+json.load(sys.stdin)
+Path(sys.argv[1], "called").touch()
+print(json.dumps(dict(brief="done", edits={"code":"fixed\n"})))
+"#;
+
+fn real_python() -> PathBuf {
+    env::split_paths(&env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("python3"))
+        .find(|path| path.is_file())
+        .unwrap()
+}
+
+struct Place(tempfile::TempDir);
+
+impl Place {
+    fn new() -> Self {
+        Self::below(env::temp_dir())
+    }
+
+    fn below(temp: impl AsRef<Path>) -> Self {
+        let place = Self(tempfile::tempdir_in(temp).unwrap());
+        for name in ["home", "cache", "tmp", "bin", "pool"] {
+            fs::create_dir(place.path(name)).unwrap();
+        }
+        place
+    }
+
+    /// The real path. On a Mac it starts with /private, so Spool keeps its work
+    /// folders in this temp folder and not in /tmp.
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().canonicalize().unwrap().join(name)
+    }
+
+    fn write(&self, name: &str, text: impl AsRef<[u8]>) {
+        fs::create_dir_all(self.path(name).parent().unwrap()).unwrap();
+        fs::write(self.path(name), text).unwrap();
+    }
+
+    fn program(&self, name: &str, text: &str) {
+        let text = text
+            .replace("REAL", real_python().to_str().unwrap())
+            .replace("ROOT", self.path("").to_str().unwrap());
+        self.write(name, text);
+        fs::set_permissions(self.path(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    /// A pool in a folder of its own. In the temp folder it would be a trial.
+    fn pool(&self, more: Value) {
+        let command = json!(["python3", "-IS", self.path("worker.py"), self.path("")]);
+        let worker = |host: Value| json!({"host":host,"group":"cpu","units":1,"context_bytes":8192,"probe":true,"command":command});
+        let mut pool = json!({"version":1,"default":"here",
+            "groups":{"cpu":{"billing":"local","slots":4,"limit":50}},
+            "resources":{"here":worker(Value::Null),"there":worker(json!("studio"))},
+            "actions":{"here":{"writer":"here"},"there":{"writer":"there"}}});
+        for (key, value) in more.as_object().unwrap() {
+            pool[key] = value.clone();
+        }
+        self.write("pool/pool.json", pool.to_string());
+    }
+
+    /// Stand-ins for everything that reads or cleans a disk.
+    fn stand_ins(&self) {
+        self.program("bin/python3", PYTHON);
+        // A peer looks for Python in its own home first.
+        self.program("home/.local/bin/python3", PYTHON);
+        self.program("bin/ssh", SSH);
+        self.write("worker.py", WORKER);
+        self.pool(json!({}));
+    }
+
+    fn disk(&self, host: &str, left: u64, frees: u64) {
+        let text = json!({"left":left * GIB,"frees":frees * GIB}).to_string();
+        self.write(&format!("disk-{host}.json"), text);
+    }
+
+    fn command(&self, dir: &str, args: &[&str]) -> Command {
+        let mut path = self.path("bin").into_os_string();
+        path.push(":");
+        path.push(env::var_os("PATH").unwrap());
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command
+            .current_dir(self.path(dir))
+            .args(args)
+            .env("PATH", path)
+            .env("HOME", self.path("home"))
+            .env("XDG_CACHE_HOME", self.path("cache"))
+            .env("TMPDIR", self.path("tmp"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn json(&self, dir: &str, args: &[&str]) -> Value {
+        let out = self.command(dir, args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {err}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn add(&self, id: &str, worker: &str) {
+        self.write("pool/code", "broken\n");
+        let mission = json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],
+            "writable":["code"],"verify":["grep","-qx","fixed","code"],"budget":2,"timeout_ms":30000,
+            "allow_resources":[worker]});
+        self.write("pool/m.json", mission.to_string());
+        self.json("pool", &["queue", "add", "m.json", "--id", id]);
+    }
+
+    fn work(&self, more: &[&str]) -> Child {
+        let args = ["queue", "work", "--live", "--allow", "ssh", "--allow-sleep"];
+        self.command("pool", &[&args, more].concat())
+            .spawn()
+            .unwrap()
+    }
+
+    fn job(&self, id: &str) -> (Value, Value) {
+        let job = self.json("pool", &["queue", "status", id]);
+        (job["status"].clone(), job["reason"].clone())
+    }
+
+    fn sweeps(&self) -> Vec<String> {
+        let text = fs::read_to_string(self.path("sweeps")).unwrap_or_default();
+        text.lines().map(Into::into).collect()
+    }
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(30), "no {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let names = fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut names: Vec<_> = names
+        .map(|item| item.file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A repository whose check keeps a build of three megabytes and says where its
+/// temporary files went.
+fn project(place: &Place, run: &str) {
+    let checks = json!({"version":1,"groups":[{"id":"c","needs":["*"],"keep":["out"],
+        "first":["sh","-c","mkdir -p out; dd if=/dev/zero of=out/big bs=1024 count=3000 2>&1"],
+        "run":["sh","-c",run]}]});
+    place.write("app/checks.json", checks.to_string());
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "-A"],
+        &["commit", "-qm", "Start"],
+    ] {
+        let out = Command::new("git")
+            .current_dir(place.path("app"))
+            .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+    }
+}
+
+#[test]
+fn kept_builds_are_told_go_when_asked_and_come_back_when_needed() {
+    let place = Place::new();
+    place.pool(json!({"storage":{"local":{"caches":["~/work", "/gone"]}}}));
+    project(&place, "test -s out/big");
+    let precious = "home/work/app/target/notes.txt";
+    place.write(precious, "mine");
+    assert_eq!(place.json("app", &["check"])["ran"], 1);
+    let cache = place.path("cache/spool/checks");
+    let cache = cache.join(&names(&cache)[0]);
+    let record = fs::read_to_string(cache.join("repository")).unwrap();
+    assert_eq!(record, place.path("app/.git/objects").to_str().unwrap());
+
+    let told = place.json("pool", &["storage"]);
+    let row = &told["machines"]["local"];
+    let checks = &row["look"]["kinds"]["checks"];
+    assert_eq!(checks["items"], 1, "{told}");
+    assert!(checks["removable"].as_u64().unwrap() > 3_000_000);
+    assert_eq!(
+        (&checks["freed"], &row["leftovers"]),
+        (&json!(0), &json!(false))
+    );
+    assert!(row["disk"]["available_bytes"].as_u64() >= row["disk"]["free_bytes"].as_u64());
+    let text = told["summary"].as_str().unwrap();
+    for part in [
+        "This computer\n",
+        "Builds kept by spool check",
+        "3.1 MB",
+        "Not searched: /gone is not there",
+        "Free it now: spool storage --free",
+    ] {
+        assert!(text.contains(part), "{part} is not in:\n{text}");
+    }
+
+    let freed = place.json("pool", &["storage", "--free"]);
+    let look = &freed["machines"]["local"]["look"];
+    assert_eq!(look["kinds"]["checks"]["freed"], checks["removable"]);
+    assert!(place.path(precious).exists());
+    // The lock stays, because another run may be about to take it.
+    let group = cache.join("built").join(&names(&cache.join("built"))[0]);
+    let left = names(&group);
+    assert!(
+        left.contains(&"0.lock".into()) && !left.contains(&"0".into()),
+        "{left:?}"
+    );
+
+    assert_eq!(place.json("app", &["check", "--all"])["ran"], 1);
+    let again = place.json("pool", &["storage"]);
+    let row = &again["machines"]["local"];
+    assert!(
+        row["grew"]["checks"].as_i64().unwrap().abs() < 100_000,
+        "{again}"
+    );
+    assert!(row["since"].as_u64().unwrap() > 0);
+    // What lies in a folder that was not searched before did not grow.
+    place.pool(json!({"storage":{"local":{"caches":["~/work"]}}}));
+    let told = place.json("pool", &["storage"]);
+    assert!(told["machines"]["local"]["since"].is_null(), "{told}");
+}
+
+#[test]
+fn what_others_left_is_always_told_and_goes_only_when_the_pool_says_so() {
+    let place = Place::new();
+    place.stand_ins();
+    for host in ["local", "studio"] {
+        place.disk(host, 500, 0);
+    }
+    let storage = |args: &[&str]| {
+        let told = place.json("pool", &[&["storage"], args].concat());
+        told["summary"].as_str().unwrap().to_owned()
+    };
+    let yes = |host: &str| format!("\"storage\": {{\"{host}\": {{\"leftovers\": true}}}}");
+    let told = storage(&[]);
+    assert!(
+        told.contains("225.5 GB") && told.contains(&yes("local")),
+        "{told}"
+    );
+    let told = storage(&["--host", "studio"]);
+    assert!(
+        told.starts_with("studio\n") && told.contains(&yes("studio")),
+        "{told}"
+    );
+    storage(&["--free"]);
+    place.pool(json!({"storage":{"local":{"leftovers":true}}}));
+    assert!(!storage(&["--free"]).contains(&yes("local")));
+    let sweeps = [
+        "local --seconds 300 before any call",
+        "studio --seconds 300 before any call",
+        "local --seconds 900 --free all before any call",
+        "local --seconds 900 --free all --leftovers before any call",
+    ];
+    assert_eq!(place.sweeps(), sweeps);
+}
+
+#[test]
+fn a_check_leaves_nothing_in_the_temp_folder_and_a_killed_run_can_be_told() {
+    let place = Place::new();
+    let told = place.path("told").display().to_string();
+    let make = format!("d=$(mktemp -d); echo x > $d/toolchain; echo $d $TMPDIR > {told}");
+    project(&place, &make);
+    assert_eq!(place.json("app", &["check"])["ran"], 1);
+    let paths = fs::read_to_string(&told).unwrap();
+    assert_eq!(paths.split_whitespace().count(), 2);
+    for path in paths.split_whitespace() {
+        assert!(!Path::new(path).exists(), "{path} is left");
+    }
+    assert_eq!(names(&place.path("tmp")), [""; 0]);
+
+    fs::remove_file(&told).unwrap();
+    project(&place, &format!("{make}; sleep 3"));
+    let mut run = place.command("app", &["check"]).spawn().unwrap();
+    until("call", || {
+        fs::read_to_string(&told).is_ok_and(|text| text.ends_with('\n'))
+    });
+    let folders = || names(&place.path("tmp"));
+    let lock = |name: &str| place.path("tmp").join(name).join("lock");
+    let free = |name: &String| fs::File::open(lock(name)).unwrap().try_lock().is_ok();
+    assert!(!folders().is_empty() && !folders().iter().any(free));
+    run.kill().unwrap();
+    run.wait().unwrap();
+    assert!(!folders().is_empty() && folders().iter().all(free));
+    for name in folders() {
+        let note = fs::read_to_string(lock(&name)).unwrap();
+        assert!(note.starts_with("Spool made this folder for one program"));
+    }
+}
+
+#[test]
+fn a_full_disk_holds_jobs_on_its_computer_only_and_says_why() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 1, 0);
+    place.disk("studio", 500, 0);
+    place.add("mine", "here");
+    place.add("theirs", "there");
+    let done = place.work(&[]).wait_with_output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(place.job("mine"), (json!("blocked"), json!("disk_full")));
+    assert_eq!(place.job("theirs").0, "verified");
+    // Short of room it asked for 40 GB in all. With plenty it only takes what is useless.
+    let sweeps = place.sweeps();
+    let need = 39 * GIB;
+    assert!(
+        sweeps.contains(&format!(
+            "local --seconds 120 --free {need} before any call"
+        )) || sweeps.contains(&format!("local --seconds 120 --free {need} after a call")),
+        "{sweeps:?}"
+    );
+    assert!(
+        sweeps
+            .iter()
+            .any(|s| s.starts_with("studio --seconds 120 --free 0 ")),
+        "{sweeps:?}"
+    );
+    let told = fs::read_to_string(place.path("pool/.spool/queue/storage.json")).unwrap();
+    let told: Value = serde_json::from_str(&told).unwrap();
+    assert_eq!(told["local"]["status"], "full");
+    assert_eq!(
+        told["local"]["words"],
+        "The disk of this computer has 1.1 GB left, and cleaning did not help enough. New jobs \
+         wait there until it has 10.7 GB. What takes the space: what others left in the temp \
+         folder 225.5 GB, builds kept by spool check 66.6 GB."
+    );
+    assert!(told["studio"].is_null());
+
+    // With room again the same job goes on by itself, also after the setting that
+    // `spool storage` names for what others left.
+    place.pool(json!({"storage":{"local":{"leftovers":true}}}));
+    place.disk("local", 500, 0);
+    assert!(place.work(&[]).wait().unwrap().success());
+    assert_eq!(place.job("mine").0, "verified");
+}
+
+#[test]
+fn jobs_wait_while_room_is_made_and_start_when_it_is_there() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 1, 100);
+    place.write("wait", "");
+    place.add("mine", "here");
+    let mut shift = place.work(&["--for-seconds", "60"]);
+    let status = || place.json("pool", &["queue", "status"]);
+    until("sweep", || !place.sweeps().is_empty());
+    until("block", || place.job("mine").1 == "disk_full");
+    let held = status();
+    assert_eq!(held["storage"]["local"]["status"], "cleaning", "{held}");
+    assert_eq!(
+        held["storage"]["local"]["words"],
+        "The disk of this computer has 1.1 GB left. Spool is making room, and new jobs wait for that."
+    );
+    assert_eq!(
+        place.json("pool", &["status"])["queue"]["storage"],
+        held["storage"]
+    );
+    assert!(!place.path("called").exists());
+    // A running shift does not mind that setting either.
+    place.pool(json!({"storage":{"local":{"leftovers":true}}}));
+    fs::remove_file(place.path("wait")).unwrap();
+    until("job", || place.job("mine").0 == "verified");
+    assert_eq!(status()["storage"], json!({}));
+    place.json("pool", &["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
+    assert_eq!(status()["storage"], Value::Null);
+}
+
+#[test]
+fn a_drain_waits_for_the_room_that_is_being_made() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 1, 100);
+    place.add("mine", "here");
+    assert!(place.work(&[]).wait().unwrap().success());
+    assert_eq!(place.job("mine").0, "verified");
+    assert!(place.sweeps()[0].ends_with(" before any call"));
+}
+
+#[test]
+fn a_factory_in_a_temp_folder_cleans_nothing_by_itself() {
+    for told in [true, false] {
+        // A Mac has this one beside the user's own, which counts without TMPDIR.
+        let place = Place::below("/tmp");
+        place.stand_ins();
+        place.disk("local", 1, 0);
+        place.add("mine", "here");
+        fs::rename(place.path("pool"), place.path("tmp/pool")).unwrap();
+        let args = ["queue", "work", "--live", "--allow-sleep"];
+        let mut shift = place.command("tmp/pool", &args);
+        if !told {
+            shift.env_remove("TMPDIR");
+        }
+        assert!(shift.output().unwrap().status.success());
+        assert_eq!(place.sweeps(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_pool_names_only_its_computers_and_folders_that_can_be_searched() {
+    let place = Place::new();
+    let check = |storage: Value| {
+        place.pool(json!({"storage":storage}));
+        let out = place.command("pool", &["pool"]).output().unwrap();
+        (out.status.success(), String::from_utf8(out.stderr).unwrap())
+    };
+    let fine =
+        json!({"local":{"caches":["~/work","/srv/ci","C:\\ci"],"leftovers":true},"studio":{}});
+    assert_eq!(check(fine), (true, String::new()));
+    assert!(check(json!({"attic":{}})).1.contains("no worker is there"));
+    for root in [
+        "",
+        "/",
+        "~",
+        "~/",
+        "~/.",
+        "work",
+        "../work",
+        "/srv/../home",
+        "~/work\n",
+        "C:\\",
+    ] {
+        let (ok, error) = check(json!({"local":{"caches":[root]}}));
+        assert!(
+            !ok && error.contains("has to start with"),
+            "{root:?} {error}"
+        );
+    }
+    assert!(!check(json!({"local":{"everything":true}})).0);
+}

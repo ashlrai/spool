@@ -39,25 +39,25 @@ pub(super) fn stdin() -> Result<String> {
     std::io::stdin()
         .take(limit as u64 + 1)
         .read_to_end(&mut raw)?;
-    ensure!(raw.len() <= limit, "a note can hold {MAX_BYTES} bytes");
+    ensure!(raw.len() <= limit, "the text can have {MAX_BYTES} bytes");
     let input: Input = crate::transport::object(&raw).context("expected JSON text on stdin")?;
     Ok(input.text)
 }
 
-fn clean(text: &str) -> Result<String> {
+pub(super) fn clean(text: &str) -> Result<String> {
     let text = text.replace("\r\n", "\n");
     let text = text.trim();
-    ensure!(!text.is_empty(), "a note needs some text");
+    ensure!(!text.is_empty(), "this needs some text");
     ensure!(
         text.len() <= MAX_BYTES,
-        "a note can hold {MAX_BYTES} bytes, this one has {}",
+        "the text can have {MAX_BYTES} bytes, this one has {}",
         text.len()
     );
     ensure!(
         !text
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\n' | '\t')),
-        "a note cannot contain control characters"
+        "the text cannot contain control characters"
     );
     Ok(text.into())
 }

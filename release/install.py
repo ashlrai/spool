@@ -429,6 +429,13 @@ def mac_signature(path, *options):
     return "local" if code else "developer_id"
 
 
+def approved(path):
+    """Whether Apple notarized this app, so that macOS opens it without asking."""
+    # spctl answers 3 when it looked and said no.
+    code, _ = execute(["/usr/sbin/spctl", "--assess", "--type", "execute", path], "os_not_approved", codes=(0, 3))
+    return code == 0
+
+
 def check_cli(path, target, expected):
     check_binary(path, target)
     signature = None
@@ -587,10 +594,8 @@ def probe(path, kind, target, tag, *, development=False):
         check_info((path / "Contents/Info.plist").read_bytes(), tag[1:])
         check_binary(path / "Contents/MacOS/spool-desktop", target)
         app = mac_signature(path, "--deep")
-        # Distribution approval is mandatory for downloaded apps. Local
-        # builds are never launched here. macOS controls the user's launch.
-        if not development:
-            execute(["/usr/sbin/spctl", "--assess", "--type", "execute", path], "os_not_approved")
+        # Local builds are never launched here. macOS controls the user's launch.
+        require(development or approved(path), "os_not_approved")
         path = path / "Contents/MacOS/spool"
     engine = check_cli(path, target, tag[1:])
     return app or engine
@@ -966,7 +971,6 @@ class Installer:
         if row.get("source"):
             asset = self.package(row)
             require(digest(asset) == row["local"], "digest_mismatch")
-        local = {"development": True} if adopted or row.get("source") else {}
         path = self.destination
         if not path:
             return self.result("manual", row, asset, verified=True)
@@ -983,6 +987,10 @@ class Installer:
         self.tree(path.parent, create=True)
         require(old or not exists(path), "destination_changed")
         require(measure(path) == expected, "destination_changed")
+        # Whoever already opened an app that Apple did not notarize gets the next
+        # one too, because an app that stays old is less safe. GitHub still vouches
+        # for it. Such an app never replaces an approved one.
+        local = bool(adopted or row.get("source") or app and old and not approved(path))
         slot = uuid.uuid4().hex
         folder = self.transaction(slot)
         folder.mkdir(mode=0o700)
@@ -1001,7 +1009,7 @@ class Installer:
                     os.link(path, folder / "previous")
             payload = measure(candidate)
             require(payload and (not (rollback or replacement) or payload == row["payload"]), "digest_mismatch")
-            self.probe(candidate, row["tag"], **local)
+            self.probe(candidate, row["tag"], development=local)
             if app:
                 sync_app(candidate)
             sync_dir(folder)
@@ -1026,7 +1034,7 @@ class Installer:
             sync_dir(path.parent)
             if replacement:
                 require(measure(path) == payload, "destination_changed")
-            self.probe(path, row["tag"], **local)
+            self.probe(path, row["tag"], development=local)
             if replacement:
                 replacement()
             require(measure(path) == payload, "digest_mismatch")

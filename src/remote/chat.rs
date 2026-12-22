@@ -11,7 +11,7 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     io::{BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
@@ -645,6 +645,19 @@ fn totals(verified: usize, trouble: usize, waiting: usize) -> String {
     parts.join(", ")
 }
 
+/// The disks that hold new jobs back: the computer, whether it is `full` or still
+/// `cleaning`, and the words for it.
+fn disks(state: &Value) -> impl Iterator<Item = (&str, &str, &str)> {
+    let holds = state["queue"]["storage"].as_object().into_iter().flatten();
+    holds.filter_map(|(host, hold)| {
+        Some((
+            host.as_str(),
+            hold["status"].as_str()?,
+            hold["words"].as_str()?,
+        ))
+    })
+}
+
 fn status_text(state: &Value) -> String {
     let open: Vec<_> = state["runs"]
         .as_array()
@@ -682,6 +695,10 @@ fn status_text(state: &Value) -> String {
         text += "\nThe queue is paused. Send “resume” to continue";
     } else if queue["stopping"] == true {
         text += "\nStopping after the current step";
+    }
+    for (_, _, words) in disks(state) {
+        text += "\n";
+        text += words;
     }
     let trouble = ["held", "failed", "uncertain"]
         .iter()
@@ -1031,6 +1048,7 @@ fn herald(server: &Weak<Server>, lines: &Lines) {
     let mut idle = (0, 0);
     let mut told = Instant::now().checked_sub(RETRY);
     let mut trouble: Vec<(String, String)> = Vec::new();
+    let mut full: BTreeSet<String> = BTreeSet::new();
     let mut looked = Instant::now();
     while let Some(server) = server.upgrade() {
         // Look at once when a shift has started or ended, and until there is
@@ -1068,7 +1086,11 @@ fn herald(server: &Weak<Server>, lines: &Lines) {
                         trouble.push((id.clone(), status.clone()));
                     }
                 }
-                let mut news = Vec::new();
+                // One message for each disk that stays full, however long it does.
+                let held: Vec<_> = disks(&state).filter(|d| d.1 == "full").collect();
+                let new = held.iter().filter(|d| !full.contains(d.0));
+                let mut news: Vec<_> = new.map(|d| d.2.to_owned()).collect();
+                full = held.iter().map(|d| d.0.to_owned()).collect();
                 if !trouble.is_empty() && (!working || told.is_none_or(|t| t.elapsed() >= RETRY)) {
                     let named: Vec<_> = trouble
                         .iter()

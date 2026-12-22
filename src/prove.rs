@@ -1,7 +1,7 @@
 //! Evidence for open-ended work. "Use this new feature" has no failing check
 //! to start from, so the change must bring one: a test that fails without it.
 //! "Say this in less code" is measured instead.
-use crate::{checks, spec::Map};
+use crate::{checks, spec::Map, storage::Folder};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -253,7 +253,7 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
         return Ok(None);
     }
     // Everything as it was, except the tests.
-    let without = tempfile::tempdir()?;
+    let without = Folder::new()?;
     copy(&opts.original, without.path())?;
     for name in &opts.test_file {
         let to = without.path().join(name);

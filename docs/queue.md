@@ -58,6 +58,18 @@ where it lets Spool ask for that. Elsewhere a closed lid, an empty battery or a
 company power policy can still put a computer to sleep.
 Add `--allow-sleep` to any command to leave sleep alone.
 
+## Keep disks free
+
+A shift also [frees space](storage.md) on each of its computers. While a disk is
+too full for new jobs, `spool queue status` names the computer under `storage`.
+
+| Status | Meaning |
+| --- | --- |
+| `cleaning` | Spool is making room, and new jobs wait for that |
+| `full` | Cleaning did not help enough. New jobs wait until there is room |
+
+The `words` beside it say how much is left and what takes the space.
+
 ## Run an overnight shift
 
 Prepare a [trusted pool](all-in.md) first. In the directory containing its
@@ -239,6 +251,7 @@ the time needed to recover from a stop.
 | `spool trace q-decoder-42` | Read dispatch, quota, handoff and verification events. |
 | `spool queue patch decoder-42` | Emit a verified Git diff. This output can contain private source. |
 | `spool queue patch decoder-42 --json` | Export the verified replacement text for changed files. Keep this output private too. |
+| `spool queue revise decoder-42 --id decoder-42b "Keep the old name"` | Send a verified change back. A new job makes it again as you ask. |
 
 ### Steer a job with a note
 
@@ -261,6 +274,34 @@ numbers. The text is sent to whichever provider makes the next call.
 A run that used a note never becomes routing evidence, because its result no
 longer describes the frozen mission alone. Community cases refuse notes. The
 hosted runner accepts only their exact public request.
+
+### Send a patch back
+
+When a verified change is almost right, say what to do differently.
+
+```sh
+spool queue revise decoder-42 --id decoder-42b "Keep the old name as an alias."
+```
+
+In the app, open the job, choose **Patch** and write in the box below it.
+
+A new job runs the same frozen mission: the same goal, files, checks, budget
+and allowed workers. Its agents also get the earlier change and your comment.
+The new patch starts from the original files, so it replaces the earlier one.
+The first job and its patch stay as they are, and `revises` in the status of
+the new job names it.
+
+The comment is private, like a note. It holds up to 2,000 bytes. To keep it
+out of the process list, omit it and write `{"text":"…"}` to standard input.
+Status and trace never show it. A job made this way never becomes routing
+evidence, and community cases cannot be sent back.
+
+Once the job has ended, its status can give one of these reasons.
+
+| `reason` | Meaning |
+| --- | --- |
+| `earlier_patch_did_not_fit` | The last writer had no room for the earlier change. It got your comment without it. |
+| `no_new_change` | The job failed. Its last answer was the earlier change again or no change at all. |
 
 ### Change shifts
 
@@ -328,36 +369,51 @@ receipt cannot export a change. Validate the permitted paths and parse
 the values as untrusted data. The [corpus collector](corpus.md) checks
 each proposed example again before it writes a new seed file.
 
-## Learn from accepted and rejected edits
+## Learn who delivers sooner
 
-`--learn` lets local evidence choose among eligible initial actions with
-equal expiry and billing priority. Every tied action needs at least two
-distinct tasks from this mission family, pool and live mode. A unique
-highest verification rate wins. Ties and missing evidence use the usual
-deterministic order. No extra model calls are made for exploration.
+With `--learn`, the last day decides who gets a job. Spool takes the latest 20
+calls of each action for that `family` of jobs and adds up the time they took.
+A call counts also when the agent stopped, gave an unusable answer or failed the
+check. It then costs one average result on top, because somebody has to do the
+job again. Dividing by the checked results shows what one of them takes. Each
+action starts with one average result, so that a single call decides little.
 
-A qualifying outcome needs a failing baseline, confirmed replies from a
-single action and a changed candidate that passed verification or exhausted
-its attempts. Successful candidates are checked against the stored tree.
-Handoffs, ambiguous exits, unchanged final edits and passing baselines
-supply no vote. The local `.spool/outcomes.json` file retains up to 512
-rows of digests, outcomes and counts. Repeated task/action pairs retain
-their first vote while present. Treat digests as private. Full source and
-replies stay in the queue and run directories.
+* An action that needs more than twice as long as the best one goes after the
+  others. Among the rest the [usual order](all-in.md#which-account-goes-first)
+  decides. An allowance that resets soon still goes first, unless its agent is
+  that much slower.
+* A job waits for a busy agent that should still deliver before the free one it
+  would go to. Spool counts what is left of the current call and the jobs that
+  already wait for that agent. A call that takes longer than usual is expected to
+  take as long again, so nothing waits forever for one that hangs. Jobs wait only
+  for calls of their own `queue work`.
+* An action without a recent call counts as quick as the best one, so it gets a
+  chance. One that kept failing gets another when waiting for the others would
+  take longer, or when its calls are a day old.
+* None of this moves a job to a paid API. Permissions, limits and readiness count
+  as always.
 
-Inspect `learned` on a job and `detail.learning` on its plan event to see
-the evidence and original choice. `evidence_recorded` includes eligible
-duplicates. This heuristic can reflect differences in task difficulty.
-Use [paired experiments](protocol.md#compare-retry-limits) to evaluate
-a change before relying on it widely.
+Without a checked result for this family, the usual order decides. Only runs with
+the same pool revision and live mode count. Left out are quota pauses, declined
+calls, calls without a known end, calls that got a note, jobs that were sent back,
+and everything after the first check of a job, which had its feedback.
+
+Each job says in one sentence why its first agent got it or what it waits for.
+Read `why` in `spool queue status ID`, or open the job in the app. `spool plan`
+shows the same for the usual order. The `plan` event of the run keeps the
+numbers in `detail.learning`, next to the `default_action` that the usual order
+would have taken. `learned` is true if some action went after the others for
+what it needed. `evidence_recorded` marks a result that the
+[forecast](#estimate-which-routes-can-finish-before-a-reset) can use.
+
+Some jobs take longer than others of their family, and then an agent looks
+slower than it is. To compare two versions of Spool on your own jobs, replay
+them. Each agent gets a stand-in that takes as long and ends as the agent did.
+No agent is asked, and the folder with your pool stays as it is.
 
 ```sh
-cargo test --locked --test queue local_outcomes_break_ties
+python3 bench/replay.py /work/factory old/spool target/debug/spool --speed 20
 ```
-
-The test runs four checked training jobs, then verifies that the next job
-uses the better writer. It also checks the resource allowlist and the
-separation of live and offline history.
 
 ## Learn when to switch writers
 
@@ -389,7 +445,7 @@ Spool reconstructs the checked files and charges from completed traces.
 A checked self-correction by A on attempt two or a failed takeover
 withdraws the preference, even if another attempt later fixes the job.
 An early success by B cannot reinforce the rule that selected B.
-Mixed runs never count as wins for either writer's initial placement.
+What follows a failed check never counts for who goes first.
 
 * The first failed `check` event saves `detail.retry` with the recommended
   action, recovery count and history digest. Resume uses that decision.

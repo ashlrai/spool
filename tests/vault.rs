@@ -14,6 +14,8 @@ use std::{
     time::Duration,
 };
 
+mod support;
+
 const KEY: &str = "sk-real-0123456789";
 
 fn spool(home: &Path, args: &[&str]) -> Command {
@@ -22,6 +24,7 @@ fn spool(home: &Path, args: &[&str]) -> Command {
         .args(args)
         .current_dir(home)
         .env("XDG_CONFIG_HOME", home.join("config"));
+    support::like_anyone(&mut command);
     command
 }
 

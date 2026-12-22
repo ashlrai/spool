@@ -1,6 +1,7 @@
 //! Supervision for trusted, operator-configured commands. Process groups and
 //! Windows jobs cover ordinary descendants. They cannot sandbox code or cancel remote jobs.
 
+use crate::storage::Folder;
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -127,7 +128,7 @@ pub fn worker(
             (&[][..], 5000, 4096)
         }
     };
-    let work = tempfile::tempdir()?;
+    let work = Folder::new()?;
     let mut command = command(&argv, work.path(), &env)?;
     let Some(steps) = steps else {
         return run(command, input, timeout_ms, limit);
@@ -292,7 +293,12 @@ pub(crate) fn run_logged(
     Ok(supervise(command, &[], timeout_ms, 0)?.success)
 }
 
-fn supervise(command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
+fn supervise(mut command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
+    // A disk without room for this folder must not stop what could make room.
+    let folder = Folder::new().ok();
+    if let Some(folder) = &folder {
+        folder.lend(&mut command)?;
+    }
     #[cfg(unix)]
     {
         unix::run(command, input, timeout_ms, limit)
@@ -362,9 +368,13 @@ mod tests {
             .unwrap()
             .stdout
         };
-        let default = env(&[]);
-        assert!(default.starts_with(b"PATH="));
-        assert_eq!(default.iter().filter(|&&b| b == b'\n').count(), 1);
+        let default = String::from_utf8(env(&[])).unwrap();
+        let mut names: Vec<_> = default
+            .lines()
+            .map(|line| line.split_once('=').unwrap().0)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["PATH", "TMPDIR"]);
         if std::env::var_os("HOME").is_some() {
             assert!(
                 env(&["HOME".into()])

@@ -313,6 +313,11 @@ pub enum Request {
     Notes {
         id: String,
     },
+    Revise {
+        id: String,
+        new_id: String,
+        text: String,
+    },
     TeamSend {
         id: String,
         to: String,
@@ -397,7 +402,8 @@ pub enum Request {
     },
     Storage {
         host: Option<String>,
-        expect_plan: Option<String>,
+        #[serde(default)]
+        free: bool,
     },
     Models {
         refresh: bool,

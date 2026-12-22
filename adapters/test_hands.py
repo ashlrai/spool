@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 
+import storage
 import together
 
 WORKER = Path(__file__).with_name("worker.py")
@@ -182,6 +183,24 @@ class HandsTests(unittest.TestCase):
         self.git("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "Second")
         self.assertEqual(self.work("pathlib.Path('sum.py').write_text('b')")[0], 68)
         self.assertEqual((kept.read_text(), self.seen), ("mine", None))
+
+    def test_a_killed_call_can_be_told_by_its_note_and_its_free_lock(self):
+        look = """
+import fcntl
+lock = open(pathlib.Path.cwd().parents[1] / 'lock')
+try:
+    held = fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    held = True
+pathlib.Path(os.environ['HOME'], 'lock.json').write_text(json.dumps([lock.read(), held]))
+"""
+        with tempfile.TemporaryDirectory(dir="/tmp") as given:
+            for env, place in (({}, "/tmp"), (dict(TMPDIR=given), given)):
+                self.work(look, env=env)
+                self.assertEqual(json.loads((self.home / "lock.json").read_text()), [storage.NOTE.decode(), True])
+                room = Path(self.seen["cwd"]).parents[1]
+                self.assertEqual(room.parent, Path(place).resolve())
+                self.assertFalse(room.exists())
 
     def test_no_change_a_link_and_a_failure_are_not_proposals(self):
         cases = [

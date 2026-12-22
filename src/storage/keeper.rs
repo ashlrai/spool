@@ -1,0 +1,221 @@
+//! The part of a shift that watches the disks of its computers. It frees space
+//! when it gets short, and holds new jobs back where that did not help.
+use super::{Disk, folder::base, name, size, tidy};
+use crate::{
+    Permissions,
+    fleet::LOCAL,
+    health,
+    spec::{Map, Pool},
+    store::save,
+};
+use serde::Serialize;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const LOOK: Duration = Duration::from_secs(60);
+const SWEEP: Duration = Duration::from_secs(300);
+/// The first reading of this computer comes before the first job.
+const FIRST: Duration = Duration::from_secs(15);
+
+#[derive(Clone, PartialEq, Serialize)]
+struct Hold {
+    status: &'static str,
+    words: String,
+}
+
+type Holds = Arc<Mutex<Map<Hold>>>;
+
+/// Watches until it is dropped. A sweep that still runs then ends by itself.
+#[derive(Default)]
+pub(crate) struct Keeper {
+    holds: Holds,
+    stop: Vec<Sender<()>>,
+}
+
+impl Keeper {
+    pub(crate) fn shift(
+        pool: &Pool,
+        permissions: &Permissions,
+        state: &Path,
+        file: PathBuf,
+    ) -> Self {
+        let mut keeper = Self::default();
+        let _ = save(&file, &Map::<Hold>::new());
+        if trial(state) {
+            return keeper;
+        }
+        let (known, first) = mpsc::channel();
+        let mut known = Some(known);
+        for host in std::iter::once(LOCAL.to_owned()).chain(health::peers(pool, permissions)) {
+            let (stop, stopped) = mpsc::channel();
+            keeper.stop.push(stop);
+            let watch = Watch {
+                pool: pool.clone(),
+                state: state.to_owned(),
+                file: file.clone(),
+                host,
+                holds: keeper.holds.clone(),
+            };
+            let known = known.take();
+            thread::spawn(move || watch.run(&stopped, known));
+        }
+        let _ = first.recv_timeout(FIRST);
+        keeper
+    }
+
+    /// Whether room is being made where jobs wait for it.
+    pub(crate) fn cleaning(&self) -> bool {
+        let holds = self.holds.lock().expect("disk holds");
+        holds.values().any(|hold| hold.status == "cleaning")
+    }
+
+    /// The computers that get no new job.
+    pub(crate) fn full(&self) -> BTreeSet<String> {
+        self.holds
+            .lock()
+            .expect("disk holds")
+            .keys()
+            .cloned()
+            .collect()
+    }
+}
+
+/// A factory in a temp folder is a trial. It leaves this computer's caches alone.
+/// A Mac has two of them, and a program that hears of neither can lie in both.
+fn trial(state: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let temps = [std::env::temp_dir(), base()];
+    temps.iter().any(|temp| real(state).starts_with(real(temp)))
+}
+
+struct Watch {
+    pool: Pool,
+    state: PathBuf,
+    file: PathBuf,
+    host: String,
+    holds: Holds,
+}
+
+impl Watch {
+    fn run(&self, stopped: &Receiver<()>, mut known: Option<Sender<()>>) {
+        let read = || Disk::read(&self.pool, &self.state, &self.host);
+        let mut next = Instant::now();
+        // What a sweep saw that did not help enough.
+        let mut found = None;
+        loop {
+            let disk = read();
+            let full = self.judge(disk.as_ref(), found.as_deref());
+            if !full {
+                found = None;
+            }
+            known.take();
+            if Instant::now() >= next || full && found.is_none() {
+                let began = Instant::now();
+                let look = tidy(&self.pool, &self.state, &self.host, disk.as_ref());
+                // Reading millions of files must not become the work itself.
+                next = Instant::now() + SWEEP.max(began.elapsed() * 10);
+                let takes = look.map(|look| look.takes()).unwrap_or_default();
+                let still = self.judge(read().as_ref(), Some(&takes));
+                found = still.then_some(takes);
+            }
+            if stopped.recv_timeout(LOOK) != Err(RecvTimeoutError::Timeout) {
+                return;
+            }
+        }
+    }
+
+    /// Hold new jobs back from a full disk, and let go when there is room.
+    /// Without a reading everything stays as it is.
+    fn judge(&self, disk: Option<&Disk>, takes: Option<&str>) -> bool {
+        let mut holds = self.holds.lock().expect("disk holds");
+        let old = holds.get(&self.host).cloned();
+        let Some(disk) = disk else {
+            return old.is_some();
+        };
+        let full = disk.full() || old.is_some() && !disk.roomy();
+        let new = full.then(|| hold(&self.host, disk, takes));
+        // On a full disk even this small file may only fit at a later try. It is
+        // what people read. The shift asks `full`.
+        if full || new != old {
+            match new {
+                Some(hold) => holds.insert(self.host.clone(), hold),
+                None => holds.remove(&self.host),
+            };
+            let _ = save(&self.file, &*holds);
+        }
+        full
+    }
+}
+
+/// Why no job starts there. `takes` is known after a sweep.
+fn hold(host: &str, disk: &Disk, takes: Option<&str>) -> Hold {
+    let (left, enough) = disk.short();
+    let start = format!("The disk of {} has {} left", name(host), size(left));
+    let Some(takes) = takes else {
+        return Hold {
+            status: "cleaning",
+            words: format!("{start}. Spool is making room, and new jobs wait for that."),
+        };
+    };
+    let mut words = format!(
+        "{start}, and cleaning did not help enough. New jobs wait there until it has {}.",
+        size(enough)
+    );
+    if !takes.is_empty() {
+        words += &format!(" What takes the space: {takes}.");
+    }
+    Hold {
+        status: "full",
+        words,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::GIB, *};
+    use crate::compute::Pressure;
+    use serde_json::json;
+
+    #[test]
+    fn a_full_disk_lets_go_when_there_is_room_to_spare_and_not_for_want_of_a_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = json!({"version":1,"default":"","groups":{},"resources":{},"actions":{}});
+        let watch = Watch {
+            pool: serde_json::from_value(pool).unwrap(),
+            state: dir.path().into(),
+            file: dir.path().join("storage.json"),
+            host: "studio".into(),
+            holds: Holds::default(),
+        };
+        let judge = |available: u64, pressure, takes| {
+            let (total, free) = (1000 * GIB, available * GIB);
+            let disk = Disk {
+                total,
+                free,
+                available: free,
+                pressure,
+            };
+            watch.judge(Some(&disk), takes)
+        };
+        let told = || std::fs::read_to_string(&watch.file).unwrap_or_default();
+        assert!(!watch.judge(None, None));
+        // Short of room, but not full.
+        assert!(!judge(8, Pressure::Elevated, None));
+        assert_eq!(told(), "");
+        assert!(judge(4, Pressure::Critical, None));
+        assert!(told().contains("cleaning") && told().contains("The disk of studio has 4.3 GB"));
+        assert!(watch.judge(None, None) && judge(8, Pressure::Elevated, Some("")));
+        assert!(told().contains("until it has 10.7 GB.\""));
+        assert!(!judge(11, Pressure::Elevated, None));
+        assert_eq!(told(), "{}");
+        assert!(!watch.judge(None, None));
+    }
+}

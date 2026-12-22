@@ -88,6 +88,10 @@ fn a_tied_writer_keeps_a_constrained_sibling_runnable_without_reordering() {
         assert_eq!(report["jobs"][0]["id"], "flex");
         assert_eq!(report["jobs"][0]["writer"], "b");
         assert_eq!(report["jobs"][0]["learned"], false);
+        assert_eq!(
+            report["jobs"][0]["why"],
+            "b leaves a free for a later job that needs it."
+        );
         assert_eq!(report["jobs"][1]["writer"], "a");
         assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1}));
         assert_eq!(f.drain()["finished"], 0);

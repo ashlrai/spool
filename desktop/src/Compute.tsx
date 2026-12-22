@@ -1,6 +1,6 @@
 import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { Activity, AlertCircle, ArrowLeftRight, Cpu, HardDrive, MemoryStick, RefreshCw, Settings2 } from 'lucide-react'
-import { absolute, agentColor, elapsed, pretty, workerName, workerState } from './model'
+import { absolute, agentColor, duration, elapsed, pretty, workerName, workerState } from './model'
 import { hostName } from './names'
 import { bytes, Storage } from './Storage'
 import { Dot, Empty, Host, WorkerLabel } from './ui'
@@ -13,11 +13,12 @@ export type ComputeSample = {
   version:1; platform:'macos'|'windows'|'linux'; observed_at:number; sample_ms:number
   cpu_threads:number; cpu_busy_bps:Value; load_1m:Value
   ram_total_bytes:number; ram_available_bytes:Value; compressed_bytes:Value
-  disk_free_bytes?:Value; disk_total_bytes?:Value; disk_pressure?:Pressure|null
+  disk_free_bytes?:Value; disk_available_bytes?:Value; disk_total_bytes?:Value; disk_pressure?:Pressure|null
   swap_total_bytes:Value; swap_used_bytes:Value; swap_in_bytes_per_sec:Value; swap_out_bytes_per_sec:Value
   commit_limit_bytes:Value; commit_used_bytes:Value; memory_pressure:Pressure; pressure:Pressure
 }
-type Machine = {sample:ComputeSample|null; scan_failed:boolean; fresh:boolean; workers:string[]; trend:ComputeSample[]}
+type Forecast = {bytes_per_hour:number; full_at:number|null}|null
+type Machine = {sample:ComputeSample|null; scan_failed:boolean; fresh:boolean; workers:string[]; trend:ComputeSample[]; disk_forecast?:Forecast}
 export type ComputeReport = {version:1; as_of:number; pool_sha256:string; machines:Record<string,Machine>}
 type Props = {
   app?:App
@@ -41,7 +42,8 @@ function rate(value:Value){return value==null?'—':bytes(value)+'/s'}
 function metric(s:ComputeSample,id:Metric){
   if(id==='cpu')return s.cpu_busy_bps
   if(id==='ram')return s.ram_available_bytes==null?null:s.ram_total_bytes-s.ram_available_bytes
-  if(id==='disk')return s.disk_free_bytes??null
+  // With what the system gives back when it is needed, as the Finder counts.
+  if(id==='disk')return s.disk_available_bytes??s.disk_free_bytes??null
   return s.swap_used_bytes
 }
 function value(s:ComputeSample|null,id:Metric){
@@ -74,7 +76,7 @@ function position(rows:ComputeSample[],i:number){
 function series(rows:ComputeSample[],id:Metric){
   const scale=id==='cpu'?10000:Math.max(1,...rows.map(s=>{
     if(id==='ram')return s.ram_total_bytes
-    if(id==='disk')return s.disk_total_bytes??s.disk_free_bytes??0
+    if(id==='disk')return s.disk_total_bytes??0
     return s.swap_total_bytes??s.swap_used_bytes??0
   }))
   const points=rows.map((s,i)=>{
@@ -115,7 +117,7 @@ function FleetMetric({rows,id,sample}:{rows:ComputeSample[];id:Metric;sample:Com
   </span>
 }
 
-function History({rows,latest}:{rows:ComputeSample[];latest:boolean}){
+function History({rows,latest,forecast}:{rows:ComputeSample[];latest:boolean;forecast?:Forecast}){
   const [hover,setHover]=useState<number|null>(null)
   const [pin,setPin]=useState<number|null>(null)
   const plots=useMemo(()=>tracks.map(t=>series(rows,t.id)),[rows])
@@ -148,7 +150,7 @@ function History({rows,latest}:{rows:ComputeSample[];latest:boolean}){
     [bytes(row.ram_total_bytes)+' total',row.ram_available_bytes==null?'Available unknown':bytes(row.ram_available_bytes)+' available'],
     [row.swap_total_bytes===0?'None allocated':row.swap_total_bytes==null?'Total unknown':bytes(row.swap_total_bytes)+' allocated',
       row.swap_out_bytes_per_sec==null?'Rate unavailable':rate(row.swap_out_bytes_per_sec)+' out'],
-    [row.disk_total_bytes==null?'Size unavailable':bytes(row.disk_total_bytes)+' total','Home volume'],
+    [row.disk_total_bytes==null?'Size unavailable':bytes(row.disk_total_bytes)+' total',row.disk_available_bytes==null?'Home volume':bytes(row.disk_free_bytes)+' at once'],
   ]
   return <div className="computeHistory">
     <div className="computeInspect">
@@ -192,6 +194,7 @@ function History({rows,latest}:{rows:ComputeSample[];latest:boolean}){
       <span className="computeNarrow">Disk capacity <b>{bytes(row.disk_total_bytes)}</b></span>
       <span>Memory pressure <b className={tones[row.memory_pressure]}>{pretty(row.memory_pressure)}</b></span>
       <span>Disk pressure <b className={tones[row.disk_pressure??'unknown']}>{pretty(row.disk_pressure??'unknown')}</b></span>
+      {forecast?.full_at!=null&&<span>Disk full in <b className="warn">{duration(forecast.full_at-rows[end].observed_at)}</b> at {bytes(forecast.bytes_per_hour)} an hour</span>}
       {row.compressed_bytes!=null&&<span>Compressed <b>{bytes(row.compressed_bytes)}</b></span>}
       {row.commit_used_bytes!=null&&<span>Commit <b>{bytes(row.commit_used_bytes)} / {bytes(row.commit_limit_bytes)}</b></span>}
       {row.swap_in_bytes_per_sec!=null&&<span>Swap in <b>{rate(row.swap_in_bytes_per_sec)}</b></span>}
@@ -274,7 +277,7 @@ export function Compute({app,data,snapshot,busy,onRefresh,onWorker,onSettings,mo
         </p>}
         {!selected.m.scan_failed&&selected.rows.length>0&&!fresh(selected.m,now)&&
           <p className="computeWarning"><AlertCircle size={15}/>These readings are stale. Sample machines to check current capacity.</p>}
-        {selected.rows.length?<History rows={selected.rows} latest={fresh(selected.m,now)}/>:
+        {selected.rows.length?<History rows={selected.rows} latest={fresh(selected.m,now)} forecast={selected.m.disk_forecast}/>:
           !selected.m.scan_failed&&<Empty icon={Activity} title="No readings yet" body="Select Sample machines to see this machine’s capacity."/>}
       </section>
       <section key={'workers-'+snapshot.pool_sha256+selected.id}>

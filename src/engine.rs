@@ -2,11 +2,14 @@ mod handoff;
 mod refresh;
 
 use crate::{
-    feedback, health, pace,
+    feedback, health,
+    outcomes::Costs,
+    pace,
     queue::{Queue, notes::Note},
     sandbox,
     spec::*,
     store::*,
+    trace::{long, many},
     transport::{invoke, worker},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -84,54 +87,71 @@ impl Attempt<'_> {
     }
 }
 
-/// Which notes one request carries. Kept with the dispatch it describes.
+/// What one request carries when it fits.
+#[derive(Clone, Copy, Default)]
+struct Extra<'a> {
+    notes: &'a [Note],
+    /// The change that was sent back.
+    patch: bool,
+}
+
+/// Which of these one request carries. Kept with the dispatch it describes.
 #[derive(Default)]
 struct Delivery {
     sent: Vec<u8>,
     omitted: Vec<u8>,
+    // None when no change was sent back.
+    patch: Option<bool>,
 }
 
-/// A note must never cost a job its only usable agent. Send every note that
-/// fits, dropping the oldest first, and record the ones left out.
-fn with_notes<T>(notes: &[Note], build: impl Fn(&[Note]) -> Result<T>) -> Result<(T, Delivery)> {
+/// None of it may cost a job its only usable agent. Send all that fits and
+/// record the rest. The oldest notes go first, then the earlier change.
+fn with_extra<T>(
+    mission: &Mission,
+    notes: &[Note],
+    build: impl Fn(Extra) -> Result<T>,
+) -> Result<(T, Delivery)> {
     let ids = |notes: &[Note]| notes.iter().map(|note| note.id).collect();
-    for start in 0..notes.len() {
-        if let Ok(request) = build(&notes[start..]) {
-            let (omitted, sent) = notes.split_at(start);
-            return Ok((
-                request,
-                Delivery {
-                    sent: ids(sent),
-                    omitted: ids(omitted),
-                },
-            ));
+    let patch = mission.revision.is_some();
+    let mut extra = Extra { notes, patch };
+    loop {
+        match build(extra) {
+            Ok(request) => {
+                let delivery = Delivery {
+                    sent: ids(extra.notes),
+                    omitted: ids(&notes[..notes.len() - extra.notes.len()]),
+                    patch: patch.then_some(extra.patch),
+                };
+                return Ok((request, delivery));
+            }
+            Err(_) if !extra.notes.is_empty() => extra.notes = &extra.notes[1..],
+            Err(_) if extra.patch => {
+                extra = Extra {
+                    notes,
+                    patch: false,
+                }
+            }
+            Err(error) => return Err(error),
         }
     }
-    let omitted = ids(notes);
-    Ok((
-        build(&[])?,
-        Delivery {
-            sent: vec![],
-            omitted,
-        },
-    ))
 }
 
 /// Notes extend the goal because both are the operator's own words. Adapters
 /// show models the goal as the task but label feedback and briefs as data, and
 /// a starter kit's older adapter would drop a field it does not know.
-fn goal<'a>(mission: &'a Mission, last_time: &str, notes: &[Note]) -> Cow<'a, str> {
-    if notes.is_empty() && last_time.is_empty() {
-        return Cow::Borrowed(&mission.goal);
+fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str> {
+    let asked = mission.asked(extra.patch);
+    if extra.notes.is_empty() && last_time.is_empty() {
+        return asked;
     }
-    let mut goal = format!("{}{last_time}", mission.goal);
-    if !notes.is_empty() {
+    let mut goal = format!("{asked}{last_time}");
+    if !extra.notes.is_empty() {
         goal.push_str(
             "\n\nNotes the operator added after this job was queued, oldest first. \
              Follow them within the goal, writable files and reply format:",
         );
     }
-    for note in notes {
+    for note in extra.notes {
         goal.push_str("\n- ");
         goal.push_str(&note.text.replace('\n', "\n  "));
     }
@@ -191,7 +211,50 @@ pub struct Engine<'a> {
     pub verifier: Map<String>,
 }
 
+/// An action that needs more than this many times as long as the best one goes
+/// after the others. Closer than that, the usual order decides.
+const SLOW: u64 = 2;
+
+/// A call of this consumer: the accounts it holds, how long it runs and how
+/// long such a call usually takes, in milliseconds.
+pub(crate) struct Running {
+    pub(crate) groups: Vec<String>,
+    pub(crate) past: u64,
+    pub(crate) usual: u64,
+}
+
+impl Running {
+    /// A call that already took longer than usual may well take as long
+    /// again, so nothing waits forever for one that hangs.
+    fn left(&self) -> u64 {
+        if self.past < self.usual {
+            self.usual - self.past
+        } else {
+            self.past
+        }
+    }
+}
+
+/// What a consumer knows about its own calls, and how many milliseconds of
+/// work already wait for each account.
+#[derive(Default)]
+pub(crate) struct Desk {
+    pub(crate) running: Vec<Running>,
+    pub(crate) waiting: Map<u64>,
+}
+
+/// A job that waits for this account: the milliseconds of work it adds to it,
+/// when to decide again at the latest, and why.
+pub(crate) struct Waits {
+    pub(crate) group: String,
+    pub(crate) work: u64,
+    pub(crate) until: u64,
+    pub(crate) why: String,
+}
+
 pub struct Choice {
+    /// Why this action, in one sentence for the person who asks.
+    pub why: String,
     pub compute: Option<serde_json::Value>,
     pub learning: Option<serde_json::Value>,
     pub placement: Option<serde_json::Value>,
@@ -243,13 +306,12 @@ impl Engine<'_> {
         role: &str,
         briefs: &[String],
         feedback: &str,
-        notes: &[Note],
+        extra: Extra,
     ) -> Result<Vec<u8>> {
         let request = |last_time: &str| {
-            let goal = goal(self.mission, last_time, notes);
-            let mut request = Request::new(self.mission, &self.files, role, briefs, feedback);
-            request.goal = &goal;
-            serde_json::to_vec(&request)
+            let goal = goal(self.mission, last_time, extra);
+            let (mission, files) = (self.mission, &self.files);
+            serde_json::to_vec(&Request::new(mission, &goal, files, role, briefs, feedback))
         };
         let plain = request("")?;
         if self.mission.last_time.is_empty() {
@@ -270,17 +332,17 @@ impl Engine<'_> {
         writer: &str,
         briefs: &[String],
         feedback: &feedback::Feedback,
-        notes: &[Note],
+        extra: Extra,
     ) -> Result<Vec<u8>> {
         let limit = self.pool.resources[writer].input_limit();
-        let mut request = self.request("writer", briefs, &feedback.writer, notes)?;
+        let mut request = self.request("writer", briefs, &feedback.writer, extra)?;
         // A structured retry can drop previous edits while retaining every
         // approved hint. Never cut a JSON string to meet a byte ceiling.
         if request.len() > limit
             && !self.mission.verify_hints.is_empty()
             && feedback.writer != feedback.reader
         {
-            request = self.request("writer", briefs, &feedback.reader, notes)?;
+            request = self.request("writer", briefs, &feedback.reader, extra)?;
         }
         ensure!(request.len() <= limit, "handoff exceeds {writer} context");
         Ok(request)
@@ -352,39 +414,159 @@ impl Engine<'_> {
             self.permissions.all_in && !included,
         )
     }
-    pub fn rank_queue_choice(&self, choice: &mut Choice, ledger: &Ledger, at: u64) -> Result<()> {
-        let priority = self.priority(&self.pool.actions[&choice.action], ledger, at);
-        let tied: Vec<_> = self
-            .pool
+
+    fn paid(&self, action: &Action) -> bool {
+        action
+            .readers
+            .iter()
+            .chain([&action.writer])
+            .any(|key| self.pool.groups[&self.pool.resources[key].group].billing == "api")
+    }
+
+    // Among otherwise eligible routes, draw down the earliest expiring
+    // allowance first. A pin always outranks this heuristic.
+    fn order(&self, id: &String, ledger: &Ledger, at: u64) -> ((bool, u64, bool), bool, u64) {
+        let a = &self.pool.actions[id];
+        let other = *id != self.pool.default;
+        (self.priority(a, ledger, at), other, a.units(self.pool))
+    }
+
+    fn next(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> Option<&String> {
+        let free = self.pool.actions.keys();
+        free.filter(|id| !excluded.contains_key(*id))
+            .min_by_key(|id| self.order(id, ledger, at))
+    }
+
+    fn first(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> &String {
+        let id = self.next(excluded, ledger, at);
+        self.pace_tie(id.unwrap_or(&self.pool.default), excluded, ledger, at)
+    }
+
+    // What sets this action apart from the one that would be next.
+    fn reason(&self, id: &String, excluded: &Map<String>, ledger: &Ledger, at: u64) -> String {
+        if let Some(first) = self.next(excluded, ledger, at).filter(|first| *first != id) {
+            return format!("{id} has more allowance to use up soon than {first}.");
+        }
+        let mut others = excluded.clone();
+        others.insert(id.clone(), String::new());
+        let Some(next) = self.next(&others, ledger, at) else {
+            return format!("Only {id} can start this job now.");
+        };
+        let ((late, end, extra), other, units) = self.order(id, ledger, at);
+        let ((next_late, next_end, next_extra), _, next_units) = self.order(next, ledger, at);
+        if (late, end) != (next_late, next_end) {
+            format!("{id} goes first because its allowance resets soonest.")
+        } else if extra != next_extra {
+            format!("{id} draws on a plan that is already paid for, {next} does not.")
+        } else if !other {
+            format!("{id} is the usual first choice.")
+        } else if units != next_units {
+            format!(
+                "{id} costs {}, {next} costs {next_units}.",
+                many(units, "unit")
+            )
+        } else {
+            format!("{id} and {next} suit this job equally, and {id} comes first by name.")
+        }
+    }
+
+    /// An action that lately needed more than twice as long as the best for
+    /// each checked result of this kind of job goes after the others. Among
+    /// the rest the usual order decides. This never moves work to a paid API.
+    pub(crate) fn rank_queue_choice(
+        &self,
+        choice: &mut Choice,
+        costs: &Costs,
+        ledger: &Ledger,
+        at: u64,
+    ) -> Result<()> {
+        let pool = self.pool;
+        let mut out = choice.excluded.clone();
+        let actions = pool.actions.iter();
+        let paid = actions.filter(|(id, a)| **id != choice.action && self.paid(a));
+        out.extend(paid.map(|(id, _)| (id.clone(), String::new())));
+        let free = pool.actions.keys().filter(|id| !out.contains_key(*id));
+        let free: Vec<_> = free.collect();
+        let best = free.iter().map(|id| costs.ms[*id]).min().unwrap_or(0);
+        let slow: Vec<_> = free
+            .into_iter()
+            .filter(|id| costs.ms[*id] > best * SLOW)
+            .collect();
+        let Some(slowest) = slow.iter().max_by_key(|id| (costs.ms[**id], **id)) else {
+            return Ok(());
+        };
+        out.extend(slow.iter().map(|id| ((*id).clone(), String::new())));
+        let id = self.first(&out, ledger, at).clone();
+        let usual = choice.action.clone();
+        let other = if usual == id { *slowest } else { &usual };
+        let (quick, slow) = (costs.told(&id), costs.told(other));
+        choice.why = if costs.delivers(&id) {
+            format!(
+                "{id} usually delivers this kind of job sooner ({quick}) than {other} ({slow})."
+            )
+        } else {
+            format!("{id} gets a try at this kind of job before {other} ({slow}).")
+        };
+        choice.policy = hash(&("queue-tries-v1", &choice.policy, &costs.evidence, &id))?;
+        choice.learning = Some(json!({"evidence":costs.evidence, "default_action":usual,
+            "preferred":id}));
+        self.update_choice(choice, id, ledger, at);
+        Ok(())
+    }
+
+    /// A busy agent that would still deliver before the chosen one, although
+    /// its current call and what already waits for it come first. Needs a
+    /// call of this consumer to end, so that nothing waits on a stranger.
+    pub(crate) fn worth_waiting(
+        &self,
+        choice: &Choice,
+        costs: &Costs,
+        ledger: &Ledger,
+        at: u64,
+        desk: &Desk,
+    ) -> Result<Option<Waits>> {
+        let pool = self.pool;
+        let sizes = InputSizes::minimum(self.mission, &self.files)?;
+        let mut idle = ledger.clone();
+        idle.pending.clear();
+        let free = &choice.action;
+        let now = costs.ms[free];
+        let best = pool
             .actions
             .iter()
             .filter(|(id, a)| {
-                !choice.excluded.contains_key(*id) && self.priority(a, ledger, at) == priority
+                choice.excluded.contains_key(*id) && !self.paid(a) && costs.delivers(id)
             })
-            .map(|(id, _)| id.clone())
-            .collect();
-        if tied.len() < 2 {
-            return Ok(());
-        }
-        let history = crate::outcomes::History::load(self.state, self.pool, self.permissions.live)?;
-        if let Some(rank) = history.ranking(&self.mission.family, &tied)? {
-            ensure!(
-                tied.contains(&rank.preferred),
-                "history returned an ineligible route"
-            );
-            choice.policy = hash(&(
-                "queue-history-v1",
-                &choice.policy,
-                &rank.digest,
-                &rank.preferred,
-            ))?;
-            choice.learning = Some(
-                json!({"history_sha256":rank.digest,"evidence":rank.evidence,
-                "default_action":choice.action,"preferred":rank.preferred}),
-            );
-            self.update_choice(choice, rank.preferred, ledger, at);
-        }
-        Ok(())
+            .filter_map(|(id, a)| {
+                let group = &pool.resources[&a.writer].group;
+                let queued = desk.waiting.get(group).copied().unwrap_or(0);
+                let after = queued / u64::from(pool.groups[group].slots) + costs.ms[id];
+                let calls = desk.running.iter().filter(|r| r.groups.contains(group));
+                let call = calls.min_by_key(|r| r.left())?;
+                // Until then nothing changes, unless a call ends.
+                let turn = now.saturating_sub(after).max(call.usual);
+                Some((
+                    call.left() + after,
+                    id,
+                    group,
+                    turn.saturating_sub(call.past),
+                ))
+            })
+            .filter(|(done, id, ..)| {
+                // Only a taken slot may stand in the way.
+                *done < now && self.eligible(id, idle.clone(), at, sizes).is_ok()
+            })
+            .min();
+        Ok(best.map(|(done, id, group, still)| Waits {
+            group: group.clone(),
+            work: costs.ms[id],
+            until: at + still.div_ceil(1000),
+            why: format!(
+                "Waits for {id}, which is busy but should deliver in about {}, sooner than {free}, which is free ({}).",
+                long(done),
+                costs.told(free)
+            ),
+        }))
     }
 
     // Within the same billing class, effective deadline and cost, put
@@ -541,24 +723,17 @@ impl Engine<'_> {
                 excluded.insert(id.clone(), err.to_string());
             }
         }
+        let pin = match (forced, planner, policy) {
+            (Some(_), ..) => Some("was asked for by name"),
+            (_, true, _) => Some("is what the planner chose"),
+            (.., Some(_)) => Some("is where the policy sends this kind of job"),
+            _ => None,
+        };
         let mut compute = None;
         let (name, revision) = if let Some(selection) = pinned {
             selection
         } else {
-            let free = pool.actions.keys().filter(|k| !excluded.contains_key(*k));
-            // Among otherwise eligible routes, draw down the earliest
-            // expiring allowance first. A pin always outranks this heuristic.
-            let id = free
-                .min_by_key(|id| {
-                    let a = &pool.actions[*id];
-                    (
-                        self.priority(a, ledger, at),
-                        *id != &pool.default,
-                        a.units(pool),
-                    )
-                })
-                .unwrap_or(&pool.default);
-            let mut id = self.pace_tie(id, &excluded, ledger, at);
+            let mut id = self.first(&excluded, ledger, at);
             // Prefer a less loaded machine only for otherwise equivalent
             // solo local routes. Explicit pins, expiring plans, learned
             // preferences, job scope and peer scarcity all take precedence.
@@ -605,6 +780,11 @@ impl Engine<'_> {
             );
         }
         Ok(Choice {
+            why: match (pin, &compute) {
+                (Some(pin), _) => format!("{name} {pin}."),
+                (_, Some(_)) => format!("{name} runs on the least busy computer."),
+                _ => self.reason(&name, &excluded, ledger, at),
+            },
             policy: if let Some(evidence) = &compute {
                 hash(&("compute-v1", &revision, evidence))?
             } else {
@@ -817,6 +997,9 @@ impl Engine<'_> {
                 detail[key] = json!(ids);
             }
         }
+        if let Some(sent) = delivery.patch {
+            detail["earlier_patch"] = json!(sent);
+        }
         crate::models::annotate(self.pool, keys.iter(), &mut detail);
         rec.event(dir, "dispatch", detail)?;
         let event = rec.events.len() - 1;
@@ -978,7 +1161,7 @@ impl Engine<'_> {
         admitted: &dyn Fn() -> Result<()>,
     ) -> Result<crate::transport::Output> {
         self.verify_inputs()?;
-        let dir = tempfile::tempdir()?;
+        let dir = crate::storage::Folder::new()?;
         materialize(dir.path(), files)?;
         admitted()?;
         let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
@@ -1028,7 +1211,7 @@ impl Engine<'_> {
             hint_ids: Default::default(),
         };
         let mut plan = json!({
-            "action":record.action, "learning":c.learning,
+            "action":record.action, "why":c.why, "learning":c.learning,
             "all_in":self.permissions.all_in, "next_reset":c.next_reset,
             "policy_sha256":record.policy_sha256, "pool_sha256":record.pool_sha256,
             "input_sha256":record.input_sha256, "excluded":c.excluded,
@@ -1212,12 +1395,17 @@ impl Engine<'_> {
             let mut files = self.files.clone();
             files.extend(reply.edits);
             let sha = hash(&files)?;
-            let changed = files != self.files;
+            // The change that was sent back passes the checks. It is still not
+            // what the operator asked for, whichever agent makes it again.
+            let revision = self.mission.revision.as_ref();
+            let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
+            let changed = files != self.files && !same;
             let (passed, ids) = if changed {
                 self.assess(&files)?
             } else {
                 // Exact original bytes already failed the frozen baseline.
-                (false, rec.hint_ids.get(&0).cloned().unwrap_or_default())
+                let known = rec.hint_ids.get(&0).filter(|_| !same);
+                (false, known.cloned().unwrap_or_default())
             };
             let hint_count = ids.len();
             if hint_count > 0 {

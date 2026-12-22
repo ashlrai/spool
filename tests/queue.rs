@@ -71,7 +71,16 @@ if job == "checkpoint-retry":
     assert json.loads(req["feedback"]) == dict(
         version=1,stage="retry",hints=["PRIVATE_HINT"],previous_edits={"code":"wrong\n"})
 (root / (job + ".finished")).touch()
-print(json.dumps(dict(brief="PRIVATE_REPLY",edits={"code":"wrong\n" if job == "bad" or (job.startswith("study") and name == "a") else "fixed\n"})))
+fixed = "fixed\n"
+if job.startswith("long-"):
+    fixed += "x" * int(job[5:]) + "\n"
+if "PRIVATE_COMMENT" in req["goal"]:
+    retry = '"stage":"retry"' in req["feedback"]
+    if retry:
+        assert json.loads(req["feedback"])["hints"] == []
+    if retry or "PRIVATE_COMMENT slow" not in req["goal"]:
+        fixed += "alias\n"
+print(json.dumps(dict(brief="PRIVATE_REPLY",edits={"code":"wrong\n" if job == "bad" or (job.startswith("study") and name == "a") else fixed})))
 "#;
 
 struct Queue(tempfile::TempDir);
@@ -163,10 +172,20 @@ impl Queue {
         assert_eq!(item["units"], units, "{item}");
     }
 
-    /// Send the text on stdin, as the desktop app does.
     fn note(&self, id: &str, text: &str, code: i32) -> Value {
+        self.say(&["note", id], text, code)
+    }
+
+    fn revise(&self, job: &str, id: &str, text: &str, code: i32) -> Value {
+        let sent = self.say(&["revise", job, "--id", id], text, code);
+        assert!(!sent.to_string().contains("PRIVATE_"), "{sent}");
+        sent
+    }
+
+    /// Send the text on stdin, as the desktop app does.
+    fn say(&self, args: &[&str], text: &str, code: i32) -> Value {
         let mut child = self
-            .command(&["note", id])
+            .command(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1118,8 +1137,11 @@ fn local_outcomes_break_ties_only_when_supported_by_real_terminal_checks() {
     assert_eq!(learning["preferred"], "b");
     assert_eq!(learning["evidence"]["actions"]["a"]["verified"], 0);
     assert_eq!(learning["evidence"]["actions"]["b"]["verified"], 2);
-    let history = fs::read_to_string(q.root().join(".spool/outcomes.json")).unwrap();
-    assert!(!history.contains("PRIVATE_") && !history.contains("study"));
+    let why = win["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("b usually delivers this kind of job sooner ("),
+        "{why}"
+    );
     q.add("study-only-a", &["a"], 1);
     q.json(&["work", "--learn", "--live"]);
     q.status("study-only-a", "failed", 1);
@@ -1309,25 +1331,25 @@ fn checkpoint_stop_keeps_verified_and_uncertain_calls_in_their_final_states() {
 }
 
 #[test]
-fn history_damage_holds_only_decisions_that_need_the_tie_breaker() {
+fn a_damaged_run_is_left_out_of_what_agents_needed() {
     let q = Queue::new();
-    q.add("tied", &["a", "b"], 1);
-    q.add("single", &["a"], 0);
-    let history = q.root().join(".spool/outcomes.json");
-    fs::write(&history, b"PRIVATE_BAD_HISTORY").unwrap();
+    for (id, action) in [("study-a", "a"), ("study-b", "b")] {
+        q.add(id, &[action], 1);
+    }
     q.json(&["work", "--learn"]);
-    q.status("tied", "held", 0);
-    assert_eq!(q.json(&["status", "tied"])["reason"], "history_unavailable");
-    q.status("single", "verified", 1);
+    // Without its own run, b counts as untried and the default decides.
+    fs::write(
+        q.root().join(".spool/runs/q-study-b/record.json"),
+        b"PRIVATE_DAMAGE",
+    )
+    .unwrap();
+    q.add("study-next", &["a", "b"], 0);
+    q.json(&["work", "--learn"]);
+    let next = q.json(&["status", "study-next"]);
     assert_eq!(
-        q.json(&["status", "single"])["reason"],
-        "history_write_failed"
+        (&next["writer"], &next["learned"]),
+        (&json!("a"), &json!(false))
     );
-    fs::remove_file(history).unwrap();
-    q.json(&["retry", "tied"]);
-    q.json(&["work", "--learn"]);
-    q.status("tied", "verified", 1);
-    assert_eq!(q.calls(), "single a\ntied a\n");
 }
 
 #[test]
@@ -1358,6 +1380,8 @@ fn only_an_untouched_bound_plan_can_bridge_an_interrupted_claim() {
     fs::write(&receipt, &unclaimed).unwrap();
     q.json(&["work"]);
     q.status("before", "verified", 1);
+    let why = &q.json(&["status", "before"])["why"];
+    assert_eq!(why, "Only a can start this job now.");
     assert_eq!(q.calls(), "before a\n");
     // A completed checkpoint is never treated as a fresh plan.
     fs::write(receipt, &unclaimed).unwrap();
@@ -1609,4 +1633,344 @@ fn notes_are_refused_when_no_agent_could_use_them() {
             .unwrap()
             .contains("fixed public request")
     );
+}
+
+/// Apply the patch of a job, by itself, to its file as it was.
+fn applied(q: &Queue, id: &str, original: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("code"), original).unwrap();
+    let mut git = Command::new("git")
+        .args(["apply", "-"])
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let patch = q.invoke(&["patch", id], 0);
+    let _ = git.stdin.take().unwrap().write_all(patch.as_bytes());
+    assert!(git.wait().unwrap().success());
+    fs::read_to_string(dir.path().join("code")).unwrap()
+}
+
+#[test]
+fn a_change_sent_back_is_made_again_from_the_same_files() {
+    let q = Queue::new();
+    q.add("repair", &["a"], 3);
+    q.json(&["work", "--learn"]);
+    let first = q.json(&["status", "repair"]);
+    let patch = q.invoke(&["patch", "repair"], 0);
+    assert_eq!(first["evidence_recorded"], true);
+
+    let comment = "PRIVATE_COMMENT keep the old\nname as an alias";
+    let sent = q.revise("repair", "repair-b", comment, 0);
+    assert_eq!(sent["duplicate"], false);
+    assert_eq!(sent["status"], "queued");
+    assert_eq!(sent["revises"], "repair");
+    for same in ["input_sha256", "definition_sha256", "priority"] {
+        assert_eq!(sent[same], first[same], "{same}");
+    }
+    // A repeated command must not make the change twice.
+    let again = q.revise("repair", "repair-b", &format!(" {comment}\r\n"), 0);
+    assert_eq!(again["duplicate"], true);
+
+    q.json(&["work", "--learn"]);
+    q.status("repair-b", "verified", 1);
+    let second = q.json(&["status", "repair-b"]);
+    // The comment helped, so the result says nothing about the mission alone.
+    assert_eq!(second["evidence_recorded"], false);
+    assert_eq!(second["reason"], Value::Null);
+    let [(_, _, before), (_, role, goal)] = &q.goals()[..] else {
+        panic!("expected one call for each job")
+    };
+    assert_eq!(before, "PRIVATE_GOAL:repair");
+    assert_eq!(role, "writer");
+    assert!(goal.starts_with("PRIVATE_GOAL:repair\n\n"), "{goal}");
+    assert!(
+        goal.contains("\n-PRIVATE_SOURCE_repair\n+fixed\n"),
+        "{goal}"
+    );
+    // What Spool knows of the first job follows, set apart.
+    let asked = "\n- PRIVATE_COMMENT keep the old\n  name as an alias\n\n";
+    assert!(goal.contains(asked), "{goal}");
+
+    // Each change stands alone, and the first job is as it was.
+    let source = "PRIVATE_SOURCE_repair\n";
+    assert_eq!(applied(&q, "repair", source), "fixed\n");
+    assert_eq!(applied(&q, "repair-b", source), "fixed\nalias\n");
+    assert_eq!(q.json(&["status", "repair"]), first);
+    assert_eq!(q.invoke(&["patch", "repair"], 0), patch);
+
+    // Only the agent got the comment. A phone shows these two.
+    assert!(!json!(q.events("repair-b")).to_string().contains("PRIVATE_"));
+    for shown in ["describe", "notes"] {
+        let out = q.command(&[shown, "repair-b"]).output().unwrap();
+        assert!(out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("PRIVATE_COMMENT"));
+    }
+
+    // The second change can be sent back too.
+    q.invoke(
+        &["revise", "repair-b", "--id", "repair-c", "PRIVATE_COMMENT"],
+        0,
+    );
+    q.json(&["work"]);
+    // It got the same change again, and that is not what was asked for.
+    q.status("repair-c", "failed", 1);
+    assert!(q.goals()[2].2.contains("+fixed\n+alias\n"));
+}
+
+#[test]
+fn a_change_that_repeats_the_one_sent_back_is_not_done() {
+    let q = Queue::new();
+    q.define("again", &["a"]);
+    let path = q.root().join("again/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["verify_hints"] = json!({"wrong":"PRIVATE_HINT"});
+    m["verify"] = json!([
+        "sh",
+        "-c",
+        r#"grep -qx fixed code && exit 0; echo '{"version":1,"failed":["wrong"]}'; exit 1"#
+    ]);
+    for (id, attempts) in [("once", 1), ("twice", 2)] {
+        m["attempts"] = json!(attempts);
+        fs::write(&path, m.to_string()).unwrap();
+        q.invoke(&["add", "again/m.json", "--id", id], 0);
+        q.json(&["work"]);
+        q.revise(id, &format!("{id}-b"), "PRIVATE_COMMENT slow", 0);
+    }
+    q.json(&["work"]);
+    q.status("once-b", "failed", 1);
+    let check = q.events("once-b").pop().unwrap();
+    assert_eq!(check["event"], "check");
+    assert_eq!(check["detail"]["changed"], false);
+    assert_eq!(check["detail"]["passed"], false);
+    assert_eq!(q.json(&["status", "once-b"])["reason"], "no_new_change");
+    q.invoke(&["patch", "once-b"], 2);
+    // The checks did not run, so the next attempt gets no hint from them. It
+    // gets the comment and the earlier change again.
+    q.status("twice-b", "verified", 2);
+    let goals = q.goals();
+    let [.., first, second] = &goals[..] else {
+        panic!("expected two attempts")
+    };
+    assert_eq!(first, second);
+    assert!(second.2.contains("\n+fixed\n") && second.2.contains("\n- PRIVATE_COMMENT slow\n"));
+}
+
+#[test]
+fn an_earlier_change_goes_along_when_it_fits_and_status_says_when_not() {
+    let q = Queue::new();
+    // A retry leaves out edits above 4,096 bytes. This is not one.
+    for (id, fits) in [("long-6000", true), ("long-8000", false)] {
+        q.add(id, &["a"], 0);
+        q.json(&["work"]);
+        let next = format!("{id}-b");
+        q.revise(id, &next, "PRIVATE_COMMENT", 0);
+        // Notes make room for the change, the oldest first.
+        q.note(&next, &format!("PRIVATE_OLD {}", "x".repeat(1900)), 0);
+        q.note(&next, "PRIVATE_NEW", 0);
+        q.json(&["work", "--learn"]);
+        q.status(&next, "verified", 1);
+        let goal = q.goals().pop().unwrap().2;
+        assert_eq!(goal.contains(&"x".repeat(6000)), fits);
+        assert_eq!(goal.contains("PRIVATE_OLD"), !fits);
+        assert!(goal.contains("\n- PRIVATE_COMMENT\n") && goal.contains("PRIVATE_NEW"));
+        let row = q.json(&["status", &next]);
+        let said = (!fits).then_some("earlier_patch_did_not_fit");
+        assert_eq!(row["reason"], json!(said));
+        assert_eq!(row["evidence_recorded"], false);
+    }
+}
+
+#[test]
+fn each_agent_of_a_team_gets_what_fits_it() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["actions"] = json!({"team":{"readers":["a"],"writer":"b"}});
+    pool["default"] = json!("team");
+    fs::write(&path, pool.to_string()).unwrap();
+    q.add("long-3000", &["a", "b"], 0);
+    q.json(&["work"]);
+    pool["resources"]["a"]["context_bytes"] = json!(3000);
+    fs::write(&path, pool.to_string()).unwrap();
+    q.revise("long-3000", "next", "PRIVATE_COMMENT", 0);
+    q.json(&["work"]);
+    q.status("next", "verified", 2);
+    let goals = q.goals();
+    for ((who, role, goal), (name, part, fits)) in goals[2..]
+        .iter()
+        .zip([("a", "reader", false), ("b", "writer", true)])
+    {
+        assert_eq!((who.as_str(), role.as_str()), (name, part));
+        assert!(goal.contains("\n- PRIVATE_COMMENT\n"));
+        assert_eq!(goal.contains(&"x".repeat(3000)), fits);
+    }
+    let sent: Vec<_> = q
+        .events("next")
+        .iter()
+        .filter(|e| e["event"] == "dispatch")
+        .map(|e| e["detail"]["earlier_patch"].clone())
+        .collect();
+    assert_eq!(sent, [false, true]);
+    // The writer had it, so there is nothing to say.
+    assert_eq!(q.json(&["status", "next"])["reason"], Value::Null);
+}
+
+#[test]
+fn a_comment_is_never_left_out_so_a_job_waits_for_an_agent_with_room() {
+    let q = Queue::new();
+    q.define("tight", &["a"]);
+    let path = q.root().join("tight/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["goal"] = json!(format!("PRIVATE_GOAL:tight\n{}", "x".repeat(7600)));
+    fs::write(path, m.to_string()).unwrap();
+    q.invoke(&["add", "tight/m.json", "--id", "tight"], 0);
+    q.json(&["work"]);
+    q.status("tight", "verified", 1);
+    let comment = format!("PRIVATE_COMMENT {}", "x".repeat(600));
+    q.revise("tight", "tight-b", &comment, 0);
+    q.json(&["work"]);
+    q.status("tight-b", "blocked", 0);
+}
+
+#[test]
+fn only_a_verified_job_can_be_sent_back_and_only_under_a_free_id() {
+    let q = Queue::new();
+    q.add("good", &["a"], 0);
+    q.json(&["work"]);
+    q.add("bad", &["a"], 0);
+    let refused = |job: &str, id: &str, text: &str, why: &str| {
+        let sent = q.revise(job, id, text, 2);
+        let said = sent["error"].as_str().unwrap();
+        assert!(said.contains(why), "{said}");
+    };
+    let verified = "only a verified job";
+    refused("bad", "bad-b", "PRIVATE_COMMENT", verified);
+    q.json(&["work"]);
+    q.status("bad", "failed", 1);
+    refused("bad", "bad-b", "PRIVATE_COMMENT", verified);
+    refused(
+        "missing",
+        "next",
+        "PRIVATE_COMMENT",
+        "no job called missing",
+    );
+    refused("good", "Next", "PRIVATE_COMMENT", "lowercase");
+    let found = format!("find-{}", "a".repeat(64));
+    refused("good", &found, "PRIVATE_COMMENT", "reserved");
+    refused("good", "good-b", " \n", "needs some text");
+    refused("good", "good-b", "PRIVATE_\u{1b}[2J", "control characters");
+    assert_eq!(q.json(&["status"])["jobs"].as_array().unwrap().len(), 2);
+
+    let taken = "different submission";
+    for id in ["good", "bad"] {
+        refused("good", id, "PRIVATE_COMMENT", taken);
+    }
+    // The same ID cannot stand for another comment or for the plain mission.
+    q.revise("good", "good-b", "PRIVATE_COMMENT", 0);
+    refused("good", "good-b", "PRIVATE_COMMENT other", taken);
+    q.invoke(&["add", "good/m.json", "--id", "good-b"], 2);
+
+    // A comment that was changed on disk holds the job.
+    let path = q.root().join(".spool/queue/jobs/good-b/revision.json");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replace("PRIVATE_COMMENT", "PRIVATE_OTHER")).unwrap();
+    q.json(&["work"]);
+    q.status("good-b", "held", 0);
+
+    q.define("community", &["a"]);
+    let path = q.root().join("community/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["family"] = json!("community-pace");
+    fs::write(path, m.to_string()).unwrap();
+    q.invoke(&["add", "community/m.json", "--id", "community"], 0);
+    q.json(&["work"]);
+    q.status("community", "verified", 1);
+    refused(
+        "community",
+        "next",
+        "PRIVATE_COMMENT",
+        "fixed public request",
+    );
+}
+
+/// Stands in for an agent program with its own tools. It can apply the change
+/// it is shown as it is, and does with it what the comment says.
+#[cfg(unix)]
+const AGENT: &str = r#"#!/usr/bin/env python3
+import json, pathlib, subprocess, sys
+said, code = sys.stdin.read(), pathlib.Path("code")
+assert code.read_text() == "PRIVATE_SOURCE_hands\n"
+if "PRIVATE_COMMENT" not in said:
+    code.write_text("fixed\n")
+elif "PRIVATE_COMMENT nothing" not in said:
+    lines = said[said.index("diff --git "):].splitlines(True)
+    end = next(n for n, line in enumerate(lines) if line == "\n")
+    subprocess.run(["git", "apply", "-"], input="".join(lines[:end]), text=True, check=True)
+    if "PRIVATE_COMMENT alias" in said:
+        code.write_text(code.read_text() + "alias\n")
+print(json.dumps(dict(type="result", subtype="success", is_error=False, result="Done.")))
+"#;
+
+#[cfg(unix)]
+#[test]
+fn a_hands_on_agent_gets_the_comment_and_the_change_and_must_change_something() {
+    use std::os::unix::fs::PermissionsExt;
+    let q = Queue::new();
+    q.define("hands", &["a"]);
+    let repo = q.root().join("hands");
+    let git = |args: &[&str]| {
+        let who = ["-c", "user.name=a", "-c", "user.email=a@b"];
+        let done = Command::new("git")
+            .current_dir(&repo)
+            .args(who)
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .status();
+        assert!(done.unwrap().success());
+    };
+    git(&["init", "-q"]);
+    git(&["add", "code"]);
+    git(&["commit", "-qm", "Start"]);
+    let bin = q.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("claude"), AGENT).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters/worker.py");
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["resources"]["a"] = json!({"group":"a","units":1,"context_bytes":32768,"env":["HOME"],
+        "command":["python3","-I",adapter,"claude","--allow-remote","--stop-events","--project",repo]});
+    fs::write(path, pool.to_string()).unwrap();
+    let work = || {
+        let path = std::env::var("PATH").unwrap();
+        let mut work = q.command(&["work"]);
+        work.env("HOME", q.root());
+        work.env("PATH", format!("{}:{path}", bin.display()));
+        let out = work.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    q.invoke(&["add", "hands/m.json", "--id", "hands"], 0);
+    work();
+    q.status("hands", "verified", 1);
+    for asked in ["alias", "same", "nothing"] {
+        q.revise("hands", asked, &format!("PRIVATE_COMMENT {asked}"), 0);
+    }
+    work();
+    q.status("alias", "verified", 1);
+    let source = "PRIVATE_SOURCE_hands\n";
+    assert_eq!(applied(&q, "alias", source), "fixed\nalias\n");
+    q.status("same", "failed", 1);
+    assert_eq!(q.events("same").pop().unwrap()["detail"]["changed"], false);
+    q.status("nothing", "failed", 1);
+    let kinds = q.events("nothing");
+    assert!(kinds.iter().any(|e| e["event"] == "edit_rejected"));
 }

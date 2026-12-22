@@ -651,6 +651,15 @@ impl Bridge {
                 ws.trusted()?;
                 call(&["queue", "notes", identifier(&id)?])
             }
+            Request::Revise { id, new_id, text } => {
+                ws.trusted()?;
+                let (id, new_id) = (identifier(&id)?, identifier(&new_id)?);
+                self.engine.json(
+                    pool,
+                    &["queue", "revise", id, "--id", new_id],
+                    Some(json!({"text":text})),
+                )
+            }
             Request::TeamSend {
                 id,
                 to,
@@ -829,7 +838,7 @@ impl Bridge {
                 }
                 call(&args)
             }
-            Request::Storage { host, expect_plan } => {
+            Request::Storage { host, free } => {
                 ws.trusted()?;
                 let mut args = vec!["storage"];
                 if let Some(h) = host.as_deref() {
@@ -850,14 +859,9 @@ impl Bridge {
                 } else if ws.access.all_in {
                     args.push("--fleet");
                 }
-                if let Some(plan) = expect_plan.as_deref() {
-                    ensure!(
-                        host.is_some()
-                            && plan.len() == 64
-                            && plan.bytes().all(|b| b.is_ascii_hexdigit()),
-                        "Preview cleanup and select one host first"
-                    );
-                    args.extend(["--apply", "--expect-plan", plan]);
+                if free {
+                    ensure!(host.is_some(), "Select one computer to free space on");
+                    args.push("--free");
                 }
                 call(&args)
             }

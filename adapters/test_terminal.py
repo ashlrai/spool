@@ -67,7 +67,7 @@ class TerminalPipeline(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = self.root = Path(tmp.name)
-        self.env = dict(HOME=str(root), PATH=str(root))
+        self.env = dict(HOME=str(root), PATH=str(root), TMPDIR=str(root))
         (root / "claude").write_text("#!" + sys.executable + "\n" + CLAUDE)
         (root / "claude").chmod(0o700)
         (root / "backup.py").write_text(BACKUP)

@@ -1,7 +1,7 @@
 //! Offline inventory and machine-maintenance behavior through the public CLI.
 //! All state, configuration and account values live in a disposable home.
-//! Only the storage tests run an actual embedded reader. No update or SSH
-//! client, worker, provider adapter or machine sampler is ever launched.
+//! No embedded reader, update, SSH client, worker, provider adapter or machine
+//! sampler is ever launched. Stand-ins answer for them.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -10,7 +10,7 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     process::{Command, Output},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const DAY: u64 = 86_400;
@@ -109,7 +109,7 @@ impl Pool {
         write(&self.root().join("pool.json"), self.config.to_string());
     }
 
-    fn command(&self, args: &[&str], allow_storage: bool) -> Output {
+    fn command(&self, args: &[&str]) -> Output {
         let root = self.root();
         // macOS commonly puts temporary homes beneath the /var symlink.
         #[cfg(unix)]
@@ -135,18 +135,6 @@ impl Pool {
         }
         #[cfg(windows)]
         cmd.env("SystemRoot", env::var_os("SystemRoot").unwrap());
-        if allow_storage {
-            assert!(args[0] == "storage" || args.starts_with(&["upkeep", "maintain"]));
-            let python = if cfg!(windows) {
-                "python.exe"
-            } else {
-                "python3"
-            };
-            let dir = env::split_paths(&env::var_os("PATH").unwrap())
-                .find(|path| path.is_absolute() && path.join(python).is_file())
-                .expect("the embedded storage adapter needs a Python interpreter");
-            cmd.env("PATH", dir);
-        }
         let out = cmd.output().unwrap();
         assert!(
             !root.join("invoked").exists(),
@@ -161,8 +149,8 @@ impl Pool {
         out
     }
 
-    fn checked(&self, args: &[&str], storage: bool) -> Value {
-        let out = self.command(args, storage);
+    fn ok(&self, args: &[&str]) -> Value {
+        let out = self.command(args);
         assert!(
             out.status.success() && out.stderr.is_empty(),
             "{args:?} {out:?}"
@@ -170,12 +158,8 @@ impl Pool {
         serde_json::from_slice(&out.stdout).unwrap()
     }
 
-    fn ok(&self, args: &[&str]) -> Value {
-        self.checked(args, false)
-    }
-
     fn reject(&self, args: &[&str], expected: &str) {
-        let out = self.command(args, false);
+        let out = self.command(args);
         assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
         assert!(out.stdout.is_empty(), "{args:?} {out:?}");
         assert!(
@@ -198,38 +182,6 @@ impl Pool {
     fn ledger(&self) -> Value {
         json!({"spent":{"plan":8},"pending":{"pending":{"role":"writer","step":1,
             "total_units":1,"groups":["plan"]}}})
-    }
-
-    fn stale_inventory(&self) -> PathBuf {
-        let path = self.cache("providers", "local");
-        #[cfg(windows)]
-        {
-            // Elevated Windows runners can default new objects to a group
-            // owner. The storage adapter correctly requires the user's SID.
-            let setup = Command::new("python.exe")
-                .current_dir(self.root())
-                .args(["-I", "-S", "-B"])
-                .arg(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/support/storage_fixture.py"
-                ))
-                .arg(path.file_name().unwrap())
-                .output()
-                .unwrap();
-            assert!(setup.status.success(), "storage fixture setup: {setup:?}");
-        }
-        let old = self.now - 10 * DAY;
-        write(&path, providers(old).to_string());
-        write(&path.with_extension("lock"), []);
-        private(&self.state(), 0o700);
-        private(path.parent().unwrap(), 0o700);
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(UNIX_EPOCH + Duration::from_secs(old))
-            .unwrap();
-        path
     }
 
     #[cfg(unix)]
@@ -699,125 +651,10 @@ fn invalid_tool_or_versions_never_start_an_update_attempt() {
     assert!(!p.state().join("updates").exists());
 }
 
+#[cfg(unix)]
 #[test]
-fn storage_requires_an_idle_selected_host_and_an_unchanged_preview() {
+fn cleanup_only_policy_defers_while_busy_and_then_records_what_it_freed() {
     let p = Pool::new();
-    let path = p.stale_inventory();
-    let bytes = fs::metadata(&path).unwrap().len();
-    let protected = p.state().join("recovery.json");
-    write(&protected, "PRIVATE_recovery");
-    let preview = p.checked(&["storage"], true);
-    let row = &preview["machines"]["local"];
-    assert_eq!(row["state"], "preview", "{preview}");
-    assert_eq!(row["eligible_files"], 1);
-    assert_eq!(
-        row["categories"]["inventory"],
-        json!({"files":1,"bytes":bytes})
-    );
-    assert_eq!(row["reclaimed_files"], 0);
-    let digest = row["plan_sha256"].as_str().unwrap();
-    assert_eq!(digest.len(), 64);
-    assert!(path.exists());
-    p.reject(&["storage", "--host", "local", "--apply"], "--expect-plan");
-    p.reject(&["storage", "--expect-plan", digest], "--apply");
-    p.reject(&["storage", "--apply", "--expect-plan", digest], "--host");
-    p.reject(
-        &["storage", "--fleet", "--apply", "--expect-plan", digest],
-        "cannot be used",
-    );
-    for invalid in [
-        "a".repeat(63),
-        "a".repeat(65),
-        "A".repeat(64),
-        "z".repeat(64),
-    ] {
-        p.reject(
-            &[
-                "storage",
-                "--host",
-                "local",
-                "--apply",
-                "--expect-plan",
-                &invalid,
-            ],
-            "one host",
-        );
-    }
-    let args = [
-        "storage",
-        "--host",
-        "local",
-        "--apply",
-        "--expect-plan",
-        digest,
-    ];
-    let ledger = p.state().join("capacity.json");
-    write(&ledger, p.ledger().to_string());
-    p.reject(&args, "uncertain work");
-    write(&ledger, r#"{"spent":{"plan":8},"pending":{}}"#);
-    for lock in ["software.lock", "queue/worker.lock", "storage.lock"] {
-        let file = p.state().join(lock);
-        write(&file, []);
-        let handle = File::options().read(true).write(true).open(&file).unwrap();
-        handle.try_lock().unwrap();
-        p.reject(
-            &args,
-            if lock == "queue/worker.lock" {
-                "uncertain work"
-            } else {
-                "busy"
-            },
-        );
-        assert!(path.is_file());
-    }
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .open(path.with_extension("lock"))
-        .unwrap();
-    lock.try_lock().unwrap();
-    let held = p.checked(&args, true);
-    assert_eq!(held["machines"]["local"]["state"], "changed");
-    assert!(path.is_file());
-    drop(lock);
-    let result = p.checked(&args, true);
-    assert_eq!(result["machines"]["local"]["state"], "applied");
-    assert_eq!(result["machines"]["local"]["reclaimed_bytes"], bytes);
-    assert!(!path.exists());
-    assert!(path.with_extension("lock").is_file());
-    assert_eq!(fs::read_to_string(protected).unwrap(), "PRIVATE_recovery");
-    assert_eq!(
-        fs::read_to_string(ledger).unwrap(),
-        r#"{"spent":{"plan":8},"pending":{}}"#
-    );
-    assert_eq!(
-        p.checked(&args, true)["machines"]["local"]["state"],
-        "changed"
-    );
-}
-
-#[test]
-fn a_single_machine_fleet_is_still_not_an_explicit_apply_host() {
-    let mut p = Pool::new();
-    p.config["resources"]["remote"]["disabled"] = json!(true);
-    p.save();
-    p.reject(
-        &[
-            "storage",
-            "--fleet",
-            "--apply",
-            "--expect-plan",
-            &"0".repeat(64),
-        ],
-        "cannot be used",
-    );
-    assert!(!p.state().exists());
-}
-
-#[test]
-fn cleanup_only_policy_defers_while_busy_and_records_the_exact_automatic_pass() {
-    let p = Pool::new();
-    let path = p.stale_inventory();
     let policy = p.ok(&[
         "upkeep",
         "configure",
@@ -840,110 +677,30 @@ fn cleanup_only_policy_defers_while_busy_and_records_the_exact_automatic_pass() 
     let held = p.ok(&args);
     assert_eq!(held["status"], "deferred");
     assert_eq!(held["reason"], "busy");
-    assert!(path.exists());
     drop(lock);
-    let receipt = p.checked(&args, true);
+    p.stub(
+        "python3",
+        &json!({"version":1,"observed_at":p.now,"complete":false,"busy":false,"refused":{},
+            "kinds":{"checks":{"items":2,"bytes":50,"removable":30,"freed":30}}}),
+    );
+    let receipt = p.ok(&args);
     assert_eq!(receipt["status"], "complete");
-    let row = &receipt["last"]["storage"]["local"];
-    assert_eq!(row["state"], "applied", "{receipt}");
-    assert_eq!(row["reclaimed_files"], 1);
+    assert_eq!(
+        receipt["last"]["storage"]["local"],
+        json!({"freed_bytes":30,"busy":false})
+    );
+    // Without a reading of the disk only what can never be used again may go.
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert!(
+        calls.ends_with("-I -S - --seconds 120 --free 0\n"),
+        "{calls}"
+    );
     assert_eq!(
         receipt["next_at"],
         receipt["last"]["at"].as_u64().unwrap() + 3 * 3600
     );
-    assert!(!path.exists());
     assert_eq!(p.ok(&["upkeep", "status"])["last"], receipt["last"]);
     assert_eq!(p.ok(&args)["status"], "not_due");
-    let empty = p.checked(&["upkeep", "maintain"], true);
-    assert_eq!(empty["last"]["storage"]["local"]["state"], "preview");
-    assert_eq!(empty["last"]["storage"]["local"]["eligible_files"], 0);
-}
-
-#[cfg(unix)]
-#[test]
-fn ssh_receipts_must_be_bounded_and_exactly_match_an_approved_apply() {
-    let p = Pool::new();
-    let digest = "a".repeat(64);
-    let preview = json!({"version":1,"platform":"linux","observed_at":p.now,"plan_sha256":digest,
-        "state":"preview","scanned_files":2,"eligible_files":1,"eligible_bytes":30,"skipped_files":1,
-        "reclaimed_bytes":0,"reclaimed_files":0,"truncated":false,
-        "categories":{"inventory":{"files":1,"bytes":30},"scratch":{"files":0,"bytes":0}}});
-    p.stub("ssh", &preview);
-    let peer = ["storage", "--host", PEER];
-    assert_eq!(p.ok(&peer)["machines"][PEER], preview);
-    let log = fs::read_to_string(p.root().join("calls")).unwrap();
-    for option in [
-        "-oBatchMode=yes",
-        "-oStrictHostKeyChecking=yes",
-        "-oForwardAgent=no",
-        PEER,
-        "python3 -I -S -",
-    ] {
-        assert!(log.contains(option));
-    }
-    assert!(!log.contains("--apply") && !log.contains("--pool-inventory"));
-    for (field, bad) in [
-        ("observed_at", json!(p.now - 600)),
-        ("platform", json!("unknown")),
-        ("state", json!("applied")),
-        ("state", json!("changed")),
-        ("scanned_files", json!(0)),
-        ("skipped_files", json!(u64::MAX)),
-        ("truncated", json!(true)),
-        ("reclaimed_bytes", json!(1)),
-        ("eligible_files", json!(2)),
-        ("eligible_bytes", json!(31)),
-        ("extra", json!("PRIVATE_path")),
-        ("plan_sha256", json!("B".repeat(64))),
-    ] {
-        let mut value = preview.clone();
-        value[field] = bad;
-        p.stub("ssh", &value);
-        assert_eq!(
-            p.ok(&peer)["machines"][PEER],
-            json!({"scan_failed":true}),
-            "{field}"
-        );
-    }
-    let mut value = preview.clone();
-    value["categories"]["scratch"]["bytes"] = json!(u64::MAX);
-    p.stub("ssh", &value);
-    assert_eq!(p.ok(&peer)["machines"][PEER]["scan_failed"], true);
-    for (files, bytes) in [
-        (129_u64, 129_u64),
-        (1, 0),
-        (0, 1),
-        (1, 32 * 1024 * 1024 + 1),
-    ] {
-        let mut invalid = preview.clone();
-        invalid["categories"]["inventory"] = json!({"files":files,"bytes":bytes});
-        invalid["eligible_files"] = json!(files);
-        invalid["eligible_bytes"] = json!(bytes);
-        invalid["scanned_files"] = json!(files + 1);
-        p.stub("ssh", &invalid);
-        assert_eq!(p.ok(&peer)["machines"][PEER]["scan_failed"], true);
-    }
-    let apply = [
-        "storage",
-        "--host",
-        PEER,
-        "--apply",
-        "--expect-plan",
-        &digest,
-    ];
-    let mut applied = preview.clone();
-    applied["state"] = json!("applied");
-    applied["reclaimed_files"] = json!(1);
-    applied["reclaimed_bytes"] = json!(30);
-    applied["plan_sha256"] = json!("b".repeat(64));
-    p.stub("ssh", &applied);
-    assert_eq!(p.ok(&apply)["machines"][PEER]["scan_failed"], true);
-    applied["plan_sha256"] = json!(digest);
-    p.stub("ssh", &applied);
-    assert_eq!(p.ok(&apply)["machines"][PEER], applied);
-    applied["reclaimed_bytes"] = json!(29);
-    p.stub("ssh", &applied);
-    assert_eq!(p.ok(&apply)["machines"][PEER]["scan_failed"], true);
 }
 
 #[cfg(unix)]

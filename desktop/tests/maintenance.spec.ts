@@ -49,14 +49,16 @@ function factory(){
   const sample=(offset:number):ComputeSample=>({version:1,platform:'macos',observed_at:now-offset,sample_ms:250,cpu_threads:8,
     cpu_busy_bps:offset?1200:4100,load_1m:2.5,ram_available_bytes:9*gb,ram_total_bytes:16*gb,compressed_bytes:gb,
     swap_total_bytes:2*gb,swap_used_bytes:0,swap_in_bytes_per_sec:0,swap_out_bytes_per_sec:0,commit_limit_bytes:null,
-    commit_used_bytes:null,disk_free_bytes:(offset?31:29)*gb,disk_total_bytes:128*gb,disk_pressure:'normal',memory_pressure:'normal',pressure:'normal'})
-  const machine={sample:sample(0),workers:['codex'],fresh:true,scan_failed:false,trend:[sample(20),sample(0)]}
-  const plan=(key:string)=>({version:1,platform:'macos',observed_at:now,state:'preview',truncated:false,plan_sha256:key.repeat(64),
-    scanned_files:9,skipped_files:6,eligible_files:3,eligible_bytes:gb,reclaimed_files:0,reclaimed_bytes:0,
-    categories:{inventory:{files:2,bytes:1024},scratch:{files:1,bytes:gb-1024}}})
-  const plans={local:plan('a'),studio:plan('b'),lab:{...plan('c'),state:'blocked',truncated:true},offline:{scan_failed:true}}
+    commit_used_bytes:null,disk_free_bytes:9*gb,disk_available_bytes:(offset?31:29)*gb,disk_total_bytes:128*gb,disk_pressure:'normal',
+    memory_pressure:'normal',pressure:'normal'})
+  const machine={sample:sample(0),workers:['codex'],fresh:true,scan_failed:false,trend:[sample(20),sample(0)],
+    disk_forecast:{bytes_per_hour:7*gb,full_at:now+4*3600}}
+  const kept=(freed=0)=>({leftovers:false,since:now-7200,grew:{checks:3*gb,work:-gb},look:{version:1,observed_at:now,complete:true,busy:false,
+    refused:{'~/old':'is not there'},kinds:{checks:{items:9,bytes:23*gb,removable:20*gb,freed},caches:{items:0,bytes:0,removable:0,freed:0},
+      work:{items:2,bytes:gb,removable:gb,freed:0},leftovers:{items:80,bytes:210*gb,removable:36*gb,freed:0}}}})
+  const stores={local:kept(),studio:kept(),offline:{leftovers:false,look:null}}
   const calls:Operation[]=[]
-  const state={workspace,snapshot,models,releases,calls,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,cleanup:'applied',
+  const state={workspace,snapshot,models,releases,calls,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
     news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
   function invoke(req:Operation){
     calls.push(req)
@@ -77,7 +79,7 @@ function factory(){
       case 'upkeep':{
         const p=state.policy
         return {...header,tools,machines,current:'0.1.0',source_supported:true,maintaining:state.maintenanceBusy,
-          authorized:!!p&&workspace.maintenance===approval,policy_sha256:p?approval:null,last:null,next_at:p?0:null,
+          authorized:!!p&&workspace.maintenance===approval,policy_sha256:p?approval:null,last:state.last,next_at:p?0:null,
           policy:p&&{version:1,pool_sha256:pool,hosts:p.fleet?['local','studio']:['local'],tools:p.tools,
             models:p.models,qualify:p.qualify,integrations:p.integrations,cleanup:p.cleanup,news:p.news,news_readers:p.newsReaders,spool_cli:p.spoolCli,
             spool_desktop:p.spoolDesktop,source:p.source,interval_hours:p.intervalHours},
@@ -100,12 +102,9 @@ function factory(){
         return workspace
       case 'maintain':return {version:1,status:'deferred',reason:'busy'}
       case 'compute':return {...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}}}
-      case 'storage':{
-        if(!req.expectPlan)return {...header,machines:plans}
-        const applied=state.cleanup!=='changed'
-        return {...header,machines:{studio:{...plans.studio,plan_sha256:state.cleanup==='applied'?plans.studio.plan_sha256:'d'.repeat(64),
-          state:applied?'applied':'changed',reclaimed_files:applied?3:0,reclaimed_bytes:applied?gb:0}}}
-      }
+      case 'storage':
+        if(state.lost&&req.free)throw Error('Connection lost')
+        return {...header,machines:req.free?{[req.host!]:kept(20*gb)}:stores}
       default:throw Error('Unexpected operation '+req.op)
     }
   }
@@ -127,7 +126,7 @@ const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
     await page.exposeFunction('fixtureDispatch',({token,request}:Frame)=>{
       if(token!==(['bootstrap','catalog'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
       try{return invoke(request)}catch(e){
-        if(!state.changed||request.op!=='models'||!request.qualify)violations.push(String(e))
+        if(!state.lost&&(!state.changed||request.op!=='models'||!request.qualify))violations.push(String(e))
         throw e
       }
     })
@@ -283,59 +282,67 @@ test('normal quit is suggested only for staged versions with a matching revision
   expect(fixture.calls.some(c=>c.op==='maintain'||c.op==='maintenance')).toBe(false)
 })
 
-test('machine history and disk space share the keyboard cursor, cleanup requires the exact host plan',async({page,fixture})=>{
+test('machine history and disk space share the keyboard cursor, and a filling disk says when it is full',async({page,fixture})=>{
   await page.goto('/')
   await visit(page,'Compute')
   const slider=page.getByRole('slider',{name:'Inspect machine history'})
+  // What the system would give back counts as free.
   await expect(slider).toHaveAttribute('aria-valuetext',/Disk free 29 GiB/)
+  await expect(page.locator('.computeDetails')).toContainText('128 GiB total9 GiB at once')
+  await expect(page.getByText('Disk full in 4h 0m at 7 GiB an hour')).toBeVisible()
   await slider.press('ArrowLeft')
   await expect(slider).toHaveAttribute('aria-valuetext',/CPU busy 12%.*Disk free 31 GiB/)
   await button(page,'Latest').click()
   await page.getByRole('button',{name:/^studio,/}).click()
   await expect(page.getByText(/readings are stale/)).toBeVisible()
+  // Reading every file is not for a page that is only opened.
+  expect(fixture.calls.some(c=>c.op==='storage')).toBe(false)
+})
+
+test('storage tells what takes the space and frees it on one computer when asked',async({page,fixture})=>{
+  await page.goto('/')
+  await visit(page,'Compute')
   const calls=()=>fixture.calls.filter(c=>c.op==='storage')
-  expect(calls()).toEqual([])
-  await button(page,'Preview cleanup').click()
-  const review=button(page,'Review cleanup on studio')
-  await review.click()
-  await expect(button(page,'Review cleanup on lab')).toHaveCount(0)
-  await expect(page.getByText('Scan unavailable')).toBeVisible()
-  await button(page,'Cancel').click()
+  await button(page,'Measure storage').click()
+  const studio=page.getByRole('table',{name:'Storage of studio'}),builds=studio.getByRole('row',{name:/^Builds kept/})
+  await expect(builds).toHaveText('Builds kept by spool check23 GiB20 GiB+3 GiB')
+  await expect(studio.getByRole('row',{name:/^What others left/})).toContainText('210 GiB')
+  await expect(page.getByText('Not searched: ~/old is not there.')).toHaveCount(2)
+  await expect(page.getByText('"storage": {"studio": {"leftovers": true}}')).toBeVisible()
+  await page.getByText(/Could not be read/).scrollIntoViewIfNeeded()
+  await shot(page,'storage')
+  // What others left is not in the offer until the pool file allows it.
+  const free=button(page,'Free 21 GiB')
+  await expect(free).toHaveCount(2)
   expect(calls()).toEqual([{op:'storage'}])
-  await review.click()
-  await button(page,'Remove 1 GiB').click()
-  await expect(page.getByText(/Cleanup complete/)).toBeVisible()
-  expect(calls()).toEqual([{op:'storage'},{op:'storage',host:'studio',expectPlan:'b'.repeat(64)}])
-  await expect(review).toHaveCount(0)
-  await expect(button(page,'Review cleanup on this computer')).toBeVisible()
+  await free.last().click()
+  await expect(page.getByText(/^20 GiB freed/)).toBeVisible()
+  await expect(builds).toContainText('3 GiB')
+  expect(calls()).toEqual([{op:'storage'},{op:'storage',host:'studio',free:true}])
+  await expect(free).toHaveCount(1)
+  fixture.lost=true
+  await free.click()
+  await expect(page.getByRole('alert')).toContainText('Cleaning did not finish on This computer')
 })
 
-test('changed cleanup plans need a fresh preview',async({page,fixture})=>{
-  fixture.cleanup='changed'
+test('a disk that holds jobs back is named on the first page',async({page,fixture})=>{
+  const words='The disk of this computer has 1.1 GB left, and cleaning did not help enough.'
+  fixture.snapshot.queue.storage={local:{status:'full',words}}
   await page.goto('/')
-  await visit(page,'Compute')
-  await button(page,'Preview cleanup').click()
-  const review=button(page,'Review cleanup on studio')
-  await review.click()
-  await button(page,'Remove 1 GiB').click()
-  await expect(page.getByText(/Plan changed/)).toBeVisible()
-  await expect(review).toHaveCount(0)
-  await button(page,'Preview again').click()
-  await expect(review).toBeVisible()
-  expect(fixture.calls.filter(c=>c.op==='storage'&&c.expectPlan)).toHaveLength(1)
+  await shot(page,'storage-full')
+  await page.getByRole('button',{name:words}).click()
+  await expect(page.getByRole('heading',{name:'Compute',exact:true})).toBeVisible()
 })
 
-test('an interrupted or mismatched cleanup receipt cannot be replayed',async({page,fixture})=>{
-  fixture.cleanup='wrong-receipt'
+test('a maintenance receipt tells what was freed, and an older one does not guess',async({page,fixture})=>{
+  fixture.policy!.cleanup=true
+  const at=fixture.snapshot.as_of
+  fixture.last={at,retry:false,releases:null,updates:{},storage:{local:{freed_bytes:gb,busy:false},studio:{freed_bytes:0,busy:false},
+    lab:{scan_failed:true},old:{state:'applied',reclaimed_bytes:gb}}}
   await page.goto('/')
-  await visit(page,'Compute')
-  await button(page,'Preview cleanup').click()
-  await button(page,'Review cleanup on studio').click()
-  await button(page,'Remove 1 GiB').click()
-  await expect(page.getByRole('alert')).toContainText('Cleanup could not be confirmed on studio')
-  await expect(button(page,'Review cleanup on studio')).toHaveCount(0)
-  await expect(page.getByText(/Cleanup complete/)).toHaveCount(0)
-  expect(fixture.calls.filter(c=>c.op==='storage'&&c.expectPlan)).toHaveLength(1)
+  await visit(page,'Updates')
+  await page.getByText(/Last run · 3 results/).click()
+  for(const text of ['1 GiB freed','Nothing to clean','Cleaning unavailable'])await expect(page.getByText(text)).toBeVisible()
 })
 
 test('untrusted factories cannot inspect, qualify, maintain or clean machines',async({page,fixture})=>{
