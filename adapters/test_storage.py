@@ -245,6 +245,19 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(file.exists() or meta.exists())
         self.assertTrue(all(path.is_file() for path in keep))
 
+    def test_short_artifact_header_read_is_not_accepted(self):
+        self.marker()
+        file = self.target(ext="so", body=b"\x7fELFabcd")
+        read = storage.os.read
+        def short_read(fd, length):
+            if length == 8:
+                return read(fd, 4)
+            return read(fd, length)
+        with patch.object(storage.os, "read", side_effect=short_read):
+            self.assertEqual(self.preview()["eligible_files"], 0)
+        self.assertEqual(self.preview()["eligible_files"], 1)
+        self.assertTrue(file.is_file())
+
     def test_changed_data_even_same_length_or_replaced_lock_invalidates_entire_plan(self):
         file = self.cache_row()
         self.marker()

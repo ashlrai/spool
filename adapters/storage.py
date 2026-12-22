@@ -458,6 +458,7 @@ class Scan:
                         self.read += 8
                         self.bound(self.read <= MAX_READ)
                         header = os.read(fd, 8)
+                        require(len(header) == 8 and stamp(os.fstat(fd)) == stamp(info))
                         require(header.startswith(SIGNATURES[name.rsplit(".", 1)[1]]))
                         key = f"{build.path.name}/{tool}/release/deps/{name}"
                         self.accept("scratch", key, folder, name, fd, info, guard, (checksum, header.hex()))
