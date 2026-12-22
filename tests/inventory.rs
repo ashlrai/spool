@@ -810,6 +810,28 @@ fn a_failed_provider_scan_keeps_the_last_catalog() {
     assert_eq!(cached["machines"][PEER]["devin"], devin);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_account_reader_keeps_its_last_answer() {
+    let p = Pool::new();
+    let known = providers(p.now);
+    write(&p.cache("providers", PEER), known.to_string());
+    let mut devin = known["devin"].clone();
+    devin["plan"] = json!("max");
+    let mut grok = known["grok"].clone();
+    grok["cli_version"] = json!("1.2.4");
+    // Each answer is valid for one reader and malformed for the other.
+    for (answer, expected) in [(&devin, [&devin, &known["grok"]]), (&grok, [&devin, &grok])] {
+        p.stub("ssh", answer);
+        let fresh = p.ok(&["providers", "--host", PEER, "--refresh"]);
+        let cached = p.ok(&["providers", "--host", PEER]);
+        for report in [&fresh, &cached] {
+            let peer = &report["machines"][PEER];
+            assert_eq!([&peer["devin"], &peer["grok"]], expected);
+        }
+    }
+}
+
 fn client_caps(time: u64) -> Value {
     let absent = json!({"state":"missing","cli_version":null,"local":false,"cloud":false,"evidence":[],"active_local":null});
     json!({"version":1,"observed_at":time,"computer_use":{"freefall":true,"noca":false,"chatgpt_desktop":true},
