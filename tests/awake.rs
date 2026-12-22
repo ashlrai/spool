@@ -19,6 +19,7 @@ case "$*" in
     [ -e "$SPOOL_FAKE/down" ] && exit 255
     [ -e "$SPOOL_FAKE/killed" ] && kill -9 $$
     printf 'Welcome to the \377 peer\n'
+    [ -e "$SPOOL_FAKE/prompt" ] && printf 'peer: '
     [ -e "$SPOOL_FAKE/plain" ] && exit 1
     [ -e "$SPOOL_FAKE/posing" ] && echo held && exit 1
     PATH="$SPOOL_FAKE/linux:$PATH" sh -c "$*"
@@ -33,8 +34,9 @@ echo "$1" >> "$SPOOL_FAKE/asked"
 case "$1" in *lid*) exit 1;; esac
 [ -e "$SPOOL_FAKE/strict" ] && exit 1
 touch "$SPOOL_FAKE/holding"
-# With the banner and "spool held" this is exactly as much as Spool reads of it.
-head -c 65502 /dev/zero; echo
+# With the banner, an empty line and "spool held" this is exactly as much as
+# Spool reads of it. Padding would end an unfinished banner line, so skip it then.
+[ -e "$SPOOL_FAKE/prompt" ] || { head -c 65501 /dev/zero; echo; }
 while [ "$1" != /bin/sh ]; do shift; done
 exec "$@"
 "#;
@@ -231,6 +233,17 @@ fn sleep_can_be_allowed_and_an_offline_shift_contacts_no_peer() {
         shift.finish(work);
         assert!(!shift.root().join("holding").exists());
     }
+}
+
+#[test]
+fn a_banner_without_a_final_newline_cannot_hide_a_held_peer() {
+    let shift = Shift::new();
+    fs::write(shift.root().join("prompt"), "").unwrap();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
+    shift.finish(work);
+    shift.file("released");
 }
 
 #[test]

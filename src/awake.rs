@@ -32,7 +32,8 @@ const MAX_HOSTS: usize = 32;
 // any login shell, so the script holds no single quotes. Linux may refuse to
 // ignore the lid, or to block sleep at all for someone who came in over SSH. A
 // Mac on battery with its lid closed still sleeps. No program can prevent that.
-const HOLD: &str = r#"k="echo spool held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k" && exit; done; echo spool refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool unsupported; fi"#;
+// A login banner may end without a newline, so the script starts a new line.
+const HOLD: &str = r#"echo; k="echo spool held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k" && exit; done; echo spool refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool unsupported; fi"#;
 
 // How long a holder gets to hear the word before Spool kills it.
 const GRACE: Duration = Duration::from_secs(1);
