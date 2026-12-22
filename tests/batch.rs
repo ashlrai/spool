@@ -549,6 +549,25 @@ fn resume_checks_inputs_and_verified_bytes_without_duplicate_dispatch() {
 }
 
 #[test]
+fn resume_recovers_a_batch_interrupted_before_its_first_manifest() {
+    let batch = Batch::new(&[("one", "a")]);
+    batch.run(&["--resume"], 2);
+    // The coordinator died after creating the directory, before the save.
+    let dir = batch.root().join(".spool/batches/tasks");
+    fs::create_dir_all(&dir).unwrap();
+    batch.run(&[], 2);
+    let done = batch.run(&["--resume"], 0);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["units"], 1);
+    batch.run(&["--resume"], 0);
+    // A manifest lost after dispatch must never permit a replay.
+    fs::remove_file(dir.join("manifest.json")).unwrap();
+    batch.run(&["--resume"], 2);
+    assert_eq!(batch.calls(), "a writer\n");
+    assert_eq!(batch.ledger()["spent"], json!({"shared":1}));
+}
+
+#[test]
 fn unresolved_worker_remains_charged_and_is_never_replayed() {
     let batch = Batch::new(&[("uncertain", "a")]);
     for result in [batch.run(&[], 1), batch.run(&["--resume"], 1)] {
