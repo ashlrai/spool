@@ -247,3 +247,12 @@ fn different_pool_and_unconfirmed_press_never_unlock_credit() {
         None
     );
 }
+
+#[test]
+fn expired_weekly_does_not_hide_an_active_boost() {
+    let (p, mut l, mut view) = fixture();
+    view.weekly_expires_at = Some(500);
+    let e = decide(&p, &mut l, &view, 100, false).unwrap();
+    assert_eq!(e.deadline(&p, WEEK, 501), Some(30000));
+    assert_eq!(e.state(501), "boost");
+}

@@ -213,7 +213,11 @@ impl Evidence {
         }
         if let Some(end) = self.weekly_expires_at {
             if end <= at {
-                return "expired";
+                return if self.boost_until.is_some_and(|t| t > at) {
+                    "boost"
+                } else {
+                    "expired"
+                };
             }
             if let Some(t) = self.ready_since {
                 return if self.observed_at >= t + 30 {
