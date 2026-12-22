@@ -1,10 +1,11 @@
 //! Keep computers awake while agents work, and no longer.
 //!
 //! The operating system drops a sleep lock when the process holding it exits.
-//! Here that process only waits for its input to close, and Spool holds the
-//! other end. A finished shift, a crash or a lost SSH connection all close it,
-//! so no computer can stay awake because of a Spool that is gone. Screens may
-//! still turn off.
+//! Here that process waits for a word on its input, and Spool holds the other
+//! end. A finished shift sends the word. A crash or a lost SSH connection only
+//! closes the input: this computer lets go at once, a peer ten minutes later,
+//! so that a short gap in the network cannot put it to sleep in the middle of a
+//! job. Screens may still turn off.
 use crate::{
     Permissions, health,
     spec::{Map, Pool},
@@ -29,11 +30,12 @@ const START: Duration = Duration::from_secs(20);
 const MAX_HOSTS: usize = 32;
 
 // Runs under the local shell and, unchanged, as one SSH command. Peers can have
-// any login shell, so the script holds no single quotes. A Mac on battery with
-// its lid closed still sleeps. No program can prevent that.
-const HOLD: &str = r#"k="echo held; exec cat >/dev/null"; if [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; fi; if command -v systemd-inhibit >/dev/null 2>&1; then exec systemd-inhibit --what=idle:sleep --who=Spool --why=Working --mode=block /bin/sh -c "$k"; fi; echo unsupported; exit 0"#;
+// any login shell, so the script holds no single quotes. Linux may refuse to
+// ignore the lid, or to block sleep at all for someone who came in over SSH. A
+// Mac on battery with its lid closed still sleeps. No program can prevent that.
+const HOLD: &str = r#"k="echo held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k" && exit; done; echo refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo unsupported; fi"#;
 
-// How long a holder gets to see its input close before Spool kills it.
+// How long a holder gets to hear the word before Spool kills it.
 const GRACE: Duration = Duration::from_secs(1);
 
 static ALLOW_SLEEP: AtomicBool = AtomicBool::new(false);
@@ -141,11 +143,10 @@ impl Drop for Awake {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         for keeper in &mut self.keepers {
-            // Dropping the sender ends a retry wait at once. Closing the
-            // input is what releases a lock, here or on a peer.
+            // Dropping the sender ends a retry wait at once.
             keeper.wake.take();
             if let Some(child) = keeper.slot.lock().expect("awake slot").as_mut() {
-                drop(child.stdin.take());
+                release(child);
             }
         }
         let deadline = Instant::now() + GRACE;
@@ -160,7 +161,7 @@ impl Drop for Awake {
 
 fn end(slot: &Slot, deadline: Instant) -> Option<i32> {
     let mut child = slot.lock().expect("awake slot").take()?;
-    drop(child.stdin.take());
+    release(&mut child);
     loop {
         if let Ok(Some(status)) = child.try_wait() {
             return status.code();
@@ -170,6 +171,14 @@ fn end(slot: &Slot, deadline: Instant) -> Option<i32> {
             return child.wait().ok()?.code();
         }
         thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Say the word and close the input. A holder that is gone cannot hear it.
+fn release(child: &mut Child) {
+    use std::io::Write;
+    if let Some(mut input) = child.stdin.take() {
+        let _ = input.write_all(b"done\n");
     }
 }
 
@@ -205,11 +214,11 @@ fn watch(
         // SSH reserves 255 for its own failures. Those can clear, and so can
         // a lock that was held and then lost. Any other end is an answer.
         let state = match first {
-            Ok("held") => "unreachable",
+            Ok("held") | Err(RecvTimeoutError::Timeout) => "unreachable",
             Err(_) if host.is_some() && code == Some(255) => "unreachable",
-            Err(RecvTimeoutError::Timeout) => "unreachable",
             Err(_) if host.is_none() => "refused",
-            _ => "unsupported",
+            Err(_) => "unsupported",
+            Ok(word) => word,
         };
         report.set(host, state);
         if state != "unreachable" {
@@ -242,7 +251,7 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
             // Notice a peer that lost power within about a minute.
             let options = ["-oServerAliveInterval=15", "-oServerAliveCountMax=4"];
             argv.splice(1..1, options.map(String::from));
-            argv.push(format!("/bin/sh -c '{HOLD}'"));
+            argv.push(format!("/bin/sh -c 'linger=600; {HOLD}'"));
             transport::holder(&argv, &transport::SSH_ENV.map(String::from)).ok()?
         }
         None => transport::holder(&["/bin/sh".into(), "-c".into(), HOLD.into()], &[]).ok()?,
@@ -267,6 +276,7 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
             let word = match line.as_deref().map(str::trim) {
                 Ok("held") if !held => "held",
                 Ok("unsupported") if !held => "unsupported",
+                Ok("refused") if !held => "refused",
                 Ok(_) => continue,
                 Err(_) => break,
             };
