@@ -370,6 +370,31 @@ fn settling_a_copied_run_folder_leaves_the_slot_of_the_original_alone() {
 }
 
 #[test]
+fn a_record_of_another_run_does_not_free_the_slot_of_a_call() {
+    let f = Fixture::new("credit");
+    f.begin();
+    let dir = f.temp.path().join(".spool/runs/job");
+    fs::create_dir_all(&dir).unwrap();
+    let record = json!({"id":"other","input_sha256":"","pool_sha256":"","policy_sha256":"",
+        "action":"","status":"running","units":1,"events":[],"candidate_sha256":null,
+        "replies":{}});
+    fs::write(dir.join("record.json"), record.to_string()).unwrap();
+    let hold = |until: u64| {
+        f.update(f.ledger(), |l| {
+            l["pending"]["job"] = json!({"groups":["shared"],"step":1,"role":"writer",
+                "total_units":1,"until":until});
+        });
+        assert_eq!(f.usage()["pending"]["job"]["total_units"], 1);
+    };
+    // Nobody waits for the call, but its agent may still work.
+    hold(f.next);
+    // Its time is over, but a Spool still waits for it.
+    let lock = fs::File::create(dir.join("lock")).unwrap();
+    lock.lock().unwrap();
+    hold(1);
+}
+
+#[test]
 fn settling_a_run_whose_folder_was_deleted_frees_its_slot_without_a_refund() {
     let f = Fixture::new("credit");
     f.begin();
