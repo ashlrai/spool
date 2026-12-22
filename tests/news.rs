@@ -403,6 +403,45 @@ fn a_failed_update_holds_until_that_version_or_a_newer_one_is_current() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_update_hold_clears_even_when_a_newer_release_is_available() {
+    let apply = |f: &Factory,
+                 state: &str,
+                 installed: &str,
+                 available: &str,
+                 from: &str,
+                 to: &str| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let page = json!({"version":1,"observed_at":now,"platform":"linux","tools":{"claude":{
+            "current":installed,"available":available,"manager":"npm","state":state,"detail":"checked"}}});
+        serve_changelog(f.root(), &page.to_string());
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .args(["upkeep", "apply", "--tool", "claude"])
+            .args(["--expect-current", from, "--expect-available", to])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        let v: Value = serde_json::from_slice(&out.stdout).expect(&err);
+        v["status"].clone()
+    };
+    let f = Factory::new();
+    assert_eq!(
+        apply(&f, "failed", "1.9.0", "1.9.0", "1.9.0", "1.10.0"),
+        "failed"
+    );
+    assert_eq!(
+        apply(&f, "available", "1.10.0", "1.12.0", "1.10.0", "1.12.0"),
+        "observed"
+    );
+    assert_eq!(
+        apply(&f, "updated", "1.12.0", "1.12.0", "1.10.0", "1.12.0"),
+        "updated"
+    );
+}
+
 #[test]
 fn a_worker_that_hides_its_model_server_is_named() {
     let f = Factory::new();
