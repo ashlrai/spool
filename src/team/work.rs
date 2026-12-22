@@ -301,7 +301,6 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let ledger = Ledger::load(state)?;
     let mut queue = VecDeque::new();
     let mut report = Report::default();
-    let mut checked = 0;
     for (key, message) in selected {
         let worker = workers[&message.to];
         let (run, reply) = respond::names(&team.pool_sha256, key)?;
@@ -315,8 +314,8 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             Err(_) => request.hold("invalid_state"),
             _ if team.messages.contains_key(&reply) => request.hold("reply_conflict"),
             Ok(Prior::Held(reason)) => request.hold(reason),
-            Ok(Prior::Receipt) if checked < limit => {
-                checked += 1;
+            // A damaged receipt stays pending. It must not use up the allowance.
+            Ok(Prior::Receipt) if report.restored < limit => {
                 request.attempt(pool, state, &opts, true)
             }
             Ok(Prior::Receipt) => request.hold("recovery_limit"),
