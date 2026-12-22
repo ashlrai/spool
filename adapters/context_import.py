@@ -250,7 +250,10 @@ def check_output(path):
 def write_packet(path, packet):
     check_output(path)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags, 0o600)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except FileExistsError:
+        raise Refused("output_exists_choose_new_path")
     try:
         with os.fdopen(fd, "wb") as target:
             target.write(encode(packet) + b"\n")

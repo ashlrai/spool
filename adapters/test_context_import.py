@@ -319,6 +319,22 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter([*save, str(other)])["status"], "written")
         self.assertEqual(other.read_bytes(), packet)
 
+    def test_output_created_during_read_is_refused_as_existing(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        save = [*args, "--expect", key, "--out", str(self.output)]
+        real_read = converter.read_source
+
+        def race(parsed):
+            raw = real_read(parsed)
+            self.output.write_text("existing", encoding="utf-8")
+            return raw
+
+        with mock.patch.object(converter, "read_source", side_effect=race):
+            with self.assertRaisesRegex(converter.Refused, "output_exists_choose_new_path"):
+                self.convert(*save)
+        self.assertEqual(self.output.read_text(encoding="utf-8"), "existing")
+
     def test_invalid_output_path_is_refused_without_reading_source(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
