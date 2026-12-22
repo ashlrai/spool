@@ -15,7 +15,8 @@ export type Block=
 const RULE=/^ {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$/
 const HEADING=/^ {0,3}(#{1,6})[ \t]+(.+)$/
 const UNDERLINE=/^ {0,3}(?:={3,}|-{3,})[ \t]*$/
-const FENCE=/^[ \t]*(`{3,}|~{3,})([^`]*)$/
+// The whole run or none of it. A shorter one would be tried again for each mark.
+const FENCE=/^[ \t]*(`{3,}(?!`)|~{3,}(?!~))([^`]*)$/
 const ITEM=/^[ \t]*([-*+]|\d{1,9}[.)])(?:[ \t]+(.*))?$/
 const QUOTE=/^ {0,3}> ?/
 const DEEPEST=8
