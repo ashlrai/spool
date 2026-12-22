@@ -177,6 +177,18 @@ class Fixture(unittest.TestCase):
         with self.assertRaises(hosted.Stop):
             hosted.completed(encode(events), b"{}", self.args)
 
+    def test_rpc_transport_requires_clean_exit(self):
+        script = "import sys;sys.stdout.write(sys.stdin.readline());sys.stdout.flush();sys.exit(3)"
+
+        def rpc(child):
+            child.stdin.write(b"ping\n")
+            child.stdin.flush()
+            return child.stdout.readline()
+
+        with self.assertRaisesRegex(hosted.Stop, "cli_failed"):
+            hosted.command([sys.executable, "-I", "-S", "-c", script], self.root,
+                           hosted.environment(self.root), hosted.time.monotonic() + 5, rpc=rpc)
+
     def test_untrusted_answer_is_strictly_numeric(self):
         for changes in (dict(values=[True, 2, 3, 6]), dict(version=True), dict(values=[1, 2, 3, 65]),
                         dict(values=[1, 2, 3, 0]), dict(values=[1, 2, 3]), dict(challenge="alias-2"),
