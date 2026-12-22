@@ -192,6 +192,57 @@ mission changes. If it also changed other files, the brief names them.
 * Agents work longer this way. Give `--timeout` ten minutes or more, and leave
   out `--replace` and `--quota-events`, which belong to text answers.
 
+### Prepare its copy
+
+The copy holds only what is in Git. Installed packages and ignored files such as
+`.env` are missing, so an agent often cannot run the tests. `--setup` is one
+command that runs in the copy before the agent starts. `--carry` copies one
+file or folder from the original. For a Node project:
+
+```json
+"command": ["python3", "-I", "/absolute/path/to/worker.py", "claude", "--allow-remote",
+            "--stop-events", "--timeout", "1500", "--project", "/absolute/path/to/repository",
+            "--setup", "npm ci --prefer-offline --no-audit --no-fund", "--carry", ".env"]
+```
+
+For a Python project:
+
+```json
+"command": ["python3", "-I", "/absolute/path/to/worker.py", "codex", "--allow-remote",
+            "--stop-events", "--timeout", "1500", "--project", "/absolute/path/to/repository",
+            "--setup", "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt",
+            "--setup-timeout", "600"]
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--setup COMMAND` | A command for `/bin/sh`. It runs after the request's files are in place. |
+| `--setup-timeout SECONDS` | How long it may take, 1 to 3600 and 300 by default. It is part of `--timeout`. |
+| `--carry NAME` | A file or folder that is not in Git, by its path inside the project. Repeat it for each one. |
+
+* **The agent and its provider can read what you carry.** Nothing is carried
+  unless you name it. Prefer an `.env` with test values to one with real keys.
+* A carried name cannot be absolute, contain `..` or be in Git or in the
+  request. Links are copied as links and may not lead out of the project. A
+  Python environment has such links, so let setup make a new one.
+* Setup gets the agent's variables, without names that end in `KEY`, `TOKEN`,
+  `SECRET` or `PASSWORD` in any case. `SPOOL_PROJECT` is the path of the original.
+* Setup is outside the agent's sandbox. It can do what your account can, and so
+  can install scripts of packages or of a `package.json` in the request.
+  `--ignore-scripts` makes npm leave those out.
+* If carrying or setup fails, takes too long or changes a file of the request,
+  the agent does not start. With `--stop-events` [another writer takes
+  over](all-in.md#implement-a-quota-aware-worker) and no failed check is counted.
+* Both are one step named `setup` in the [trace](live.md#follow-a-call-step-by-step),
+  marked `failed` when one fails. Setup's output is not kept, since it can hold
+  keys. To read the reason, start the worker by hand without `--stop-events`.
+* What both add belongs to the copy the agent starts with. It is never in a
+  proposal, and the brief names such a file only if the agent changes it later
+  and Git does not ignore it.
+* What setup leaves running in its process group is ended before the agent starts.
+* For a worker with a `host`, the command has to be a single word without quotes
+  or spaces. Give it the path of a script on that computer.
+
 ## Check one worker without sending a task
 
 Append `--probe` to the same worker arguments you plan to use, including
