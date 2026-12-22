@@ -76,8 +76,8 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
         guard let n = todo.popLast() else { return out }
         let r = role(n)
         if r == "AXGroup" && ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog"].contains(text(n, "AXSubrole")) {
-            if findDialogs {out.append(n)}
-            continue
+            // A confirmation can be inside the dialog that it covers.
+            if findDialogs {out.append(n)} else {continue}
         }
         if !findDialogs {out.append(n)}
         if ["AXGroup","AXList","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) {

@@ -521,6 +521,9 @@ for bad in [["This week","70% used",""],["This week","70%",week[2]],["This week"
 for fable in [["Fable","5% used",""],["Fable","",week[2]]] { precondition(rows([week,fable]) == nil) }
 precondition(rows([week,["Extra usage","2% used",""]]) == [week])
 precondition(rows([week,week]) == nil && rows([credit,day]) == nil)
+// A confirmation inside Usage covers it like one beside it.
+let confirmation = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog"],[node("AXButton",["AXTitle":"Cancel"])])
+precondition(rows([week],[confirmation]) == nil)
 // A page that says it is loading can show 0% before the real number.
 fields = [:]
 _ = rows([week])
