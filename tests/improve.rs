@@ -851,6 +851,24 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
 }
 
 #[test]
+fn a_change_whose_writer_left_the_pool_does_not_stop_the_loop() {
+    let f = Factory::new();
+    f.turns(1);
+    let asked = f.asked(false);
+    let by = asked[0]["by"].as_str().unwrap();
+    let file = f.root().join("pool.json");
+    let pool = fs::read_to_string(&file).unwrap();
+    fs::write(file, pool.replace(&format!("\"{by}\""), "\"cy\"")).unwrap();
+
+    let done = f.pass();
+    assert_eq!(done["refused"], 1, "{done}");
+    let why = "No worker on another account could judge it.";
+    assert_eq!(done["recent"][0]["why"], why);
+    assert!(f.asked(true).is_empty());
+    assert_eq!(f.round()["landed"], 1);
+}
+
+#[test]
 fn status_sees_a_loop_that_is_already_running() {
     let f = Factory::new();
     f.json(&["improve", "pause"]);

@@ -794,10 +794,11 @@ impl Round<'_> {
         let (before, after, brief) = self.q.verified(entry)?;
         let change = self.progress.log[index].clone();
         let writer = entry.writer.clone().context("missing writer")?;
-        let group = &self.pool.resources[&writer].group;
+        // It can have left the pool since. Then nobody is known to be on another account.
+        let group = self.pool.resources.get(&writer).map(|r| &r.group);
         let judges: Vec<_> = solo(self.pool)
             .filter(|(id, r)| {
-                r.group != *group
+                group.is_some_and(|g| r.group != *g)
                     && (self.program.judges.is_empty() || self.program.judges.contains(id))
             })
             .map(|(id, _)| id.clone())
