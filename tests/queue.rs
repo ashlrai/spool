@@ -2301,6 +2301,19 @@ fn an_earlier_change_goes_along_when_it_fits_and_status_says_when_not() {
 }
 
 #[test]
+fn a_repeated_change_is_the_reason_even_when_the_earlier_one_did_not_fit() {
+    let q = Queue::new();
+    q.add("long-8000", &["a"], 0);
+    q.json(&["work"]);
+    q.revise("long-8000", "next", "PRIVATE_COMMENT slow", 0);
+    q.json(&["work"]);
+    q.status("next", "failed", 1);
+    let events = q.events("next");
+    assert!(events.iter().any(|e| e["detail"]["earlier_patch"] == false));
+    assert_eq!(q.json(&["status", "next"])["reason"], "no_new_change");
+}
+
+#[test]
 fn each_agent_of_a_team_gets_what_fits_it() {
     let q = Queue::new();
     let path = q.root().join("fleet.json");
