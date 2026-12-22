@@ -40,11 +40,11 @@ class Fixture:
 
 
 def sample(machine, seconds=0.25):
-    with patch.object(m.time, "monotonic", side_effect=[0, 0.01, seconds]), \
+    with patch.object(m.time, "monotonic", side_effect=[0, seconds]), \
             patch.object(m.time, "sleep") as sleep, \
             patch.object(m.os, "getloadavg", return_value=(1.2346, 4, 5), create=True):
         result = m.sample(machine)
-    sleep.assert_called_once_with(0.24)
+    sleep.assert_called_once_with(0.25)
     return result
 
 
@@ -198,7 +198,30 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.time, "monotonic", side_effect=lambda: clock[0]), \
                 patch.object(m.time, "sleep", side_effect=wait):
             row = m.sample(host)
-        self.assertEqual(row["cpu_busy_bps"], 476)
+        self.assertEqual(row["cpu_busy_bps"], 385)
+        self.assertEqual(row["pressure"], "normal")
+
+    def test_a_slow_first_reading_is_not_part_of_the_measured_time(self):
+        clock = [0]
+        delays = iter([2, 0])
+
+        def wait(seconds):
+            clock[0] += seconds
+
+        host = Fixture()
+        read = host.snapshot
+
+        def snapshot():
+            wait(next(delays))
+            return read()
+        host.snapshot = snapshot
+        with patch.object(m.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(m.time, "sleep", side_effect=wait):
+            row = m.sample(host)
+        self.assertEqual(row["sample_ms"], 250)
+        self.assertEqual(row["swap_in_bytes_per_sec"], 4096)
+        self.assertEqual(row["swap_out_bytes_per_sec"], 8192)
+        self.assertEqual(row["cpu_busy_bps"], 3000)
         self.assertEqual(row["pressure"], "normal")
 
     def test_linux_guest_time_is_not_counted_twice_and_affinity_selects_only_matching_cores(self):
