@@ -2,7 +2,7 @@
 //! behind the live view. It carries IDs, times and outcomes only, never a goal,
 //! a reply, a source file or the text of a note.
 use crate::{
-    hands, queue,
+    hands, queue, show,
     store::{Record, now},
 };
 use anyhow::{Context, Result, ensure};
@@ -25,6 +25,9 @@ pub struct Options {
     /// How far back to look.
     #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=10080))]
     pub(crate) minutes: u32,
+    /// List every call of that time, not only open ones and the last 20 that ended.
+    #[arg(long)]
+    pub(crate) all: bool,
 }
 
 #[derive(Serialize)]
@@ -266,7 +269,7 @@ pub(crate) fn scan<T>(
 pub fn run(state: &Path, options: &Options) -> Result<Value> {
     let as_of = now();
     let since = as_of.saturating_sub(u64::from(options.minutes) * 60);
-    let (rows, unreadable, truncated) = scan(state, since, MAX_RUNS, |dir, record, live| {
+    let (mut rows, unreadable, truncated) = scan(state, since, MAX_RUNS, |dir, record, live| {
         let (mut calls, mut marks) = trace(&record, live);
         calls.retain(|c| c.end.is_none_or(|end| end >= since));
         marks.retain(|m| m.at >= since);
@@ -284,13 +287,36 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             run: record.id,
         }
     })?;
-    Ok(json!({
-        "version":1, "as_of":as_of, "since":since, "runs":rows,
+    let mut report = json!({
+        "version":1, "as_of":as_of, "since":since,
         "unreadable":unreadable, "truncated":truncated
-    }))
+    });
+    if options.all {
+        report["runs"] = json!(rows);
+        return Ok(report);
+    }
+    // The latest of all runs together, then back to the run of each.
+    let mut calls = vec![];
+    for (index, run) in rows.iter_mut().enumerate() {
+        calls.extend(run.calls.drain(..).map(|call| (index, call)));
+    }
+    let older = show::latest(&mut calls, |(_, call)| call.end);
+    for (index, call) in calls {
+        rows[index].calls.push(call);
+    }
+    if older > 0 {
+        // A run goes on while its check does, however long ago its call ended.
+        rows.retain(|run| run.status == "running" || !run.calls.is_empty());
+        report["older"] = json!(older);
+        let more = format!("spool activity --minutes {} --all", options.minutes);
+        report["more"] = json!(more);
+    }
+    report["runs"] = json!(rows);
+    show::trim(&mut report);
+    Ok(report)
 }
 
-/// For a person: who is at work, then how the latest calls ended.
+/// For a person: who is at work, then how the calls ended.
 pub fn table(report: &Value) -> String {
     let (mut work, mut done) = (vec![], vec![]);
     let as_of = report["as_of"].as_u64().unwrap_or_default();
@@ -310,17 +336,17 @@ pub fn table(report: &Value) -> String {
             }
         }
     }
-    done.sort_by_key(|row| std::cmp::Reverse(row["ended_at"].as_u64()));
-    done.truncate(20);
+    done.sort_by_key(|row| Reverse(row["ended_at"].as_u64()));
+    let mut shown = json!({"at_work":work, "done_lately":done,
+        "older":report["older"], "more":report["more"]});
     let unreadable = report["unreadable"].as_u64().unwrap_or_default();
-    let mut shown = json!({"at_work":work, "done_lately":done});
     if unreadable > 0 {
         shown["unreadable_runs"] = json!(unreadable);
     }
     if report["truncated"] == true {
         shown["older_runs"] = json!("left out at the scan limit");
     }
-    crate::show::text(&shown)
+    show::text(&shown)
 }
 
 #[cfg(test)]
@@ -387,6 +413,63 @@ mod tests {
     }
 
     #[test]
+    fn a_short_report_has_what_goes_on_and_the_latest_calls_of_all_runs() {
+        let state = tempfile::tempdir().unwrap();
+        let start = now() - 600;
+        let event = |kind, n, worker: Value| {
+            let detail = json!({"step":n,"role":"writer","worker":"a","workers":worker});
+            json!({"event":kind,"at":start + n,"detail":detail})
+        };
+        let sent = |n| event("dispatch", n, json!(["a"]));
+        let call = |n| [sent(n), event("reply", n, Value::Null)];
+        let save = |run: &str, status: &str, events: Vec<Value>| {
+            let mut record = json!(record(events.into()));
+            record["id"] = json!(run);
+            record["status"] = json!(status);
+            let dir = state.path().join("runs").join(run);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("record.json"), record.to_string()).unwrap();
+            let lock = fs::File::create(dir.join("lock")).unwrap();
+            if status == "running" {
+                lock.lock().unwrap();
+            }
+            lock
+        };
+        let _works = save("works", "running", vec![sent(0)]);
+        save("gone", "verified", (1..=2).flat_map(call).collect());
+        let _checks = save("checks", "running", call(3).into());
+        save("both", "verified", (4..=7).flat_map(call).collect());
+        save("late", "verified", (8..=26).flat_map(call).collect());
+        let show = |all| run(state.path(), &Options { minutes: 15, all }).unwrap();
+        let calls = |report: &Value| {
+            let runs = report["runs"].as_array().unwrap().iter();
+            let mut runs: Vec<_> = runs
+                .map(|run| {
+                    (
+                        run["run"].to_string(),
+                        run["calls"].as_array().unwrap().len(),
+                    )
+                })
+                .collect();
+            runs.sort();
+            runs
+        };
+        let short = show(false);
+        let left = [("both", 1), ("checks", 0), ("late", 19), ("works", 1)];
+        assert_eq!(
+            calls(&short),
+            left.map(|(run, n)| (json!(run).to_string(), n))
+        );
+        assert_eq!(short["older"], 6);
+        assert_eq!(short["more"], "spool activity --minutes 15 --all");
+        assert!(!short.to_string().contains("null"), "{short}");
+        assert!(table(&short).ends_with("\n\n6 older with spool activity --minutes 15 --all"));
+        let all = show(true);
+        assert_eq!(calls(&all).iter().map(|run| run.1).sum::<usize>(), 27);
+        assert!(all.get("older").is_none() && all["runs"][0].get("job").is_some());
+    }
+
+    #[test]
     fn a_lost_call_says_what_is_known_and_no_time_that_nobody_measured() {
         let mut events = json!([
             {"event":"dispatch","at":10,"detail":{"step":1,"role":"writer","workers":["a"]}},
@@ -424,7 +507,11 @@ mod tests {
         let since = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
         let file = fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(since).unwrap();
-        let shown = || run(state.path(), &Options { minutes: 15 }).unwrap()["runs"].clone();
+        let options = Options {
+            minutes: 15,
+            all: false,
+        };
+        let shown = || run(state.path(), &options).unwrap()["runs"].clone();
         let lock = fs::File::create(dir.join("lock")).unwrap();
         lock.lock().unwrap();
         assert_eq!(shown()[0]["calls"][0]["outcome"], "working");

@@ -65,7 +65,7 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
     let all = || {
         [
             "status",
-            "queue status",
+            "queue status --all",
             "activity",
             "analytics",
             "trace --summary",

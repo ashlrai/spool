@@ -11,6 +11,7 @@ mod http;
 use crate::{
     Permissions, activity, compute, fleet, meter, overview,
     queue::{self, improve},
+    show::pick,
     spec::{self, Pool, identifier},
     store::{lock, now, save},
     transport,
@@ -885,15 +886,12 @@ impl Server {
         let pool: Pool = spec::read(&self.pool)?;
         pool.validate()?;
         let report = overview::run(&pool, &self.state, overview::Options::offline())?;
-        let live = activity::run(&self.state, &activity::Options { minutes: 60 })?;
-        let queue = &report["queue"];
-        let pick = |row: &Value, keys: &[&str]| -> Value {
-            keys.iter()
-                .filter(|k| !row[**k].is_null())
-                .map(|k| ((*k).to_owned(), row[*k].clone()))
-                .collect::<serde_json::Map<_, _>>()
-                .into()
+        let hour = activity::Options {
+            minutes: 60,
+            all: true,
         };
+        let live = activity::run(&self.state, &hour)?;
+        let queue = &report["queue"];
         let rows = |key: &str, keys: &[&str]| -> serde_json::Map<_, _> {
             let all = report[key].as_object().into_iter().flatten();
             all.map(|(id, row)| (id.clone(), pick(row, keys))).collect()
@@ -969,7 +967,10 @@ impl Server {
         });
         // A damaged record of the loop is missing too. Without `waits` it
         // keeps its changes to itself.
-        let status = improve::Action::Status { id: LOOP.into() };
+        let status = improve::Action::Status {
+            id: LOOP.into(),
+            all: true,
+        };
         let all = improve::run(&pool, &self.state, status).unwrap_or_default();
         let ship = &all["delivery"];
         let shipping = ship["waits"].is_array().then(|| {

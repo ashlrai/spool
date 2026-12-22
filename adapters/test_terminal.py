@@ -137,9 +137,10 @@ class TerminalPipeline(unittest.TestCase):
         self.prepare()
         (self.root / "mode").write_text(mode)
         args = ["queue", "work", "--all-in", "--live", "--learn"]
-        first = self.cli(*args)["jobs"][0]
+        self.cli(*args)
+        first = self.cli("queue", "status", "--all")["jobs"][0]
         self.assertEqual(self.cli(*args)["finished"], 0)
-        self.assertEqual(self.cli("queue", "status")["jobs"][0], first)
+        self.assertEqual(self.cli("queue", "status", "--all")["jobs"][0], first)
         return first, (self.root / "calls").read_text().splitlines()
 
     def passed_on(self, mode, end, **detail):

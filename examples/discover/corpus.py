@@ -215,7 +215,7 @@ def collect(root, contract, queue, *, settled=False, isolate=False):
         count = len(names) - len(before)
         require(scan["jobs"] == count and scan["granted_units"] == count * config["units"],
                 "missing original grants")
-        status = queue("status")
+        status = queue("status", "--all")
         require(not status["unreadable"], "unreadable queue")
         confirmed = {j["id"]: j for j in status["jobs"]}
     rows = {}
@@ -384,7 +384,7 @@ def drive(root, contract, invoke, args):
             continue
         if not args.submit:
             return finish("preview")
-        status = queue("status")
+        status = queue("status", "--all")
         require(not status["unreadable"])
         if status["paused"] or status["stopping"]:
             return finish("paused")
@@ -410,7 +410,7 @@ def drive(root, contract, invoke, args):
                 break
             time.sleep(min(2, left))
             unchanged()
-            status = queue("status")
+            status = queue("status", "--all")
             require(not status["unreadable"])
             if status["paused"] or status["stopping"]:
                 return finish("paused")

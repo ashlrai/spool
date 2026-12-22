@@ -124,8 +124,8 @@ impl Delivery {
     }
 
     /// The record, and in the words of its commits what waits and what went
-    /// out last.
-    pub fn view(&self, tree: &Tree) -> Value {
+    /// out last, or only how many those are.
+    pub fn view(&self, tree: &Tree, words: bool) -> Value {
         let mut all = json!(self);
         if self.there.is_empty() {
             return all;
@@ -133,7 +133,12 @@ impl Delivery {
         let titles = |from: &str, to: &str| {
             let made = tree.made(&format!("{from}..{to}")).unwrap_or_default();
             let first = |(_, text): &(_, String)| text.lines().next().map(str::to_owned);
-            made.iter().filter_map(first).collect::<Vec<_>>()
+            let titles: Vec<_> = made.iter().filter_map(first).collect();
+            if words {
+                json!(titles)
+            } else {
+                json!(titles.len())
+            }
         };
         let before = |merge: &String| format!("{merge}^");
         // What is merged and not released yet still waits.
@@ -142,7 +147,7 @@ impl Delivery {
             (Some(_), Some((last, _))) => last.clone(),
             (Some(first), None) => before(first),
         };
-        all["waits"] = json!(titles(&from, "HEAD"));
+        all["waits"] = titles(&from, "HEAD");
         if let Some((last, at)) = &self.last {
             let released = self.released.as_ref() == Some(last);
             let titles = titles(&before(last), last);

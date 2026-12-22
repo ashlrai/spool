@@ -55,7 +55,8 @@ spend](all-in.md) first.
 
 | To | Use |
 | --- | --- |
-| See everything | `spool queue status` |
+| See every open job and the last 20 that ended | `spool queue status` |
+| See all of them with every field | `spool queue status --all` |
 | Read what a job is | `spool queue describe ID` |
 | See who got a job and why, or what it waits for | `spool queue status ID` |
 | See what happened in a job so far | `spool trace q-ID` |
@@ -201,8 +202,9 @@ unknown end, a job with a note or one you sent back, and all that follows a job'
 check. They begin anew when you change the pool, and work without `--live` counts apart.
 An agent that got the longer jobs of a `family` still looks slower than it is.
 
-**Why** on a job says in one sentence what decided. **Learned** means that somebody went
-after the others for being slow. The history stays on this computer.
+**Why** in `spool queue status ID` says in one sentence what decided. **Learned** there
+means that somebody went after the others for being slow. The history stays on this
+computer.
 
 With or without `--learn`, an agent is told about the last job on the same files, if
 that was within a month: how it ended, what took long and what was done again or for

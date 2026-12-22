@@ -128,9 +128,11 @@ fn every_challenge_runs_offline_and_published_cases_replay() {
     let items = list["challenges"].as_array().unwrap();
     // Every kind has at least its three first sizes.
     assert!(items.len() >= 8 * 3);
+    assert_eq!(list["more"], "spool community prompt ID");
     let mut covered = 0;
     for item in items {
         let id = item["id"].as_str().unwrap();
+        assert!(item["title"].is_string() && item.get("prompt").is_none());
         let values = &seeds[id];
         if values.is_null() {
             assert_eq!(item["status"], "open");
@@ -368,7 +370,8 @@ sys.exit(75)"#;
     assert!(!root.join(".spool").exists());
     let job = "priv-contribution";
     cli(root, &["queue", "add", "work/mission.json", "--id", job]);
-    let report = cli(root, &["queue", "work", "--all-in", "--live"]);
+    cli(root, &["queue", "work", "--all-in", "--live"]);
+    let report = cli(root, &["queue", "status", "--all"]);
     let job_report = &report["jobs"][0];
     assert_eq!(job_report["status"], "verified", "{report}");
     assert_eq!(job_report["handoffs"], 1, "{report}");
@@ -465,7 +468,7 @@ fn one_direct_mission_leaves_an_unrelated_queue_job_alone_and_never_overwrites_a
 fn printable_prompts_contain_only_the_public_case_and_replay_without_a_pool() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let listing = cli(root, &["community", "list"]);
+    let listing = cli(root, &["community", "list", "--all"]);
     let table = String::from_utf8(invoke(root, &["community", "list", "--table"], 0)).unwrap();
     let seeds: Value = serde_json::from_str(SEEDS).unwrap();
     for (id, before, after, units) in [

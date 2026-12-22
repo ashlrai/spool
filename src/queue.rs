@@ -16,7 +16,7 @@ pub(crate) use attribution::open_receipt;
 pub use discover::Discovery;
 pub(crate) use discover::retry_scope;
 
-use crate::{patch, spec::*, store::*};
+use crate::{patch, show, spec::*, store::*};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -42,7 +42,12 @@ pub enum Command {
     /// Have the agents do the jobs, and wait for more if you like.
     Work(work::Options),
     /// List the jobs, or show one. Prints no file contents.
-    Status { id: Option<String> },
+    Status {
+        id: Option<String>,
+        /// List every job with every field, not only open ones and the last 20 that ended.
+        #[arg(long)]
+        all: bool,
+    },
     /// Show the goal, files, limits and workers of a job.
     Describe { id: String },
     /// Compare the reserve of an older plan with what its jobs used.
@@ -131,6 +136,19 @@ enum Status {
     AlreadyPassing,
     Failed,
     Abandoned,
+}
+
+impl Status {
+    fn finished(self) -> bool {
+        matches!(
+            self,
+            Self::Cancelled
+                | Self::Verified
+                | Self::AlreadyPassing
+                | Self::Failed
+                | Self::Abandoned
+        )
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
@@ -606,7 +624,8 @@ impl Queue<'_> {
         }
         Ok(view)
     }
-    fn summary(&self) -> Result<Value> {
+    /// Every job with every field, or what somebody needs for the next step.
+    fn summary(&self, all: bool) -> Result<Value> {
         let ledger = Ledger::load(self.state)?;
         let (entries, unreadable) = self.entries_at(&Default::default(), Some(&ledger))?;
         let active = self.consumer_active()?;
@@ -626,6 +645,9 @@ impl Queue<'_> {
             "units":units,"unreadable":unreadable});
         report["jobs"] = Value::Array(jobs);
         advance::inbox::summarize(self, &mut report)?;
+        if !all {
+            brief(&mut report);
+        }
         self.computers(active, &mut report);
         // The lock, not a leftover report from a previous process, establishes liveness.
         if active
@@ -742,16 +764,7 @@ impl Queue<'_> {
     }
 
     pub(crate) fn unfinished(&self, id: &str) -> bool {
-        read::<Entry>(&self.receipt(id)).is_ok_and(|e| {
-            !matches!(
-                e.status,
-                Status::Cancelled
-                    | Status::Verified
-                    | Status::AlreadyPassing
-                    | Status::Failed
-                    | Status::Abandoned
-            )
-        })
+        read::<Entry>(&self.receipt(id)).is_ok_and(|e| !e.status.finished())
     }
 
     fn publish(&self, id: String, priority: u8, snapshot: Snapshot) -> Result<Value> {
@@ -996,6 +1009,52 @@ impl Queue<'_> {
     }
 }
 
+/// Leaves every job that is not finished and the latest that are, each with what
+/// tells what to do about it.
+fn brief(report: &mut Value) {
+    let Value::Array(mut jobs) = report["jobs"].take() else {
+        return;
+    };
+    let finished =
+        |job: &Value| serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished);
+    let ended = |job: &Value| finished(job).then(|| job["updated_at"].as_u64().unwrap_or(0));
+    let older = show::latest(&mut jobs, ended);
+    if older > 0 {
+        report["older"] = json!(older);
+        report["more"] = json!("spool queue status --all");
+    }
+    // A terminal cuts a long table, so what still needs somebody comes first.
+    jobs.sort_by_key(finished);
+    for job in &mut jobs {
+        let mut row = show::pick(
+            job,
+            &[
+                "id",
+                "status",
+                "reason",
+                "until",
+                "stage",
+                "writer",
+                "calling",
+                "notes",
+                "units",
+                "updated_at",
+                "plan",
+                "revises",
+            ],
+        );
+        // What it waits for, in one line. A reason says more than who got it.
+        if !finished(job)
+            && job["reason"].is_null()
+            && let Some(why) = job["why"].as_str()
+        {
+            row["why"] = json!(improve::line(why, show::CELL - 1));
+        }
+        *job = row;
+    }
+    report["jobs"] = Value::Array(jobs);
+}
+
 /// Keep historical receipts from an older pool revision out of the current
 /// backlog. Include metadata receipts only when explicitly requested.
 pub(crate) fn activity(
@@ -1085,8 +1144,8 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             }
             Ok(json!({"version":1,"paused":pause}))
         }
-        Command::Status { id: None } => queue.summary(),
-        Command::Status { id: Some(id) } => {
+        Command::Status { id: None, all } => queue.summary(all),
+        Command::Status { id: Some(id), .. } => {
             let active = queue.consumer_active()?;
             let mut view = queue.view(&queue.get(&id)?, &Ledger::load(state)?, active)?;
             view["consumer_active"] = json!(active);

@@ -5,7 +5,7 @@ use self::cases::{Challenge, Evidence, Numbers, challenges, offered};
 use crate::{
     Permissions,
     engine::Engine,
-    patch, queue,
+    patch, queue, show,
     spec::{Map, Mission, Pool, hash, read},
     store::save,
     transport::object,
@@ -32,9 +32,12 @@ const OUTPUT_FAILED: &str =
 pub enum Command {
     /// Show the challenges and coverage in this build. Runs offline.
     List {
-        /// Show a compact table instead of the full JSON catalog.
+        /// Show a compact table instead of JSON.
         #[arg(long)]
         table: bool,
+        /// Include the goal and prompt of every challenge.
+        #[arg(long, conflicts_with = "table")]
+        all: bool,
     },
     /// Print a public task for a person or chat assistant. Never sends a message.
     Prompt { challenge: String },
@@ -144,7 +147,7 @@ fn require_open(catalog: &Catalog, c: Challenge) -> Result<()> {
     }
 }
 
-fn list(table: bool) -> Result<Value> {
+fn list(table: bool, all: bool) -> Result<Value> {
     let data = catalog()?;
     let open = data.values().filter(|v| v.is_none()).count();
     if table {
@@ -162,8 +165,16 @@ fn list(table: bool) -> Result<Value> {
         }
         return Ok(Value::Null);
     }
-    let rows: Vec<_> = data.iter().map(|(c, v)| c.summary(v.is_some())).collect();
-    Ok(json!({"version":1,"open":open,"covered":data.len()-open,"challenges":rows}))
+    let mut rows: Vec<_> = data.iter().map(|(c, v)| c.summary(v.is_some())).collect();
+    let mut report = json!({"version":1,"open":open,"covered":data.len()-open});
+    if !all {
+        for row in &mut rows {
+            *row = show::pick(row, &["id", "status", "title"]);
+        }
+        report["more"] = json!("spool community prompt ID");
+    }
+    report["challenges"] = json!(rows);
+    Ok(report)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -494,7 +505,7 @@ fn check_out(out: &Option<PathBuf>) -> Result<()> {
 
 pub fn run(command: Command, pool: &Path) -> Result<Value> {
     match command {
-        Command::List { table } => list(table),
+        Command::List { table, all } => list(table, all),
         Command::Prompt { challenge: id } => {
             writeln!(io::stdout().lock(), "{}", challenge(&id)?.prompt())?;
             Ok(Value::Null)

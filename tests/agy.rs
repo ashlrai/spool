@@ -279,8 +279,8 @@ else:
         });
         fs::write(path, pool.to_string()).unwrap();
         kit.run(&["queue", "add", "mission.json", "--id", "retry"], 0);
-        let outcome = kit.run(&["queue", "work", "--all-in", "--live"], 0);
-        let job = &outcome["jobs"][0];
+        kit.run(&["queue", "work", "--all-in", "--live"], 0);
+        let job = kit.run(&["queue", "status", "retry"], 0);
         assert_eq!(job["status"], "verified", "{job}");
         assert_eq!(job["action"], "agy");
         assert_eq!(job["writer"], "local");
@@ -375,8 +375,8 @@ else:
         }
         fs::write(path, pool.to_string()).unwrap();
         kit.run(&["queue", "add", "mission.json", "--id", "shared"], 0);
-        let outcome = kit.run(&["queue", "work", "--all-in", "--live"], 0);
-        let job = &outcome["jobs"][0];
+        kit.run(&["queue", "work", "--all-in", "--live"], 0);
+        let job = kit.run(&["queue", "status", "shared"], 0);
         let expected = match mode {
             "held" => "uncertain",
             "unshared" => "verified",

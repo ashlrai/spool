@@ -226,7 +226,7 @@ test('a scripted loop shows what landed, what was refused, and takes an idea',as
   settle(native)
   verdict(native.root,'land',LAND)
   settle(native)
-  const status=native.cli('improve','status')
+  const status=native.cli('improve','status','--all')
   expect(status.landed).toBe(1)
   expect(status.refused).toBe(1)
   expect(status.open).toEqual([])

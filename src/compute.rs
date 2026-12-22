@@ -23,6 +23,9 @@ pub struct Options {
     /// Take a new bounded machine sample. Without this flag the report is offline.
     #[arg(long)]
     refresh: bool,
+    /// Include the samples before the last one.
+    #[arg(long)]
+    all: bool,
     #[command(flatten)]
     scope: Scope,
 }
@@ -260,7 +263,14 @@ impl History {
 }
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
-    report(pool, state, opts.scope.select(pool)?, opts.refresh)
+    let mut report = report(pool, state, opts.scope.select(pool)?, opts.refresh)?;
+    if !opts.all {
+        for (_, machine) in report["machines"].as_object_mut().into_iter().flatten() {
+            machine.as_object_mut().map(|row| row.remove("trend"));
+        }
+        report["more"] = json!("trend with --all");
+    }
+    Ok(report)
 }
 /// A new sample of each computer, with the time when it arrived.
 type Readings = Map<(Option<Sample>, u64)>;

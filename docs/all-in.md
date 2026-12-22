@@ -55,7 +55,7 @@ long](queue.md#learn-from-results) as the best goes after the others, even if it
 starts over sooner. A queue looks ahead as well. If the next jobs can only go to A or B,
 a job that could go anywhere goes to C.
 
-**Why** in `spool plan` and on every job in the queue says in one sentence what decided.
+**Why** in `spool plan` and `spool queue status ID` says in one sentence what decided.
 
 You cannot combine `--all-in` with a fixed `--action`, a `--policy` or an
 experiment. Those are for when you decide.

@@ -41,6 +41,7 @@ test('a public demo can export without a workspace and keep JSON available after
   const {button,dialog,calls,picker,saves}=await contribution(page,native)
   await page.getByRole('button',{name:/Join the project/}).click()
   await page.locator('.challengeList button').first().click()
+  await expect(page.getByRole('dialog').locator('.hint')).toContainText('four unsigned integers')
   await button('Run local example').click()
   await expect(dialog).toBeVisible()
   const packet:Case=JSON.parse(await dialog.locator('.packet').innerText())

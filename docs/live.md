@@ -42,7 +42,7 @@ spool activity --minutes 60
 ```
 
 This lists every call that is still open, and the last 20 that ended in that time.
-`--minutes 10080` reaches back a week.
+`--all` lists every one, and `--minutes 10080` reaches back a week.
 
 | Outcome | What happened |
 | --- | --- |
@@ -54,10 +54,11 @@ This lists every call that is still open, and the last 20 that ended in that tim
 | `lost` | Spool lost contact, so the end is not known |
 
 A program gets JSON, with an entry for each call: worker, role, start, end, `outcome`
-and, where Spool knows it, `why` there was no answer. `marks` says whether the check
-`passed` or `failed`. There are never goals, code or replies in it, so a dashboard or
-another agent may read it. `hands` names the last Mac app that a run used, and
-`hands_stopped` is true while you allow none. The steps of a job's calls are in its log:
+and, where Spool knows it, `why` there was no answer. `older` counts the calls that were
+left out, and `marks` says whether the check `passed` or `failed`. There are never goals,
+code or replies in it, so a dashboard or another agent may read it. `hands` names the
+last Mac app that a run used, and `hands_stopped` is true while you allow none. The steps
+of a job's calls are in its log:
 
 ```sh
 spool trace q-JOB | jq -c 'select(.event == "dispatch") | .calls[]'

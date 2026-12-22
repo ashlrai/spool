@@ -136,6 +136,11 @@ impl Queue {
         serde_json::from_str(&self.invoke(args, 0)).unwrap()
     }
 
+    /// Every job with every field.
+    fn all(&self) -> Value {
+        self.json(&["status", "--all"])["jobs"].take()
+    }
+
     fn define(&self, id: &str, workers: &[&str]) {
         let dir = self.root().join(id);
         fs::create_dir(&dir).unwrap();
@@ -337,9 +342,71 @@ impl Queue {
             assert_eq!(report["status"], "stopped");
             assert_eq!(report["consumer_active"], false);
             assert_eq!(report["paused"], false);
-            report["jobs"][0].clone()
+            self.all()[0].clone()
         })
     }
+}
+
+#[test]
+fn the_list_has_all_that_goes_on_and_the_latest_that_ended() {
+    let q = Queue::new();
+    q.add("done", &["a"], 0);
+    let worked = q.json(&["work"]);
+    assert!(worked["jobs"][0].get("input_sha256").is_none(), "{worked}");
+    let jobs = q.root().join(".spool/queue/jobs");
+    let seed: Value =
+        serde_json::from_slice(&fs::read(jobs.join("done/receipt.json")).unwrap()).unwrap();
+    let ended = seed["updated_at"].as_u64().unwrap();
+    let put = |id: &str, more: Value| {
+        let mut row = seed.clone();
+        row["id"] = json!(id);
+        row["run"] = json!(format!("q-{id}"));
+        for (key, value) in more.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        fs::create_dir(jobs.join(id)).unwrap();
+        fs::write(jobs.join(id).join("receipt.json"), row.to_string()).unwrap();
+    };
+    // Every fifth ended a minute before the others.
+    for n in 0..24 {
+        let before = if n % 5 == 0 { 60 } else { 0 };
+        put(
+            &format!("done-{n:02}"),
+            json!({"updated_at":ended - before}),
+        );
+    }
+    let why = "Waits for b, which is busy but should deliver in about 31 s, sooner than a.";
+    put(
+        "held",
+        json!({"status":"held","reason":"execution_error","why":why}),
+    );
+    put("waits", json!({"status":"queued","why":why}));
+
+    let list = q.json(&["status"]);
+    assert_eq!(list["counts"], json!({"held":1,"queued":1,"verified":25}));
+    assert_eq!(list["older"], 5);
+    assert_eq!(list["more"], "spool queue status --all");
+    let rows = list["jobs"].as_array().unwrap();
+    let ids: Vec<_> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), 22);
+    assert_eq!(ids[..5], ["held", "waits", "done", "done-01", "done-02"]);
+    assert!((0..5).all(|n| !ids.contains(&&*format!("done-{:02}", 5 * n))));
+    for (key, value) in rows.iter().flat_map(|row| row.as_object().unwrap()) {
+        assert!(!value.is_null() && !key.ends_with("sha256"), "{key}");
+    }
+    // A reason says more than which worker comes first.
+    assert!(rows[0]["why"].is_null() && rows[0]["reason"] == "execution_error");
+    assert_eq!(
+        rows[1]["why"],
+        "Waits for b, which is busy but should deliver…"
+    );
+
+    let all = q.json(&["status", "--all"]);
+    assert_eq!(all["jobs"].as_array().unwrap().len(), 27);
+    assert!(all.get("older").is_none() && all.get("more").is_none());
+    let one = q.json(&["status", "waits"]);
+    assert_eq!(one["why"], why);
+    assert_eq!(one["input_sha256"], seed["input_sha256"]);
 }
 
 #[test]
@@ -1434,7 +1501,7 @@ fn simultaneous_resumes_share_the_last_writers_probe_and_dispatch_slots() {
     let shift = ["work", "--all-in", "--live", "--jobs", "2"];
     let paused = q.json(&shift);
     assert_eq!(paused["counts"]["paused"], 2);
-    for job in paused["jobs"].as_array().unwrap() {
+    for job in q.all().as_array().unwrap() {
         assert_eq!(job["handoffs"], 0);
     }
     fs::remove_file(q.root().join("b.offline")).unwrap();
@@ -1442,7 +1509,7 @@ fn simultaneous_resumes_share_the_last_writers_probe_and_dispatch_slots() {
     let done = q.json(&shift);
     assert_eq!(done["counts"]["verified"], 2);
     assert_eq!(done["units"], 4);
-    for job in done["jobs"].as_array().unwrap() {
+    for job in q.all().as_array().unwrap() {
         assert_eq!(job["handoffs"], 1);
         assert_eq!(job["writer"], "b");
     }
@@ -1529,13 +1596,15 @@ fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
     fs::write(path, mission.to_string()).unwrap();
     q.json(&["add", "study-loss/m.json", "--id", "study-loss"]);
     let work = ["work", "--all-in", "--learn"];
-    let (running, report) = thread::scope(|scope| {
+    let running = thread::scope(|scope| {
         let drain = scope.spawn(|| q.json(&work));
         q.wait("backup.started");
         let running = q.json(&["status", "study-loss"]);
         fs::write(q.root().join("release"), "").unwrap();
-        (running, drain.join().unwrap())
+        drain.join().unwrap();
+        running
     });
+    let listed = q.all()[0].clone();
     let raw = |args: &[&str], code| {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(q.root())
@@ -1579,14 +1648,7 @@ fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
     assert_eq!(running["status"], "running");
     assert_eq!(running["pending"], true);
     for row in [
-        &run,
-        &held,
-        &stored,
-        &report["jobs"][0],
-        &final_run,
-        &settled,
-        &recovered,
-        &running,
+        &run, &held, &stored, &listed, &final_run, &settled, &recovered, &running,
     ] {
         assert_eq!(row["units"], 3, "{row}");
         assert_eq!(row["handoffs"], 1, "{row}");
@@ -1613,6 +1675,7 @@ fn a_job_whose_call_broke_off_goes_on_once_the_agent_must_have_ended() {
         left <= 80 && left + before.elapsed().as_secs() >= 79,
         "{left}"
     );
+    assert_eq!(q.json(&["status"])["jobs"][0]["until"], job["until"]);
     // Until then neither the job nor the units of its call go to anyone else.
     q.note("lost", "PRIVATE_NOTE", 0);
     assert_eq!(q.json(&work)["finished"], 0);
@@ -1823,7 +1886,7 @@ fn local_outcomes_break_ties_only_when_supported_by_real_terminal_checks() {
     assert_eq!(report["counts"], json!({"failed":2,"verified":3}));
     assert_eq!(report["units"], 5);
     assert!(
-        report["jobs"]
+        q.all()
             .as_array()
             .unwrap()
             .iter()
@@ -1940,7 +2003,8 @@ fn checkpoint_stop_defers_a_quota_handoff_until_the_same_mode_resumes() {
     assert_eq!(q.calls(), "quota-switch s\n");
     let wrong = q.json(&["work", "--all-in", "--live"]);
     assert_eq!(wrong["skipped"]["quota-switch"], "requires_original_mode");
-    let job = &q.json(&work)["jobs"][0];
+    q.json(&work);
+    let job = &q.all()[0];
     assert_eq!(job["status"], "verified");
     assert_eq!(job["action"], "s");
     assert_eq!(job["writer"], "b");
@@ -2106,7 +2170,7 @@ fn an_oversized_wire_request_is_excluded_before_reservation() {
     assert_eq!(report["counts"], json!({"blocked":1}));
     assert!(q.calls().is_empty());
     assert_eq!(report["units"], 0);
-    assert_eq!(report["jobs"][0]["pending"], false);
+    assert_eq!(q.all()[0]["pending"], false);
 }
 
 #[test]

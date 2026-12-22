@@ -265,7 +265,7 @@ fn historical_revisions_keep_original_attribution_and_window_boundaries() {
     p.save("today", &one("today", &p.current, midnight));
     p.save("outside", &one("outside", &p.current, midnight - DAY - 1));
     p.save("clock_skew", &one("clock_skew", &p.current, p.now + DAY));
-    let r = p.analytics(&["--days", "2"]);
+    let r = p.analytics(&["--days", "2", "--all"]);
     assert_eq!(r["trend"][0]["day_start"], midnight - DAY);
     assert_eq!(r["trend"][0]["calls"], 3);
     assert_eq!(r["trend"][1]["calls"], 1);
@@ -287,8 +287,9 @@ fn historical_revisions_keep_original_attribution_and_window_boundaries() {
     assert_eq!(today["workload"]["calls"], 1);
     assert_eq!(today["previous"]["calls"], 0);
     assert_eq!(today["workload"]["p50_ms"], 75);
+    assert!(today.get("trend").is_none() && today["more"] == "trend with --all");
     assert_eq!(
-        p.analytics(&["--days", "365"])["trend"]
+        p.analytics(&["--days", "365", "--all"])["trend"]
             .as_array()
             .unwrap()
             .len(),
