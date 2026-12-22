@@ -183,11 +183,13 @@ fn merge(team: &mut Team, packet: &Packet, removed: &[String], at: u64) -> Resul
         if let Some(old) = team.memories.get(&n.id) {
             ensure!(
                 old.author == n.author && old.source == n.source,
-                "memory origin changed"
+                "memory origin changed: {}",
+                n.id
             );
             ensure!(
                 old.project.is_none() || old.project == packet.project,
-                "memory belongs to a different project root"
+                "memory belongs to a different project root: {}",
+                n.id
             );
             if old.text == n.text && old.expires_at == n.expires_at && old.project == packet.project
             {

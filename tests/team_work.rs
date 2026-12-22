@@ -1079,6 +1079,40 @@ fn project_import_names_the_file_it_cannot_read() {
 }
 
 #[test]
+fn a_refused_import_names_the_saved_note_it_collides_with() {
+    let f = Fixture::new();
+    f.init();
+    for name in ["one", "two"] {
+        fs::create_dir(f.path(name)).unwrap();
+        f.write(&format!("{name}/AGENTS.md"), "Run the tests.\n");
+    }
+    let preview = f.ok(&["project", "one"]);
+    f.ok(&[
+        "project",
+        "one",
+        "--expect",
+        preview["preview_sha256"].as_str().unwrap(),
+    ]);
+    let note = json!({"id":"project-agents-01","author":"operator","source":"other","text":"Hi."});
+    f.write(
+        "import.json",
+        &json!({"version":1,"memories":[note]}).to_string(),
+    );
+    let before = f.ok(&["status"]);
+    for (args, reason) in [
+        (["project", "two"], "different project root"),
+        (["import", "import.json"], "memory origin changed"),
+    ] {
+        let out = f.child(&args, None).wait_with_output().unwrap();
+        let message = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, false);
+        assert!(message.contains(reason), "{message}");
+        assert!(message.contains("project-agents-01"), "{message}");
+    }
+    assert_eq!(f.ok(&["status"]), before);
+}
+
+#[test]
 fn project_import_takes_identical_files_once_however_many_copies_exist() {
     let f = Fixture::new();
     f.init();
