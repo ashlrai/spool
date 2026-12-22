@@ -43,13 +43,14 @@ cannot establish who built a download.
 ### First launch
 
 [Verify the file](#verify-a-published-file-before-running-it) first. Keep
-your OS protections enabled. These builds have GitHub provenance but lack
-Apple Developer ID notarization and Windows Authenticode signatures.
-If a package is blocked, use the source build above.
+your OS protections enabled. These builds have GitHub provenance. The release
+page says whether Apple notarized the Mac app. The Windows packages lack
+Authenticode signatures. If a package is blocked, use the source build above.
 
 * **macOS** — Unzip the app for your Mac. Keep the bundle together
-  and open Spool from Applications. The build uses an [ad hoc signature](https://v2.tauri.app/distribute/sign/macos/)
-  for integrity. macOS can still block a downloaded app.
+  and open Spool from Applications. A build that Apple didn't notarize uses an
+  [ad hoc signature](https://v2.tauri.app/distribute/sign/macos/) for integrity.
+  macOS can block such a download.
 * **Linux** — Open the matching Debian package in the Ubuntu software installer
   to install the app and its runtime dependencies.
 * **Windows** — Open the matching setup program, then start Spool from the
@@ -113,8 +114,9 @@ Stop if verification fails or if the expected file or bundle is missing.
 After verification succeeds, give a Unix CLI execute permission with `chmod u+x "$file"`.
 
 [GitHub build provenance](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
-identifies the producing repository, workflow and source. This workflow does
-not provision Apple Developer ID notarization, Windows Authenticode or
+identifies the producing repository, workflow and source. This workflow has
+Apple notarize the Mac app once the maintainer has [set up signing](signing.md).
+It does not provision Windows Authenticode or
 [Tauri update signing](https://v2.tauri.app/plugin/updater/). Keep operating
 system protections enabled. If a package is blocked, build from a reviewed
 checkout instead.
@@ -176,9 +178,10 @@ On either Mac architecture, close the desktop before installing a packaged relea
 `~/Applications/Spool.app`. If it is running, the package stays staged.
 Spool checks the app identifier, version, launcher, sibling CLI,
 [code signature and OS approval](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
-An unsigned or rejected app cannot be activated by this helper. The
-current draft workflow alone cannot supply that OS approval. Managed
-updates require a filesystem supporting atomic app swaps.
+An unsigned or rejected app cannot be activated by this helper. macOS
+approves only a release that Apple [notarized](signing.md). Once Spool has
+checked a Mac file, the response says `developer_id` or `local` under
+`signature`. Managed updates require a filesystem supporting atomic app swaps.
 
 ### Register a trusted local build
 
@@ -407,7 +410,9 @@ All six native build runners compile that same archive. They use
 [package extraction checks](../tests/desktop_bundle.py) to verify the
 native CPU of the desktop, bundled engine and standalone CLI. On macOS,
 the checker verifies the resource seal on the extracted app and the
-signature on the bundled engine before running any packaged code. The jobs
+signatures on the bundled engine and standalone CLI before running any
+packaged code. It prints whether they are signed locally or with a
+[Developer ID](signing.md) and rejects a mix of the two. The jobs
 also check the package with the updater's metadata reader and run
 [the offline smoke test](../tests/platform_smoke.py) against both the
 extracted engine and standalone CLI. Temporary workflow artifacts expire

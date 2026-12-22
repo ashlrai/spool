@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 # Python -I omits the script's own directory. Only import the checked-out
@@ -37,6 +38,10 @@ PLATFORMS = {
 # Keep these names aligned with ci.yml. A successful workflow may contain skipped jobs.
 REQUIRED_CI = {"macOS"} | {f"{where} {part}" for where, parts in (("Linux", 4), ("Interface", 5), ("Windows", 3))
                           for part in range(1, parts + 1)}
+# Named as Tauri reads them, except the last one, which Tauri wants as a file.
+# docs/signing.md says where each comes from.
+SECRETS = ("APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_API_ISSUER", "APPLE_API_KEY",
+           "APPLE_API_PRIVATE_KEY")
 
 
 class ReleaseError(Exception):
@@ -48,10 +53,10 @@ def require(condition, message):
         raise ReleaseError(message)
 
 
-def run(*argv, timeout=60):
+def run(*argv, timeout=60, cwd=ROOT, env=None):
     try:
         return subprocess.run(
-            argv, cwd=ROOT, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            argv, cwd=cwd, env=env, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             encoding="utf-8", timeout=timeout,
         ).stdout.strip()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
@@ -225,6 +230,23 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def sign(env, desktop, engine):
+    # GitHub passes a secret that does not exist as an empty text.
+    missing = [name for name in SECRETS if not env.get(name)]
+    if len(missing) == len(SECRETS):
+        print("There are no signing secrets. The Mac app keeps its local signature.")
+        return
+    require(not missing, "Missing signing secrets: " + ", ".join(missing))
+    with tempfile.TemporaryDirectory() as temp:
+        key = Path(temp) / "key.p8"
+        key.write_text(env["APPLE_API_PRIVATE_KEY"], encoding="ascii")
+        # Only packages what is compiled already, so no build script runs beside the secrets.
+        run(desktop / "node_modules/.bin/tauri", "bundle", "--ci", "--bundles", "app", timeout=1800, cwd=desktop,
+            env={**env, "APPLE_SIGNING_IDENTITY": "Developer ID Application", "APPLE_API_KEY_PATH": str(key)})
+    # Apple's ticket for the app covers the engine inside. Offer that same file on its own.
+    shutil.copy2(desktop / "src-tauri/target/release/bundle/macos/Spool.app/Contents/MacOS/spool", engine)
+
+
 def stage(tag, target, native, engine, output):
     require(f"host: {target}" in run("rustc", "-vV").splitlines(), f"Expected Rust host {target}.")
     cli, desktop = names(tag, target)
@@ -238,9 +260,9 @@ def stage(tag, target, native, engine, output):
     require(digest(binary) == original, "Standalone CLI changed while staging.")
     with tempfile.TemporaryDirectory(prefix="Spool package ") as temp:
         package = Path(temp) / "checked"
-        run(sys.executable, "-I", "-S", "-O", ROOT / "tests/desktop_bundle.py", kind,
-            "--target", target, "--standalone", binary, "--release", native, "--out", package,
-            timeout=480)
+        print(run(sys.executable, "-I", "-S", "-O", ROOT / "tests/desktop_bundle.py", kind,
+                  "--target", target, "--standalone", binary, "--release", native, "--out", package,
+                  timeout=480))
         (installer,) = [p for p in package.iterdir() if p.name.endswith(suffix)]
         checksum = digest(installer)
         require((package / "SHA256SUMS").read_text(encoding="utf-8") == f"{checksum}  {installer.name}\n",
@@ -325,11 +347,16 @@ def draft(tag, sha, target):
     gate(tag, sha)
     require(all(digest(output / name) == checksum for name, checksum in expected.items()),
             "Staged bytes changed after verification.")
+    # A notarized app carries Apple's ticket, so the packages themselves say which text is true.
+    tickets = {zipfile.Path(app, "Spool.app/Contents/CodeResources").exists() for app in output.glob("*.app.zip")}
+    require(len(tickets) == 1, "Only one of the two Mac apps is notarized.")
+    mac = ("Apple notarized its Mac apps, and the Mac command lines carry the same Developer ID signature. It has no"
+           if tickets == {True} else "It has no Developer ID notarization,")
     notes = (
         f"Built from {REPO}@{sha}.\n\n"
         f"[Verify the downloads](https://github.com/{REPO}/blob/{sha}/docs/releases.md) "
-        "before installing. This build has GitHub provenance. "
-        "It has no Developer ID notarization, Authenticode signature or in-app update channel."
+        f"before installing. This build has GitHub provenance. {mac} "
+        "Authenticode signature or in-app update channel."
     )
     run("gh", "release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
         "--target", sha, "--title", f"Spool {tag}", "--notes", notes, *assets, bundle, timeout=300)
@@ -343,6 +370,7 @@ def main():
     commands = parser.add_subparsers(dest="op", required=True)
     commands.add_parser("gate")
     commands.add_parser("extract")
+    commands.add_parser("sign")
     commands.add_parser("stage").add_argument("target", choices=PLATFORMS)
     commands.add_parser("assemble")
     commands.add_parser("draft")
@@ -362,6 +390,8 @@ def main():
     elif args.op == "extract":
         SourceBuild.unpack(archive / source_name(tag), tag, sha, checkout)
         check_versions(tag, checkout)
+    elif args.op == "sign":
+        sign(os.environ, checkout / "desktop", checkout / "target/desktop-engine/release/spool")
     elif args.op == "stage":
         exe = "spool.exe" if PLATFORMS[args.target][0] == "nsis" else "spool"
         stage(tag, args.target, checkout / "desktop/src-tauri/target/release",

@@ -190,6 +190,25 @@ class NativeTests(unittest.TestCase):
             smoke.assert_not_called()
             self.assertFalse(output.exists())
 
+    def test_a_mac_build_says_how_it_is_signed_and_never_mixes_the_two_kinds(self):
+        app, engine, cli = self.root / "Spool.app", self.root / "Spool.app/Contents/MacOS/spool", Path("cli")
+        with patch.object(bundle.install, "mac_signature", return_value="local") as kind, \
+                patch.object(bundle, "run") as run:
+            self.assertIn("Signed locally", bundle.signature(app, engine, None))
+            run.assert_not_called()
+            kind.return_value = "developer_id"
+            self.assertIn("notarized by Apple", bundle.signature(app, engine, cli))
+            run.assert_called_once_with("/usr/bin/xcrun", "stapler", "validate", app)
+            self.assertEqual([call.args for call in kind.call_args_list[-3:]],
+                             [(app, "--deep"), (engine,), (Path.cwd() / "cli",)])
+            run.side_effect = RuntimeError("no ticket")
+            with self.assertRaisesRegex(RuntimeError, "no ticket"):
+                bundle.signature(app, engine, cli)
+            for odd in range(3):
+                kind.side_effect = ["local" if place == odd else "developer_id" for place in range(3)]
+                with self.assertRaisesRegex(ValueError, "signed differently"):
+                    bundle.signature(app, engine, cli)
+
     def test_stage_checks_all_three_binaries_before_running_bundled_smoke(self):
         version = self.version
         desktop, engine, cli = [self.root / name for name in ("spool-desktop", "spool", "cli")]
@@ -199,7 +218,8 @@ class NativeTests(unittest.TestCase):
         with patch.object(bundle.install, "host", return_value=HOSTS[0][-1]), \
                 patch.object(bundle, "macos", return_value=(package, self.root)), \
                 patch.object(bundle, "run", return_value=f"spool {version}".encode()) as version_call, \
-                patch.object(bundle.subprocess, "run") as smoke, contextlib.redirect_stdout(io.StringIO()):
+                patch.object(bundle.install, "mac_signature", return_value="local") as kind, \
+                patch.object(bundle.subprocess, "run") as smoke, contextlib.redirect_stdout(io.StringIO()) as said:
             for path in (desktop, engine, cli):
                 write(path, mach(0x0100000C))
             for path in (desktop, engine, cli):
@@ -215,7 +235,13 @@ class NativeTests(unittest.TestCase):
             smoke.assert_not_called()
             self.assertFalse(output.exists())
             mac_archive(package, version)
+            kind.side_effect = ["local", "local", "developer_id"]
+            with self.assertRaisesRegex(ValueError, "signed differently"):
+                bundle.stage("app", self.root, output, HOSTS[0][-1], cli)
+            version_call.assert_not_called()
+            kind.side_effect = None
             bundle.stage("app", self.root, output, HOSTS[0][-1], cli)
+            self.assertIn("Signed locally", said.getvalue())
             version_call.assert_called_once_with(engine, "--version")
             self.assertEqual(smoke.call_args.args[0][-2:], [bundle.ROOT / "tests/platform_smoke.py", engine])
             self.assertEqual((output / package.name).read_bytes(), package.read_bytes())
