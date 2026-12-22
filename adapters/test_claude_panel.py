@@ -503,7 +503,8 @@ func card(_ name: String, _ used: String, _ reset: String) -> AXUIElement {
 func rows(_ cards: [[String]], _ others: [AXUIElement] = []) -> [[String]]? {
     let dialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
         node("AXHeading",["AXTitle":"Usage"]),node("AXGroup",[:],cards.map { card($0[0],$0[1],$0[2]) })] + others)
-    page = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[dialog])
+    let main = node("AXGroup",["AXSubrole":"AXLandmarkMain"],[dialog])
+    page = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[main])
     return (try? View(at:UsageSite.claude.urls[0]))?.rows.sorted { $0[0] > $1[0] }
 }
 let week = ["This week","70% used","Resets Friday 6:00 PM"]
@@ -523,7 +524,8 @@ precondition(rows([week,week]) == nil && rows([credit,day]) == nil)
 // A page that says it is loading can show 0% before the real number.
 fields = [:]
 _ = rows([week])
-for node in fields.keys where ["AXApplicationDialog","AXMeter"].contains(text(node,"AXSubrole")) {
+for node in fields.keys where role(node) == "AXWebArea"
+    || ["AXLandmarkMain","AXApplicationDialog","AXMeter"].contains(text(node,"AXSubrole")) {
     fields[node]![kAXElementBusyAttribute] = false
     precondition((try? View()) != nil)
     fields[node]![kAXElementBusyAttribute] = true
