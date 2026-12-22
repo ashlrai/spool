@@ -28,20 +28,21 @@ impl Delivery {
 
     pub(super) fn valid_scan(&self, id: &str, team: &Team) -> bool {
         let Some(scan) = &self.scan else { return true };
-        let Some(sent) = self.delivered else {
-            return false;
-        };
-        if self.transport != "slack"
-            || scan.checked_at < sent
+        if self.delivered.is_none()
+            || self.transport != "slack"
             || team.messages[id].reply_to.is_some()
         {
             return false;
         }
-        let Some(after) = scan.after.as_deref() else {
-            return !scan.more;
-        };
         let Some(root) = self.external_id.as_deref().and_then(|s| stamp(s).ok()) else {
             return false;
+        };
+        // The local clock may step back after delivery. Compare with Slack's time.
+        if scan.checked_at.saturating_add(30) < root.0 {
+            return false;
+        }
+        let Some(after) = scan.after.as_deref() else {
+            return !scan.more;
         };
         // A stored cursor must refer to a persisted inbound row or a confirmed
         // reply from this same thread, including pages made only of echoes.
