@@ -62,6 +62,9 @@ struct Issue {
     /// The job that looks for its area, and what it found.
     sorting: Option<String>,
     area: Option<String>,
+    /// The area that each earlier text was sorted into.
+    #[serde(default)]
+    sorted: BTreeMap<String, String>,
     /// The job of its change, and how far that got.
     change: Option<String>,
     state: Option<State>,
@@ -302,8 +305,15 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
             if let Some(old) = asked.find(|c| Some(&c.job) == issue.change.as_ref()) {
                 old.issue = None;
             }
+            let mut sorted = std::mem::take(&mut issue.sorted);
+            if let Some(area) = issue.area.take() {
+                sorted.insert(issue.text.clone(), area);
+            }
+            let area = sorted.get(&text).cloned();
             *issue = Issue {
                 text,
+                area,
+                sorted,
                 ..Issue::default()
             };
         }
@@ -319,7 +329,7 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
             (_, Some(state), _) if state.open() => "It is being worked on.".into(),
             // Others were faster. That says nothing against the issue.
             (_, Some(state), _) if state != State::Overtaken => {
-                "No change for it landed. Edit it to try again.".into()
+                "No change for it landed. Edit it, then set the label again.".into()
             }
             _ if found.text.len() > longest => {
                 format!("It is longer than {longest} bytes. Split it up.")

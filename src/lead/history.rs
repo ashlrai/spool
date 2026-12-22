@@ -42,7 +42,7 @@ pub(super) fn verify_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<
             && terminal(r)
             && proof == json!({"version":1,"sha256":hash(r)?})
             && fs::read(dir.join("record.json"))? == serde_json::to_vec_pretty(r)?,
-        "leader receipt changed"
+        "leader receipt changed; start again under a new --id"
     );
     Ok(())
 }
@@ -88,6 +88,7 @@ fn project(
     dir: &Path,
     id: &str,
     include_text: bool,
+    oldest: Option<&(u64, SystemTime, String)>,
 ) -> Result<Option<(u64, SystemTime, Value)>> {
     let path = dir.join("record.json");
     let s: Snapshot = checkpoint(&dir.join("lead.json"))?;
@@ -149,6 +150,14 @@ fn project(
     if unsealed {
         state = if idle(dir)? { "interrupted" } else { "running" };
     }
+    let modified = path
+        .metadata()?
+        .modified()
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    // A full page of newer turns would drop this row, so skip its receipt.
+    if oldest.is_some_and(|o| (at, modified, id) < (o.0, o.1, o.2.as_str())) {
+        return Ok(None);
+    }
     let files = s.files()?;
     // The verifier includes this executable's path. A different installation
     // may read a turn without being able to continue its exact mission.
@@ -171,13 +180,7 @@ fn project(
         row["message"] = json!(s.request.message);
         row["answer"] = value["answer"].clone();
     }
-    Ok(Some((
-        at,
-        path.metadata()?
-            .modified()
-            .unwrap_or(SystemTime::UNIX_EPOCH),
-        row,
-    )))
+    Ok(Some((at, modified, row)))
 }
 
 pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) -> Result<Value> {
@@ -188,8 +191,13 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
         ensure!(runs.symlink_metadata()?.is_dir(), "invalid run directory");
         let ledger = Ledger::load(state)?;
         let revision = hash(pool)?;
-        for file in fs::read_dir(runs)? {
-            let file = file?;
+        // Newest first, so older turns can skip their receipts.
+        let mut files = fs::read_dir(runs)?.collect::<std::io::Result<Vec<_>>>()?;
+        files.sort_by_cached_key(|f| {
+            let meta = f.path().join("record.json").metadata();
+            std::cmp::Reverse(meta.and_then(|m| m.modified()).ok())
+        });
+        for file in files {
             let Ok(id) = file.file_name().into_string() else {
                 continue;
             };
@@ -205,8 +213,9 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
                 }
                 Ok(_) => {}
             }
+            let oldest = turns.keys().next().filter(|_| turns.len() == limit);
             // Never include a parser diagnostic or a corrupt turn's ID.
-            match project(pool, &revision, &ledger, &dir, &id, include_text) {
+            match project(pool, &revision, &ledger, &dir, &id, include_text, oldest) {
                 Err(_) => unreadable += 1,
                 Ok(None) => {}
                 Ok(Some((at, modified, row))) => {

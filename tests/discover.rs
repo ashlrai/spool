@@ -744,11 +744,86 @@ fn duplicate_and_unfixed_executable_refusals_name_the_mission() {
 }
 
 #[test]
+fn a_missing_mission_file_is_named_and_restoring_it_recovers() {
+    let d = suite(&[(&["a"], 1), (&["b"], 1)], 2, 2);
+    let original = d.read("job-1.json");
+    fs::remove_file(d.root().join("job-1.json")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.root())
+        .arg("queue")
+        .args(SUITE)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    for expected in ["cannot find discovery mission", "job-1.json"] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    assert!(!d.root().join("checks").exists());
+    d.write("job-1.json", &original);
+    assert_eq!(d.run(SUITE)["counts"], json!({"queued":2}));
+}
+
+#[test]
+fn a_missing_mission_root_is_named_and_restoring_it_recovers() {
+    let d = suite(&[(&["a"], 1), (&["b"], 1)], 2, 2);
+    d.edit("job-1.json", |m| m["root"] = json!("missing-root"));
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.root())
+        .arg("queue")
+        .args(SUITE)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    for expected in ["cannot find root", "job-1.json", "missing-root"] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    assert!(!d.root().join("checks").exists());
+    d.edit("job-1.json", |m| m["root"] = json!("."));
+    assert_eq!(d.run(SUITE)["counts"], json!({"queued":2}));
+}
+
+#[test]
 fn a_file_name_with_a_leading_dash_cannot_become_a_verifier_option() {
     let d = Example::new();
     d.write("-quota.py", &d.read(FIRST));
     d.single("-quota.py");
     d.prepend("check.py", "if sys.argv[1].startswith('-'): sys.exit(0)");
+    assert_eq!(d.run(SCAN)["counts"], json!({"queued":1}));
+}
+
+#[test]
+fn a_mission_changed_during_a_check_is_named_and_restoring_it_recovers() {
+    let d = Example::new();
+    d.single(FIRST);
+    d.prepend(
+        "check.py",
+        "(root / 'checking').touch()\nwhile not (root / 'release').exists(): time.sleep(.02)",
+    );
+    let original = d.read("mission.json");
+    let out = thread::scope(|scope| {
+        let scan = scope.spawn(|| {
+            Command::new(env!("CARGO_BIN_EXE_spool"))
+                .current_dir(d.root())
+                .arg("queue")
+                .args(SCAN)
+                .output()
+                .unwrap()
+        });
+        wait_until(|| d.root().join("checking").exists());
+        d.edit("mission.json", |m| m["goal"] = json!("changed"));
+        d.write("release", "");
+        scan.join().unwrap()
+    });
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("discovery profile, mission, pool or verifier changed"),
+        "{stderr}"
+    );
+    assert_eq!(d.run(&["status"])["jobs"], json!([]));
+    d.write("mission.json", &original);
     assert_eq!(d.run(SCAN)["counts"], json!({"queued":1}));
 }
 

@@ -20,7 +20,7 @@ pub(in crate::team) struct Record {
     agent_sha256: String,
     created_at: u64,
     request_sha256: String,
-    status: Status,
+    pub(super) status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     offer: Option<Offer>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -283,6 +283,7 @@ impl Hub<'_> {
     }
 
     // Refuse a wrong status before the capture and the diff, not after them.
+    // Callers rely on a ready status and on a recorded pin matching the review.
     fn inspect(&self, id: &str, ready: &[Status]) -> Result<(Record, review::Review)> {
         let original = get(self.pool, self.state)?;
         let p = original.proposals.get(id).context("unknown proposal")?;
@@ -344,7 +345,7 @@ impl Hub<'_> {
         let _lease = self.lease(id)?;
         let (before, review) = self.inspect(id, &[Status::Submitted])?;
         ensure!(
-            before.status == Status::Submitted && review.digest() == expected,
+            review.digest() == expected,
             "review required or already attempted"
         );
         // A proposal has one attempt. A broken sandbox must not use it up.
@@ -394,9 +395,7 @@ impl Hub<'_> {
     pub(super) fn patch(&self, id: &str, expected: &str) -> Result<Value> {
         let (p, review) = self.inspect(id, &[Status::Verified])?;
         ensure!(
-            p.status == Status::Verified
-                && p.review_sha256.as_deref() == Some(expected)
-                && review.digest() == expected,
+            p.review_sha256.as_deref() == Some(expected),
             "a verified, current proposal is required"
         );
         let patch = review.patch()?;

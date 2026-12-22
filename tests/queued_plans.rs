@@ -359,6 +359,25 @@ fn source_drift_after_a_publication_crash_retracts_the_blocked_child() {
 }
 
 #[test]
+fn a_registration_cannot_name_the_job_of_another_plan() {
+    let d = Shift::new(&["fix", "other"]);
+    d.require_grant("fix/boundary.json");
+    d.enqueue("fix", false);
+    d.enqueue("other", false);
+    let report = d.run(&["work"]);
+    assert_eq!(report["counts"], json!({"blocked":1,"verified":2}));
+    assert_eq!(report["plans"]["fix"]["job_status"], "blocked");
+    d.edit(".spool/queue/registered/fix.json", |t| {
+        t["progress"]["job"] = json!("seq-other-1");
+    });
+    // Neither the status nor the units of that job may show up here.
+    let status = d.run(&["status"]);
+    assert_eq!(status["plans"]["fix"], json!({"status":"invalid"}));
+    verified(&status, "other");
+    assert_eq!(d.calls(), 2);
+}
+
+#[test]
 fn blocked_and_failed_plans_do_not_starve_an_independent_plan() {
     let d = Shift::new(&["blocked", "failed", "healthy"]);
     d.require_grant("blocked/boundary.json");

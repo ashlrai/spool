@@ -128,26 +128,29 @@ class Door(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def body(self):
-        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
-            while size := int(self.rfile.readline(100).split(b";")[0], 16):
-                while size:
-                    data = self.rfile.read(min(size, CHUNK))
-                    if not data:
-                        raise ConnectionError
-                    size -= len(data)
-                    yield data
-                self.rfile.readline(100)
-            while self.rfile.readline(CHUNK).strip():
-                pass
-            return
-        left = int(self.headers.get("Content-Length") or 0)
-        while left > 0:
-            data = self.rfile.read(min(left, CHUNK))
+    def take(self, size):
+        while size:
+            data = self.rfile.read(min(size, CHUNK))
             if not data:
                 raise ConnectionError
-            left -= len(data)
+            size -= len(data)
             yield data
+
+    def body(self, chunked):
+        if not chunked:
+            yield from self.take(int(self.headers.get("Content-Length") or 0))
+            return
+        while True:
+            raw = self.rfile.readline(100).split(b";")[0].strip()
+            if not re.fullmatch(rb"[0-9a-fA-F]+", raw):
+                raise Refused(400, "the chunked body is not valid")
+            size = int(raw, 16)
+            if not size:
+                break
+            yield from self.take(size)
+            self.rfile.readline(100)
+        while self.rfile.readline(CHUNK).strip():
+            pass
 
     def say(self, status, why):
         data = json.dumps({"error": f"Spool vault: {why}"}).encode()
@@ -215,7 +218,7 @@ class Door(BaseHTTPRequestHandler):
             elif length:
                 upstream.putheader("Content-Length", str(int(length)))
             upstream.endheaders()
-            for data in self.body():
+            for data in self.body(chunked):
                 upstream.send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
             if chunked:
                 upstream.send(b"0\r\n\r\n")
@@ -227,6 +230,9 @@ class Door(BaseHTTPRequestHandler):
     def back(self, answer, host, secret):
         clean = lambda text: Scrub(secret).feed(text.encode("latin-1", "replace"), True).decode("latin-1")
         empty = self.command == "HEAD" or answer.status in (204, 304)
+        # Some services compress without being asked, and a key would pass unseen.
+        if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
+            raise Refused(502, "the service sent a compressed answer, where a key could not be seen")
         stream = not empty and self.request_version != "HTTP/1.0"
         self.started = True
         self.send_response_only(answer.status, clean(answer.reason or ""))

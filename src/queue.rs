@@ -517,26 +517,14 @@ impl Queue<'_> {
         let mut entries = Vec::new();
         let mut unreadable = Vec::new();
         let mut ids = Vec::new();
-        let receive = |id: &str, entries: &mut Vec<Entry>, unreadable: &mut Vec<String>| {
-            // Never run a damaged submission or expose raw parser diagnostics.
-            match self.get_at(id, snapshot) {
-                Ok(entry) => entries.push(entry),
-                Err(_) => unreadable.push(id.to_owned()),
-            }
-        };
         if dir.try_exists()? {
             for item in fs::read_dir(dir)? {
                 let item = item?;
                 let Ok(id) = item.file_name().into_string() else {
                     continue;
                 };
-                if skip.contains(&id) || validate_id(&id).is_err() {
-                    continue;
-                }
-                if snapshot.is_some() {
+                if !skip.contains(&id) && validate_id(&id).is_ok() {
                     ids.push(id);
-                } else {
-                    receive(&id, &mut entries, &mut unreadable);
                 }
             }
         }
@@ -544,10 +532,14 @@ impl Queue<'_> {
         // the OS cannot start it, finish the same scan on this thread.
         let read = |ids: &[String], entries: &mut Vec<Entry>, unreadable: &mut Vec<String>| {
             for id in ids {
-                receive(id, entries, unreadable);
+                // Never run a damaged submission or expose raw parser diagnostics.
+                match self.get_at(id, snapshot) {
+                    Ok(entry) => entries.push(entry),
+                    Err(_) => unreadable.push(id.to_owned()),
+                }
             }
         };
-        if ids.len() >= 256 {
+        if snapshot.is_some() && ids.len() >= 256 {
             let (left, right) = ids.split_at(ids.len() / 2);
             let (mut more, mut bad) = (Vec::new(), Vec::new());
             std::thread::scope(|scope| {
@@ -975,6 +967,11 @@ impl Queue<'_> {
             ensure!(e.open(), "only a job that waits can be cancelled");
         }
         ensure!(self.idle(&e)?, "its agent may still work");
+        // A shift can die between the end of a run and its receipt.
+        ensure!(
+            retry || e.status != Status::Running || self.record(&e).is_none_or(|rec| rec.open()),
+            "its run has ended already, the next shift records it"
+        );
         if !retry {
             return Ok(serde_json::to_value(self.give_up(&e, None)?)?);
         }

@@ -198,6 +198,13 @@ function configure(toggle) {
     if (enabled) await chrome.alarms.create(alarmName, { periodInMinutes: SPOOL.interval });
     if (ticket === generation) await display(enabled);
     return enabled;
+  }).catch(async () => {
+    // The alarm and the stored setting may disagree now. Do not leave an old ON or OFF.
+    if (ticket === generation) await Promise.all([
+      chrome.action.setBadgeText({ text: "!" }),
+      chrome.action.setTitle({ title: "Spool usage unknown. The setting could not be read or saved. Click again." }),
+    ]);
+    return false;
   }).catch(() => false);
   return settings.then(enabled => enabled && poll(ticket)).catch(() => {});
 }

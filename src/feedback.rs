@@ -46,6 +46,13 @@ pub struct Feedback {
 impl Feedback {
     /// `last` is the latest proposal that was checked, and its attempt.
     pub fn for_attempt(m: &Mission, rec: &Record, last: Option<(u8, &Reply)>) -> Result<Self> {
+        // A saved reply skips the check of a fresh one. Its edits must still
+        // stay within the hash-bound mission on resume.
+        let mut edited = rec.replies.values().flat_map(|reply| reply.edits.keys());
+        ensure!(
+            edited.all(|path| m.writable.contains(path)),
+            "invalid proposal checkpoint"
+        );
         let (prior, previous) = last.map_or((0, None), |(n, reply)| (n, Some(&reply.edits)));
         let ids = rec.hint_ids.get(&prior).map_or(&[][..], Vec::as_slice);
         if m.verify_hints.is_empty() {
@@ -101,28 +108,27 @@ impl Feedback {
                  Try a different approach."
             );
         }
-        let reader = serde_json::to_string(&message)?;
+        let reader = message.to_string();
         ensure!(reader.len() <= LIMIT, "verifier feedback exceeds limit");
         let mut writer = reader.clone();
         if let Some(edits) = previous {
             // Never truncate an encoded object. The last one that fits wins,
             // so edits that are too long still leave their file names.
             let names = edits.keys().collect::<Vec<_>>();
-            let mut options = vec![("previous_edits_omitted", json!(names))];
-            if edits.values().map(String::len).sum::<usize>() <= LIMIT {
-                options.push(("previous_edits", json!(edits)));
-            }
-            for (key, value) in options {
-                let mut told = message.clone();
-                told[key] = value;
-                let told = serde_json::to_string(&told)?;
-                if told.len() <= LIMIT {
-                    writer = told;
+            let mut told = message.clone();
+            for (key, value) in [
+                ("previous_edits_omitted", json!(names)),
+                ("previous_edits", json!(edits)),
+            ] {
+                let mut fuller = message.clone();
+                fuller[key] = value;
+                if fuller.to_string().len() <= LIMIT {
+                    told = fuller;
                 }
             }
+            writer = told.to_string();
             // An older edit that failed would only fail again. Name each one
             // once, newest first, while they fit beside the last.
-            let mut told: serde_json::Value = serde_json::from_str(&writer)?;
             let mut earlier: Vec<&Map<String>> = vec![];
             for older in (1..prior).rev() {
                 let start = format!("{older}-writer-");
@@ -135,9 +141,10 @@ impl Feedback {
                 }
                 earlier.push(&reply.edits);
                 told["earlier_edits"] = json!(earlier);
-                let text = serde_json::to_string(&told)?;
+                let text = told.to_string();
                 if text.len() > LIMIT {
-                    break;
+                    earlier.pop();
+                    continue;
                 }
                 writer = text;
             }

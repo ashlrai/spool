@@ -143,11 +143,18 @@ pub(super) struct Evidence {
     change: String,
     /// What the two numbers count, where they are not calls of A and B.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "given")]
     counts: Option<[String; 2]>,
     pub(super) before: [u64; 2],
     pub(super) after: [u64; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "given")]
     shared_units: Option<[u64; 2]>,
+}
+
+/// A claim may be left out, but one that is named needs a value, not null.
+fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(from).map(Some)
 }
 
 impl Serialize for Evidence {
@@ -549,20 +556,29 @@ fn runs([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
     Ok([run, a - run].map(|n| n as u64))
 }
 
+fn worker(group: &str, units: u64) -> Value {
+    json!({"group":group,"units":units,"context_bytes":8192,"command":["unused"]})
+}
+
+/// A valid pool in which A and B each write with their own worker.
+fn pool(mut config: Value) -> Result<Pool> {
+    config["version"] = json!(1);
+    config["actions"] = json!({"a":{"writer":"a"},"b":{"writer":"b"}});
+    let pool: Pool = serde_json::from_value(config)?;
+    pool.validate()?;
+    Ok(pool)
+}
+
 /// The minutes at which the ledger lets A and B start again after a pause.
 fn starts([a, b, c, s]: Numbers, changed: bool) -> Result<[u64; 2]> {
     const WINDOW: u64 = 5 * 3600;
-    let worker =
-        |units| json!({"group":"both","units":units,"context_bytes":8192,"command":["unused"]});
     let limit = u64::from(s) + u64::from(changed);
-    let pool: Pool = serde_json::from_value(json!({
-        "version":1,"default":"a",
+    let pool = pool(json!({
+        "default":"a",
         "groups":{"both":{"billing":"subscription","limit":1000,"slots":1,"windows":["hours"]}},
         "windows":{"hours":{"kind":"rolling","seconds":WINDOW,"limit":limit}},
-        "resources":{"a":worker(a),"b":worker(b)},
-        "actions":{"a":{"writer":"a"},"b":{"writer":"b"}}
+        "resources":{"a":worker("both", a.into()),"b":worker("both", b.into())}
     }))?;
-    pool.validate()?;
     let mut ledger = Ledger::default();
     let accepts = |ledger: &Ledger, id: &str, at| {
         let mut next = ledger.clone();
@@ -606,14 +622,11 @@ fn starts([a, b, c, s]: Numbers, changed: bool) -> Result<[u64; 2]> {
 /// Who gets the next job of a kind that both did before, as one job for A or B.
 fn job([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
     let account = |end| json!({"billing":"subscription","limit":1,"slots":1,"expires_at":end});
-    let worker = |id| json!({"group":id,"units":1,"context_bytes":8192,"command":["unused"]});
-    let pool: Pool = serde_json::from_value(json!({
-        "version":1,"default":"b",
+    let pool = pool(json!({
+        "default":"b",
         "groups":{"a":account(3600),"b":account(7200)},
-        "resources":{"a":worker("a"),"b":worker("b")},
-        "actions":{"a":{"writer":"a"},"b":{"writer":"b"}}
+        "resources":{"a":worker("a", 1),"b":worker("b", 1)}
     }))?;
-    pool.validate()?;
     let mission = serde_json::from_value(json!({
         "version":1,"family":"job","goal":"unused","root":".","files":["file"],
         "writable":["file"],"verify":["unused"],"budget":1,"timeout_ms":1000
@@ -670,17 +683,11 @@ fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], Option<u
             "billing":"subscription","limit":limit,"slots":1,"expires_at":expiry,"windows":["shared"]
         })
     };
-    let writer = |name, units| {
-        json!({
-            "group":name,"units":units,"context_bytes":8192,"command":["unused"]
-        })
-    };
     let mut config = json!({
-        "version":1,"default":"a",
+        "default":"a",
         "groups":{"a":group(c,1800),"b":group(128,end)},
         "windows":{"shared":{"kind":"rolling","seconds":604800,"limit":shared}},
-        "resources":{"a":writer("a",a),"b":writer("b",b)},
-        "actions":{"a":{"writer":"a"},"b":{"writer":"b"}}
+        "resources":{"a":worker("a", a),"b":worker("b", b)}
     });
     // A repeats the shared window inherited from its account.
     config["resources"]["a"]["windows"] = json!(["shared"]);
@@ -696,8 +703,7 @@ fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], Option<u
         config["windows"]["credit"] = json!({"kind":"expires","expires_at":end+step,"limit":128});
         config["resources"]["b"]["windows"] = json!(["credit"]);
     }
-    let pool: Pool = serde_json::from_value(config)?;
-    pool.validate()?;
+    let pool = pool(config)?;
     let mut data = json!({"as_of":0,"windows":Usage::default().report(&pool,0)});
     for (name, account) in &pool.groups {
         data["groups"][name] =

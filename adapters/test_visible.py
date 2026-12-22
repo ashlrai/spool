@@ -19,6 +19,8 @@ PRIVATE = "PRIVATE_BROWSER_DATA"
 NO_OBSERVATION = "No observation. Check the focused usage page, label and options.\n"
 EXPIRED_RESET = ("The reset time has passed. Set --reset-at to a future Unix "
                  "timestamp and retry.\n")
+TIMED_OUT = ("The browser did not answer in time. Check for a macOS permission "
+             "prompt or a hung browser and retry.\n")
 
 
 @unittest.skipUnless(shutil.which("node"), "Node runs the isolated DOM fixture")
@@ -59,6 +61,37 @@ function capture() {
 const {styles, names} = capture();
 if (names.length !== 28 || names.includes("Grant 1") || names.includes("Grant 2")) process.exit(1);
 // 21 shared ancestors, 28 visible parents, and two checks per faded text.
+if (styles !== 53) process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_dashboard_shared_ancestors_are_styled_once(self):
+        body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
+            "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
+        harness = r"""
+function capture() {
+    let styles = 0;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100;
+    const rect = {left:0, top:0, right:10, bottom:10};
+    const element = (parentElement, opacity, innerText) => ({parentElement, opacity, innerText,
+        closest:()=>null, getBoundingClientRect:()=>rect, contains:()=>true});
+    let root = element(null, "1");
+    for (let i = 0; i < 20; i++) root = element(root, "1");
+    const faded = element(root, "0"), cells = [];
+    for (let i = 0; i < 30; i++)
+        cells.push(element(i === 1 || i === 2 ? faded : root, "1", "Grant " + i));
+    const getComputedStyle = el => {
+        styles++;
+        return {visibility:"visible", display:"block", opacity:el.opacity};
+    };
+    const document = {visibilityState:"visible", hasFocus:()=>true, elementFromPoint:()=>root};
+    const result = BODY;
+    return {styles, names:JSON.parse(result).rows.map(row => row[0])};
+}
+const {styles, names} = capture();
+if (names.length !== 28 || names.includes("Grant 1") || names.includes("Grant 2")) process.exit(1);
+// 21 shared ancestors, 28 visible cells, and two checks per faded cell.
 if (styles !== 53) process.exit(2);
 """
         self.node(harness, body)
@@ -121,6 +154,7 @@ for (const bad of [
   t=>t.tHead.rows[0].cells[2].colSpan=2,
   (_,r)=>r.getAttribute=()=>"9", t=>t.getAttribute=()=>"7",
   t=>t.closest=()=>true, t=>t.querySelector=()=>true, (_,r,c)=>c.value="Next page",
+  (_,r,c)=>{ c.value="Load more"; c.closest=s=>s.includes("table"); },
 ]) if (project(bad)!=="") process.exit(2);
 """
         self.node(harness, body)
@@ -307,7 +341,7 @@ class VisibleTests(unittest.TestCase):
 
     def test_timeout_failure_and_expired_sample(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
-        self.observe()
+        self.observe(error=TIMED_OUT)
         self.child.kill.assert_called_once()
         self.child.wait.side_effect = None
         self.child.wait.return_value = 1

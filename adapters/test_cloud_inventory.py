@@ -278,6 +278,44 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(flags, {"json"})
         self.assertEqual(commands, {"list"})
 
+    def test_macos_sandbox_resolves_symlinked_profile_path(self):
+        real_home = self.root / "real"
+        (real_home / ".claude").mkdir(parents=True)
+        link_home = self.root / "link"
+        link_home.symlink_to(real_home, target_is_directory=True)
+        seen = {}
+
+        class FakeStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n):
+                return b"[]"
+
+        class FakeChild:
+            returncode = 0
+            stdout = FakeStream()
+
+            def wait(self, timeout=None):
+                return 0
+
+        def popen(argv, **kw):
+            seen["argv"] = argv
+            seen["env"] = kw["env"]
+            return FakeChild()
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", lambda p: p.as_posix() == "/usr/bin/sandbox-exec"), \
+                patch.object(subprocess, "Popen", side_effect=popen):
+            self.assertEqual(cloud.run(self.root / "claude", list(ACTIVE), self.root,
+                                       time.monotonic() + 5, profile=link_home / ".claude"), "[]")
+        resolved = str(real_home / ".claude")
+        self.assertIn("PROFILE=" + resolved, seen["argv"])
+        self.assertEqual(seen["env"]["CLAUDE_CONFIG_DIR"], resolved)
+
 
 if __name__ == "__main__":
     unittest.main()

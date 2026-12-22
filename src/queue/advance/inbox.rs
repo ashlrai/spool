@@ -2,9 +2,10 @@
 //! authoritative after a crash between publication and a progress update.
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 enum State {
+    #[default]
     Queued,
     Waiting,
     Verified,
@@ -16,7 +17,7 @@ enum State {
     Invalid,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 struct Progress {
     status: State,
     passed: Option<usize>,
@@ -50,7 +51,12 @@ fn ticket(q: &Queue, id: &str) -> Result<Ticket> {
         "invalid plan registration"
     );
     let item: Ticket = read(&file)?;
-    ensure!(item.id == id, "plan registration changed");
+    // The file names a job to look up. Never follow it to another plan's work.
+    let owned = |job: &String| (0..item.checks.min(32)).any(|n| *job == key(&item.id, n));
+    ensure!(
+        item.id == id && item.progress.job.as_ref().is_none_or(owned),
+        "plan registration changed"
+    );
     Ok(item)
 }
 
@@ -137,14 +143,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
         pool_sha256: p.suite.pool_sha256.clone(),
         budget: p.suite.plan.budget,
         checks: p.suite.missions.len(),
-        progress: Progress {
-            status: State::Queued,
-            passed: None,
-            promotions: vec![],
-            units: 0,
-            promoted_units: None,
-            job: None,
-        },
+        progress: Progress::default(),
     };
     p.unchanged()?;
     let _edit = q.edit()?;

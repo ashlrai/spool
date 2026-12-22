@@ -63,6 +63,10 @@ impl Team {
         } else {
             ensure!(expect.is_none(), "expected memory is missing");
         }
+        ensure!(
+            !state::reorders(&text),
+            "memory text contains hidden direction overrides"
+        );
         self.memories.insert(
             id,
             Memory {
@@ -115,6 +119,10 @@ impl Team {
                 "wrong reply thread"
             );
         }
+        ensure!(
+            !state::reorders(&text),
+            "message text contains hidden direction overrides"
+        );
         self.messages.insert(
             id,
             Message {

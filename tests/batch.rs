@@ -570,6 +570,45 @@ fn resume_recovers_a_batch_interrupted_before_its_first_manifest() {
 }
 
 #[test]
+fn resume_never_rewrites_an_unchanged_manifest() {
+    let batch = Batch::new(&[("one", "a")]);
+    batch.run(&[], 0);
+    // Trailing whitespace is valid JSON, but any rewrite would drop it.
+    let path = batch.root().join(".spool/batches/tasks/manifest.json");
+    let marked = fs::read_to_string(&path).unwrap() + "\n\n";
+    let mut rewrites = 0;
+    for _ in 0..3 {
+        fs::write(&path, &marked).unwrap();
+        let done = batch.run(&["--resume"], 0);
+        assert_eq!(done["status"], "verified");
+        rewrites += usize::from(fs::read_to_string(&path).unwrap() != marked);
+    }
+    assert_eq!(rewrites, 0);
+    assert_eq!(batch.calls(), "a writer\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn failure_before_the_first_checkpoint_names_the_run_and_cause() {
+    let batch = Batch::new(&[("one", "a")]);
+    // Planning writes the job file but no state.
+    batch.run(&["--plan"], 0);
+    // A dangling link looks absent, yet no run directory can be created.
+    let state = batch.root().join(".spool");
+    fs::create_dir(&state).unwrap();
+    std::os::unix::fs::symlink(batch.root().join("gone"), state.join("runs")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("run tasks-one failed: "), "{stderr}");
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
 fn unresolved_worker_remains_charged_and_is_never_replayed() {
     let batch = Batch::new(&[("uncertain", "a")]);
     for result in [batch.run(&[], 1), batch.run(&["--resume"], 1)] {
@@ -726,6 +765,27 @@ fn collectors_are_not_polled_while_every_job_lacks_a_grant() {
     batch.run(&["--resume", "--refresh", "--allow", "credit"], 1);
     assert_eq!(fs::read_to_string(polls).unwrap(), "polled\n");
     assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
+fn paused_job_without_a_grant_never_polls_or_waits() {
+    let batch = Batch::with_passive_window(&[("pause", "a")]);
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["shared"]["billing"] = json!("subscription");
+    fs::write(path, pool.to_string()).unwrap();
+    let first = batch.run(&["--allow", "subscription"], 1);
+    assert_eq!(first["status"], "paused");
+    let polls = batch.root().join("polls");
+    let start = Instant::now();
+    let result = batch.run(&["--resume", "--refresh", "--wait-seconds", "20"], 1);
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "waited for a grant that cannot arrive"
+    );
+    assert_eq!(result["status"], "paused");
+    assert!(!polls.exists());
+    assert_eq!(batch.calls(), "a writer\n");
 }
 
 #[test]

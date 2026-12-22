@@ -110,13 +110,15 @@ _DASHBOARD = r"""
     const focused = () => location.href === EXPECTED_URL && window === top &&
         document.visibilityState === 'visible' && document.hasFocus();
     if (!focused()) return '';
+    const shown = new Set();
     function visible(el) {
         if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
-        for (let p = el; p; p = p.parentElement) {
+        for (let p = el; p && !shown.has(p); p = p.parentElement) {
             const style = getComputedStyle(p);
             if (style.visibility !== 'visible' || style.display === 'none' ||
                 Number(style.opacity) === 0) return false;
         }
+        for (let p = el; p && !shown.has(p); p = p.parentElement) shown.add(p);
         const r = el.getBoundingClientRect();
         const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
         const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
@@ -168,12 +170,12 @@ _TABLE = r"""
 
 _BUTTONS = r"""
     for (const b of Array.from(document.querySelectorAll('button,[role="button"]'))) {
-        if (!visible(b) || b.closest('form,table') ||
+        if (!visible(b) || b.closest('form') ||
             b.querySelector('input,textarea,select,[contenteditable]')) continue;
         const name = text(b);
         if ([name, b.getAttribute('aria-label') || ''].some(v =>
             /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v))) return '';
-        if (name && name.length <= 128) accounts.push(name);
+        if (name && name.length <= 128 && !b.closest('table')) accounts.push(name);
         if (accounts.length > 64) return '';
     }
 """
@@ -401,6 +403,10 @@ def main(argv):
     except _ExpiredReset:
         print("The reset time has passed. Set --reset-at to a future Unix timestamp "
               "and retry.", file=sys.stderr)
+        return 1
+    except subprocess.TimeoutExpired:
+        print("The browser did not answer in time. Check for a macOS permission prompt "
+              "or a hung browser and retry.", file=sys.stderr)
         return 1
     except Exception:
         print("No observation. Check the focused usage page, label and options.", file=sys.stderr)

@@ -340,3 +340,25 @@ class Dashboard(unittest.TestCase):
                 with self.assertRaises(ValueError) as raised:
                     D["grants"]("openai", table, ZONE, NOW, None)
                 self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
+
+    def test_malformed_account_or_grant_never_reaches_page_capture(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        zone = ["--timezone", "America/New_York"]
+        for source, *options in (
+            ("openai", *zone, "--map", "credit=grant", "--account", "Example\nExtra"),
+            ("openai", *zone, "--map", "credit=grant", "--account", " Example "),
+            ("openai", *zone, "--map", "credit=grant", "--account", "a" * 129),
+            ("anthropic", *zone, "--map", "credit=grant", "--account", "Example", "--grant", "Promo\nExtra"),
+            ("anthropic", *zone, "--map", "credit=grant", "--account", "Example", "--grant", "a" * 129),
+            ("claude", *zone, "--map", "This week=main", "--account", ""),
+        ):
+            capture = mock.Mock()
+            argv = ["dashboard.py", source, "--browser", "safari", *options]
+            with self.subTest(source=source, options=options):
+                with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                        mock.patch.object(D["sys"], "argv", argv), \
+                        self.assertRaises(SystemExit) as raised:
+                    run(path, run_name="__main__")
+                self.assertIn("the command is invalid", raised.exception.code)
+                capture.assert_not_called()

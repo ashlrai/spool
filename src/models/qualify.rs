@@ -72,10 +72,13 @@ pub(super) fn run(
                 _ => None,
             };
             if let Some(status) = skip {
-                results.insert(
-                    id.clone(),
-                    json!({"status":status,"run":a.run,"model":model}),
-                );
+                let mut row = json!({"status":status,"run":a.run,"model":model});
+                if status == "failed" {
+                    row["next"] = json!(format!(
+                        "{model} did not pass its last check and was not called again. To check it once more, run: spool models --qualify --live --resource {id} --retry-failed"
+                    ));
+                }
+                results.insert(id.clone(), row);
                 continue;
             }
         }

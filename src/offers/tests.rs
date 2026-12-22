@@ -308,3 +308,27 @@ fn a_reading_from_a_fast_clock_does_not_block_later_readings() {
     view.observed_at = 90;
     assert!(decide(&p, &mut l, &view, 100, true).is_err());
 }
+
+#[test]
+fn an_unconfirmed_claim_cannot_be_promoted_to_observed_by_a_reading() {
+    let (p, mut l) = claimed();
+    l.claude_offer
+        .as_mut()
+        .unwrap()
+        .claim
+        .as_mut()
+        .unwrap()
+        .status = "unconfirmed".into();
+    let (_, _, mut view) = fixture();
+    view.observed_at = 140;
+    view.remaining_bps = 10000;
+    view.weekly_expires_at = None;
+    view.holiday_weekly = false;
+    l.usage.observe(&p, WEEK, 10000, 12000, 140, 140).unwrap();
+    let e = decide(&p, &mut l, &view, 140, false).unwrap();
+    assert_eq!(e.state(140), "unconfirmed");
+    assert_eq!(e.hold("claude", 140), Some(221));
+    l.claude_offer = Some(e);
+    assert_eq!(poll(&p, &mut l, WEEK, 10000, 145), 20);
+    assert_eq!(poll(&p, &mut l, WEEK, 10000, 175), 20);
+}

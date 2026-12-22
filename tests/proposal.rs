@@ -263,6 +263,26 @@ fn an_interrupted_check_says_to_wait_or_close() {
 }
 
 #[test]
+fn an_answered_request_is_not_handed_out_again() {
+    let t = Lab::new();
+    let body = t.candidate("CASE_WRONG\n").to_string();
+    let receipt = t.proposal(SUBMIT, Some(&body), 0);
+    let assert_answered = || {
+        let err = t.proposal(READ, None, 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains("already has an answer"), "{text}");
+    };
+    assert_answered();
+    // The same answer can still be repeated after a lost reply.
+    assert_eq!(receipt, t.proposal(SUBMIT, Some(&body), 0));
+    let review = t.get(REVIEW);
+    let pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(t.with_pin("verify", pin, 1)["status"], "failed");
+    assert_answered();
+    t.clean();
+}
+
+#[test]
 fn a_rejected_candidate_never_creates_a_verified_patch_or_a_second_attempt() {
     let t = Lab::new();
     let review = t.stage("CASE_WRONG\n");

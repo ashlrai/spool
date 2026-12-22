@@ -81,6 +81,13 @@ class PacketTests(unittest.TestCase):
                 self.assertNotIn("PRIVATE", stdout.getvalue())
                 self.assertEqual(runner.call_count, 1)
 
+    def test_engine_never_runs_in_the_callers_directory(self):
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
+        for action, reviewed in [("preview", None), ("claim", self.row)]:
+            with patch.object(bus.subprocess, "run", return_value=output) as runner:
+                self.assertEqual(bus.packet(self.args, action, reviewed), self.row)
+            self.assertEqual(runner.call_args[1].get("cwd"), "/")
+
     def test_no_contact_or_shell_targets(self):
         for alias in ["-arg", "user@example.invalid", "+15550000", "1234", "A", "  name",
                       "", "../name", "name;", "a\n", "a/b", "x" * 65]:
@@ -114,6 +121,37 @@ class PacketTests(unittest.TestCase):
                     self.assertEqual(bus.bridge(self.args)[1]["state"], state)
                 self.assertEqual(runner.call_count, runs)
                 self.assertEqual(scan.call_count, 1)
+
+    def test_missing_shortcut_is_held_before_any_claim(self):
+        name = b"Spool iMessage - instinct"
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            cmd = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "submit", "--expect", "b" * 64,
+                   "--confirm", "instinct"]
+            for code, names, found in [(0, b"Other\n", False), (0, name + b"2\n", False),
+                                       (1, name + b"\n", False), (0, b"Other\n" + name + b"\n", True)]:
+                calls = []
+
+                def fake(argv, **opts):
+                    calls.append(argv)
+                    if argv == [bus.SHORTCUTS, "list"]:
+                        return SimpleNamespace(returncode=code, stdout=names)
+                    return SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
+
+                stdout = io.StringIO()
+                with patch.object(bus.sys, "platform", "darwin"), \
+                        patch.object(bus.os, "access", return_value=True), \
+                        patch.object(bus.subprocess, "run", side_effect=fake), redirect_stdout(stdout):
+                    self.assertEqual(bus.main(cmd), 0 if found else 2)
+                result = json.loads(stdout.getvalue())
+                if found:
+                    self.assertEqual(result["shortcut"], "completed")
+                    self.assertEqual(calls[-1], [bus.SHORTCUTS, "run", name.decode()])
+                else:
+                    self.assertEqual(result["reason"], "shortcuts_unavailable")
+                    self.assertEqual(calls, [[bus.SHORTCUTS, "list"]])
 
     def test_confirmation_cannot_be_omitted_or_abbreviated(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",

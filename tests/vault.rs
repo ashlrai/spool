@@ -905,3 +905,58 @@ fn a_pasted_http_address_keeps_only_its_host() {
     );
     assert_eq!(added["hosts"], json!(["localhost:8124"]));
 }
+
+#[test]
+fn an_author_email_in_git_settings_does_not_replace_the_accounts() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.name", "Me"],
+        &["config", "author.email", "me@home.dev"],
+        &["config", "committer.email", "me@home.dev"],
+    ] {
+        let out = Command::new("git").args(args).current_dir(home).output();
+        assert!(out.unwrap().status.success());
+    }
+    let add = [
+        "account",
+        "add",
+        "work",
+        "--owner",
+        "acme",
+        "--email",
+        "a@acme.dev",
+    ];
+    good(spool(home, &add).output().unwrap());
+    let show = "git var GIT_AUTHOR_IDENT; git var GIT_COMMITTER_IDENT";
+    let run = ["as", "work", "--", "sh", "-c", show];
+    let shown = text(spool(home, &run).output().unwrap());
+    assert_eq!(shown.matches("<a@acme.dev>").count(), 2, "{shown}");
+}
+
+#[test]
+fn an_ambient_git_ssh_command_does_not_reach_an_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    good(
+        spool(home, &["account", "add", "work", "--owner", "acme"])
+            .output()
+            .unwrap(),
+    );
+    let mut command = spool(
+        home,
+        &[
+            "as",
+            "work",
+            "--",
+            "sh",
+            "-c",
+            "echo \"[$GIT_SSH][$GIT_SSH_COMMAND]\"",
+        ],
+    );
+    command
+        .env("GIT_SSH", "/tmp/other-ssh")
+        .env("GIT_SSH_COMMAND", "ssh -i /tmp/other-key");
+    assert_eq!(text(command.output().unwrap()), "[][]\n");
+}

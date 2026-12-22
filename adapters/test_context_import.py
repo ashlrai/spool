@@ -201,6 +201,24 @@ class Import(unittest.TestCase):
         self.note.write_bytes(("é" * 2048).encode())
         self.assertEqual(self.convert(*self.args("markdown", self.note))["memories"][0]["bytes"], 4096)
 
+    def test_oversize_note_is_refused_without_scanning_characters(self):
+        category = converter.unicodedata.category
+        for size in (converter.NOTE_LIMIT + 1, converter.NOTE_LIMIT * 4):
+            with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
+                with self.subTest(size=size), self.assertRaisesRegex(converter.Refused, "select_shorter_note"):
+                    converter.safe_text("x" * size)
+            self.assertEqual(scan.call_count, 0)
+        with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
+            converter.safe_text("x" * converter.NOTE_LIMIT)
+        self.assertEqual(scan.call_count, converter.NOTE_LIMIT)
+
+    def test_surrogate_in_message_is_control_characters(self):
+        self.chat.write_bytes(self.chat.read_bytes().replace(ANS.encode(), b"A\\uD800B"))
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        with self.assertRaisesRegex(converter.Refused, "control_characters"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "control_characters")
+
     def test_manual_transcripts_require_a_single_selected_answer(self):
         self.note.write_text("**User**: PRIVATE_QUESTION\n**Assistant**: " + ANS)
         with self.assertRaisesRegex(converter.Refused, "select_one_note"):
@@ -208,6 +226,16 @@ class Import(unittest.TestCase):
         chosen = self.convert(*self.args("instinct", self.note, "--lines", "2-2"))
         self.assertEqual(chosen["memories"][0]["source"], "instinct")
         self.assertNotIn("PRIVATE", str(chosen))
+
+    def test_copied_chat_page_requires_a_single_selected_answer(self):
+        for mark in ("", "##### "):
+            self.note.write_text(mark + "You said:\nPRIVATE_QUESTION\n" + mark + "ChatGPT said:\n" + ANS)
+            with self.subTest(mark=mark), self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*self.args("markdown", self.note))
+            chosen = self.convert(*self.args("markdown", self.note, "--lines", "4-4"))
+            self.assertEqual(chosen["memories"][0]["bytes"], len(ANS.encode()))
+        self.note.write_text("You said: ship weekly.\nyou\nyou: " + ANS)
+        self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
 
     def test_no_implicit_secret_transfer_or_echo(self):
         for secret in ("api_key = PRIVATE", "Authorization: Bearer PRIVATE_VALUE", "SESSION_ID=PRIVATE",
@@ -311,6 +339,22 @@ class Import(unittest.TestCase):
         other = self.root / "second-note.json"
         self.assertEqual(self.run_adapter([*save, str(other)])["status"], "written")
         self.assertEqual(other.read_bytes(), packet)
+
+    def test_output_created_during_read_is_refused_as_existing(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        save = [*args, "--expect", key, "--out", str(self.output)]
+        real_read = converter.read_source
+
+        def race(parsed):
+            raw = real_read(parsed)
+            self.output.write_text("existing", encoding="utf-8")
+            return raw
+
+        with mock.patch.object(converter, "read_source", side_effect=race):
+            with self.assertRaisesRegex(converter.Refused, "output_exists_choose_new_path"):
+                self.convert(*save)
+        self.assertEqual(self.output.read_text(encoding="utf-8"), "existing")
 
     def test_invalid_output_path_is_refused_without_reading_source(self):
         args = self.args("markdown", self.note, "--lines", "2-2")

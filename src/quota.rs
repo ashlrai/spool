@@ -77,6 +77,19 @@ impl Window {
         self
     }
 
+    // Restoring a clock must not undo a limit the operator has since changed.
+    fn with_limit(mut self, value: u64) -> Self {
+        match &mut self {
+            Self::Periodic { limit, .. }
+            | Self::Monthly { limit }
+            | Self::Rolling { limit, .. }
+            | Self::Expires { limit, .. } => *limit = value,
+            // The recorded limit is part of an observed window's clock.
+            Self::Observed { .. } => {}
+        }
+        self
+    }
+
     /// Fixed interval [start, end). An anchor is any known boundary, even
     /// a future reset. Rolling windows instead release each debit separately.
     pub fn period(&self, at: u64) -> Result<(u64, u64)> {
@@ -339,13 +352,26 @@ impl Usage {
         Some(self.0.get(id)?.observation?.revision)
     }
 
+    // A changed observed window has no usage to keep once its period ended.
+    fn schedule(&self, id: &str, window: Window, at: u64) -> Window {
+        match self.0.get(id) {
+            Some(c)
+                if matches!(window, Window::Observed { .. })
+                    && c.observation.is_some_and(|o| o.reset_at <= at) =>
+            {
+                c.window
+            }
+            _ => window,
+        }
+    }
+
     fn prior(&self, id: &str, window: Window, at: u64) -> Result<Option<&Counter>> {
         let prior = self.0.get(id);
         if let Some(counter) = prior {
             ensure!(
                 counter.window.clock() == window.clock(),
                 "window {id} schedule changed; restore {} in the pool to keep its usage",
-                json!(counter.window)
+                json!(counter.window.with_limit(window.limit()))
             );
             ensure!(
                 counter.last_at <= at,
@@ -436,10 +462,7 @@ impl Usage {
         ensure!(reset_at - at <= CENTURY, "implausible reset for {id}");
         // Debits end at the provider reset. A later reading may therefore
         // start a period with a changed limit or sample lifetime.
-        let schedule = match self.0.get(id) {
-            Some(c) if c.observation.is_some_and(|o| o.reset_at <= observed_at) => c.window,
-            _ => window,
-        };
+        let schedule = self.schedule(id, window, observed_at);
         let prior = self.prior(id, schedule, at)?;
         let changing = prior
             .and_then(|c| c.observation)
@@ -556,7 +579,7 @@ impl Usage {
     }
 
     fn balance(&self, id: &str, window: Window, at: u64) -> Result<Balance> {
-        let prior = self.prior(id, window, at)?;
+        let prior = self.prior(id, self.schedule(id, window, at), at)?;
         let mut used = prior.map_or(0, |c| c.used);
         let mut prune = 0;
         let mut reset_at = None;

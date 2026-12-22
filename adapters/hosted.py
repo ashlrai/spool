@@ -365,6 +365,11 @@ def plan(args, cwd, deadline):
     expiry = args.expires_at if args.expires_at is not None else now + 3600
     require(now < expiry <= now + 86400, "expired_review")
     require(Path(args.spool).is_absolute(), "spool_path")
+    if args.operation == "worker":
+        # Without a review no worker can be ready. Do not start CLIs or hash
+        # binaries to say so. The receipt itself is checked in authorize.
+        receipt = location(args.pool) / (args.expect_plan + ".review.json")
+        require(os.path.lexists(receipt), "review_required")
     spool = executable(args.spool)
     binary = codex_binary()
     require(describe("codex", binary, cwd, deadline)["supported"], "unsupported_codex")
@@ -655,9 +660,13 @@ def worker(args, cwd):
     reservation(args, data, preview["meter_sha256"], pool_key)
     require(int(time.time()) < preview["expires_at"] and fingerprint(binary) == preview["codex_sha256"]
             and fingerprint(spool) == preview["spool_sha256"], "changed")
+    # Leave time to check the answer. A turn that cannot start must not spend
+    # the plan either.
+    turn_deadline = deadline - 5
+    require(time.monotonic() < turn_deadline, "deadline")
     claim = dict(version=1, plan_sha256=key, challenge=case["id"], at=int(time.time()))
     once(intent, claim)
-    packet = answer(binary, cwd, repo, args, preview["prompt"], deadline - 5)
+    packet = answer(binary, cwd, repo, args, preview["prompt"], turn_deadline)
     digest = verify(spool, cwd, packet, deadline)
     once(done, dict(**claim, packet=packet, case_sha256=digest))
     return dict(brief="Public example checked by Spool.", edits={name: canonical(packet["values"]).decode() + "\n"})

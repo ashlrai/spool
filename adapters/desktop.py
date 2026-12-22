@@ -48,7 +48,6 @@ def require(ok):
 
 
 def read_rows():
-    require(sys.platform == "darwin" and HELPER.is_file())
     options = {
         "stdin": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
@@ -171,6 +170,9 @@ def main(argv):
             else:
                 raise ValueError()
         else:
+            if sys.platform != "darwin" or not HELPER.is_file():
+                message = "No display reading. It needs macOS and desktop.swift beside this adapter. See --help."
+                raise ValueError()
             result = report(read_rows(), int(time.time()), plan)
         print(json.dumps(result, separators=(",", ":")))
         return 0

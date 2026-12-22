@@ -252,6 +252,20 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.return_value = 1
         self.assertIn("panel", failure())
 
+    def test_unsupported_computer_is_named(self):
+        for key, value in (
+            ("desktop.sys.platform", "linux"),
+            ("desktop.HELPER", Path("/nonexistent/desktop.swift")),
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            with patch(key, value), redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("needs macOS and desktop.swift", err.getvalue())
+            self.assertNotIn("panel", err.getvalue())
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_no_tools_permission_or_stale_child_output(self):
         self.tools.side_effect = subprocess.CalledProcessError(1, PRIVATE)
         self.display([WEEK])

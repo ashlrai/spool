@@ -254,6 +254,16 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
         while (state := subprocess.run(ps, capture_output=True, text=True).stdout.strip()[:1]) not in ("", "Z"):
             self.assertLess(time.monotonic(), end, state)
 
+    def test_stop_accepts_a_group_that_ends_just_before_the_signal(self):
+        # The group is there when checked, then macOS refuses to signal what has ended.
+        killpg = Mock(side_effect=[None, PermissionError, PermissionError])
+        with _DIRECT, patch.multiple(usage, WINDOWS=False, os=Mock(killpg=killpg)):
+            usage.stop(Mock(pid=1234))
+        self.assertEqual(
+            [call[0] for call in killpg.call_args_list],
+            [(1234, 0), (1234, usage.signal.SIGTERM), (1234, 0)],
+        )
+
     def test_fetch_limits_total_output_and_elapsed_time(self):
         self.fake_cli("agy", f"print(' ' * (2 * 1024 * 1024) + json.dumps({agy()!r}))")
         self.reject({}, *AGY, "--fetch")
@@ -281,6 +291,27 @@ time.sleep(10)
             b"No observation. The CLI did not answer before the deadline. Check that it is "
             b"online and signed in.",
         )
+
+    def test_fetch_says_when_the_cli_cannot_be_started(self):
+        message = ("No observation. The CLI could not be started. Check that it is installed "
+                   "and on PATH.")
+        shim = self.fake_cli("agy", "") / "agy"
+        for spoil in (lambda: shim.chmod(0o600), shim.unlink):
+            spoil()
+            result = self.invoke({}, *AGY, "--fetch")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(result.stderr.decode().strip(), message)
+        env = dict(HOME="home", PATH="path", SYSTEMROOT="root", USERPROFILE="home")
+        with _DIRECT, patch.multiple(
+            usage,
+            WINDOWS=True,
+            os=Mock(environ=env, path=usage.os.path),
+            shutil=Mock(which=Mock(return_value=None)),
+        ):
+            with self.assertRaises(SystemExit) as stopped:
+                usage.fetch("codex", 1)
+        self.assertEqual(stopped.exception.code, message)
 
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {

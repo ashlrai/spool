@@ -13,7 +13,8 @@ use std::{fmt::Write, path::Path};
 #[derive(clap::Args)]
 pub struct Options {
     /// Return only this run's existing JSON receipt.
-    #[arg(conflicts_with_all = ["table", "refresh", "live", "all_in", "allow", "jobs"])]
+    #[arg(conflicts_with_all = ["table", "refresh", "live", "all_in", "allow", "jobs",
+        "recover_window", "rolling_return"])]
     pub id: Option<String>,
     /// Include the queue's job receipts in the same JSON snapshot.
     #[arg(long, conflicts_with = "table")]
@@ -138,16 +139,27 @@ impl Options {
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let p = &opts.permissions;
-    // A worker turned off stays blocked whatever its probe would say.
-    let off = if p.live {
-        Ledger::load(state)?.off
+    // A worker turned off, or in a group that spent its limit, stays blocked
+    // whatever its probe would say. So does one with an exhausted window,
+    // unless the collectors are about to read it again.
+    let (off, usage) = if p.live {
+        let ledger = Ledger::load(state)?;
+        let usage = meter::snapshot(pool, &ledger, now(), Default::default())?;
+        (ledger.off, usage)
     } else {
         Default::default()
     };
     let probes = health::inspect(
         pool,
         p,
-        pool.resources.keys().filter(|key| !off.contains(*key)),
+        pool.resources.keys().filter(|key| {
+            let r = &pool.resources[*key];
+            let mut windows = pool.groups[&r.group].windows.iter().chain(&r.windows);
+            !off.contains(*key)
+                && usage["groups"][&r.group]["remaining"] != 0
+                && (opts.refresh
+                    || windows.all(|id| usage["windows"][id]["observed_remaining_bps"] != 0))
+        }),
     );
     let collectors = meter::collect_usage(
         pool,

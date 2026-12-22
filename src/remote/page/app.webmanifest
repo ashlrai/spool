@@ -1,1 +1,1 @@
-{"name":"Spool","short_name":"Spool","start_url":"/","display":"standalone","background_color":"#1d2026","theme_color":"#1d2026","icons":[{"src":"/icon.png","sizes":"256x256","type":"image/png"},{"src":"/spool.svg","sizes":"any","type":"image/svg+xml"}]}
+{"name":"Spool","start_url":"/","display":"standalone","background_color":"#1d2026","theme_color":"#1d2026","icons":[{"src":"/icon.png","sizes":"256x256"},{"src":"/spool.svg","sizes":"any"}]}

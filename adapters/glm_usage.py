@@ -99,7 +99,11 @@ def fetch():
         size = response.length
         require(size is None or 0 < size <= MAX_BYTES)
         raw = response.read(MAX_BYTES + 1)
-        require(size is None or len(raw) == size)
+        if size is not None and len(raw) != size:
+            # A bounded read returns early without an error when the server hangs up.
+            raise QuotaError(
+                "The quota response was cut short. Check your connection and try again."
+            )
         return raw
     finally:
         connection.close()
@@ -260,7 +264,11 @@ def observe(argv):
             )
         selected = {target: windows[period] for period, target in mappings.items()}
         return dict(sample, windows=selected)
-    if any(window.get("state") == "disabled" for window in windows.values()):
+    # A disabled period has no reading. Leave it out, like a missing one.
+    windows = {
+        period: window for period, window in windows.items() if window.get("state") != "disabled"
+    }
+    if not windows:
         raise QuotaError("A quota period is disabled. Inspect with --summary.")
     return dict(sample, source="glm-coding-plan", windows=windows)
 

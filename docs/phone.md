@@ -51,6 +51,17 @@ In the app, all this is for the pool as you reviewed it. Once the pool changes, 
 can watch, write notes and pause, but starts nothing. Review the pool and turn phone
 access on again.
 
+## On the phone
+
+The page looks for news every few seconds. When no answer comes for 15 seconds, it says
+how old everything is. It goes on by itself once there is a connection again.
+
+- What you type stays on the phone until it has arrived, even if you close the page.
+- **Stop** and **Cancel job** take a second tap.
+- While it is open, it says when a job finished or needs you and when the leader
+  answered, also to a screen reader.
+- It can be used with a keyboard alone. On an iPhone it follows the text size you chose.
+
 ## How it stays private
 
 - The server listens on the computer itself only. Tailscale brings it to your

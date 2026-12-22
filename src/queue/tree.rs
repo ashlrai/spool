@@ -69,9 +69,17 @@ impl Tree {
                 "cannot create `{branch}`. Commit your project first, and check that no other worktree uses it"
             );
         }
+        let on = tree.git(&["symbolic-ref", "-q", "--short", "HEAD"], &[])?;
+        let on = String::from_utf8_lossy(&on.stdout);
+        let on = match on.trim() {
+            "" => "no branch",
+            on => on,
+        };
+        // Only a person can have done this, so what is there may be theirs.
         ensure!(
-            tree.text(&["symbolic-ref", "--short", "HEAD"])? == branch,
-            "Spool's own worktree is on another branch"
+            on == branch,
+            "Spool's own worktree is on {on}, not on `{branch}`. Save what you need from {}, delete that folder and run this again",
+            tree.dir.display()
         );
         // Git leaves this behind when it is interrupted, and then refuses to
         // go on. Nobody else works here, so it is not in use.
@@ -157,22 +165,28 @@ impl Tree {
         let mut own = own
             .map(|(change, _)| Ok((self.patch(&change)?, change)))
             .collect::<Result<Vec<_>>>()?;
+        let mut made: Vec<Option<String>> = vec![];
         // Where a check failed before, one change can repair it and the next
         // one break it again. Together that would not show.
         let alone = !self.strict && !self.failing(base, &[])?.is_empty();
         while !own.is_empty() {
             let most = if alone { 1 } else { own.len() };
-            let made = self.stack(&last, &own[..most], true)?;
+            // Those before one that was taken out are still good.
+            let on = made.iter().flatten().next_back().unwrap_or(&last).clone();
+            made.extend(self.stack(&on, &own[made.len()..most], true)?);
             match self.trial(&last, &made)? {
                 Trial::Passed => {
-                    for ((_, change), made) in own.drain(..most).zip(made) {
+                    for ((_, change), made) in own.drain(..most).zip(made.drain(..)) {
                         match made {
                             Some(commit) => last = commit,
                             None => lost.push(change),
                         }
                     }
                 }
-                Trial::Broke(index, _) => lost.push(own.remove(index).1),
+                Trial::Broke(index, _) => {
+                    made.truncate(index);
+                    lost.push(own.remove(index).1);
+                }
                 Trial::Unsound(failing) => bail!(
                     "the project's latest commits fail its own checks: {}",
                     failing.join(", ")

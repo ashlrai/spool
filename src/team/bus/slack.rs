@@ -70,6 +70,12 @@ fn timestamp(s: &str) -> bool {
     delivery::remote_id("slack", s)
 }
 
+// Canonical timestamps have no leading zero and exactly six fractional
+// digits. Compare without floating-point rounding. No cursor sorts first.
+fn order(s: Option<&str>) -> Option<(usize, &str)> {
+    s.map(|s| (s.len(), s))
+}
+
 impl Action {
     fn args(&self) -> Result<Vec<&str>> {
         let (mut argv, review) = match self {
@@ -155,6 +161,16 @@ enum Receipt {
         pool_sha256: String,
         id: String,
     },
+}
+
+fn delivered(pool: &Pool, state: &Path, scope: &str, id: &str) -> bool {
+    load(pool, state).ok().flatten().is_some_and(|t| {
+        t.pool_sha256 == scope
+            && t.bus
+                .deliveries
+                .get(id)
+                .is_some_and(|d| d.delivered.is_some())
+    })
 }
 
 // Never pass through interpreter output, service errors or local message text.
@@ -250,17 +266,7 @@ fn accepted(
                 pool_sha256,
                 id,
             },
-        ) => {
-            pool_sha256 == scope
-                && *id == opts.id
-                && load(pool, state).ok().flatten().is_some_and(|t| {
-                    t.pool_sha256 == scope
-                        && t.bus
-                            .deliveries
-                            .get(id)
-                            .is_some_and(|d| d.delivered.is_some())
-                })
-        }
+        ) => pool_sha256 == scope && *id == opts.id && delivered(pool, state, scope, id),
         (
             Action::Replies {
                 after: prior,
@@ -276,14 +282,11 @@ fn accepted(
         ) => {
             // A normal scan saves its position. Another scan may already have
             // moved it further, but it can never be behind this receipt.
+            let next = order(after.as_str());
             let committed = *replay
-                || after.as_str().is_none_or(|next| {
-                    delivery::thread(pool, state, &opts.id).is_ok_and(|t| {
-                        t["after"]
-                            .as_str()
-                            .is_some_and(|saved| (saved.len(), saved) >= (next.len(), next))
-                    })
-                });
+                || next.is_none()
+                || delivery::thread(pool, state, &opts.id)
+                    .is_ok_and(|t| order(t["after"].as_str()) >= next);
             if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
                 false
             } else if *matched == 0 {
@@ -291,15 +294,9 @@ fn accepted(
                     && (after.is_null() || after.as_str().is_some_and(timestamp))
                     && (!replay || *after == json!(prior))
             } else {
-                // Canonical timestamps have no leading zero and exactly six
-                // fractional digits. Compare without floating-point rounding.
                 *matched <= 15
-                    && after.as_str().is_some_and(|next| {
-                        timestamp(next)
-                            && prior
-                                .as_deref()
-                                .is_none_or(|prev| (next.len(), next) > (prev.len(), prev))
-                    })
+                    && after.as_str().is_some_and(timestamp)
+                    && next > order(prior.as_deref())
             }
         }
         _ => false,
@@ -362,7 +359,19 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     {
         return Ok(hold("local_hold"));
     }
-    Ok(invoke(path, scope, &opts.id, &args, &token)
-        .and_then(|out| accepted(pool, &state, &opts, scope, out))
-        .unwrap_or_else(|| hold("unavailable")))
+    let result = invoke(path, scope, &opts.id, &args, &token)
+        .and_then(|out| accepted(pool, &state, &opts, scope, out));
+    // The adapter can stop after recording the receipt but before printing
+    // it. The ledger, not the lost output, proves this delivery.
+    if result.is_none()
+        && matches!(opts.action, Action::Post(_))
+        && delivered(pool, &state, scope, &opts.id)
+    {
+        return Ok(json!(Receipt::Delivered {
+            version: 1,
+            pool_sha256: scope.to_owned(),
+            id: opts.id,
+        }));
+    }
+    Ok(result.unwrap_or_else(|| hold("unavailable")))
 }

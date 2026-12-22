@@ -158,7 +158,10 @@ class UpdateTests(unittest.TestCase):
                 with zipfile.ZipFile(args[-1], "w") as package:
                     for file in args[-2].rglob("*"):
                         if file.is_file():
-                            package.write(file, file.relative_to(args[-2].parent))
+                            entry = zipfile.ZipInfo.from_file(file, file.relative_to(args[-2].parent))
+                            # On Windows every file says that others may write it.
+                            entry.external_attr &= ~(0o022 << 16)
+                            package.writestr(entry, file.read_bytes())
                 return 0, b""
             with zipfile.ZipFile(args[-2]) as app:
                 # The real ditto preserves the executable bits included in
@@ -1040,6 +1043,21 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Stop, reason):
                 self.app().run("install", self.tag)
             self.assertFalse(self.app().destination.exists())
+
+    def test_mac_package_cannot_install_files_that_other_users_could_change(self):
+        self.kind, self.target = "desktop", updater.MAC
+        def package(mode):
+            entry = zipfile.ZipInfo("Spool.app/Contents/MacOS/helper")
+            entry.external_attr = (0o100000 | mode) << 16
+            self.release("v1.0.0", archive("v1.0.0", entry))
+        for mode in (0o666, 0o775, 0o757, 0o4755, 0o2755):
+            with self.subTest(mode=oct(mode)):
+                package(mode)
+                with self.assertRaisesRegex(updater.Stop, "invalid_app"):
+                    self.app().run("stage", self.tag)
+                self.assertFalse(self.app().record.exists())
+        package(0o755)
+        self.assertEqual(self.app().run("stage", self.tag)["status"], "staged")
 
     def test_a_mac_answer_says_whether_a_developer_id_signed_the_code(self):
         self.target = updater.MAC

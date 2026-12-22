@@ -309,6 +309,31 @@ fn a_worktree_whose_folder_was_deleted_comes_back_with_all_that_landed() {
 }
 
 #[test]
+fn a_worktree_on_another_branch_says_how_to_go_on() {
+    let f = Factory::new();
+    f.pass();
+    let tree = f.root().join(".spool/improve/main/tree");
+    let dir = tree.to_str().unwrap();
+    let follow = |said: &str, branch: &str| {
+        let out = f.run(&["improve", "run", "improve.json"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(said) && err.contains("delete that folder"),
+            "{err}"
+        );
+        // Doing what it says is enough.
+        fs::remove_dir_all(&tree).unwrap();
+        f.pass();
+        let on = f.git(&["-C", dir, "symbolic-ref", "--short", "HEAD"]);
+        assert_eq!(on, branch);
+    };
+    f.git(&["-C", dir, "checkout", "-q", "--detach"]);
+    follow("is on no branch, not on `spool/improve`", "spool/improve");
+    f.program(json!({"branch":"spool/next"}));
+    follow("is on spool/improve, not on `spool/next`", "spool/next");
+}
+
+#[test]
 fn a_lock_that_an_interrupted_git_left_behind_does_not_stop_the_loop() {
     let f = Factory::new();
     assert_eq!(f.round()["landed"], 1);
@@ -424,7 +449,8 @@ fn four_wait(whole: &str) -> Factory {
     fs::write(app.join("whole.py"), whole + &count("passed")).unwrap();
     fs::write(app.join("other.py"), count("others")).unwrap();
     let mut plan: Value = serde_json::from_str(CHECKS).unwrap();
-    plan["groups"][0]["fix"] = json!(["sh", "-c", "touch litter"]);
+    let fix = format!("touch litter; printf x >> {:?}", f.root().join("tidied"));
+    plan["groups"][0]["fix"] = json!(["sh", "-c", fix]);
     let other = json!({"id":"other","run":["python3","-B","other.py"],"needs":["*.py"]});
     plan["groups"].as_array_mut().unwrap().push(other);
     fs::write(app.join("checks.json"), plan.to_string()).unwrap();
@@ -558,6 +584,7 @@ fn four_meet(theirs: &str, whole: &str) -> Factory {
     fs::write(f.root().join("app/whole.py"), whole.to_owned() + &count).unwrap();
     f.commit("By somebody else");
     f.counted("passed");
+    f.counted("tidied");
     f.pass();
     f
 }
@@ -565,10 +592,11 @@ fn four_meet(theirs: &str, whole: &str) -> Factory {
 #[test]
 fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
     let theirs = "def value():\n    return 0 * 7\n";
-    for (whole, lost, runs) in [
-        ("import a, b, c, d", "a", 1),
+    for (whole, lost, runs, tidied) in [
+        ("import a, b, c, d", "a", 1, 3),
         // Together they fail. One is found, and the others pass without it.
-        ("import a, b, c, d\nassert c.value() == 0", "ac", 2),
+        // Only the change after it is put in order again, not the one before.
+        ("import a, b, c, d\nassert c.value() == 0", "ac", 2, 4),
     ] {
         let f = four_meet(theirs, whole);
         assert_eq!(f.git(&["show", "spool/improve:a.py"]), theirs.trim());
@@ -578,7 +606,7 @@ fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
         }
         let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
         assert_eq!(said.matches("Left-out: ").count(), lost.len(), "{said}");
-        assert_eq!(f.counted("passed"), runs);
+        assert_eq!((f.counted("passed"), f.counted("tidied")), (runs, tidied));
     }
 }
 
@@ -1371,6 +1399,25 @@ fn a_conflicting_pull_request_fetches_the_remote_target_branch() {
     assert_eq!(f.git(&["show", "spool/improve:code_.py"]), theirs.trim());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_delivery_to_a_missing_branch_says_which_setting_names_it() {
+    let f = on_github();
+    f.git(&["-C", "../hub.git", "branch", "-m", "main", "trunk"]);
+    f.program(json!({"ship":{"every_minutes":0}}));
+    let done = f.pass();
+    let why = done["delivery"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("origin has no branch main. Set `into` in `ship`"),
+        "{why}"
+    );
+
+    // Doing what it says is enough.
+    f.program(json!({"ship":{"every_minutes":0,"into":"trunk"}}));
+    let done = f.round();
+    assert_eq!(done["delivery"]["stage"], "checking", "{done}");
+}
+
 #[test]
 fn a_failed_delivery_keeps_the_loop_from_resting() {
     let f = Factory::new();
@@ -1701,6 +1748,31 @@ fn an_issue_without_an_area_is_sorted_once_by_a_worker() {
 
 #[cfg(unix)]
 #[test]
+fn an_issue_edited_back_to_a_sorted_text_is_not_sorted_again() {
+    let mut asked = issue(12, "An empty list fails", &[]);
+    let f = with_issues(&[asked.clone()]);
+    f.program(json!({"issues":"agent ready","attempts":1}));
+    f.sorts("mean");
+    f.turns(3);
+    assert_eq!(f.requests("area").len(), 1);
+
+    asked["bodyText"] = json!("It should give one.");
+    asked["lastEditedAt"] = json!("2026-01-01T12:30:00Z");
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T13:00:00Z");
+    f.issues(&[asked.clone()]);
+    f.turns(3);
+    assert_eq!(f.requests("area").len(), 2);
+
+    asked["bodyText"] = json!("More about it.");
+    asked["lastEditedAt"] = json!("2026-01-01T14:00:00Z");
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T14:00:01Z");
+    f.issues(&[asked]);
+    f.turns(3);
+    assert_eq!(f.requests("area").len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_that_fits_nowhere_waits_for_an_area() {
     let f = with_issues(&[issue(12, "Paint the door", &[])]);
     f.sorts("none");
@@ -1812,7 +1884,7 @@ fn a_refused_issue_is_left_alone_until_its_text_changes() {
     let f = with_issues(&[asked.clone()]);
     f.verdict("refuse", REASON);
     assert_eq!(f.round()["refusals"][0]["issue"], 12);
-    let left = "No change for it landed. Edit it to try again.";
+    let left = "No change for it landed. Edit it, then set the label again.";
     assert_eq!(f.waits(12), left);
     // Closed, opened again and labeled again, it is still the same text. That
     // is known for longer than the change is in the log.
@@ -1830,8 +1902,14 @@ fn a_refused_issue_is_left_alone_until_its_text_changes() {
     assert_eq!(f.still_open(), [12]);
     assert!(!f.root().join("request").exists());
 
+    // An edit alone is not enough, so the message names both steps.
     asked["bodyText"] = json!("It should give zero.");
-    asked["lastEditedAt"] = json!("2026-01-01T12:30:00Z");
+    asked["lastEditedAt"] = json!("2026-01-01T13:30:00Z");
+    f.issues(&[asked.clone()]);
+    f.pass();
+    let told = "Edited after the label was set. Set it again.";
+    assert_eq!(f.waits(12), told);
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T14:00:00Z");
     f.issues(&[asked]);
     f.turns(3);
     assert_eq!(f.asked_for("It should give zero."), 1);

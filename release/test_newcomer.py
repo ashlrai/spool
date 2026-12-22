@@ -220,6 +220,15 @@ class PersonTests(unittest.TestCase):
         self.assertIn("It exited 0, and nothing is at ~/.local/bin/spool", failed["install"])
         self.assertIn("The line has to put the program there.", failed["install"])
 
+    def test_what_is_installed_gets_no_token_and_cannot_steer_the_job(self):
+        steers = self.root / "steers"
+        steers.touch()
+        self.installer = 'echo "GH_HOST=example.com" >> "${GITHUB_ENV:-/dev/null}"; ' + self.installer
+        self.program = PROGRAM.replace("$GH_TOKEN", "$GH_TOKEN$GITHUB_TOKEN$ACTIONS_RUNTIME_TOKEN")
+        with patch.dict(os.environ, GITHUB_ENV=str(steers), GITHUB_TOKEN="made-up", ACTIONS_RUNTIME_TOKEN="made-up"):
+            self.assertEqual(self.tried(), {})
+        self.assertEqual(steers.read_text(), "")
+
     def test_an_older_version_is_named_with_the_newest(self):
         self.program = PROGRAM.replace("9.8.7", "9.8.6")
         failed = self.tried()

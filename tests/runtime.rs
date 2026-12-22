@@ -431,6 +431,36 @@ fn a_check_that_changes_a_file_is_told_which_one() {
 }
 
 #[test]
+fn a_check_cannot_point_spool_at_another_file() {
+    for (own, expected) in [
+        (false, "verifier replaced its input with a link: code"),
+        (true, "verifier input is a link: "),
+    ] {
+        let mut p = Project::new();
+        let secret = p.root().join("secret");
+        fs::write(&secret, "TOPSECRET").unwrap();
+        let check = p.root().join("check");
+        let target = if own {
+            check.as_path()
+        } else {
+            Path::new("code")
+        };
+        let script = r#"rm -f "$1"; ln -s "$2" "$1"; exit 1"#;
+        p.mission["verify"] = json!(["sh", "-c", script, "check", target, &secret]);
+        let failed = p.out(&["run", "m.json", "--id", "test"], 2);
+        let error = parse(&failed.stderr)["error"].as_str().unwrap().to_owned();
+        assert!(error.contains(expected), "{error}");
+        assert!(
+            !error.contains("TOPSECRET")
+                && !String::from_utf8_lossy(&failed.stderr).contains("TOPSECRET"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(p.root().join("code")).unwrap(), "old");
+        assert!(!p.root().join(".spool/capacity.json").exists());
+    }
+}
+
+#[test]
 fn resume_says_which_input_changed_and_what_to_do() {
     let mut p = Project::new();
     p.run(0);
@@ -872,7 +902,10 @@ fn a_worker_that_runs_out_of_time_or_is_killed_ends_its_call() {
     for (command, why) in [
         (json!(["sleep", "30"]), "command timed out"),
         (json!(["sh", "-c", "kill -9 $$"]), "it was killed"),
-        (json!(["no-such-program"]), "could not start command"),
+        (
+            json!(["no-such-program"]),
+            "could not start command no-such-program. Check that it is installed",
+        ),
     ] {
         let mut p = Project::new();
         p.mission["timeout_ms"] = json!(500);
@@ -882,6 +915,18 @@ fn a_worker_that_runs_out_of_time_or_is_killed_ends_its_call() {
         assert!(trace.contains(&format!(r#""why":"{why}"#)), "{trace}");
         assert_eq!(p.read(".spool/capacity.json")["pending"], json!({}));
     }
+}
+
+#[test]
+fn a_program_that_is_there_but_cannot_start_is_not_called_missing() {
+    let mut p = Project::new();
+    // It exists, but nobody may execute it.
+    p.pool["resources"]["a"]["command"] = json!(["/dev/null"]);
+    assert_eq!(p.run(1)["status"], "failed");
+    let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
+    let why = r#""why":"could not start command /dev/null"#;
+    assert!(trace.contains(why), "{trace}");
+    assert!(!trace.contains("Check that it is installed"), "{trace}");
 }
 
 #[test]
@@ -1009,6 +1054,24 @@ fn each_worker_call_and_probe_makes_only_one_folder() {
         fs::read_to_string(p.root().join("folders")).unwrap(),
         "1\n1\n1\n"
     );
+}
+
+#[test]
+fn a_file_in_the_current_folder_is_never_found_as_a_program() {
+    for entry in [".", ""] {
+        let mut p = Project::new();
+        let script = r#"
+            printf '#!/bin/sh\n' > planted
+            chmod 700 planted
+            if planted 2> /dev/null; then exit 4; fi
+            printf '%s' '{"brief":"fixed","edits":{"code":"new"}}'"#;
+        p.pool["resources"]["a"]["command"] = json!(["sh", "-c", script]);
+        let path = format!("{entry}:{}", std::env::var("PATH").unwrap());
+        let run = ["run", "m.json", "--id", "test"];
+        let out = p.command(&run).env("PATH", path).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{entry:?} {out:?}");
+        assert_eq!(parse(&out.stdout)["status"], "verified");
+    }
 }
 
 /// Windows starts a program with 1 MB of stack.
