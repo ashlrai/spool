@@ -16,7 +16,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::{Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex},
     time::Instant,
 };
 
@@ -74,11 +74,13 @@ fn share(text: &str) -> Result<(usize, usize), String> {
 /// Which checks to look at. The default is all of them.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Choice<'a> {
-    again: bool,
-    list: bool,
-    only: &'a [String],
-    except: &'a [String],
-    part: Option<(usize, usize)>,
+    pub(crate) again: bool,
+    pub(crate) list: bool,
+    pub(crate) only: &'a [String],
+    pub(crate) except: &'a [String],
+    pub(crate) part: Option<(usize, usize)>,
+    /// One failure is enough. A check in `only` that is not there cannot fail.
+    pub(crate) quick: bool,
 }
 
 /// `checks.json`, at the top of the repository.
@@ -747,7 +749,10 @@ fn plan_checks<'a>(
 
 enum Task<'a, 'b> {
     Build(&'a Group, Vec<&'b Check<'a>>),
-    Check(&'b Check<'a>, Option<std::sync::Arc<Kept>>),
+    Check(&'b Check<'a>, Option<Arc<Kept>>),
+    /// A busy computer can fail a good check. Once more, with nothing beside
+    /// it. A pass is reported, but not remembered: it has to be earned cleanly.
+    Again(&'b Check<'a>, Option<Arc<Kept>>, Outcome),
 }
 
 impl Task<'_, '_> {
@@ -757,6 +762,7 @@ impl Task<'_, '_> {
         match self {
             Self::Build(..) => all.div_ceil(2),
             Self::Check(check, _) => check.group.cores.min(all),
+            Self::Again(..) => all,
         }
     }
 }
@@ -815,7 +821,11 @@ struct Board<'a, 'b> {
     open: Vec<Task<'a, 'b>>,
     running: usize,
     busy: usize,
+    /// How many failed their first try.
+    failed: usize,
     done: Vec<Outcome>,
+    /// Nothing new starts, because one failure was enough.
+    over: bool,
     error: Option<anyhow::Error>,
 }
 
@@ -849,10 +859,16 @@ pub(crate) fn run_all(
             &own[id]
         }
     })?;
-    let Choice { only, except, .. } = choice;
-    let of = |id: &String, g: &Group| id.split('/').next() == Some(g.id.as_str());
+    let Choice {
+        only,
+        except,
+        quick,
+        ..
+    } = choice;
+    let of = |id: &String, g: &Group| id.split(['/', ':']).next() == Some(g.id.as_str());
     for id in only.iter().chain(except) {
-        ensure!(plan.groups.iter().any(|g| of(id, g)), "no group {id}");
+        let known = quick || plan.groups.iter().any(|g| of(id, g));
+        ensure!(known, "no group {id}");
     }
     plan.groups.retain(|g| {
         g.here() && (only.is_empty() || only.iter().any(|id| of(id, g))) && !except.contains(&g.id)
@@ -886,10 +902,13 @@ pub(crate) fn run_all(
     };
     let mut checks = plan_checks(&room, &plan, &files, &habits)?;
     for id in only.iter().chain(except).filter(|id| id.contains('/')) {
-        ensure!(checks.iter().any(|c| c.id == *id), "no check {id}");
+        let known = quick || checks.iter().any(|c| c.id == *id);
+        ensure!(known, "no check {id}");
     }
     let named = |ids: &[String], c: &Check| ids.contains(&c.id) || ids.contains(&c.group.id);
-    checks.retain(|c| (only.is_empty() || named(only, c)) && !named(except, c));
+    let wanted = |c: &Check| only.is_empty() || named(only, c);
+    // A build by itself still needs the files of its checks.
+    checks.retain(|c| (wanted(c) || only.contains(&first(c.group))) && !named(except, c));
     // By name, so that a new check moves no other away from the computer that
     // remembers it.
     if let Some((k, n)) = choice.part {
@@ -990,23 +1009,44 @@ pub(crate) fn run_all(
                             return;
                         }
                         let free = jobs - b.busy;
+                        let again = |t: &Task| matches!(t, Task::Again(..));
+                        // Where one failure is enough, its second try is next.
+                        let hold = quick && b.open.iter().any(again);
+                        let fits = |t: &Task| t.cores(jobs) <= free && (!hold || again(t));
                         // The last that fits. Alone, anything fits.
-                        if let Some(n) = b.open.iter().rposition(|t| t.cores(jobs) <= free) {
+                        if let Some(n) = b.open.iter().rposition(fits) {
                             break b.open.remove(n);
                         }
                         b = changed.wait(b).expect("checks");
                     };
+                    let cores = task.cores(jobs);
                     b.running += 1;
-                    b.busy += task.cores(jobs);
+                    b.busy += cores;
+                    // So many are no coincidence.
+                    let many = b.failed > 8;
                     drop(b);
-                    let done: Result<(Vec<Outcome>, Vec<Task>)> = match &task {
-                        Task::Check(check, kept) => {
-                            one(check, kept.as_deref()).map(|o| (vec![o], vec![]))
-                        }
+                    let done: Result<(Vec<Outcome>, Vec<Task>)> = match task {
+                        Task::Check(check, kept) => one(check, kept.as_deref()).map(|o| {
+                            if o.passed {
+                                (vec![o], vec![])
+                            } else {
+                                (vec![], vec![Task::Again(check, kept, o)])
+                            }
+                        }),
+                        Task::Again(_, _, outcome) if many => Ok((vec![outcome], vec![])),
+                        Task::Again(check, kept, mut outcome) => (|| {
+                            outcome.first = Some(tail(&outcome.log));
+                            let all = check.all.as_ref().unwrap_or(&check.files);
+                            outcome.passed = match kept {
+                                Some(kept) => room.check(check, &kept.dir)?,
+                                None => room.alone(check, all)?,
+                            };
+                            Ok((vec![outcome], vec![]))
+                        })(),
                         Task::Build(group, own) => (|| {
                             let began = Instant::now();
                             let mut files = Files::new();
-                            for check in own {
+                            for check in &own {
                                 files.extend(check.files.clone());
                             }
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
@@ -1015,8 +1055,9 @@ pub(crate) fn run_all(
                                 let seconds = began.elapsed().as_secs();
                                 let row = json!({"id":group.id,"seconds":seconds});
                                 builds.lock().expect("builds").push(row);
-                                let kept = std::sync::Arc::new(kept);
-                                let next = own.iter().map(|c| Task::Check(c, Some(kept.clone())));
+                                let kept = Arc::new(kept);
+                                let own = own.iter().filter(|c| wanted(c));
+                                let next = own.map(|c| Task::Check(c, Some(kept.clone())));
                                 return Ok((vec![], next.collect()));
                             }
                             let seconds = began.elapsed().as_secs_f64();
@@ -1035,11 +1076,21 @@ pub(crate) fn run_all(
                     };
                     let mut b = board.lock().expect("checks");
                     b.running -= 1;
-                    b.busy -= task.cores(jobs);
+                    b.busy -= cores;
                     match done {
                         Ok((outcomes, next)) => {
+                            b.over |= quick && outcomes.iter().any(|o| !o.passed);
                             b.done.extend(outcomes);
-                            b.open.extend(next);
+                            for task in next {
+                                // The first in the list comes last.
+                                let again = matches!(task, Task::Again(..));
+                                b.failed += usize::from(again);
+                                let at = if again { 0 } else { b.open.len() };
+                                b.open.insert(at, task);
+                            }
+                            if b.over {
+                                b.open.retain(|t| matches!(t, Task::Again(..)));
+                            }
                         }
                         Err(error) => b.error = Some(error),
                     }
@@ -1054,30 +1105,6 @@ pub(crate) fn run_all(
         return Err(error);
     }
     let mut outcomes = board.done;
-    // A busy computer can fail a good check. Once more, with nothing beside
-    // it. A pass is reported, but not remembered: it has to be earned cleanly.
-    let failed = outcomes.iter().filter(|o| !o.passed).count();
-    if failed <= 8 {
-        for outcome in outcomes.iter_mut().filter(|o| !o.passed) {
-            if let Some(check) = todo.iter().find(|c| c.id == outcome.id) {
-                let all = check.all.as_ref().unwrap_or(&check.files);
-                let said = tail(&outcome.log);
-                outcome.passed = if !check.group.built() {
-                    room.alone(check, all)?
-                } else {
-                    // It has the name of the first group that uses it.
-                    let same = plan.groups.iter().find(|g| g.shares(check.group));
-                    let same = same.expect("the group itself");
-                    let mut kept = Kept::take(memory, &same.id, &same.keep)?;
-                    kept.lay(&room.source, all, &BTreeMap::new())?;
-                    // Another run can have the folder with the build by now. In
-                    // the same one there is nothing left to do.
-                    room.first(same, &kept.dir)? && room.check(check, &kept.dir)?
-                };
-                outcome.first = Some(said);
-            }
-        }
-    }
     save(&habits_at, &habits.into_inner().expect("habits"))?;
     for item in fs::read_dir(memory.join("passed"))?.filter_map(|e| e.ok()) {
         let age = item.metadata()?.modified()?.elapsed().unwrap_or_default();
@@ -1240,6 +1267,7 @@ pub fn run(opts: Options) -> Result<Value> {
         only: &opts.only,
         except: &opts.except,
         part: opts.part,
+        quick: false,
     };
     if opts.fix {
         // What passed on these very files needs no repair.
@@ -1279,6 +1307,51 @@ mod tests {
         assert_eq!(some.keys().collect::<Vec<_>>(), ["a/x.py"]);
         assert_eq!(varying("a/test_{name}.py", "a/test_x.py"), Some("x"));
         assert_eq!(varying("a/test_{name}.py", "a/x.py"), None);
+    }
+
+    #[test]
+    fn one_failure_is_enough_and_what_is_not_there_cannot_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, memory) = (dir.path().join("app"), dir.path().join("memory"));
+        fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            git.current_dir(&repo).args(["-c", "user.name=Op"]);
+            git.args([
+                "-c",
+                "user.email=op@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ]);
+            assert!(git.args(args).output().unwrap().status.success());
+        };
+        let check = |id, run| json!({"id":id,"run":["git",run],"needs":["*"]});
+        let groups = [check("good", "version"), check("bad", "no-such-command")];
+        let plan = json!({"version":1,"groups":groups});
+        fs::write(repo.join(FILE), plan.to_string()).unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Start"]);
+        let run = |only: &[&str]| {
+            let only: Vec<_> = only.iter().map(|id| (*id).to_owned()).collect();
+            let choice = Choice {
+                only: &only,
+                quick: true,
+                ..Choice::default()
+            };
+            run_all(&repo, Some("HEAD"), None, &memory, 1, choice).unwrap()
+        };
+        // One at a time, the last in the list first.
+        let said = run(&[]);
+        assert_eq!(
+            (&said["status"], &said["ran"]),
+            (&json!("failed"), &json!(1))
+        );
+        let said = run(&["good", "gone", "good/gone"]);
+        assert_eq!(
+            (&said["status"], &said["ran"]),
+            (&json!("passed"), &json!(1))
+        );
     }
 
     #[test]

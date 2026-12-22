@@ -151,6 +151,13 @@ impl Factory {
         self.turns(2);
         self.pass()
     }
+    /// How often a check wrote to this file since the last look.
+    fn counted(&self, name: &str) -> usize {
+        let path = self.root().join(name);
+        let seen = fs::read_to_string(&path).unwrap_or_default().len();
+        fs::write(path, "").unwrap();
+        seen
+    }
     fn asked(&self, judging: bool) -> Vec<Value> {
         self.requests(if judging { "verdict" } else { "change" })
     }
@@ -316,7 +323,8 @@ fn a_change_that_breaks_the_project_never_reaches_the_branch() {
 }
 
 /// Four accepted changes that wait to land. The check of the whole project counts
-/// how often it passed, in a file outside.
+/// how often it passed, in a file outside, and another one how often it ran.
+/// `ROOT` stands for the folder of those files.
 fn four_wait(whole: &str) -> Factory {
     let f = Factory::new();
     let (mut areas, mut edits) = (vec![], json!({}));
@@ -330,11 +338,16 @@ fn four_wait(whole: &str) -> Factory {
         edits[&code] = json!("def value():\n    return 1\n");
         edits[&check] = json!(test + "assert value() == 1\n");
     }
-    let count = format!("\nopen({:?}, 'a').write('x')\n", f.root().join("passed"));
-    fs::write(f.root().join("app/whole.py"), whole.to_owned() + &count).unwrap();
-    let litter = r#""needs":["*.py"],"fix":["sh","-c","touch litter"]"#;
-    let plan = CHECKS.replace(r#""needs":["*.py"]"#, litter);
-    fs::write(f.root().join("app/checks.json"), plan).unwrap();
+    let count = |name| format!("\nopen({:?}, 'a').write('x')\n", f.root().join(name));
+    let app = f.root().join("app");
+    let whole = whole.replace("ROOT", f.root().to_str().unwrap());
+    fs::write(app.join("whole.py"), whole + &count("passed")).unwrap();
+    fs::write(app.join("other.py"), count("others")).unwrap();
+    let mut plan: Value = serde_json::from_str(CHECKS).unwrap();
+    plan["groups"][0]["fix"] = json!(["sh", "-c", "touch litter"]);
+    let other = json!({"id":"other","run":["python3","-B","other.py"],"needs":["*.py"]});
+    plan["groups"].as_array_mut().unwrap().push(other);
+    fs::write(app.join("checks.json"), plan.to_string()).unwrap();
     f.commit("Four parts");
     f.program(json!({"areas":areas,"backlog":4}));
     let answer = json!({"brief":"Return one. Zero was wrong.","edits":edits});
@@ -343,7 +356,8 @@ fn four_wait(whole: &str) -> Factory {
     let answer = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
     fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
     f.turns(2);
-    fs::write(f.root().join("passed"), "").unwrap();
+    f.counted("passed");
+    f.counted("others");
     f
 }
 
@@ -352,8 +366,7 @@ fn all_that_waits_lands_with_one_run_of_the_checks() {
     let f = four_wait("import a, b, c, d");
     let done = f.pass();
     assert_eq!((&done["landed"], &done["broke"]), (&json!(4), &json!(0)));
-    let passed = || fs::read_to_string(f.root().join("passed")).unwrap().len();
-    assert_eq!(passed(), 1);
+    assert_eq!((f.counted("passed"), f.counted("others")), (1, 1));
     // Each is a commit of its own, with its own job, files and size.
     let log = f.git(&["log", "--format=%b", "--name-only", "main..spool/improve"]);
     for (name, landed) in ["d", "c", "b", "a"]
@@ -379,13 +392,16 @@ fn all_that_waits_lands_with_one_run_of_the_checks() {
 }
 
 #[test]
-fn the_one_that_breaks_the_others_is_found_in_halves_and_left_out() {
+fn the_one_that_breaks_the_others_is_found_with_only_what_failed() {
     let f = four_wait("import a, b, c, d\nassert c.value() == 0");
-    // All four fail. The first two pass, the third fails, the last one passes.
-    let landed = [0, 2, 2, 3].map(|n| (f.pass()["landed"].clone(), json!(n)));
-    assert!(landed.iter().all(|(is, should)| is == should), "{landed:?}");
-    let done = f.json(&["improve", "status"]);
+    // All four fail. The first two pass and the third fails, so it is the one.
+    assert_eq!(f.pass()["broke"], 1);
+    let done = f.pass();
     assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)));
+    // Once for the first two, and once for all that landed. Nothing else had
+    // to run while the one was looked for.
+    assert_eq!(f.counted("passed"), 2);
+    assert!(f.counted("others") <= 2);
     let change = |name: &str| {
         let recent = done["recent"].as_array().unwrap().iter();
         recent.clone().find(|c| c["area"] == name).unwrap().clone()
@@ -397,8 +413,60 @@ fn the_one_that_breaks_the_others_is_found_in_halves_and_left_out() {
         assert!(change(name)["state"] == "landed" && code.contains("return 1"));
     }
     assert!(f.git(&["show", "spool/improve:c.py"]).contains("return 0"));
-    let passed = fs::read_to_string(f.root().join("passed")).unwrap().len();
-    assert_eq!(passed, 2);
+}
+
+#[test]
+fn others_are_written_and_judged_while_a_landing_is_checked() {
+    let f = Factory::new();
+    let app = f.root().join("app");
+    let (mut areas, mut edits) = (vec![], json!({}));
+    for name in ["a", "b"] {
+        let (code, check) = (format!("{name}.py"), format!("check_{name}.py"));
+        fs::write(app.join(&code), "value = 0\n").unwrap();
+        fs::write(app.join(&check), "").unwrap();
+        areas.push(json!({"id":name,"files":[code],"tests":[check],"test":[PYTHON,"-B",check]}));
+        edits[&code] = json!("value = 1\n");
+        edits[&check] = json!(format!("from {name} import value\nassert value == 1\n"));
+    }
+    // With the first change in, this waits until the second one is judged too.
+    let whole = "import time, a\nend = time.time() + 20\n\
+        while a.value and open(ASKED).read().count('\"kind\": \"verdict\"') < 2:\n    \
+        assert time.time() < end\n    time.sleep(0.05)\n";
+    let asked = format!("{:?}", f.root().join("asked"));
+    fs::write(app.join("whole.py"), whole.replace("ASKED", &asked)).unwrap();
+    f.commit("Two parts");
+    // Enough for two changes and their reviews, but only one is out at a time.
+    f.program(json!({"areas":areas,"backlog":1,"budget":8}));
+    let answer = json!({"brief":"Return one. Zero was wrong.","edits":edits});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let said = json!({"verdict":"land","reason":REASON,"quote":"assert value == 1","next":""});
+    let answer = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
+    fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+    let work = ["queue", "work", "--live", "--for-seconds", "90"];
+    let mut workers = f.spawn(&work);
+    let run = ["improve", "run", "improve.json", "--for-seconds", "80"];
+    let done = f.json(&[&run[..], &["--interval-seconds", "1"]].concat());
+    f.json(&["queue", "stop"]);
+    workers.wait().unwrap();
+    let all = (&done["landed"], &done["broke"], &done["status"]);
+    assert_eq!(all, (&json!(2), &json!(0), &json!("resting")));
+}
+
+#[test]
+fn nobody_is_blamed_for_what_fails_without_them_too() {
+    let f = four_wait("import a, b, c, d, os\nassert not os.path.exists('ROOT/full')");
+    let full = f.root().join("full");
+    fs::write(&full, "").unwrap();
+    let done = f.pass();
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(0), &json!(0)));
+    let said = done["trouble"].as_str().unwrap();
+    assert!(said.contains("without any new change") && said.ends_with(": whole"));
+    fs::remove_file(&full).unwrap();
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["trouble"]),
+        (&json!(4), &json!(null))
+    );
 }
 
 /// The four are on the branch when somebody commits to the project as well.
@@ -409,7 +477,7 @@ fn four_meet(theirs: &str, whole: &str) -> Factory {
     let count = format!("\nopen({:?}, 'a').write('x')\n", f.root().join("passed"));
     fs::write(f.root().join("app/whole.py"), whole.to_owned() + &count).unwrap();
     f.commit("By somebody else");
-    fs::write(f.root().join("passed"), "").unwrap();
+    f.counted("passed");
     f.pass();
     f
 }
@@ -419,8 +487,8 @@ fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
     let theirs = "def value():\n    return 0 * 7\n";
     for (whole, lost, runs) in [
         ("import a, b, c, d", "a", 1),
-        // Together they fail. The first two pass, the third alone does not.
-        ("import a, b, c, d\nassert c.value() == 0", "ac", 3),
+        // Together they fail. One is found, and the others pass without it.
+        ("import a, b, c, d\nassert c.value() == 0", "ac", 2),
     ] {
         let f = four_meet(theirs, whole);
         assert_eq!(f.git(&["show", "spool/improve:a.py"]), theirs.trim());
@@ -430,8 +498,7 @@ fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
         }
         let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
         assert_eq!(said.matches("Left-out: ").count(), lost.len(), "{said}");
-        let passed = fs::read_to_string(f.root().join("passed")).unwrap().len();
-        assert_eq!(passed, runs);
+        assert_eq!(f.counted("passed"), runs);
     }
 }
 

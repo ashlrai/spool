@@ -4,10 +4,14 @@
 takes one part of it and one question, such as "find an input this handles
 wrong". A worker proposes a single change with a test that fails before it and
 passes after it. A worker **on another account** reads the change and says land
-or refuse, and why. What is accepted runs through every check of the project,
-together with everything accepted so far, and becomes one commit. Several that
-wait share one run. If it fails, Spool tries half of them, until it has found the
-one that breaks the rest.
+or refuse, and why.
+
+What is accepted runs through every check of the project, together with everything
+accepted so far, and becomes one commit. Several that wait share one run, while the
+next ones are written and judged. If a check fails, only that one runs again on
+some of them, until Spool has found the change that breaks it. The others go on
+without it. A check that fails without any of them is nobody's fault: `trouble` in
+`spool improve status` names it, and Spool tries again every five minutes.
 
 One question is different: say the same in less code. It needs no new test and
 may not touch the ones there are. The change has to leave fewer lines and fewer

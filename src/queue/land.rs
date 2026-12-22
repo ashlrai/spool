@@ -141,8 +141,8 @@ impl Job {
             ensure!(there, "{name} is not committed");
         }
         let (mut there, mut tried) = (false, String::new());
-        let change = [(patch::diff(&self.before, &self.after)?, self.message())];
-        let landing = tree.land(&change, |commit| {
+        let patch = patch::diff(&self.before, &self.after)?;
+        let landing = tree.land((patch.clone(), self.message()), |commit| {
             tried = commit.to_owned();
             // The same change can have come another way. An empty commit would
             // only claim that it landed twice.
@@ -154,17 +154,16 @@ impl Job {
             tree.broken(commit, "HEAD")
         })?;
         Ok(match landing {
-            Landing::Landed(made) if made[0].is_some() => {
+            Landing::Landed(commit) => {
                 let change = title(&self.brief);
-                ("landed", json!({"id":id,"change":change,"commit":made[0]}))
+                ("landed", json!({"id":id,"change":change,"commit":commit}))
             }
             Landing::Broke(_) if there => ("already_there", json!(id)),
             Landing::Broke(checks) => {
                 let row = json!({"id":id,"checks":checks,"tried":tried});
                 ("left_out_by_checks", row)
             }
-            Landing::Landed(_) => {
-                let [(patch, _)] = &change;
+            Landing::Overtaken => {
                 let mut files = vec![];
                 for name in self.after.keys() {
                     let one = |all: &Map<String>| Map::from([(name.clone(), all[name].clone())]);
@@ -177,8 +176,8 @@ impl Job {
                 let mut with = None;
                 for (commit, job) in landed(tree, &format!("{base}..HEAD"))? {
                     if !gone.contains(&commit)
-                        && tree.fits(patch, &format!("{commit}^"))?
-                        && !tree.fits(patch, &commit)?
+                        && tree.fits(&patch, &format!("{commit}^"))?
+                        && !tree.fits(&patch, &commit)?
                     {
                         with = Some(job);
                         break;
@@ -313,7 +312,7 @@ fn land(
     }
     let head = tree.head()?;
     if out["landed"] != json!([]) {
-        out["failing"] = json!(tree.failing(&head)?);
+        out["failing"] = json!(tree.failing(&head, &[])?);
     }
     out["commit"] = json!(head);
     Ok(out)

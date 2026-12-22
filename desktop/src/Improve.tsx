@@ -15,7 +15,7 @@ type Issues={why?:string|null;open:{id:number;title:string;status:string}[]}
 type Loop=Report&{
   as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string;branch?:string|null
   landed:number;refused:number;nothing:number;broke:number;overtaken:number;granted_units:number;lines:number
-  open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null
+  open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;trouble?:string|null
 }
 
 const totals:[keyof Loop,string][]=[['landed','Landed'],['refused','Refused'],['nothing','No change'],['broke','Failed checks'],['overtaken','Overtaken'],['granted_units','Calls'],['lines','Lines of code']]
@@ -126,6 +126,7 @@ function Now({row}:{row:Loop}){
       const list=row.open.filter(item=>item.state===state)
       return list.length>0&&<div key={state}><dt>{label} <b>{list.length}</b></dt><dd>{list.map(item=><span key={item.job}>{item.area}</span>)}</dd></div>
     })}</dl>}
+    {row.trouble&&<p className="warnText">{row.trouble}. It is tried again every five minutes.</p>}
   </div>
 }
 function Waits({delivery:{waits,last},now}:{delivery:Delivery;now:number}){
