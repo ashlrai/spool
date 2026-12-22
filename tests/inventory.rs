@@ -1086,6 +1086,36 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
 }
 
 #[test]
+fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let marker = path.with_extension("failed");
+    // The scan recorded that nothing was saved yet, then stopped.
+    write(&marker, json!(0).to_string());
+    let missing = &p.ok(&["access"])["machines"]["local"];
+    assert_eq!(missing["scan_failed"], true);
+    assert_eq!(missing["fresh"], false);
+    assert_eq!(missing["providers"]["devin"]["state"], "unknown");
+    write(&path, sign_ins(p.now).to_string());
+    let home = &p.ok(&["access"])["machines"]["local"];
+    assert_eq!(home["scan_failed"], false);
+    assert_eq!(home["fresh"], true);
+    assert_eq!(home["observed_at"], p.now);
+    assert_eq!(home["providers"]["devin"]["state"], "signed_in");
+    // A later scan recorded the previous observation, then saved this one.
+    write(&marker, json!(p.now - 5).to_string());
+    assert_eq!(p.ok(&["access"])["machines"]["local"]["fresh"], true);
+    // That same observation has not been replaced.
+    write(&marker, json!(p.now).to_string());
+    let held = &p.ok(&["access"])["machines"]["local"];
+    assert_eq!(held["scan_failed"], true);
+    assert_eq!(held["fresh"], false);
+    assert_eq!(held["providers"]["devin"]["state"], "signed_in");
+    write(&marker, json!(true).to_string());
+    assert_eq!(p.ok(&["access"])["machines"]["local"]["scan_failed"], true);
+}
+
+#[test]
 fn a_windows_program_suffix_does_not_hide_the_provider() {
     let mut p = Pool::new();
     for (program, provider) in [
