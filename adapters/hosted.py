@@ -601,13 +601,16 @@ def verify(spool, cwd, packet, deadline):
 
 def worker(args, cwd):
     deadline = time.monotonic() + (4 if args.probe else 130)
-    preview, key, case, spool, binary = plan(args, cwd, deadline)
-    require(args.live and args.isolated_environment and key == args.expect_plan, "review_required")
-    route(args, preview["meter_sha256"])
+    key = args.expect_plan
+    require(SHA.fullmatch(key), "invalid_plan")
     root = location(args.pool)
     intent = root / (key + ".intent.json")
     done = root / (key + ".verified.json")
+    # A spent plan stays spent. Do not start CLIs or hash binaries to say so.
     require(not os.path.lexists(intent) and not os.path.lexists(done), "already_attempted")
+    preview, planned, case, spool, binary = plan(args, cwd, deadline)
+    require(args.live and args.isolated_environment and planned == key, "review_required")
+    route(args, preview["meter_sha256"])
     if not args.probe:
         data = sys.stdin.buffer.read(8193)
         name = request(data, case)
