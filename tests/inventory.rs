@@ -441,6 +441,29 @@ fn compute_rejects_impossible_uncapped_and_unfresh_machine_samples() {
     p.reject(&["compute"], "invalid machine history");
 }
 
+#[cfg(unix)]
+#[test]
+fn new_machine_readings_are_reported_when_history_cannot_be_saved() {
+    let p = Pool::new();
+    p.stub("ssh", &sample(p.now));
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    // A directory in its place keeps the history from being written.
+    let path = p.cache("compute", PEER);
+    fs::create_dir_all(&path).unwrap();
+    let report = p.ok(&refresh);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert_eq!(
+        report["machines"][PEER]["sample"]["disk_pressure"],
+        "critical"
+    );
+    assert!(report["history_error"].is_string());
+    fs::remove_dir(&path).unwrap();
+    let report = p.ok(&refresh);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert!(report.get("history_error").is_none());
+    assert!(path.is_file());
+}
+
 #[test]
 fn disk_forecast_never_compares_free_with_available_bytes() {
     let p = Pool::new();

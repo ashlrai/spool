@@ -206,6 +206,11 @@ impl History {
         );
         Ok(data)
     }
+    fn receive(&mut self, readings: Readings) {
+        for (host, (sample, at)) in readings {
+            self.machines.entry(host).or_default().receive(sample, at);
+        }
+    }
     /// Resolve the history once for the decision. Sampling can never block
     /// dispatch or run inside the queue's planning lock.
     pub fn for_route(state: &Path, pool: &Pool) -> Option<Self> {
@@ -270,9 +275,7 @@ fn keep(file: &Path, readings: Readings) -> Result<History> {
     fs::create_dir_all(file.parent().unwrap())?;
     let _guard = lock(&file.with_extension("lock"))?;
     let mut h = History::load(file).unwrap_or_default();
-    for (host, (sample, at)) in readings {
-        h.machines.entry(host).or_default().receive(sample, at);
-    }
+    h.receive(readings);
     ensure!(h.machines.len() <= 65, "too many hosts for one report");
     save(file, &h)?;
     Ok(h)
@@ -286,8 +289,16 @@ pub(crate) fn reading(pool: &Pool, state: &Path, host: &str) -> Option<Sample> {
 }
 pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> Result<Value> {
     let file = History::path(state, pool)?;
+    let mut unsaved = None;
     let mut history = if refresh {
-        keep(&file, measure(pool, &hosts))?
+        let readings = measure(pool, &hosts);
+        // A full disk has no room to keep them, but they are still true.
+        keep(&file, readings.clone()).unwrap_or_else(|error| {
+            unsaved = Some(format!("{error:#}"));
+            let mut h = History::load(&file).unwrap_or_default();
+            h.receive(readings);
+            h
+        })
     } else {
         History::load(&file)?
     };
@@ -304,7 +315,11 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
         machines.insert(host,json!({"sample":m.trend.last(),"trend":m.trend,"fresh":m.current(at).is_some(),"workers":workers,
             "scan_failed":m.scan_failed,"disk_forecast":m.forecast()}));
     }
-    Ok(json!({"version":1,"as_of":at,"pool_sha256":hash(pool)?,"machines":machines}))
+    let mut view = json!({"version":1,"as_of":at,"pool_sha256":hash(pool)?,"machines":machines});
+    if let Some(error) = unsaved {
+        view["history_error"] = json!(error);
+    }
+    Ok(view)
 }
 
 #[cfg(test)]
