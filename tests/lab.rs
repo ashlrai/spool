@@ -229,6 +229,51 @@ fn a_cycle_with_a_passing_task_in_a_later_round_is_rejected_before_spending() {
 }
 
 #[test]
+fn a_cycle_with_an_incomplete_panel_in_a_later_round_is_rejected_before_spending() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(run(root, false, 20, false).status.success());
+    let ledger = root.join(".spool/capacity.json");
+    let before = fs::read(&ledger).unwrap();
+    let save = |name: &str, v: Value| fs::write(root.join(name), v.to_string()).unwrap();
+    // Only the first worker can hold the large source in the second round.
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+    pool["resources"]["first"]["context_bytes"] = json!(32768);
+    save("pool.json", pool);
+    for (name, body) in [
+        ("second-train", "x".repeat(9000)),
+        ("second-test", "second".to_string()),
+        ("work", "work".to_string()),
+    ] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("answer"), body).unwrap();
+        let mut mission: Value =
+            serde_json::from_slice(&fs::read(root.join("train.json")).unwrap()).unwrap();
+        mission["root"] = json!(name);
+        save(&format!("{name}.json"), mission);
+    }
+    save(
+        "second.json",
+        json!({"train":["second-train.json"],"test":["second-test.json"],"minimum_per_family":1}),
+    );
+    save(
+        "cycle.json",
+        json!({"version":1,"rounds":["spec.json","second.json"],"work":["work.json"]}),
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["cycle", "cycle.json", "--out", "rounds"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("incomplete panel"), "{err}");
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+    assert!(!root.join("rounds").exists());
+}
+
+#[test]
 fn a_cycle_does_not_claim_credit_for_work_that_already_passed() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

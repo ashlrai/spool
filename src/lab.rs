@@ -195,6 +195,29 @@ fn check_failing(
     Ok(())
 }
 
+// Every action must be able to take the task. This never contacts a worker.
+// A cycle checks every round with this before its first round spends.
+fn check_panel(
+    pool: &Pool,
+    state: &Path,
+    permissions: &crate::Permissions,
+    task: &Task,
+) -> Result<()> {
+    let offline = crate::Permissions {
+        all_in: false,
+        live: false,
+        allow: permissions.allow.clone(),
+    };
+    let choice = engine(pool, state, &offline, task).choose(Some(&pool.default), None, false)?;
+    ensure!(
+        choice.excluded.is_empty(),
+        "incomplete panel for {}: {:?}",
+        task.id,
+        choice.excluded
+    );
+    check_failing(pool, state, &offline, task)
+}
+
 // A campaign must be able to start every arm. Check grants and context
 // without launching workers. Project every permitted attempt on the panel.
 // A snapshot cannot guarantee future capacity, health or brief sizes.
@@ -211,21 +234,8 @@ fn preflight(
         "unknown incumbent action"
     );
     // Validate every panel member before contacting even one worker.
-    let offline = crate::Permissions {
-        all_in: false,
-        live: false,
-        allow: permissions.allow.clone(),
-    };
     for task in train.iter().chain(test) {
-        let choice =
-            engine(pool, state, &offline, task).choose(Some(&pool.default), None, false)?;
-        ensure!(
-            choice.excluded.is_empty(),
-            "incomplete panel for {}: {:?}",
-            task.id,
-            choice.excluded
-        );
-        check_failing(pool, state, &offline, task)?;
+        check_panel(pool, state, permissions, task)?;
     }
     let peak = pool
         .actions
@@ -665,7 +675,7 @@ pub fn cycle(
         let test = load(dir, &experiment.test, &mut seen)?;
         check_samples(pool, experiment.minimum_per_family, &train, &test)?;
         for task in train.iter().chain(&test) {
-            check_failing(pool, state, permissions, task)?;
+            check_panel(pool, state, permissions, task)?;
         }
         paths.push(path);
     }
