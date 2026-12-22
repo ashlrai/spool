@@ -50,6 +50,7 @@ _CAPTURE = r"""
     if (!focused()) return '';
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const rows = [];
+    const shown = new Set();
     let previous = null, count = 0, node;
     while ((node = walker.nextNode())) {
         if (++count > 3000) return '';
@@ -69,12 +70,13 @@ _CAPTURE = r"""
         const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
         if (hit !== el) continue;
         let hidden = false;
-        for (let ancestor = el; ancestor; ancestor = ancestor.parentElement) {
+        for (let ancestor = el; ancestor && !shown.has(ancestor); ancestor = ancestor.parentElement) {
             const style = getComputedStyle(ancestor);
             if (style.visibility !== 'visible' || Number(style.opacity) === 0 ||
                 style.color === 'rgba(0, 0, 0, 0)') { hidden = true; break; }
         }
         if (hidden) continue;
+        for (let p = el; p && !shown.has(p); p = p.parentElement) shown.add(p);
         const line = node.data.trim();
         if (!line) continue;
         const prior = previous;
