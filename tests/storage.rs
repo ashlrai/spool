@@ -366,6 +366,22 @@ fn a_peer_sends_no_control_codes_to_the_terminal() {
 }
 
 #[test]
+fn a_peer_that_reports_an_impossible_size_is_told_as_not_read() {
+    let place = Place::new();
+    place.stand_ins();
+    place.pool(json!({"storage":{"studio":{"leftovers":true}}}));
+    // Together with what the checks can free this is more than 64 bits hold.
+    let disk = json!({"left":500 * GIB,"frees":1,"old":u64::MAX});
+    place.write("disk-studio.json", disk.to_string());
+    let told = place.json("pool", &["storage", "--host", "studio"]);
+    let text = told["summary"].as_str().unwrap();
+    assert!(
+        text.contains("What takes the space could not be read"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_check_leaves_nothing_in_the_temp_folder_and_a_killed_run_can_be_told() {
     let place = Place::new();
     let told = place.path("told").display().to_string();
