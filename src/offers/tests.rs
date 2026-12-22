@@ -295,6 +295,20 @@ fn an_old_reading_says_its_age_and_asks_for_a_new_one() {
 }
 
 #[test]
+fn a_reader_that_closes_early_is_not_called_malformed() {
+    for input in ["", "\n"] {
+        assert_eq!(
+            capture(input.as_bytes()).unwrap_err().to_string(),
+            "browser reader closed without a reading; run it again"
+        );
+    }
+    assert_eq!(
+        capture(&b"{\"version\":1,"[..]).unwrap_err().to_string(),
+        "invalid offer reading"
+    );
+}
+
+#[test]
 fn expired_weekly_does_not_hide_an_active_boost() {
     let (p, mut l, mut view) = fixture();
     view.weekly_expires_at = Some(500);
