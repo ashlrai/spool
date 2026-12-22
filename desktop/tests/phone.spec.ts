@@ -18,15 +18,17 @@ async function serve(root:string,...flags:string[]){
   const line=await new Promise<string>((ok,no)=>{createInterface({input:child.stdout!}).once('line',ok);child.once('exit',()=>no(Error('server ended')))})
   return {address:JSON.parse(line).address as string,async stop(){const gone=new Promise(r=>child.once('exit',r));child.stdin!.end();await gone}}
 }
+// For a picture of WebKit, Playwright adds a style. The page's policy refuses it
+// and says so. That happens on every close, so the errors are read before it.
 async function phone(browser:Browser,scheme:'light'|'dark'='light'){
   const {defaultBrowserType:_,...iphone}=devices['iPhone 15']
-  const context=await browser.newContext({...iphone,colorScheme:scheme,reducedMotion:'reduce'})
+  const context=await browser.newContext({...iphone,colorScheme:scheme,reducedMotion:'reduce',bypassCSP:!!process.env.SPOOL_TEST_SHOTS})
   const page=await context.newPage()
   await page.clock.install()
   const errors:string[]=[]
   page.on('pageerror',e=>errors.push(String(e)))
   page.on('console',m=>{if(m.type()==='error'&&!/40[139]/.test(m.text()))errors.push(m.text())})
-  return {page,async close(){await context.close();expect(errors).toEqual([])}}
+  return {page,async close(){expect(errors).toEqual([]);await context.close()}}
 }
 // The desktop uses the default port. Here every test gets a free one, so none
 // has to wait for another.

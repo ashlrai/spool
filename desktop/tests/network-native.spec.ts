@@ -163,6 +163,7 @@ test('a local MCP mailbox can pick up one reviewed Slack reply and answer withou
   const dialog=view.getByRole('dialog')
   const button=(name:string)=>view.getByRole('button',{name,exact:true})
   await view.getByRole('button',{name:/^Members /}).click()
+  await expect(button('MCP setup').locator('img')).toHaveCSS('filter','brightness(0) invert(1)')
   await button('MCP setup').click()
   const field=dialog.getByLabel('Mailbox ID')
   await field.fill('leader')

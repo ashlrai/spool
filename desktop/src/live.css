@@ -22,7 +22,7 @@
 .lanePlot .call:hover,.lanePlot .call:focus-visible{filter:brightness(1.12);outline:2px solid var(--ink);outline-offset:1px;z-index:2}
 .lanePlot .call span{display:flex;padding-left:4px;color:#fff;overflow:hidden}
 .call.working{--callfill:var(--callwork)}
-.lanePlot .call.working{border-radius:4px 0 0 4px;background-image:linear-gradient(90deg,transparent,#ffffff59,transparent);background-size:220px 100%;background-repeat:no-repeat;animation:callSweep 1.9s linear infinite}
+.lanePlot .call.working{border-radius:4px 0 0 4px;background-image:linear-gradient(90deg,#fff0,#ffffff59,#fff0);background-size:220px 100%;background-repeat:no-repeat;animation:callSweep 1.9s linear infinite}
 @keyframes callSweep{from{background-position:-220px 0}to{background-position:calc(100% + 220px) 0}}
 .call.replied{--callfill:var(--callreply)}
 .call.passed{--callfill:var(--callpass)}
@@ -35,8 +35,7 @@
 .callTip{position:absolute;z-index:5;transform:translate(-50%,calc(-100% - 9px));width:max-content;max-width:290px;padding:9px 12px;border-radius:9px;background:var(--float);border:1px solid var(--edge);box-shadow:0 8px 26px #0d1f4426;font-size:12px;color:var(--text);pointer-events:none}
 .callTip b{font-size:14px;color:var(--ink);margin-right:3px;font-variant-numeric:tabular-nums}
 .callTip span{display:block;color:var(--soft)}
-.laneTimes{grid-column:1/-1;display:grid;grid-template-columns:subgrid;height:28px;font-size:11px;color:var(--quiet);font-variant-numeric:tabular-nums}
-.laneTimes>div{position:relative}
+.laneTimes{grid-column:2;position:relative;height:28px;font-size:11px;color:var(--quiet);font-variant-numeric:tabular-nums}
 .laneTimes time{position:absolute;top:7px;transform:translateX(-50%);white-space:nowrap}
 .laneTimes .nowTime{right:0;transform:none;color:var(--ink);font-weight:560;background:var(--paper);padding-left:8px}
 .laneLegend{display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 16px;border-top:1px solid var(--rule);font-size:12px;color:var(--soft)}

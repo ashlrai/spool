@@ -1,6 +1,6 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { visit } from './app'
 import { createFleet, test } from './native'
 
@@ -136,6 +136,16 @@ test('spending mode switches in place and drops options that need all-in',async(
   await expect(page.getByRole('group',{name:'Spending mode'})).toHaveCount(0)
 })
 
+test('a dialog opened with the mouse starts without a ring',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  await native.load(page)
+  await page.getByRole('button',{name:'New job',exact:true}).first().click()
+  const dialog=page.getByRole('dialog',{name:'New job'})
+  await expect(dialog).toBeFocused()
+  await expect(dialog).toHaveCSS('outline-style','none')
+})
+
 test('an untrusted pool offers review and cannot switch to all-in',async({page,native})=>{
   createFleet(native.root)
   await native.load(page)
@@ -182,7 +192,7 @@ test('fleet map threads meet their cards at every width',async({page,native})=>{
   }
 })
 
-// WebKitGTK paints its own controls over ours. Chromium does not, so this
+// WebKitGTK paints its own controls over ours. The engines here do not, so this
 // checks that nothing is left for the system to paint.
 test('lists and empty boxes look the same on every system',async({page,native})=>{
   createFleet(native.root)
@@ -210,4 +220,77 @@ test('lists and empty boxes look the same on every system',async({page,native})=
     await box.check()
     await expect(box).not.toHaveCSS('appearance','none')
   }
+  // Read from a picture. An engine may brighten the color it is given, and a
+  // white tick would vanish on it.
+  await visit(page,'Queue')
+  const tick=page.getByLabel('Include previous revisions')
+  await tick.check()
+  await page.mouse.move(0,0)
+  const [drawn,given]=await page.evaluate(async png=>{
+    const image=new Image(),pen=document.createElement('canvas').getContext('2d')!
+    image.src='data:image/png;base64,'+png
+    await image.decode()
+    pen.drawImage(image,0,0)
+    return [[...pen.getImageData(7,2,1,1).data.slice(0,3)],getComputedStyle(document.body).accentColor.match(/\d+/g)!.map(Number)]
+  },(await tick.screenshot()).toString('base64'))
+  expect(Math.max(...drawn.map((c,i)=>Math.abs(c-given[i])))).toBeLessThan(20)
+})
+
+test('names, states and boxes line up with the words around them, whatever their icon',async({page,native})=>{
+  createFleet(native.root)
+  native.cli('queue','add','mission.json','--id','waiting-job')
+  await native.trust(true)
+  await native.load(page)
+  // How far apart the middles, or the left edges, of these elements are.
+  const apart=(these:Locator,left=false)=>these.evaluateAll((all,left)=>{
+    const at=all.map(e=>e.getBoundingClientRect()).map(r=>left?r.left:(r.top+r.bottom)/2)
+    return at.length>1?Math.max(...at)-Math.min(...at):NaN
+  },left)
+  await visit(page,'Routes')
+  const names=page.getByRole('row',{name:/^team/}).locator('.inlineName')
+  await expect(names).toHaveText(['team','Codex','Claude','Local model'])
+  expect(await apart(names)).toBeLessThan(1)
+  expect(await apart(page.locator('.workspace b,.railLink>span:not(.badge)'),true)).toBeLessThan(1)
+  await visit(page,'Queue')
+  expect(await apart(page.locator('.intro').locator('p,.btn'))).toBeLessThan(1)
+  expect(await apart(page.locator('.jobs tbody').locator('.rowButton,.status'))).toBeLessThan(.4)
+  await button(page,'Settings').click()
+  await expect(page.getByLabel('Trust this pool')).toBeVisible()
+  for(const row of await page.locator('.checkRow').all())expect(await apart(row.locator('input,b'))).toBeLessThan(2)
+  await page.keyboard.press('Escape')
+  await button(page,'Search and commands').click()
+  await expect(page.locator('.commands .spoolBrand').first()).toBeVisible()
+  expect(await apart(page.locator('.commands button>span'),true)).toBeLessThan(1)
+})
+
+test('Safari 15.4 lays out its pages without the features it lacks',async({page,native})=>{
+  // An engine drops what it does not know, so a wrong name stands for a new one.
+  await page.route('**/*.css',route=>route.fulfill({contentType:'text/css',
+    body:readFileSync('dist'+new URL(route.request().url()).pathname,'utf8')
+      .replace(/container|cqi|subgrid|field-sizing|color-mix|\bsafe (?=center)/g,'x$&')}))
+  const boxes=(css:string)=>page.locator(css).evaluateAll(all=>all.map(e=>e.getBoundingClientRect().toJSON()))
+  // The narrowest window, six minutes past a line on Live, where the last time
+  // stands closest to Now.
+  await page.setViewportSize({width:790,height:900})
+  await page.clock.setFixedTime((Math.ceil(Date.now()/6e5)*10+6)*6e4)
+  await native.load(page)
+  await expect(button(page,'Try offline')).toBeEnabled()
+  const [{top,bottom}]=await boxes('.welcomeInner')
+  expect(Math.min(top,900-bottom)).toBeGreaterThan(100)
+  await button(page,'Try offline').click()
+  await visit(page,'Live')
+  await expect(page.locator('.lanePlot .call.passed')).toBeVisible()
+  const lines=await boxes('.lanePlot .tick'),times=await boxes('.laneTimes time'),now=times.pop()!
+  expect(times.length).toBeGreaterThan(2)
+  for(const time of times){
+    expect(Math.min(...lines.map(line=>Math.abs(line.x-time.x-time.width/2)))).toBeLessThan(2)
+    expect(time.right).toBeLessThanOrEqual(now.left)
+  }
+  await visit(page,'Analytics')
+  const calls=page.locator('.anMetrics button').first()
+  await expect(calls).toHaveCSS('padding-left','17px')
+  await expect(calls).not.toHaveCSS('background-color','rgba(0, 0, 0, 0)')
+  await expect(calls.locator('strong')).toHaveCSS('font-size','20px')
+  await expect(page.locator('.anCursor')).toHaveCSS('height','130px')
+  await expect(page.locator('.anShare>span').first()).toHaveCSS('width','60px')
 })

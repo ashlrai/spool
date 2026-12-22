@@ -22,7 +22,7 @@ async function resources(page:Page,allIn=true){
   await page.exposeFunction('copyFixture',(text:string)=>copies.push(text))
   await page.exposeFunction('catalogFixture',(frame:{token:string;request:Operation})=>{
     const r=frame.request
-    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted:true,allIn,autoRefresh:false,rolling:[]}}
+    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted:true,allIn,autoRefresh:false,rolling:[]},grokBinding:hash}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
@@ -43,6 +43,7 @@ async function resources(page:Page,allIn=true){
   })
   await page.addInitScript(()=>{
     const shell=window as unknown as {catalogFixture:(frame:unknown)=>Promise<unknown>;copyFixture:(text:string)=>Promise<void>}
+    Object.defineProperty(navigator,'platform',{value:'MacIntel'})
     Object.defineProperty(navigator,'clipboard',{value:{writeText:(text:string)=>shell.copyFixture(text)}})
     Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{invoke:(command:string,frame:unknown)=>{
       if(command!=='dispatch')throw Error('Unexpected command')
@@ -87,6 +88,8 @@ test('provider catalogs expose only fresh, exact preview setup and keep cloud di
   await button('Check cloud').click()
   await expect(page.getByText('grok-4.6')).toBeVisible()
   expect(calls.at(-1)).toEqual({op:'providers',refresh:true,cloud:true})
+  const words=(await page.getByText(/^Usage command/).boundingBox())!,link=(await button('Review weekly usage').boundingBox())!
+  expect(link.y).toBeGreaterThan(words.y+words.height/2)
   expect(errors).toEqual([])
 })
 

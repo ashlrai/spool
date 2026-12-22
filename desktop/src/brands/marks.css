@@ -19,7 +19,8 @@
 }
 
 /* Single-color marks switch to white. Preserve full-color icons and gradients. */
-:root[data-theme="dark"] .spoolBrand[data-tone="mono"] {
+:root[data-theme="dark"] .spoolBrand[data-tone="mono"],
+.btn.primary .spoolBrand[data-tone="mono"] {
   filter: brightness(0) invert(1);
 }
 

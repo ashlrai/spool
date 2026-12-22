@@ -139,7 +139,7 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
         <span>{time(tip.item.start)}{tip.item.notes>0&&', with '+(tip.item.notes===1?'your note':tip.item.notes+' notes')}</span>
       </div>}
     </div>
-    <div className="laneTimes"><span/>{<div>{ticks.filter(t=>x(t)>2&&x(t)<91).map(t=><time key={t} style={{left:x(t)+'%'}}>{time(t)}</time>)}<time className="nowTime">Now</time></div>}</div>
+    <div className="laneTimes">{ticks.filter(t=>x(t)>2&&x(t)<87).map(t=><time key={t} style={{left:x(t)+'%'}}>{time(t)}</time>)}<time className="nowTime">Now</time></div>
   </div>
 }
 

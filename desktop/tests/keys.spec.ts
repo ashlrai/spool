@@ -41,7 +41,7 @@ async function memory(page:Page){
   return parts.join('')
 }
 
-test('a key goes from its field to the engine once and stays nowhere else',async({page,native})=>{
+test('a key goes from its field to the engine once and stays nowhere else',async({page,native,browserName})=>{
   const own=beside(native,'engine'),log=beside(native,'started')
   writeFileSync(own,`#!/bin/sh\nprintf '%s\\n' "$*" >>"${log}"\nexec "${engine}" "$@"\n`,{mode:0o700})
   const desk=nativeBridge(native.root,{SPOOL_TEST_ENGINE:own}),said:string[]=[]
@@ -56,9 +56,11 @@ test('a key goes from its field to the engine once and stays nowhere else',async
     })
     const shown=()=>page.evaluate(()=>JSON.stringify([document.documentElement.outerHTML,{...localStorage},{...sessionStorage},location.href,
       [...document.querySelectorAll('input,textarea')].map(x=>(x as HTMLInputElement).value),(window as unknown as {heard:string[]}).heard]))
+    // Only Chromium lets a test read its memory.
+    const held=async()=>browserName==='chromium'?(await memory(page)).includes(VALUE):undefined
     const nowhere=async()=>{
       expect(await shown()).not.toContain(VALUE)
-      await expect.poll(async()=>(await memory(page)).includes(VALUE)).toBe(false)
+      await expect.poll(held).not.toBe(true)
       expect(said.join()+readFileSync(log,'utf8')).not.toContain(VALUE)
     }
     await adding(page).click()
@@ -68,7 +70,7 @@ test('a key goes from its field to the engine once and stays nowhere else',async
     await page.keyboard.insertText(VALUE)
     // The search finds it where it is while somebody types it.
     expect(await shown()).toContain(VALUE)
-    expect(await memory(page)).toContain(VALUE)
+    expect(await held()).not.toBe(false)
     await sheet(page).getByRole('button',{name:'Add key'}).click()
     await expect(sheet(page).getByRole('alert')).toHaveText('expected one host, such as api.example.com')
     await expect(field(page)).toHaveValue('')
@@ -77,6 +79,8 @@ test('a key goes from its field to the engine once and stays nowhere else',async
     await page.keyboard.press('ControlOrMeta+z')
     await expect(field(page)).toHaveValue('')
     await nowhere()
+    // WebKit took back the edit before it instead, in another field.
+    await sheet(page).getByLabel('Name').fill('acme_api_key')
     await sheet(page).getByLabel('Where it may go').fill('api.acme.dev')
     await field(page).focus()
     await page.keyboard.insertText(' '+VALUE+' ')

@@ -31,6 +31,10 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   // The bar for a call in progress must reach the line that marks now.
   const [plot,mark]=await Promise.all([page.locator('.lanePlot').boundingBox(),bar.boundingBox()])
   expect(Math.abs(plot!.x+plot!.width-(mark!.x+mark!.width))).toBeLessThan(4)
+  // Without reduced motion a light runs over it, from clear white. See --clear.
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  await expect(bar).toHaveCSS('background-image',/rgba\(255, 255, 255, 0\)/)
+  await page.emulateMedia({reducedMotion:'reduce'})
   await bar.hover()
   await expect(page.getByRole('tooltip')).toContainText('Working now')
   await shot(page,'live-working')

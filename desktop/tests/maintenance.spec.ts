@@ -204,6 +204,21 @@ test('local access and expired catalogs block live qualification',async({page,fi
   expect(fixture.calls.some(c=>c.op==='models'&&c.qualify||c.op==='maintain'||c.op==='maintenance')).toBe(false)
 })
 
+test('a note starts under the name it belongs to',async({page,fixture:_})=>{
+  // Where the letters start, not the boxes around them.
+  const left=(at:Locator)=>at.evaluate(e=>{
+    const words=document.createRange()
+    words.selectNode(document.createTreeWalker(e,NodeFilter.SHOW_TEXT).nextNode()!)
+    return words.getBoundingClientRect().left
+  })
+  await page.goto('/')
+  for(const [name,css] of [['Models','.modelWorker'],['Updates','.upTable td']]){
+    await visit(page,name)
+    const cell=page.locator(css).first()
+    expect(Math.abs(await left(cell)-await left(cell.locator('small')))).toBeLessThan(1)
+  }
+})
+
 test('saved policy needs local approval before idle maintenance, and approval can be revoked',async({page,fixture})=>{
   await page.goto('/')
   await visit(page,'Updates')

@@ -213,6 +213,9 @@ npm test
 npx playwright test tests/team.spec.ts --trace on
 ```
 
+A Mac runs them in WebKit, the engine of Safari and of the app there. Other
+systems run them in Chromium. `npm test -- --browser chromium` picks one.
+
 Tests use synthetic accounts and temporary pools. Some use the native bridge
 with a real local engine. Others simulate the bridge for rare cases. The page
 is read from `dist`, so no server runs and test files can share a computer.

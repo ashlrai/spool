@@ -8,7 +8,7 @@ import { Brand, brandKey } from './brands'
 import { hostName, nameOf } from './names'
 import { absolute, elapsed, pretty } from './model'
 import type { Snapshot } from './types'
-import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel } from './ui'
+import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel, openDialog } from './ui'
 import type { App } from './useSpool'
 import { AccessMatrix } from './AccessMatrix'
 
@@ -336,12 +336,8 @@ type InspectorProps = Pick<Props,'snapshot'|'onWorker'|'onUpdates'|'onSettings'>
 function Inspector({row,rows,snapshot,select,close,onWorker,onUpdates,onSettings}:InspectorProps) {
   const dialog=useRef<HTMLDialogElement>(null)
   const body=useRef<HTMLDivElement>(null)
-  useEffect(()=>{
-    const d=dialog.current!
-    d.showModal()
-    return ()=>d.close()
-  },[])
-  useEffect(()=>{body.current?.scrollTo(0,0);dialog.current?.querySelector('button')?.focus()},[row.key])
+  useEffect(()=>openDialog(dialog.current!),[])
+  useEffect(()=>{body.current?.scrollTo(0,0);dialog.current?.focus()},[row.key])
   const here=Object.keys(snapshot.workers).filter(id=>(snapshot.workers[id].peer??'local')===row.host)
   const related=rows.filter(other=>other.key!==row.key&&other.id===row.id&&other.item&&row.item)
   function leave(action:()=>void){close();action()}
