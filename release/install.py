@@ -477,10 +477,13 @@ def inspect_package(path, target, expected):
             for entry in entries:
                 name = entry.filename
                 pieces = name.rstrip("/").split("/")
-                kind = stat.S_IFMT(entry.external_attr >> 16)
+                mode = entry.external_attr >> 16
+                kind = stat.S_IFMT(mode)
                 require(pieces[0] == "Spool.app" and "\\" not in name and ":" not in name
                         and not {"..", ".", ""}.intersection(pieces) and name.casefold() not in seen
-                        and kind in (0, stat.S_IFREG, stat.S_IFDIR), "invalid_app")
+                        and kind in (0, stat.S_IFREG, stat.S_IFDIR)
+                        # ditto restores these modes. No other user may change or borrow the app.
+                        and not mode & 0o6022, "invalid_app")
                 seen.add(name.casefold())
             required = ["Spool.app/Contents/Info.plist", "Spool.app/Contents/MacOS/spool",
                         "Spool.app/Contents/MacOS/spool-desktop"]
