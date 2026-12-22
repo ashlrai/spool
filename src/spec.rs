@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 pub type Map<T> = BTreeMap<String, T>;
@@ -59,12 +59,8 @@ pub(crate) fn source_path(name: &str) -> bool {
     if !name.split('/').all(windows_component) {
         return false;
     }
-    Path::new(name)
-        .components()
-        .all(|c| matches!(c, Component::Normal(_)))
-        && name
-            .split('/')
-            .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
+    name.split('/')
+        .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
 }
 
 pub fn identifier(id: &str) -> Result<()> {
@@ -556,12 +552,11 @@ impl Mission {
         let mut bytes = 0;
         let mut names = BTreeSet::new();
         for name in &self.files {
-            let rel = Path::new(name);
             ensure!(
                 source_path(name) && names.insert(name.to_lowercase()),
                 "invalid or duplicate input path {name}"
             );
-            let path = root.join(rel);
+            let path = root.join(name);
             ensure!(
                 path.canonicalize()? == path && path.is_file(),
                 "input must be a regular file without symlinks"
