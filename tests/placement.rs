@@ -124,6 +124,24 @@ fn a_peer_with_many_aliases_of_one_account_still_counts() {
 }
 
 #[test]
+fn many_aliases_of_one_account_do_not_hide_another_account_of_a_peer() {
+    let mut f = wave();
+    let mut routes = vec!["a", "b"];
+    for alias in ["a0", "a1", "a2", "a3", "a4", "a5", "a6"] {
+        f.pool["resources"][alias] = f.pool["resources"]["a"].clone();
+        f.pool["actions"][alias] = json!({"writer":alias});
+        routes.push(alias);
+    }
+    f.add("flex", &[]);
+    f.add("either", &routes);
+    f.add("narrow", &["a"]);
+    let report = f.cli(&["queue", "work", "--jobs", "3", "--live", "--all-in"]);
+    assert_eq!(report["jobs"][0]["writer"], "c");
+    assert_eq!(report["counts"], json!({"verified":3}));
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1,"c":1}));
+}
+
+#[test]
 fn many_aliases_of_one_account_do_not_hide_another_first_writer() {
     let mut f = Fleet::new();
     for i in 0..8 {
