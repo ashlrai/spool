@@ -88,7 +88,7 @@ impl Options {
             let file = root
                 .join(name)
                 .canonicalize()
-                .context("invalid repair pin")?;
+                .with_context(|| format!("invalid repair pin {name:?}"))?;
             ensure!(
                 !files.iter().any(|p| root.join(p) == file),
                 "keep checker pins separate from worker files"

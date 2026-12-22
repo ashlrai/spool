@@ -275,6 +275,20 @@ fn refuses_unknown_or_incomplete_authority_before_checking() {
 }
 
 #[test]
+fn missing_pin_is_named_before_checking_and_recovers_when_restored() {
+    let r = Repo::new();
+    let expected = r.read("expected.txt");
+    fs::remove_file(r.root().join("expected.txt")).unwrap();
+    let refused = r.repair(&[], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("expected.txt"), "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+    r.write("expected.txt", &expected);
+    assert_eq!(r.repair(&[], 0)["state"], "finding");
+}
+
+#[test]
 fn paused_and_overlapping_work_do_not_issue_a_new_grant() {
     let r = Repo::new();
     let a = r.repair(&[], 0);
