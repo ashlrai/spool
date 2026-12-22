@@ -374,6 +374,16 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(self.connection.request.call_count, 2)
         self.assertEqual(self.connection.close.call_count, 2)
 
+    def test_numbers_are_not_scanned_again_after_json_parsing(self):
+        details = [{"modelCode": "search", "usage": count} for count in range(100)]
+        row = dict(MCP, usageDetails=details)
+        raw = json.dumps(envelope(row, SHORT)).encode()
+        fullmatch = glm_usage.re.fullmatch
+        with patch.object(glm_usage.re, "fullmatch", wraps=fullmatch) as scan:
+            rows = glm_usage.limits(raw)
+        self.assertEqual(rows[0], row)
+        self.assertEqual(scan.call_count, 0)
+
     def test_isolated_cli_stdin_display(self):
         snapshot = envelope(dict(SHORT, nextResetTime=None))
         child = subprocess.run(
